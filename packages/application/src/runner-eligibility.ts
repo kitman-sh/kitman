@@ -25,7 +25,7 @@ import {
 } from '@kitman/db'
 import { readableTeam } from '@kitman/db/team-reader'
 import { toDate } from '@kitman/core/time'
-import { and, eq, exists, gte, inArray, isNotNull, ne, notExists, or, sql, type SQL } from 'drizzle-orm'
+import { and, eq, exists, gte, inArray, isNotNull, isNull, ne, notExists, or, sql, type SQL } from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from './program-journal'
@@ -35,12 +35,9 @@ export const resolvesRevisions = (workUnitId: AnyPgColumn | SQL) => sql<boolean>
   SELECT 1 FROM ${runVerifications} WHERE ${runVerifications.id} = ${workUnitId} AND ${runVerifications.resolveJson} IS NOT NULL
 )`
 
-/** The Work Unit runs beside the slots of RunnerReplica `replicaId`; an older Runner runs a `resolveRevisions` Step in one. */
-export const runsBesideSlots = (workUnitId: AnyPgColumn | SQL, replicaId: AnyPgColumn | SQL) => sql<boolean>`(
-  ${resolvesRevisions(workUnitId)} AND EXISTS (
-    SELECT 1 FROM ${runnerReplicas} JOIN ${runners} ON ${runners.id} = ${runnerReplicas.runnerId}
-    WHERE ${runnerReplicas.id} = ${replicaId} AND (${runners.capabilitiesJson}->>'resolveBesideSlots')::boolean IS TRUE
-  )
+/** Runner `runnerId` takes any work, rather than only what its role names. */
+export const takesAnyWork = (runnerId: string) => sql<boolean>`NOT EXISTS (
+  SELECT 1 FROM ${runners} AS claiming WHERE claiming.id = ${runnerId} AND claiming.role IS NOT NULL
 )`
 
 /** A personal Runner its owner attached to Workspace `workspaceId`, while the owner is a member there. */
@@ -68,7 +65,7 @@ export const attachedToWorkspace = (tx: Pick<Transaction, 'select'>, workspaceId
   )
 
 /** Team `teamId` is none, or one `ownerUserId` can read. */
-const attachedTeamReadable = (teamId: AnyPgColumn, ownerUserId: SQL | string) => sql`(${teamId} IS NULL OR NOT EXISTS (
+export const teamReadableBy = (teamId: AnyPgColumn, ownerUserId: SQL | string) => sql`(${teamId} IS NULL OR NOT EXISTS (
       SELECT 1 FROM ${teams} AS attached_team
       WHERE attached_team.id = ${teamId}
         AND attached_team.visibility = 'private'
@@ -77,6 +74,10 @@ const attachedTeamReadable = (teamId: AnyPgColumn, ownerUserId: SQL | string) =>
           WHERE attached_team_member.team_id = attached_team.id AND attached_team_member.user_id = ${ownerUserId}
         )
     ))`
+
+/** For the Runner the alias `runner` names: a personal one serves only Teams its owner can read, in every Workspace. */
+const ownerMayRead = (runner: 'lease_holder' | 'serving', teamId: AnyPgColumn) =>
+  sql`(${sql.raw(runner)}.scope_kind <> 'personal' OR ${teamReadableBy(teamId, sql.raw(`${runner}.owner_user_id`))})`
 
 /**
  * Whether personal Runner `runnerId` of `ownerUserId` serves work of `work`'s Run in a Workspace the owner attached it
@@ -96,7 +97,7 @@ export const attachedWork = (
   WHERE attachment.runner_id = ${runnerId}
     AND attachment.workspace_id = ${work.workspaceId}
     AND attached_run.trigger_json->'metadata'->>'requestedByUserId' = ${ownerUserId}
-    AND ${attachedTeamReadable(work.teamId, ownerUserId)}
+    AND ${teamReadableBy(work.teamId, ownerUserId)}
 )`
 
 /**
@@ -112,7 +113,7 @@ export const leaseHolderServes = (work: {
   SELECT 1 FROM ${runners} AS lease_holder
   WHERE lease_holder.id = ${work.leaseOwnerId}
     AND (
-      lease_holder.workspace_id = ${work.workspaceId}
+      (lease_holder.workspace_id = ${work.workspaceId} AND ${ownerMayRead('lease_holder', work.teamId)})
       OR (
         lease_holder.scope_kind = 'personal'
         AND ${attachedWork(sql`lease_holder.id`, sql`lease_holder.owner_user_id`, work)}
@@ -141,7 +142,7 @@ export const runnerServesTeamRun = (
   SELECT 1 FROM ${runners} AS serving
   WHERE serving.id = ${runnerId}
     AND (
-      (serving.workspace_id = ${work.workspaceId} AND ${servingTeam(work.teamId)})
+      (serving.workspace_id = ${work.workspaceId} AND ${servingTeam(work.teamId)} AND ${ownerMayRead('serving', work.teamId)})
       OR (
         serving.scope_kind = 'personal'
         AND ${attachedWork(sql`serving.id`, sql`serving.owner_user_id`, work)}
@@ -154,13 +155,13 @@ export const runnerServesTeamRun = (
  * Team while it serves any Run; elsewhere while it is attached there, one its owner can read.
  */
 export const runnerServesRepository = (
-  runnerId: string,
+  runnerId: SQL | string,
   repository: { readonly workspaceId: AnyPgColumn; readonly teamId: AnyPgColumn }
 ) => sql`EXISTS (
   SELECT 1 FROM ${runners} AS serving
   WHERE serving.id = ${runnerId}
     AND (
-      (serving.workspace_id = ${repository.workspaceId} AND CASE
+      (serving.workspace_id = ${repository.workspaceId} AND ${ownerMayRead('serving', repository.teamId)} AND CASE
         WHEN ${repository.teamId} IS NOT NULL THEN ${servingTeam(repository.teamId)}
         ELSE serving.scope_kind = 'personal' OR ${servingTeam()}
       END)
@@ -174,7 +175,7 @@ export const runnerServesRepository = (
             AND attached_member.user_id = serving.owner_user_id
           WHERE attachment.runner_id = serving.id AND attachment.workspace_id = ${repository.workspaceId}
         )
-        AND ${attachedTeamReadable(repository.teamId, sql`serving.owner_user_id`)}
+        AND ${teamReadableBy(repository.teamId, sql`serving.owner_user_id`)}
       )
     )
 )`
@@ -260,9 +261,13 @@ export const takesWork = (now: Date) => {
 /** Whether a claim of the replica may take compute work at `now`: a degraded one, under host pressure, takes none. */
 export const takesCompute = (now: Date) => and(takesWork(now), eq(runnerReplicas.healthStatus, 'healthy'))
 
-/** A Runner of Workspace `workspaceId`, or attached to it, with a replica taking work at `now`. */
+/** A Runner of Workspace `workspaceId`, or attached to it, that takes any work, with a replica taking work at `now`. */
 const liveIn = (tx: Pick<Transaction, 'select'>, workspaceId: string, now: Date) =>
-  and(or(eq(runners.workspaceId, workspaceId), attachedToWorkspace(tx, workspaceId)), takesWork(now))
+  and(
+    or(eq(runners.workspaceId, workspaceId), attachedToWorkspace(tx, workspaceId)),
+    isNull(runners.role),
+    takesWork(now)
+  )
 
 const scopeColumns = {
   id: runners.id,
@@ -286,10 +291,11 @@ const runnerServes = (
     const teamId = run.teamId
 
     // A Run in no Team goes to Workspace-wide Runners or its requester's personal Runner.
+    if (ownership.kind === 'personal' && teamId !== null && !(yield* ownerReadsTeam(tx, teamId, ownership.ownerUserId)))
+      return false
+
     return runner.workspaceId !== run.workspaceId
-      ? ownership.kind === 'personal' &&
-          ownership.ownerUserId === run.requestedByUserId &&
-          (teamId === null || (yield* ownerReadsTeam(tx, teamId, ownership.ownerUserId)))
+      ? ownership.kind === 'personal' && ownership.ownerUserId === run.requestedByUserId
       : teamId === null
         ? ownership.kind === 'personal'
           ? ownership.ownerUserId === run.requestedByUserId

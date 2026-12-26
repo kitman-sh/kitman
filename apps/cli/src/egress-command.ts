@@ -1,0 +1,30 @@
+import { startEgress } from '@kitman/agent-runtime/egress/egress'
+import { egressFiles } from '@kitman/agent-runtime/egress/egress-files'
+import { resolveRunnerDataDir } from '@kitman/agent-runtime/runner-storage'
+import * as Console from 'effect/Console'
+import * as Effect from 'effect/Effect'
+import { CliError } from './errors'
+
+export type EgressCommand = {
+  readonly action: string
+  readonly runnerId: string | undefined
+  readonly port: number | undefined
+}
+
+/** `kitman egress serve`: decides every connection out of a Runner's Environments until it is stopped. */
+export const egressCommand = ({ action, runnerId, port }: EgressCommand) =>
+  Effect.gen(function* () {
+    if (action !== 'serve') return yield* new CliError({ message: `Unknown command: egress ${action}` })
+
+    // It names a directory.
+    if (runnerId === undefined || !/^[\w-]+$/u.test(runnerId))
+      return yield* new CliError({ message: 'egress serve requires --runner <runner-id>' })
+
+    if (port === undefined) return yield* new CliError({ message: 'egress serve requires --port <port>' })
+    const { dataDir } = yield* resolveRunnerDataDir
+    const files = egressFiles(dataDir, runnerId)
+    yield* startEgress({ files, port })
+    yield* Console.log(`Egress decides on 127.0.0.1:${port} and takes policies on ${files.socket}`)
+
+    return yield* Effect.never
+  }).pipe(Effect.scoped)

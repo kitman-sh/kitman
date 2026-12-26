@@ -64,6 +64,8 @@ export * from './personal-development-profile'
 
 export * from './repo-binding'
 
+export * from './further-repository'
+
 export * from './resource-class'
 
 export * from './runner'
@@ -109,6 +111,12 @@ export * from './change-request'
 export * from './release'
 
 export * from './deploy'
+
+export * from './accepted-deploy'
+
+export * from './deploy-files'
+
+export * from './deploy-review'
 
 export * from './revert'
 

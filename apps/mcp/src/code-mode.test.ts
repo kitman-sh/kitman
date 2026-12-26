@@ -155,7 +155,7 @@ describe('Code Mode MCP primitives', () => {
         top: {
           title: 'Loop Operations Guide › Agents and effort',
           path: 'loop-operations#agents-and-effort',
-          link: 'https://kitman.sh/knowledge/docs/loop-operations#agents-and-effort',
+          link: 'https://kitman.sh/docs/loop-operations#agents-and-effort',
           excerpt: expect.any(String)
         },
         count: 3,

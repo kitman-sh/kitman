@@ -8,6 +8,16 @@ import type { Transaction } from './program-journal'
 
 export type RunnerProblemNotice = { readonly cause: string; readonly message: string; readonly fix: string }
 
+/** The Workspace's owners and admins. */
+export const workspaceAdminsOf = (database: Pick<Transaction, 'select'>, workspaceId: string) =>
+  Effect.map(
+    database
+      .select({ userId: members.userId })
+      .from(members)
+      .where(and(eq(members.organizationId, workspaceId), inArray(members.role, ['owner', 'admin']))),
+    rows => rows.map(member => member.userId)
+  )
+
 /** Tells a personal Runner's owner, or a shared Runner's Workspace owners and admins, once per `cause`. */
 export const notifyRunnerPeople = (
   database: Pick<Transaction, 'select'>,
@@ -18,14 +28,7 @@ export const notifyRunnerPeople = (
     const ownership = runnerOwnershipFromStorage(runner)
 
     const recipients =
-      ownership.kind === 'personal'
-        ? [ownership.ownerUserId]
-        : (yield* database
-            .select({ userId: members.userId })
-            .from(members)
-            .where(and(eq(members.organizationId, runner.workspaceId), inArray(members.role, ['owner', 'admin'])))).map(
-            member => member.userId
-          )
+      ownership.kind === 'personal' ? [ownership.ownerUserId] : yield* workspaceAdminsOf(database, runner.workspaceId)
 
     const notifications = yield* Notifications
 

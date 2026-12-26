@@ -1,9 +1,18 @@
 import { Atom } from '@effect/atom-vue'
 import type { KitmanClientError } from '@kitman-sh/sdk/effect'
-import type { DeployBindingCreate, NetworkHostEffect, NetworkHostScope, RepositoryReadiness } from '@kitman/core'
+import type {
+  DeployBindingCreate,
+  NetworkHostEffect,
+  NetworkHostScope,
+  RepositoryReadiness,
+  RepoTokenPurpose,
+  RepoTokenSummary,
+  SecretDeployTarget
+} from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
 import { kitmanRuntime, withApi } from './kitman-atoms'
+import { releasesKey } from './releases'
 import { repositoryConfigLink } from './repository-config'
 
 const scopeOptions = (teamId: string | undefined) => (teamId ? { teamId } : {})
@@ -33,7 +42,7 @@ export const secretsAtom = Atom.family((workspaceId: string) =>
 type SecretChange =
   /** Without `hosts`, a replaced Secret keeps the hosts it had. */
   | { readonly kind: 'set'; readonly name: string; readonly value: string; readonly hosts?: readonly string[] }
-  | { readonly kind: 'delete'; readonly name: string }
+  | { readonly kind: 'delete'; readonly name: string; readonly deployTarget?: SecretDeployTarget }
 
 /** Sets or deletes a Secret at one scope; each scope has its own, so one scope's write never cancels another's. */
 export const secretChangeAtom = Atom.family((workspaceId: string) =>
@@ -46,7 +55,10 @@ export const secretChangeAtom = Atom.family((workspaceId: string) =>
               ...scopeOptions(teamId),
               ...(change.hosts === undefined ? undefined : { hosts: change.hosts })
             })
-          : api.deleteSecret(workspaceId, change.name, scopeOptions(teamId))
+          : api.deleteSecret(workspaceId, change.name, {
+              ...scopeOptions(teamId),
+              ...(change.deployTarget === undefined ? undefined : { deployTarget: change.deployTarget })
+            })
       ).pipe(Reactivity.mutation([secretsKey(workspaceId, teamId)]))
     )
   )
@@ -195,6 +207,52 @@ export const networkHostChangeAtom = kitmanRuntime.fn(
   }
 )
 
+const repoTokensKey = (workspaceId: string) => `workspace:${workspaceId}:repo-tokens`
+
+/**
+ * The tokens entered for each of the repositories whose ids `repoBindingIds` joins with commas, never their values;
+ * undefined for one that could not be read.
+ */
+export const repoTokensAtom = Atom.family((workspaceId: string) =>
+  Atom.family((repoBindingIds: string) =>
+    kitmanRuntime
+      .atom(
+        withApi(api =>
+          Effect.map(
+            Effect.forEach(
+              repoBindingIds.split(',').filter(id => id !== ''),
+              id =>
+                api.listRepoTokens(workspaceId, id).pipe(
+                  Effect.map(({ items }): readonly RepoTokenSummary[] | undefined => items),
+                  Effect.orElseSucceed(() => undefined),
+                  Effect.map(items => [id, items] as const)
+                ),
+              { concurrency: 8 }
+            ),
+            read => new Map(read)
+          )
+        )
+      )
+      .pipe(Atom.withReactivity([repoTokensKey(workspaceId)]))
+  )
+)
+
+type RepoTokenChange = RepositoryScope & { readonly purpose: RepoTokenPurpose } & (
+    | { readonly kind: 'set'; readonly token: string }
+    | { readonly kind: 'remove' }
+  )
+
+/** Enters or removes a repository's token; each forge connection has its own, so one's write never cancels another's. */
+export const repoTokenChangeAtom = Atom.family((_connectionId: string) =>
+  kitmanRuntime.fn((change: RepoTokenChange) =>
+    withApi<unknown, KitmanClientError>(api =>
+      change.kind === 'set'
+        ? api.setRepoToken(change.workspaceId, change.repoBindingId, change.purpose, { token: change.token })
+        : api.removeRepoToken(change.workspaceId, change.repoBindingId, change.purpose)
+    ).pipe(Reactivity.mutation([repoTokensKey(change.workspaceId)]))
+  )
+)
+
 /** A repository's Deploy Targets, in its order and with what each runs; none for an empty repository. */
 export const deployTargetsAtom = Atom.family((workspaceId: string) =>
   Atom.family((repoBindingId: string) =>
@@ -209,6 +267,14 @@ export const deployTargetsChangeAtom = kitmanRuntime.fn(
     withApi(api => api.setDeployTargets(change.workspaceId, change.repoBindingId, change.targets)).pipe(
       Reactivity.mutation([deployTargetsKey(change.repoBindingId)])
     )
+)
+
+/** Names the only Runners that deploy to a target, by id; none puts it back on personal Runners. */
+export const deployTargetRunnersChangeAtom = kitmanRuntime.fn(
+  (change: RepositoryScope & { readonly target: string; readonly runners: readonly string[] }) =>
+    withApi(api =>
+      api.setDeployTargetRunners(change.workspaceId, change.repoBindingId, change.target, change.runners)
+    ).pipe(Reactivity.mutation([deployTargetsKey(change.repoBindingId), releasesKey(change.workspaceId)]))
 )
 
 export const workspaceStorageAtom = Atom.family((workspaceId: string) =>

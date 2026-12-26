@@ -16,6 +16,7 @@ import plan from './plan'
 import pm from './pm'
 import { hostFixed, leaveFailed } from './pm-host-outage'
 import pmMission from './pm-mission'
+import { workActionsOf, workStepsOf, workLaunchesOf } from './pm-update.test-support'
 
 const visionId = 'vision-1'
 
@@ -58,8 +59,8 @@ const listed = (...missions: readonly PmMission[]) => ({ missions: { missions, c
 
 const childOf = (missionId: string, name = `mission:${missionId}`) => `test-child/pm-mission/${name}`
 
-const actionKinds = (journal: Parameters<typeof actionsOfJournal>[0]) =>
-  actionsOfJournal(journal).map(({ entry }) => `${entry.kind} ${entry.subject.id}`)
+const actionKinds = (journal: Parameters<typeof workActionsOf>[0]) =>
+  workActionsOf(journal).map(({ entry }) => `${entry.kind} ${entry.subject.id}`)
 
 const startedSteps = (ran: { readonly steps: readonly { readonly name: string; readonly kind: string }[] }) =>
   ran.steps.filter(step => step.kind === 'start_child').map(step => step.name)
@@ -101,7 +102,7 @@ describe('pm on a Vision', () => {
       recordedEvents: [visionStatus('active', 'canceled')]
     })
 
-    const [started] = actionsOfJournal(ran.journal.activities)
+    const [started] = workActionsOf(ran.journal.activities)
 
     expect(started).toEqual({
       step: 'child_started:mission:active-1',
@@ -318,7 +319,7 @@ describe('pm-mission', () => {
     )
 
     expect(ran.result).toEqual(Exit.succeed({ missionId, status: 'completed', reason: 'Its Mission completed' }))
-    expect(actionsOfJournal(ran.journal.activities)).toEqual([])
+    expect(workActionsOf(ran.journal.activities)).toEqual([])
   })
 
   it('resumed from its checkpoint, handles the Event it had read and not yet handled, and runs nothing twice', async () => {
@@ -332,7 +333,7 @@ describe('pm-mission', () => {
     }
 
     const first = await Effect.runPromise(testLoop(pmMission, script))
-    const [handled] = actionsOfJournal(first.journal.activities)
+    const [handled] = workActionsOf(first.journal.activities)
 
     // Held after its read and its first handler: the checkpoint a pause keeps.
     const checkpoint = {
@@ -349,7 +350,7 @@ describe('pm-mission', () => {
     expect(resumed.result).toEqual(Exit.succeed({ missionId, status: 'completed', reason: 'Its Mission completed' }))
     expect(resumed.activities.filter(name => name.startsWith('next_events'))).toEqual([])
     expect(resumed.activities.filter(name => name.startsWith('action/classified:'))).toHaveLength(1)
-    expect(actionsOfJournal(resumed.journal.activities).map(({ entry }) => [entry.kind, entry.subject.id])).toEqual([
+    expect(workActionsOf(resumed.journal.activities).map(({ entry }) => [entry.kind, entry.subject.id])).toEqual([
       ['handed_on', 'r-1'],
       ['asked', 'r-1'],
       ['handed_on', 'r-2'],
@@ -372,7 +373,7 @@ describe('pm-mission classifying a finished Release', () => {
     )
 
   const classified = (ran: Awaited<ReturnType<typeof classify>>) =>
-    actionsOfJournal(ran.journal.activities)
+    workActionsOf(ran.journal.activities)
       .filter(({ step }) => step.startsWith('classified:'))
       .map(({ entry }) => entry.fact)
 
@@ -385,7 +386,7 @@ describe('pm-mission classifying a finished Release', () => {
   }
 
   const agentSteps = (ran: Awaited<ReturnType<typeof classify>>) =>
-    ran.steps.filter(
+    workStepsOf(ran.steps).filter(
       step => !['next_events', 'action', 'get_mission', 'mission_catch_up', 'release_backlog'].includes(step.kind)
     )
 
@@ -469,7 +470,7 @@ describe('pm-mission classifying a finished Release', () => {
 
     const ran = await classify(pendingRelease, deployFinished)
 
-    expect(actionsOfJournal(ran.journal.activities).map(({ step }) => step)).toEqual([
+    expect(workActionsOf(ran.journal.activities).map(({ step }) => step)).toEqual([
       `classified:${deployFinished.sequence}`,
       `asked:${deployFinished.sequence}`
     ])
@@ -484,7 +485,7 @@ describe('pm-mission classifying a finished Release', () => {
 })
 
 describe('pm and Runs that fail on a Runner host', () => {
-  const diskFull = { hostCause: 'disk_full', runnerId: 'runner-1', runnerName: 'mk-desktop' }
+  const diskFull = { hostCause: 'disk_full', runnerId: 'runner-1', runnerName: 'build-box' }
 
   const hostFailed = (runId: string, missionId: string, fields: RecordedEvent['data'] = {}) =>
     event('run.failed', { runId, loop: 'build', attempt: 1, missionId, visionId, ...diskFull, ...fields })
@@ -540,7 +541,7 @@ describe('pm and Runs that fail on a Runner host', () => {
 
     expect(ran.openedQuestions).toHaveLength(1)
     expect(ran.openedQuestions[0]?.request).toMatchObject({ humanOnly: true, recommended: hostFixed })
-    expect(prompts(ran)[0]).toContain('Runner mk-desktop failed 3 Runs on its host: its disk is full')
+    expect(prompts(ran)[0]).toContain('Runner build-box failed 3 Runs on its host: its disk is full')
     expect(prompts(ran)[0]).toContain('build-1, conductor-1, land-1')
     expect(retried(ran)).toEqual([])
   })
@@ -597,7 +598,7 @@ describe('pm and Runs that fail on a Runner host', () => {
       'retry:build-3:1',
       'retry:build-4:1'
     ])
-    expect(actionsOfJournal(ran.journal.activities).map(({ step }) => step)).toEqual(
+    expect(workActionsOf(ran.journal.activities).map(({ step }) => step)).toEqual(
       expect.arrayContaining(['host_joined:build-3:1', 'host_joined:build-4:1'])
     )
   })
@@ -729,9 +730,7 @@ describe('pm and Runs that fail on a Runner host', () => {
     })
 
     expect(retried(ran).map(([name]) => name)).toEqual(['retry:build-2:1'])
-    expect(actionsOfJournal(ran.journal.activities).map(({ step }) => step)).toContain(
-      'not_retried_after_fix:build-1:1'
-    )
+    expect(workActionsOf(ran.journal.activities).map(({ step }) => step)).toContain('not_retried_after_fix:build-1:1')
   })
 
   it('retries none when a person leaves them failed', async () => {
@@ -804,6 +803,157 @@ describe('pm and Runs that fail on a Runner host', () => {
     expect(prompts(ran)[0]).toContain('failed a Run on its host: its disk is full')
   })
 
+  describe('whose Task is Done or canceled', () => {
+    const review = (runId: string, missionId: string) =>
+      hostPartial(runId, missionId, { loop: 'review', hostCause: 'credentials', taskId: `task-${runId}` })
+
+    const done = { needed: false, why: 'task_done' }
+
+    const asking = (runId: string, timesDue = 1) => `host_asking:${runId}:1:${timesDue}`
+
+    const notNeeded = (ran: Awaited<ReturnType<typeof run>>) =>
+      actionsOfJournal(ran.journal.activities).flatMap(({ entry }) =>
+        entry.kind === 'not_needed' ? [[entry.subject.id, entry.reason]] : []
+      )
+
+    const becauseDone =
+      'Nothing to do: its Task is Done: it ended partial on Runner build-box, whose Harness login was refused'
+
+    it.each([
+      ['Done', 'task_done'],
+      ['canceled', 'task_canceled']
+    ])('asks nothing about a lone partial Review once its window passed, its Task %s', async (state, why) => {
+      const end = visionStatus('active', 'canceled')
+
+      const ran = await run({
+        input: { visionId },
+        hostSteps: {
+          ...twoMissions,
+          [asking('review-1')]: { needed: false, why },
+          'events:3': { events: [end], cursor: end.sequence }
+        },
+        recordedEvents: [review('review-1', 'm-1')]
+      })
+
+      expect(Exit.isSuccess(ran.result)).toBe(true)
+      expect(ran.openedQuestions).toEqual([])
+      expect(ran.steps.filter(step => step.kind === 'park_task')).toEqual([])
+      expect(notNeeded(ran)).toEqual([['review-1', becauseDone.replace('Done', state)]])
+    })
+
+    it('still asks about a partial Review a later Run took on while its Task is open', async () => {
+      const ran = await run({
+        input: { visionId },
+        hostSteps: {
+          ...twoMissions,
+          [asking('review-1')]: { needed: false, why: 'superseded', byRunId: 'review-3' },
+          ...thenRead()
+        },
+        recordedEvents: [review('review-1', 'm-1'), review('review-2', 'm-2')]
+      })
+
+      expect(prompts(ran)).toHaveLength(1)
+      expect(prompts(ran)[0]).toContain('review-1 (ended partial), review-2 (ended partial)')
+      expect(notNeeded(ran)).toEqual([])
+    })
+
+    it('leaves it out of the Question about the others', async () => {
+      const ran = await run({
+        input: { visionId },
+        hostSteps: { ...twoMissions, [asking('review-1')]: done, ...thenRead() },
+        recordedEvents: [review('review-1', 'm-1'), review('review-2', 'm-2'), review('review-3', 'm-2')]
+      })
+
+      expect(prompts(ran)).toHaveLength(1)
+      expect(prompts(ran)[0]).toContain('failed 2 Runs on its host')
+      expect(prompts(ran)[0]).not.toContain('review-1')
+      expect(notNeeded(ran)).toEqual([['review-1', becauseDone]])
+    })
+
+    it('has the one left wait out its window, and reads its Task again before it asks', async () => {
+      const failures = [
+        at(review('review-1', 'm-1'), '2026-12-10T10:00:00.000Z'),
+        at(review('review-2', 'm-2'), '2026-12-10T10:10:00.000Z')
+      ]
+
+      const end = visionStatus('active', 'canceled')
+
+      const script = (hostSteps: NonNullable<Parameters<typeof testLoop>[1]['hostSteps']>) => ({
+        input: { visionId },
+        hostSteps: {
+          ...twoMissions,
+          [asking('review-1')]: done,
+          'events:3': { events: [end], cursor: end.sequence },
+          ...hostSteps
+        },
+        recordedEvents: failures
+      })
+
+      const beforeWindow = await run(script(thenRead()))
+      const open = await run(script({}))
+      const closed = await run(script({ [asking('review-2', 2)]: done }))
+
+      expect(beforeWindow.openedQuestions).toEqual([])
+      expect(prompts(open)).toHaveLength(1)
+      expect(prompts(open)[0]).toContain('failed a Run on its host')
+      expect(closed.openedQuestions).toEqual([])
+      expect(notNeeded(closed).map(([id]) => id)).toEqual(['review-1', 'review-2'])
+    })
+
+    it('joins it to no open Question', async () => {
+      const first = review('review-1', 'm-1')
+      const later = review('review-3', 'm-1')
+
+      const ran = await run({
+        input: { visionId },
+        hostSteps: { ...twoMissions, 'host_joining:review-3:1': done, ...thenRead(later) },
+        recordedEvents: [first, review('review-2', 'm-2')]
+      })
+
+      expect(prompts(ran)).toHaveLength(1)
+      expect(notNeeded(ran)).toEqual([['review-3', becauseDone]])
+      expect(actionsOfJournal(ran.journal.activities).map(({ step }) => step)).not.toContain('host_joined:review-3:1')
+    })
+
+    it('records nothing more of one an earlier Loop version joined to it', async () => {
+      const later = review('review-3', 'm-1')
+
+      const script = {
+        input: { visionId },
+        hostSteps: { ...twoMissions, ...thenRead(later) },
+        recordedEvents: [review('review-1', 'm-1'), review('review-2', 'm-2')]
+      }
+
+      const before = await run(script)
+      const { 'failure_standing/host_joining:review-3:1/1': added, ...activities } = before.journal.activities
+
+      expect(added).toEqual({ _tag: 'Success', value: { needed: true } })
+
+      const moved = await run({
+        ...script,
+        hostSteps: { ...script.hostSteps, 'host_joining:review-3:1': done },
+        journal: { ...before.journal, activities }
+      })
+
+      expect(moved.activities).toEqual(['failure_standing/host_joining:review-3:1'])
+      expect(notNeeded(moved)).toEqual([])
+    })
+
+    it('names no restricted one in what it records', async () => {
+      const hidden = hostFailed('hidden-1', 'm-2', { restricted: true })
+
+      const ran = await run({
+        input: { visionId },
+        hostSteps: { ...twoMissions, [`host_asking:unnamed:${hidden.sequence}:1`]: done, ...thenRead() },
+        recordedEvents: [hostFailed('build-1', 'm-1'), hidden]
+      })
+
+      expect(ran.openedQuestions).toEqual([])
+      expect(notNeeded(ran).map(([id]) => id)).toEqual(['m-2'])
+      expect(JSON.stringify(actionsOfJournal(ran.journal.activities))).not.toContain('hidden')
+    })
+  })
+
   /** Two Missions' host failures, asked about together; `missionId` is paused before the `answer`, and resumed after. */
   const resumedAfter = async (missionId: string, answer: string) => {
     const first = hostFailed('build-1', 'm-1')
@@ -857,7 +1007,7 @@ describe('pm and Runs that fail on a Runner host', () => {
     expect(Exit.isSuccess(ran.result)).toBe(true)
     expect(retried(ran)).toEqual([])
     expect(prompts(ran)).toHaveLength(1)
-    expect(actionsOfJournal(ran.journal.activities).map(({ step }) => step)).toEqual(
+    expect(workActionsOf(ran.journal.activities).map(({ step }) => step)).toEqual(
       expect.arrayContaining(['host_left:build-2:1', 'host_left:build-1:1'])
     )
   })
@@ -983,7 +1133,7 @@ describe('pm and Runs that fail on a Runner host', () => {
     const shown = JSON.stringify([
       prompts(ran),
       ran.steps.map(step => step.name),
-      actionsOfJournal(ran.journal.activities)
+      workActionsOf(ran.journal.activities)
     ])
 
     expect(shown).not.toContain('hidden')
@@ -1181,7 +1331,7 @@ describe('pm planning an accepted Mission', () => {
       recordedEvents: [acceptance]
     })
 
-    const failedActions = actionsOfJournal(ran.journal.activities).filter(({ entry }) => entry.kind === 'plan_failed')
+    const failedActions = workActionsOf(ran.journal.activities).filter(({ entry }) => entry.kind === 'plan_failed')
 
     const published = [
       ...ran.openedQuestions.map(question => question.request.prompt),
@@ -1600,8 +1750,8 @@ describe('pm steered while it waits on Events', () => {
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
-    expect(ran.agentLaunches.map(launch => launch.step)).toEqual(['steered:1', 'answer:question-1'])
-    expect(ran.agentLaunches[1]?.prompt).toContain('Take both Builds over.')
+    expect(workLaunchesOf(ran.agentLaunches).map(launch => launch.step)).toEqual(['steered:1', 'answer:question-1'])
+    expect(workLaunchesOf(ran.agentLaunches)[1]?.prompt).toContain('Take both Builds over.')
     expect(ran.steps.filter(step => step.kind === 'pm_answer').map(step => step.name)).toEqual(['decide:question-1'])
     expect(actionKinds(ran.journal.activities)).toContain('steered vision-1')
   })

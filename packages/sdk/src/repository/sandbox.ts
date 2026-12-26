@@ -1,5 +1,7 @@
 import * as Clock from 'effect/Clock'
+import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
+import * as Ref from 'effect/Ref'
 import {
   newQuickJSWASMModuleFromVariant,
   shouldInterruptAfterDeadline,
@@ -18,7 +20,18 @@ export interface GuestModule {
   readonly imports: ReadonlyMap<string, string>
 }
 
-export const evaluationTimeoutMs = 5_000
+/**
+ * How long evaluating a config may take, which holds up everything else its process does. Evaluations given the same
+ * `takenMs` add to it, and share the limit.
+ */
+export interface EvaluationTimeLimit {
+  readonly limitMs: number
+  readonly takenMs?: Ref.Ref<number>
+}
+
+export const EvaluationTime = Context.Reference<EvaluationTimeLimit>('@kitman-sh/sdk/repository/EvaluationTime', {
+  defaultValue: () => ({ limitMs: 5_000 })
+})
 
 const memoryLimitBytes = 64 * 1024 * 1024
 
@@ -32,7 +45,8 @@ const jobLimit = 100_000
 export const importRefused = (specifier: string) =>
   `it imports ${specifier}; a repository config may import only ${repositorySdkModule} and relative files`
 
-const timedOut = `it did not finish within ${evaluationTimeoutMs / 1000} seconds`
+const timedOut = (limitMs: number) =>
+  `it did not finish within ${limitMs === 1000 ? 'a second' : `${limitMs / 1000} seconds`}`
 
 /** What a guest reaches for to touch the host; QuickJS has none of them, and reaching for one fails the evaluation. */
 const hostGlobals = [
@@ -187,10 +201,11 @@ const runModules = (
   runtime: QuickJSRuntime,
   context: QuickJSContext,
   entry: string,
+  limitMs: number,
   expired: () => boolean,
   refusals: readonly string[]
 ): GuestOutcome => {
-  const reason = (fallback: string) => ({ refused: expired() ? timedOut : (refusals[0] ?? fallback) })
+  const reason = (fallback: string) => ({ refused: expired() ? timedOut(limitMs) : (refusals[0] ?? fallback) })
   const describer = context.unwrapResult(context.evalCode(describeSource))
 
   const describe = (error: QuickJSHandle) => {
@@ -247,7 +262,7 @@ export const result = evaluate(config);
         executed += jobs.value
       }
 
-      if (expired()) return { refused: timedOut }
+      if (expired()) return { refused: timedOut(limitMs) }
 
       const state = context.getPromiseState(promise)
 
@@ -292,9 +307,10 @@ const runGuest = (
   quickJs: QuickJSWASMModule,
   modules: ReadonlyMap<string, GuestModule>,
   entry: string,
-  startedAt: number
+  deadlineAt: number,
+  limitMs: number
 ) => {
-  const deadline = shouldInterruptAfterDeadline(startedAt + evaluationTimeoutMs)
+  const deadline = shouldInterruptAfterDeadline(deadlineAt)
 
   let interrupted = false
   const expired = () => interrupted
@@ -352,7 +368,7 @@ const runGuest = (
   reach.dispose()
   guard.dispose()
 
-  return runModules(runtime, context, entry, expired, refusals)
+  return runModules(runtime, context, entry, limitMs, expired, refusals)
 }
 
 /**
@@ -370,10 +386,21 @@ export const runInSandbox = (modules: ReadonlyMap<string, GuestModule>, entry: s
       catch: () => 'QuickJS does not start'
     })
 
+    const { limitMs, takenMs } = yield* EvaluationTime
+    const leftMs = limitMs - (takenMs === undefined ? 0 : yield* Ref.get(takenMs))
+
+    if (leftMs <= 0) return { refused: timedOut(limitMs) } satisfies GuestOutcome
     const startedAt = yield* Clock.currentTimeMillis
 
-    return yield* Effect.try({
-      try: () => runGuest(module, modules, entry, startedAt),
+    const evaluation = Effect.try({
+      try: () => runGuest(module, modules, entry, startedAt + leftMs, limitMs),
       catch: error => `it does not run: ${error instanceof Error ? error.message : 'an unreadable error'}`
     })
+
+    return yield* takenMs === undefined
+      ? evaluation
+      : Effect.ensuring(
+          evaluation,
+          Effect.flatMap(Clock.currentTimeMillis, endedAt => Ref.update(takenMs, taken => taken + endedAt - startedAt))
+        )
   })

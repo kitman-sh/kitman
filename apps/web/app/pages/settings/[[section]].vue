@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { missionCopy } from "~~/shared/types/mission-copy";
 import type { ChangeRequest, ForgeKind, ReleaseChannel, RepoBindingCreate, TeamDeliverySettings, WorkspaceNotificationPreferences } from "@kitman/core";
-import { DefaultReleaseChannel, ForgeLabels, gitlabTokenPageUrl } from "@kitman/core/browser";
+import { DefaultReleaseChannel, ForgeLabels } from "@kitman/core/browser";
 import { DefaultHoursPerPriorityLevel } from "@kitman/core/run-queue";
 import * as RuntimeType from "@kitman/core/runtime-type";
 import { useAtomValue } from "@effect/atom-vue";
@@ -19,7 +19,8 @@ import {
   selectedWorkspaceName,
 } from "~~/shared/types/selection-labels";
 import { directoryReadState } from "~/utils/directory-state";
-import { forgeSettingsRows, forgeTokenChoices, forgeTokenErrors, type ForgeSettingsRow, type ForgeTokenDraft } from "~/utils/forge-settings";
+import { repositoriesOf } from "~/utils/runner-access";
+import { forgeAddressFor, forgeSettingsRows, forgeTokenChoices, forgeTokenErrors, forgeTokenPage, type ForgeSettingsRow, type ForgeTokenDraft } from "~/utils/forge-settings";
 import { settingsGroups, settingsSection } from "~/utils/settings-sections";
 import { NoDefaultRepository, teamDeliveryEdit, type TeamDeliveryDraft } from "~/utils/team-delivery";
 import TeamScopeSelect from "~/components/shell/TeamScopeSelect.vue";
@@ -283,6 +284,14 @@ const forgeRows = computed(() =>
   forgeSettingsRows(forgeConnections.data.value ?? [], setup.data.value?.oneClickConnect ?? { github: false, gitlab: false }),
 );
 
+const gitlabRepositories = computed(() => {
+  const connections = forgeConnections.data.value ?? [];
+
+  return new Map(
+    connections.map((connection) => [connection.id, repositoriesOf(connection, connections, repoBindings.data.value)]),
+  );
+});
+
 
 const deliveryDraft = reactive<TeamDeliveryDraft>({
   defaultRepoBindingId: NoDefaultRepository,
@@ -361,7 +370,7 @@ const actionTitle = computed(() => {
 
   if (activeAction.value === "delivery") return "Edit team delivery";
 
-  if (activeAction.value === "forge") return "Another forge or a self-managed one";
+  if (activeAction.value === "forge") return "Connect a forge with an access token";
 
   return "Add repository connection";
 });
@@ -425,17 +434,14 @@ const saveBlocker = computed(() => {
   return undefined;
 });
 
-const gitlabTokenPage = computed(() => {
-  const host = URL.parse(forgeDraft.baseUrl.trim())?.hostname;
+const forgeTokenPageLink = computed(() => forgeTokenPage(forgeDraft.provider, forgeDraft.baseUrl));
 
-  if (forgeDraft.provider !== "gitlab" || !host) return undefined;
-
-  try {
-    return gitlabTokenPageUrl(host);
-  } catch {
-    return undefined;
-  }
-});
+watch(
+  () => forgeDraft.provider,
+  (provider) => {
+    forgeDraft.baseUrl = forgeAddressFor(provider, forgeDraft.baseUrl);
+  },
+);
 
 const forgeFields: readonly (keyof ForgeTokenDraft)[] = ["provider", "baseUrl", "accessToken"];
 
@@ -867,6 +873,14 @@ async function submitAction() {
                         <ConnectGitlab v-else-if="row.action === 'gitlab'" size="sm" />
                         <UButton v-else label="Connect" size="sm" variant="soft" icon="i-lucide-plug-zap" @click="openAction('forge', $event)" />
                       </div>
+                      <SettingsGitlabRunnerAccess
+                        v-if="row.connection && gitlabRepositories.get(row.connection.id)?.length !== 0"
+                        :workspace-id="selectedWorkspaceId"
+                        :connection="row.connection"
+                        :bindings="gitlabRepositories.get(row.connection.id)"
+                        :bindings-failed="repoBindings.isError.value"
+                        @changed="repoBindings.refetch()"
+                      />
                     </li>
                   </ul>
                   <p class="kitman-settings-note">
@@ -946,12 +960,15 @@ async function submitAction() {
                         :workspace-id="selectedWorkspaceId"
                         :owner="binding.teamId"
                         :label="`Owner of ${repoBindingSummary(binding).title}`"
-                        :disabled="repositoryMove.pending.value"
+                        :disabled="repositoryMove.pending.value || !workspaceAdmin"
                         @move="(team) => moveRepository(binding.id, team)"
                       />
                       <UBadge :color="repoBindingSummary(binding).statusTone" variant="subtle" :label="binding.status" />
                     </li>
                   </ul>
+                  <p v-if="!workspaceAdmin && (repoBindings.data.value ?? []).length > 0" class="mt-3 text-sm text-muted">
+                    Only a Workspace owner or admin changes a repository's Owner.
+                  </p>
                   <UAlert
                     v-if="repositoryMove.failure.value"
                     class="mt-3"
@@ -991,13 +1008,14 @@ async function submitAction() {
                   </div>
                 </div>
                 <template v-if="selectedWorkspaceId">
-                  <SettingsSecrets :workspace-id="selectedWorkspaceId" title="Workspace" :can-change="workspaceAdmin" />
+                  <SettingsSecrets :workspace-id="selectedWorkspaceId" title="Workspace" :can-change="workspaceAdmin" :can-change-targets="workspaceAdmin" />
                   <SettingsSecrets
                     v-if="selectedTeamId"
                     :workspace-id="selectedWorkspaceId"
                     :team-id="selectedTeamId"
                     title="This Team"
                     :can-change="true"
+                    :can-change-targets="workspaceAdmin"
                   />
                 </template>
               </section>
@@ -1118,6 +1136,7 @@ async function submitAction() {
                 v-if="selectedWorkspaceId"
                 :workspace-id="selectedWorkspaceId"
                 :repo-bindings="repoBindings.data.value ?? []"
+                :can-change="workspaceAdmin"
               />
               <SettingsMergeTurns
                 v-if="selectedWorkspaceId"
@@ -1218,7 +1237,7 @@ async function submitAction() {
             <UInput id="forge-accessToken" v-model="forgeDraft.accessToken" type="password" autocomplete="off" class="w-full" />
             <template #error="{ error }"><span v-if="error" role="alert">{{ error }}</span></template>
           </UFormField>
-          <UButton v-if="gitlabTokenPage" :to="gitlabTokenPage" target="_blank" external label="Create the token on GitLab" icon="i-lucide-external-link" color="neutral" variant="link" />
+          <UButton v-if="forgeTokenPageLink" :to="forgeTokenPageLink.url" target="_blank" external :label="forgeTokenPageLink.label" icon="i-lucide-external-link" color="neutral" variant="link" />
           <details class="kitman-form-more">
             <summary>Custom certificate authority</summary>
             <UFormField class="mt-3" label="Custom CA reference" hint="Optional; an API environment variable starting KITMAN_FORGE_CA_"><UInput v-model="forgeDraft.customCaRef" class="w-full" /></UFormField>

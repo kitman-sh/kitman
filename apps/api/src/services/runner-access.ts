@@ -70,11 +70,17 @@ const stateOf = (
 
   if (connection.makesRunnerTokens === null) return undefined
 
-  if (connection.makesRunnerTokens)
-    return { state: withoutToken.some(purpose => wasRefused(binding, purpose)) ? 'missing' : 'made' }
+  if (connection.makesRunnerTokens) {
+    const refused = withoutToken.filter(purpose => wasRefused(binding, purpose))
+
+    return refused.length > 0 ? { state: 'missing', purposes: refused } : { state: 'made' }
+  }
+
   const endsAt = connection.runnerTokenGraceEndsAt
 
-  return endsAt !== null && endsAt > now ? { state: 'connection', endsAt: endsAt.toISOString() } : { state: 'missing' }
+  return endsAt !== null && endsAt > now
+    ? { state: 'connection', endsAt: endsAt.toISOString() }
+    : { state: 'missing', purposes: withoutToken }
 }
 
 /** What a Runner's transfers of each active GitLab repository of one Workspace use, by its id, from what Kitman last read. */

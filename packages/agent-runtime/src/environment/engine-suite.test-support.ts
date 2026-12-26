@@ -171,6 +171,27 @@ export const engineSuite = <E, More = never>(
         })
       )
 
+      it.effect('gives every command the variables of its Environment, under its own, and lists its mounts', () =>
+        Effect.gen(function* () {
+          const engine = yield* Engine
+          const mounts = [{ source: import.meta.dirname, target: '/opt/shared' }] as const
+          const { id } = yield* created({ env: { GREETING: 'hello' }, mounts })
+          yield* engine.start(id)
+
+          const greeting = (env?: Readonly<Record<string, string>>) =>
+            Effect.gen(function* () {
+              const spec = { command: suiteCommands.where, cwd: '/usr/bin' } as const
+
+              return (yield* readCommandOutput(yield* engine.run(id, env === undefined ? spec : { ...spec, env })))
+                .output
+            })
+
+          expect(yield* greeting()).toBe('/usr/bin\nhello\n')
+          expect(yield* greeting({ GREETING: 'goodbye' })).toBe('/usr/bin\ngoodbye\n')
+          expect(yield* engine.list({})).toMatchObject([{ id, mounts }])
+        })
+      )
+
       it.effect('gives the signal that killed a command inside', () =>
         Effect.gen(function* () {
           const engine = yield* Engine

@@ -9,6 +9,7 @@ import {
   getMission,
   handOn,
   missionCatchUp,
+  missionStanding,
   nextEvents,
   passTurn,
   pmAnswer,
@@ -32,6 +33,7 @@ import * as Effect from 'effect/Effect'
 import { flow } from 'effect/Function'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
+import { applyMove, askAboutDeadline, type AskedDeadlines, followDeadlineAnswer } from './pm-deadline'
 import { hostFailureOf, recordHostFailure } from './pm-host-outage'
 import { pm } from './agents'
 import build from './build'
@@ -56,7 +58,8 @@ import {
   type ReleaseQuestion,
   releaseQuestionStep
 } from './pm-release-failure'
-import { settledWords, standingOf } from './pm-standing'
+import { settledWords, standingOf, taskClosed } from './pm-standing'
+import { type ReportCause, reportHealth, startReporting } from './pm-update'
 import conductor from './conductor'
 import {
   conductorLoop,
@@ -73,6 +76,7 @@ export { DiagnosisNeeded, diagnosisNeededOf } from './pm-nonconvergence'
 export const missionEventTypes = [
   'mission.status_changed',
   'mission.lead_changed',
+  'mission.target_date_changed',
   'mission.vision_changed',
   'mission.completed',
   'mission.gate_ready',
@@ -1063,8 +1067,9 @@ const catchUpQuestion = (missionId: string, question: CaughtUpQuestion) =>
   })
 
 /**
- * Follows a partial Run of the Mission, which the PM never leaves unhandled: a Child Run it leaves to its parent; a
- * Build's or Conductor's open ChangeRequest it starts a Conductor on once per Task; about anything else, it asks a person.
+ * Follows a partial Run of the Mission, which the PM never leaves unhandled: a Child Run it leaves to its parent; one
+ * whose Task is Done or canceled needs nothing; a Build's or Conductor's open ChangeRequest it starts a Conductor on once
+ * per Task; about anything else, it asks a person.
  */
 const followPartialRun = (missionId: string, event: RecordedEvent, actedOn: Set<string>, asked: Asked) =>
   Effect.gen(function* () {
@@ -1122,8 +1127,27 @@ const followPartialRun = (missionId: string, event: RecordedEvent, actedOn: Set<
         fact: { kind: 'left_to_parent', ...aboutStalled(stalled), parentRunId }
       })
 
+    const standing = yield* standingOf(`standing_partial:${key}`, {
+      runId,
+      attempt,
+      failedAt: at,
+      missionId,
+      askedAs: `ask_partial:${key}`,
+      actedAs: [`asked_partial:${key}`]
+    })
+
+    const notNeeded = action(`not_needed_partial:${key}`, {
+      v: 1,
+      at,
+      kind: 'not_needed',
+      subject: { type: 'run', id: runId },
+      fact: { kind: 'not_needed', ...aboutStalled(stalled), cause: settledCause(standing) }
+    })
+
     if (!isBuild && !isConductor)
-      return yield* ask(`The PM starts nothing of its own after a partial ${what}`, { kind: 'not-automatic' })
+      return yield* taskClosed(standing)
+        ? notNeeded
+        : ask(`The PM starts nothing of its own after a partial ${what}`, { kind: 'not-automatic' })
 
     const actedBefore =
       pmConductor ||
@@ -1133,22 +1157,7 @@ const followPartialRun = (missionId: string, event: RecordedEvent, actedOn: Set<
 
     if (taskId !== undefined) actedOn.add(taskId)
 
-    const standing = yield* standingOf(`standing_partial:${key}`, {
-      runId,
-      attempt,
-      failedAt: at,
-      missionId,
-      askedAs: `ask_partial:${key}`
-    })
-
-    if (!standing.needed)
-      return yield* action(`not_needed_partial:${key}`, {
-        v: 1,
-        at,
-        kind: 'not_needed',
-        subject: { type: 'run', id: runId },
-        fact: { kind: 'not_needed', ...aboutStalled(stalled), cause: settledCause(standing) }
-      })
+    if (!standing.needed) return yield* notNeeded
 
     if (actedBefore) return yield* ask('It ended partial again after the PM acted on it', { kind: 'again' })
 
@@ -1315,6 +1324,11 @@ const readAnswerPrompt = (stalled: Stalled, answer: string) =>
     ].join('\n')
   ].join('\n\n')
 
+/** The actions the PM journals on a person's answer about stalled work, at least one for each answer it followed. */
+const answerOutcomes = ['finding', 'parked', 'conductor_started', 'retried', 'handed_on'] as const
+
+type AnswerOutcome = (typeof answerOutcomes)[number]
+
 /**
  * Carries out a person's answer to the PM's Question about stalled work, on the turn its `question.settled` is read:
  * parks the Task in Backlog with a finding, starts a Conductor, starts the Run again, or hands the Task on to diagnosis,
@@ -1343,7 +1357,7 @@ const followAnswer = (event: RecordedEvent, asked: Asked) =>
 
     const cause: PmCause = { kind: 'answer', questionId }
 
-    const journal = (fact: PmFact, { kind = fact.kind, reason }: { kind?: string; reason?: string } = {}) =>
+    const journal = (kind: AnswerOutcome, fact: PmFact, reason?: string) =>
       action(`${kind}:${questionId}`, {
         v: 1,
         at,
@@ -1366,7 +1380,6 @@ const followAnswer = (event: RecordedEvent, asked: Asked) =>
       Effect.gen(function* () {
         const outcome = 'not-carried-out'
         const detail = clipped(why)
-        const said = reason === undefined ? undefined : { reason }
 
         const standing = yield* standingOf(`standing:${questionId}`, {
           runId,
@@ -1377,9 +1390,9 @@ const followAnswer = (event: RecordedEvent, asked: Asked) =>
 
         // The person already took this failure up, so only a settled Task or later Run spares asking again.
         if (!standing.needed && standing.why !== 'before_version')
-          return yield* journal(finding({ outcome, detail, settled: settledCause(standing) }), said)
+          return yield* journal('finding', finding({ outcome, detail, settled: settledCause(standing) }), reason)
 
-        yield* journal(finding({ outcome, detail }), said)
+        yield* journal('finding', finding({ outcome, detail }), reason)
         yield* askAboutStalled(
           { ...stalled, key: `${stalled.key}:again` },
           `The PM could not carry out the answer "${firstSentence(answer)}": ${why}`,
@@ -1387,6 +1400,17 @@ const followAnswer = (event: RecordedEvent, asked: Asked) =>
           asked
         )
       })
+
+    const standingNow = yield* standingOf(`standing_answer:${questionId}`, {
+      runId,
+      attempt: stalled.attempt,
+      failedAt: stalled.at,
+      missionId,
+      actedAs: answerOutcomes.map(kind => `${kind}:${questionId}`)
+    })
+
+    if (taskClosed(standingNow))
+      return yield* journal('finding', finding({ outcome: 'not-carried-out', settled: settledCause(standingNow) }))
 
     const reading = yield* pm(`read_answer:${questionId}`, {
       prompt: readAnswerPrompt(stalled, answer),
@@ -1418,12 +1442,12 @@ const followAnswer = (event: RecordedEvent, asked: Asked) =>
           const { code, reason } = parked.refused
 
           return code === 'task_closed'
-            ? yield* journal(finding({ outcome: 'already-closed', detail: clipped(reason) }))
+            ? yield* journal('finding', finding({ outcome: 'already-closed', detail: clipped(reason) }))
             : yield* notCarriedOut(`Kitman refused to park it: ${reason}`)
         }
 
-        yield* journal(movedFact(parked, cause), { kind: 'parked' })
-        yield* journal(finding({ outcome: 'parked' }))
+        yield* journal('parked', movedFact(parked, cause))
+        yield* journal('finding', finding({ outcome: 'parked' }))
 
         return
       }
@@ -1448,17 +1472,14 @@ const followAnswer = (event: RecordedEvent, asked: Asked) =>
 
         if ('refused' in started) return yield* notCarriedOut(`Kitman refused its Conductor: ${started.refused}`)
 
-        return yield* journal(
-          {
-            kind: 'run_started',
-            ...aboutStalled(stalled),
-            startedRunId: started.runId,
-            loop: conductorLoop.id,
-            changeRequestId,
-            cause
-          },
-          { kind: 'conductor_started' }
-        )
+        return yield* journal('conductor_started', {
+          kind: 'run_started',
+          ...aboutStalled(stalled),
+          startedRunId: started.runId,
+          loop: conductorLoop.id,
+          changeRequestId,
+          cause
+        })
       }
 
       case 'again': {
@@ -1471,13 +1492,13 @@ const followAnswer = (event: RecordedEvent, asked: Asked) =>
 
         if (refused !== undefined) return yield* notCarriedOut(`Kitman refused its retry: ${refused}`)
 
-        return yield* journal({ kind: 'retried', ...aboutStalled(stalled), cause })
+        return yield* journal('retried', { kind: 'retried', ...aboutStalled(stalled), cause })
       }
 
       case 'hand_on': {
         const stuck = stuckOf({ ...stalled, key: `handed_on:${questionId}`, at })
 
-        yield* journal({ kind: 'handed_on', to: 'diagnosis', ...aboutRun(stalled), cause })
+        yield* journal('handed_on', { kind: 'handed_on', to: 'diagnosis', ...aboutRun(stalled), cause })
 
         if (stuck !== undefined) yield* diagnose(stuck, asked)
 
@@ -1686,7 +1707,9 @@ const decodeDeployFinished = Schema.decodeUnknownOption(DeployFinished)
 /**
  * One Mission under a PM, as a Child Run of its PM Loop Run: it reads its Mission's Events, journals what it does
  * about them, and ends once it has handled `mission.completed`. A Run of the Mission Kitman reports idle it recovers
- * once, and hands on to diagnosis when it goes idle again. Pausing the Mission pauses it, with the Events it has not
+ * once, and hands on to diagnosis when it goes idle again. It drafts a Mission Update once the Mission's health, after an
+ * Event or by time alone, is no longer the one it last reported, a Milestone closes, or the Mission completes. It asks
+ * the lead once about each target date its forecast passes. Pausing the Mission pauses it, with the Events it has not
  * read yet left for when it resumes.
  */
 export default defineLoop({
@@ -1701,9 +1724,9 @@ export default defineLoop({
   },
   input: Input,
   output: Output,
-  agents: { pm: 'pm' },
+  agents: { pm: 'pm', writer: 'writer' },
   checkout: 'none',
-  capabilities: ['agent_work', 'ask', 'call'],
+  capabilities: ['agent_work', 'ask', 'call', 'read_mission', 'draft_update'],
   lends: [...new Set([...capabilitiesOf(conductor), ...capabilitiesOf(land), ...capabilitiesOf(build)])],
   run: input =>
     Effect.gen(function* () {
@@ -1841,32 +1864,43 @@ export default defineLoop({
           }
         })
 
-      for (let round = 1; ; round++) {
-        yield* releaseUnblocked(missionId, round, refusal)
+      let standing = yield* missionStanding('standing:start', missionId)
+      // Answered while no PM Run was there to carry it out.
+      const { unappliedMove } = standing
 
-        const read = yield* nextEvents(`events:${round}`, {
-          types: missionEventTypes,
-          correlate: { missionId },
-          after,
-          steered: true
+      if (unappliedMove !== undefined) {
+        yield* applyMove(missionId, unappliedMove, standing.at)
+        standing = yield* missionStanding('standing:moved', missionId)
+      }
+
+      const reporting = startReporting(standing)
+      const askedDeadlines: AskedDeadlines = new Set()
+
+      const followHealth = (key: string, cause: ReportCause) =>
+        Effect.gen(function* () {
+          const standing = yield* missionStanding(`standing:${key}`, missionId)
+
+          yield* reportHealth(key, missionId, standing, cause, reporting)
+
+          if (cause._tag === 'Time' || cause.event.type !== 'mission.completed')
+            yield* askAboutDeadline(missionId, standing, askedDeadlines)
         })
 
-        after = read.cursor
-
-        // First, so its agent Step is the next one, which a queued steer goes to.
-        if (read.steered === true) yield* steeredTurn(round, [missionId], { type: 'mission', id: missionId }, decided)
-
-        for (const event of read.events) {
+      const handleEvent = (event: RecordedEvent) =>
+        Effect.gen(function* () {
           if (event.type === 'run.idle') {
             yield* recoverIdle(missionId, event, asked)
-            continue
+
+            return
           }
 
           // Its own Question's answer is journaled by what the PM does on it.
           if (event.type === questionSettledEvent) {
             yield* followAnswer(event, asked)
             yield* followReleaseAnswer(event)
-            continue
+            yield* followDeadlineAnswer(missionId, event, unappliedMove)
+
+            return
           }
 
           yield* classifyEvent(event)
@@ -1876,7 +1910,7 @@ export default defineLoop({
             releasesInHand.has(text(event.data.runId) ?? '') &&
             (event.type === 'run.failed' || event.type === 'run.partial')
           )
-            continue
+            return
 
           if (event.type === 'run.failed' && !followed.has(failureKey(event.data))) {
             followed.add(failureKey(event.data))
@@ -1904,6 +1938,30 @@ export default defineLoop({
               branch._tag === 'Done' ? branch.round : undefined,
               event.occurredAt
             )
+        })
+
+      for (let round = 1; ; round++) {
+        yield* releaseUnblocked(missionId, round, refusal)
+
+        const read = yield* nextEvents(`events:${round}`, {
+          types: missionEventTypes,
+          correlate: { missionId },
+          after,
+          ...(reporting.until === undefined ? undefined : { until: reporting.until }),
+          steered: true
+        })
+
+        after = read.cursor
+
+        // First, so its agent Step is the next one, which a queued steer goes to.
+        if (read.steered === true) yield* steeredTurn(round, [missionId], { type: 'mission', id: missionId }, decided)
+
+        if (read.events.length === 0 && read.steered !== true && reporting.until !== undefined)
+          yield* followHealth(`time:${round}:${reporting.until}`, { _tag: 'Time', due: reporting.until })
+
+        for (const event of read.events) {
+          yield* handleEvent(event)
+          yield* followHealth(`${event.sequence}:${event.type}`, { _tag: 'Event', event })
 
           if (event.type === 'mission.completed')
             return { missionId, status: 'completed' as const, reason: 'Its Mission completed' }

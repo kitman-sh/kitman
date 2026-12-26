@@ -1,5 +1,29 @@
 import { describe, expect, it } from 'vitest'
-import { previousPrereleaseTag, previousFullTag, tagVersion, versionContains } from './release'
+import { previousPrereleaseTag, previousFullTag, releasedBefore, tagVersion, versionContains } from './release'
+
+describe('releasedBefore', () => {
+  const [monday, tuesday] = [new Date('2026-12-21T00:00:00Z'), new Date('2026-12-22T00:00:00Z')]
+
+  it('goes by version, whichever was published first, as a patch of an older line is', () => {
+    const patch = { tag: 'v1.2.5', publishedAt: tuesday }
+    const minor = { tag: '1.3.0', publishedAt: monday }
+
+    expect(releasedBefore(patch, minor)).toBe(true)
+    expect(releasedBefore(minor, patch)).toBe(false)
+    expect(releasedBefore({ tag: '1.3.0-rc.1', publishedAt: tuesday }, minor)).toBe(true)
+    expect(releasedBefore(minor, minor)).toBe(false)
+  })
+
+  it('goes by when each was published where the versions do not compare', () => {
+    for (const [first, last] of [
+      ['nightly-b', 'nightly-a'],
+      ['api-2.0.0', 'web-1.0.0']
+    ] as const) {
+      expect(releasedBefore({ tag: first, publishedAt: monday }, { tag: last, publishedAt: tuesday })).toBe(true)
+      expect(releasedBefore({ tag: last, publishedAt: tuesday }, { tag: first, publishedAt: monday })).toBe(false)
+    }
+  })
+})
 
 describe('versionContains', () => {
   it("holds for the tag's Release and later ones, never an earlier one or one that is not semver", () => {

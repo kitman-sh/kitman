@@ -131,6 +131,7 @@ const request = (overrides: Partial<AgentBackendRequest> = {}): AgentBackendRequ
     preflight: () => Effect.void
   },
   sandbox: { backend: 'host', policy: { ...runnerAgentSandboxPolicy(), environment: { GIT_AUTHOR_NAME: 'Kitman' } } },
+  checkHosts: ['github.com'],
   settled: acceptedAtTurnEnd,
   executionTimeoutMs: 60_000,
   ...overrides
@@ -275,10 +276,17 @@ const callsTo = (core: FakeCore, method: string) =>
 
 const launched = (core: FakeCore) => callsTo(core, 'terminal.run')[0] ?? {}
 
-const launchedArgv = (core: FakeCore) => {
+const terminalArgv = (core: FakeCore) => {
   const argv = launched(core).argv
 
   return Array.isArray(argv) ? argv.map(String) : []
+}
+
+/** The launched argv, inside the wrapper that gives the Step a herdr-core of its own. */
+const launchedArgv = (core: FakeCore) => {
+  const argv = terminalArgv(core)
+
+  return argv[0] === 'env' && argv[1]?.startsWith('HC_SESSION=') === true ? argv.slice(3) : argv
 }
 
 const environmentWrapped = (argv: readonly string[]) =>
@@ -315,7 +323,6 @@ const runnerEnv = (name: string) => process.env[name]
 
 /** This process's whole environment, as the Runner reads it. */
 const runnerEnvironment = (): Record<string, string> =>
-  // oxlint-disable-next-line effecttsgo/process-env -- as above
   Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined))
 
 /** The variables a host can be signed in to Claude by, as Claude Code's login secrets name them. */
@@ -2066,6 +2073,35 @@ describe('herdr-core Agent Backend', () => {
     })
   )
 
+  it.live.each(['host', 'srt', 'docker'] as const)(
+    'sets the Step’s own herdr-core session in its command on %s, as the core sets its own in the terminal',
+    backend =>
+      Effect.gen(function* () {
+        const core = fakeCore()
+        const { containers } = fakeContainers()
+
+        yield* execute(
+          core,
+          withLaunch(
+            { brief: { ...brief, harness: 'claude' } },
+            { sandbox: { backend, policy: srtPolicy({ hosts: ['kitman.test'] }) } }
+          ),
+          containers
+        )
+
+        const [command, session, socket] = terminalArgv(core)
+
+        expect(command).toBe('env')
+        expect(session).toMatch(/^HC_SESSION=kitman-step-[0-9a-f]{8}-[0-9a-f]{12}$/u)
+        expect(socket).toBe('HC_SOCKET=')
+
+        if (backend === 'srt') expect(keptNames(core)).toEqual(expect.arrayContaining(['HC_SESSION', 'HC_SOCKET']))
+
+        if (backend === 'docker')
+          expect(launchedArgv(core)).toEqual(expect.arrayContaining(['HC_SESSION', 'HC_SOCKET']))
+      })
+  )
+
   it.live('starts the fresh pane in a scope of its own', () =>
     Effect.gen(function* () {
       const core = fakeCore()
@@ -2544,6 +2580,7 @@ describe('herdr-core Agent Backend in docker', () => {
             attemptId: 'attempt-1',
             workspace: '/runner/worktree/task-1',
             sandboxed: true,
+            hosts: ['github.com'],
             blockedHosts: [],
             projectPlatform: 'macos'
           }
@@ -2597,7 +2634,13 @@ describe('herdr-core Agent Backend in docker', () => {
         target: '/kitman/verify'
       })
       expect(queue.grants).toEqual([
-        { attemptId: 'attempt-1', workspace: '/runner/worktree/task-1', sandboxed: true, blockedHosts: [] }
+        {
+          attemptId: 'attempt-1',
+          workspace: '/runner/worktree/task-1',
+          sandboxed: true,
+          hosts: ['github.com'],
+          blockedHosts: []
+        }
       ])
       expect(queue.revoked()).toEqual(['attempt-token-1'])
     })
@@ -2820,15 +2863,26 @@ describe('herdr-core Agent Backend in docker', () => {
     })
   )
 
-  it.live('gives an Agent with an open network normal egress', () =>
+  it.live("sends an Agent with an open network through the proxy, which keeps it off the Runner's machine", () =>
     Effect.gen(function* () {
       const docker = fakeContainers()
 
-      yield* execute(fakeCore(), dockerRequest('open'), docker.containers)
+      yield* execute(
+        fakeCore(),
+        request({
+          sharedRunner: true,
+          sandbox: { backend: 'docker', policy: { ...srtPolicy('open'), runnerHosts: ['kitman.test:443'] } }
+        }),
+        docker.containers
+      )
 
-      expect(runs(docker.calls)).toHaveLength(1)
-      expect(runs(docker.calls)[0]?.network).toBeUndefined()
-      expect(runs(docker.calls)[0]?.env).not.toHaveProperty('HTTPS_PROXY')
+      const [proxy, agent] = runs(docker.calls)
+
+      expect(proxy?.command.slice(2)).toEqual(['*', '', expect.stringContaining('127.0.0.1'), 'kitman.test:443'])
+      expect(agent).toMatchObject({
+        network: 'kitman-agent-net-attempt-1',
+        env: { HTTPS_PROXY: 'http://kitman-egress:3128' }
+      })
     })
   )
 
@@ -2850,7 +2904,7 @@ describe('herdr-core Agent Backend in docker', () => {
 
       const [proxy, agent] = runs(docker.calls)
 
-      expect(proxy?.command.slice(-2)).toEqual(['*', 'evil.example,*.wide.example'])
+      expect(proxy?.command.slice(2, 4)).toEqual(['*', 'evil.example,*.wide.example'])
       expect(agent).toMatchObject({
         network: 'kitman-agent-net-attempt-1',
         env: { HTTPS_PROXY: 'http://kitman-egress:3128' }

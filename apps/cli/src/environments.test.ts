@@ -1,114 +1,122 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { expect } from '@effect/vitest'
 import { runCommand } from '@kitman/agent-runtime/command'
+import { cgroupCpuTime } from '@kitman/agent-runtime/check-stall'
+import { checkedOrigin, checkedWork } from '@kitman/agent-runtime/checked-origin.test-support'
+import { startDockerSecretProxy } from '@kitman/agent-runtime/docker-secret-proxy'
+import { egressControl } from '@kitman/agent-runtime/egress/control'
+import { startEgress } from '@kitman/agent-runtime/egress/egress'
+import { egressFilesIn } from '@kitman/agent-runtime/egress/egress-files'
+import { VmId } from '@kitman/agent-runtime/egress/policy'
+import type { Refusal } from '@kitman/agent-runtime/egress/refusal'
 import { Engine, EnvironmentImage, GiB } from '@kitman/agent-runtime/environment/engine'
-import { type EngineFiles, engineFilesIn } from '@kitman/agent-runtime/environment/engine-files'
-import { engineAnswers } from '@kitman/agent-runtime/environment/engine-health'
-import { engineLayer } from '@kitman/agent-runtime/environment/engine-http'
-import { installEngineVersion } from '@kitman/agent-runtime/environment/engine-install'
+import { type EngineFiles, engineProgram } from '@kitman/agent-runtime/environment/engine-files'
+import { closedNetwork, engineLayer } from '@kitman/agent-runtime/environment/engine-http'
 import { pinnedEngine } from '@kitman/agent-runtime/environment/engine-release'
 import { defaultEnvironmentImage, environmentImageArchive } from '@kitman/agent-runtime/environment/environment-image'
 import { type EnvironmentSize, SizeReports } from '@kitman/agent-runtime/environment/environment-sizes'
 import { measuredEngine } from '@kitman/agent-runtime/environment/measured-engine'
+import { reportedSize } from '@kitman/agent-runtime/environment/reported-size'
 import {
   EngineUnderTest,
   engineSuite,
   readCommandOutput
 } from '@kitman/agent-runtime/environment/engine-suite.test-support'
+import { pinnedHarnesses } from '@kitman/agent-runtime/environment/harness-releases'
+import { makeHarnesses } from '@kitman/agent-runtime/environment/harnesses'
 import { environmentObstacle } from '@kitman/agent-runtime/environment/environment-obstacle.test-support'
+import { listening, portOf } from '@kitman/agent-runtime/half-close.test-support'
+import { resolvesKit, unlinkedWorkspace, unlinkOnce } from '@kitman/agent-runtime/unlinked-workspace.test-support'
 import { kvmDevice, makeVmHost } from '@kitman/agent-runtime/kvm-host'
+import { parseSecretRefusals, secretRefusalLog, writeSecretRegistry } from '@kitman/agent-runtime/secret-proxy'
+import { defaultRunnerSettings, type PinnedHarnessId, PinnedHarnessIds, type ReportedSize } from '@kitman/core'
 import * as Config from 'effect/Config'
+import * as Console from 'effect/Console'
 import * as Context from 'effect/Context'
 import * as Duration from 'effect/Duration'
-import * as SecureRandom from 'effect/crypto/SecureRandom'
 import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Schedule from 'effect/Schedule'
+import * as Schema from 'effect/Schema'
+import * as SecureRandom from 'effect/crypto/SecureRandom'
+import * as FetchHttpClient from 'effect/http/FetchHttpClient'
 import { createSocket } from 'node:dgram'
-import { deciderAnswer, egressDecider } from './egress-decider.test-support'
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- a server of the test's own, outside any Effect
+import { createServer as createHttpServer } from 'node:http'
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- the upstream is a real TLS server
+import { createServer as createHttpsServer } from 'node:https'
+import {
+  buildCommands,
+  buildLeak,
+  buildWith,
+  findInImage,
+  hostBehindTestCa,
+  prepareBuilds,
+  removePlugin
+} from './docker-build.test-support'
+import { checkOutInside, copyIn } from './checkout.test-support'
+import { killDocker, verifyingOn } from './checks-in-vm.test-support'
+import { deciderAnswer, egressDecider, egressDeciderTo } from './egress-decider.test-support'
+import { downloads } from './engine-downloads.test-support'
+import { engineService, systemctl } from './engine-service.test-support'
 import { CliError } from './errors'
+import { fakeModelServer } from './fake-model-server.test-support'
+import { fakeLoginFile, fakeSignIn } from './fake-sign-in.test-support'
+import { type HarnessUnderTest, harnessesUnderTest, keptDownloads } from './harnesses.test-support'
 import { type EgressBinding, mediatedMachines } from './mediated-machines.test-support'
-import { engineUnit, freePort } from './runner-engine'
+import { herdrCoreProgram, ownHerdrCore } from './own-herdr-core.test-support'
+import { inOwnNetwork, ownNetworkObstacle, ownNetworkScript } from './own-network.test-support'
+import { freePort } from './runner-engine'
+import { harnessVersionFromFlag, previousHarnessesAfter } from './runner-settings'
+import { secretProxyDecider } from './secret-proxy-decider.test-support'
 
 /** From a mirror of Docker Hub, which refuses many pulls. */
 const images = {
   alpine: EnvironmentImage.make(
     'mirror.gcr.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f'
   ),
+  /** The linux/arm64 image of `alpine`. */
+  alpineArm64: EnvironmentImage.make(
+    'mirror.gcr.io/library/alpine:3.22@sha256:e233f2058b0628266762f745a2c17e623b418e0090f47d223909d1f9a7d4367e'
+  ),
   docker: EnvironmentImage.make(
     'mirror.gcr.io/library/docker:28-dind@sha256:2a232a42256f70d78e3cc5d2b5d6b3276710a0de0596c145f627ecfae90282ac'
+  ),
+  /** Registers QEMU for other architectures; the one .github/workflows/images.yml builds with. */
+  binfmt: EnvironmentImage.make(
+    'mirror.gcr.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0'
   )
 }
 
-const systemctl = (...args: readonly string[]) => runCommand('systemctl', ['--user', ...args])
+const systemdVersion = Effect.map(systemctl('--version'), said => Number(/^systemd (\d+)/u.exec(said)?.[1]))
 
 const obstacle = await Effect.runPromise(environmentObstacle().pipe(Effect.provide(BunServices.layer)))
 
-/** Why this machine cannot build Kitman's Environment image, if it cannot. */
-const buildObstacle =
+/** Why this machine cannot build or save an image, if it cannot. */
+const dockerObstacle =
   obstacle ??
   (await Effect.runPromise(
     runCommand('docker', ['info']).pipe(
       Effect.as(undefined),
-      Effect.orElseSucceed(() => 'no Docker answers to build the image with'),
+      Effect.orElseSucceed(() => 'no Docker answers to make the image with'),
       Effect.provide(BunServices.layer)
     )
   ))
 
-/** The pinned Engine run as the service `kitman runner engine install` writes, for these tests alone. */
-const engineService = Effect.gen(function* () {
-  const fs = yield* FileSystem.FileSystem
+const terminalObstacle =
+  obstacle ??
+  (await Effect.runPromise(
+    herdrCoreProgram.pipe(
+      Effect.as(undefined),
+      Effect.catch(({ message }) => Effect.succeed(message))
+    )
+  ))
 
-  const cache = yield* Config.String('XDG_CACHE_HOME').pipe(
-    Config.orElse(() => Config.map(Config.String('HOME'), home => `${home}/.cache`))
-  )
-
-  const runtime = yield* Config.String('XDG_RUNTIME_DIR')
-  const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kenv-' })
-
-  // The download is kept between runs, apart from any archive with another hash; its machines and images are not.
-  const files = {
-    ...engineFilesIn(directory),
-    versions: `${cache}/kitman-test-environments/${pinnedEngine.archives[process.arch]?.sha256}`
-  }
-
-  const runnerId = `test-${SecureRandom.uuidV4Unsafe().slice(0, 8)}`
-
-  const unit = `kitman-engine-${runnerId}.service`
-  // Units here are gone after a reboot, should the tests be killed before they remove it.
-  const units = `${runtime}/systemd/user`
-
-  yield* installEngineVersion(files)
-  yield* fs.makeDirectory(files.images)
-  yield* fs.makeDirectory(units, { recursive: true })
-
-  yield* Effect.acquireRelease(
-    Effect.gen(function* () {
-      const port = yield* freePort(runnerId)
-      yield* fs.writeFileString(
-        `${units}/${unit}`,
-        engineUnit({ runnerId, files, version: pinnedEngine.version, port })
-      )
-      yield* systemctl('daemon-reload')
-      yield* systemctl('start', unit)
-    }),
-    () =>
-      Effect.gen(function* () {
-        yield* Effect.ignore(systemctl('stop', unit))
-        // Its Environments outlive it; with none left, systemd refuses this.
-        yield* Effect.ignore(systemctl('kill', '--signal=SIGKILL', unit))
-        yield* Effect.ignore(fs.remove(`${units}/${unit}`, { force: true }))
-        yield* Effect.ignore(systemctl('daemon-reload'))
-      })
-  )
-
-  if (!(yield* engineAnswers(files.socket, pinnedEngine.version, '30 seconds')))
-    return yield* new CliError({ message: `${unit} does not answer on ${files.socket}` })
-
-  return { files, unit }
-})
+const lookupObstacle =
+  dockerObstacle ?? (await Effect.runPromise(ownNetworkObstacle.pipe(Effect.provide(BunServices.layer))))
 
 /** smolvm's own API on the Engine under test. */
 class Machines extends Context.Service<Machines, ReturnType<typeof mediatedMachines>>()('Machines') {}
@@ -119,7 +127,7 @@ class EngineFilesUnderTest extends Context.Service<EngineFilesUnderTest, EngineF
 const realEngine = Layer.unwrap(
   Effect.gen(function* () {
     const services = yield* Effect.context<BunServices.BunServices>()
-    const { files, unit } = yield* engineService
+    const { files, unit } = yield* engineService()
     const machines = mediatedMachines(files.socket)
 
     return Layer.mergeAll(
@@ -140,11 +148,126 @@ const realEngine = Layer.unwrap(
   })
 ).pipe(Layer.provide(BunServices.layer))
 
+/** Kitman's own Environment image, built here once for the Engine under test. */
+const kitmanImage = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
+  const files = yield* EngineFilesUnderTest
+  const archive = environmentImageArchive(files)
+
+  if (!(yield* fs.exists(archive)))
+    yield* runCommand(`${import.meta.dirname}/../../../scripts/platform-images.sh`, ['archive', archive], {
+      timeout: '10 minutes'
+    })
+
+  return yield* defaultEnvironmentImage(files)
+})
+
+/** The Harnesses of a Runner on the Engine under test, and its `kitman`, built here once as for any checkout. */
+const runnerHarnesses = Effect.fnUntraced(function* (
+  previous: Effect.Effect<readonly PinnedHarnessId[]> = Effect.succeed([])
+) {
+  const fs = yield* FileSystem.FileSystem
+  const directory = (yield* EngineFilesUnderTest).harnesses
+  const kitman = `${directory}/kitman-build`
+  const root = `${import.meta.dirname}/../../..`
+
+  if (!(yield* fs.exists(kitman)))
+    yield* runCommand(
+      'bun',
+      [`${root}/scripts/compile-kitman.ts`, `${root}/apps/cli/src/index.ts`, `bun-linux-${process.arch}`, kitman],
+      { timeout: '10 minutes' }
+    )
+
+  const { forEnvironment } = yield* makeHarnesses({ directory, previous })
+  const fetch = yield* keptDownloads(`${yield* downloads}/harnesses`)
+
+  return (harnesses: readonly PinnedHarnessId[]) =>
+    forEnvironment(harnesses).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch))
+})
+
+type EnvironmentHarnesses = Effect.Success<ReturnType<Effect.Success<ReturnType<typeof runnerHarnesses>>>>
+
+/** What a shell script prints in a started Environment of `image` with `given` mounted, and how it exits. */
+const environmentWith = Effect.fnUntraced(function* (
+  image: EnvironmentImage,
+  { env, mounts }: Pick<EnvironmentHarnesses, 'env' | 'mounts'>
+) {
+  const engine = yield* Engine
+
+  const { id } = yield* Effect.acquireRelease(
+    engine.create({
+      runnerId: 'runner-1',
+      work: { kind: 'other' },
+      image,
+      cpus: 2,
+      memory: GiB.make(2),
+      env,
+      mounts
+    }),
+    environment => Effect.orDie(engine.remove(environment.id))
+  )
+
+  yield* engine.start(id)
+
+  return (script: string) =>
+    Effect.flatMap(engine.run(id, { command: ['sh', '-c', script] }), command => readCommandOutput(command))
+})
+
+/** Tries to change `file` of the mount at `target` as root, and prints each way that worked. */
+const changes = (target: string, file: string) => `[ "$(id -u)" = 0 ] || echo not root
+for attempt in 'touch ${target}/new' 'mkdir ${target}/new' 'rm -f ${file}' 'echo changed >${file}' 'chmod 777 ${file}' 'mv ${file} ${file}.old'; do
+  if sh -c "$attempt" 2>/dev/null; then echo "$attempt"; fi
+done`
+
+/** Starts OpenCode's terminal, as only that looks for updates, and prints what it logs about them. */
+const updateCheckOf = (opencode: string | undefined) => `mkdir -p ~/.config/opencode
+echo '{"update":"auto"}' >~/.config/opencode/opencode.json
+timeout 90 script -qec '${opencode} --standalone' /dev/null </dev/null >/dev/null 2>&1 &
+i=0
+until grep -h 'update check' ~/.local/share/opencode/log/opencode.log 2>/dev/null; do i=$((i + 1)); [ $i -lt 60 ] || exit 9; sleep 1; done`
+
 /** Waits for the image's own Docker, makes an image from files the Environment has, and runs it on Docker's network. */
 const dockerRun = `i=0
 until docker info >/dev/null 2>&1; do i=$((i + 1)); [ $i -lt 60 ] || exit 9; sleep 1; done
 tar -C / -c bin/busybox lib | docker import - local >/dev/null
 docker run --rm local /bin/busybox sh -c 'echo hello from $(/bin/busybox hostname -i | /bin/busybox cut -d. -f1)'`
+
+/** A shell in an Environment of Kitman's own image whose Docker has `alpine`, `arm64` and `binfmt`, as it reaches no registry. */
+const environmentWithArm64Image = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
+  const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-arm64-' })
+  const loaded = { alpine: images.alpine, arm64: images.alpineArm64, binfmt: images.binfmt }
+
+  for (const [name, image] of Object.entries(loaded)) {
+    yield* runCommand('docker', ['pull', '--quiet', image])
+    yield* runCommand('docker', ['save', '--output', `${directory}/${name}.tar`, image])
+  }
+
+  const target = '/mnt/images'
+  const shell = yield* environmentWith(yield* kitmanImage, { env: {}, mounts: [{ source: directory, target }] })
+
+  // An image saved by its digest has no name.
+  const load = Object.keys(loaded).map(
+    name => `docker tag "$(docker load -qi ${target}/${name}.tar | sed 's/^Loaded image[^:]*: //')" ${name}`
+  )
+
+  yield* shell(['set -e', ...load].join('\n')).pipe(
+    Effect.filterOrFail(
+      ({ exit }) => exit !== undefined && 'exitCode' in exit && exit.exitCode === 0,
+      ({ output }) => new CliError({ message: `the images were not loaded: ${output}` })
+    )
+  )
+
+  return shell
+})
+
+/** Mounts binfmt_misc in the Environment itself: what is registered in a container's own mount ends with the container. */
+const mountBinfmt = `docker run --rm --privileged --pid=host alpine \
+  nsenter -t 1 -m -- mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc`
+
+const registerArm64 = 'docker run --rm --privileged binfmt --install arm64'
+
+const arm64Container = 'docker run --rm --platform linux/arm64 arm64 uname -m'
 
 /** Fills a buffer of 1 GiB over and over, which keeps one core busy, for 10 seconds. */
 const takesOneGibAndOneCore = ['timeout', '10', 'dd', 'if=/dev/zero', 'of=/dev/null', 'bs=1G', 'count=1000000'] as const
@@ -184,6 +307,92 @@ const startedMachine = Effect.gen(function* () {
   return { machines, machine, pid, mediationMachineId, binding, flows }
 })
 
+const reference = 'secret://team/PLANTED_TOKEN'
+
+const planted = 'kitman-planted-value-hook-9d3c'
+
+const secretHost = 'allowed.test'
+
+const otherHost = 'other.test'
+
+/** An address nothing answers on, so only the hook can reach the upstream for the VM. */
+const dialledAddress = '192.0.2.10'
+
+/** Makes BusyBox `wget` connect well over 100 ms before it sends its ClientHello, as it can on a busy machine. */
+const delayClientHello = `mv /usr/bin/ssl_client /usr/bin/ssl_client.real
+printf '#!/bin/sh\\nsleep 0.5\\nexec /usr/bin/ssl_client.real "$@"\\n' >/usr/bin/ssl_client
+chmod +x /usr/bin/ssl_client`
+
+/** A VM behind Kitman's secret proxy, and an HTTPS server the network allows as `secretHost` and `otherHost`. */
+const machineBehindSecretProxy = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
+  const { image } = yield* EngineUnderTest
+  const machines = yield* Machines
+  const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-hook-' })
+  const key = `${directory}/key.pem`
+  const cert = `${directory}/cert.pem`
+  const names = `subjectAltName=DNS:${secretHost},DNS:${otherHost}`
+
+  const request = 'req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=kitman-test'.split(' ')
+  yield* runCommand('openssl', [...request, '-addext', names, '-keyout', key, '-out', cert])
+
+  const upstreamCA = yield* fs.readFileString(cert)
+  const received: { readonly host: string | undefined; readonly authorization: string | undefined }[] = []
+
+  const upstream = yield* listening(
+    createHttpsServer({ key: yield* fs.readFileString(key), cert: upstreamCA }, ({ headers }, response) => {
+      received.push({ host: headers.host, authorization: headers.authorization })
+      response.end('reached')
+    })
+  )
+
+  const port = yield* portOf(upstream)
+  const registryFile = `${directory}/registry.json`
+  writeSecretRegistry(registryFile, { [reference]: { value: planted, hosts: [secretHost] } })
+
+  const proxy = yield* startDockerSecretProxy({
+    registryFile,
+    socket: `${directory}/proxy.sock`,
+    network: { hosts: [`${secretHost}:${port}`, `${otherHost}:${port}`] },
+    blockedHosts: [],
+    upstreamCA,
+    // The upstream listens on this machine's loopback, which the proxy otherwise never reaches.
+    addressGuard: {
+      allowedDomains: ['127.0.0.1'],
+      resolve: (_name, _options, callback) => callback(null, [{ address: '127.0.0.1', family: 4 }])
+    }
+  })
+
+  const token = 'c'.repeat(64)
+  const { address, flows } = yield* secretProxyDecider({ proxy: proxy.socket, token })
+  const machine = yield* machines.create(image)
+  yield* machines.start(machine, { address, token, mediated: true })
+
+  // The bundle starts with the proxy's own CA; the whole of it is too long for one argument.
+  const [proxyCa] = (yield* fs.readFileString(proxy.trustBundle)).split(/(?<=-----END CERTIFICATE-----)/u)
+
+  yield* machines.shell(
+    machine,
+    `echo '${proxyCa}' >>/etc/ssl/certs/ca-certificates.crt
+echo '${dialledAddress} ${secretHost} ${otherHost}' >>/etc/hosts`
+  )
+
+  return {
+    destination: `${dialledAddress}:${port}`,
+    flows,
+    received,
+    authority: (host: string) => `${host}:${port}`,
+    /** What a request from the VM to `host` prints, with `authorization` if given. */
+    get: (host: string, authorization?: string) =>
+      machines.shell(
+        machine,
+        `wget -T 20 -qO- ${authorization === undefined ? '' : `--header 'Authorization: ${authorization}'`} https://${host}:${port}/ 2>&1 || :`
+      ),
+    delayClientHello: machines.shell(machine, delayClientHello),
+    refusals: fs.readFileString(secretRefusalLog(registryFile)).pipe(Effect.map(parseSecretRefusals))
+  }
+})
+
 /** A UDP port of this machine, and what arrives there. */
 const udpListener = Effect.gen(function* () {
   const received: string[] = []
@@ -202,6 +411,394 @@ const udpListener = Effect.gen(function* () {
 /** Runs a container from files the Environment has, as it reaches no registry. */
 const containerRun = `tar -chC / $(ldd /bin/sh | grep -o '/[^ ]*') bin/sh 2>/dev/null | docker import - local >/dev/null
 docker run --rm local /bin/sh -c 'echo hello'`
+
+/** A VM of Kitman's own image behind an Egress of its own, and a server that has both `listed.test` and `other.test`. */
+const environmentBehindEgress = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
+  const machines = yield* Machines
+
+  const upstream = yield* listening(createHttpServer((_, response) => void response.end('reached')))
+  const port = yield* portOf(upstream)
+  const lookups: string[] = []
+  const refusals: Refusal[] = []
+  const egressFiles = egressFilesIn(yield* fs.makeTempDirectoryScoped({ prefix: 'kegr-' }))
+
+  const egress = yield* startEgress({
+    files: egressFiles,
+    port: yield* freePort('egress-under-test'),
+    lookup: host =>
+      Effect.sync(() => {
+        lookups.push(host)
+
+        return ['127.0.0.1']
+      }),
+    // The server listens on this machine's loopback, which Egress otherwise never reaches.
+    addressGuard: { allowedDomains: ['127.0.0.1'] },
+    report: refusal => Effect.sync(() => void refusals.push(refusal))
+  })
+
+  const machine = yield* machines.create(yield* kitmanImage, {
+    allowedHosts: closedNetwork.allowedHosts,
+    diskVolumes: ['/var/lib/docker']
+  })
+
+  const { mediationMachineId } = yield* machines.start(machine, {
+    address: `127.0.0.1:${egress.port}`,
+    token: egress.token,
+    mediated: true
+  })
+
+  const vm = yield* Schema.decodeUnknownEffect(VmId)(mediationMachineId)
+  yield* egressControl(egressFiles.socket).setPolicy(vm, {
+    allowed: [`listed.test:${port}`],
+    blocked: [],
+    work: { kind: 'other' }
+  })
+  yield* machines.shell(machine, 'kitman-environment-ready')
+
+  return { vm, port, lookups, refusals, shell: (script: string) => machines.shell(machine, script) }
+})
+
+/** Makes the image `local`, which holds curl and what it needs, from files the Environment has. */
+const containerWithCurl = `tar -chC / $(ldd /usr/bin/curl | grep -o '/[^ ]*') usr/bin/curl 2>/dev/null | docker import - local >/dev/null`
+
+/** Where Kitman's own image looks up every name. */
+const placeholderAddress = '198.18.0.2'
+
+/** A VM of Kitman's own image with projects to build, which reaches only a host behind a certificate it does not trust. */
+const environmentWithBuilds = Effect.gen(function* () {
+  const machines = yield* Machines
+  const { port, ca, received } = yield* hostBehindTestCa
+  const { address } = yield* egressDeciderTo({ destination: `${placeholderAddress}:443`, port })
+
+  const machine = yield* machines.create(yield* kitmanImage, {
+    allowedHosts: closedNetwork.allowedHosts,
+    diskVolumes: ['/var/lib/docker'],
+    cpus: 2,
+    memoryMb: 2048
+  })
+
+  yield* machines.start(machine, { address, token: 'e'.repeat(64), mediated: true })
+  yield* machines.shell(machine, 'kitman-environment-ready')
+  yield* machines.shell(machine, prepareBuilds(ca))
+
+  return { received, shell: (script: string) => machines.shell(machine, script) }
+})
+
+/** An Engine whose VMs reach nothing but this machine, an image it has, and the names looked up outside its VMs. */
+const engineInOwnNetwork = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
+
+  const { files } = yield* engineService({
+    startedBy: directory =>
+      Effect.gen(function* () {
+        const script = `${directory}/own-network.sh`
+        yield* fs.writeFileString(script, ownNetworkScript(`${directory}/lookups`))
+
+        return inOwnNetwork(script)
+      })
+  })
+
+  const image = `${files.images}/alpine.tar`
+  yield* runCommand('docker', ['pull', '--quiet', images.alpine])
+  yield* runCommand('docker', ['save', '--output', image, images.alpine])
+
+  return {
+    machines: mediatedMachines(files.socket),
+    image,
+    lookups: Effect.map(fs.readFileString(`${files.directory}/lookups`), names => names.split('\n').filter(Boolean))
+  }
+})
+
+/** For VMs that open no TCP connection. */
+const unusedBinding: EgressBinding = { address: '127.0.0.1:9', token: 'a'.repeat(64), mediated: true }
+
+/** Keeps every processor of a VM with 4 busy, for as long as it runs. */
+const staysBusy = `for i in 1 2 3 4; do
+  (while :; do :; done) </dev/null >/dev/null 2>&1 &
+done`
+
+/** The processor weight a cgroup starts with. */
+const defaultWeight = 100
+
+/** Two busy VMs, each with 4 processors, that share 4 of this machine's, and an Engine of their own. */
+const busyMachines = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
+  // Work on every processor would hold up whatever else this machine runs, such as a Runner.
+  const { files, unit } = yield* engineService({ cpus: '0-3' })
+  const machines = mediatedMachines(files.socket)
+
+  const busy = Effect.gen(function* () {
+    const machine = yield* machines.create(images.alpine, { cpus: 4 })
+    yield* machines.start(machine, unusedBinding)
+    yield* machines.shell(machine, staysBusy)
+
+    return machine
+  })
+
+  const pidOf = (machine: string) => Effect.flatMap(machines.inspect(machine), ({ pid }) => Effect.fromNullishOr(pid))
+
+  /** Of the VM's own cgroup, which a resume replaces. */
+  const weightFile = Effect.fnUntraced(function* (machine: string) {
+    const cgroup = (yield* fs.readFileString(`/proc/${yield* pidOf(machine)}/cgroup`)).trim().replace('0::', '')
+
+    return `/sys/fs/cgroup${cgroup}/cpu.weight`
+  })
+
+  const cpuTime = (machine: string) => Effect.flatMap(pidOf(machine), pid => Effect.fromNullishOr(cgroupCpuTime(pid)))
+
+  const heavy = yield* busy
+  const light = yield* busy
+  const cpuTimes = Effect.all([cpuTime(heavy), cpuTime(light)])
+
+  return {
+    heavy,
+    light,
+    weight: (machine: string) =>
+      Effect.flatMap(weightFile(machine), file => fs.readFileString(file)).pipe(Effect.map(Number)),
+    setWeight: (machine: string, weight: number) =>
+      Effect.flatMap(weightFile(machine), file => fs.writeFileString(file, String(weight))),
+    /** The part of the processor time both VMs used in 5 seconds that went to `heavy`, printed as `when`. */
+    heavyShare: Effect.fnUntraced(function* (when: string) {
+      const [heavyBefore, lightBefore] = yield* cpuTimes
+      yield* Effect.sleep('5 seconds')
+      const [heavyAfter, lightAfter] = yield* cpuTimes
+      const used = { heavy: heavyAfter - heavyBefore, light: lightAfter - lightBefore }
+      const share = used.heavy / (used.heavy + used.light)
+      const percent = (part: number) => `${(part * 100).toFixed(1)}%`
+      yield* Console.log(`Processor shares ${when}: ${percent(share)} and ${percent(1 - share)}`)
+
+      return share
+    }),
+    restart: systemctl('restart', unit),
+    pauseAndResume: (machine: string) =>
+      Effect.andThen(machines.pause(machine), machines.resume(machine, unusedBinding))
+  }
+})
+
+/** Asks the VM's own resolver, its gateway and two public resolvers for `name`, and prints NXDOMAIN for each such answer. */
+const asksEachResolver = (name: string) =>
+  `gateway=$(ip route | awk '/^default/ { print $3 }')
+for server in "" "$gateway" 1.1.1.1 8.8.8.8; do
+  for type in a txt; do timeout 5 nslookup -type=$type ${name} $server 2>&1 | grep -o NXDOMAIN & done
+done
+wait`
+
+const modelAddress = '192.0.2.20:80'
+
+const modelKey = 'kitman-planted-model-key-5b1e'
+
+const runsTheTest = 'sh test.sh'
+
+const fixesTheTest = `sed -i s/helo/hello/ greeting.sh && ${runsTheTest}`
+
+/** Makes a repository in the home directory whose one test fails. */
+const failingRepository = `mkdir ~/repository && cd ~/repository && git init -q
+echo 'echo helo' >greeting.sh
+echo 'if [ "$(sh greeting.sh)" = hello ]; then echo greeting passed; else echo greeting failed; exit 1; fi' >test.sh
+! ${runsTheTest}`
+
+/** An Environment of Kitman's image with `harness` mounted and set up, which reaches only a fake model server. */
+const machineWithHarness = Effect.fnUntraced(function* (harness: HarnessUnderTest) {
+  const machines = yield* Machines
+
+  const { port, requests } = yield* fakeModelServer({
+    shell: harness.shell,
+    commands: [runsTheTest, fixesTheTest]
+  })
+
+  const { address } = yield* egressDeciderTo({ destination: modelAddress, port })
+  const { env, harnesses, mounts } = yield* (yield* runnerHarnesses())([harness.id])
+
+  const machine = yield* machines.create(yield* kitmanImage, {
+    allowedHosts: [],
+    cpus: 2,
+    memoryMb: 2048,
+    env,
+    mounts: mounts.map(mount => ({ ...mount, readonly: true }))
+  })
+
+  yield* machines.start(machine, { address, token: 'd'.repeat(64), mediated: true })
+
+  const { path, content } = harness.settings(`http://${modelAddress}/v1`)
+  yield* machines.shell(
+    machine,
+    `mkdir -p "$(dirname ~/${path})"
+cat >~/${path} <<'EOF'
+${content}
+EOF`
+  )
+
+  return {
+    requests,
+    shell: (script: string) => machines.shell(machine, script),
+    /** What `harness` prints when it is run with `args` in the repository, signed in with the key in its environment. */
+    run: (args: string) =>
+      machines.shell(
+        machine,
+        `cd ~/repository && OPENAI_API_KEY=${modelKey} ${harnesses[harness.id]?.program} ${args} </dev/null 2>&1`
+      )
+  }
+})
+
+const loginDirectory = '/opt/codex-login'
+
+/** Settings that send all Codex asks of its maker to `server`. */
+const signedInCodexSettings = (server: string) => `model = "fake-model"
+model_provider = "fake"
+chatgpt_base_url = "${server}/backend-api"
+
+[model_providers.fake]
+name = "Fake"
+base_url = "${server}/v1"
+wire_api = "responses"
+requires_openai_auth = true
+supports_websockets = false
+`
+
+const codexWorked = /\ndone\nexit 0\n$/u
+
+const codexSignedOut = (why: 'already used' | 'revoked') =>
+  new RegExp(`because your refresh token was ${why}\\. Please log out and sign in again\\.\nexit 1\n$`, 'u')
+
+/**
+ * Two Environments with Codex signed in to one fake login, which reach only its server. The login's file is in a
+ * directory both may write, or each has a copy of it. Each has a Codex home of its own, which links to the file.
+ */
+const environmentsWithOneLogin = Effect.fnUntraced(function* (login: 'shared' | 'copied') {
+  const fs = yield* FileSystem.FileSystem
+  const machines = yield* Machines
+  const signIn = fakeSignIn()
+  const { port } = yield* fakeModelServer({ shell: { name: 'exec_command', argument: 'cmd' }, commands: [], signIn })
+  const { address } = yield* egressDeciderTo({ destination: modelAddress, port })
+  const { env, harnesses, mounts } = yield* (yield* runnerHarnesses())(['codex'])
+  const image = yield* kitmanImage
+  const server = `http://${modelAddress}`
+
+  const directoryWithLogin = Effect.gen(function* () {
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-login-' })
+    yield* fs.writeFileString(`${directory}/auth.json`, fakeLoginFile, { mode: 0o600 })
+
+    return directory
+  })
+
+  const environmentWithLogin = Effect.fnUntraced(function* (source: string) {
+    const machine = yield* machines.create(image, {
+      allowedHosts: [],
+      cpus: 2,
+      memoryMb: 2048,
+      env: { ...env, CODEX_REFRESH_TOKEN_URL_OVERRIDE: `${server}/oauth/token` },
+      mounts: [
+        ...mounts.map(mount => ({ ...mount, readonly: true })),
+        { source, target: loginDirectory, readonly: false }
+      ]
+    })
+
+    yield* machines.start(machine, { address, token: 'e'.repeat(64), mediated: true })
+    yield* machines.shell(
+      machine,
+      `mkdir -p ~/.codex && ln -s ${loginDirectory}/auth.json ~/.codex/auth.json
+cat >~/.codex/config.toml <<'EOF'
+${signedInCodexSettings(server)}
+EOF`
+    )
+
+    return {
+      /** What Codex prints when it is given work, and then how it exits. */
+      codex: machines.shell(
+        machine,
+        `${harnesses.codex?.program} exec --skip-git-repo-check 'Say done' </dev/null 2>&1; echo "exit $?"`
+      )
+    }
+  })
+
+  const first = yield* directoryWithLogin
+  const second = login === 'shared' ? first : yield* directoryWithLogin
+
+  const { codex: codexInFirst } = yield* environmentWithLogin(first)
+  const { codex: codexInSecond } = yield* environmentWithLogin(second)
+
+  return { signIn, codexInFirst, codexInSecond }
+})
+
+/** Fills its terminal's screen with the terminal's size, and how many lines were typed with the last in capitals. */
+const fullScreenProgram = `stty -echo
+lines=0 last=
+draw() { printf '\\033[?1049h\\033[H\\033[2J[%s] %s:%s.' "$(stty size)" "$lines" "$last"; }
+trap draw WINCH
+draw
+while :; do
+  if read -r -t 1 line; then
+    lines=$((lines + 1))
+    last=$(echo "$line" | tr a-z A-Z)
+    draw
+  fi
+done`
+
+const guestHerdrCore = '/root/.local/bin/herdr-core'
+
+const smallWindow = { cols: 80, rows: 24 }
+
+/** A full-screen program in a terminal of an Environment's own herdr-core, reached from this machine's. */
+const terminalInEnvironment = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
+  const engine = yield* Engine
+  const files = yield* EngineFilesUnderTest
+
+  const { id } = yield* Effect.acquireRelease(
+    engine.create({
+      runnerId: 'runner-1',
+      work: { kind: 'other' },
+      image: images.alpine,
+      cpus: 1,
+      memory: GiB.make(1)
+    }),
+    environment => Effect.orDie(engine.remove(environment.id))
+  )
+
+  yield* engine.start(id)
+  yield* engine.writeFile(id, guestHerdrCore, yield* fs.readFile(yield* herdrCoreProgram))
+
+  // Started by a connection from outside instead, the core and its terminals would end with that connection.
+  const started = yield* engine.run(id, {
+    command: ['sh', '-c', `chmod +x ${guestHerdrCore} && ${guestHerdrCore} ls --json`]
+  })
+
+  yield* readCommandOutput(started).pipe(
+    Effect.filterOrFail(
+      ({ exit }) => exit?.exitCode === 0,
+      ({ output }) => new CliError({ message: `herdr-core did not start in the Environment: ${output}` })
+    )
+  )
+
+  const core = yield* ownHerdrCore
+  const smolvm = engineProgram(files, pinnedEngine.version)
+  yield* core.addMachine(
+    'environment',
+    `'${smolvm}' machine exec --state-dir '${files.state}' --name ${id} -i -- sh -c`
+  )
+
+  return { engine, id, core, terminal: yield* core.start('environment', ['sh', '-c', fullScreenProgram]) }
+})
+
+/** Makes a repository of 2,000 files and two commits, with a program, a link and a name with a space, reading no Git settings. */
+const generatedRepository = `export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+git init -q "$0" && cd "$0"
+commit() { git add --all && git -c user.name=Kitman -c user.email=kitman@example.invalid commit -q -m "$1"; }
+for directory in $(seq 20); do
+  mkdir "$directory"
+  for file in $(seq 100); do echo "$directory $file" >"$directory/$file.txt"; done
+done
+commit first
+echo changed >1/1.txt
+echo 'a b' >'a name.txt'
+printf '#!/bin/sh\\n' >program && chmod +x program
+ln -s 1/1.txt link
+commit second`
+
+/** Prints a checkout's commit, and one hash of each file's kind, name and content, and of which are programs. */
+const checkoutContents = `git rev-parse HEAD
+find . -name .git -prune -o ! -type d -printf '%y %p %l\\n' -type f -exec sha256sum {} + -perm -u=x -printf 'program %p\\n' | LC_ALL=C sort | sha256sum`
 
 /** What mise finds a checkout to name, of tools it could not have fetched. */
 const versionFiles = `mkdir -p /tmp/checkout && cd /tmp/checkout
@@ -228,22 +825,15 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
       "boots Kitman's own image, built here, with Docker, Git LFS and mise ready for a normal user",
       ({ skip }) =>
         Effect.gen(function* () {
-          skip(buildObstacle !== undefined, buildObstacle)
+          skip(dockerObstacle !== undefined, dockerObstacle)
 
           const engine = yield* Engine
-          const files = yield* EngineFilesUnderTest
-
-          yield* runCommand(
-            `${import.meta.dirname}/../../../scripts/platform-images.sh`,
-            ['archive', environmentImageArchive(files)],
-            { timeout: '10 minutes' }
-          )
 
           const { id } = yield* Effect.acquireRelease(
             engine.create({
               runnerId: 'runner-1',
               work: { kind: 'other' },
-              image: yield* defaultEnvironmentImage(files),
+              image: yield* kitmanImage,
               cpus: 2,
               memory: GiB.make(2)
             }),
@@ -275,6 +865,150 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
             output: 'bun 1.5.0\njq 1.8.2\nnode 26.15.1\npython 3.14.11\n',
             ...succeeds
           })
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
+    )
+
+    it.effect(
+      'brings a checkout into an Environment as its `.git` and a checkout inside, whole and with a clean `git status`',
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+
+          const fs = yield* FileSystem.FileSystem
+          const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-checkout-' })
+          yield* runCommand('bash', ['-ec', generatedRepository, directory])
+
+          const engine = yield* Engine
+
+          const { id } = yield* Effect.acquireRelease(
+            engine.create({
+              runnerId: 'runner-1',
+              work: { kind: 'other' },
+              image: yield* kitmanImage,
+              cpus: 2,
+              memory: GiB.make(2)
+            }),
+            environment => Effect.orDie(engine.remove(environment.id))
+          )
+
+          yield* engine.start(id)
+
+          const machine = { files: yield* EngineFilesUnderTest, name: id }
+          const to = '/home/kitman/project'
+
+          for (const [program = '', ...args] of [
+            copyIn(machine, { directory, entry: '.git', to }),
+            checkOutInside(machine, to)
+          ])
+            yield* runCommand(program, args)
+
+          const inside = (script: string) =>
+            Effect.flatMap(engine.run(id, { command: ['sh', '-c', script], cwd: to }), command =>
+              readCommandOutput(command)
+            )
+
+          expect(yield* inside('git status --porcelain')).toMatchObject({ output: '', exit: { exitCode: 0 } })
+          expect(yield* inside('git ls-files | wc -l')).toMatchObject({ output: '2003\n' })
+          expect(yield* inside(checkoutContents)).toMatchObject({
+            output: yield* runCommand('sh', ['-c', checkoutContents], { cwd: directory }),
+            exit: { exitCode: 0 }
+          })
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
+    )
+
+    it.effect(
+      "reaches a listed name through Egress from Kitman's own image and its containers, and no other",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+
+          const { vm, port, lookups, refusals, shell } = yield* environmentBehindEgress
+          const curl = (host: string) => `curl -sS -m 20 http://${host}:${port}/`
+          const inContainer = (host: string) => `docker run --rm local /usr/${curl(host).replace('curl', 'bin/curl')}`
+          const failed = (command: string) => `${command} 2>/dev/null || echo refused`
+
+          expect(yield* shell('getent ahosts any.test | sort -u -k1,1')).toMatch(/^198\.18\.0\.2 +STREAM any\.test\n$/u)
+          expect(yield* shell(curl('listed.test'))).toBe('reached')
+          expect(yield* shell(failed(curl('other.test')))).toBe('refused\n')
+          // Names one host and dials another's address.
+          expect(yield* shell(`${curl('listed.test')} --connect-to ::192.0.2.1:`)).toBe('reached')
+
+          yield* shell(containerWithCurl)
+          expect(yield* shell(inContainer('listed.test'))).toBe('reached')
+          expect(yield* shell(failed(inContainer('other.test')))).toBe('refused\n')
+
+          const refused = { vm, host: 'other.test', port, reason: 'not_allowed' }
+          expect(refusals).toEqual([refused, refused])
+          expect(new Set(lookups)).toEqual(new Set(['listed.test']))
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
+    )
+
+    it.effect(
+      'reaches a host behind a test certificate from a step of each Docker build command, once the Dockerfile asks for it',
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+
+          const { received, shell } = yield* environmentWithBuilds
+          const untrusted = 'curl: (60)\n'
+
+          for (const command of buildCommands) {
+            received.length = 0
+            expect([command.name, yield* shell(buildWith(command, 'silent', reference))]).toEqual([
+              command.name,
+              untrusted
+            ])
+            expect(received).toEqual([])
+
+            expect([command.name, yield* shell(buildWith(command, 'asks', reference))]).toEqual([
+              command.name,
+              'built\n'
+            ])
+            expect(received).toEqual(command.tags.map(() => `Bearer ${reference}`))
+          }
+
+          received.length = 0
+          yield* shell(removePlugin)
+
+          for (const command of buildCommands)
+            expect([command.name, yield* shell(buildWith(command, 'asks', reference))]).toEqual([
+              command.name,
+              untrusted
+            ])
+
+          expect(received).toEqual([])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
+    )
+
+    it.effect(
+      'leaves neither certificate nor reference in the layers or history of an image from each Docker build command',
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+
+          const { shell } = yield* environmentWithBuilds
+
+          for (const command of buildCommands) {
+            expect(yield* shell(buildWith(command, 'asks', reference))).toBe('built\n')
+
+            for (const tag of command.tags)
+              expect([tag, yield* shell(findInImage(`asks-${tag}`, reference))]).toEqual([tag, 'layers: answer\n'])
+          }
+
+          expect(yield* shell(buildLeak(reference))).toBe('built\n')
+          expect((yield* shell(findInImage('leaks', reference))).trim().split('\n')).toEqual([
+            'layers: answer',
+            'layers: certificate',
+            'layers: reference',
+            'metadata: certificate',
+            'metadata: reference',
+            'history: certificate',
+            'history: reference'
+          ])
         }).pipe(Effect.provide(BunServices.layer)),
       { timeout: 900_000 }
     )
@@ -332,6 +1066,40 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
       }).pipe(Effect.provide(BunServices.layer))
     )
 
+    it.effect(
+      "shares the processor between two busy Environments by the weights 300 and 100 of their VMs' cgroups, set again after a restart of the Engine and a resume",
+      () =>
+        Effect.gen(function* () {
+          const { heavy, light, heavyShare, pauseAndResume, restart, setWeight, weight } = yield* busyMachines
+          // On a busy machine two equal VMs can be a few percent apart, and three times the weight gives less than 75%.
+          const clearlyMoreThanHalf = 0.55
+
+          expect([yield* weight(heavy), yield* weight(light)]).toEqual([defaultWeight, defaultWeight])
+          yield* heavyShare('at equal weights')
+
+          const weigh = Effect.andThen(setWeight(heavy, 300), setWeight(light, 100))
+          yield* weigh
+          expect(yield* heavyShare('at weights 300 and 100')).toBeGreaterThan(clearlyMoreThanHalf)
+
+          yield* restart
+          const kept = yield* weight(heavy)
+          yield* Console.log(`Weight 300 is ${kept} after a restart of the Engine`)
+
+          // An older systemd leaves the cgroups of a service it starts again as they are.
+          if ((yield* systemdVersion) >= 261) expect(kept).toBe(defaultWeight)
+
+          yield* weigh
+          expect(yield* heavyShare('after a restart, weights set again')).toBeGreaterThan(clearlyMoreThanHalf)
+
+          yield* pauseAndResume(heavy)
+          expect(yield* weight(heavy)).toBe(defaultWeight)
+
+          yield* weigh
+          expect(yield* heavyShare('after a resume, weight set again')).toBeGreaterThan(clearlyMoreThanHalf)
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 180_000 }
+    )
+
     it.effect('runs `docker run` inside an Environment', () =>
       Effect.gen(function* () {
         const engine = yield* Engine
@@ -355,6 +1123,23 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
           exit: { exitCode: 0 }
         })
       })
+    )
+
+    it.effect(
+      'runs a linux/arm64 container under emulation in an Environment, once binfmt_misc is mounted and QEMU registered',
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+
+          const shell = yield* environmentWithArm64Image
+          const succeeds = { exit: { exitCode: 0 } }
+
+          expect((yield* shell(`${arm64Container} 2>&1`)).output).toContain('exec format error')
+          expect(yield* shell(mountBinfmt)).toMatchObject(succeeds)
+          expect(yield* shell(registerArm64)).toMatchObject(succeeds)
+          expect(yield* shell(arm64Container)).toMatchObject({ output: 'aarch64\n', ...succeeds })
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
     )
 
     it.effect('keeps its VMs and their detached commands through a restart of its server', () =>
@@ -467,6 +1252,566 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
         expect(received).toEqual([])
         expect(flows).toEqual([])
       })
+    )
+
+    it.effect("swaps a reference for its Secret's host in a connection the Engine redirects to Kitman's proxy", () =>
+      Effect.gen(function* () {
+        const { authority, delayClientHello, destination, flows, get, received } = yield* machineBehindSecretProxy
+        const swapped = { host: authority(secretHost), authorization: `Bearer ${planted}` }
+        const redirected = { protocol: 'SMOLMEG2', destination }
+
+        expect(yield* get(secretHost, `Bearer ${reference}`)).toBe('reached')
+
+        // The Engine then asks before the VM has named a server.
+        yield* delayClientHello
+        expect(yield* get(secretHost, `Bearer ${reference}`)).toBe('reached')
+
+        expect(received).toEqual([swapped, swapped])
+        expect(flows).toMatchObject([redirected, redirected])
+      }).pipe(Effect.provide(BunServices.layer))
+    )
+
+    it.effect(
+      "refuses the same reference for another host in a connection the Engine redirects to Kitman's proxy",
+      () =>
+        Effect.gen(function* () {
+          const { authority, destination, flows, get, received, refusals } = yield* machineBehindSecretProxy
+
+          expect(yield* get(otherHost, `Bearer ${reference}`)).toContain('403 Forbidden')
+          expect(received).toEqual([])
+          expect(yield* refusals).toEqual([
+            { reference, host: otherHost, reason: `The Secret may be sent only to ${secretHost}.` }
+          ])
+
+          // The host itself is allowed.
+          expect(yield* get(otherHost)).toBe('reached')
+          expect(received).toEqual([{ host: authority(otherHost), authorization: undefined }])
+          expect(flows).toMatchObject([{ destination }, { destination }])
+        }).pipe(Effect.provide(BunServices.layer))
+    )
+
+    it.effect(
+      "keeps a VM's lookups inside once smolvm's own resolver is closed",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(lookupObstacle !== undefined, lookupObstacle)
+
+          const { machines, image, lookups } = yield* engineInOwnNetwork
+          const closed = yield* machines.create(image, { allowedHosts: [] })
+          const open = yield* machines.create(image)
+          yield* machines.start(closed, unusedBinding)
+          yield* machines.start(open, unusedBinding)
+
+          expect(yield* machines.shell(closed, asksEachResolver('from-closed.example.org'))).toBe(
+            'NXDOMAIN\n'.repeat(8)
+          )
+          // The same queries from a VM whose resolver is open show that the record holds what leaves a VM.
+          yield* machines.shell(open, asksEachResolver('from-open.example.org'))
+          expect([...new Set(yield* lookups)]).toEqual(['from-open.example.org'])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 180_000 }
+    )
+
+    it.effect(
+      'mounts each Harness and `kitman` so that even root in the Environment cannot change them',
+      () =>
+        Effect.gen(function* () {
+          const given = yield* (yield* runnerHarnesses())(['codex', 'pi'])
+          const shell = yield* environmentWith(images.alpine, given)
+
+          for (const { source, target } of given.mounts) {
+            const [name] = (yield* runCommand('find', [source, '-type', 'f', '-printf', '%P\n'])).split('\n')
+            const file = `${target}/${name}`
+            const contents = runCommand('sh', ['-c', 'cd "$0" && find . -type f -exec sha256sum {} + | sort', source])
+            const before = yield* contents
+
+            // The file is there, so what fails is changing it.
+            expect(yield* shell(`test -s ${file} && echo there`)).toMatchObject({ output: 'there\n' })
+            expect(yield* shell(changes(target, file))).toMatchObject({ output: '', exit: { exitCode: 0 } })
+            expect(yield* shell(`mount -o remount,rw ${target} 2>/dev/null; ${changes(target, file)}`)).toMatchObject({
+              output: '',
+              exit: { exitCode: 0 }
+            })
+            expect(yield* contents).toBe(before)
+          }
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
+    )
+
+    it.effect(
+      'mounts the previous version of a Harness set to it in the next Environment, and leaves the last one as it is',
+      () =>
+        Effect.gen(function* () {
+          let settings = defaultRunnerSettings(true)
+          const forEnvironment = yield* runnerHarnesses(Effect.sync(() => settings.previousHarnesses))
+
+          const codexIn = Effect.gen(function* () {
+            const given = yield* forEnvironment(['codex'])
+            const shell = yield* environmentWith(images.alpine, given)
+
+            return { version: Effect.map(shell(`${given.harnesses.codex?.program} --version`), ({ output }) => output) }
+          })
+
+          const { current, previous } = pinnedHarnesses.codex
+          const before = yield* codexIn
+          expect(yield* before.version).toContain(current.version)
+
+          settings = {
+            ...settings,
+            previousHarnesses: previousHarnessesAfter(
+              settings.previousHarnesses,
+              harnessVersionFromFlag('codex=previous')
+            )
+          }
+
+          const after = yield* codexIn
+          expect(yield* after.version).toContain(previous.version)
+          expect(yield* before.version).toContain(current.version)
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
+    )
+
+    it.effect(
+      "runs every Harness at its pinned version, and `kitman`, from their mounts as the image's own user",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+
+          const given = yield* (yield* runnerHarnesses())(PinnedHarnessIds)
+          const shell = yield* environmentWith(yield* kitmanImage, given)
+
+          for (const harness of PinnedHarnessIds)
+            expect(yield* shell(`${given.harnesses[harness]?.program} --version </dev/null`)).toMatchObject({
+              output: expect.stringContaining(pinnedHarnesses[harness].current.version),
+              exit: { exitCode: 0 }
+            })
+
+          expect(yield* shell(`${given.kitman} --version`)).toMatchObject({
+            output: 'dev\n',
+            exit: { exitCode: 0 }
+          })
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
+    )
+
+    it.effect(
+      'starts OpenCode without a look for an update, even for a user whose settings ask for updates',
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+
+          const given = yield* (yield* runnerHarnesses())(['opencode'])
+          const shell = yield* environmentWith(yield* kitmanImage, given)
+          const { exit, output } = yield* shell(updateCheckOf(given.harnesses.opencode?.program))
+
+          expect(output).toContain('update check skipped')
+          expect(exit).toMatchObject({ exitCode: 0 })
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
+    )
+
+    it.effect(
+      `starts Antigravity ${pinnedHarnesses.antigravity.current.version} in an Environment without a login, where it refuses a broken settings file and asks to sign in with a valid one`,
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+
+          const given = yield* (yield* runnerHarnesses())(['antigravity'])
+          const shell = yield* environmentWith(yield* kitmanImage, given)
+          const agy = given.harnesses.antigravity?.program
+
+          const promptWith = (settings: string) =>
+            shell(`echo '${settings}' >/tmp/settings.json
+timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
+
+          expect(yield* shell(`${agy} --version`)).toMatchObject({
+            output: `${pinnedHarnesses.antigravity.current.version}\n`,
+            exit: { exitCode: 0 }
+          })
+          expect(yield* shell(`${agy} login --status 2>&1`)).toMatchObject({
+            output: expect.stringContaining('not signed in'),
+            exit: { exitCode: 1 }
+          })
+
+          expect(yield* promptWith('{')).toMatchObject({
+            output: expect.stringContaining('--settings must be a JSON object'),
+            exit: { exitCode: 1 }
+          })
+          expect(yield* promptWith('{"colorScheme":"nonsense"}')).toMatchObject({
+            output: expect.stringContaining('unrecognized value "nonsense"'),
+            exit: { exitCode: 1 }
+          })
+
+          // It would wait a minute for the sign-in; `timeout` ends it with 124.
+          expect(yield* promptWith('{"colorScheme":"dark"}')).toMatchObject({
+            output: expect.stringMatching(/^Authentication required/u),
+            exit: { exitCode: 124 }
+          })
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
+    )
+
+    for (const harness of harnessesUnderTest)
+      it.effect(
+        `has ${pinnedHarnesses[harness.id].name} ${pinnedHarnesses[harness.id].current.version} fix a failing test in an Environment with an API key and a fake model`,
+        ({ skip }) =>
+          Effect.gen(function* () {
+            skip(dockerObstacle !== undefined, dockerObstacle)
+
+            const { requests, run, shell } = yield* machineWithHarness(harness)
+            yield* shell(failingRepository)
+
+            expect(yield* run('--version')).toContain(pinnedHarnesses[harness.id].current.version)
+            yield* run(`${harness.args} 'Fix the failing test'`)
+
+            const last = requests.findLast(({ toolOutputs }) => toolOutputs.length > 0)
+            expect(last?.toolOutputs).toEqual([
+              expect.stringContaining('greeting failed'),
+              expect.stringContaining('greeting passed')
+            ])
+            expect(new Set(requests.map(({ authorization }) => authorization))).toEqual(new Set([`Bearer ${modelKey}`]))
+            expect(yield* shell(`cd ~/repository && ${runsTheTest}`)).toBe('greeting passed\n')
+          }).pipe(Effect.provide(BunServices.layer)),
+        { timeout: 900_000 }
+      )
+
+    it.effect(
+      'renews one Codex login from two Environments that share its file and take turns, against a fake sign-in server',
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+
+          const { signIn, codexInFirst, codexInSecond } = yield* environmentsWithOneLogin('shared')
+
+          for (const codex of [codexInFirst, codexInSecond, codexInFirst]) {
+            signIn.expireAccess()
+            expect(yield* codex).toMatch(codexWorked)
+          }
+
+          expect(signIn.renewals).toEqual([
+            { presented: 'fake-refresh-0', answer: 'renewed' },
+            { presented: 'fake-refresh-1', answer: 'renewed' },
+            { presented: 'fake-refresh-2', answer: 'renewed' }
+          ])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
+    )
+
+    it.effect(
+      'loses a Codex login that two Environments renew at once from one shared file, against a fake sign-in server',
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+
+          const { signIn, codexInFirst, codexInSecond } = yield* environmentsWithOneLogin('shared')
+          signIn.expireAccess()
+          signIn.holdRenewalsUntil(2)
+          const atOnce = yield* Effect.all([codexInFirst, codexInSecond], { concurrency: 2 })
+
+          expect(signIn.renewals.slice(0, 2)).toEqual([
+            { presented: 'fake-refresh-0', answer: 'renewed' },
+            { presented: 'fake-refresh-0', answer: 'refresh_token_reused' }
+          ])
+          // The other one works too if it reads the file after the first has written it.
+          expect(atOnce).toContainEqual(expect.stringMatching(codexWorked))
+
+          signIn.expireAccess()
+
+          for (const codex of [codexInFirst, codexInSecond]) expect(yield* codex).toMatch(codexSignedOut('revoked'))
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
+    )
+
+    it.effect(
+      'loses a Codex login that two Environments renew from a copy each, against a fake sign-in server',
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+
+          const { signIn, codexInFirst, codexInSecond } = yield* environmentsWithOneLogin('copied')
+          signIn.expireAccess()
+
+          expect(yield* codexInFirst).toMatch(codexWorked)
+          expect(yield* codexInSecond).toMatch(codexSignedOut('already used'))
+
+          signIn.expireAccess()
+
+          expect(yield* codexInFirst).toMatch(codexSignedOut('revoked'))
+          expect(signIn.renewals).toEqual([
+            { presented: 'fake-refresh-0', answer: 'renewed' },
+            { presented: 'fake-refresh-0', answer: 'refresh_token_reused' },
+            { presented: 'fake-refresh-1', answer: 'refresh_token_invalidated' }
+          ])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
+    )
+
+    it.effect(
+      'runs a full-screen terminal under herdr-core in an Environment, to attach to, type into, resize and detach from',
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(terminalObstacle !== undefined, terminalObstacle)
+
+          const { core, terminal } = yield* terminalInEnvironment
+          const window = yield* core.attach(terminal, smallWindow, '[24 80] 0:.')
+
+          yield* window.type('hello\r')
+          yield* window.shows('[24 80] 1:HELLO.')
+          yield* window.resize({ cols: 120, rows: 40 })
+          yield* window.shows('[40 120] 1:HELLO.')
+          expect(yield* window.detach).toBe(0)
+
+          yield* core.attach(terminal, smallWindow, '[24 80] 1:HELLO.')
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 180_000 }
+    )
+
+    const interruptions: readonly {
+      readonly name: string
+      readonly interrupt: (
+        given: Effect.Success<typeof terminalInEnvironment>
+      ) => Effect.Effect<unknown, Error, EngineUnderTest | BunServices.BunServices>
+    }[] = [
+      { name: "a restart of the machine's herdr-core", interrupt: ({ core }) => core.restart },
+      {
+        name: 'a restart of the Engine',
+        interrupt: ({ engine }) =>
+          Effect.gen(function* () {
+            yield* (yield* EngineUnderTest).restart
+            yield* engine.list({})
+          })
+      },
+      {
+        name: 'a pause of its VM',
+        interrupt: ({ engine, id }) => Effect.andThen(engine.pause(id), engine.resume(id))
+      }
+    ]
+
+    for (const { name, interrupt } of interruptions)
+      it.effect(
+        `keeps a herdr-core terminal in an Environment through ${name}, to attach to and type into again`,
+        ({ skip }) =>
+          Effect.gen(function* () {
+            skip(terminalObstacle !== undefined, terminalObstacle)
+
+            const given = yield* terminalInEnvironment
+            const { core, terminal } = given
+            const before = yield* core.attach(terminal, smallWindow, '[24 80] 0:.')
+            yield* before.type('before\r')
+            yield* before.shows('[24 80] 1:BEFORE.')
+            expect(yield* before.detach).toBe(0)
+
+            yield* interrupt(given)
+
+            const after = yield* core.attach(terminal, smallWindow, '[24 80] 1:BEFORE.')
+            yield* after.type('after\r')
+            yield* after.shows('[24 80] 2:AFTER.')
+            expect(yield* after.detach).toBe(0)
+          }).pipe(Effect.provide(BunServices.layer)),
+        { timeout: 180_000 }
+      )
+
+    /** Runs Verifications on the Engine under test, and gives the sizes it reports and the Environments it has left. */
+    const verifications = Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-sizes-' })
+      const runnerId = `runner-${SecureRandom.uuidV4Unsafe().slice(0, 8)}`
+      const sizes: ReportedSize[] = []
+
+      const engine = Context.get(
+        yield* Layer.build(
+          measuredEngine({ runnerId, file: `${directory}/sizes.json` }).pipe(
+            Layer.provide(
+              Layer.succeed(SizeReports, {
+                report: size =>
+                  Effect.sync(() => {
+                    const reported = reportedSize(size)
+
+                    if (reported !== undefined) sizes.push(reported)
+                  })
+              })
+            )
+          )
+        ),
+        Engine
+      )
+
+      const verify = yield* verifyingOn(engine, {
+        files: yield* EngineFilesUnderTest,
+        image: yield* kitmanImage,
+        runnerId
+      })
+
+      return { verify, sizes, left: engine.list({ runnerId }), engine }
+    })
+
+    it.effect(
+      "runs a Verification's checks in an Environment of their own with the evidence srt gives them, and measures its setup and each check",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const { verify, sizes, left } = yield* verifications
+
+          const work = checkedWork(yield* checkedOrigin({ main: {}, feature: {} }), [
+            { name: 'passes', command: 'cat app/VERSION' },
+            { name: 'fails', command: 'echo broken >&2; exit 3' }
+          ])
+
+          const inVm = yield* verify(work)
+          const inSrt = yield* verify(work, { in: 'srt' })
+
+          const untimed = (outcome: typeof inVm) =>
+            [outcome.evidence?.head, outcome.evidence?.baseline].map(tree => ({
+              ...tree,
+              checks: tree?.checks.map(({ durationMs, ...check }) => ({ ...check, timed: durationMs > 0 }))
+            }))
+
+          expect(inVm.evidence?.head.checks).toMatchObject([
+            { name: 'passes', status: 'passed', exitCode: 0 },
+            { name: 'fails', status: 'failed', exitCode: 3, outputTail: 'broken\n' }
+          ])
+          expect(untimed(inVm)).toEqual(untimed(inSrt))
+          expect(yield* left).toEqual([])
+
+          yield* Effect.sync(() => sizes.length).pipe(
+            Effect.repeat({ until: count => count === 6, schedule: Schedule.spaced('100 millis') }),
+            Effect.timeout('20 seconds')
+          )
+
+          const sized = [{ kind: 'setup' }, { kind: 'check', check: 'passes' }, { kind: 'check', check: 'fails' }]
+          expect(sizes.map(size => size.work)).toEqual([...sized, ...sized])
+
+          for (const size of sizes) expect(size).toMatchObject({ workUnitId: work.id, repoBindingId: 'repo-1' })
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 300_000 }
+    )
+
+    it.effect(
+      "gives a check in an Environment the tools only version files name and a clean checkout, and nothing of this machine's home directory",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const fs = yield* FileSystem.FileSystem
+          const { verify } = yield* verifications
+
+          const home = yield* fs.makeTempDirectoryScoped({
+            directory: yield* Config.String('HOME'),
+            prefix: '.kitman-test-'
+          })
+
+          yield* fs.writeFileString(`${home}/secret`, 'of this machine')
+
+          const origin = yield* checkedOrigin({
+            main: {},
+            feature: { '.tool-versions': 'jq 1.8.2\nnode 26.15.1\n' }
+          })
+
+          const outcome = yield* verify(
+            checkedWork(origin, [
+              { name: 'tools', command: 'jq --version && node --version' },
+              { name: 'clean', command: 'git status --porcelain && git rev-parse HEAD' },
+              { name: 'home', command: `cat ${home}/secret` },
+              { name: 'network', command: 'curl -sS --max-time 10 https://example.com' }
+            ])
+          )
+
+          expect(outcome.failureSummary).toBeUndefined()
+          expect(outcome.evidence?.head.checks).toMatchObject([
+            { name: 'tools', status: 'passed', outputTail: 'jq-1.8.2\nv26.15.1\n' },
+            { name: 'clean', status: 'passed', outputTail: `${origin.feature}\n` },
+            { name: 'home', status: 'failed', outputTail: expect.stringContaining('No such file') },
+            { name: 'network', status: 'failed', outputTail: expect.stringContaining('Could not resolve host') }
+          ])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 600_000 }
+    )
+
+    it.effect(
+      "runs a Verification's next check after one that removes its files, on dependencies its Bun install left unlinked",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const { verify } = yield* verifications
+
+          const origin = yield* checkedOrigin({
+            main: {},
+            feature: { ...unlinkedWorkspace(unlinkOnce), '.tool-versions': 'bun 1.5.0\n' }
+          })
+
+          const outcome = yield* verify(
+            checkedWork(origin, [
+              { name: 'removes', command: 'rm -rf "$KITMAN_RUN_FILES_DIR"' },
+              { name: 'closes', command: 'chmod 000 "$KITMAN_RUN_FILES_DIR"' },
+              resolvesKit
+            ])
+          )
+
+          expect(outcome.failureSummary).toBeUndefined()
+          expect(outcome.evidence?.head.checks).toMatchObject([
+            { name: 'removes', status: 'passed' },
+            { name: 'closes', status: 'passed' },
+            { name: 'resolves', status: 'passed' }
+          ])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 600_000 }
+    )
+
+    it.effect(
+      'leaves no Environment after a Verification that is cancelled, or whose check times out',
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const { verify, left, sizes } = yield* verifications
+
+          const work = checkedWork(yield* checkedOrigin({ main: {}, feature: {} }), [
+            { name: 'slow', command: 'sleep 600' },
+            { name: 'next', command: '! grep -lzx "60[0]" /proc/[0-9]*/cmdline' }
+          ])
+
+          const timedOut = yield* verify(work, { checkTimeout: '3 seconds' })
+
+          expect(timedOut.evidence?.head.checks).toMatchObject([
+            { name: 'slow', status: 'failed', outputTail: 'Timed out' },
+            { name: 'next', status: 'passed' }
+          ])
+          expect(yield* left).toEqual([])
+
+          const cancelled = { ...work, id: `${work.id}-cancelled` }
+          const running = yield* Effect.forkChild(verify(cancelled))
+
+          // The setup's size is finished once the check starts.
+          yield* Effect.sync(() => sizes.some(size => size.workUnitId === cancelled.id)).pipe(
+            Effect.repeat({ until: measured => measured, schedule: Schedule.spaced('100 millis') }),
+            Effect.timeout('60 seconds')
+          )
+          expect(yield* left).toHaveLength(1)
+          yield* Fiber.interrupt(running)
+          expect(yield* left).toEqual([])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 300_000 }
+    )
+
+    it.effect(
+      "runs a Verification's next check after one that ends the Environment's Docker",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const { verify, left } = yield* verifications
+
+          const outcome = yield* verify(
+            checkedWork(yield* checkedOrigin({ main: {}, feature: {} }), [
+              { name: 'kills', command: killDocker },
+              { name: 'next', command: 'cat feature.txt' }
+            ])
+          )
+
+          expect(outcome.evidence?.head.checks).toMatchObject([
+            { name: 'kills', status: 'passed', outputTail: expect.stringMatching(/no Docker\n$/u) },
+            { name: 'next', status: 'passed', outputTail: 'new\n' }
+          ])
+          expect(yield* left).toEqual([])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 300_000 }
     )
 
     // A machine busy with every other test can take longer, so only `test:environments` measures it.

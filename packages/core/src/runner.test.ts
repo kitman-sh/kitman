@@ -3,6 +3,7 @@ import { guard, jsonSchema } from './schema'
 import type { JsonValue } from './runtime-type'
 import { describe, expect, test } from 'vitest'
 import {
+  findForbiddenRunnerCapabilitiesPath,
   mergeContainersOutsideSlice,
   runnerCapacitySlots,
   RunnerActivityList,
@@ -402,6 +403,7 @@ describe('Runner core contracts', () => {
       'name',
       'ownership',
       'teamId',
+      'role',
       'capabilities',
       'labels'
     ])
@@ -1228,4 +1230,16 @@ describe('mergeContainersOutsideSlice', () => {
     expect(merged).toHaveLength(70)
     expect(merged[0]?.replicaId).toBe('r0')
   })
+})
+
+test('a Runner may report the deploys its machine accepts, and still no local path elsewhere', () => {
+  const capabilities = {
+    ...defaultRunnerCapabilities(),
+    acceptedDeploys: [{ host: 'github.com', path: 'acme/task-scheduler', target: 'production' }]
+  }
+
+  expect(findForbiddenRunnerCapabilitiesPath(capabilities)).toBeUndefined()
+  expect(findForbiddenRunnerCapabilitiesPath({ ...capabilities, harnesses: ['/home/someone/.codex'] })).toBe(
+    'harnesses.0'
+  )
 })

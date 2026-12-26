@@ -1,10 +1,11 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
+import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
-import { evaluateRepositoryConfig, findRepositoryConfig, RepositoryConfigInvalid } from './evaluate'
+import { evaluateRepositoryConfig, findRepositoryConfig, listedDeployFiles, RepositoryConfigInvalid } from './evaluate'
 import * as repository from './index'
 import { sdkModuleExports } from './sandbox'
 
@@ -551,6 +552,81 @@ describe('evaluateRepositoryConfig', () => {
   )
 })
 
+describe('further repositories', () => {
+  const evaluated = (body: string, files: Readonly<Record<string, string>> = {}) =>
+    checkout({ 'kitman.config.ts': `${sdkImport}export default defineRepository(${body})`, ...files }).pipe(
+      Effect.flatMap(root => evaluateRepositoryConfig(root, 'kitman.config.ts'))
+    )
+
+  it.live('names the repositories one command may read or push to', () =>
+    Effect.gen(function* () {
+      const repositories = [
+        { repository: 'acme/site', access: 'push', command: 'export' },
+        { repository: 'gitlab.com/acme/tools/lint', access: 'read', command: 'deploy' }
+      ]
+
+      const profile = yield* evaluated(
+        `{ commands: { export: 'make export', deploy: 'make deploy' }, repositories: ${encodeUnknownJsonStringSync(repositories)} }`
+      )
+
+      expect(profile.repositories).toEqual(repositories)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('takes a command the config inherits, and its own entry over an inherited one', () =>
+    Effect.gen(function* () {
+      const profile = yield* evaluated(
+        "{ extends: ['./shared'], repositories: [{ repository: 'acme/site', access: 'read', command: 'export' }] }",
+        {
+          'shared/kitman.config.ts': `${sdkImport}export default defineRepository({ commands: { export: 'make export' }, repositories: [{ repository: 'acme/site', access: 'push', command: 'export' }, { repository: 'acme/docs', access: 'push', command: 'export' }] })`
+        }
+      )
+
+      expect(profile.repositories).toEqual([
+        { repository: 'acme/site', access: 'read', command: 'export' },
+        { repository: 'acme/docs', access: 'push', command: 'export' }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live.each<readonly [string, string, RegExp]>([
+    [
+      'a command the config does not define',
+      "{ commands: { build: 'make' }, repositories: [{ repository: 'acme/site', access: 'push', command: 'export' }] }",
+      /repositories: acme\/site names the command export, which the config does not define/u
+    ],
+    [
+      'a check in place of a command',
+      "{ checks: { test: 'make test' }, repositories: [{ repository: 'acme/site', access: 'read', command: 'test' }] }",
+      /names the command test, which the config does not define/u
+    ],
+    [
+      'a command agent Steps and checks run',
+      "{ commands: { setup: 'make setup' }, repositories: [{ repository: 'acme/site', access: 'read', command: 'setup' }] }",
+      /repositories\[0\]\.command: Kitman runs setup for agent Steps and checks/u
+    ],
+    [
+      'the same repository twice for one command',
+      "{ commands: { export: 'make' }, repositories: [{ repository: 'acme/site', access: 'read', command: 'export' }, { repository: 'acme/site', access: 'push', command: 'export' }] }",
+      /repositories: names acme\/site for export twice/u
+    ],
+    [
+      'a URL',
+      "{ commands: { export: 'make' }, repositories: [{ repository: 'https://github.com/acme/site.git', access: 'read', command: 'export' }] }",
+      /repositories\[0\]\.repository: Expected owner\/name/u
+    ],
+    [
+      'another access',
+      "{ commands: { export: 'make' }, repositories: [{ repository: 'acme/site', access: 'write', command: 'export' }] }",
+      /repositories\[0\]\.access: Expected "read" \| "push"/u
+    ]
+  ])('refuses %s', ([, body, reason]) =>
+    Effect.gen(function* () {
+      expect((yield* Effect.flip(evaluated(body))).message).toMatch(reason)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
 describe('findRepositoryConfig', () => {
   const repositoryConfig = sdkImport + 'export default defineRepository({})\n'
 
@@ -636,6 +712,66 @@ describe('findRepositoryConfig', () => {
 
       expect(error).toBeInstanceOf(RepositoryConfigInvalid)
       expect(error.reason).toMatch(reason)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+describe('listedDeployFiles', () => {
+  const config = (body: string) => `${sdkImport}export default defineRepository(${body})`
+
+  const listed = (files: Readonly<Record<string, string>>) =>
+    checkout(files).pipe(Effect.flatMap(root => listedDeployFiles(root, 'kitman.config.ts')))
+
+  it.live("lists the deploy command's files, its own config's before those of one it extends", () =>
+    Effect.gen(function* () {
+      const base = config("{ commands: { deploy: { command: '.kitman/deploy', files: ['infra'] } } }")
+
+      expect(yield* listed({ 'kitman.config.ts': config("{ extends: ['./base.ts'] }"), 'base.ts': base })).toEqual({
+        files: ['infra']
+      })
+      expect(
+        yield* listed({
+          'kitman.config.ts': config(
+            "{ extends: ['./base.ts'], commands: { deploy: { command: '.kitman/deploy', files: ['Dockerfile'] } } }"
+          ),
+          'base.ts': base
+        })
+      ).toEqual({ files: ['Dockerfile'] })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('lists none for a deploy command that names none, and for a config without one', () =>
+    Effect.gen(function* () {
+      expect(yield* listed({ 'kitman.config.ts': config("{ commands: { deploy: '.kitman/deploy' } }") })).toEqual({
+        files: []
+      })
+      expect(yield* listed({ 'kitman.config.ts': config('{}') })).toEqual({ files: [] })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('gives the directory the deploy command runs in', () =>
+    Effect.gen(function* () {
+      expect(
+        yield* listed({ 'kitman.config.ts': config("{ commands: { deploy: { command: './go', directory: 'ops' } } }") })
+      ).toEqual({ files: [], directory: 'ops' })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('fails for a deploy command that may come from a package, and for an absolute path', () =>
+    Effect.gen(function* () {
+      const elsewhere = yield* Effect.flip(
+        listed({ 'kitman.config.ts': config("{ extends: ['@acme/config@1.2.3'] }") })
+      )
+
+      expect(elsewhere.message).toContain('may come from @acme/config@1.2.3')
+
+      const absolute = yield* Effect.flip(
+        listed({
+          'kitman.config.ts': config("{ commands: { deploy: { command: '.kitman/deploy', files: ['/etc/secrets'] } } }")
+        })
+      )
+
+      expect(absolute.message).toContain('commands.deploy')
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

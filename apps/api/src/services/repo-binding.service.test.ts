@@ -37,6 +37,7 @@ const row = (overrides: Partial<typeof repoBindings.$inferSelect> = {}): typeof 
   runnerFetchTokenRefusedAt: null,
   runnerPushTokenRefusedAt: null,
   deployTargetsJson: [],
+  deployTargetRunnersJson: {},
   projectPlatform: null,
   createdAt: toDate(0),
   updatedAt: toDate(0),
@@ -135,8 +136,10 @@ function gitlabDb() {
 }
 
 /** What a bind reads of a repository that was never bound. */
-const noRemovedBinding = {
-  select: () => ({ from: () => ({ where: () => ({ orderBy: () => ({ limit: () => sql`` }) }) }) }),
+const neverBound = {
+  select: () => ({
+    from: () => ({ where: () => ({ limit: () => Effect.succeed([]), orderBy: () => ({ limit: () => sql`` }) }) })
+  }),
   update: () => ({ set: () => ({ where: () => ({ returning: () => Effect.succeed([]) }) }) })
 }
 
@@ -199,7 +202,7 @@ describe('RepoBindingServiceLive', () => {
       let insertedValues: RepoBindingInsertValues | undefined
 
       const db = {
-        ...noRemovedBinding,
+        ...neverBound,
         insert: <TableType>(table: TableType) => {
           expect(table).toBe(repoBindings)
 
@@ -240,15 +243,19 @@ describe('RepoBindingServiceLive', () => {
 
       const service = yield* Effect.promise(() => createService(db))
 
-      const result = yield* service.create('ws_1', {
-        provider: 'github',
-        host: 'github.com',
-        owner: 'acme',
-        name: 'acme',
-        repositoryUrl: 'https://github.com/acme/acme.git',
-        pathPrefix: 'platform',
-        defaultTargetBranch: 'main'
-      })
+      const result = yield* service.create(
+        'ws_1',
+        {
+          provider: 'github',
+          host: 'github.com',
+          owner: 'acme',
+          name: 'acme',
+          repositoryUrl: 'https://github.com/acme/acme.git',
+          pathPrefix: 'platform',
+          defaultTargetBranch: 'main'
+        },
+        { changeSettings: true }
+      )
 
       expect(insertedValues).toMatchObject({ pathPrefix: 'platform', credentialRefsJson: [{ kind: 'none' }] })
       expect(result).toMatchObject({ workspaceId: 'ws_1', pathPrefix: 'platform', credentialRefs: [{ kind: 'none' }] })
@@ -270,14 +277,18 @@ describe('RepoBindingServiceLive', () => {
         Cause.squash(
           yield* Effect.flip(
             Effect.sandbox(
-              service.create('ws_1', {
-                provider: 'github',
-                host: 'github.com',
-                owner: 'acme',
-                name: 'acme',
-                repositoryUrl: 'https://user:ghp_secret@github.com/acme/acme.git',
-                defaultTargetBranch: 'main'
-              })
+              service.create(
+                'ws_1',
+                {
+                  provider: 'github',
+                  host: 'github.com',
+                  owner: 'acme',
+                  name: 'acme',
+                  repositoryUrl: 'https://user:ghp_secret@github.com/acme/acme.git',
+                  defaultTargetBranch: 'main'
+                },
+                { changeSettings: true }
+              )
             )
           )
         )
@@ -314,7 +325,11 @@ describe('RepoBindingServiceLive', () => {
         'platform '
       ]) {
         expect(
-          Cause.squash(yield* Effect.flip(Effect.sandbox(service.create('ws_1', { ...input, pathPrefix }))))
+          Cause.squash(
+            yield* Effect.flip(
+              Effect.sandbox(service.create('ws_1', { ...input, pathPrefix }, { changeSettings: true }))
+            )
+          )
         ).toMatchObject({
           message: expect.stringContaining('RepoBinding pathPrefix must be a repository-relative path')
         })
@@ -335,7 +350,7 @@ describe('RepoBindingServiceLive GitLab webhooks', () => {
       )
 
       const service = yield* Effect.promise(() => createService(db))
-      const bound = yield* service.create('ws_1', gitlabProject).pipe(gitlab.provide)
+      const bound = yield* service.create('ws_1', gitlabProject, { changeSettings: true }).pipe(gitlab.provide)
       const [created] = gitlab.calls
 
       const sent = created?.init?.body
@@ -421,7 +436,7 @@ describe('RepoBindingServiceLive GitLab webhooks', () => {
       const db = gitlabDb()
       const gitlab = withFakeFetch(() => Response.json({ message: '403 Forbidden' }, { status: 403 }))
       const service = yield* Effect.promise(() => createService(db))
-      const bound = yield* service.create('ws_1', gitlabProject).pipe(gitlab.provide)
+      const bound = yield* service.create('ws_1', gitlabProject, { changeSettings: true }).pipe(gitlab.provide)
 
       expect(bound).toMatchObject({
         status: 'active',
@@ -494,13 +509,17 @@ describe('RepoBindingServiceLive on a forge that makes no webhooks', () => {
       const service = yield* Effect.promise(() => createService(db))
 
       const bound = yield* service
-        .create('ws_1', {
-          provider: 'azure-devops',
-          host: 'dev.azure.com',
-          owner: 'acme/platform',
-          name: 'web',
-          defaultTargetBranch: 'main'
-        })
+        .create(
+          'ws_1',
+          {
+            provider: 'azure-devops',
+            host: 'dev.azure.com',
+            owner: 'acme/platform',
+            name: 'web',
+            defaultTargetBranch: 'main'
+          },
+          { changeSettings: true }
+        )
         .pipe(azure.provide)
 
       expect(azure.calls).toEqual([])

@@ -1654,14 +1654,15 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['secrets', 'set'],
     tags: ['secrets'],
     summary:
-      "Sets or replaces a Secret's value for a Team (input.teamId) or the Workspace. Any member may set a Team's; the Workspace's take an owner or admin. Audited without the value."
+      "Sets or replaces a Secret's value for a Team (input.teamId) or the Workspace. Any member may set a Team's; the Workspace's take an owner or admin. With input.deployTarget it is one Deploy Target's alone: it takes an owner or admin, and reaches only the target's own deploys, once a person approved their deploy files. Audited without the value."
   },
   {
     name: 'deleteSecret',
     parameters: ['workspaceId', 'name', ['options', false]],
     namespacePath: ['secrets', 'delete'],
     tags: ['secrets'],
-    summary: "Deletes a Team's Secret (options.teamId) or the Workspace's. Audited."
+    summary:
+      "Deletes a Team's Secret (options.teamId) or the Workspace's; the one set for a Deploy Target with options.deployTarget. Audited."
   },
   {
     name: 'listNetworkHosts',
@@ -1981,7 +1982,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['secrets', 'move'],
     tags: ['secrets'],
     summary:
-      "Moves a Team's Secret (options.teamId) or the Workspace's to a Team (input.team) or the Workspace (null), resealed. Into or out of the Workspace takes an owner or admin. Audited."
+      "Moves a Team's Secret (options.teamId) or the Workspace's to a Team (input.team) or the Workspace (null), resealed; the one set for a Deploy Target with options.deployTarget. Into or out of the Workspace, or a Deploy Target's, takes an owner or admin. Audited."
   },
   {
     name: 'getTeamDeliverySettings',
@@ -2061,7 +2062,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['deployTargets', 'get'],
     tags: ['deploys'],
     summary:
-      "A repository's Deploy Targets: `order`, its ordered list as set, and `targets`, those it lists in that order and then any other a Deploy named, each with `listed`, `running` (the `tag`, `revision` and `since` of its latest `deployed` or `rolled_back` Deploy; absent until one) and its `latest` Deploy. Not found for a repository you may not see."
+      "A repository's Deploy Targets: `order`, its ordered list as set, and `targets`, those it lists in that order and then any other with a Deploy or Runners, each with `listed`, `runners` (the only Runners that deploy to it, each with its `id`, `name` and `role`, `accepts`, the variables its machine accepts the target's deploys with, absent until it accepts them, and `outOfReach` when it gets none; absent when it names none), `consent` (the `repository` and `variables` each machine must accept with `kitman runner deploys accept <repository> <target> --allow <variables>`), `approval` (the deploy files last approved for it, at which `tag`, by whom and when), `running` (the `tag`, `revision` and `since` of its latest `deployed` or `rolled_back` Deploy; absent until one) and its `latest` Deploy. Not found for a repository you may not see."
   },
   {
     name: 'getDeployTargetsView',
@@ -2069,7 +2070,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['deployTargets', 'view'],
     tags: ['deploys'],
     summary:
-      "A repository's Deploy Targets in its order, then any other a Deploy named, each with `running` and `runningRelease`, the Release it runs and since when; `waiting`, the Releases published after that one, or all while it runs none, newest first and at most 20 (`waitingTruncated` when more wait), each with its `changeRequests` and their Tasks and its `latestDeploy` to the target; and `history`, its Deploys newest first, at most 20 (`historyTruncated`), each with its `status` and `runId`. Start the `deploy` Loop with `{ tag, target, repoBindingId }` to deploy a waiting Release. Not found for a repository you may not see."
+      "A repository's Deploy Targets in its order, then any other a Deploy named, each with `running` and `runningRelease`, the Release it runs and since when; `waiting`, the Releases published after that one, or all while it runs none, newest first and at most 20 (`waitingTruncated` when more wait), each with its `changeRequests` and their Tasks and its `latestDeploy` to the target; and `history`, its Deploys newest first, at most 20 (`historyTruncated`), each with its `status` and `runId`. `runners`, `consent` and `approval` are as `deployTargets.get` gives them. Start the `deploy` Loop with `{ tag, target, repoBindingId }` to deploy a waiting Release. Not found for a repository you may not see."
   },
   {
     name: 'setDeployTargets',
@@ -2078,6 +2079,14 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['deploys'],
     summary:
       "Sets a repository's ordered list of Deploy Targets, such as `['staging', 'production']`, which views and promotion read; it gives back what `deployTargets.get` does. A Deploy may still name a target the list leaves out."
+  },
+  {
+    name: 'setDeployTargetRunners',
+    parameters: ['workspaceId', 'repoBindingId', 'target', 'runners'],
+    namespacePath: ['deployTargets', 'setRunners'],
+    tags: ['deploys'],
+    summary:
+      "Names, as a Workspace owner or admin, the only Runners that deploy to a Deploy Target, by id, whoever starts the Run; it gives back what `deployTargets.get` does. Each runs one such deploy at a time beside its other work, and a target one at a time; while none is online the deploy waits and the Workspace's owners and admins are told. With `[]`, the personal Runner of whoever started the Run deploys to it, as before. A Runner must be of the Workspace and serve the repository; a personal one is named only by its owner, unless its role is `deploy`."
   },
   {
     name: 'getChangeRequest',
@@ -2808,7 +2817,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['runners', 'updateSettings'],
     tags: ['runners'],
     summary:
-      "Change a Runner's concurrency (1 or more), verification concurrency (auto or 1 or more), priority (normal or background), sandbox (srt, docker, vm or host), a sandbox for checks alone (checkSandbox; null follows sandbox), Docker image, check hosts, check images, or how much of its machine it may use: memoryGib and cpuCores (each auto or a number from 1; they change nothing about what it starts yet); each change is recorded. A personal Runner's owner, or a Workspace admin. `host` takes the machine's own consent.",
+      "Change a Runner's concurrency (1 or more), verification concurrency (auto or 1 or more), priority (normal or background), sandbox (srt, docker, vm or host), a sandbox for checks alone (checkSandbox; null follows sandbox), Docker image, check hosts, check images, or how much of its machine it may use: memoryGib and cpuCores (each auto or a number from 1; they change nothing about what it starts yet), or previousHarnesses (the Harnesses whose previous pinned version its Environments get); each change is recorded. A personal Runner's owner, or a Workspace admin. `host` takes the machine's own consent.",
     approvalPolicy: {
       mode: 'pause',
       category: 'authority',
@@ -3151,7 +3160,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['memories', 'create'],
     tags: ['memories'],
     summary:
-      'Write Memory about a scope, or a Vision or Mission by `visionId` or `missionId`: accepted at once for its reviewers, otherwise proposed.'
+      'Write Memory about a scope, or a Vision or Mission by `visionId` or `missionId`: accepted at once for its reviewers, otherwise proposed, or `already_proposed` with nothing stored when an open proposal about that Vision or Mission says the same.'
   },
   {
     name: 'proposeMemory',

@@ -42,7 +42,7 @@ import {
   type SurfacesSpec
 } from '@kitman/core'
 import type { ResourceClass, ResourcePool } from '@kitman/core/resource-class'
-import type { ClaimTurn } from '@kitman/core/run-queue'
+import { namedRunnersOfflineWords, type ClaimTurn } from '@kitman/core/run-queue'
 import { currentDate, toDate } from '@kitman/core/time'
 import { encodeUnknownJsonStringSync, storable } from '@kitman/core/json'
 import {
@@ -61,6 +61,7 @@ import {
   desc,
   eq,
   exists,
+  getTableColumns,
   gt,
   inArray,
   isNotNull,
@@ -80,10 +81,23 @@ import type { KitmanDbValue } from '../db'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { rootRunCreatedAt, settleDeferred, settleWorkUnit, type Transaction } from '../program-journal'
 import { boundaryReachedIn } from '../oversight'
-import { deliveryOwnerOf, notify, resolveRun } from '../notifications'
+import { deliveryOwnerOf, deployWaitCause, notify, resolveDeployWait } from '../notifications'
 import { platformAmong, verificationPlatform } from '../project-platform'
 import { claimableRun, resolvesRevisions, unpausedRun } from '../runner-eligibility'
-import { personalDeployRunnerOnline } from '../run-displays'
+import { judgeDeployFilesIn, readDeployFilesAt } from '../deploy-approvals'
+import {
+  approvedDeploy,
+  awaitsDeployApproval,
+  deployHeldUp,
+  deployLostBefore,
+  isNamedDeploy,
+  namedDeploy,
+  namedDeployClaimLock,
+  servesDeployRepository
+} from '../named-deploys'
+import { releasedDeployOf } from '../released-deploys'
+import { workspaceAdminsOf } from '../runner-people'
+import { anyRunnerOnline, personalDeployRunnerOnline } from '../run-displays'
 import {
   recordHostCauseIn,
   type ProgramLease,
@@ -124,8 +138,8 @@ export type VerificationClaim = LeasedVerification & {
   /** The branch the Run's checks are compared with; the default branch when null. */
   readonly baselineBranch: string | null
   /**
-   * The claimant is the Run owner's personal Runner, so it runs a deploy's script, or the `deploy` command, rather than
-   * hand it back.
+   * The claimant is the Run owner's personal Runner, or one the Deploy Target names, so it runs a deploy's script, or the
+   * `deploy` command, rather than hand it back.
    */
   readonly runsDeployScript: boolean
   /** The platform its repository's project needs, once known. */
@@ -133,6 +147,11 @@ export type VerificationClaim = LeasedVerification & {
 }
 
 export interface VerificationsStore {
+  /**
+   * Tells the Workspace's owners and admins of each deploy that waits while none of the Runners its target names is
+   * online, once each: also one whose Runners went offline, or that its target named, since it was launched.
+   */
+  readonly noticeWaitingDeploys: (now?: Date) => Effect.Effect<void, Error>
   /**
    * Launches a program's `verify` Step as a verification Work Unit, whose Runner selects the checks it names from the
    * base branch's Repository Profile; a replay gets back the one it launched.
@@ -188,6 +207,16 @@ export interface VerificationsStore {
       readonly command?: CommandSpec
     }
   ) => Effect.Effect<{ readonly verificationId: string }, Error>
+  /**
+   * Reads, from the forge, the deploy files of each waiting deploy to a target that names Runners, or of deploy
+   * `verificationId`, or those runner `runnerId` could take. One that does not match what a person last approved for its
+   * target asks them, and is offered to no Runner until they approve it.
+   */
+  readonly readDeployFiles: (input: {
+    readonly workspaceId?: string
+    readonly verificationId?: string
+    readonly runnerId?: string
+  }) => Effect.Effect<void, Error>
   /** Claims the oldest verification; one whose Runner stopped renewing its lease is claimed again under a new lease. */
   readonly claimVerification: (input: {
     readonly workspaceId: string
@@ -228,6 +257,8 @@ export interface VerificationsStore {
     readonly projectPlatforms?: readonly ProjectPlatform[]
     /** Offered only a `resolveRevisions` Step, however many leases its replica holds. */
     readonly resolveOnly?: boolean
+    /** Offered only a deploy to a target that names the Runner, however many leases its replica holds. */
+    readonly deployOnly?: boolean
     /** Takes back only a lease this claim already holds, never offered work. */
     readonly heldOnly?: boolean
     /** The turn the claim's order was read on: it fails with `ClaimTurnPassed` once the replica is on another. */
@@ -452,6 +483,8 @@ export const readsBaseProfile = or(
 
 const isDeployCommand = sql`${runVerifications.commandJson}->>'run' = ${deployCommandName}`
 
+const deployLost = (now: Date) => lte(workUnits.leaseExpiresAt, deployLostBefore(now))
+
 const isDeployCommandJson = (verification: Pick<Verification, 'commandJson'>) =>
   verification.commandJson?.run === deployCommandName
 
@@ -459,11 +492,14 @@ export const offeredVerification = (
   q: Pick<Transaction, 'select'>,
   input: TeamReach & {
     readonly runnerId: string
+    readonly runnerReplicaId?: string | undefined
+    readonly capacitySlot?: string | undefined
     readonly personalOwnerUserId?: string | undefined
     readonly pool?: ResourcePool | undefined
     readonly measures?: boolean | undefined
     readonly resolves?: boolean | undefined
     readonly resolveOnly?: boolean | undefined
+    readonly deployOnly?: boolean | undefined
     readonly deploys?: boolean | undefined
     readonly readsVersions?: boolean | undefined
     readonly compares?: boolean | undefined
@@ -483,20 +519,22 @@ export const offeredVerification = (
 
   const foundDeploy = deployWhere(isNotNull(runVerifications.deployScriptFoundAt))
 
-  const foundDeployCommand = q
-    .select({ id: runVerifications.id })
-    .from(runVerifications)
-    .where(and(eq(runVerifications.id, workUnits.id), isDeployCommand, isNotNull(runVerifications.deployScriptFoundAt)))
+  const deployCommandWhere = (found?: SQL) =>
+    q
+      .select({ id: runVerifications.id })
+      .from(runVerifications)
+      .where(and(eq(runVerifications.id, workUnits.id), isDeployCommand, found))
 
-  return and(
+  const foundDeployCommand = deployCommandWhere(isNotNull(runVerifications.deployScriptFoundAt))
+
+  const claimable = and(
     sql`${workUnits.kind} = 'verification'`,
     sql`${workUnits.status} = 'active'`,
-    inPool(input.pool),
-    reachedWorkUnit(q, input, false),
     claimableRun(q, workUnits.runId, input),
-    unpausedRun(workUnits.runId),
-    or(isNull(workUnits.leaseExpiresAt), lte(workUnits.leaseExpiresAt, now)),
-    input.resolveOnly === true ? resolvesRevisions(workUnits.id) : undefined,
+    unpausedRun(workUnits.runId)
+  )
+
+  const supported = and(
     // A Runner from before measures would decode the Work Unit as one with no checks, and fail it.
     input.measures === true
       ? undefined
@@ -554,8 +592,6 @@ export const offeredVerification = (
             .from(runVerifications)
             .where(and(eq(runVerifications.id, workUnits.id), readsBaseProfile))
         ),
-    // A Runner from before isolation would run it beside other work, and its failure would be charged to the code.
-    input.isolates === true ? undefined : ne(workUnits.resourceClass, 'exclusive'),
     exists(
       q
         .select({ id: runVerifications.id })
@@ -565,13 +601,38 @@ export const offeredVerification = (
           and(eq(runVerifications.id, workUnits.id), platformAmong(verificationPlatform, projectPlatformsOf(input)))
         )
     ),
+    input.deploys === true ? undefined : notExists(deployWhere())
+  )
+
+  // Its target's naming the Runner stands in for who started the Run, and lasts while the Runner serves the repository.
+  if (input.deployOnly === true)
+    return and(
+      claimable,
+      eq(workUnits.workspaceId, input.workspaceId),
+      isNamedDeploy(workUnits.id, input.runnerId),
+      servesDeployRepository(workUnits.id, input.runnerId),
+      or(isNull(workUnits.leaseExpiresAt), deployLost(now)),
+      not(deployHeldUp(workUnits.id, input, now)),
+      approvedDeploy(workUnits.id),
+      supported
+    )
+
+  return and(
+    claimable,
+    inPool(input.pool),
+    reachedWorkUnit(q, input, false),
+    not(isNamedDeploy(workUnits.id)),
+    or(isNull(workUnits.leaseExpiresAt), lte(workUnits.leaseExpiresAt, now)),
+    or(isNull(workUnits.leaseExpiresAt), deployLost(now), notExists(deployCommandWhere())),
+    input.resolveOnly === true ? resolvesRevisions(workUnits.id) : undefined,
+    supported,
+    // A Runner from before isolation would run it beside other work, and its failure would be charged to the code.
+    input.isolates === true ? undefined : ne(workUnits.resourceClass, 'exclusive'),
     // Any deploying Runner can find there is no script; one found runs with its Runner's own credentials, so only the
     // Run owner's personal Runner is offered it then.
-    input.deploys !== true
-      ? notExists(deployWhere())
-      : input.personalOwnerUserId === undefined
-        ? notExists(foundDeploy)
-        : or(notExists(foundDeploy), requestedBy(q, workUnits.runId, input.personalOwnerUserId)),
+    input.personalOwnerUserId === undefined
+      ? notExists(foundDeploy)
+      : or(notExists(foundDeploy), requestedBy(q, workUnits.runId, input.personalOwnerUserId)),
     // Likewise for the `deploy` command: any Runner may find it missing, and only the owner's runs one found.
     input.personalOwnerUserId === undefined
       ? notExists(foundDeployCommand)
@@ -583,253 +644,290 @@ export const verificationsStore = ({
   db,
   noticed,
   storedFailureSummary,
-  redactorFor
+  redactorFor,
+  deployFiles
 }: StoreContext): VerificationsStore => ({
-  startVerification: (lease, launch) =>
-    db.transaction(tx =>
-      Effect.gen(function* () {
-        const run = yield* requireGranted(
-          tx,
-          lease,
-          launch.command !== undefined
-            ? 'run_command'
-            : launch.deploy !== undefined
-              ? 'publish_release'
-              : launch.train !== undefined
-                ? 'merge_change_request'
-                : launch.measure === undefined
-                  ? 'verify'
-                  : 'measure'
+  readDeployFiles: input => readWaitingDeployFiles({ db, noticed, deployFiles }, input),
+  noticeWaitingDeploys: candidateNow =>
+    Effect.gen(function* () {
+      const now = candidateNow ?? (yield* currentDate)
+
+      const waiting = yield* db
+        .select({ id: workUnits.id })
+        .from(workUnits)
+        .innerJoin(runs, eq(runs.id, workUnits.runId))
+        .where(
+          and(
+            sql`${workUnits.kind} = 'verification' AND ${workUnits.status} = 'active'`,
+            isNull(workUnits.leaseId),
+            eq(runs.status, 'running'),
+            unpausedRun(workUnits.runId),
+            isNamedDeploy(workUnits.id)
+          )
         )
 
-        const [launched] = yield* tx
-          .select({ id: runVerifications.id })
-          .from(runVerifications)
-          .where(and(eq(runVerifications.runId, run.id), eq(runVerifications.deferredName, launch.deferredName)))
-          .limit(1)
-
-        if (launched !== undefined) return { verificationId: launched.id }
-
-        const repoBindingId = launch.repoBindingId ?? run.repoBindingId
-
-        if (repoBindingId === null)
-          return yield* new ApplicationError(
-            'step_refused',
-            launch.surfaces === undefined
-              ? 'The Run has no repository to verify'
-              : 'The Run has no repository to read Surfaces of'
-          )
-
-        const elsewhere = repoBindingId !== run.repoBindingId
-
-        if (elsewhere && launch.revision === undefined)
-          return yield* new ApplicationError(
-            'step_refused',
-            `Step "${launch.step}" names another repository, where the Run has no head; name the revision to verify`
-          )
-
-        const [repository] = yield* tx
-          .select({
-            defaultTargetBranch: repoBindings.defaultTargetBranch,
-            projectPlatform: repoBindings.projectPlatform
-          })
-          .from(repoBindings)
-          .where(and(eq(repoBindings.id, repoBindingId), eq(repoBindings.workspaceId, run.workspaceId)))
-          .limit(1)
-
-        if (repository === undefined)
-          return yield* new ApplicationError('step_refused', `RepoBinding "${repoBindingId}" is not in the Workspace`)
-
-        const projectPlatform = (elsewhere ? null : run.projectPlatform) ?? repository.projectPlatform
-
-        if (projectPlatform === 'windows') return yield* new ApplicationError('step_refused', windowsRunRefusal)
-
-        // A Run that checks nothing out took no platform at its start.
-        if (!elsewhere && run.projectPlatform === null && projectPlatform !== null)
-          yield* tx.update(runs).set({ projectPlatform }).where(eq(runs.id, run.id))
-
-        const baseHead = `origin/${(elsewhere ? null : run.baseBranch) ?? repository.defaultTargetBranch ?? 'HEAD'}`
-        const revision = launch.revision ?? run.headRevision ?? baseHead
-
-        if (launch.command !== undefined) {
-          const verificationId = createId()
-          const { command } = launch
-
-          const manifest = yield* runManifest(tx, run)
-          const declared = declaredSecrets(manifest)
-          const undeclared = (command.secrets ?? []).filter(name => !declared.includes(name))
-
-          if (undeclared.length > 0)
-            return yield* new ApplicationError(
-              'capability_denied',
-              `Step "${launch.step}" names Secrets its Loop does not declare: ${undeclared.join(', ')}`
-            )
-
-          const redact = yield* redactorFor(run.id)
-
-          if (encodeUnknownJsonStringSync(redact(command)) !== encodeUnknownJsonStringSync(command))
-            return yield* new ApplicationError(
-              'capability_denied',
-              `Step "${launch.step}" passes a Secret's value in its env or args; name the Secret in its secrets instead`
-            )
-
-          // Only a command at the Run's head in a Loop that writes its checkout changes the Run's branch.
-          const branch =
-            launch.revision === undefined && run.branch !== null && manifestOf(manifest ?? {}).checkout === 'write'
-              ? run.branch
-              : undefined
-
-          const runBase =
-            branch === undefined ? undefined : yield* runBaseRevisionIn(tx, run, repository.defaultTargetBranch)
-
-          yield* tx.insert(workUnits).values({
-            id: verificationId,
-            workspaceId: run.workspaceId,
-            teamId: run.teamId,
-            runId: run.id,
-            kind: 'verification',
-            resourceClass: launch.resourceClass ?? 'compute',
-            rootRunCreatedAt: rootRunCreatedAt(run.id)
-          })
-          yield* tx.insert(runVerifications).values({
-            id: verificationId,
-            workspaceId: run.workspaceId,
-            teamId: run.teamId,
-            runId: run.id,
-            repoBindingId,
-            step: launch.step,
-            deferredName: launch.deferredName,
-            revision,
-            // Its Runner reads the command from the base branch's Repository Profile.
-            checksJson: [],
-            commandJson:
-              branch === undefined
-                ? command
-                : { ...command, branch, ...(runBase === undefined ? undefined : { runBase }) }
-          })
-
-          return { verificationId }
-        }
-
-        if (
-          launch.resolve !== undefined ||
-          launch.deploy !== undefined ||
-          launch.versions !== undefined ||
-          launch.compare !== undefined ||
-          launch.train !== undefined ||
-          launch.surfaces !== undefined
-        ) {
-          const verificationId = createId()
-
-          yield* tx.insert(workUnits).values({
-            id: verificationId,
-            workspaceId: run.workspaceId,
-            teamId: run.teamId,
-            runId: run.id,
-            kind: 'verification',
-            resourceClass: launch.deploy === undefined ? 'io' : (launch.resourceClass ?? 'compute'),
-            rootRunCreatedAt: rootRunCreatedAt(run.id)
-          })
-          yield* tx.insert(runVerifications).values({
-            id: verificationId,
-            workspaceId: run.workspaceId,
-            teamId: run.teamId,
-            runId: run.id,
-            repoBindingId,
-            step: launch.step,
-            deferredName: launch.deferredName,
-            revision: baseHead,
-            checksJson: [],
-            ...(launch.resolve === undefined ? undefined : { resolveJson: launch.resolve }),
-            ...(launch.deploy === undefined ? undefined : { deployJson: launch.deploy }),
-            ...(launch.versions === undefined ? undefined : { versionsJson: launch.versions }),
-            ...(launch.compare === undefined ? undefined : { compareJson: launch.compare }),
-            ...(launch.train === undefined ? undefined : { trainJson: launch.train }),
-            ...(launch.surfaces === undefined ? undefined : { surfacesJson: launch.surfaces })
-          })
-
-          return { verificationId }
-        }
-
-        if (launch.measure !== undefined) {
-          const verificationId = createId()
-
-          yield* tx.insert(workUnits).values({
-            id: verificationId,
-            workspaceId: run.workspaceId,
-            teamId: run.teamId,
-            runId: run.id,
-            kind: 'verification',
-            resourceClass: launch.resourceClass ?? 'compute',
-            rootRunCreatedAt: rootRunCreatedAt(run.id)
-          })
-          yield* tx.insert(runVerifications).values({
-            id: verificationId,
-            workspaceId: run.workspaceId,
-            teamId: run.teamId,
-            runId: run.id,
-            repoBindingId,
-            step: launch.step,
-            deferredName: launch.deferredName,
-            revision,
-            checksJson: [],
-            measureJson: { ...launch.measure, base: launch.measure.base ?? baseHead }
-          })
-
-          return { verificationId }
-        }
-
-        const request: VerifyRequest = {
-          ...(launch.changedSince === undefined ? undefined : { changedSince: launch.changedSince }),
-          ...(launch.checks === undefined ? undefined : { checks: launch.checks }),
-          ...(launch.tier === undefined ? undefined : { tier: launch.tier }),
-          ...(launch.suggested === undefined || launch.suggested.length === 0
-            ? undefined
-            : { suggested: launch.suggested }),
-          ...(launch.extra === undefined || launch.extra.length === 0 ? undefined : { extra: launch.extra }),
-          ...(launch.reuseProof === true ? { reuseProof: true } : undefined)
-        }
-
-        // Two of the agent's checks under one name are refused whatever the Profile holds; its Runner selects the rest
-        // once it has read the base branch's Repository Profile.
-        const twice = namedTwice(request)
-
-        if (twice.length > 0)
-          return yield* new ApplicationError(
-            'step_refused',
-            `Two checks named with different commands: ${twice.join(', ')}; give each check its own name`
-          )
-
-        const verificationId = createId()
-
-        yield* tx.insert(workUnits).values({
-          id: verificationId,
-          workspaceId: run.workspaceId,
-          teamId: run.teamId,
-          runId: run.id,
-          kind: 'verification',
-          resourceClass: launch.resourceClass ?? 'compute',
-          rootRunCreatedAt: rootRunCreatedAt(run.id)
-        })
-        yield* tx.insert(runVerifications).values({
-          id: verificationId,
-          workspaceId: run.workspaceId,
-          teamId: run.teamId,
-          runId: run.id,
-          repoBindingId,
-          step: launch.step,
-          deferredName: launch.deferredName,
-          revision,
-          checksJson: [],
-          requestJson: request,
-          rerunFailed: launch.rerunFailed === true
-        })
-
-        return { verificationId }
+      yield* Effect.forEach(waiting, ({ id }) => db.transaction(tx => noticeIfNamedRunnersOffline(tx, id, now)), {
+        discard: true
       })
-    ),
+    }).pipe(noticed),
+  startVerification: (lease, launch) =>
+    db
+      .transaction(tx =>
+        Effect.gen(function* () {
+          const run = yield* requireGranted(
+            tx,
+            lease,
+            launch.command !== undefined
+              ? 'run_command'
+              : launch.deploy !== undefined
+                ? 'publish_release'
+                : launch.train !== undefined
+                  ? 'merge_change_request'
+                  : launch.measure === undefined
+                    ? 'verify'
+                    : 'measure'
+          )
+
+          const [launched] = yield* tx
+            .select({ id: runVerifications.id })
+            .from(runVerifications)
+            .where(and(eq(runVerifications.runId, run.id), eq(runVerifications.deferredName, launch.deferredName)))
+            .limit(1)
+
+          if (launched !== undefined) return { verificationId: launched.id }
+
+          const repoBindingId = launch.repoBindingId ?? run.repoBindingId
+
+          if (repoBindingId === null)
+            return yield* new ApplicationError(
+              'step_refused',
+              launch.surfaces === undefined
+                ? 'The Run has no repository to verify'
+                : 'The Run has no repository to read Surfaces of'
+            )
+
+          const elsewhere = repoBindingId !== run.repoBindingId
+
+          if (elsewhere && launch.revision === undefined)
+            return yield* new ApplicationError(
+              'step_refused',
+              `Step "${launch.step}" names another repository, where the Run has no head; name the revision to verify`
+            )
+
+          const [repository] = yield* tx
+            .select({
+              defaultTargetBranch: repoBindings.defaultTargetBranch,
+              projectPlatform: repoBindings.projectPlatform
+            })
+            .from(repoBindings)
+            .where(and(eq(repoBindings.id, repoBindingId), eq(repoBindings.workspaceId, run.workspaceId)))
+            .limit(1)
+
+          if (repository === undefined)
+            return yield* new ApplicationError('step_refused', `RepoBinding "${repoBindingId}" is not in the Workspace`)
+
+          const projectPlatform = (elsewhere ? null : run.projectPlatform) ?? repository.projectPlatform
+
+          if (projectPlatform === 'windows') return yield* new ApplicationError('step_refused', windowsRunRefusal)
+
+          // A Run that checks nothing out took no platform at its start.
+          if (!elsewhere && run.projectPlatform === null && projectPlatform !== null)
+            yield* tx.update(runs).set({ projectPlatform }).where(eq(runs.id, run.id))
+
+          const baseHead = `origin/${(elsewhere ? null : run.baseBranch) ?? repository.defaultTargetBranch ?? 'HEAD'}`
+          const revision = launch.revision ?? run.headRevision ?? baseHead
+
+          if (launch.command !== undefined) {
+            const verificationId = createId()
+            const { command } = launch
+
+            const manifest = yield* runManifest(tx, run)
+            const declared = declaredSecrets(manifest)
+            const undeclared = (command.secrets ?? []).filter(name => !declared.includes(name))
+
+            if (undeclared.length > 0)
+              return yield* new ApplicationError(
+                'capability_denied',
+                `Step "${launch.step}" names Secrets its Loop does not declare: ${undeclared.join(', ')}`
+              )
+
+            const redact = yield* redactorFor(run.id)
+
+            if (encodeUnknownJsonStringSync(redact(command)) !== encodeUnknownJsonStringSync(command))
+              return yield* new ApplicationError(
+                'capability_denied',
+                `Step "${launch.step}" passes a Secret's value in its env or args; name the Secret in its secrets instead`
+              )
+
+            // Only a command at the Run's head in a Loop that writes its checkout changes the Run's branch.
+            const branch =
+              launch.revision === undefined && run.branch !== null && manifestOf(manifest ?? {}).checkout === 'write'
+                ? run.branch
+                : undefined
+
+            const runBase =
+              branch === undefined ? undefined : yield* runBaseRevisionIn(tx, run, repository.defaultTargetBranch)
+
+            yield* tx.insert(workUnits).values({
+              id: verificationId,
+              workspaceId: run.workspaceId,
+              teamId: run.teamId,
+              runId: run.id,
+              kind: 'verification',
+              resourceClass: launch.resourceClass ?? 'compute',
+              rootRunCreatedAt: rootRunCreatedAt(run.id)
+            })
+            yield* tx.insert(runVerifications).values({
+              id: verificationId,
+              workspaceId: run.workspaceId,
+              teamId: run.teamId,
+              runId: run.id,
+              repoBindingId,
+              step: launch.step,
+              deferredName: launch.deferredName,
+              revision,
+              // Its Runner reads the command from the base branch's Repository Profile.
+              checksJson: [],
+              commandJson:
+                branch === undefined
+                  ? command
+                  : { ...command, branch, ...(runBase === undefined ? undefined : { runBase }) }
+            })
+            yield* launchedDeploy(tx, verificationId, noticed)
+
+            return { verificationId }
+          }
+
+          if (
+            launch.resolve !== undefined ||
+            launch.deploy !== undefined ||
+            launch.versions !== undefined ||
+            launch.compare !== undefined ||
+            launch.train !== undefined ||
+            launch.surfaces !== undefined
+          ) {
+            const verificationId = createId()
+
+            yield* tx.insert(workUnits).values({
+              id: verificationId,
+              workspaceId: run.workspaceId,
+              teamId: run.teamId,
+              runId: run.id,
+              kind: 'verification',
+              resourceClass: launch.deploy === undefined ? 'io' : (launch.resourceClass ?? 'compute'),
+              rootRunCreatedAt: rootRunCreatedAt(run.id)
+            })
+            yield* tx.insert(runVerifications).values({
+              id: verificationId,
+              workspaceId: run.workspaceId,
+              teamId: run.teamId,
+              runId: run.id,
+              repoBindingId,
+              step: launch.step,
+              deferredName: launch.deferredName,
+              revision: baseHead,
+              checksJson: [],
+              ...(launch.resolve === undefined ? undefined : { resolveJson: launch.resolve }),
+              ...(launch.deploy === undefined ? undefined : { deployJson: launch.deploy }),
+              ...(launch.versions === undefined ? undefined : { versionsJson: launch.versions }),
+              ...(launch.compare === undefined ? undefined : { compareJson: launch.compare }),
+              ...(launch.train === undefined ? undefined : { trainJson: launch.train }),
+              ...(launch.surfaces === undefined ? undefined : { surfacesJson: launch.surfaces })
+            })
+            yield* launchedDeploy(tx, verificationId, noticed)
+
+            return { verificationId }
+          }
+
+          if (launch.measure !== undefined) {
+            const verificationId = createId()
+
+            yield* tx.insert(workUnits).values({
+              id: verificationId,
+              workspaceId: run.workspaceId,
+              teamId: run.teamId,
+              runId: run.id,
+              kind: 'verification',
+              resourceClass: launch.resourceClass ?? 'compute',
+              rootRunCreatedAt: rootRunCreatedAt(run.id)
+            })
+            yield* tx.insert(runVerifications).values({
+              id: verificationId,
+              workspaceId: run.workspaceId,
+              teamId: run.teamId,
+              runId: run.id,
+              repoBindingId,
+              step: launch.step,
+              deferredName: launch.deferredName,
+              revision,
+              checksJson: [],
+              measureJson: { ...launch.measure, base: launch.measure.base ?? baseHead }
+            })
+
+            return { verificationId }
+          }
+
+          const request: VerifyRequest = {
+            ...(launch.changedSince === undefined ? undefined : { changedSince: launch.changedSince }),
+            ...(launch.checks === undefined ? undefined : { checks: launch.checks }),
+            ...(launch.tier === undefined ? undefined : { tier: launch.tier }),
+            ...(launch.suggested === undefined || launch.suggested.length === 0
+              ? undefined
+              : { suggested: launch.suggested }),
+            ...(launch.extra === undefined || launch.extra.length === 0 ? undefined : { extra: launch.extra }),
+            ...(launch.reuseProof === true ? { reuseProof: true } : undefined)
+          }
+
+          // Two of the agent's checks under one name are refused whatever the Profile holds; its Runner selects the rest
+          // once it has read the base branch's Repository Profile.
+          const twice = namedTwice(request)
+
+          if (twice.length > 0)
+            return yield* new ApplicationError(
+              'step_refused',
+              `Two checks named with different commands: ${twice.join(', ')}; give each check its own name`
+            )
+
+          const verificationId = createId()
+
+          yield* tx.insert(workUnits).values({
+            id: verificationId,
+            workspaceId: run.workspaceId,
+            teamId: run.teamId,
+            runId: run.id,
+            kind: 'verification',
+            resourceClass: launch.resourceClass ?? 'compute',
+            rootRunCreatedAt: rootRunCreatedAt(run.id)
+          })
+          yield* tx.insert(runVerifications).values({
+            id: verificationId,
+            workspaceId: run.workspaceId,
+            teamId: run.teamId,
+            runId: run.id,
+            repoBindingId,
+            step: launch.step,
+            deferredName: launch.deferredName,
+            revision,
+            checksJson: [],
+            requestJson: request,
+            rerunFailed: launch.rerunFailed === true
+          })
+
+          return { verificationId }
+        })
+      )
+      .pipe(
+        Effect.tap(({ verificationId }) =>
+          launch.deploy === undefined && launch.command?.run !== deployCommandName
+            ? Effect.void
+            : // A Runner that asks for the deploy reads them again.
+              readWaitingDeployFiles({ db, noticed, deployFiles }, { verificationId }).pipe(
+                Effect.catch(error => Effect.logWarning('deploy_files_unread', verificationId, error.message))
+              )
+        )
+      ),
   claimVerification: input =>
-    input.teamIds.length === 0 && !reachesEveryTeam(input) && input.attached !== true
+    input.teamIds.length === 0 && !reachesEveryTeam(input) && input.attached !== true && input.deployOnly !== true
       ? Effect.undefined
       : Effect.gen(function* () {
           const now = input.now ?? (yield* currentDate)
@@ -861,36 +959,54 @@ export const verificationsStore = ({
               const { held, offered } = yield* heldOrOffered(tx, input, now, {
                 held: Effect.suspend(() => Effect.map(leased().where(heldWhere).limit(1), ([unit]) => unit)),
                 offered: turn =>
-                  Effect.map(
-                    leased()
+                  Effect.gen(function* () {
+                    if (input.deployOnly === true) yield* tx.execute(namedDeployClaimLock(input.workspaceId))
+
+                    const [unit] = yield* leased()
                       .where(offeredWhere(tx))
                       .orderBy(...claimOrderBy(now, turn))
                       .for('update', { skipLocked: true })
-                      .limit(1),
-                    ([unit]) => unit
-                  )
+                      .limit(1)
+
+                    return unit
+                  })
               })
 
               const candidate = held ?? offered
 
               if (candidate === undefined) return undefined
 
-              const { verification, unit } = candidate
+              const { unit } = candidate
               const lost = held === undefined && unit.leaseId !== null
               const stopsItsRunners = lost ? yield* recordLostRunner(tx, candidate, now) : undefined
 
               // A command may have changed something before its Runner stopped, so it is never run again by itself.
-              if (lost && verification.commandJson !== null) {
-                yield* settleCommand(tx, verification, interrupted, now)
+              if (lost && candidate.verification.commandJson !== null) {
+                yield* settleCommand(tx, candidate.verification, interrupted, now)
 
                 return undefined
               }
 
               if (stopsItsRunners !== undefined) {
-                yield* failLostTooOften(tx, verification, stopsItsRunners, now)
+                yield* failUnrun(tx, candidate.verification, stopsItsRunners, now)
 
                 return undefined
               }
+
+              const verification =
+                held === undefined ? yield* pinReleased(tx, candidate.verification, now) : candidate.verification
+
+              // Its target stopped naming the Runner a moment ago, so it is another Runner's to run.
+              if (verification === undefined || (input.deployOnly === true && verification.releasedJson === null))
+                return undefined
+
+              // Its Release was recorded at another commit since a person approved its deploy files.
+              if (
+                held === undefined &&
+                input.deployOnly === true &&
+                verification.releasedJson?.script.revision !== verification.deployFilesJson?.revision
+              )
+                return undefined
 
               const claimed =
                 held ??
@@ -927,13 +1043,12 @@ export const verificationsStore = ({
 
               const runsDeployScript =
                 deploys &&
-                input.personalOwnerUserId !== undefined &&
-                (yield* requester(tx, claimed.verification.runId)) === input.personalOwnerUserId
+                (input.deployOnly === true ||
+                  (input.personalOwnerUserId !== undefined &&
+                    (yield* requester(tx, claimed.verification.runId)) === input.personalOwnerUserId))
 
               if (runsDeployScript)
-                yield* noticed(
-                  resolveRun(claimed.verification.runId, ['no_runner'], deployWaitCause(claimed.verification.id))
-                )
+                yield* noticed(resolveDeployWait(claimed.verification.runId, claimed.verification.id))
 
               return {
                 ...claimed,
@@ -1461,7 +1576,46 @@ export const requireVerificationLease = (tx: Transaction, lease: ProgramLease) =
     return verification
   })
 
-const deployWaitCause = (verificationId: string) => `deploy:${verificationId}`
+const namedDeployOf = (tx: Transaction, verificationId: string) =>
+  Effect.map(
+    tx.select({ named: namedDeploy }).from(runVerifications).where(eq(runVerifications.id, verificationId)).limit(1),
+    ([row]) => row?.named ?? undefined
+  )
+
+/**
+ * Tells the Workspace's owners and admins, who name a target's Runners, when a deploy waits and none of them that still
+ * serves the repository is online.
+ */
+const noticeIfNamedRunnersOffline = (tx: Transaction, verificationId: string, now: Date) =>
+  Effect.gen(function* () {
+    const named = yield* namedDeployOf(tx, verificationId)
+
+    const waitsFor = named?.runners[0]
+
+    if (named === undefined || waitsFor === undefined) return
+
+    const runnerIds = named.runners.flatMap(runner => (runner.serves ? [runner.id] : []))
+
+    if (yield* anyRunnerOnline(tx, runnerIds, now)) return
+
+    const [run] = yield* tx
+      .select(getTableColumns(runs))
+      .from(runs)
+      .innerJoin(runVerifications, eq(runVerifications.runId, runs.id))
+      .where(eq(runVerifications.id, verificationId))
+      .limit(1)
+
+    if (run === undefined) return
+
+    yield* notify(tx, {
+      run,
+      kind: 'no_runner',
+      cause: deployWaitCause(verificationId),
+      shown: `no Runner that deploys to ${named.target}`,
+      reason: `It waits to deploy: ${namedRunnersOfflineWords(named.target, named.runners)}.`,
+      waitsFor: { runnerId: waitsFor.id, recipients: yield* workspaceAdminsOf(tx, run.workspaceId) }
+    })
+  })
 
 /**
  * Tells the Run's owner when a found deploy script or `deploy` command waits for their personal Runner, and none online
@@ -1469,6 +1623,9 @@ const deployWaitCause = (verificationId: string) => `deploy:${verificationId}`
  */
 const noticeIfNoDeployRunner = (tx: Transaction, verification: Verification, now: Date) =>
   Effect.gen(function* () {
+    if ((yield* namedDeployOf(tx, verification.id)) !== undefined)
+      return yield* noticeIfNamedRunnersOffline(tx, verification.id, now)
+
     const [run] = yield* tx.select().from(runs).where(eq(runs.id, verification.runId)).limit(1)
     const owner = run === undefined ? undefined : deliveryOwnerOf(run)
 
@@ -1505,7 +1662,7 @@ const requester = (tx: Transaction, runId: string) =>
 const countAttempt = (tx: Transaction, verification: Verification, now: Date) =>
   tx
     .update(runVerifications)
-    .set({ attempt: verification.attempt + 1, updatedAt: now })
+    .set({ attempt: verification.attempt + 1, repositoriesJson: null, updatedAt: now })
     .where(eq(runVerifications.id, verification.id))
     .returning()
 
@@ -1515,7 +1672,14 @@ export const lockExpiredVerifications = (tx: Transaction, now: Date) =>
     .select({ verification: runVerifications, unit: workUnits })
     .from(runVerifications)
     .innerJoin(workUnits, eq(workUnits.id, runVerifications.id))
-    .where(and(sql`${workUnits.kind} = 'verification' AND ${workUnits.status} = 'active'`, lapsedLease(now)))
+    .where(
+      and(
+        sql`${workUnits.kind} = 'verification' AND ${workUnits.status} = 'active'`,
+        lapsedLease(now),
+        // `lapsedLease` also counts a lease that has not ended, when its Runner no longer serves it.
+        or(and(sql`(${isDeployCommand}) IS NOT TRUE`, not(isNamedDeploy(workUnits.id))), deployLost(now))
+      )
+    )
     .orderBy(asc(runVerifications.id))
     .for('update', { skipLocked: true })
     .limit(100)
@@ -1577,7 +1741,7 @@ export const expireVerificationLease = (tx: Transaction, leased: LeasedVerificat
 
     if (verification.commandJson !== null) return yield* settleCommand(tx, verification, interrupted, now)
 
-    if (stopsItsRunners !== undefined) return yield* failLostTooOften(tx, verification, stopsItsRunners, now)
+    if (stopsItsRunners !== undefined) return yield* failUnrun(tx, verification, stopsItsRunners, now)
 
     yield* tx
       .update(workUnits)
@@ -1614,7 +1778,7 @@ const giveBackUnrun = (
           hostCause: crashed.hostCause
         })
 
-      return yield* failLostTooOften(tx, verification, reason, now, crashed.failureClass)
+      return yield* failUnrun(tx, verification, reason, now, crashed.failureClass)
     }
 
     yield* tx
@@ -1622,6 +1786,120 @@ const giveBackUnrun = (
       .set({ ...noLease, consecutiveCrashes, updatedAt: now })
       .where(eq(workUnits.id, verification.id))
     yield* countAttempt(tx, verification, now)
+  })
+
+/**
+ * Records what a deploy runs from, read again at each offer as its target may name Runners since. One that may not run
+ * fails, and is undefined.
+ */
+const pinReleased = (tx: Transaction, verification: Verification, now: Date) =>
+  verification.deployJson === null && !isDeployCommandJson(verification)
+    ? Effect.succeed(verification)
+    : Effect.gen(function* () {
+        const released = (yield* releasedDeployOf(tx, verification)) ?? null
+
+        const [pinned] = yield* tx
+          .update(runVerifications)
+          .set({ releasedJson: released, updatedAt: now })
+          .where(eq(runVerifications.id, verification.id))
+          .returning()
+
+        return pinned
+      }).pipe(
+        Effect.catchTag('ReleasedDeployRefused', refusal =>
+          Effect.as(failUnrun(tx, verification, refusal.message, now, 'DeployRefused'), undefined)
+        )
+      )
+
+type DeployFilesContext = Pick<StoreContext, 'db' | 'noticed' | 'deployFiles'>
+
+/** How many deploys' files one claim reads from the forge at once. */
+const deployFileReads = 8
+
+const readWaitingDeployFiles = (
+  context: DeployFilesContext,
+  input: Parameters<VerificationsStore['readDeployFiles']>[0]
+) =>
+  Effect.gen(function* () {
+    const now = yield* currentDate
+
+    const unapproved = yield* context.db
+      .select({ id: workUnits.id })
+      .from(workUnits)
+      .innerJoin(runs, eq(runs.id, workUnits.runId))
+      .where(
+        and(
+          sql`${workUnits.kind} = 'verification' AND ${workUnits.status} = 'active'`,
+          input.workspaceId === undefined ? undefined : eq(workUnits.workspaceId, input.workspaceId),
+          input.verificationId === undefined ? undefined : eq(workUnits.id, input.verificationId),
+          isNamedDeploy(workUnits.id, input.runnerId),
+          or(isNull(workUnits.leaseExpiresAt), deployLost(now)),
+          eq(runs.status, 'running'),
+          unpausedRun(workUnits.runId),
+          not(approvedDeploy(workUnits.id)),
+          not(awaitsDeployApproval(workUnits.id))
+        )
+      )
+      .orderBy(asc(workUnits.id))
+
+    yield* Effect.forEach(
+      unapproved,
+      ({ id }) =>
+        readDeployFilesOf(context, id, now).pipe(
+          Effect.catch(error => Effect.logWarning('deploy_files_unread', id, error.message))
+        ),
+      { concurrency: deployFileReads, discard: true }
+    )
+  })
+
+/** Reads one deploy's files outside any transaction, as the forge may be slow, and then judges them. */
+const readDeployFilesOf = ({ db, noticed, deployFiles }: DeployFilesContext, verificationId: string, now: Date) =>
+  Effect.gen(function* () {
+    const deploy = yield* db.transaction(tx =>
+      Effect.gen(function* () {
+        const [verification] = yield* tx
+          .select()
+          .from(runVerifications)
+          .where(eq(runVerifications.id, verificationId))
+          .for('update')
+          .limit(1)
+
+        if (verification?.status !== 'waiting') return undefined
+        const pinned = yield* pinReleased(tx, verification, now)
+        const script = pinned?.releasedJson?.script
+
+        if (pinned === undefined || script === undefined) return undefined
+
+        const [binding] = yield* tx
+          .select()
+          .from(repoBindings)
+          .where(eq(repoBindings.id, pinned.repoBindingId))
+          .limit(1)
+
+        return binding === undefined ? undefined : { script, binding }
+      })
+    )
+
+    if (deploy === undefined) return
+    const files = yield* readDeployFilesAt(deployFiles, deploy.binding, deploy.script)
+
+    yield* noticed(db.transaction(tx => judgeDeployFilesIn(tx, verificationId, files)))
+  })
+
+/** A deploy just launched: refused at once when it may not run, else its target's admins are told when no Runner is there. */
+const launchedDeploy = (tx: Transaction, verificationId: string, noticed: StoreContext['noticed']) =>
+  Effect.gen(function* () {
+    const now = yield* currentDate
+
+    const [verification] = yield* tx
+      .select()
+      .from(runVerifications)
+      .where(eq(runVerifications.id, verificationId))
+      .limit(1)
+
+    if (verification === undefined || (yield* pinReleased(tx, verification, now)) === undefined) return
+
+    yield* noticed(noticeIfNamedRunnersOffline(tx, verificationId, now))
   })
 
 const unrunLead = 'Its Runner gave the verification back unrun'
@@ -1642,8 +1920,8 @@ const recordLostRunner = (tx: Transaction, { verification, unit }: LeasedVerific
         lead
       )
 
-/** One whose Runners kept stopping fails, so it stops taking them down. */
-const failLostTooOften = (
+/** Fails a verification no Runner holds, such as one whose Runners kept stopping, so it stops taking them down. */
+const failUnrun = (
   tx: Transaction,
   verification: Verification,
   reason: string,
@@ -1669,6 +1947,43 @@ const failLostTooOften = (
       ),
       now
     )
+  })
+
+/** Locks the verification and then its Work Unit. */
+export const lockVerification = (tx: Transaction, verificationId: string) =>
+  Effect.gen(function* () {
+    yield* tx
+      .select({ id: runVerifications.id })
+      .from(runVerifications)
+      .where(eq(runVerifications.id, verificationId))
+      .for('update')
+
+    yield* tx.select({ id: workUnits.id }).from(workUnits).where(eq(workUnits.id, verificationId)).for('update')
+  })
+
+/** Ends a deploy whose deploy files a person refused, unless a Runner may still be running it. */
+export const refuseWaitingDeploy = (
+  tx: Transaction,
+  { verification, refused }: { readonly verification: Verification; readonly refused: string },
+  now: Date
+) =>
+  Effect.gen(function* () {
+    const [unit] = yield* tx
+      .select({ status: workUnits.status, leaseExpiresAt: workUnits.leaseExpiresAt })
+      .from(workUnits)
+      .where(eq(workUnits.id, verification.id))
+      .limit(1)
+
+    if (verification.status !== 'waiting' || unit?.status !== 'active') return
+    const { leaseExpiresAt } = unit
+
+    if (leaseExpiresAt !== null && leaseExpiresAt > deployLostBefore(now)) return
+
+    const mayHaveStarted = leaseExpiresAt !== null || verification.attempt > 1
+    const reason = `${refused}, so ${mayHaveStarted ? 'it was not started again' : 'nothing ran'}`
+
+    yield* resolveDeployWait(verification.runId, verification.id)
+    yield* failUnrun(tx, verification, reason, now, 'DeployNotApproved')
   })
 
 /** Fails unless every file the evidence lists was kept by this verification. */

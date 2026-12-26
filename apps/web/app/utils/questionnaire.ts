@@ -1,4 +1,4 @@
-import type { Question, QuestionSplit, RunShow } from '@kitman/core'
+import type { DeployFilesQuestion, Question, QuestionSplit, RunShow } from '@kitman/core'
 import { answerAccepts } from '@kitman/core/question-answer'
 import { taskPath } from '~~/shared/types/canonical-routes'
 
@@ -36,6 +36,8 @@ export type QuestionView = {
   /** A recommended answer in the person's own words, for a Question without options. */
   readonly suggestion?: string
   readonly split?: QuestionSplit
+  /** The deploy files it asks to approve, shown in place of its prompt; only an owner or admin of the Workspace may. */
+  readonly deploy?: { readonly workspaceId: string; readonly files: DeployFilesQuestion }
   /** Only a person may answer it. */
   readonly humanOnly?: true
   /** What Kitman refused the asking agent, which made it human-only. */
@@ -83,6 +85,9 @@ export const questionView = (question: Question, source?: QuestionSource): Quest
       ? { suggestion: question.recommended }
       : undefined),
     ...(question.split === undefined ? undefined : { split: question.split }),
+    ...(question.deployFiles === undefined
+      ? undefined
+      : { deploy: { workspaceId: question.workspaceId, files: question.deployFiles } }),
     ...(question.humanOnly === true ? { humanOnly: true } : undefined),
     ...(question.refusedOperation === undefined ? undefined : { refusedOperation: question.refusedOperation }),
     ...(question.pm?.askedByRunId === undefined

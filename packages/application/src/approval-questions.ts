@@ -130,7 +130,7 @@ export const openApprovalQuestionIn = (
     }
   })
 
-const isWorkspaceAdminIn = (tx: Transaction, workspaceId: string, personId: string) =>
+export const isWorkspaceAdminIn = (tx: Transaction, workspaceId: string, personId: string) =>
   Effect.map(
     tx
       .select({ role: members.role })

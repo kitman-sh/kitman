@@ -4,6 +4,7 @@ import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
 import { changedFilesBetween, changedFilesInCheckout, selectChangedChecks } from './changed-checks'
+import { gitAt, settleCheckout } from './checkout-git'
 import { runCommand } from './command'
 
 describe('selectChangedChecks', () => {
@@ -65,6 +66,7 @@ describe('changedFilesInCheckout', () => {
         })
 
       yield* git('init', '-b', 'main')
+      yield* settleCheckout(repo)
       yield* fs.writeFileString(path.join(repo, 'a.ts'), 'export const a = 1\n')
       yield* git('add', '.')
       yield* git('commit', '-m', 'init')
@@ -86,9 +88,10 @@ describe('changedFilesInCheckout', () => {
       const target = path.join(repo, 'kept.txt')
 
       yield* runCommand('git', ['-C', repo, 'init', '-b', 'main'])
+      yield* settleCheckout(repo)
       yield* fs.writeFileString(target, 'kept\n')
 
-      const listed = yield* Effect.exit(changedFilesBetween(repo, `--output=${target}`, 'HEAD'))
+      const listed = yield* Effect.exit(changedFilesBetween(gitAt(repo), `--output=${target}`, 'HEAD'))
 
       expect(listed._tag).toBe('Failure')
       expect(yield* fs.readFileString(target)).toBe('kept\n')

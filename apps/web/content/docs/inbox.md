@@ -1,9 +1,9 @@
 ---
-title: Inbox
+title: Inbox guide
 description: What arrives in your Inbox, acting on it in place, the review queue, commenting on a diff and the My Teams view.
 ---
 
-# Inbox
+# Inbox guide
 
 Kitman opens on your Inbox: the work that needs you, and news about the work you care about. Each item is one Task, Run or Proposal, with every Notification about it, newest first, and what is new since you last looked.
 

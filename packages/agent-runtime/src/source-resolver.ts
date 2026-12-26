@@ -5,7 +5,7 @@ import * as Effect from 'effect/Effect'
 import type * as Exit from 'effect/Exit'
 import type { ChildProcessSpawner } from 'effect/process'
 import { NpmRegistry } from '@kitman/core/npm-registry'
-import { runCommand } from './command'
+import { gitIn } from './checkout-git'
 
 /** A source's version could not be resolved. */
 export class SourceResolutionFailed extends Data.TaggedError('SourceResolutionFailed')<{ readonly reason: string }> {
@@ -32,10 +32,9 @@ const gitCommit: SourceResolverService['gitCommit'] = (url, ref) =>
     const patterns = ref === undefined ? ['HEAD'] : [ref, `${ref}^{}`]
 
     // Outside any checkout, so the caller's repository, broken or untrusted, plays no part.
-    const output = yield* runCommand('git', ['ls-remote', '--', url, ...patterns], {
-      cwd: tmpdir(),
-      timeout: '1 minute'
-    }).pipe(Effect.mapError(error => new SourceResolutionFailed({ reason: error.message })))
+    const output = yield* gitIn(tmpdir())
+      .with({ timeout: '1 minute' })('ls-remote', '--', url, ...patterns)
+      .pipe(Effect.mapError(error => new SourceResolutionFailed({ reason: error.message })))
 
     const lines = output.split('\n').map(line => line.split('\t'))
 

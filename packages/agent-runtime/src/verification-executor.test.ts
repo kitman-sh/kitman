@@ -17,7 +17,8 @@ import {
   type ProjectPlatform,
   type ResolvedChecks,
   type RunFileRecord,
-  type VerificationWorkUnit
+  type VerificationWorkUnit,
+  type WorkUnitOutcome
 } from '@kitman/core'
 import { afterEach, describe, expect, it, vi } from '@effect/vitest'
 import { checksForChange } from '@kitman/core/check-paths'
@@ -34,6 +35,7 @@ import * as Option from 'effect/Option'
 import * as Stream from 'effect/Stream'
 import { tmpdir } from 'node:os'
 import type { ForgeAccess } from './agent-step-executor'
+import { settleCheckout } from './checkout-git'
 import { runCommand } from './command'
 import { dockerContainerRunner, type ContainerRun, type ContainerRunner } from './docker-sandbox'
 import { dockerCheckDaemon, type StartCheckDocker } from './check-docker'
@@ -44,6 +46,7 @@ import { processAlive, startsDetachedSleep, stopProcess } from './detached-proce
 import { freePort, lateDockerDaemon, portOf } from './half-close.test-support'
 import { commandHostProbe, probeSandboxHost } from './sandbox-host'
 import { unixSocketsAllowed } from './unix-sockets.test-support'
+import { resolvesKit, unlinkAlways, unlinkedWorkspace, unlinkOnce } from './unlinked-workspace.test-support'
 import {
   afterFreshService,
   afterMergeRunner,
@@ -56,6 +59,7 @@ import {
   type CheckRunFiles,
   type KnownEvidence
 } from './verification-executor'
+import { probeCowSupport } from './warm-bases'
 
 /** The images pinned by digest a live check daemon needs and cannot pick for itself: `docker:*-dind-rootless`, `registry:3`. */
 const [checkDaemonImage, checkRegistryImage] = await Effect.runPromise(
@@ -449,11 +453,23 @@ describe('deploying', () => {
       deploy: { tag: 'v2', previousTag: 'v1', runsScript: true }
     }) satisfies VerificationWorkUnit
 
-  const deploy = (origin: string, runner: { readonly deploys?: boolean; readonly toldToRun?: boolean } = {}) =>
+  const deploy = (
+    origin: string,
+    runner: {
+      readonly deploys?: boolean
+      readonly toldToRun?: boolean
+      readonly deploySecrets?: Readonly<Record<string, string>>
+    } = {}
+  ) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-deploy-replica-' })
-      const work = deploying(origin)
+      const deployed = deploying(origin)
+
+      const work =
+        runner.deploySecrets === undefined
+          ? deployed
+          : { ...deployed, deploy: { ...deployed.deploy, deploySecrets: runner.deploySecrets } }
 
       return yield* verificationExecutor({
         rootDir,
@@ -497,6 +513,35 @@ describe('deploying', () => {
         exitCode: 2,
         detail: 'v2 failed verify; rolled back to v1'
       })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live("gives the script its target's Secrets as values, and keeps them out of what it reports", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const kept = `${yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-deploy-kept-' })}/token`
+
+      const origin = yield* deployForge({
+        main: script(`printf %s "$NPM_TOKEN" > '${kept}'; echo "kitman-deploy: deployed with $NPM_TOKEN"`)
+      })
+
+      const outcome = yield* deploy(origin, { deploySecrets: { NPM_TOKEN: 'sekrit-value-123' } })
+
+      expect(yield* fs.readFileString(kept)).toBe('sekrit-value-123')
+      expect(outcome.evidence?.deployed).toMatchObject({ status: 'deployed', exitCode: 0 })
+      expect(encodeUnknownJsonStringSync(outcome)).not.toContain('sekrit-value-123')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live("fails, running nothing, a deploy whose target's Secret has a name Kitman sets", () =>
+    Effect.gen(function* () {
+      const outcome = yield* deploy(yield* deployForge({ main: script('exit 0') }), {
+        deploySecrets: { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-planted' }
+      })
+
+      expect(outcome.status).toBe('failed')
+      expect(outcome.failureSummary).toContain('CLAUDE_CODE_OAUTH_TOKEN')
+      expect(outcome.evidence?.deployed).toBeUndefined()
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -632,6 +677,190 @@ describe('deploying', () => {
       }
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
+})
+
+describe('deploying from the released tag', () => {
+  const declaresDeploy = repositoryConfig("{ commands: { deploy: '.kitman/deploy' } }")
+
+  /** Commits the script that says it is `says`, under `config`, to the origin's `main`, tagged `tag` when given. */
+  const releasing = (origin: string) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const seed = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-released-seed-' })
+      const git = (...args: string[]) => runCommand('git', ['-C', seed, ...args])
+
+      yield* git('init', '--initial-branch', 'main')
+      yield* git('remote', 'add', 'origin', origin)
+      yield* fs.makeDirectory(`${seed}/.kitman`)
+
+      return ({ says, tag, config }: { readonly says: string; readonly tag?: string; readonly config?: string }) =>
+        Effect.gen(function* () {
+          yield* fs.writeFileString(`${seed}/kitman.config.ts`, config ?? declaresDeploy)
+          yield* fs.writeFileString(
+            `${seed}/.kitman/deploy`,
+            `#!/bin/sh\necho "kitman-deploy: deployed ${says} got $1 after $2"\n`
+          )
+          yield* fs.chmod(`${seed}/.kitman/deploy`, 0o755)
+          yield* git('add', '--all')
+          yield* git('-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', 'commit', '--quiet', '-m', says)
+
+          if (tag !== undefined)
+            yield* git('-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', 'tag', '-f', '-m', tag, tag)
+          yield* git(
+            'push',
+            '--quiet',
+            '--force',
+            '--follow-tags',
+            'origin',
+            'main',
+            ...(tag === undefined ? [] : [tag])
+          )
+
+          return (yield* git('rev-parse', 'HEAD')).trim()
+        })
+    })
+
+  const emptyOrigin = Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const origin = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-released-origin-' })
+
+    yield* runCommand('git', ['init', '--bare', '--initial-branch', 'main', origin])
+
+    return origin
+  })
+
+  const replica = Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+
+    return yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-released-replica-' })
+  })
+
+  type Released = NonNullable<NonNullable<VerificationWorkUnit['deploy']>['released']>
+
+  /** Both Steps that deploy: `runDeploy`'s, and the Deploy Loop's `command`. */
+  const deploySteps = {
+    deploy: (released: Released) => ({
+      deploy: { tag: released.deployed.tag, previousTag: 'v0', runsScript: true as const, released }
+    }),
+    command: (released: Released) => ({ command: { run: 'deploy', args: [released.deployed.tag, 'v0'], released } })
+  }
+
+  const deployFrom = (
+    origin: string,
+    rootDir: string,
+    step: keyof typeof deploySteps,
+    released: Released
+  ): Effect.Effect<WorkUnitOutcome, Error, BunServices.BunServices> =>
+    verificationExecutor({ rootDir, known: () => Effect.die('no checks to look up'), runsDeployScripts: true })({
+      ...work(origin, 'origin/main'),
+      checks: [],
+      ...deploySteps[step](released)
+    })
+
+  const said = ({ evidence }: WorkUnitOutcome) =>
+    evidence?.deployed?.detail ??
+    (evidence?.commanded?.status === 'exited'
+      ? evidence.commanded.lastLine.replace('kitman-deploy: deployed ', '')
+      : undefined)
+
+  for (const step of ['deploy', 'command'] as const) {
+    describe(`by a ${step} Step`, () => {
+      it.live('ignores a changed script and config on the base branch', () =>
+        Effect.gen(function* () {
+          const origin = yield* emptyOrigin
+          const release = yield* releasing(origin)
+          const v1 = { tag: 'v1', revision: yield* release({ says: 'the script of v1', tag: 'v1' }) }
+
+          yield* release({ says: 'the changed script', config: 'not a config' })
+
+          expect(said(yield* deployFrom(origin, yield* replica, step, { deployed: v1, script: v1 }))).toBe(
+            'the script of v1 got v1 after v0'
+          )
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.live('runs a rollback with a newer script tag, the older tag its argument', () =>
+        Effect.gen(function* () {
+          const origin = yield* emptyOrigin
+          const release = yield* releasing(origin)
+          const v1 = { tag: 'v1', revision: yield* release({ says: 'the script of v1', tag: 'v1' }) }
+          const v2 = { tag: 'v2', revision: yield* release({ says: 'the script of v2', tag: 'v2' }) }
+
+          yield* release({ says: 'the changed script' })
+
+          expect(said(yield* deployFrom(origin, yield* replica, step, { deployed: v1, script: v2 }))).toBe(
+            'the script of v2 got v1 after v0'
+          )
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.live(
+        'refuses a tag moved since its Release, naming both commits, also where the Runner holds the old tag',
+        () =>
+          Effect.gen(function* () {
+            const origin = yield* emptyOrigin
+            const rootDir = yield* replica
+            const release = yield* releasing(origin)
+            const v1 = { tag: 'v1', revision: yield* release({ says: 'the script of v1', tag: 'v1' }) }
+            const v2 = { tag: 'v2', revision: yield* release({ says: 'the script of v2', tag: 'v2' }) }
+
+            expect((yield* deployFrom(origin, rootDir, step, { deployed: v1, script: v2 })).status).toBe('completed')
+
+            const moved = yield* release({ says: 'other code', tag: 'v1' })
+
+            for (const released of [
+              { deployed: v1, script: v1 },
+              { deployed: v1, script: v2 },
+              { deployed: v2, script: v1 }
+            ]) {
+              const outcome = yield* deployFrom(origin, rootDir, step, released)
+
+              expect(outcome).toMatchObject({ status: 'failed', failureClass: 'DeployRefused' })
+              expect(outcome.failureSummary).toContain(v1.revision)
+              expect(outcome.failureSummary).toContain(moved)
+            }
+          }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.live('refuses a released tag the repository no longer has', () =>
+        Effect.gen(function* () {
+          const origin = yield* emptyOrigin
+          const release = yield* releasing(origin)
+          const v1 = { tag: 'v1', revision: yield* release({ says: 'the script of v1', tag: 'v1' }) }
+
+          yield* runCommand('git', ['-C', origin, 'tag', '--delete', 'v1'])
+
+          const outcome = yield* deployFrom(origin, yield* replica, step, { deployed: v1, script: v1 })
+
+          expect(outcome).toMatchObject({ status: 'failed', failureClass: 'DeployRefused' })
+          expect(outcome.failureSummary).toContain('v1')
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.live(
+        'runs nothing when the config at the script tag does not evaluate, and says a newer one can be chosen',
+        () =>
+          Effect.gen(function* () {
+            const origin = yield* emptyOrigin
+            const release = yield* releasing(origin)
+            const broken = "throw new Error('no such preset')\nexport default {}\n"
+            const v1 = { tag: 'v1', revision: yield* release({ says: 'v1', tag: 'v1', config: broken }) }
+            const v2 = { tag: 'v2', revision: yield* release({ says: 'the script of v2', tag: 'v2' }) }
+            const rootDir = yield* replica
+
+            const outcome = yield* deployFrom(origin, rootDir, step, { deployed: v1, script: v1 })
+
+            expect(outcome).toMatchObject({ status: 'failed', failureClass: 'DeployRefused' })
+            expect(outcome.failureSummary).toContain('no such preset')
+            expect(outcome.failureSummary).toContain('scriptTag')
+
+            expect(said(yield* deployFrom(origin, rootDir, step, { deployed: v1, script: v2 }))).toBe(
+              'the script of v2 got v1 after v0'
+            )
+          }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+    })
+  }
 })
 
 describe('measuring', () => {
@@ -1035,6 +1264,40 @@ describe('verificationExecutor', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live("starts later checkouts from the default branch's own install, made once beside a branch's", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+
+      if (!(yield* probeCowSupport(`${rootDir}/bases`, `${rootDir}/runs`))) return
+      const installs = `${rootDir}/installs`
+
+      const host = yield* withManifest(
+        bunProject(`(test -f feature.txt && echo branch || echo trunk) | tee -a ${installs} > installed-by`)
+      )
+
+      const check = { name: 'installed', command: 'cat installed-by' }
+
+      const verify = verificationExecutor({
+        rootDir,
+        // The default branch's own checks are not due, so nothing else installs there.
+        known: () => Effect.succeed([{ tree: host.baselineTree, ...check }])
+      })
+
+      const unit = { ...work(host.origin, host.revision), checks: [check] }
+      const first = yield* verify(unit)
+
+      expect(first.evidence?.head.checks).toMatchObject([{ status: 'passed', outputTail: 'branch\n' }])
+      expect(yield* fs.readFileString(installs)).toBe('branch\ntrunk\n')
+      expect(yield* fs.exists(`${rootDir}/runs/${unit.runId}/${unit.id}-trunk`)).toBe(false)
+
+      const second = yield* verify({ ...unit, id: 'verification-2' })
+
+      expect(second.evidence?.head.checks).toMatchObject([{ status: 'passed', outputTail: 'trunk\n' }])
+      expect(yield* fs.readFileString(installs)).toBe('branch\ntrunk\n')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('fails a check that makes no progress as stalled, for its Runner to give the verification back', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
@@ -1086,41 +1349,6 @@ describe('verificationExecutor', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  /**
-   * apps/web depends on utils, which needs kit, as the Release gate's checkout needed @nuxt/kit through
-   * @nuxt/test-utils: Bun's isolated linker links kit only beside utils in node_modules/.bun. The postinstall removes
-   * that link as the broken install left it.
-   */
-  const unlinkedWorkspace = (unlink: string, lockfileComment = '') => ({
-    'package.json': `{"name":"demo","workspaces":["apps/*"],"scripts":{"postinstall":"${unlink}"}}`,
-    'apps/web/package.json': '{"name":"web","dependencies":{"utils":"file:../../vendor/utils"}}',
-    'vendor/utils/package.json':
-      '{"name":"utils","version":"1.0.0","main":"index.js","dependencies":{"kit":"file:../kit"}}',
-    'vendor/utils/index.js': "require('kit')",
-    'vendor/kit/package.json': '{"name":"kit","version":"1.0.0","main":"index.js"}',
-    'vendor/kit/index.js': '',
-    'bun.lock': `{
-  ${lockfileComment}
-  "lockfileVersion": 2,
-  "configVersion": 1,
-  "workspaces": {
-    "": { "name": "demo", },
-    "apps/web": { "name": "web", "dependencies": { "utils": "file:../../vendor/utils", }, },
-  },
-  "packages": {
-    "web": ["web@workspace:apps/web"],
-    "web/utils": ["utils@file:vendor/utils", { "dependencies": { "kit": "file:../kit" } }],
-    "web/utils/kit": ["kit@file:vendor/kit", {}],
-  }
-}
-`
-  })
-
-  const unlinkOnce =
-    'test -e .unlinked-once || { touch .unlinked-once; rm node_modules/.bun/utils@*/node_modules/kit; }'
-
-  const resolvesKit = { name: 'resolves', command: `cd apps/web && bun -e "require('utils')"` }
-
   it.effect('installs again when the install left a dependency of a workspace dependency unlinked', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
@@ -1160,7 +1388,7 @@ describe('verificationExecutor', () => {
   it.effect('fails the verification, naming the dependency, when installing again leaves it unresolved', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
-      const host = yield* withManifest(unlinkedWorkspace('rm -f node_modules/.bun/utils@*/node_modules/kit'))
+      const host = yield* withManifest(unlinkedWorkspace(unlinkAlways))
       const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
 
       const outcome = yield* verificationExecutor({ rootDir, known: () => Effect.succeed([]) })({
@@ -5213,6 +5441,20 @@ describe('running a command', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live("gives a deploy command its target's Secrets as values, in no sandbox reference, and out of its log", () =>
+    Effect.gen(function* () {
+      const { outcome, body } = yield* commanding(yield* commandForge, {
+        run: 'deploy',
+        command: 'printf "%s %s\\n" "${#NPM_TOKEN}" "$NPM_TOKEN"',
+        deploySecrets: { NPM_TOKEN: 'sekrit-value-123' }
+      })
+
+      expect(outcome.evidence?.commanded).toMatchObject({ status: 'exited', exitCode: 0 })
+      expect(body('changelog.log')).toBe('16 [REDACTED:secret]\n')
+      expect(encodeUnknownJsonStringSync(outcome)).not.toContain('sekrit-value-123')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('keeps a Secret that spans lines out of the log, whichever chunks the output comes in', () =>
     Effect.gen(function* () {
       const key = '-----BEGIN KEY-----\nAAAA1111BBBB\nCCCC2222DDDD\n-----END KEY-----'
@@ -5575,6 +5817,7 @@ describe("running a base sync's after-merge", () => {
       const worktree = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-after-merge-' })
       const git = (...args: string[]) => runCommand('git', ['-C', worktree, ...args])
       yield* git('init', '--quiet')
+      yield* settleCheckout(worktree)
       yield* fs.makeDirectory(`${worktree}/app`)
       yield* fs.writeFileString(`${worktree}/app/.keep`, '')
       yield* writeManifest(worktree, 'echo installed > left.txt')
@@ -5611,6 +5854,7 @@ describe("running a base sync's after-merge", () => {
       const worktree = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-after-merge-' })
       const git = (...args: string[]) => runCommand('git', ['-C', worktree, ...args])
       yield* git('init', '--quiet')
+      yield* settleCheckout(worktree)
       yield* fs.writeFileString(`${worktree}/tracked.txt`, 'as merged\n')
       yield* fs.writeFileString(`${worktree}/command.txt`, 'as merged\n')
       yield* fs.writeFileString(`${worktree}/deleted.txt`, 'as merged\n')
@@ -5642,6 +5886,7 @@ describe("running a base sync's after-merge", () => {
       const worktree = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-after-merge-' })
       const git = (...args: string[]) => runCommand('git', ['-C', worktree, ...args])
       yield* git('init', '--quiet')
+      yield* settleCheckout(worktree)
       yield* fs.makeDirectory(`${worktree}/a`)
       yield* fs.writeFileString(`${worktree}/a/tracked`, 'as merged\n')
       yield* writeManifest(worktree, postinstall)

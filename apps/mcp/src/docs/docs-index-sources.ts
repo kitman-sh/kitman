@@ -8,19 +8,25 @@ import type { DocSection, DocsSources } from './docs-index-build'
 /** The SDK files that declare Kits, Agents and Loops, under `packages/sdk/src`. */
 const sdkFiles = ['loop/config', 'loop/define']
 
+/** A guide's path on the web: `loops/index.md` is the page `loops`. */
+const guideSlug = (file: string) =>
+  file
+    .replaceAll('\\', '/')
+    .slice(0, -'.md'.length)
+    .replace(/\/index$/u, '')
+
 /** Reads what the docs index is built from, in the repository at `root`. */
 export const readDocsSources = Effect.fnUntraced(function* (root: string) {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const guidesDir = path.join(root, 'apps/web/content/docs')
 
-  const slugs = (yield* fs.readDirectory(guidesDir))
+  const files = (yield* fs.readDirectory(guidesDir, { recursive: true }))
     .filter(file => file.endsWith('.md'))
-    .map(file => file.slice(0, -'.md'.length))
     .toSorted()
 
-  const guides = yield* Effect.forEach(slugs, slug =>
-    Effect.map(fs.readFileString(path.join(guidesDir, `${slug}.md`)), markdown => ({ slug, markdown }))
+  const guides = yield* Effect.forEach(files, file =>
+    Effect.map(fs.readFileString(path.join(guidesDir, file)), markdown => ({ slug: guideSlug(file), markdown }))
   )
 
   const sdk = yield* Effect.forEach(sdkFiles, file =>

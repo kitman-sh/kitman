@@ -78,6 +78,7 @@ const readableEventTypes = {
     ]
   },
   'mission.lead_changed': ofMission,
+  'mission.target_date_changed': ofMission,
   'mission.completed': ofMission,
   'mission.gate_ready': ofMission,
   'vision.status_changed': ofVision,

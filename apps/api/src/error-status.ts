@@ -34,6 +34,7 @@ import {
   type MissionNotDone,
   type MissionNotActive,
   type LeadTransferNotAllowed,
+  type TargetDateMoveRefused,
   type VisionDeleteNotAllowed,
   type MissionLinkNotAllowed,
   type MissionHasOwnPm,
@@ -122,6 +123,8 @@ const ApplicationBadRequestCodes = new Set([
   'release_plan_unconfirmed',
   'invalid_cursor',
   'run_file_not_text',
+  'run_file_page_too_large',
+  'run_file_page_too_complex',
   'invalid_idempotency_key',
   'invalid_step_key',
   'run_step_required',
@@ -161,6 +164,8 @@ const ApplicationBadRequestCodes = new Set([
   'narrow_criteria_mismatch',
   'narrow_takes_all',
   'narrow_not_approved',
+  'mission_without_vision',
+  'vision_seen_more_widely',
   'split_not_approved',
   'split_not_eligible',
   'split_criteria_unknown',
@@ -178,6 +183,8 @@ const ApplicationBadRequestCodes = new Set([
   'kit_declarations_invalid',
   'kit_bundle_missing',
   'secret_missing',
+  'secret_hosts_refused',
+  'deploy_not_approved',
   'project_platform_unsupported',
   'registry_refused',
   'registry_unreachable',
@@ -194,13 +201,17 @@ const ApplicationBadRequestCodes = new Set([
   'loop_capability_missing',
   'when_clause_off',
   ...SurfaceRefusals,
-  'question_addressee_refused'
+  'question_addressee_refused',
+  'deploy_runner_unknown',
+  'deploy_runner_out_of_reach',
+  'deploy_runner_personal'
 ])
 
 const ApplicationNotFoundCodes = new Set([
   'not_found',
   'loop_not_published',
   'repo_binding_not_found',
+  'run_file_not_found',
   'task_not_found',
   'team_not_found'
 ])
@@ -277,6 +288,7 @@ const domainErrorStatuses: Record<
     | MissionNotDone
     | MissionNotActive
     | LeadTransferNotAllowed
+    | TargetDateMoveRefused
     | VisionDeleteNotAllowed
     | MissionLinkNotAllowed
     | MissionHasOwnPm
@@ -355,6 +367,7 @@ const domainErrorStatuses: Record<
   TaskChanged: 409,
   LabelNameTaken: 409,
   ProjectChanged: 409,
+  TargetDateMoveRefused: 409,
   MissionNotDone: 409,
   MissionNotActive: 409,
   GateNotReady: 409,

@@ -54,6 +54,8 @@ const of = (visionId: string) => ({ workspaceId: props.workspaceId, visionId, pr
         v-if="choices.length > 0"
         :items="choices"
         value-key="value"
+        variant="none"
+        :ui="{ base: 'p-0', trailing: 'hidden' }"
         :search-input="{ placeholder: 'Find a Vision…' }"
         :aria-label="served ? 'Serve another Vision instead' : 'Serve a Vision'"
         @update:model-value="link.run(of(String($event)))"

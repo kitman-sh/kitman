@@ -23,7 +23,7 @@ import type { ChildProcessSpawner } from 'effect/process'
 import { ForgeUnreachable, surfaceStateRoot, type RunCheckouts } from './agent-step-executor'
 import type { StartCheckPostgres } from './check-postgres'
 import { reservedSecretRefusal } from './reserved-secrets'
-import { surfaceProcessEnvironment } from './step-processes'
+import { surfaceProcessEnvironment, surfacesWorkUnitId, type WorkProcesses } from './step-processes'
 import { bringUpSurface, type RunningSurface } from './surface'
 import { surfaceReadyTimeoutVariable, type SurfaceLost } from './surface-errors'
 import { setUpLocalCheckout } from './verification-executor'
@@ -145,6 +145,8 @@ export type StepSurfacesInput = {
     names: readonly string[]
   ) => Effect.Effect<SurfacePrepareSecrets, Error>
   readonly postgres?: StartCheckPostgres
+  /** Stops what a Surface's setup left running; found by their environment alone by default. */
+  readonly processes?: WorkProcesses
 }
 
 /** Fails unless `backend` is the host: a Surface is code of a branch, which runs only where agents may too. */
@@ -211,7 +213,12 @@ export const bringUpIn = <E, R>(
     const secrets = yield* prepareSecrets(ref, definition.secrets, input.prepareSecrets(work, ref, definition.secrets))
     const checkout = yield* checkedOut
 
-    yield* setUpLocalCheckout({ checkout, setup: definition.setup }).pipe(notUpAt('setup'))
+    yield* setUpLocalCheckout({
+      checkout,
+      setup: definition.setup,
+      workUnitId: surfacesWorkUnitId(work.id),
+      processes: input.processes
+    }).pipe(notUpAt('setup'))
 
     return yield* bringUpSurface({
       surface: definition,

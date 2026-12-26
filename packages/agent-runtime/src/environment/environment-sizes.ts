@@ -11,7 +11,8 @@ const maxGapMillis = 10_000
 /** A VM that does not answer for less than this may only have been too busy to. */
 const lostAfterMillis = 1000
 
-const Work = Schema.Struct({
+/** An `EnvironmentWork` as it is kept in a file. */
+export const Work = Schema.Struct({
   kind: EnvironmentKind,
   runId: Schema.optionalKey(Schema.String),
   workUnitId: Schema.optionalKey(Schema.String),

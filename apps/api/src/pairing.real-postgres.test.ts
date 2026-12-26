@@ -220,6 +220,7 @@ const credentialOf = (runnerId: string) =>
           name: runners.name,
           labels: runners.labels,
           scopeKind: runners.scopeKind,
+          role: runners.role,
           agentIdentityId: runners.agentIdentityId,
           credentialHostId: runners.credentialHostId,
           agentStatus: betterAuthAgents.status,
@@ -539,7 +540,7 @@ contract('Pairing Codes', () => {
       })
   )
 
-  it.live('pairs a shared Runner for selected Teams with the Team its code names', () =>
+  it.live('pairs a shared Runner for selected Teams with the Team and role its code names', () =>
     Effect.gen(function* () {
       const admin = yield* person('grant-admin', 'admin')
       const teamId = `${id}-team`
@@ -555,7 +556,8 @@ contract('Pairing Codes', () => {
         kind: 'shared',
         name: 'app-builder',
         ownership: { kind: 'workspace', teamAccess: 'selected' },
-        teamId
+        teamId,
+        role: 'deploy'
       })
 
       const paired = yield* redeem({ code: minted.code, publicKey: yield* publicKey })
@@ -570,6 +572,39 @@ contract('Pairing Codes', () => {
       )
 
       expect(grants.items.map(grant => grant.teamId)).toEqual([teamId])
+      expect(yield* credentialOf(paired.runnerId)).toMatchObject({ role: 'deploy' })
+    })
+  )
+
+  it.live('gives a new shared Runner the role its machine asks for, and re-pairs none that has another', () =>
+    Effect.gen(function* () {
+      const admin = yield* person('deploy-admin', 'admin')
+      const joined = yield* mint(admin, { kind: 'shared', name: 'fleet-eu' })
+      const deployRunner = yield* redeem({ code: joined.code, publicKey: yield* publicKey, role: 'deploy' })
+
+      if (!('runnerId' in deployRunner)) return expect.fail('a shared-Runner code redeems for a Runner credential')
+
+      expect(deployRunner.role).toBe('deploy')
+      expect(yield* credentialOf(deployRunner.runnerId)).toMatchObject({ role: 'deploy' })
+
+      const plain = yield* mint(admin, { kind: 'shared', name: 'builder' })
+      const builder = yield* redeem({ code: plain.code, publicKey: yield* publicKey })
+
+      if (!('runnerId' in builder)) return expect.fail('a shared-Runner code redeems for a Runner credential')
+
+      expect(builder.role).toBeUndefined()
+      const again = yield* mint(admin, { kind: 'runner', runnerId: builder.runnerId })
+
+      const refused = yield* inApp(
+        Effect.flatMap(PairingService, service =>
+          Effect.flatMap(publicKey, key => service.redeem({ code: again.code, publicKey: key, role: 'deploy' }))
+        ).pipe(Effect.flip)
+      )
+
+      expect(refused).toMatchObject({ status: 400, message: expect.stringContaining('does not have the role deploy') })
+      expect(yield* redeem({ code: again.code, publicKey: yield* publicKey })).toMatchObject({
+        runnerId: builder.runnerId
+      })
     })
   )
 

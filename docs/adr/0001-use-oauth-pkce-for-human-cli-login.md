@@ -34,6 +34,10 @@ The CLI will:
 
 Kitman Cloud will use Better Auth's OAuth Provider support where practical. The CLI is a public first-party client, so PKCE is mandatory and no client secret is used. OAuth scopes for Milestone 2 are `openid profile email offline_access kitman:cli`.
 
+The CLI's client is the only OAuth client. Each API boot writes it, and nobody registers, reads or changes one: a token is its person's login to everything they can reach, so another client would hold as much as the CLI does. The API takes a token only when it was issued to that client with the scope `kitman:cli`, and the consent page refuses to ask for any other. Letting other applications in needs a decision of its own, with scopes that limit what they reach.
+
+Better Auth mounts every route of every plugin it runs. Kitman serves the ones named in [`auth-routes.ts`](../../apps/api/src/auth/auth-routes.ts) and answers 404 for the rest, because Kitman's own rules, such as [who sees a private Team](0076-let-the-workspace-or-a-team-own-work-context-and-keep-private-work-to-its-members.md), do not hold there.
+
 Minimal auth-only browser pages are allowed for sign-in and consent. They must not become a dashboard or product UI.
 
 ## Consequences

@@ -83,7 +83,7 @@ async function showOlder() {
             Original failure:
             <NuxtLink
               v-if="action.failure.runId"
-              class="text-primary hover:underline"
+              class="text-link hover:underline"
               :to="`/runs/${action.failure.runId}`"
               >Child Run {{ action.failure.runId }}</NuxtLink
             ><template v-if="action.failure.runId && action.failure.summary">: </template>{{ action.failure.summary }}

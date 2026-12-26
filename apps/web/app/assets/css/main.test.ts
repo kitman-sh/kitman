@@ -56,7 +56,9 @@ describe('design token contract', () => {
       '--kitman-ink',
       '--kitman-ink-muted',
       '--kitman-border',
-      '--kitman-rail',
+      '--kitman-side',
+      '--kitman-card',
+      '--kitman-link',
       '--kitman-live',
       '--kitman-attention'
     ]) {
@@ -64,8 +66,8 @@ describe('design token contract', () => {
     }
 
     expect(stylesheet).toContain("--font-sans: 'Public Sans', ui-sans-serif, system-ui")
-    expect(stylesheet).toContain('--font-mono: ui-monospace,')
-    expect(stylesheet).toContain('--ui-radius: 0.25rem')
+    expect(stylesheet).toContain("--font-display: 'Gabarito', 'Public Sans'")
+    expect(stylesheet).toContain('--ui-radius: 0.375rem')
     expect(stylesheet).toContain('outline: 3px solid')
     expect(stylesheet).toContain('.dark {')
   })
@@ -144,8 +146,9 @@ describe('page shell', () => {
   const allRules = [stylesheet, ...routeStylesheets].flatMap(rules)
   const pageSelector = /^\.kitman(-[a-z]+)*-page$/
 
-  test('leaves every page on the shell canvas', () => {
-    expect(ruleBlock(stylesheet, '.kitman-app-shell')).toContain('background: var(--kitman-canvas)')
+  test('leaves every page on the one sheet of paper', () => {
+    expect(ruleBlock(stylesheet, '.kitman-app-shell')).toContain('background: var(--kitman-side)')
+    expect(ruleBlock(stylesheet, '.kitman-paper')).toContain('background: var(--kitman-canvas)')
 
     const tinted = allRules.filter(
       rule => rule.selectors.some(selector => pageSelector.test(selector)) && /background/.test(rule.body)

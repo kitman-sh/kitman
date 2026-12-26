@@ -1,16 +1,15 @@
 import * as Context from 'effect/Context'
-
-export type EngineArchive = { readonly url: string; readonly sha256: string }
+import type { PinnedArchive } from './pinned-archive'
 
 export type EngineReleaseValue = {
   readonly version: string
   /** The Linux release archive for each architecture the Engine runs on. */
-  readonly archives: { readonly [Architecture in NodeJS.Architecture]?: EngineArchive }
+  readonly archives: { readonly [Architecture in NodeJS.Architecture]?: PinnedArchive }
 }
 
 const smolvmVersion = '1.45.0'
 
-const smolvmArchive = (architecture: string, sha256: string): EngineArchive => ({
+const smolvmArchive = (architecture: string, sha256: string): PinnedArchive => ({
   url: `https://github.com/smol-machines/smolvm/releases/download/v${smolvmVersion}/smolvm-${smolvmVersion}-linux-${architecture}.tar.gz`,
   sha256
 })

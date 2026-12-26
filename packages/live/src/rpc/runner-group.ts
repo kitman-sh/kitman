@@ -9,6 +9,9 @@ import {
   DeployTargetName,
   DeployTargetRunning,
   ForgeAccessPurpose,
+  FurtherRepositories,
+  FurtherRepositoryName,
+  HeldRepository,
   MeasurePlan,
   QuestionEvidence,
   ReportedSize,
@@ -57,7 +60,8 @@ import { Rpc, RpcGroup, RpcMiddleware } from 'effect/rpc'
 /**
  * The Runner a connection acts for and the protocol version it speaks; the bearer travels as `authorization`.
  * `sandboxes` names the sandboxes the Runner reads, comma-separated; one from before `vm` sends none. `settings` names
- * the settings it reads the same way; one from before `memoryGib` and `cpuCores` sends none.
+ * the settings it reads the same way; one from before `memoryGib` and `cpuCores` sends none,
+ * and one from before `previousHarnesses` leaves it out.
  */
 export const RunnerHeaders = {
   runnerId: 'x-kitman-runner-id',
@@ -298,11 +302,27 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
     error: RunnerRpcError
   }),
   /**
+   * The further repositories the `command` or `deploy` Step the Runner holds may use: those the Repository Profile at
+   * the head of the repository's default branch lists for that command. From then until the Step ends `ForgeAccess`
+   * answers for them. Fails, naming it, when one is not bound in the Workspace, is a private Team's other than the
+   * Run's, or no connection reaches it.
+   */
+  Rpc.make('CommandRepositories', {
+    payload: { lease: ProgramLease, repositories: FurtherRepositories },
+    success: Schema.Array(HeldRepository),
+    error: RunnerRpcError
+  }),
+  /**
    * A short-lived credential for git transfers of the repository of a Work Unit the Runner holds, with no more access
    * than `purpose` needs; none when no connection reaches the repository's host, and the Runner's own git auth is used.
+   * With `repository`, for that one of the command's `CommandRepositories`: a token for it alone, or a failure.
    */
   Rpc.make('ForgeAccess', {
-    payload: { lease: ProgramLease, purpose: ForgeAccessPurpose },
+    payload: {
+      lease: ProgramLease,
+      purpose: ForgeAccessPurpose,
+      repository: Schema.optionalKey(FurtherRepositoryName)
+    },
     success: Schema.UndefinedOr(GitCredential),
     error: RunnerRpcError
   }),
@@ -519,6 +539,8 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       timeoutMillis: Schema.optionalKey(Schema.Int),
       /** The agent may ask nobody: its every Question is refused with NeedsDecision. */
       questions: Schema.optionalKey(Schema.Literal('refuse')),
+      /** The agent is handed no steers: they wait for the Run's next agent Step that takes them. */
+      steers: Schema.optionalKey(Schema.Literal('leave')),
       /** The branch whose head the Runner merges into the checkout before the agent starts. */
       mergeTarget: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
       /** The merged ChangeRequest whose change the Runner applies to the checkout, or reverts, before any agent starts. */

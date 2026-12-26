@@ -10,10 +10,12 @@ import {
   servesSelectedTeams,
   type ProjectPlatform,
   type RunnerCapabilities,
-  type RunnerPresence
+  type RunnerPresence,
+  type RunnerRole
 } from '@kitman/core'
 import { resourcePool, type ResourceClass, type ResourcePool } from '@kitman/core/resource-class'
 import {
+  namedRunnersOfflineWords,
   unrunnableWords,
   type DrainWaitRun,
   type HostPressureReport,
@@ -43,10 +45,11 @@ import { toDate } from '@kitman/core/time'
 import { and, asc, eq, gt, inArray, isNotNull, not, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDb } from './db'
+import { namedDeploy, runsBesideSlots } from './named-deploys'
 import type { Transaction } from './program-journal'
 import { runRequester } from './program-run/shared'
 import { stepPlatform, verificationPlatform } from './project-platform'
-import { attachedToWorkspace, ownerReadsTeam, runsBesideSlots, takesCompute, takesWork } from './runner-eligibility'
+import { attachedToWorkspace, ownerReadsTeam, takesCompute, takesWork } from './runner-eligibility'
 import { liveReplica, presenceColumns, presenceFrom, presencesOf } from './runner-presence'
 
 /** The work a Runner reaches, as the claim's `reachedWorkUnit` reads it. */
@@ -65,6 +68,7 @@ export interface OnlineRunner {
   readonly name: string
   readonly version?: string
   readonly personalOwnerUserId?: string
+  readonly role?: RunnerRole
   /** As its claims read them. */
   readonly capabilities: RunnerCapabilities
   /** Harnesses opted out on this Runner, already excluded from `capabilities.harnesses`. */
@@ -83,7 +87,7 @@ export interface OnlineRunner {
   readonly diskLow?: boolean
 }
 
-type ReachingRunner = Pick<OnlineRunner, 'reach' | 'personalOwnerUserId'>
+type ReachingRunner = Pick<OnlineRunner, 'reach' | 'personalOwnerUserId' | 'role'>
 
 /** Who a Work Unit's Run is for: its Team, its requester, and the author of a dev version, whose Runner alone takes it. */
 export interface WorkFor {
@@ -95,6 +99,7 @@ export interface WorkFor {
 const scopeColumns = {
   id: runners.id,
   workspaceId: runners.workspaceId,
+  role: runners.role,
   scopeKind: runners.scopeKind,
   scopeTeamId: runners.scopeTeamId,
   ownerUserId: runners.ownerUserId,
@@ -149,6 +154,15 @@ const reachedBy = (db: KitmanDb['Service'] | Transaction, input: WorkspaceWork, 
 
         const granted = () => new Set(grants.flatMap(grant => (grant.runnerId === runner.id ? [grant.teamId] : [])))
 
+        // A personal Runner serves, of the Teams its owner can read, those its ownership names.
+        const ownTeams = (teams: 'every' | ReadonlySet<string>) =>
+          personalOwnerUserId === undefined
+            ? Effect.succeed(teams)
+            : Effect.map(
+                readBy(personalOwnerUserId),
+                read => new Set([...read].filter(teamId => teams === 'every' || teams.has(teamId)))
+              )
+
         const reach: Reach =
           runner.workspaceId !== input.workspaceId
             ? {
@@ -159,12 +173,16 @@ const reachedBy = (db: KitmanDb['Service'] | Transaction, input: WorkspaceWork, 
             : ownership.kind === 'team'
               ? { teams: new Set([ownership.teamId]), teamless: 'none', ownRunsOnly: false }
               : {
-                  teams: ownership.teamAccess === 'all' ? 'every' : granted(),
+                  teams: yield* ownTeams(ownership.teamAccess === 'all' ? 'every' : granted()),
                   teamless: ownership.kind === 'personal' ? 'own' : ownership.teamAccess === 'all' ? 'any' : 'none',
                   ownRunsOnly: false
                 }
 
-        return { reach, ...(personalOwnerUserId === undefined ? undefined : { personalOwnerUserId }) }
+        return {
+          reach,
+          ...(personalOwnerUserId === undefined ? undefined : { personalOwnerUserId }),
+          ...(runner.role === null ? undefined : { role: runner.role })
+        }
       })
   })
 
@@ -385,9 +403,13 @@ export const eligiblePresences = (
   ...(reachChangedAt === null ? undefined : { othersEligibleUntil: reachChangedAt.toISOString() })
 })
 
+/** A dev version's work goes only to its author's Runner. */
+const mayRunVersion = (runner: ReachingRunner, work: WorkFor) =>
+  work.heldFor === null || runner.personalOwnerUserId === work.heldFor
+
 /** Whether the Runner reaches the work, as `reachedWorkUnit` does; `pastTeams` for the kinds that reach Runs in no Team. */
 export const reaches = (runner: ReachingRunner, work: WorkFor, pastTeams: boolean) => {
-  if (work.heldFor !== null && runner.personalOwnerUserId !== work.heldFor) return false
+  if (runner.role !== undefined || !mayRunVersion(runner, work)) return false
   const { reach } = runner
   const own = runner.personalOwnerUserId !== undefined && work.requestedByUserId === runner.personalOwnerUserId
 
@@ -420,6 +442,8 @@ export const servingRun = <Runner extends ReachingRunner>(
 export const servesRun = (online: readonly OnlineRunner[], run: Parameters<typeof servingRun>[1]) =>
   servingRun(online, run).length > 0
 
+type NamedDeploy = NonNullable<(typeof namedDeploy)['_']['type']>
+
 /** What a Work Unit needs of a Runner that reaches it, and the pool it takes a slot of, `io` when left out. */
 export type WorkNeed = {
   readonly pool?: ResourcePool
@@ -439,10 +463,14 @@ export type WorkNeed = {
       }
     /** A `capture` Step, which launches no Harness. */
     | { readonly kind: 'capture' }
-    /** A found deploy script runs only on its requester's personal Runner: `personalOf`, null for a Run with none. */
+    /**
+     * A found deploy script runs only on its requester's personal Runner: `personalOf`, null for a Run with none. A
+     * deploy to a target that names Runners runs only on those: `named`.
+     */
     | {
         readonly kind: 'verification'
         readonly personalOf?: string | null
+        readonly named?: NamedDeploy
       }
   )
 
@@ -482,7 +510,8 @@ export const verificationNeedColumns = {
   profile: sql<boolean>`${runVerifications.requestJson} IS NOT NULL`,
   resourceClass: workUnits.resourceClass,
   requestedByUserId: runRequester,
-  verificationPlatform
+  verificationPlatform,
+  namedDeploy
 }
 
 type VerificationNeeds = {
@@ -498,6 +527,7 @@ type VerificationNeeds = {
   readonly resourceClass: ResourceClass
   readonly requestedByUserId: string | null
   readonly verificationPlatform: ProjectPlatform | null
+  readonly namedDeploy: NamedDeploy | null
 }
 
 /** Each capability `offeredVerification` requires for the verification. */
@@ -513,7 +543,10 @@ const verificationCapabilities = (verification: VerificationNeeds): readonly Run
     ['surfaces', surfaces],
     ['command', command],
     ['profile', profile || command || deploy || measure],
-    ['isolate', verification.resourceClass === 'exclusive']
+    ['isolate', verification.resourceClass === 'exclusive' && verification.namedDeploy === null],
+    ['deployBesideSlots', verification.namedDeploy !== null],
+    ['deployFromRelease', verification.namedDeploy !== null],
+    ['deploySecrets', verification.namedDeploy !== null]
   ]
 
   return needed.flatMap(([capability, needs]) => (needs ? [capability] : []))
@@ -525,10 +558,24 @@ export const verificationNeed = (verification: VerificationNeeds): WorkNeed & { 
   pool: resourcePool(verification.resourceClass),
   capabilities: verificationCapabilities(verification),
   projectPlatform: verification.verificationPlatform,
-  ...(verification.deployScriptFound && (verification.deploy || verification.command)
-    ? { personalOf: verification.requestedByUserId }
-    : undefined)
+  ...(verification.namedDeploy !== null
+    ? { named: verification.namedDeploy }
+    : verification.deployScriptFound && (verification.deploy || verification.command)
+      ? { personalOf: verification.requestedByUserId }
+      : undefined)
 })
+
+/** Whether the claim's offer leaves work that needs `need` to this Runner, whatever it can run. */
+const isOffered = (runner: OnlineRunner, work: WorkFor, need: WorkNeed) => {
+  if (need.kind !== 'verification') return reaches(runner, work, true)
+
+  if (need.named !== undefined)
+    return mayRunVersion(runner, work) && need.named.runners.some(named => named.serves && named.id === runner.id)
+
+  return (
+    reaches(runner, work, false) && (need.personalOf === undefined || runner.personalOwnerUserId === need.personalOf)
+  )
+}
 
 /** Why the Runner cannot run work that needs `need`, as the claim's offer would leave it out; undefined when it can. */
 const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined => {
@@ -606,18 +653,21 @@ export interface Unrunnable {
 
 /**
  * Why none of the `online` Runners can run work that needs `need`, or undefined when one can. Work no online Runner
- * reaches at all is the Run's own `No eligible Runner is online`, unless only its requester's own Runner may take it.
+ * reaches at all is the Run's own `No eligible Runner is online`, unless only its requester's own Runner, or those its
+ * Deploy Target names, may take it.
  */
 export const unrunnable = (online: readonly OnlineRunner[], work: WorkFor, need: WorkNeed): Unrunnable | undefined => {
   const personalOf = need.kind === 'verification' ? need.personalOf : undefined
 
   if (personalOf === null) return { why: unrunnableWords([], 'no_requester'), lacking: [] }
 
-  const reaching = online.filter(
-    runner =>
-      reaches(runner, work, need.kind !== 'verification') &&
-      (personalOf === undefined || runner.personalOwnerUserId === personalOf)
-  )
+  const reaching = online.filter(runner => isOffered(runner, work, need))
+
+  if (reaching.length === 0 && need.kind === 'verification' && need.named !== undefined)
+    return {
+      why: namedRunnersOfflineWords(need.named.target, need.named.runners),
+      lacking: []
+    }
 
   if (reaching.length === 0)
     return personalOf === undefined ? undefined : { why: unrunnableWords([], 'requester_runner_offline'), lacking: [] }
@@ -690,12 +740,13 @@ export const heldBackByHostPressure = (
 /** Whether the Runner claims work that needs `need` beside its slots, so neither they nor its CPU gate hold it back. */
 export const takesBesideSlots = (runner: OnlineRunner, need: WorkNeed) =>
   need.kind === 'verification' &&
-  need.capabilities?.includes('resolve') === true &&
-  runner.capabilities.resolveBesideSlots === true
+  (need.named !== undefined
+    ? runner.capabilities.deployBesideSlots === true
+    : need.capabilities?.includes('resolve') === true && runner.capabilities.resolveBesideSlots === true)
 
 /** Whether a claim of the Runner takes work that needs `need` now; host pressure only ever holds back compute work alone. */
 export const takesNeed = (runner: OnlineRunner, need: WorkNeed) =>
-  poolOf(need) === 'compute' ? runner.takesCompute : runner.takesWork
+  poolOf(need) === 'compute' && !takesBesideSlots(runner, need) ? runner.takesCompute : runner.takesWork
 
 /**
  * The `online` Runners that reach work that needs `need` and can run it, whether or not they take work now; `heldIn` is
@@ -705,17 +756,13 @@ export const ableRunners = (
   online: readonly OnlineRunner[],
   work: WorkFor & { readonly heldIn: string | null },
   need: WorkNeed
-) => {
-  const personalOf = need.kind === 'verification' ? need.personalOf : undefined
-
-  return online.filter(
+) =>
+  online.filter(
     runner =>
       (work.heldIn === null || runner.workspaceId === work.heldIn) &&
-      reaches(runner, work, need.kind !== 'verification') &&
-      (personalOf === undefined || runner.personalOwnerUserId === personalOf) &&
+      isOffered(runner, work, need) &&
       lackOf(runner, need) === undefined
   )
-}
 
 /** The replicas of each of `runnerIds` that take work at `now`, with the Runs whose Work Units hold their slots. */
 export const acceptingReplicasOf = (

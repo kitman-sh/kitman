@@ -441,7 +441,10 @@ export const verifyRunCommand = <
     const git = yield* Git
 
     const { run: checks, skipped } = given.changed
-      ? selectChangedChecks(selected, yield* changedFilesWithGit(resolved.checkout, gitArgs => git(gitArgs)))
+      ? selectChangedChecks(
+          selected,
+          yield* changedFilesWithGit((...gitArgs) => git(['-C', resolved.checkout, ...gitArgs]))
+        )
       : { run: selected, skipped: [] }
 
     if (!given.json)

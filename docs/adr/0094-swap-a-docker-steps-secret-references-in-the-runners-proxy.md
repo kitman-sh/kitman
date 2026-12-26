@@ -42,8 +42,11 @@ Runner already holds the attempt's registry and reads its refusal log.
 - **An open network goes through the proxy too.** A docker Step whose Agent opens the network and that holds references
   sits on the internal network behind the relay, and the proxy sends to any host but the Runner's own and its docker
   networks'. It reaches HTTP and HTTPS only.
-- A docker Step with no Secrets runs as before: the egress container tunnels to the allowlist, or the Step has the open
-  bridge.
+- **A docker Step with no Secrets has the egress container as its proxy.** It tunnels to the allowlist, or for an open
+  network to any host but the Runner's own machine and its docker networks. There Kitman and the Step's git host stay
+  reachable, each on its own port. No docker Step sits on the bridge.
+- **The internal network gives the host no address.** Docker puts the gateway's on the host even for an internal
+  network, which would reach what listens there without the proxy.
 
 ## Consequences
 

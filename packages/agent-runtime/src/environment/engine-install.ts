@@ -1,49 +1,25 @@
-import { digestSha256 } from '@kitman/core/crypto'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
-import * as FetchHttpClient from 'effect/http/FetchHttpClient'
+import * as Predicate from 'effect/Predicate'
 import { runCommand } from '../command'
 import { type EngineFiles, engineProgram } from './engine-files'
-import { type EngineArchive, EngineRelease } from './engine-release'
+import { EngineRelease } from './engine-release'
+import { downloadPinnedArchive, type PinnedArchive } from './pinned-archive'
 
 export class EngineInstallError extends Data.TaggedError('EngineInstallError')<{ readonly message: string }> {}
 
-/** The archive's bytes, kept in memory until its hash is the pinned one, so no other archive reaches the disk. */
-const verifiedArchive = (version: string, archive: EngineArchive) =>
-  Effect.gen(function* () {
-    const fetch = yield* FetchHttpClient.Fetch
-
-    const failed = (reason: string) =>
-      new EngineInstallError({ message: `Downloading smolvm ${version} from ${archive.url} failed: ${reason}` })
-
-    const bytes = yield* Effect.tryPromise({
-      try: signal => fetch(archive.url, { signal }),
-      catch: error => failed(String(error))
-    }).pipe(
-      Effect.filterOrFail(
-        response => response.ok,
-        response => failed(`the server answered ${response.status}`)
-      ),
-      Effect.flatMap(response =>
-        Effect.tryPromise({ try: () => response.arrayBuffer(), catch: error => failed(String(error)) })
-      ),
-      Effect.map(buffer => new Uint8Array(buffer)),
-      Effect.timeoutOrElse({
-        duration: '10 minutes',
-        orElse: () => Effect.fail(failed('it took more than 10 minutes'))
-      })
+const verifiedArchive = (version: string, archive: PinnedArchive) =>
+  downloadPinnedArchive(archive).pipe(
+    Effect.mapError(
+      error =>
+        new EngineInstallError({
+          message: Predicate.isTagged(error, 'ArchiveUnavailable')
+            ? `Downloading smolvm ${version} from ${error.url} failed: ${error.reason}`
+            : `The downloaded smolvm ${version} does not match its pinned sha256: expected ${error.expected}, found ${error.found}. The download was deleted and nothing was installed.`
+        })
     )
-
-    const found = digestSha256(bytes, 'hex')
-
-    if (found !== archive.sha256)
-      return yield* new EngineInstallError({
-        message: `The downloaded smolvm ${version} does not match its pinned sha256: expected ${archive.sha256}, found ${found}. The download was deleted and nothing was installed.`
-      })
-
-    return bytes
-  })
+  )
 
 /** Unpacks the pinned Engine beside its earlier versions, unless it is there. A version's directory appears whole. */
 export const installEngineVersion = (files: EngineFiles) =>

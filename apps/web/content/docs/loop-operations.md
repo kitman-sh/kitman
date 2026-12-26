@@ -9,7 +9,7 @@ A Loop is a program built of Steps: the Steps it defines and the Steps Kitman le
 
 Use the Loop catalog to inspect whether a Loop is enabled, what can trigger it, and what capabilities it can use. Use the Run inspector to review step status, attempts, waiting or blocked states, safe output, runner attribution, contracts, and package references.
 
-A Loop changes only at its Kit's source. To change a shipped Loop, fork it: the fork replaces one of its Steps and keeps the rest, as the [Kits Guide](kits.md#forking-a-shipped-loop) shows, and deploying the fork makes it the Loop its layer runs.
+A Loop changes only at its Kit's source. To change a shipped Loop, fork it: the fork replaces one of its Steps and keeps the rest, as the [Kits Guide](/docs/kits#forking-a-shipped-loop) shows, and deploying the fork makes it the Loop its layer runs.
 
 Agents should record implementation evidence, verification, and delivery artifacts in Kitman. Human governance remains explicit for approval, Memory acceptance, and Task completion.
 

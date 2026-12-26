@@ -198,6 +198,7 @@ export function toConnection(row: ConnectionRow): ForgeConnection {
     capabilities: projectedCapabilities,
     credentialConfigured: configured,
     webhookActive: value.webhookActive === true,
+    ...(row.makesRunnerTokens === null ? undefined : { makesRunnerTokens: row.makesRunnerTokens }),
     tls: value.tls?.customCaRef === undefined ? {} : { customCaRef: value.tls.customCaRef },
     supportEvidence: projectedCapabilities.map(capability => ({
       capability,
@@ -590,6 +591,10 @@ export const ForgeConnectionServiceLive = Layer.effect(
             status === 400 || status === 401
               ? new GitlabGrantRefused()
               : tokenRequestFailure('GitLab token refresh', status)
+        ).pipe(
+          Effect.catchTag('InternalError', () =>
+            Effect.fail(new HttpError(503, 'forge_unavailable', 'GitLab token refresh got no answer'))
+          )
         )
 
         return yield* gitlabOAuthTokens(body, yield* Clock.currentTimeMillis)

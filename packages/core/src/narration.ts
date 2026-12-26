@@ -222,6 +222,14 @@ const eventSentences: Record<ReadableEventTypeName, EventEntry> = {
     many: 'Missions changed lead',
     read: 'change of lead'
   },
+  'mission.target_date_changed': {
+    one: (data, name) =>
+      RuntimeType.isString(data.to)
+        ? `${name('mission', data.missionId)} is now due on ${data.to}`
+        : `${name('mission', data.missionId)} has no target date any more`,
+    many: 'Missions changed target date',
+    read: 'change of target date'
+  },
   'mission.completed': {
     one: (data, name) =>
       data.personId === undefined

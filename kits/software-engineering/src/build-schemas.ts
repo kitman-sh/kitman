@@ -8,6 +8,7 @@ import {
 } from '@kitman-sh/sdk/loop'
 import * as Schema from 'effect/Schema'
 import * as Struct from 'effect/Struct'
+import { Conclusion } from './conclusion'
 import { DeliveryFields } from './delivery'
 import { OutOfScopeFinding, outOfScopeCase } from './out-of-scope'
 import { ReviewedScope } from './reviewed-scope'
@@ -135,6 +136,9 @@ export const ChangeBuilt = Schema.Struct({
   criteria: Schema.Array(CriterionAnswer).annotate({
     description: 'Each Acceptance Criterion with whether the change meets it, after merge, or not, and what shows it.'
   }),
+  conclusion: Schema.optional(Conclusion).annotate({
+    description: 'What an investigation found, with its sources, as the last fix left it; absent for any other Outcome.'
+  }),
   notRun: Schema.optional(Schema.Array(Schema.String)).annotate({
     description: 'Why each head test verify never ran is unverified; absent when it ran them all.'
   }),
@@ -198,6 +202,9 @@ export const NothingToDo = Schema.Struct({
   }),
   criteria: Schema.Array(CriterionAnswer).annotate({
     description: "The implementer's answer to each Acceptance Criterion."
+  }),
+  conclusion: Schema.optional(Conclusion).annotate({
+    description: 'What an investigation found, with its sources; absent for any other Outcome.'
   }),
   revision: Schema.String.annotate({ description: 'The head, which is the base.' }),
   tree: Schema.String.annotate({ description: 'The tree of that head.' }),

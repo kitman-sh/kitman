@@ -875,7 +875,7 @@ describe('work waiting while its Runners drain for an update', () => {
         reason: 'behind 4 Runs already in progress',
         updating: updateDrainWords([
           {
-            name: 'mk-desktop',
+            name: 'build-box',
             version: '0.14.2',
             until: '2026-11-28T15:43:00.000Z',
             waitingFor: [{ runId: 'run-1', loopId: 'build', taskKey: 'KIT-541' }]
@@ -883,7 +883,7 @@ describe('work waiting while its Runners drain for an update', () => {
         ])
       })
     ).toBe(
-      'Runner "mk-desktop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or, for agent Steps, until 2026-11-28 15:43 UTC'
+      'Runner "build-box" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or, for agent Steps, until 2026-11-28 15:43 UTC'
     )
   })
 
@@ -933,11 +933,11 @@ describe('work waiting while its Runners hold it back under host pressure', () =
         position: 1,
         reason: 'next to claim',
         hostPressure: hostPressureWords([
-          { name: 'mk-desktop', holds: 'new work', pressure: [{ code: 'memory_pressure', reading: '7% RAM free' }] }
+          { name: 'build-box', holds: 'new work', pressure: [{ code: 'memory_pressure', reading: '7% RAM free' }] }
         ])
       })
     ).toBe(
-      'Runner "mk-desktop" is online but holds back new work because its host is under memory pressure (7% RAM free)'
+      'Runner "build-box" is online but holds back new work because its host is under memory pressure (7% RAM free)'
     )
   })
 
@@ -945,7 +945,7 @@ describe('work waiting while its Runners hold it back under host pressure', () =
     expect(
       hostPressureWords([
         {
-          name: 'mk-desktop',
+          name: 'build-box',
           holds: 'compute work',
           pressure: [
             { code: 'host_overloaded', reading: 'other processes use 62% of the host CPU, CPU PSI some=31.0%' }
@@ -953,18 +953,18 @@ describe('work waiting while its Runners hold it back under host pressure', () =
         }
       ])
     ).toBe(
-      'Runner "mk-desktop" is online but holds back compute work because other processes contend for its host CPU (other processes use 62% of the host CPU, CPU PSI some=31.0%)'
+      'Runner "build-box" is online but holds back compute work because other processes contend for its host CPU (other processes use 62% of the host CPU, CPU PSI some=31.0%)'
     )
   })
 
   test('says what each Runner holds back, and names a pressure reported without a reading', () => {
     expect(
       hostPressureWords([
-        { name: 'mk-desktop', holds: 'compute work', pressure: [{ code: 'host_overloaded' }] },
+        { name: 'build-box', holds: 'compute work', pressure: [{ code: 'host_overloaded' }] },
         { name: 'mk-laptop', holds: 'new work', pressure: [{ code: 'memory_pressure', reading: '4% RAM free' }] }
       ])
     ).toBe(
-      'Runner "mk-desktop" is online but holds back compute work because other processes contend for its host CPU; Runner "mk-laptop" is online but holds back new work because its host is under memory pressure (4% RAM free)'
+      'Runner "build-box" is online but holds back compute work because other processes contend for its host CPU; Runner "mk-laptop" is online but holds back new work because its host is under memory pressure (4% RAM free)'
     )
   })
 })
@@ -975,9 +975,9 @@ describe('work waiting while its Runners paused claiming because disk is low', (
       queueWords({
         position: 2,
         reason: 'behind 1 Run queued earlier',
-        diskLow: diskLowWords([{ name: 'mk-desktop' }])
+        diskLow: diskLowWords([{ name: 'build-box' }])
       })
-    ).toBe('Runner "mk-desktop" paused claiming work because its disk is low')
+    ).toBe('Runner "build-box" paused claiming work because its disk is low')
   })
 
   test('names multiple Runners paused because their disks are low', () => {
@@ -993,12 +993,10 @@ describe('work waiting for a slot every Runner able to run it holds', () => {
       queueWords({
         position: 2,
         reason: reasonWithSlotsHeld('behind 1 Run already in progress', [
-          { name: 'mk-desktop', slots: 8, runs: 5, pool: 'io' }
+          { name: 'build-box', slots: 8, runs: 5, pool: 'io' }
         ])
       })
-    ).toBe(
-      '#2 in the queue, behind 1 Run already in progress; the 8 io slots of Runner "mk-desktop" are held by 5 Runs'
-    )
+    ).toBe('#2 in the queue, behind 1 Run already in progress; the 8 io slots of Runner "build-box" are held by 5 Runs')
   })
 
   test('names each full Runner, and leaves the reason alone when none is full', () => {
@@ -1016,16 +1014,16 @@ describe('work waiting for a slot every Runner able to run it holds', () => {
   test('says compute slots when compute work waits for them', () => {
     expect(
       reasonWithSlotsHeld('next in line for a free Runner slot', [
-        { name: 'mk-desktop', slots: 2, runs: 2, pool: 'compute' }
+        { name: 'build-box', slots: 2, runs: 2, pool: 'compute' }
       ])
-    ).toBe('next in line for a free Runner slot; the 2 compute slots of Runner "mk-desktop" are held by 2 Runs')
+    ).toBe('next in line for a free Runner slot; the 2 compute slots of Runner "build-box" are held by 2 Runs')
   })
 
   test('names the Runs holding the slots that the reader may see, and counts the rest', () => {
     expect(
       reasonWithSlotsHeld('next in line for a free Runner slot', [
         {
-          name: 'mk-desktop',
+          name: 'build-box',
           slots: 3,
           runs: 3,
           heldBy: [
@@ -1036,7 +1034,7 @@ describe('work waiting for a slot every Runner able to run it holds', () => {
         }
       ])
     ).toBe(
-      'next in line for a free Runner slot; the 3 compute slots of Runner "mk-desktop" are held by 3 Runs: KIT-974 build, land and 1 other Run'
+      'next in line for a free Runner slot; the 3 compute slots of Runner "build-box" are held by 3 Runs: KIT-974 build, land and 1 other Run'
     )
     expect(
       reasonWithSlotsHeld('next in line for a free Runner slot', [

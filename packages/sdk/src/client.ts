@@ -158,6 +158,7 @@ import {
   type SavedViewUpdate,
   type MyTaskList,
   type MyTaskListOptions,
+  type SecretRefOptions,
   type SecretScopeOptions,
   type NetworkHostScopeOptions,
   type NetworkHostListOptions,
@@ -240,6 +241,7 @@ import type {
   MemoryPropose,
   MemoryTransitionResult,
   MemoryWithdrawal,
+  MemoryWritten,
   OwnerChange,
   OwnerMoved,
   Proposal,
@@ -585,6 +587,7 @@ export type {
   SavedViewUpdate,
   MyTaskList,
   MyTaskListOptions,
+  SecretRefOptions,
   SecretScopeOptions,
   NetworkHostScopeOptions,
   NetworkHostListOptions,
@@ -1391,7 +1394,7 @@ export class KitmanClient {
   deleteSecret(
     workspaceId: string,
     name: string,
-    options: SecretScopeOptions = {}
+    options: SecretRefOptions = {}
   ): Promise<{ readonly removed: string }> {
     return this.run(this.effectClient.deleteSecret(workspaceId, name, options))
   }
@@ -1538,7 +1541,7 @@ export class KitmanClient {
     workspaceId: string,
     name: string,
     input: OwnerChange,
-    options: SecretScopeOptions = {}
+    options: SecretRefOptions = {}
   ): Promise<OwnerMoved> {
     return this.run(this.effectClient.moveSecret(workspaceId, name, input, options))
   }
@@ -1593,6 +1596,15 @@ export class KitmanClient {
 
   setDeployTargets(workspaceId: string, repoBindingId: string, targets: readonly string[]): Promise<DeployTargets> {
     return this.run(this.effectClient.setDeployTargets(workspaceId, repoBindingId, targets))
+  }
+
+  setDeployTargetRunners(
+    workspaceId: string,
+    repoBindingId: string,
+    target: string,
+    runners: readonly string[]
+  ): Promise<DeployTargets> {
+    return this.run(this.effectClient.setDeployTargetRunners(workspaceId, repoBindingId, target, runners))
   }
 
   getChangeRequest(changeRequestId: string): Promise<ChangeRequest> {
@@ -2322,11 +2334,11 @@ export class KitmanClient {
     return this.run(this.effectClient.getMemory(memoryId))
   }
 
-  createMemory(workspaceId: string, input: MemoryPropose): Promise<Memory> {
+  createMemory(workspaceId: string, input: MemoryPropose): Promise<MemoryWritten> {
     return this.run(this.effectClient.createMemory(workspaceId, input))
   }
 
-  proposeMemory(workspaceId: string, input: MemoryPropose): Promise<Memory> {
+  proposeMemory(workspaceId: string, input: MemoryPropose): Promise<MemoryWritten> {
     return this.run(this.effectClient.proposeMemory(workspaceId, input))
   }
 

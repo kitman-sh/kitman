@@ -1,8 +1,15 @@
 import { describe, expect, it } from 'bun:test'
-import { testLoop, type DraftUpdateRequest, type ProjectActivityResult } from '@kitman-sh/sdk/loop'
+import {
+  defineLoop,
+  testLoop,
+  type DraftUpdateRequest,
+  type MissionStanding,
+  type ProjectActivityResult
+} from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
-import missionUpdate from './mission-update'
+import * as Schema from 'effect/Schema'
+import missionUpdate, { written as writtenStep } from './mission-update'
 
 const since = '2026-10-20T08:00:00.000Z'
 
@@ -68,10 +75,21 @@ const host = (read: ProjectActivityResult = week) => {
   }
 }
 
-const written = { health: 'at_risk', note: 'Rate limiting failed on staging; the status page shipped.' } as const
+const written = { note: 'Rate limiting failed on staging; the status page shipped.' }
+
+/** The PM parked ENG-1, so Kitman computes at risk. */
+const atRisk: MissionStanding = {
+  at: '2026-10-25T08:00:00.000Z',
+  status: 'active',
+  openTasks: 2,
+  parked: [{ id: 'task-1', key: 'ENG-1' }],
+  leadTimes: {}
+}
+
+const moved = 'Health moved from on track to at risk: the PM parked ENG-1.'
 
 describe('mission-update', () => {
-  it("drafts one Update from the Project's Runs and Task changes, with the agent's health and what it was written from", () =>
+  it("drafts one Update from the Project's Runs and Task changes, with the health Kitman computed and what it was written from", () =>
     Effect.runPromise(
       Effect.gen(function* () {
         const { reads, drafts, activities } = host()
@@ -79,6 +97,7 @@ describe('mission-update', () => {
         const run = yield* testLoop(missionUpdate, {
           input: { missionId: 'project-1' },
           outputs: { 'written/write': written },
+          hostSteps: { standing: atRisk },
           activities
         })
 
@@ -87,7 +106,7 @@ describe('mission-update', () => {
           {
             missionId: 'project-1',
             health: 'at_risk',
-            note: `Health moved from on track to at risk.\n\n${written.note}`,
+            note: `${moved}\n\n${written.note}`,
             writtenFrom: { runs: 2, taskChanges: 3, since }
           }
         ])
@@ -105,7 +124,12 @@ describe('mission-update', () => {
           activities: host().activities
         })
 
-        expect(run.steps.map(step => step.kind)).toEqual(['project_activity', 'agent_work', 'draft_update'])
+        expect(run.steps.map(step => step.kind)).toEqual([
+          'project_activity',
+          'mission_standing',
+          'agent_work',
+          'draft_update'
+        ])
         expect([...missionUpdate.capabilities].toSorted()).toEqual(['agent_work', 'draft_update', 'read_mission'])
       })
     ))
@@ -123,43 +147,56 @@ describe('mission-update', () => {
       })
     ))
 
-  it('opens the note with why the health moved from the last Update', () =>
+  it('says nothing of the health when it held since the last Update', () =>
     Effect.runPromise(
       Effect.gen(function* () {
         const { drafts, activities } = host()
 
-        const run = yield* testLoop(missionUpdate, {
-          input: { missionId: 'project-1' },
-          outputs: { 'written/write': { ...written, healthReason: 'ENG-1 failed verify twice on staging.' } },
-          activities
-        })
-
-        expect(drafts[0]?.note).toBe(
-          `Health moved from on track to at risk: ENG-1 failed verify twice on staging.\n\n${written.note}`
-        )
-        expect(run.agentLaunches[0]?.prompt).toContain('The last Update said on_track')
-      })
-    ))
-
-  it('still says the health moved when the agent gave no reason, and says nothing when it held', () =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const moved = host()
-        const held = host()
-
         yield* testLoop(missionUpdate, {
           input: { missionId: 'project-1' },
           outputs: { 'written/write': written },
-          activities: moved.activities
-        })
-        yield* testLoop(missionUpdate, {
-          input: { missionId: 'project-1' },
-          outputs: { 'written/write': { ...written, health: 'on_track' } },
-          activities: held.activities
+          hostSteps: { standing: { ...atRisk, parked: [] } },
+          activities
         })
 
-        expect(moved.drafts[0]?.note).toBe(`Health moved from on track to at risk.\n\n${written.note}`)
-        expect(held.drafts[0]?.note).toBe(written.note)
+        expect(drafts.map(({ health, note }) => ({ health, note }))).toEqual([
+          { health: 'on_track', note: written.note }
+        ])
+      })
+    ))
+})
+
+describe('the writer Step', () => {
+  const writing = defineLoop({
+    id: 'writing',
+    title: 'Writing',
+    input: Schema.Struct({}),
+    output: Schema.Struct({ health: Schema.String, note: Schema.String }),
+    agents: { writer: 'writer' },
+    checkout: 'none',
+    capabilities: ['agent_work'],
+    run: () => writtenStep({ read: week, health: 'off_track', healthReason: 'its target date passed' })
+  })
+
+  it('keeps the computed health it was given, whatever health its agent names', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(writing, {
+          input: {},
+          outputs: { 'written/write': { ...written, health: 'on_track' } }
+        })
+
+        expect(run.result).toEqual(
+          Exit.succeed({
+            health: 'off_track',
+            note: `Health moved from on track to off track: its target date passed.\n\n${written.note}`
+          })
+        )
+
+        const [launch] = run.agentLaunches
+
+        expect(launch?.prompt).toContain('off track, as its target date passed')
+        expect(JSON.stringify(launch?.output)).not.toContain('health')
       })
     ))
 })

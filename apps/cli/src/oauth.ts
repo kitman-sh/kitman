@@ -176,7 +176,9 @@ export function startLoopbackServer(input: { state: string; timeout?: `${number}
             if (url.pathname !== CallbackPath) return new Response('Not found', { status: 404 })
 
             const exit = runSyncExit(parseCallbackUrl(url.toString(), input.state))
-            Deferred.doneUnsafe(code, exit)
+
+            // Any page can send a request here; only Kitman's answer to this login knows its state.
+            if (url.searchParams.get('state') === input.state) Deferred.doneUnsafe(code, exit)
 
             return Exit.isSuccess(exit)
               ? new Response('Kitman CLI login complete. You can close this window.')

@@ -25,7 +25,7 @@ import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import { runCheckouts, surfaceStateRoot, workUnitCredentials, type ForgeAccess } from './agent-step-executor'
 import type { CaptureCache } from './capture-cache'
-import { runCommand } from './command'
+import { gitAt } from './checkout-git'
 import { readSurfaces } from './repository-profile'
 import {
   bringUpApproved,
@@ -200,7 +200,7 @@ const takenAtRef = (shooting: Shooting, definition: SurfaceDefinition) => {
 const requireFilesAt = (checkout: string, surface: string, commit: string, files: readonly string[]) =>
   Effect.gen(function* () {
     const absent = yield* Effect.filter(files, file =>
-      runCommand('git', ['-C', checkout, 'cat-file', '-t', `${commit}:${file}`]).pipe(
+      gitAt(checkout)('cat-file', '-t', `${commit}:${file}`).pipe(
         Effect.map(type => type.trim() !== 'blob'),
         Effect.orElseSucceed(() => true)
       )

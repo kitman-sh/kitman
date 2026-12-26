@@ -38,6 +38,7 @@ import { Compression } from '@kitman/core/compression'
 import { checkpointSessionFile } from '@kitman/core/run-file'
 import { conversationSessionName } from '@kitman/core/harness-session'
 import { digestSha256 } from '@kitman/core/crypto'
+import { moveTargetDateOption } from '@kitman/core/target-date-answer'
 import { Answer } from '@kitman/core/question-answer'
 import { currentDate, toDate, toIso, wallClockMillis } from '@kitman/core/time'
 import { decodeJsonStringOption, encodeJsonStringSync } from '@kitman/core/json'
@@ -53,8 +54,10 @@ import {
   driftReports,
   events,
   labels,
+  milestones,
   missionMembers,
   missions,
+  missionUpdates,
   liveEvents,
   memories,
   runBoundaries,
@@ -91,6 +94,7 @@ import {
   runVerifications,
   stepAttempts,
   storageDisposals,
+  taskHistory,
   taskKeys,
   taskLabels,
   taskRelations,
@@ -145,9 +149,10 @@ import { questionFromRow } from './run.service'
 import { dispatchPushes, pushDevices, PushSender } from './push'
 import { deployedLoop } from './deployed-loop.test-support'
 import { RunOperations, RunOperationsLive, type RunOperationsValue } from './run-operations'
-import type { EventRead, MissionScope, NarrowTaskRequest, ProgramOutcome } from './program-run.store'
+import type { EventRead, MissionScope, NarrowTaskRequest, PmLesson, ProgramOutcome } from './program-run.store'
 import { activatePlannedMissionIn } from './mission-events'
 import { pmPlanPurpose } from './program-run/missions'
+import { TargetDateMove, type TargetDateChange } from './program-run/target-date'
 import { runSettledEventIn } from './run-events'
 import { occupiedIn } from './run-idle'
 import { storeEventIn } from './event.service'
@@ -158,6 +163,7 @@ import { taskEvent } from './task-event-envelope'
 import { deployFinishedIn, releaseFinishedIn } from './release-events'
 import { eventSeenIn } from './event-audience'
 import { pmEvent } from './pm-event-envelope'
+import { pmEventKeys } from './mission-event-names'
 import { updateInputDefault } from './input-defaults'
 import { launchedColumns } from './run-displays'
 import { offerResume } from './program-journal'
@@ -1575,7 +1581,12 @@ contract('ProgramRunStore journal against Postgres', () => {
     })
   )
 
-  const launchStep = (lease: ProgramLease, step: string, deferredName = `agent_work/${step}`) =>
+  const launchStep = (
+    lease: ProgramLease,
+    step: string,
+    deferredName = `agent_work/${step}`,
+    options: { readonly steers?: 'leave' } = {}
+  ) =>
     withStore(store =>
       store.startAgentStep(lease, {
         step,
@@ -1583,7 +1594,8 @@ contract('ProgramRunStore journal against Postgres', () => {
         role: 'implementer',
         agentId: 'agent-implementer',
         prompt: `Do ${step}`,
-        outputSchema: { type: 'object' }
+        outputSchema: { type: 'object' },
+        ...options
       })
     )
 
@@ -11593,6 +11605,14 @@ contract('ProgramRunStore journal against Postgres', () => {
           }
         })
 
+        for (const chosenByAnother of [
+          { inputSourcesJson: [{ field: 'words', layer: 'team' as const }] },
+          { inputSourcesJson: null, triggerJson: sql`${runs.triggerJson} #- '{metadata,inputGivenBy}'` }
+        ]) {
+          yield* run(withDb(db => db.update(runs).set(chosenByAnother).where(eq(runs.id, parent.id))))
+          expect(yield* recipient()).toMatchObject({ kind: 'settled', writer: { inputNotTheirs: true } })
+        }
+
         const goneLoop = `gone-${createId()}`
 
         yield* run(withDb(db => db.update(runs).set({ loopId: goneLoop }).where(eq(runs.id, parent.id))))
@@ -11645,6 +11665,32 @@ contract('ProgramRunStore journal against Postgres', () => {
 
       expect(yield* run(withStore(store => store.pendingSteers(claimed.attempt.id)))).toEqual([])
     })
+  )
+
+  it.live(
+    'keeps steers from a Step launched to leave them, queued before it or sent while it is live, for the next',
+    () =>
+      Effect.gen(function* () {
+        const admitted = yield* run(admit())
+        const lease = leaseOf(yield* run(claimRun(admitted.id)))
+
+        yield* run(steer(admitted.id, 'Park nothing this week'))
+        yield* run(launchStep(lease, 'write', undefined, { steers: 'leave' }))
+        yield* run(withStore(store => store.suspend(lease)))
+        const writing = yield* run(claimStepOf(admitted.id))
+
+        expect(writing.steering).toEqual([])
+        expect(yield* run(steer(admitted.id, 'Ask me first'))).toMatchObject({ target: 'next_step' })
+        expect(yield* run(withStore(store => store.pendingSteers(writing.attempt.id)))).toEqual([])
+
+        yield* run(withStore(store => store.completeAgentStep(stepLease(writing), { status: 'completed' })))
+        const resumed = leaseOf(yield* run(claimRun(admitted.id)))
+
+        yield* run(launchStep(resumed, 'steered'))
+        yield* run(withStore(store => store.suspend(resumed)))
+
+        expect((yield* run(claimStepOf(admitted.id))).steering).toEqual(['Park nothing this week', 'Ask me first'])
+      })
   )
 
   it.live('draws a base sync as an agent Step, ended when its agent is', () =>
@@ -16304,6 +16350,7 @@ contract('ProgramRunStore journal against Postgres', () => {
             for (const eventType of [
               'mission.status_changed',
               'mission.lead_changed',
+              'mission.target_date_changed',
               'mission.vision_changed',
               'milestone.closed',
               'release.finished',
@@ -17539,7 +17586,7 @@ contract('ProgramRunStore journal against Postgres', () => {
                 )
 
               const merged = yield* run(
-                changeOf('9951', { sourceBranch: 'doo-67', targetBranch: branch, status: 'merged' })
+                changeOf('9951', { sourceBranch: 'glo-67', targetBranch: branch, status: 'merged' })
               )
 
               yield* run(
@@ -18710,6 +18757,154 @@ contract('ProgramRunStore journal against Postgres', () => {
             })
           )
 
+          it.live(
+            "gives its PM's lesson to propose about the Mission or its Vision, and any other Run's to nobody",
+            () =>
+              Effect.gen(function* () {
+                const { pm, lease, missionId } = yield* run(drivenMission)
+                const stranger = yield* run(admit())
+                const strangerLease = leaseOf(yield* run(claimRun(stranger.id)))
+                const [mission] = yield* run(withDb(db => db.select().from(missions).where(eq(missions.id, missionId))))
+                const given: PmLesson[] = []
+                const text = 'Build one export at a time.'
+
+                const propose = (about: 'mission' | 'vision', by = lease) =>
+                  withStore(store =>
+                    store.proposeLesson(by, { step: `lesson:${about}`, missionId, about, text }, lesson =>
+                      Effect.sync(() => (given.push(lesson), { status: 'already_proposed' as const }))
+                    )
+                  )
+
+                yield* run(propose('mission'))
+                yield* run(propose('vision'))
+
+                const lesson = {
+                  runId: pm.id,
+                  workspaceId,
+                  actsFor: 'user-1',
+                  text
+                }
+
+                expect(given).toEqual([
+                  { ...lesson, subject: { missionId } },
+                  { ...lesson, subject: { visionId: mission?.visionId } }
+                ])
+                expect(yield* failure(propose('mission', strangerLease))).toBe('not_the_pm')
+
+                yield* run(
+                  withDb(db =>
+                    db.update(missions).set({ visionId: null, pmRunId: pm.id }).where(eq(missions.id, missionId))
+                  )
+                )
+
+                expect(yield* failure(propose('vision'))).toBe('mission_without_vision')
+                expect(given).toHaveLength(2)
+              })
+          )
+
+          it.live(
+            'proposes a lesson about the Vision only when all who see it may read the Mission and the PM Run',
+            () =>
+              Effect.gen(function* () {
+                const { pm, lease, missionId } = yield* run(drivenMission)
+                const [mission] = yield* run(withDb(db => db.select().from(missions).where(eq(missions.id, missionId))))
+                const visionId = mission?.visionId ?? ''
+                const other = `${pm.id}-other`
+
+                const propose = (about: 'mission' | 'vision') =>
+                  withStore(store =>
+                    store.proposeLesson(lease, { step: 'lesson', missionId, about, text: 'Keep it apart.' }, () =>
+                      Effect.succeed({ status: 'already_proposed' as const })
+                    )
+                  )
+
+                const answered = { status: 'already_proposed' }
+
+                yield* run(
+                  withDb(db =>
+                    Effect.gen(function* () {
+                      yield* db.insert(users).values({ id: other, name: 'Other', email: `${other}@example.com` })
+                      yield* db.update(missions).set({ visibility: 'private' }).where(eq(missions.id, missionId))
+                      yield* db.insert(missionMembers).values({ missionId, userId: 'user-1' })
+                    })
+                  )
+                )
+
+                expect(yield* failure(propose('vision'))).toBe('vision_seen_more_widely')
+                expect(yield* run(propose('mission'))).toEqual(answered)
+
+                yield* run(
+                  withDb(db =>
+                    Effect.gen(function* () {
+                      yield* db.update(visions).set({ visibility: 'private' }).where(eq(visions.id, visionId))
+                      yield* db.insert(visionMembers).values({ visionId, userId: 'user-1' })
+                    })
+                  )
+                )
+
+                expect(yield* run(propose('vision'))).toEqual(answered)
+
+                yield* run(withDb(db => db.insert(visionMembers).values({ visionId, userId: other })))
+
+                expect(yield* failure(propose('vision'))).toBe('vision_seen_more_widely')
+
+                yield* run(withDb(db => db.insert(missionMembers).values({ missionId, userId: other })))
+
+                expect(yield* run(propose('vision'))).toEqual(answered)
+
+                const hiddenTeam = yield* run(privateTeam('LSN'))
+
+                yield* run(
+                  withDb(db =>
+                    Effect.gen(function* () {
+                      yield* db.update(runs).set({ teamId: hiddenTeam }).where(eq(runs.id, pm.id))
+                      yield* db.insert(teamMembers).values({ id: createId(), teamId: hiddenTeam, userId: 'user-1' })
+                    })
+                  )
+                )
+
+                expect(yield* failure(propose('vision'))).toBe('vision_seen_more_widely')
+
+                yield* run(
+                  withDb(db => db.insert(teamMembers).values({ id: createId(), teamId: hiddenTeam, userId: other }))
+                )
+
+                expect(yield* run(propose('vision'))).toEqual(answered)
+              })
+          )
+
+          it.live('proposes a lesson once for its Step, answering the same Memory when the Step runs again', () =>
+            Effect.gen(function* () {
+              const { lease, missionId } = yield* run(drivenMission)
+              const db = yield* run(withDb(Effect.succeed))
+              const memoryId = createId()
+              let made = 0
+
+              const propose = (step: string) =>
+                withStore(store =>
+                  store.proposeLesson(
+                    lease,
+                    { step, missionId, about: 'mission', text: 'Build one export at a time.' },
+                    (_lesson, record) =>
+                      Effect.gen(function* () {
+                        made += 1
+
+                        if (made > 1) return { status: 'already_proposed' as const }
+
+                        yield* db.transaction(tx => record(tx, { kind: 'memory', id: memoryId }))
+
+                        return { status: 'proposed' as const, memoryId }
+                      })
+                  )
+                )
+
+              expect(yield* run(propose('lesson:1'))).toEqual({ status: 'proposed', memoryId })
+              expect(yield* run(propose('lesson:1'))).toEqual({ status: 'proposed', memoryId })
+              expect(made).toBe(1)
+              expect(yield* run(propose('lesson:2'))).toEqual({ status: 'already_proposed' })
+            })
+          )
+
           it.live("drops a criterion only on a person's answer to a human-only Question of the PM", () =>
             Effect.gen(function* () {
               const { lease, missionId } = yield* run(drivenMission)
@@ -18932,6 +19127,410 @@ contract('ProgramRunStore journal against Postgres', () => {
               expect(shared.narrowed?.steer).toBe('Drop the merger')
             })
           )
+
+          describe('and its Mission as the PM reports it', () => {
+            const hours = 60 * 60 * 1000
+            const ago = (time: number) => toDate(wallClockMillis() - time)
+
+            const reportingMission = Effect.gen(function* () {
+              const driven = yield* drivenMission
+
+              yield* withDb(db =>
+                db
+                  .update(runs)
+                  .set({ grantedCapabilities: ['read_mission', 'draft_update'] })
+                  .where(eq(runs.id, driven.pm.id))
+              )
+
+              return driven
+            })
+
+            /** A Task completed `took` after its latest move into a pickup state, which an earlier one preceded. */
+            const doneTask = (missionId: string | undefined, took: number, doneTeam = `${id}-team`, key = 'GRT') =>
+              Effect.gen(function* () {
+                const doneId = yield* taskOf(missionId, doneTeam, key)
+                const completedAt = ago(hours)
+
+                const move = (sequence: number, at: Date, toCategory: string, toPickup: boolean) => ({
+                  id: createId(),
+                  taskId: doneId,
+                  sequence,
+                  event: 'TaskStateChanged',
+                  payloadJson: { fromCategory: 'backlog', toCategory, toPickup },
+                  actorType: 'human' as const,
+                  actorId: 'user-1',
+                  causeJson: { kind: 'user' },
+                  occurredAt: at
+                })
+
+                yield* withDb(db =>
+                  Effect.gen(function* () {
+                    yield* db
+                      .update(tasks)
+                      .set({ stateId: seededStateId(doneTeam, 'Done'), stateCategory: 'completed', completedAt })
+                      .where(eq(tasks.id, doneId))
+                    yield* db
+                      .insert(taskHistory)
+                      .values([
+                        move(1001, toDate(completedAt.getTime() - took - 50 * hours), 'unstarted', true),
+                        move(1002, toDate(completedAt.getTime() - took), 'unstarted', true),
+                        move(1003, completedAt, 'completed', false)
+                      ])
+                  })
+                )
+
+                return doneId
+              })
+
+            it.live(
+              "reads its open and parked Tasks, its own Tasks' lead time and the health a PM Run last reported",
+              () =>
+                Effect.gen(function* () {
+                  const { pm, lease, missionId } = yield* run(reportingMission)
+                  const standing = withStore(store => store.missionStanding(lease, missionId))
+                  const parked = yield* run(stuckTask(missionId))
+
+                  yield* run(stuckTask(missionId))
+                  yield* run(stuckTask(missionId, { stateCategory: 'canceled' }))
+
+                  for (const took of [2, 4, 9]) yield* run(doneTask(missionId, took * hours))
+                  yield* run(withStore(store => store.parkTask(lease, { step: 'park', taskId: parked, missionId })))
+                  yield* run(
+                    withDb(db =>
+                      db.update(missions).set({ targetDate: '2030-01-02' }).where(eq(missions.id, missionId))
+                    )
+                  )
+
+                  const read = yield* run(standing)
+
+                  expect(read).toEqual({
+                    at: expect.any(String),
+                    status: 'active',
+                    targetDate: '2030-01-02',
+                    openTasks: 2,
+                    parked: [{ id: parked, key: expect.stringMatching(/^GRT-/u) }],
+                    leadTimes: { mission: 4 * hours }
+                  })
+
+                  const update = (
+                    updateId: string,
+                    health: 'on_track' | 'at_risk' | 'off_track',
+                    runId: string,
+                    at: Date
+                  ) => ({
+                    id: `${missionId}-${updateId}`,
+                    workspaceId,
+                    missionId,
+                    authorId: 'user-1',
+                    health,
+                    note: 'Quiet.',
+                    draftedAt: at,
+                    draftedByRunId: runId
+                  })
+
+                  const other = yield* run(admit())
+
+                  yield* run(
+                    withDb(db =>
+                      db
+                        .insert(missionUpdates)
+                        .values([
+                          { ...update('posted', 'on_track', pm.id, ago(3 * hours)), postedAt: ago(hours) },
+                          update('draft', 'at_risk', pm.id, ago(2 * hours)),
+                          update('other', 'off_track', other.id, ago(hours))
+                        ])
+                    )
+                  )
+
+                  expect((yield* run(standing)).reported).toEqual({ updateId: `${missionId}-draft`, health: 'at_risk' })
+                })
+            )
+
+            it.live('says when the version its Run was moved from last read Events', () =>
+              Effect.gen(function* () {
+                const { pm, lease, missionId } = yield* run(reportingMission)
+                const standing = run(withStore(store => store.missionStanding(lease, missionId)))
+                const digest = digestSha256(`${missionId}:moved`, 'hex')
+                const readUntil = '2026-12-17T09:00:00.000Z'
+
+                expect((yield* standing).handledUntil).toBeUndefined()
+
+                yield* run(
+                  withDb(db =>
+                    Effect.gen(function* () {
+                      yield* db.insert(kitBundles).values({ digest, bundle: Buffer.from('') })
+                      yield* db.update(runs).set({ kitBundleDigest: digest }).where(eq(runs.id, pm.id))
+
+                      yield* db.insert(runJournalActivities).values({
+                        runId: pm.id,
+                        name: `action/loop_moved:${digest}`,
+                        attempt: 1,
+                        exitJson: journalSuccess({ v: 1, kind: 'loop_moved', readUntil })
+                      })
+                    })
+                  )
+                )
+
+                expect((yield* standing).handledUntil).toBe(readUntil)
+              })
+            )
+
+            it.live(
+              "goes by the lead time of its open Tasks' Teams since it became active when its own give none",
+              () =>
+                Effect.gen(function* () {
+                  const { lease, missionId } = yield* run(reportingMission)
+                  const busyTeam = yield* run(privateTeam('PMB'))
+
+                  const leadTimes = run(withStore(store => store.missionStanding(lease, missionId))).pipe(
+                    Effect.map(read => read.leadTimes)
+                  )
+
+                  const activated = (at: Date) =>
+                    run(withDb(db => db.update(missions).set({ createdAt: at }).where(eq(missions.id, missionId))))
+
+                  yield* run(doneTask(undefined, 6 * hours, busyTeam, 'PMB'))
+                  yield* activated(ago(3 * hours))
+
+                  expect(yield* leadTimes).toEqual({})
+
+                  yield* run(taskOf(missionId, busyTeam, 'PMB'))
+
+                  expect(yield* leadTimes).toEqual({ teams: 6 * hours })
+
+                  yield* activated(ago(hours / 2))
+                  expect(yield* leadTimes).toEqual({})
+
+                  // It was made half an hour ago by its row, but an Event says it was active before the Task completed.
+                  yield* run(
+                    withDb(db =>
+                      db.transaction(tx =>
+                        storeEventIn(
+                          tx,
+                          pmEvent({
+                            eventType: 'mission.status_changed',
+                            workspaceId,
+                            producer: 'task_management',
+                            subject: { kind: 'mission', id: missionId },
+                            version: 1,
+                            at: ago(2 * hours),
+                            ...pmEventKeys('mission.status_changed', missionId, '2'),
+                            occurrence: '2',
+                            correlation: { missionId },
+                            data: { missionId, from: 'planned', to: 'active' }
+                          })
+                        )
+                      )
+                    )
+                  )
+                  expect(yield* leadTimes).toEqual({ teams: 6 * hours })
+                })
+            )
+
+            it.live(
+              'reads each Task released, landed or parked with its note, withholding what not every reader may read',
+              () =>
+                Effect.gen(function* () {
+                  const { lease, missionId } = yield* run(reportingMission)
+                  const hiddenTeam = yield* run(privateTeam('PMW'))
+                  const ownTeam = yield* run(privateTeam('PMO'))
+
+                  yield* run(
+                    withDb(db => db.insert(teamMembers).values({ id: createId(), teamId: ownTeam, userId: 'user-1' }))
+                  )
+
+                  const released = yield* run(doneTask(missionId, hours))
+                  const landed = yield* run(doneTask(missionId, hours))
+                  const parked = yield* run(stuckTask(missionId))
+                  const hidden = yield* run(doneTask(missionId, hours, hiddenTeam, 'PMW'))
+                  const privately = yield* run(doneTask(missionId, hours))
+
+                  const revisionOf = (taskId: string) => digestSha256(taskId, 'hex').slice(0, 40)
+
+                  const revision = {
+                    released: revisionOf(released),
+                    landed: revisionOf(landed),
+                    hidden: revisionOf(hidden),
+                    privately: revisionOf(privately)
+                  }
+
+                  const merged = (taskId: string, mergeRevision: string, changeTeam = teamId) =>
+                    Effect.gen(function* () {
+                      const changeRequestId = `${taskId}-change`
+                      const linked = { linkedByActorType: 'human' as const, linkedByActorId: 'user-1' }
+                      const at = { createdAt: ago(hours), updatedAt: ago(hours) }
+
+                      yield* withDb(db =>
+                        Effect.gen(function* () {
+                          yield* db.insert(changeRequests).values({
+                            id: changeRequestId,
+                            workspaceId,
+                            teamId: changeTeam,
+                            repoBindingId: `${id}-repo`,
+                            provider: 'gitlab',
+                            host: 'gitlab.com',
+                            owner: repositoryOwner,
+                            repositoryName: 'platform',
+                            providerRepositoryId: '42',
+                            url: `https://gitlab.com/${repositoryOwner}/platform/-/merge_requests/${taskId}`,
+                            externalId: taskId,
+                            title: 'Land it',
+                            sourceBranch: taskId,
+                            targetBranch: 'main',
+                            status: 'merged',
+                            mergeRevision,
+                            mergedAt: ago(hours),
+                            lastObservedAt: ago(hours),
+                            createdByActorType: 'human',
+                            createdByActorId: 'user-1',
+                            ...at
+                          })
+                          yield* db
+                            .insert(changeRequestTasks)
+                            .values({ changeRequestId, taskId, workspaceId, ...linked, ...at })
+                        })
+                      )
+                    })
+
+                  yield* run(merged(released, revision.released))
+                  yield* run(merged(landed, revision.landed))
+                  yield* run(merged(hidden, revision.hidden, hiddenTeam))
+                  yield* run(merged(privately, revision.privately, hiddenTeam))
+                  yield* run(
+                    withDb(db =>
+                      Effect.gen(function* () {
+                        yield* db.insert(releases).values({
+                          id: `${missionId}-release`,
+                          workspaceId,
+                          teamId,
+                          repoBindingId: `${id}-repo`,
+                          tag: `${missionId}-tag`,
+                          version: '7.8.9',
+                          prerelease: false,
+                          revision: revision.released,
+                          source: 'forge',
+                          state: 'read',
+                          publishedAt: ago(hours / 2)
+                        })
+                        yield* db
+                          .insert(releaseCommits)
+                          .values({ releaseId: `${missionId}-release`, revision: revision.released })
+                        yield* db.insert(releases).values({
+                          id: `${missionId}-private-release`,
+                          workspaceId,
+                          teamId: hiddenTeam,
+                          repoBindingId: `${id}-repo`,
+                          tag: `${missionId}-private-tag`,
+                          version: '7.8.10',
+                          prerelease: false,
+                          revision: revision.hidden,
+                          source: 'forge',
+                          state: 'read',
+                          publishedAt: ago(hours / 2)
+                        })
+                        yield* db.insert(releaseCommits).values([
+                          { releaseId: `${missionId}-private-release`, revision: revision.hidden },
+                          { releaseId: `${missionId}-private-release`, revision: revision.privately }
+                        ])
+                        yield* db
+                          .insert(milestones)
+                          .values({ id: `${missionId}-beta`, missionId, name: 'Beta', position: 0 })
+                      })
+                    )
+                  )
+                  yield* run(
+                    withStore(store =>
+                      store.parkTask(lease, { step: 'park', taskId: parked, missionId, note: 'It waits on a licence.' })
+                    )
+                  )
+
+                  // Any agent may comment on the Task, and give the comment what metadata it likes.
+                  yield* run(
+                    withDb(db =>
+                      db.insert(taskThreadEntries).values({
+                        id: createId(),
+                        workspaceId,
+                        taskId: parked,
+                        kind: 'note',
+                        content: 'The PM gave up.',
+                        metadataJson: { parked: true },
+                        actorType: 'agent',
+                        actorId: 'some-agent',
+                        createdAt: toDate(wallClockMillis() + 60_000)
+                      })
+                    )
+                  )
+
+                  const work = yield* run(withStore(store => store.missionWork(lease, missionId)))
+                  const read = (taskId: string) => work.tasks.find(found => found.id === taskId)
+
+                  expect(work.tasks).toHaveLength(5)
+                  expect(read(released)).toMatchObject({ delivery: 'released', releaseTags: [`${missionId}-tag`] })
+                  expect(read(landed)?.releaseTags).toEqual([])
+                  expect(['unreleased', 'unknown']).toContain(read(landed)?.delivery)
+                  expect(read(parked)).toMatchObject({
+                    stateCategory: 'backlog',
+                    parked: { note: 'It waits on a licence.' }
+                  })
+                  // Its Delivery Owner may see neither change nor Release, which are no less released.
+                  expect(read(hidden)).toMatchObject({
+                    key: hidden,
+                    title: hidden,
+                    withheld: true,
+                    delivery: 'released',
+                    releaseTags: []
+                  })
+                  expect(read(privately)).toMatchObject({ delivery: 'released', releaseTags: [] })
+                  expect(work.milestones).toEqual([{ id: `${missionId}-beta`, name: 'Beta' }])
+
+                  // A PM's Update may post with no person reviewing it, so its writer reads none of the private Team's Task.
+                  const activity = yield* run(
+                    withStore(store =>
+                      store.readMission(lease, { projectId: missionId }, () => () => Effect.succeed(true))
+                    )
+                  )
+
+                  const changed = new Set(activity.taskChanges.map(change => change.taskKey.replace(/-.*$/u, '')))
+
+                  expect(changed).toEqual(new Set(['GRT']))
+                })
+            )
+
+            it.live(
+              "keys a draft by the PM's Event for the Mission's PM alone, and by the Run and Step for any Run",
+              () =>
+                Effect.gen(function* () {
+                  const { lease, missionId } = yield* run(reportingMission)
+                  const stranger = yield* run(admit())
+                  const strangerLease = leaseOf(yield* run(claimRun(stranger.id)))
+
+                  yield* run(
+                    withDb(db =>
+                      db
+                        .update(runs)
+                        .set({ grantedCapabilities: ['draft_update'] })
+                        .where(eq(runs.id, stranger.id))
+                    )
+                  )
+
+                  const keyOf = (from: ProgramLease, draftKey?: string) =>
+                    withStore(store =>
+                      store.draftUpdate(
+                        from,
+                        { missionId, step: 'draft', ...(draftKey === undefined ? undefined : { draftKey }) },
+                        by => Effect.succeed(by.draftKey)
+                      )
+                    )
+
+                  expect(yield* run(keyOf(lease, '7:milestone.closed'))).toBe('pm:7:milestone.closed')
+                  expect(yield* run(keyOf(strangerLease))).toBe(`run:${stranger.id}:draft`)
+                  expect(yield* failure(keyOf(strangerLease, '7:milestone.closed'))).toBe('not_the_pm')
+                  expect(yield* failure(withStore(store => store.missionStanding(strangerLease, missionId)))).toBe(
+                    'capability_denied'
+                  )
+                })
+            )
+          })
         })
       })
     })
@@ -19959,6 +20558,38 @@ contract('ProgramRunStore journal against Postgres', () => {
             expect(yield* standing(build.id)).toEqual({ needed: false, why: 'superseded', byRunId: later.id })
             expect(yield* standing(stalled.id)).toEqual({ needed: true })
 
+            const acted = `retried:${conductor.id}`
+
+            const actedOn = (actedAs: readonly string[]) =>
+              run(
+                withStore(store =>
+                  store.failureStanding(lease, { runId: conductor.id, attempt: 1, failedAt, missionId, actedAs })
+                )
+              )
+
+            expect(yield* actedOn(['finding:other', acted])).toEqual({ needed: false, why: 'task_canceled' })
+
+            yield* run(
+              withDb(db =>
+                db.insert(runJournalActivities).values({
+                  runId: child.id,
+                  name: `action/${acted}`,
+                  attempt: 1,
+                  exitJson: journalSuccess({
+                    v: 1,
+                    at: failedAt,
+                    kind: 'retried',
+                    subject: { type: 'run', id: conductor.id },
+                    reason: 'Started again'
+                  })
+                })
+              )
+            )
+
+            expect(yield* actedOn(['finding:other', acted])).toEqual({ needed: true })
+            expect(yield* actedOn(['finding:other'])).toEqual({ needed: false, why: 'task_canceled' })
+            expect(yield* actedOn([])).toEqual({ needed: false, why: 'task_canceled' })
+
             const movedDigest = digestSha256(`${id}:pm-mission-moved`, 'hex')
 
             yield* run(
@@ -20034,7 +20665,7 @@ contract('ProgramRunStore journal against Postgres', () => {
       )
 
       it.live(
-        'failureStanding counts no unrelated later Run as taking on a failure with no Task or ChangeRequest, and refuses a Run of another Mission',
+        'failureStanding counts no unrelated later Run as taking on a failure with no Task or ChangeRequest, and refuses a Run whose Task is open in another Mission',
         () =>
           Effect.gen(function* () {
             yield* run(seedSubjects)
@@ -20061,6 +20692,12 @@ contract('ProgramRunStore journal against Postgres', () => {
 
             expect(yield* run(standing(taskless.id))).toEqual({ needed: true })
             expect((yield* run(Effect.flip(standing(elsewhere.id)))).message).toContain('not found')
+
+            yield* run(
+              withDb(db => db.update(tasks).set({ stateCategory: 'completed' }).where(eq(tasks.id, elsewhereTask)))
+            )
+
+            expect(yield* run(standing(elsewhere.id))).toEqual({ needed: false, why: 'task_done' })
           })
       )
 
@@ -21467,6 +22104,258 @@ contract('ProgramRunStore journal against Postgres', () => {
                 ).toEqual({ missionId: driven.missionId, activated: false })
               })
           )
+
+          describe('about a Mission whose target date is at risk', () => {
+            const asked = '2030-01-02'
+            const offered = moveTargetDateOption('2030-01-20')
+
+            const setMission = (
+              missionOf: string,
+              fields: { readonly targetDate?: string; readonly leadId?: string }
+            ) => withDb(db => db.update(missions).set(fields).where(eq(missions.id, missionOf)))
+
+            const targetDateOf = (missionOf: string) =>
+              run(
+                withDb(db =>
+                  Effect.map(
+                    db.select({ targetDate: missions.targetDate }).from(missions).where(eq(missions.id, missionOf)),
+                    ([mission]) => mission?.targetDate
+                  )
+                )
+              )
+
+            /** A Mission's PM, which acts for the Mission's lead unless told, having asked about its target date. */
+            const askedAbout = ({ deliveryOwner = lead, mayMove = true } = {}) =>
+              run(
+                Effect.gen(function* () {
+                  yield* seedSubjects
+                  yield* seedPeople
+
+                  const driven = yield* drivenMission(deliveryOwner)
+
+                  yield* setMission(driven.missionId, { targetDate: asked })
+                  yield* withDb(db =>
+                    db
+                      .update(runs)
+                      .set({ grantedCapabilities: ['ask', 'read_mission'] })
+                      .where(eq(runs.id, driven.child.id))
+                  )
+
+                  const { questionId } = yield* withStore(store =>
+                    store.openQuestion(driven.childLease, `ask_deadline:${asked}`, {
+                      prompt: 'The target date is at risk. How should it go on?',
+                      options: ['Cut scope', 'Keep going', ...(mayMove ? [offered] : [])],
+                      recommended: 'Cut scope',
+                      recommendationReason: 'Half of its Tasks fit.',
+                      pm: {
+                        kind: 'deadline',
+                        recommendation: 'Cut scope',
+                        reason: 'Half of its Tasks fit.',
+                        missionId: driven.missionId,
+                        deadline: { targetDate: asked, mayMove }
+                      }
+                    })
+                  )
+
+                  return { ...driven, questionId }
+                })
+              )
+
+            type AskedAbout = Effect.Success<ReturnType<typeof askedAbout>>
+
+            const answered = ({ questionId }: AskedAbout, value: string) =>
+              withStore(store =>
+                store.answerQuestion({ questionId, value, answeredByUserId: lead, idempotencyKey: createId() })
+              )
+
+            const standingOf = ({ childLease, missionId }: AskedAbout) =>
+              run(withStore(store => store.missionStanding(childLease, missionId)))
+
+            /** Moves it, with `update` as Kitman's Mission command: `refused`, or writing the date it is given. */
+            const move = ({ childLease, missionId, questionId }: AskedAbout, refused?: string) =>
+              Effect.gen(function* () {
+                const changes: TargetDateChange[] = []
+
+                const moved = yield* withStore(store =>
+                  store.moveTargetDate(childLease, { missionId, questionId }, change =>
+                    Effect.promise(() => {
+                      changes.push(change)
+
+                      return runtime.runPromise(
+                        refused === undefined
+                          ? setMission(change.missionId, { targetDate: change.targetDate }).pipe(Effect.as(undefined))
+                          : Effect.succeed(refused)
+                      )
+                    })
+                  )
+                )
+
+                return { moved, changes }
+              })
+
+            it.live('records the target date asked about, so a restarted PM knows it was, until the date changes', () =>
+              Effect.gen(function* () {
+                const driven = yield* askedAbout()
+
+                expect(yield* run(questionRow(driven.questionId))).toMatchObject({
+                  pmMissionId: driven.missionId,
+                  pmTargetDate: asked,
+                  pmKind: 'deadline',
+                  responderPolicyJson: { eligibleMemberIds: [lead] }
+                })
+                expect(yield* standingOf(driven)).toMatchObject({ deadlineAsked: true })
+
+                yield* run(answered(driven, 'Keep going'))
+                expect(yield* standingOf(driven)).toMatchObject({ deadlineAsked: true })
+                expect(yield* standingOf(driven)).not.toHaveProperty('unappliedMove')
+
+                yield* run(setMission(driven.missionId, { targetDate: '2030-03-01' }))
+                expect(yield* standingOf(driven)).not.toHaveProperty('deadlineAsked')
+              })
+            )
+
+            it.live('counts a Question canceled before anyone answered as never asked', () =>
+              Effect.gen(function* () {
+                const driven = yield* askedAbout()
+
+                yield* run(
+                  withDb(db =>
+                    db.update(questions).set({ status: 'cancelled' }).where(eq(questions.id, driven.questionId))
+                  )
+                )
+                expect(yield* standingOf(driven)).not.toHaveProperty('deadlineAsked')
+              })
+            )
+
+            it.live('takes an answer from no agent when it may move the target date', () =>
+              Effect.gen(function* () {
+                const { questionId } = yield* askedAbout()
+
+                const byAgent = withStore(store =>
+                  store.answerQuestion({
+                    questionId,
+                    value: offered,
+                    answeredByUserId: lead,
+                    byAgent: true,
+                    idempotencyKey: createId()
+                  })
+                )
+
+                expect(yield* failure(byAgent)).toBe('HumanOnly')
+              })
+            )
+
+            it.live('takes an offered option or a later date, and no other words', () =>
+              Effect.gen(function* () {
+                const driven = yield* askedAbout()
+
+                for (const words of ['next month', '2030-02-30', asked, '2029-12-31'])
+                  expect(yield* failure(answered(driven, words))).toBe('answer_not_offered')
+
+                expect(yield* run(answered(driven, '2030-02-01'))).toMatchObject({ status: 'answered' })
+
+                const fixed = yield* askedAbout({ mayMove: false })
+
+                expect(yield* failure(answered(fixed, '2030-02-01'))).toBe('answer_not_offered')
+              })
+            )
+
+            it.live("sets the target date to the answered one once, as the PM's Delivery Owner", () =>
+              Effect.gen(function* () {
+                const driven = yield* askedAbout()
+
+                expect(yield* failure(move(driven))).toBe('target_date_not_answered')
+                yield* run(answered(driven, offered))
+                expect(yield* standingOf(driven)).toMatchObject({ unappliedMove: driven.questionId })
+
+                expect(yield* run(move(driven))).toEqual({
+                  moved: TargetDateMove.Moved({ targetDate: '2030-01-20' }),
+                  changes: [
+                    {
+                      runId: driven.child.id,
+                      workspaceId,
+                      missionId: driven.missionId,
+                      targetDate: '2030-01-20',
+                      targetDateAsked: asked,
+                      actsFor: lead
+                    }
+                  ]
+                })
+                expect(yield* targetDateOf(driven.missionId)).toBe('2030-01-20')
+                expect(yield* standingOf(driven)).not.toHaveProperty('unappliedMove')
+
+                yield* run(setMission(driven.missionId, { targetDate: '2030-04-01' }))
+                expect((yield* run(move(driven))).changes).toEqual([])
+                expect(yield* targetDateOf(driven.missionId)).toBe('2030-04-01')
+              })
+            )
+
+            it.live(
+              'shows why it was not applied on the answered Question when the update is refused, and tries no more',
+              () =>
+                Effect.gen(function* () {
+                  const driven = yield* askedAbout()
+
+                  yield* run(answered(driven, offered))
+
+                  const reason = 'The Mission is archived'
+                  const notMoved = TargetDateMove.NotMoved({ reason })
+
+                  expect((yield* run(move(driven, reason))).moved).toEqual(notMoved)
+                  expect(yield* run(questionRow(driven.questionId))).toMatchObject({
+                    status: 'answered',
+                    resolutionOutcome: `Not applied: ${reason}`
+                  })
+                  expect(yield* run(move(driven))).toEqual({ moved: notMoved, changes: [] })
+                  expect(yield* targetDateOf(driven.missionId)).toBe(asked)
+
+                  const standing = yield* standingOf(driven)
+
+                  expect(standing).toMatchObject({ deadlineAsked: true })
+                  expect(standing).not.toHaveProperty('unappliedMove')
+                })
+            )
+
+            it.live('does not apply it once the Delivery Owner no longer leads the Mission, or its date changed', () =>
+              Effect.gen(function* () {
+                const led = yield* askedAbout()
+
+                yield* run(answered(led, offered))
+                yield* run(setMission(led.missionId, { leadId: visionOwner }))
+                expect(yield* run(move(led))).toMatchObject({
+                  moved: { reason: expect.stringContaining('no longer leads the Mission') },
+                  changes: []
+                })
+                expect((yield* run(questionRow(led.questionId)))?.resolutionOutcome).toBe(
+                  'Not applied: the person this PM acts for no longer leads the Mission, nor administers the Workspace'
+                )
+
+                const changed = yield* askedAbout()
+
+                yield* run(answered(changed, offered))
+                yield* run(setMission(changed.missionId, { targetDate: '2030-06-01' }))
+                expect(yield* run(move(changed))).toMatchObject({
+                  moved: { reason: expect.stringContaining('the target date changed') },
+                  changes: []
+                })
+                expect((yield* run(questionRow(changed.questionId)))?.resolutionOutcome).toBe(
+                  `Not applied: the target date changed since the PM asked, from ${asked} to 2030-06-01`
+                )
+                expect(yield* targetDateOf(changed.missionId)).toBe('2030-06-01')
+              })
+            )
+
+            it.live("refuses another Mission's PM", () =>
+              Effect.gen(function* () {
+                const driven = yield* askedAbout()
+                const other = yield* askedAbout()
+
+                yield* run(answered(driven, offered))
+                expect(yield* failure(move({ ...driven, childLease: other.childLease }))).toBe('not_the_pm')
+                expect(yield* targetDateOf(driven.missionId)).toBe(asked)
+              })
+            )
+          })
 
           const scopeQuestion = {
             step: 'scope',

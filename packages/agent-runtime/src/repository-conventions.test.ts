@@ -6,6 +6,7 @@ import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
+import { runCommand } from './command'
 import {
   detectChangedCommand,
   detectChecks,
@@ -160,6 +161,22 @@ describe('readConventions', () => {
         checks: [{ name: 'test', command: 'just test', source: 'justfile' }],
         commands: { deploy: { command: 'just deploy', source: 'justfile' } }
       })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('reads a task file only where it is a file inside the checkout', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const outside = yield* checkout({ 'package.json': '{ "scripts": { "test": "outside" } }' })
+      const directory = yield* checkout({ 'shared/Makefile': 'lint:\n' })
+
+      yield* fs.symlink(`${outside}/package.json`, `${directory}/package.json`)
+      yield* fs.symlink('shared/Makefile', `${directory}/Makefile`)
+      yield* runCommand('mkfifo', [`${directory}/mise.toml`])
+
+      expect((yield* readConventions(directory, '')).checks).toEqual([
+        { name: 'lint', command: 'make lint', source: 'Makefile' }
+      ])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

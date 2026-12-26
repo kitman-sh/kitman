@@ -88,7 +88,7 @@ const Input = Schema.Struct({
   missionId: Schema.optional(Schema.String).annotate({ description: "The Mission the plan's Tasks land in." }),
   implement: Schema.optional(Schema.Boolean).annotate({
     description:
-      'Approves each revision and implements it when nobody answers within an hour; files it as Tasks otherwise.'
+      'Approves each revision and implements it when nobody answers within an hour, unless the plan reviewer still disputes it; files it as Tasks otherwise.'
   })
 })
 

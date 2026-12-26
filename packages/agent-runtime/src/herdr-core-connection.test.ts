@@ -20,6 +20,7 @@ import {
   HerdrCoreMissing,
   HerdrCoreRpcError,
   herdrCoreLayer,
+  updateHerdrCore,
   type HerdrCoreConnection,
   type HerdrCoreValue
 } from './herdr-core-connection'
@@ -369,6 +370,27 @@ cat >/dev/null
   })
 
 describe('spawning herdr-core', () => {
+  it.live("reaches a Step's own session from inside it, and the default core from any other", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-herdr-core-session-' })
+
+      yield* fs.writeFileString(
+        `${dir}/herdr-core`,
+        `#!/bin/sh\necho "\${HC_SESSION-default}" >> "${dir}/sessions"\necho '{"now":"hc 9.9.9","release":"9.9.9","updated":false}'\n`,
+        { mode: 0o755 }
+      )
+
+      for (const session of ['kitman-step-0a1b2c3d-0a1b2c3d4e5f', 'someones-session', undefined])
+        yield* updateHerdrCore({
+          env: { PATH: `${dir}:/usr/bin:/bin`, HC_SESSION: session },
+          timeout: '10 seconds'
+        })
+
+      expect(yield* fs.readFileString(`${dir}/sessions`)).toBe('kitman-step-0a1b2c3d-0a1b2c3d4e5f\ndefault\ndefault\n')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('refuses a core that speaks another protocol generation, naming it', () =>
     Effect.gen(function* () {
       const error = yield* connectWithPath(

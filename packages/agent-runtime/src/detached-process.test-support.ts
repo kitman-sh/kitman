@@ -4,8 +4,8 @@ import * as Effect from 'effect/Effect'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 
 /**
- * A script that starts `sleep 300` in a session of its own, prints its pid and exits. `sleep` is named by path: a
- * version manager's shim execs again, and a process mid-exec shows no environment.
+ * A script that starts `sleep 300` in a session of its own, prints its pid and exits. `/bin/sleep`, as a version
+ * manager's shim on PATH execs again and a process mid-exec shows no environment to find it by.
  */
 export const startsDetachedSleep =
   "const c = require('node:child_process').spawn('/bin/sleep', ['300'], { detached: true, stdio: 'ignore' }); c.unref(); console.log(c.pid)"

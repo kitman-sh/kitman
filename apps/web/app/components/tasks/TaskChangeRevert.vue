@@ -65,6 +65,7 @@ const revert = async () => {
       icon="i-lucide-undo-2"
       label="Revert"
       :aria-label="`Revert #${change.number} out of ${change.branch}`"
+      class="shrink-0"
       data-revert-change
       @click="asking = true"
     />

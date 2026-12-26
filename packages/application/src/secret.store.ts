@@ -5,13 +5,25 @@ import {
   type ActorType,
   type LoopLayer,
   type Redact,
+  type SecretDeployTarget,
   type SecretDestination,
   type SecretSummary
 } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { currentDate } from '@kitman/core/time'
-import { auditEvents, registryConnections, repoTokens, teams, runSecretDeliveries, runs, secrets } from '@kitman/db'
-import { and, asc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm'
+import {
+  auditEvents,
+  registryConnections,
+  repoBindings,
+  repoTokens,
+  teams,
+  runSecretDeliveries,
+  runs,
+  runVerifications,
+  secrets,
+  workUnits
+} from '@kitman/db'
+import { and, asc, eq, gt, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -20,6 +32,7 @@ import * as Redacted from 'effect/Redacted'
 import { KitmanDb, type KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { declaredSecrets, runManifest } from './loop-catalog'
+import { approvedDeploy, deployTargetRead, isNamedDeploy } from './named-deploys'
 import type { Transaction } from './program-journal'
 import { SecretKeyring } from './secret-keyring'
 
@@ -33,6 +46,9 @@ export type SecretActor = {
 /** A Workspace's Secrets, or one of its Teams' when `teamId` is given. */
 export type SecretScopeRef = { readonly workspaceId: string; readonly teamId?: string }
 
+/** One Secret: a scope's own of that name, or the scope's for a Deploy Target. */
+export type SecretRef = SecretScopeRef & { readonly name: string; readonly deployTarget?: SecretDeployTarget }
+
 /**
  * Where a Run's Loop reads its Secrets: a Team Kit's Loop only from its Team, any other from its Team
  * and then the Workspace. Without a Team, only the Workspace's.
@@ -45,33 +61,39 @@ export type SecretSource = {
 
 type Reader = KitmanDbValue | Transaction
 
-/** Each named Secret's row in `source`, the Team's before the Workspace's. */
+type SecretRow = typeof secrets.$inferSelect
+
+const readableIn = (source: SecretSource) =>
+  and(
+    eq(secrets.workspaceId, source.workspaceId),
+    or(
+      source.teamId === undefined ? undefined : eq(secrets.teamId, source.teamId),
+      source.layer === 'team' ? undefined : isNull(secrets.teamId)
+    ) ?? sql`false`
+  )
+
+/** One row for each name, the Team's before the Workspace's. */
+const nearest = (rows: readonly SecretRow[], names: readonly string[]) =>
+  new Map(
+    names.flatMap(name => {
+      const row =
+        rows.find(found => found.name === name && found.teamId !== null) ?? rows.find(found => found.name === name)
+
+      return row === undefined ? [] : [[name, row] as const]
+    })
+  )
+
+/** Each named Secret's row in `source`; never one set for a Deploy Target. */
 const resolveSecrets = (db: Reader, source: SecretSource, names: readonly string[]) =>
   Effect.gen(function* () {
-    if (names.length === 0) return new Map<string, typeof secrets.$inferSelect>()
+    if (names.length === 0) return new Map<string, SecretRow>()
 
     const rows = yield* db
       .select()
       .from(secrets)
-      .where(
-        and(
-          eq(secrets.workspaceId, source.workspaceId),
-          inArray(secrets.name, [...names]),
-          or(
-            source.teamId === undefined ? undefined : eq(secrets.teamId, source.teamId),
-            source.layer === 'team' ? undefined : isNull(secrets.teamId)
-          ) ?? sql`false`
-        )
-      )
+      .where(and(readableIn(source), inArray(secrets.name, [...names]), isNull(secrets.deployTarget)))
 
-    return new Map(
-      names.flatMap(name => {
-        const row =
-          rows.find(found => found.name === name && found.teamId !== null) ?? rows.find(found => found.name === name)
-
-        return row === undefined ? [] : [[name, row] as const]
-      })
-    )
+    return nearest(rows, names)
   })
 
 /** The named Secrets with no value in `source`. */
@@ -79,19 +101,19 @@ export const secretsWithoutValue = (db: Reader, source: SecretSource, names: rea
   Effect.map(resolveSecrets(db, source, names), found => names.filter(name => !found.has(name)))
 
 export interface SecretStoreValue {
-  /** Sets or replaces a Secret; any Workspace member for a Team, an owner or admin for the Workspace. */
+  /**
+   * Sets or replaces a Secret; any Workspace member for a Team, an owner or admin for the Workspace or a Deploy Target,
+   * whose deploys then get it without asking again.
+   */
   readonly set: (
-    input: SecretScopeRef & {
-      readonly name: string
+    input: SecretRef & {
       readonly value: Redacted.Redacted<string>
       /** Where a Step's reference may be swapped for its value; a replaced Secret keeps its hosts when left out. */
       readonly hosts?: readonly string[]
       readonly actor: SecretActor
     }
   ) => Effect.Effect<SecretSummary, Error>
-  readonly remove: (
-    input: SecretScopeRef & { readonly name: string; readonly actor: SecretActor }
-  ) => Effect.Effect<void, Error>
+  readonly remove: (input: SecretRef & { readonly actor: SecretActor }) => Effect.Effect<void, Error>
   /** Names and metadata, never values: every Secret of the Workspace, or only the given Team's. */
   readonly list: (scope: SecretScopeRef) => Effect.Effect<readonly SecretSummary[], Error>
   /**
@@ -124,6 +146,14 @@ export interface SecretStoreValue {
     readonly runId: string
     readonly names: readonly string[]
   }) => Effect.Effect<Readonly<Record<string, string>>, Error>
+  /**
+   * Every Secret set for the Deploy Target of a deploy Runner `runnerId` holds, by the layer rule, and audited; none when
+   * none is set. It fails unless the target names the Runner and a person approved the deploy's files.
+   */
+  readonly deliverToDeploy: (input: {
+    readonly verificationId: string
+    readonly runnerId: string
+  }) => Effect.Effect<ReadonlyMap<string, Redacted.Redacted<string>>, Error>
   /** Those of the `held` Secrets whose version is no longer set in the Run's Team or Workspace: deleted or replaced. */
   readonly revoked: (input: {
     readonly runId: string
@@ -163,28 +193,49 @@ export const secretContext = (row: {
   readonly workspaceId: string
   readonly teamId: string | null
   readonly name: string
-}) => `${row.workspaceId}/${row.teamId ?? ''}/${row.name}`
+  readonly deployRepoBindingId: string | null
+  readonly deployTarget: string | null
+}) =>
+  [
+    row.workspaceId,
+    row.teamId ?? '',
+    row.name,
+    ...(row.deployTarget === null ? [] : [row.deployRepoBindingId, row.deployTarget])
+  ].join('/')
 
-const summary = (row: typeof secrets.$inferSelect): SecretSummary => ({
+/** A Deploy Target as a Secret's row names it; nulls for any other Secret. */
+export const deployColumns = (deployTarget: SecretDeployTarget | undefined) => ({
+  deployRepoBindingId: deployTarget?.repoBindingId ?? null,
+  deployTarget: deployTarget?.target ?? null
+})
+
+const summary = (row: SecretRow): SecretSummary => ({
   name: row.name,
   scope: row.teamId === null ? 'workspace' : 'team',
   ...(row.teamId === null ? undefined : { teamId: row.teamId }),
   hosts: row.hosts,
+  ...(row.deployRepoBindingId === null || row.deployTarget === null
+    ? undefined
+    : { deployTarget: { repoBindingId: row.deployRepoBindingId, target: row.deployTarget } }),
   setByActorType: row.setByActorType,
   setByActorId: row.setByActorId,
   setAt: row.setAt.toISOString()
 })
 
-const inScope = (scope: SecretScopeRef, name: string) =>
+/** The one Secret `ref` names. */
+export const isSecret = ({ workspaceId, teamId, name, deployTarget }: SecretRef) =>
   and(
-    eq(secrets.workspaceId, scope.workspaceId),
-    scope.teamId === undefined ? isNull(secrets.teamId) : eq(secrets.teamId, scope.teamId),
-    eq(secrets.name, name)
+    eq(secrets.workspaceId, workspaceId),
+    teamId === undefined ? isNull(secrets.teamId) : eq(secrets.teamId, teamId),
+    eq(secrets.name, name),
+    deployTarget === undefined
+      ? isNull(secrets.deployTarget)
+      : and(eq(secrets.deployRepoBindingId, deployTarget.repoBindingId), eq(secrets.deployTarget, deployTarget.target))
   )
 
 const auditIn = (
   tx: Transaction,
-  row: typeof secrets.$inferSelect,
+  row: SecretRow,
   actor: SecretActor,
   action: 'secret.set' | 'secret.replaced' | 'secret.deleted'
 ) =>
@@ -196,15 +247,28 @@ const auditIn = (
     action,
     entityType: 'secret',
     entityId: row.id,
-    metadataJson: { name: row.name, ...(row.teamId === null ? undefined : { teamId: row.teamId }) }
+    metadataJson: {
+      name: row.name,
+      ...(row.teamId === null ? undefined : { teamId: row.teamId }),
+      ...(row.deployTarget === null
+        ? undefined
+        : { repoBindingId: row.deployRepoBindingId, deployTarget: row.deployTarget })
+    }
   })
 
-const requireOwnerOrAdmin = (scope: SecretScopeRef, actor: SecretActor) =>
-  scope.teamId === undefined && actor.workspaceRole !== 'owner' && actor.workspaceRole !== 'admin'
-    ? Effect.fail(
-        new ApplicationError('forbidden', "Only a Workspace owner or admin may change the Workspace's Secrets")
+/** Fails unless the actor may change a Secret of this scope or Deploy Target. */
+export const requireSecretChanger = (
+  { teamId, deployTarget }: Pick<SecretRef, 'teamId' | 'deployTarget'>,
+  { workspaceRole }: Pick<SecretActor, 'workspaceRole'>
+) =>
+  (teamId !== undefined && deployTarget === undefined) || workspaceRole === 'owner' || workspaceRole === 'admin'
+    ? Effect.void
+    : Effect.fail(
+        new ApplicationError(
+          'forbidden',
+          `Only a Workspace owner or admin may change ${deployTarget === undefined ? "the Workspace's" : "a Deploy Target's"} Secrets`
+        )
       )
-    : Effect.void
 
 export const SecretStoreLive = Layer.effect(
   SecretStore,
@@ -222,6 +286,18 @@ export const SecretStoreLive = Layer.effect(
           .where(and(eq(teams.id, scope.teamId), eq(teams.organizationId, scope.workspaceId)))
 
         if (team === undefined) return yield* new ApplicationNotFoundError('Team not found')
+      })
+
+    const requireRepository = ({ workspaceId, deployTarget }: SecretRef) =>
+      Effect.gen(function* () {
+        if (deployTarget === undefined) return
+
+        const [binding] = yield* db
+          .select({ id: repoBindings.id })
+          .from(repoBindings)
+          .where(and(eq(repoBindings.id, deployTarget.repoBindingId), eq(repoBindings.workspaceId, workspaceId)))
+
+        if (binding === undefined) return yield* new ApplicationNotFoundError('Repository not found')
       })
 
     /**
@@ -248,7 +324,7 @@ export const SecretStoreLive = Layer.effect(
         return { run, names, found }
       })
 
-    const openRows = (rows: readonly (typeof secrets.$inferSelect)[]) =>
+    const openRows = (rows: readonly SecretRow[]) =>
       Effect.map(
         Effect.forEach(rows, row =>
           Effect.map(keyring.open(row, secretContext(row)), value => [row.name, value] as const)
@@ -276,34 +352,36 @@ export const SecretStoreLive = Layer.effect(
         return [...[...opened].map(([name, value]) => [name, Redacted.value(value)] as const), ...earlier]
       })
 
-    /** Audits what a Runner is given, without values, and keeps it sealed for the Run's redactor. */
+    /** Records a delivery, without values, and keeps what was sent to redact it from what the Run stores. */
     const recordDelivery = (
-      input: SecretDelivery,
       run: typeof runs.$inferSelect,
-      delivered: readonly (typeof secrets.$inferSelect)[]
+      rows: readonly SecretRow[],
+      delivery: Pick<SecretDelivery, 'runnerId' | 'recipient'>
     ) =>
       Effect.gen(function* () {
         yield* db.insert(auditEvents).values({
           id: createId(),
           workspaceId: run.workspaceId,
           actorType: 'runner',
-          actorId: input.runnerId,
+          actorId: delivery.runnerId,
           action: 'secret.delivered',
           entityType: 'run',
-          entityId: input.runId,
-          metadataJson: { secrets: delivered.map(row => row.name), recipient: input.recipient }
+          entityId: run.id,
+          metadataJson: { secrets: rows.map(row => row.name), recipient: delivery.recipient }
         })
 
-        if (delivered.length > 0)
+        if (rows.length > 0)
           yield* db
             .insert(runSecretDeliveries)
             .values(
-              delivered.map(row => ({
+              rows.map(row => ({
                 id: createId(),
                 runId: run.id,
                 workspaceId: row.workspaceId,
                 teamId: row.teamId,
                 name: row.name,
+                deployRepoBindingId: row.deployRepoBindingId,
+                deployTarget: row.deployTarget,
                 ciphertext: row.ciphertext,
                 wrappedKey: row.wrappedKey,
                 keyId: row.keyId
@@ -312,14 +390,104 @@ export const SecretStoreLive = Layer.effect(
             .onConflictDoNothing()
       })
 
+    const deliverToDeploy: SecretStoreValue['deliverToDeploy'] = ({ verificationId, runnerId }) =>
+      Effect.gen(function* () {
+        const now = yield* currentDate
+
+        const [deploy] = yield* db
+          .select({
+            run: runs,
+            repoBindingId: runVerifications.repoBindingId,
+            target: deployTargetRead,
+            approved: approvedDeploy(workUnits.id)
+          })
+          .from(workUnits)
+          .innerJoin(runVerifications, eq(runVerifications.id, workUnits.id))
+          .innerJoin(runs, eq(runs.id, workUnits.runId))
+          .where(
+            and(
+              eq(workUnits.id, verificationId),
+              eq(workUnits.kind, 'verification'),
+              eq(workUnits.status, 'active'),
+              eq(workUnits.leaseOwnerId, runnerId),
+              gt(workUnits.leaseExpiresAt, now),
+              isNamedDeploy(workUnits.id, runnerId)
+            )
+          )
+
+        if (deploy?.approved !== true)
+          return yield* new ApplicationError(
+            'deploy_not_approved',
+            deploy === undefined
+              ? 'Only a Runner that holds a deploy to a target that names it gets the Secrets of the target'
+              : `No person has approved the deploy files of ${deploy.target} as this deploy has them, so it gets no Secret`
+          )
+
+        const { run, repoBindingId, target } = deploy
+
+        const rows = yield* db
+          .select()
+          .from(secrets)
+          .where(
+            and(
+              readableIn({ ...run, teamId: run.teamId ?? undefined, layer: run.loopLayer }),
+              eq(secrets.deployRepoBindingId, repoBindingId),
+              eq(secrets.deployTarget, target)
+            )
+          )
+          .orderBy(asc(secrets.name))
+
+        const found = [
+          ...nearest(
+            rows,
+            rows.map(row => row.name)
+          ).values()
+        ]
+
+        const opened = yield* openRows(found)
+
+        if (found.length > 0) yield* recordDelivery(run, found, { runnerId, recipient: `deploy to ${target}` })
+
+        return opened
+      })
+
+    /** Of the names with no value, those that are set for a Deploy Target only. */
+    const setForTargets = (run: typeof runs.$inferSelect, names: readonly string[]) =>
+      Effect.map(
+        db
+          .selectDistinct({ name: secrets.name })
+          .from(secrets)
+          .where(
+            and(
+              readableIn({ ...run, teamId: run.teamId ?? undefined, layer: run.loopLayer }),
+              inArray(secrets.name, [...names]),
+              isNotNull(secrets.deployTarget)
+            )
+          )
+          .orderBy(asc(secrets.name)),
+        rows => rows.map(row => row.name)
+      )
+
     const deliverRows = (input: SecretDelivery) =>
       Effect.gen(function* () {
         const { run, names: required, found, opened } = yield* openForRun(input.runId, input.names, input.ifSet)
         const missing = required.filter(name => !opened.has(name))
 
-        if (missing.length > 0) return yield* new ApplicationError('secret_missing', secretsMissing(missing))
+        if (missing.length > 0) {
+          const kept = yield* setForTargets(run, missing)
 
-        yield* recordDelivery(input, run, found)
+          return yield* new ApplicationError(
+            'secret_missing',
+            [
+              secretsMissing(missing),
+              ...(kept.length === 0
+                ? []
+                : [`${kept.join(', ')} is set only for a Deploy Target, whose deploys alone get it`])
+            ].join('. ')
+          )
+        }
+
+        yield* recordDelivery(run, found, input)
 
         return { found, opened }
       })
@@ -327,11 +495,24 @@ export const SecretStoreLive = Layer.effect(
     return SecretStore.of({
       set: input =>
         Effect.gen(function* () {
-          yield* requireOwnerOrAdmin(input, input.actor)
+          yield* requireSecretChanger(input, input.actor)
           yield* requireTeam(input)
+          yield* requireRepository(input)
 
-          const teamId = input.teamId ?? null
-          const sealed = yield* keyring.seal(input.value, secretContext({ ...input, teamId }))
+          if (input.deployTarget !== undefined && (input.hosts ?? []).length > 0)
+            return yield* new ApplicationError(
+              'secret_hosts_refused',
+              'A Secret for a Deploy Target takes no hosts: its deploys get the value itself'
+            )
+
+          const named = {
+            workspaceId: input.workspaceId,
+            teamId: input.teamId ?? null,
+            name: input.name,
+            ...deployColumns(input.deployTarget)
+          }
+
+          const sealed = yield* keyring.seal(input.value, secretContext(named))
 
           const changed = {
             ...sealed,
@@ -343,19 +524,13 @@ export const SecretStoreLive = Layer.effect(
 
           return yield* db.transaction(tx =>
             Effect.gen(function* () {
-              const [existing] = yield* tx.select({ id: secrets.id }).from(secrets).where(inScope(input, input.name))
+              const [existing] = yield* tx.select({ id: secrets.id }).from(secrets).where(isSecret(input))
 
               const [row] =
                 existing === undefined
                   ? yield* tx
                       .insert(secrets)
-                      .values({
-                        id: createId(),
-                        workspaceId: input.workspaceId,
-                        teamId,
-                        name: input.name,
-                        ...changed
-                      })
+                      .values({ id: createId(), ...named, ...changed })
                       .returning()
                   : yield* tx.update(secrets).set(changed).where(eq(secrets.id, existing.id)).returning()
 
@@ -369,11 +544,11 @@ export const SecretStoreLive = Layer.effect(
         }),
       remove: input =>
         Effect.gen(function* () {
-          yield* requireOwnerOrAdmin(input, input.actor)
+          yield* requireSecretChanger(input, input.actor)
 
           yield* db.transaction(tx =>
             Effect.gen(function* () {
-              const [removed] = yield* tx.delete(secrets).where(inScope(input, input.name)).returning()
+              const [removed] = yield* tx.delete(secrets).where(isSecret(input)).returning()
 
               if (removed === undefined) return yield* new ApplicationNotFoundError('Secret not found')
 
@@ -391,7 +566,7 @@ export const SecretStoreLive = Layer.effect(
               scope.teamId === undefined ? undefined : eq(secrets.teamId, scope.teamId)
             )
           )
-          .orderBy(asc(secrets.teamId), asc(secrets.name))
+          .orderBy(asc(secrets.teamId), asc(secrets.name), asc(secrets.deployRepoBindingId), asc(secrets.deployTarget))
           .pipe(Effect.map(rows => rows.map(summary))),
       deliver: input => Effect.map(deliverRows(input), delivered => delivered.opened),
       deliverToStep: input =>
@@ -414,7 +589,7 @@ export const SecretStoreLive = Layer.effect(
           const bound = [...found.values()].filter(row => row.hosts.length > 0)
           const values = yield* openRows(bound)
 
-          if (bound.length > 0) yield* recordDelivery(input, run, bound)
+          if (bound.length > 0) yield* recordDelivery(run, bound, input)
 
           return {
             values,
@@ -426,6 +601,7 @@ export const SecretStoreLive = Layer.effect(
         Effect.map(rowsForRun(runId, names), ({ found }) =>
           Object.fromEntries([...found].map(([name, row]) => [name, secretVersion(row)]))
         ),
+      deliverToDeploy,
       revoked: input =>
         Effect.gen(function* () {
           if (input.held.length === 0) return []
@@ -440,6 +616,7 @@ export const SecretStoreLive = Layer.effect(
               and(
                 eq(secrets.workspaceId, run.workspaceId),
                 inArray(secrets.name, [...new Set(input.held.map(secret => secret.name))]),
+                isNull(secrets.deployTarget),
                 or(isNull(secrets.teamId), run.teamId === null ? undefined : eq(secrets.teamId, run.teamId))
               )
             )

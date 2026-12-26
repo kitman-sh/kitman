@@ -169,6 +169,7 @@ export type ProgramCapabilities = {
     readonly applyChange?: ChangeToApply
     readonly surfaces?: readonly SurfaceRef[]
     readonly questions?: 'refuse'
+    readonly steers?: 'leave'
     readonly domain?: WorkDomain
     readonly resourceClass?: ResourceClass
   }) => Effect.Effect<{ readonly stepAttemptId: string }, Error>
@@ -486,6 +487,7 @@ const refusedCodes = new Set<unknown>([
   'not_the_pm',
   'child_run_settled',
   'question_not_open',
+  'run_file_unavailable',
   'HumanOnly'
 ])
 
@@ -692,6 +694,7 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         ...(launch.applyChange === undefined ? undefined : { applyChange: launch.applyChange }),
         ...(launch.surfaces === undefined ? undefined : { surfaces: launch.surfaces }),
         ...(launch.questions === undefined ? undefined : { questions: launch.questions }),
+        ...(launch.steers === undefined ? undefined : { steers: launch.steers }),
         ...(launch.domain === undefined ? undefined : { domain: launch.domain }),
         ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass })
       })

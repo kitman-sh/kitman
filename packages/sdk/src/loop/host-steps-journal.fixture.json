@@ -33,6 +33,12 @@
         "_tag": "Success",
         "value": null
       },
+      "page_sections/page/1": {
+        "_tag": "Success",
+        "value": {
+          "page": false
+        }
+      },
       "create_tasks/tasks/1": {
         "_tag": "Success",
         "value": {
@@ -342,6 +348,34 @@
           }
         }
       },
+      "mission_standing/mission-standing/1": {
+        "_tag": "Success",
+        "value": {
+          "at": "1970-01-01T00:00:00.000Z",
+          "status": "active",
+          "openTasks": 0,
+          "parked": [],
+          "leadTimes": {},
+          "reported": {
+            "updateId": "update",
+            "health": "on_track"
+          }
+        }
+      },
+      "mission_work/mission-work/1": {
+        "_tag": "Success",
+        "value": {
+          "tasks": [],
+          "milestones": []
+        }
+      },
+      "move_target_date/date-moved/1": {
+        "_tag": "Success",
+        "value": {
+          "_tag": "Moved",
+          "targetDate": "1970-01-01"
+        }
+      },
       "claim_mission_pm/claimed/1": {
         "_tag": "Success",
         "value": {
@@ -422,6 +456,68 @@
           "needed": true
         }
       },
+      "proposal_grounds/shape-vision/1": {
+        "_tag": "Success",
+        "value": {
+          "vision": {
+            "id": "vision",
+            "name": "vision",
+            "status": "planned"
+          },
+          "measures": [],
+          "missions": [],
+          "proposals": [],
+          "teams": [],
+          "at": "1970-01-01T00:00:00.000Z"
+        }
+      },
+      "pm_conversation_grounds/converse-grounds/1": {
+        "_tag": "Success",
+        "value": {
+          "_tag": "Vision",
+          "vision": {
+            "id": "vision",
+            "name": "vision",
+            "status": "active"
+          },
+          "measures": [],
+          "memories": [],
+          "pm": {
+            "state": "off",
+            "actions": []
+          },
+          "proposals": []
+        }
+      },
+      "propose_mission/propose-mission/1": {
+        "_tag": "Success",
+        "value": {
+          "proposalId": "proposal:Faster builds",
+          "revision": 1,
+          "revised": false
+        }
+      },
+      "revise_mission_proposal/revise-proposal/1": {
+        "_tag": "Success",
+        "value": {
+          "proposalId": "proposal-1",
+          "revision": 2,
+          "revised": true
+        }
+      },
+      "withdraw_mission_proposal/withdraw-proposal/1": {
+        "_tag": "Success",
+        "value": {
+          "proposalId": "proposal-1",
+          "withdrawn": true
+        }
+      },
+      "record_proposal_round/record-shape/1": {
+        "_tag": "Success",
+        "value": {
+          "recorded": true
+        }
+      },
       "start_gate/gate/1": {
         "_tag": "Success",
         "value": {
@@ -475,6 +571,13 @@
         "_tag": "Success",
         "value": {
           "outcome": "stopped"
+        }
+      },
+      "propose_lesson/lesson/1": {
+        "_tag": "Success",
+        "value": {
+          "status": "proposed",
+          "memoryId": "memory-lesson-1"
         }
       },
       "release_backlog/backlog-released/1": {
@@ -565,68 +668,6 @@
           "startedByRunId": "test-run"
         }
       },
-      "proposal_grounds/shape-vision/1": {
-        "_tag": "Success",
-        "value": {
-          "vision": {
-            "id": "vision",
-            "name": "vision",
-            "status": "planned"
-          },
-          "measures": [],
-          "missions": [],
-          "proposals": [],
-          "teams": [],
-          "at": "1970-01-01T00:00:00.000Z"
-        }
-      },
-      "pm_conversation_grounds/converse-grounds/1": {
-        "_tag": "Success",
-        "value": {
-          "_tag": "Vision",
-          "vision": {
-            "id": "vision",
-            "name": "vision",
-            "status": "active"
-          },
-          "measures": [],
-          "memories": [],
-          "pm": {
-            "state": "off",
-            "actions": []
-          },
-          "proposals": []
-        }
-      },
-      "propose_mission/propose-mission/1": {
-        "_tag": "Success",
-        "value": {
-          "proposalId": "proposal:Faster builds",
-          "revision": 1,
-          "revised": false
-        }
-      },
-      "revise_mission_proposal/revise-proposal/1": {
-        "_tag": "Success",
-        "value": {
-          "proposalId": "proposal-1",
-          "revision": 2,
-          "revised": true
-        }
-      },
-      "withdraw_mission_proposal/withdraw-proposal/1": {
-        "_tag": "Success",
-        "value": {
-          "proposalId": "proposal-1",
-          "withdrawn": true
-        }
-      },
-      "record_proposal_round/record-shape/1": {
-        "_tag": "Success",
-        "value": {
-          "recorded": true
-        }
-      },
       "file_kitman_bug/bug-filed/1": {
         "_tag": "Success",
         "value": {
@@ -669,6 +710,9 @@
     "deferreds": {}
   },
   "output": {
+    "page": {
+      "page": false
+    },
     "tasks": {
       "tasks": [
         {
@@ -864,6 +908,25 @@
         "moveGateToPickup": false
       }
     },
+    "missionStood": {
+      "at": "1970-01-01T00:00:00.000Z",
+      "status": "active",
+      "openTasks": 0,
+      "parked": [],
+      "leadTimes": {},
+      "reported": {
+        "updateId": "update",
+        "health": "on_track"
+      }
+    },
+    "work": {
+      "tasks": [],
+      "milestones": []
+    },
+    "dateMoved": {
+      "_tag": "Moved",
+      "targetDate": "1970-01-01"
+    },
     "claimed": {
       "_tag": "Claimed"
     },
@@ -911,6 +974,50 @@
     "standing": {
       "needed": true
     },
+    "grounds": {
+      "vision": {
+        "id": "vision",
+        "name": "vision",
+        "status": "planned"
+      },
+      "measures": [],
+      "missions": [],
+      "proposals": [],
+      "teams": [],
+      "at": "1970-01-01T00:00:00.000Z"
+    },
+    "conversation": {
+      "_tag": "Vision",
+      "vision": {
+        "id": "vision",
+        "name": "vision",
+        "status": "active"
+      },
+      "measures": [],
+      "memories": [],
+      "pm": {
+        "state": "off",
+        "actions": []
+      },
+      "proposals": []
+    },
+    "missionProposed": {
+      "proposalId": "proposal:Faster builds",
+      "revision": 1,
+      "revised": false
+    },
+    "revisedProposal": {
+      "proposalId": "proposal-1",
+      "revision": 2,
+      "revised": true
+    },
+    "withdrawn": {
+      "proposalId": "proposal-1",
+      "withdrawn": true
+    },
+    "roundRecorded": {
+      "recorded": true
+    },
     "gate": {
       "_tag": "Started",
       "taskId": "gate:mission",
@@ -947,6 +1054,10 @@
     },
     "idleStopped": {
       "outcome": "stopped"
+    },
+    "lesson": {
+      "status": "proposed",
+      "memoryId": "memory-lesson-1"
     },
     "backlogReleased": {
       "released": []
@@ -1005,50 +1116,6 @@
         "status": "running",
         "startedByRunId": "test-run"
       }
-    },
-    "grounds": {
-      "vision": {
-        "id": "vision",
-        "name": "vision",
-        "status": "planned"
-      },
-      "measures": [],
-      "missions": [],
-      "proposals": [],
-      "teams": [],
-      "at": "1970-01-01T00:00:00.000Z"
-    },
-    "conversation": {
-      "_tag": "Vision",
-      "vision": {
-        "id": "vision",
-        "name": "vision",
-        "status": "active"
-      },
-      "measures": [],
-      "memories": [],
-      "pm": {
-        "state": "off",
-        "actions": []
-      },
-      "proposals": []
-    },
-    "missionProposed": {
-      "proposalId": "proposal:Faster builds",
-      "revision": 1,
-      "revised": false
-    },
-    "revisedProposal": {
-      "proposalId": "proposal-1",
-      "revision": 2,
-      "revised": true
-    },
-    "withdrawn": {
-      "proposalId": "proposal-1",
-      "withdrawn": true
-    },
-    "roundRecorded": {
-      "recorded": true
     },
     "bugFiled": {
       "blockerTaskId": "kitman-bug:mission",
@@ -1115,6 +1182,14 @@
       "name": "comment",
       "kind": "comment",
       "status": "succeeded"
+    },
+    {
+      "name": "page",
+      "kind": "page_sections",
+      "status": "succeeded",
+      "result": {
+        "page": false
+      }
     },
     {
       "name": "tasks",
@@ -1502,6 +1577,40 @@
       }
     },
     {
+      "name": "mission-standing",
+      "kind": "mission_standing",
+      "status": "succeeded",
+      "result": {
+        "at": "1970-01-01T00:00:00.000Z",
+        "status": "active",
+        "openTasks": 0,
+        "parked": [],
+        "leadTimes": {},
+        "reported": {
+          "updateId": "update",
+          "health": "on_track"
+        }
+      }
+    },
+    {
+      "name": "mission-work",
+      "kind": "mission_work",
+      "status": "succeeded",
+      "result": {
+        "tasks": [],
+        "milestones": []
+      }
+    },
+    {
+      "name": "date-moved",
+      "kind": "move_target_date",
+      "status": "succeeded",
+      "result": {
+        "_tag": "Moved",
+        "targetDate": "1970-01-01"
+      }
+    },
+    {
       "name": "claimed",
       "kind": "claim_mission_pm",
       "status": "succeeded",
@@ -1741,6 +1850,15 @@
       "status": "succeeded",
       "result": {
         "outcome": "stopped"
+      }
+    },
+    {
+      "name": "lesson",
+      "kind": "propose_lesson",
+      "status": "succeeded",
+      "result": {
+        "status": "proposed",
+        "memoryId": "memory-lesson-1"
       }
     },
     {

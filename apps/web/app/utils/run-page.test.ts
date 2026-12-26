@@ -289,14 +289,14 @@ describe('runHeaderFacts', () => {
           {
             repoBindingId: 'repo-api',
             repository: 'acme/api',
-            branch: 'kitman/DOO-108/integration-01a284ee-35aa-7000-8000-000000000000',
-            baseBranch: 'integration/dookz-drive-qa',
+            branch: 'kitman/GLO-108/integration-01a284ee-35aa-7000-8000-000000000000',
+            baseBranch: 'integration/globex-checkout-qa',
             baseRevision: 'a754bf525c0ffee'
           },
           {
             repoBindingId: 'repo-web',
             repository: 'acme/web',
-            branch: 'kitman/DOO-108/integration',
+            branch: 'kitman/GLO-108/integration',
             baseBranch: 'main'
           }
         ]
@@ -307,12 +307,12 @@ describe('runHeaderFacts', () => {
       integrationBranches: [
         {
           label:
-            'Integration: kitman/DOO-108/integration-01a284ee… in acme/api, made from integration/dookz-drive-qa at a754bf525',
-          name: 'kitman/DOO-108/integration-01a284ee-35aa-7000-8000-000000000000'
+            'Integration: kitman/GLO-108/integration-01a284ee… in acme/api, made from integration/globex-checkout-qa at a754bf525',
+          name: 'kitman/GLO-108/integration-01a284ee-35aa-7000-8000-000000000000'
         },
         {
-          label: 'Integration: kitman/DOO-108/integration in acme/web, made from main',
-          name: 'kitman/DOO-108/integration'
+          label: 'Integration: kitman/GLO-108/integration in acme/web, made from main',
+          name: 'kitman/GLO-108/integration'
         }
       ]
     })
@@ -619,7 +619,7 @@ describe('runBanner', () => {
           position: 5,
           reason: 'behind 4 Runs already in progress',
           updating:
-            'Runner "mk-desktop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or, for agent Steps, until 2026-11-28 15:43 UTC'
+            'Runner "build-box" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or, for agent Steps, until 2026-11-28 15:43 UTC'
         }
       ]
     })
@@ -628,7 +628,7 @@ describe('runBanner', () => {
       kind: 'queued',
       title: 'Waiting for a Runner to update',
       items: [
-        'program: Runner "mk-desktop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or, for agent Steps, until 2026-11-28 15:43 UTC'
+        'program: Runner "build-box" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or, for agent Steps, until 2026-11-28 15:43 UTC'
       ]
     })
   })
@@ -643,7 +643,7 @@ describe('runBanner', () => {
           rank: 'in_progress',
           position: 2,
           reason: 'behind 1 Run queued earlier',
-          diskLow: 'Runner "mk-desktop" paused claiming work because its disk is low'
+          diskLow: 'Runner "build-box" paused claiming work because its disk is low'
         }
       ]
     })
@@ -651,7 +651,7 @@ describe('runBanner', () => {
     expect(runBanner(shown)).toEqual({
       kind: 'queued',
       title: 'Waiting for disk space on a Runner',
-      items: ['program: Runner "mk-desktop" paused claiming work because its disk is low']
+      items: ['program: Runner "build-box" paused claiming work because its disk is low']
     })
   })
 

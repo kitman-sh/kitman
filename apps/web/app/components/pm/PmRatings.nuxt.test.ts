@@ -96,6 +96,19 @@ describe('PmRatings', () => {
     expect(pressed()).toEqual(['false', 'true'])
   })
 
+  test("says why the PM could not carry the lead's answer out", async () => {
+    const { wrapper } = await mountFor('lead', [
+      question('q-refused', {
+        resolutionOutcome: 'Not applied: the person this PM acts for no longer leads the Mission'
+      }),
+      question('q-applied', { resolutionOutcome: 'Applied: the target date is 2027-01-10' })
+    ])
+
+    expect(wrapper.findAll('[data-question-not-applied]').map(outcome => outcome.text())).toEqual([
+      'Not applied: the person this PM acts for no longer leads the Mission'
+    ])
+  })
+
   test('shows nothing to anyone the interruption was not addressed to', async () => {
     const { wrapper } = await mountFor('someone-else', [question('q-asked')])
 

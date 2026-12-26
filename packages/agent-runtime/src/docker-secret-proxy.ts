@@ -38,7 +38,8 @@ export const dockerNetworkSubnets = (interfaces: NetworkInterfaces = networkInte
     dockerBridge(name) ? (addresses ?? []).flatMap(({ cidr }) => (cidr === null ? [] : [cidr])) : []
   )
 
-const runnerAddresses = (interfaces: () => NetworkInterfaces) => {
+/** The Runner's own addresses and the subnets of its docker networks. */
+export const runnerAddresses = (interfaces: () => NetworkInterfaces = networkInterfaces) => {
   let current: NetworkInterfaces
 
   try {
@@ -59,6 +60,10 @@ export const runnerAddressGuard = (
   interfaces: () => NetworkInterfaces = networkInterfaces
 ) => createResolvedAddressGuard({ ...options, localAddresses: () => runnerAddresses(interfaces) })
 
+/** Whether `guard` lets a name have `address`, whatever the name: `localhost` too is refused what no other may have. */
+export const permitsAddress = (guard: ReturnType<typeof createResolvedAddressGuard>, address: string, port: number) =>
+  guard.permits(anyName, address, port)
+
 /**
  * Whether `host` is the Runner's host itself, such as its loopback, its own addresses, link-local metadata or the
  * containers on its docker networks.
@@ -66,9 +71,9 @@ export const runnerAddressGuard = (
 export const namesRunner = (guard: ReturnType<typeof createResolvedAddressGuard>, host: string, port: number) => {
   const canonical = canonicalizeHost(host) ?? host
 
-  if (isLoopbackName(canonical)) return !guard.permits(anyName, '127.0.0.1', port)
+  if (isLoopbackName(canonical)) return !permitsAddress(guard, '127.0.0.1', port)
 
-  return isIP(canonical) !== 0 && !guard.permits(anyName, canonical, port)
+  return isIP(canonical) !== 0 && !permitsAddress(guard, canonical, port)
 }
 
 /**
