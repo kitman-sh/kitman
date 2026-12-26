@@ -15,9 +15,7 @@
 
 .kitman-knowledge-list {
   overflow: hidden;
-  border: 1px solid var(--kitman-border);
   border-radius: var(--kitman-radius-surface);
-  background: var(--kitman-surface);
 }
 
 .kitman-knowledge-row {
@@ -122,9 +120,8 @@
   align-content: start;
   gap: 0.375rem;
   padding: 0.875rem;
-  border: 1px solid var(--kitman-border);
   border-radius: var(--kitman-radius-surface);
-  background: var(--kitman-surface);
+  background: var(--kitman-card);
 }
 
 .kitman-knowledge-tile:hover,
@@ -266,8 +263,7 @@
 
 .kitman-guide pre {
   overflow-x: auto;
-  border: 1px solid var(--kitman-border);
-  border-radius: 0.5rem;
+  border-radius: var(--kitman-radius-surface);
   background: var(--kitman-muted);
   padding: 0.75rem;
   line-height: 1.5;

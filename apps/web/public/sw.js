@@ -24,7 +24,7 @@ self.addEventListener('push', event => {
       tag: message.tag,
       renotify: !message.quiet,
       icon: `${app}icons/kitman-192.png`,
-      badge: `${app}icons/kitman-192.png`,
+      badge: `${app}icons/kitman-badge-96.png`,
       data: message,
       actions
     })

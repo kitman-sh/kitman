@@ -8,11 +8,12 @@ register: product
 
 ## Source of truth
 
-This is the production implementation manual. Read it with the
-[prototype](../../today-workspace.html), [brand specification](../../brand-spec.md),
-and approved [Signal K mark](../../logos/kitman-signal.svg). The prototype establishes
-hierarchy, responsive restructuring, and interaction intent; generated product
-contracts establish data and authority.
+This is how the app is built and why it looks as it does. The colours, the type,
+the logo and Kitman itself belong to the whole brand: read the
+[brand specification](../../brand-spec.md) first, and take them from
+[`packages/brand`](../../packages/brand). The app is the landing page's working
+sister: fun at the edges, quick and clear in the middle. A screen with real work
+on it is calm, and never louder for being on brand.
 
 `app/app.config.ts` supplies Nuxt UI semantic aliases and component defaults.
 `app/assets/css/main.css` contains only foundation tokens and shell primitives.
@@ -40,20 +41,15 @@ with no Task, in Needs you, Waiting on you, Working and Finished. With nothing
 left it says "You're all caught up." A new Notification arrives live and brings
 a done or snoozed item back.
 
-The desktop rail order is fixed, and the Inbox item shows the person's unread
-count:
+The sidebar's order is fixed: Inbox, Review queue, My work and Runs; the Teams;
+the Workspace's Visions, Missions, Releases, Views, Loops, Knowledge and
+Marketplace; Favourites; and at its foot the Runners, Settings and the member
+menu. The Inbox item shows the person's unread count.
 
-1. Inbox
-2. Work
-3. Agents
-4. Decisions
-5. Knowledge
-6. Marketplace
-
-Work opens on My tasks at `/work/my-tasks` (the Tasks assigned to, created by
-or followed by the person, latest change first) and holds the Teams, each Team's
-view of its Tasks at `/work/teams/KEY`, and each Task's page at `/work/tasks/KEY`,
-where an old key resolves and the URL takes the current one. Settings and the member menu remain at the rail bottom. The root route directs
+My work opens at `/work/my-tasks` (the Tasks assigned to, created by
+or followed by the person, latest change first). Each Team's view of its Tasks is at
+`/work/teams/KEY`, and each Task's page at `/work/tasks/KEY`,
+where an old key resolves and the URL takes the current one. The root route directs
 to `/inbox`; no former product route, redirect, alias, or parallel shell is
 retained.
 
@@ -75,7 +71,7 @@ check it against these rules:
 
 - **Page headings are a title and actions.** No eyebrow kicker, no paragraph
   explaining the page; the rail and tabs already say where you are. Every page
-  sits on `canvas` at the shell's width (`.kitman-page`); only detail pages
+  lies on one sheet of paper (`.kitman-paper`) at the shell's width (`.kitman-page`); only detail pages
   (Task, Mission, Settings) narrow their own column. The title is `text-title`
   in `.kitman-page-heading`. Breadcrumbs, where a page has them, are
   `CommonBreadcrumbs` inside the page's header, its crumbs split by a chevron.
@@ -127,8 +123,7 @@ Use Nuxt UI primitives rather than recreating controls:
 - `UDashboardGroup`, `UDashboardSidebar`, `UDashboardPanel`,
   `UDashboardNavbar`, and `UDashboardToolbar` compose the app frame.
 - `UNavigationMenu` or labelled `NuxtLink` rail items provide primary
-  navigation. Page-level views use `CommonPageTabs`, one `UTabs` link style and
-  size, below the page title; a section's tabs (Loops, Agents, Schedules) come
+  navigation. Page-level views use `CommonPageTabs`, one round track with the open view lifted out of it, below the page title; a section's tabs (Loops, Agents, Schedules) come
   from `ShellSectionTabs`, which draws them as links in the same look.
   Filters and option toggles (layout, display, attempt) use
   `CommonFilterChips`; label the groups when a page shows more than one.
@@ -171,64 +166,96 @@ failure feedback, opens a contextual flow, or explains why it is unavailable.
 
 ## Visual tokens
 
-Kitman's brand, evolved: cobalt for action, aqua for live agent work and coral
-for whatever needs a person. `app/assets/css/main.css` defines every token on
-`:root` with a matching `.dark` set, and maps Nuxt UI's semantic aliases onto
-them: `primary` is cobalt, `secondary` is live, and `success`, `warning` and
-`error` are the done, blocked and failed roles. Product components use those
-aliases or the `--kitman-*` tokens, never raw palette utilities, so a token
-change restyles every page without touching a component.
+`app/assets/css/main.css` defines every token on `:root` with a matching `.dark`
+set, and maps Nuxt UI's semantic aliases onto them: `primary` is ink,
+`secondary` is live, and `success`, `warning` and `error` are the done, blocked
+and failed roles. Product components use those aliases or the `--kitman-*`
+tokens, never raw palette utilities, so a token change restyles every page
+without touching a component. The brand's own `--mint`, `--butter`, `--ball` and
+so on are for what is the same by day and by night, always with `--ink` on top.
 
-| Token (`--kitman-*`) | Light                      | Dark                     | Use                        |
-| -------------------- | -------------------------- | ------------------------ | -------------------------- |
-| `canvas`             | `oklch(0.982 0.004 255)`   | `oklch(0.17 0.026 265)`  | Page                       |
-| `surface`            | `oklch(1 0 0)`             | `oklch(0.205 0.03 263)`  | Cards, panes, rows         |
-| `side`               | `oklch(0.966 0.008 258)`   | `oklch(0.185 0.028 264)` | Sidebar                    |
-| `elevated`           | `oklch(1 0 0)`             | `oklch(0.245 0.036 262)` | Menus, dialogs             |
-| `muted`              | `oklch(0.95 0.011 258)`    | `oklch(0.26 0.036 262)`  | Group headers, wells       |
-| `hover`              | `oklch(0.935 0.014 260)`   | `oklch(0.28 0.04 262)`   | Hovered rows and controls  |
-| `ink`                | `oklch(0.254 0.057 266.7)` | `oklch(0.965 0.006 255)` | Text                       |
-| `ink-muted`          | `oklch(0.47 0.04 262)`     | `oklch(0.77 0.03 260)`   | Secondary text             |
-| `ink-faint`          | `oklch(0.54 0.03 260)`     | `oklch(0.63 0.03 260)`   | Timestamps, group labels   |
-| `border`             | `oklch(0.905 0.017 258.4)` | `oklch(0.31 0.04 262)`   | Lines                      |
-| `border-strong`      | `oklch(0.84 0.025 260)`    | `oklch(0.38 0.045 262)`  | Hovered and dashed lines   |
-| `primary`            | `oklch(0.5 0.23 266.2)`    | `oklch(0.72 0.15 266.2)` | Cobalt: action, selection  |
-| `on-primary`         | `oklch(1 0 0)`             | `oklch(0.17 0.05 266)`   | Text on cobalt             |
-| `focus`              | `oklch(0.64 0.17 266.2)`   | `oklch(0.66 0.17 266.2)` | Focus ring                 |
-| `mono-bg`            | `oklch(0.968 0.008 260)`   | `oklch(0.19 0.028 265)`  | Code and Transcript blocks |
+By day the app is a white sheet on mist. By night it is `night` on `ink`, and
+Kitman wears its golden coat.
+
+| Token (`--kitman-*`) | Light                      | Dark                       | Use                                           |
+| -------------------- | -------------------------- | -------------------------- | --------------------------------------------- |
+| `side`               | `oklch(0.974 0.02 169.4)`  | `oklch(0.212 0.04 265.8)`  | Behind everything: sidebar, top bar           |
+| `canvas`             | `oklch(1 0 0)`             | `oklch(0.276 0.049 265.3)` | The sheet of paper every page lies on         |
+| `card`               | `oklch(0.974 0.003 219.5)` | `oklch(0.31 0.053 265.5)`  | A bounded group on the paper                  |
+| `surface`            | `oklch(1 0 0)`             | `oklch(0.252 0.046 265.5)` | A pane or a sticky header on the paper        |
+| `elevated`           | `oklch(1 0 0)`             | `oklch(0.31 0.053 265.5)`  | Menus, dialogs, an answer on the asking panel |
+| `muted`              | `oklch(0.957 0.005 247.9)` | `oklch(0.33 0.054 265.4)`  | Tab tracks, wells                             |
+| `hover`              | `oklch(0.962 0.004 240)`   | `oklch(0.345 0.056 265.3)` | Hovered rows and controls                     |
+| `ink`                | `oklch(0.212 0.04 265.8)`  | `oklch(0.974 0.006 220)`   | Text                                          |
+| `ink-muted`          | `oklch(0.445 0.035 264.1)` | `oklch(0.8 0.028 262)`     | Secondary text                                |
+| `ink-faint`          | `oklch(0.519 0.032 263.3)` | `oklch(0.725 0.034 262.5)` | Timestamps, group labels                      |
+| `border`             | `oklch(0.925 0.008 236)`   | `oklch(0.36 0.055 265)`    | Hairlines between rows                        |
+| `border-strong`      | `oklch(0.8 0.016 240)`     | `oklch(0.48 0.06 264)`     | Fields, outline buttons                       |
+| `primary`            | `oklch(0.212 0.04 265.8)`  | `oklch(0.974 0.006 220)`   | Solid buttons, the chosen filter              |
+| `on-primary`         | `oklch(1 0 0)`             | `oklch(0.212 0.04 265.8)`  | Text on them                                  |
+| `primary-soft`       | `oklch(0.951 0.039 170.4)` | `oklch(0.37 0.05 200)`     | The selected row                              |
+| `link`               | `oklch(0.472 0.089 171.6)` | `oklch(0.89 0.103 169)`    | Links (`text-link`)                           |
+| `focus`              | `oklch(0.212 0.04 265.8)`  | `oklch(0.916 0.128 94.1)`  | Focus ring                                    |
+| `mono-bg`            | `oklch(0.957 0.005 247.9)` | `oklch(0.235 0.043 265.7)` | Code and Transcript blocks                    |
 
 `primary`, and each status role below, also has a `-soft` background for pills,
 banners and the selected row. `scrim`, `shadow-sm` and `shadow` cover overlays
-and the few shadowed surfaces; a bounded surface uses a border **or** a shadow,
-never both. The rail keeps its `rail*` tokens until the sidebar replaces it.
+and the few lifted surfaces. A group on the paper is a `card` fill with no
+outline; rows in a list have only a hairline between them.
+
+Three of the brand's colours say something, and only that:
+
+- **Mint** is where you are (the open sidebar item) and what is running.
+- **Butter** is Kitman's pick: _Recommended_ (`.kitman-pick`).
+- **Coral** is _needs you_: the Inbox count, the dot after the Inbox's title, a
+  waiting Question's panel, and the ball in Kitman's mouth. Nothing that can wait
+  is coral. A failure is raspberry, and a warning honey.
 
 Status roles keep their names; every status shows its glyph and its word, so
 colour never carries meaning alone.
 
-| Role                       | Token       | Light                   | Dark                   |
-| -------------------------- | ----------- | ----------------------- | ---------------------- |
-| Live                       | `live`      | `oklch(0.55 0.13 190)`  | `oklch(0.8 0.12 190)`  |
-| Needs you                  | `attention` | `oklch(0.58 0.19 32)`   | `oklch(0.79 0.14 32)`  |
-| Blocked, partial           | `warning`   | `oklch(0.56 0.13 65)`   | `oklch(0.84 0.12 80)`  |
-| Failed                     | `error`     | `oklch(0.55 0.2 20)`    | `oklch(0.75 0.15 20)`  |
-| Done                       | `success`   | `oklch(0.53 0.13 155)`  | `oklch(0.78 0.13 155)` |
-| Neutral (stopped, offline) | `stopped`   | `oklch(0.52 0.025 260)` | `oklch(0.76 0.02 260)` |
+| Role                       | Token       | Light                      | Dark                    |
+| -------------------------- | ----------- | -------------------------- | ----------------------- |
+| Live                       | `live`      | `oklch(0.517 0.1 166.2)`   | `oklch(0.89 0.103 169)` |
+| Needs you                  | `attention` | `oklch(0.515 0.171 32.9)`  | `oklch(0.8 0.115 31.7)` |
+| Blocked, partial           | `warning`   | `oklch(0.508 0.108 73.3)`  | `oklch(0.87 0.125 88)`  |
+| Failed                     | `error`     | `oklch(0.473 0.178 14)`    | `oklch(0.78 0.12 5)`    |
+| Done                       | `success`   | `oklch(0.472 0.089 171.6)` | `oklch(0.86 0.09 169)`  |
+| Neutral (stopped, offline) | `stopped`   | `oklch(0.445 0.035 264.1)` | `oklch(0.8 0.028 262)`  |
 
-Every ink reaches 4.5:1 on canvas, surface and side, and every status role, the
-focus ring and cobalt reach 3:1 on those surfaces and on their own `-soft`
-background. `app/assets/css/contrast.test.ts` checks both sets.
+Every ink, status role and link reaches 4.5:1 on side, canvas, card and surface, and
+every status role on its own `-soft` background; the focus ring reaches 3:1.
+`app/assets/css/contrast.test.ts` checks both sets.
+
+### Kitman
+
+`CommonKitman` is the dog, in the coat for the light it is in; its pose is a class
+of the brand's `dog.css`. It shows where it helps, at most once on a screen:
+
+- on sign-in, setup, a lost page, and an empty list: asleep where nothing needs
+  you, waiting where there is nothing yet;
+- beside a Run (`RunsRunKitman`): doing its Loop's trick while it works, and
+  sitting on the Question with the ball in its mouth while it asks;
+- on the review page, a hop when the ChangeRequest has merged;
+- in the browser tab (`InboxTabIcon`): the ball is in its mouth while the Inbox
+  has something unread.
+
+It is decoration to a screen reader (`aria-hidden`), it never stands between a
+person and their work, it leaves a phone's Run page to the Run, and it is never
+beside a failed Run. Under `prefers-reduced-motion` it stands still.
 
 ### Type
 
-Public Sans for UI and prose, loaded by `@nuxt/fonts` with the system stack as
-fallback; system monospace (`--font-mono`) for keys, code and Transcripts.
+Public Sans for UI and prose, Gabarito (`font-display`) for titles, buttons and a
+row's title in the Inbox, and JetBrains Mono (`font-mono`) for keys, code and
+Transcripts; `@nuxt/fonts` serves all three from our own address.
 Tailwind utilities carry the scale (`text-title` and so on):
 
 | Utility        | Size / weight | Use                            |
 | -------------- | ------------- | ------------------------------ |
-| `text-title`   | 24px / 800    | Page title                     |
-| `text-heading` | 19px / 700    | Section and pane title         |
-| `text-lead`    | 15px / 600    | Task title in lists            |
+| `text-title`   | 32px / 800    | Page title                     |
+| `text-heading` | 21px / 700    | Section, dialog and pane title |
+| `text-lead`    | 16px / 600    | Task title in lists            |
 | `text-body`    | 14px / 400    | Body and controls              |
 | `text-meta`    | 12.5px / 600  | Meta, chips, table heads       |
 | `text-label`   | 11px / 700    | Group labels, in sentence case |
@@ -237,22 +264,26 @@ Tailwind utilities carry the scale (`text-title` and so on):
 
 - Spacing steps are 4, 8, 12, 16, 24 and 32px (Tailwind's `1`, `2`, `3`, `4`,
   `6`, `8`), used as gaps rather than margins between siblings.
-- Controls use an 8px radius (`--kitman-radius-control`, `rounded-lg`) and
-  bounded surfaces 12px (`--kitman-radius-surface`, `rounded-xl`).
+- Controls use a 12px radius (`--kitman-radius-control`), groups 18px
+  (`--kitman-radius-surface`), the paper and the sign-in card 28px
+  (`--kitman-radius-paper`), and chips, badges and tabs are round.
+- A button lifts 1px under the pointer and gives when pressed
+  (`.kitman-button`), with the brand's `--bounce`.
 - `--kitman-duration-fast` (120ms) times hover, press and toggles;
   `--kitman-duration-pane` (180ms) times panes, dialogs and toasts; both ease
   with `--kitman-ease`.
-- Focus is a visible 3px `--kitman-focus` outline on every control in both
-  modes.
+- Focus is a visible 3px `--kitman-focus` outline on every control: ink by day,
+  butter by night.
 
 Use sentence case, concise titles, one useful orienting sentence, and plain
 language that explains condition, consequence, and next safe action. Do not use
-decorative gradients, glass panels, terminal styling, animated decoration,
+decorative gradients, glass panels, terminal styling, animation that is not
+Kitman or a live state,
 page-sized metric grids, or raw diagnostics as primary content.
 
 ## Responsive, motion, and accessibility contract
 
-At desktop, retain the labelled 96px rail and use centred modals for forms. At tablet and mobile sizes, preserve the primary work surface
+At desktop, the labelled sidebar is 236px wide, and 56px of icons on a tablet; forms use centred modals. A tall window has room for the Runner's kennel. At tablet and mobile sizes, preserve the primary work surface
 behind the same modal interaction, and stack a page's sidebar under its content; at 390px, primary navigation becomes
 a bottom bar with an accessible More flow. Boards scroll inside their lanes,
 never by widening the app shell. Tables remove low-priority columns before
@@ -265,7 +296,7 @@ headings and landmarks, accessible names, status announcements, overlay focus
 restoration, touch targets, and drag alternatives are mandatory. Under
 `prefers-reduced-motion` both durations drop to 0ms, and the live pulse
 (`.kitman-live-pulse`), the streaming cursor (`.kitman-streaming-cursor`), Nuxt
-UI spinners and skeleton pulses stop while their text keeps updating; animation
+UI spinners, skeleton pulses, the button's bounce and Kitman stop while their text keeps updating; animation
 never gates content.
 
 Breakpoints are under 600px (phone), 600 to 1023px (tablet) and 1024px and up

@@ -46,11 +46,12 @@ useHead({
     { key: 'theme-color', name: 'theme-color', content: color }
   ],
   link: [
-    { rel: 'icon', href: address.href('/favicon.ico') },
+    { rel: 'icon', href: address.href('/favicon.ico'), sizes: '32x32' },
+    { key: 'icon', rel: 'icon', type: 'image/svg+xml', href: address.href('/favicon.svg') },
     // Installable as an app, which is how a phone receives push notifications.
     // Sent with cookies: behind Cloudflare Access, a cookieless fetch is redirected to its login and fails CORS.
     { rel: 'manifest', href: address.href('/manifest.webmanifest'), crossorigin: 'use-credentials' },
-    { rel: 'apple-touch-icon', href: address.href('/icons/kitman-192.png') }
+    { rel: 'apple-touch-icon', href: address.href('/icons/kitman-180.png') }
   ],
   htmlAttrs: {
     lang: 'en'
@@ -66,6 +67,7 @@ useSeoMeta({
 
 <template>
   <UApp>
+    <KitmanSprite />
     <NuxtLoadingIndicator />
 
     <NuxtLayout>

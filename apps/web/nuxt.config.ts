@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url'
 import { useNuxt } from 'nuxt/kit'
 import { verifyBrowserImportBoundary } from './browser-import-boundary'
 
@@ -16,13 +17,35 @@ export default defineNuxtConfig({
     enabled: false
   },
 
+  // The brand's components go by their own names, wherever they are.
+  components: [
+    '~/components',
+    { path: fileURLToPath(new URL('../../packages/brand/components', import.meta.url)), pathPrefix: false }
+  ],
+
   fonts: {
-    defaults: {
-      weights: [400, 500, 600, 700, 800]
-    }
+    families: [
+      { name: 'Gabarito', weights: ['400 900'], styles: ['normal'], subsets: ['latin', 'latin-ext'], global: true },
+      {
+        name: 'Public Sans',
+        weights: ['400 800'],
+        styles: ['normal', 'italic'],
+        subsets: ['latin', 'latin-ext'],
+        global: true
+      },
+      {
+        name: 'JetBrains Mono',
+        weights: ['400 700'],
+        styles: ['normal'],
+        subsets: ['latin', 'latin-ext'],
+        global: true
+      }
+    ]
   },
 
   css: [
+    '@kitman/brand/colors.css',
+    '@kitman/brand/dog.css',
     '~/assets/css/main.css',
     '~/assets/css/routes/resources.css',
     '~/assets/css/routes/records.css',

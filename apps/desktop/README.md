@@ -18,6 +18,10 @@ It is a Rust crate, not a Bun workspace package. The monorepo's `bun run` script
 
 Rune is pinned to rev `686f7383` of its `dev` branch, which is never rewritten. To move the pin, read Rune's changelog from the old rev to the new one, change `rev` in `Cargo.toml` and run the checks below.
 
+## The look
+
+The window and the tray wear [Kitman's brand](../../brand-spec.md): `src/brand.rs` holds the colours, and `icons/tray-32.rgba` is the tab icon's pixels, written by `bun run --filter @kitman/brand generate:logos`. The badge is the ball, with the count in it.
+
 ## The window
 
 - The left pane lists the items that need you, newest first; a dot marks an unread one. Choosing one reads it, which takes it off the badge.

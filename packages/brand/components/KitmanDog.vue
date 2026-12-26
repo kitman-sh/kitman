@@ -4,11 +4,11 @@ import { brow, earGapWidth, eye } from '../src/dog'
 
 /** Kitman, a golden mountain dog. Its size is its CSS width. */
 const {
-  ground = 'var(--mint)',
   night = false,
   tip = 'var(--white)',
   ball = '',
-  asleep = false
+  asleep = false,
+  ground
 } = defineProps<{
   /** The colour it stands on: its eye and the line round its ear are holes. */
   readonly ground?: string
@@ -23,7 +23,7 @@ const {
 
 const coat = computed(() => (night ? 'var(--butter)' : 'var(--ink)'))
 
-const hole = computed(() => (night ? 'var(--ink)' : ground))
+const hole = computed(() => ground ?? (night ? 'var(--ink)' : 'var(--mint)'))
 </script>
 
 <template>

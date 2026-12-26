@@ -129,6 +129,7 @@
         "@effect/atom-vue": "4.1.2",
         "@iconify-json/lucide": "^1.2.151",
         "@kitman-sh/sdk": "workspace:*",
+        "@kitman/brand": "workspace:*",
         "@kitman/core": "workspace:*",
         "@kitman/live": "workspace:*",
         "@kitman/tasks": "workspace:*",

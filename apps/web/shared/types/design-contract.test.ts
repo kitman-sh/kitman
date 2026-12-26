@@ -45,13 +45,30 @@ const migratedPageSources = pageFiles.flatMap(pageFile =>
 )
 
 describe('production design contract', () => {
-  test('links the approved reference assets from the implementation manual', () => {
-    expect(designSystem).toContain('[prototype](../../today-workspace.html)')
+  test('takes its look from the brand, whose specification it links', () => {
     expect(designSystem).toContain('[brand specification](../../brand-spec.md)')
-    expect(designSystem).toContain('[Signal K mark](../../logos/kitman-signal.svg)')
-    expect(existsSync(new URL('../../../../today-workspace.html', import.meta.url))).toBe(true)
     expect(existsSync(new URL('../../../../brand-spec.md', import.meta.url))).toBe(true)
-    expect(existsSync(new URL('../../../../logos/kitman-signal.svg', import.meta.url))).toBe(true)
+    expect(nuxtConfig).toContain('@kitman/brand/colors.css')
+    expect(nuxtConfig).toContain('@kitman/brand/dog.css')
+  })
+
+  test('says what the tokens are, in both modes', () => {
+    const documented = [...designSystem.matchAll(/^\| .*?`([a-z-]+)` +\| `(oklch\([^`]+)` +\| `(oklch\([^`]+)`/gm)]
+
+    expect(documented.length).toBeGreaterThan(20)
+
+    const [day = '', night = ''] = foundationStyles.split('\n.dark {')
+
+    for (const [, token, light, dark] of documented) {
+      expect(day).toContain(`--kitman-${token}: ${light};`)
+      expect(night).toContain(`--kitman-${token}: ${dark};`)
+    }
+  })
+
+  test('has retired the look before it', () => {
+    for (const source of [designSystem, foundationStyles]) {
+      expect(source).not.toMatch(/cobalt|aqua|graphite|Signal K/i)
+    }
   })
 
   test('defines the canonical product and accessibility rules', () => {
