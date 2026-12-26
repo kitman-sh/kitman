@@ -323,7 +323,6 @@ const runnerEnv = (name: string) => process.env[name]
 
 /** This process's whole environment, as the Runner reads it. */
 const runnerEnvironment = (): Record<string, string> =>
-  // oxlint-disable-next-line effecttsgo/process-env -- as above
   Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined))
 
 /** The variables a host can be signed in to Claude by, as Claude Code's login secrets name them. */
