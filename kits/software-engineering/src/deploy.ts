@@ -38,6 +38,10 @@ const Input = Schema.Struct({
     description:
       'Deploys an earlier tag on purpose: the guard does not ask about what it takes away, and the Deploy is recorded as a rollback.'
   }),
+  scriptTag: Schema.optional(RecordDeployRequest.fields.tag).annotate({
+    description:
+      "For a rollback or rerun to a Deploy Target that names Runners: a newer released tag whose `deploy` command and script deploy `tag`, in place of `tag`'s own. Only a person may choose it, on a Run they start."
+  }),
   previous: Schema.optional(Schema.String).annotate({
     description:
       'What the target runs, for the deploy script and a rollback, when Kitman has recorded no Deploy to it; what it recorded wins.'
@@ -271,11 +275,14 @@ const reported = (
     Effect.catchTag('WaitTimedOut', () => Effect.succeed(new Reported({ status: 'timed_out' })))
   )
 
+/** The code of a deploy Kitman or its Runner refused before anything ran. */
+const deployRefused = 'DeployRefused'
+
 /**
  * Runs the repository's `deploy` command as `deploy <tag> [previous]` with `KITMAN_DEPLOY_TARGET` naming the target,
  * with no agent; its exit code is the outcome. A deploy cut off because its Runner stopped runs again once a
- * Runner is back, up to `maxDeployAttempts` attempts. A repository with no such command reports its deploy with an
- * Event instead, which it waits for.
+ * Runner is back, up to `maxDeployAttempts` attempts. One refused before it ran is a failed deploy. A repository with no
+ * such command reports its deploy with an Event instead, which it waits for.
  */
 export const ran = step('run', {
   payload: { tag: Schema.String, previous: Schema.optional(Schema.String), target: Schema.String, ...DeployWait },
@@ -288,7 +295,16 @@ export const ran = step('run', {
           args: previous === undefined ? [tag] : [tag, previous],
           env: { KITMAN_DEPLOY_TARGET: target },
           timeout: '3 hours'
-        })
+        }).pipe(
+          Effect.catchTag('StepFailed', failed =>
+            failed.code === deployRefused
+              ? Effect.succeed({ status: 'refused' as const, reason: failed.reason })
+              : Effect.fail(failed)
+          )
+        )
+
+        if (result.status === 'refused')
+          return new Ran({ status: 'failed', detail: result.reason.slice(0, detailLimit) })
 
         if (result.status === 'missing') return yield* reported('event', tag, target, wait)
 
@@ -672,7 +688,7 @@ const promote = (one: Omit<OneDeploy, 'target'>, through: string) =>
  */
 export const deployLoop = defineLoop({
   id: 'deploy',
-  version: '1.3.0',
+  version: '1.4.0',
   intent: {
     goal: 'Deploy the released tag it was given to its Deploy Target, or say why the target does not run it.',
     doneWhen: [

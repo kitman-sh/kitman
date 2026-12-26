@@ -56,6 +56,7 @@ Most of these are for other Loops, or set by Kitman.
 
 | Input | What it is |
 | --- | --- |
+| `scriptTag` | For a rollback or rerun to a Deploy Target that names Runners: a newer released tag whose `deploy` command and script deploy `tag`, in place of `tag`'s own. Only a person may choose it, on a Run they start. |
 | `previous` | What the target runs, for the deploy script and a rollback, when Kitman has recorded no Deploy to it; what it recorded wins. |
 | `deployEvent` | The Event type a repository with no deploy script reports its deploy with; `deploy` when left out. Its payload names the `tag` and a `status`. |
 | `deployTimeoutMinutes` | How long to wait for that Event; 60 when left out. |

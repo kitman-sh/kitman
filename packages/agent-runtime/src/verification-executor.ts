@@ -33,6 +33,7 @@ import {
   type ProfileChecks,
   type ProfileConstraints,
   type ProjectPlatform,
+  type ReleasedDeploy,
   type RepositoryCheck,
   wholeCheck,
   type ResolvedChecks,
@@ -93,6 +94,7 @@ import {
   type StallBound
 } from './check-stall'
 import { deployTag } from './deploy-script'
+import { refusedToStart, releasedDeployCommand, setupFailed, type NotStarted } from './released-deploy'
 import {
   approvedCommand,
   openCommandRepositories,
@@ -166,7 +168,8 @@ import {
   readRepositoryProfile,
   repositoryCommand,
   setupCommand,
-  withHosts
+  withHosts,
+  type RepositoryCommandLine
 } from './repository-profile'
 import { repositoryConfigFile } from '@kitman-sh/sdk/repository/evaluate'
 
@@ -2372,7 +2375,7 @@ const watchRevocations = (
 }
 
 /** What running a `command` Step came to: its result, or why the Step fails. */
-type CommandRan = { readonly result: CommandResult } | { readonly failed: string }
+type CommandRan = { readonly result: CommandResult } | NotStarted
 
 const commandRan = (ran: CommandRan) => ran
 
@@ -2395,9 +2398,16 @@ type FurtherAccess = Pick<Parameters<typeof openCommandRepositories>[0], 'source
   readonly approved: ApprovedCommand
 }
 
+const notStartedOutcome = ({ failed, failureClass }: NotStarted) =>
+  ({
+    status: 'failed',
+    failureSummary: failed,
+    ...(failureClass === undefined ? undefined : { failureClass })
+  }) satisfies WorkUnitOutcome
+
 /** A command that could not be set up to run fails: nothing ran, so it is not interrupted. */
-const notStarted = (run: string) => (error: { readonly message: string }) =>
-  Effect.succeed({ failed: redactCredentials(`${run} could not be set up to run: ${error.message}`) })
+const notStarted = (run: string, released?: ReleasedDeploy) => (error: { readonly message: string }) =>
+  Effect.succeed(setupFailed(`${run} could not be set up to run`, error, released))
 
 /**
  * Runs a `command` Step's Repository Command once in the checkout, with its arguments, environment and Secrets, and keeps
@@ -2490,7 +2500,7 @@ const runApprovedCommand = <E, R>(
           ? undefined
           : { secretRegistry: { file: registry.file, directory: registry.directory } })
       }
-    }).pipe(Effect.catch(notStarted(command.run)))
+    }).pipe(Effect.catch(notStarted(command.run, command.released)))
 
     if ('result' in prepared || 'failed' in prepared) return prepared
 
@@ -2699,20 +2709,49 @@ const commandAtBase = (work: VerificationWorkUnit, command: CommandWork, checkou
 
     const constraints = profileAtHead(read, at.branch)
 
+    // A warm base and the package cache hold what unmerged code installed.
+    const from = {
+      revision: work.revision,
+      platform: constraints.platform,
+      constraints,
+      seeds: approved === undefined
+    }
+
     return line === undefined
-      ? { missing: true as const, constraints }
+      ? { missing: true as const, ...from }
       : {
-          resolved: {
-            ...command,
-            command: line.command,
-            ...(line.workingDirectory === undefined ? undefined : { workingDirectory: line.workingDirectory })
-          } satisfies RunnableCommand,
+          resolved: runnable(command, line),
           network: approved?.network ?? (config === undefined ? [] : profileNetwork(config.profile)),
           approved,
           signOff: config !== undefined && profileSignsOff(config.profile),
-          constraints
+          ...from
         }
   }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })))
+
+/**
+ * The `deploy` command as the released tag that supplies its script has it. It pushes no change, and holds the Run to no
+ * constraints of that tag's Profile, which may be older than the base branch's.
+ */
+const commandAtRelease = (
+  work: VerificationWorkUnit,
+  { branch: _branch, ...command }: CommandWork,
+  released: ReleasedDeploy,
+  checkouts: RunCheckouts
+) =>
+  Effect.gen(function* () {
+    const { line, network, platform, approved } = yield* releasedDeployCommand(work, released, checkouts)
+    const at = { revision: released.script.revision, platform, constraints: undefined, seeds: false }
+
+    return line === undefined
+      ? { missing: true as const, ...at }
+      : { resolved: runnable(command, line), network, approved, signOff: false, ...at }
+  }).pipe(Effect.catchTag('DeployRefused', refusedToStart))
+
+const runnable = (command: CommandWork, line: RepositoryCommandLine): RunnableCommand => ({
+  ...command,
+  command: line.command,
+  ...(line.workingDirectory === undefined ? undefined : { workingDirectory: line.workingDirectory })
+})
 
 /** A `command` Step with the command line it runs. */
 type RunnableCommand = CommandWork & { readonly command: string; readonly workingDirectory?: string }
@@ -2894,7 +2933,7 @@ export const verificationExecutor =
           })
         )
 
-        if ('failed' in ran) return { status: 'failed', failureSummary: ran.failed } satisfies WorkUnitOutcome
+        if ('failed' in ran) return notStartedOutcome(ran)
 
         return {
           status: 'completed',
@@ -2910,28 +2949,28 @@ export const verificationExecutor =
         Effect.scoped(
           Effect.gen(function* () {
             if (work.command !== undefined) {
-              const atBase = yield* commandAtBase(work, work.command, checkouts).pipe(
-                Effect.catch(notStarted(work.command.run))
-              )
+              const { released } = work.command
 
-              if ('failed' in atBase)
-                return { status: 'failed', failureSummary: atBase.failed } satisfies WorkUnitOutcome
+              const declared =
+                released === undefined
+                  ? yield* commandAtBase(work, work.command, checkouts).pipe(Effect.catch(notStarted(work.command.run)))
+                  : yield* commandAtRelease(work, work.command, released, checkouts).pipe(
+                      Effect.catch(notStarted(work.command.run))
+                    )
 
-              const holding = yield* holdProfileConstraints(input, work, atBase.constraints)
+              if ('failed' in declared) return notStartedOutcome(declared)
+
+              const holding = yield* holdProfileConstraints(input, work, declared.constraints)
 
               if ('failed' in holding)
                 return { status: 'failed', failureSummary: holding.failed } satisfies WorkUnitOutcome
 
-              // A warm base and the package cache hold what unmerged code installed.
-              const approved = 'missing' in atBase ? undefined : atBase.approved
-              const reuses = approved === undefined
-
               const checkedOut = yield* checkouts
                 .checkout(
-                  { runId: work.runId, id: work.id, baseRevision: work.revision },
+                  { runId: work.runId, id: work.id, baseRevision: declared.revision },
                   work.repoBinding,
                   undefined,
-                  { seed: reuses }
+                  { seed: declared.seeds }
                 )
                 .pipe(
                   Effect.flatMap(head =>
@@ -2949,13 +2988,13 @@ export const verificationExecutor =
 
               const { head, ranAt } = checkedOut.checkout
 
-              if ('missing' in atBase)
+              if ('missing' in declared)
                 return {
                   status: 'completed',
                   evidence: { head: ranAt, commanded: { status: 'missing' } }
                 } satisfies WorkUnitOutcome
 
-              const command = atBase.resolved
+              const { resolved: command, approved } = declared
 
               if (command.findsOnly === true)
                 return {
@@ -2965,7 +3004,7 @@ export const verificationExecutor =
                     : { head: ranAt, commanded: { status: 'missing' } }
                 } satisfies WorkUnitOutcome
 
-              const sandbox = sandboxFor(atBase.constraints.platform)
+              const sandbox = sandboxFor(declared.platform)
               const sandboxed = sandbox?.backend !== undefined
 
               const revocations =
@@ -2977,7 +3016,7 @@ export const verificationExecutor =
               const deploysAsOwner = input.runsDeployScripts === true && command.run === deployCommandName
 
               const run = (hosts: readonly string[]) =>
-                hostedRunner([...atBase.network, ...hosts], sandbox, reuses)(head)
+                hostedRunner([...declared.network, ...hosts], sandbox, declared.seeds)(head)
 
               const commanded = yield* runApprovedCommand(
                 work,
@@ -2996,14 +3035,13 @@ export const verificationExecutor =
                     }
               )
 
-              if ('failed' in commanded)
-                return { status: 'failed', failureSummary: commanded.failed } satisfies WorkUnitOutcome
+              if ('failed' in commanded) return notStartedOutcome(commanded)
 
               // A command that failed leaves the Run's branch as it was.
               const pushed =
                 command.branch === undefined || commanded.result.status !== 'exited' || commanded.result.exitCode !== 0
                   ? undefined
-                  : yield* Effect.result(pushCommandChange(checkouts, work, head, command.branch, atBase.signOff))
+                  : yield* Effect.result(pushCommandChange(checkouts, work, head, command.branch, declared.signOff))
 
               if (pushed !== undefined && Result.isFailure(pushed))
                 return {

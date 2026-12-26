@@ -282,6 +282,7 @@ export type RunnerCapability =
   | 'compare'
   | 'deploy'
   | 'deployBesideSlots'
+  | 'deployFromRelease'
   | 'measure'
   | 'resolve'
   | 'versions'
@@ -315,6 +316,7 @@ const capabilityWords: Record<RunnerCapability, string> = {
   compare: 'revision comparisons',
   deploy: 'deploys',
   deployBesideSlots: 'deploys to targets that name their Runners',
+  deployFromRelease: 'deploys from a released tag',
   measure: 'measures',
   resolve: 'revision resolves',
   versions: 'version reads',

@@ -11566,6 +11566,14 @@ contract('ProgramRunStore journal against Postgres', () => {
           }
         })
 
+        for (const chosenByAnother of [
+          { inputSourcesJson: [{ field: 'words', layer: 'team' as const }] },
+          { inputSourcesJson: null, triggerJson: sql`${runs.triggerJson} #- '{metadata,inputGivenBy}'` }
+        ]) {
+          yield* run(withDb(db => db.update(runs).set(chosenByAnother).where(eq(runs.id, parent.id))))
+          expect(yield* recipient()).toMatchObject({ kind: 'settled', writer: { inputNotTheirs: true } })
+        }
+
         const goneLoop = `gone-${createId()}`
 
         yield* run(withDb(db => db.update(runs).set({ loopId: goneLoop }).where(eq(runs.id, parent.id))))

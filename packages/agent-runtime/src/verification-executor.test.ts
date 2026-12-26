@@ -17,7 +17,8 @@ import {
   type ProjectPlatform,
   type ResolvedChecks,
   type RunFileRecord,
-  type VerificationWorkUnit
+  type VerificationWorkUnit,
+  type WorkUnitOutcome
 } from '@kitman/core'
 import { afterEach, describe, expect, it, vi } from '@effect/vitest'
 import { makeCompression, sniffCompression } from '@kitman/core/compression'
@@ -631,6 +632,190 @@ describe('deploying', () => {
       }
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
+})
+
+describe('deploying from the released tag', () => {
+  const declaresDeploy = repositoryConfig("{ commands: { deploy: '.kitman/deploy' } }")
+
+  /** Commits the script that says it is `says`, under `config`, to the origin's `main`, tagged `tag` when given. */
+  const releasing = (origin: string) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const seed = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-released-seed-' })
+      const git = (...args: string[]) => runCommand('git', ['-C', seed, ...args])
+
+      yield* git('init', '--initial-branch', 'main')
+      yield* git('remote', 'add', 'origin', origin)
+      yield* fs.makeDirectory(`${seed}/.kitman`)
+
+      return ({ says, tag, config }: { readonly says: string; readonly tag?: string; readonly config?: string }) =>
+        Effect.gen(function* () {
+          yield* fs.writeFileString(`${seed}/kitman.config.ts`, config ?? declaresDeploy)
+          yield* fs.writeFileString(
+            `${seed}/.kitman/deploy`,
+            `#!/bin/sh\necho "kitman-deploy: deployed ${says} got $1 after $2"\n`
+          )
+          yield* fs.chmod(`${seed}/.kitman/deploy`, 0o755)
+          yield* git('add', '--all')
+          yield* git('-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', 'commit', '--quiet', '-m', says)
+
+          if (tag !== undefined)
+            yield* git('-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', 'tag', '-f', '-m', tag, tag)
+          yield* git(
+            'push',
+            '--quiet',
+            '--force',
+            '--follow-tags',
+            'origin',
+            'main',
+            ...(tag === undefined ? [] : [tag])
+          )
+
+          return (yield* git('rev-parse', 'HEAD')).trim()
+        })
+    })
+
+  const emptyOrigin = Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const origin = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-released-origin-' })
+
+    yield* runCommand('git', ['init', '--bare', '--initial-branch', 'main', origin])
+
+    return origin
+  })
+
+  const replica = Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+
+    return yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-released-replica-' })
+  })
+
+  type Released = NonNullable<NonNullable<VerificationWorkUnit['deploy']>['released']>
+
+  /** Both Steps that deploy: `runDeploy`'s, and the Deploy Loop's `command`. */
+  const deploySteps = {
+    deploy: (released: Released) => ({
+      deploy: { tag: released.deployed.tag, previousTag: 'v0', runsScript: true as const, released }
+    }),
+    command: (released: Released) => ({ command: { run: 'deploy', args: [released.deployed.tag, 'v0'], released } })
+  }
+
+  const deployFrom = (
+    origin: string,
+    rootDir: string,
+    step: keyof typeof deploySteps,
+    released: Released
+  ): Effect.Effect<WorkUnitOutcome, Error, BunServices.BunServices> =>
+    verificationExecutor({ rootDir, known: () => Effect.die('no checks to look up'), runsDeployScripts: true })({
+      ...work(origin, 'origin/main'),
+      checks: [],
+      ...deploySteps[step](released)
+    })
+
+  const said = ({ evidence }: WorkUnitOutcome) =>
+    evidence?.deployed?.detail ??
+    (evidence?.commanded?.status === 'exited'
+      ? evidence.commanded.lastLine.replace('kitman-deploy: deployed ', '')
+      : undefined)
+
+  for (const step of ['deploy', 'command'] as const) {
+    describe(`by a ${step} Step`, () => {
+      it.live('ignores a changed script and config on the base branch', () =>
+        Effect.gen(function* () {
+          const origin = yield* emptyOrigin
+          const release = yield* releasing(origin)
+          const v1 = { tag: 'v1', revision: yield* release({ says: 'the script of v1', tag: 'v1' }) }
+
+          yield* release({ says: 'the changed script', config: 'not a config' })
+
+          expect(said(yield* deployFrom(origin, yield* replica, step, { deployed: v1, script: v1 }))).toBe(
+            'the script of v1 got v1 after v0'
+          )
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.live('runs a rollback with a newer script tag, the older tag its argument', () =>
+        Effect.gen(function* () {
+          const origin = yield* emptyOrigin
+          const release = yield* releasing(origin)
+          const v1 = { tag: 'v1', revision: yield* release({ says: 'the script of v1', tag: 'v1' }) }
+          const v2 = { tag: 'v2', revision: yield* release({ says: 'the script of v2', tag: 'v2' }) }
+
+          yield* release({ says: 'the changed script' })
+
+          expect(said(yield* deployFrom(origin, yield* replica, step, { deployed: v1, script: v2 }))).toBe(
+            'the script of v2 got v1 after v0'
+          )
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.live(
+        'refuses a tag moved since its Release, naming both commits, also where the Runner holds the old tag',
+        () =>
+          Effect.gen(function* () {
+            const origin = yield* emptyOrigin
+            const rootDir = yield* replica
+            const release = yield* releasing(origin)
+            const v1 = { tag: 'v1', revision: yield* release({ says: 'the script of v1', tag: 'v1' }) }
+            const v2 = { tag: 'v2', revision: yield* release({ says: 'the script of v2', tag: 'v2' }) }
+
+            expect((yield* deployFrom(origin, rootDir, step, { deployed: v1, script: v2 })).status).toBe('completed')
+
+            const moved = yield* release({ says: 'other code', tag: 'v1' })
+
+            for (const released of [
+              { deployed: v1, script: v1 },
+              { deployed: v1, script: v2 },
+              { deployed: v2, script: v1 }
+            ]) {
+              const outcome = yield* deployFrom(origin, rootDir, step, released)
+
+              expect(outcome).toMatchObject({ status: 'failed', failureClass: 'DeployRefused' })
+              expect(outcome.failureSummary).toContain(v1.revision)
+              expect(outcome.failureSummary).toContain(moved)
+            }
+          }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.live('refuses a released tag the repository no longer has', () =>
+        Effect.gen(function* () {
+          const origin = yield* emptyOrigin
+          const release = yield* releasing(origin)
+          const v1 = { tag: 'v1', revision: yield* release({ says: 'the script of v1', tag: 'v1' }) }
+
+          yield* runCommand('git', ['-C', origin, 'tag', '--delete', 'v1'])
+
+          const outcome = yield* deployFrom(origin, yield* replica, step, { deployed: v1, script: v1 })
+
+          expect(outcome).toMatchObject({ status: 'failed', failureClass: 'DeployRefused' })
+          expect(outcome.failureSummary).toContain('v1')
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.live(
+        'runs nothing when the config at the script tag does not evaluate, and says a newer one can be chosen',
+        () =>
+          Effect.gen(function* () {
+            const origin = yield* emptyOrigin
+            const release = yield* releasing(origin)
+            const broken = "throw new Error('no such preset')\nexport default {}\n"
+            const v1 = { tag: 'v1', revision: yield* release({ says: 'v1', tag: 'v1', config: broken }) }
+            const v2 = { tag: 'v2', revision: yield* release({ says: 'the script of v2', tag: 'v2' }) }
+            const rootDir = yield* replica
+
+            const outcome = yield* deployFrom(origin, rootDir, step, { deployed: v1, script: v1 })
+
+            expect(outcome).toMatchObject({ status: 'failed', failureClass: 'DeployRefused' })
+            expect(outcome.failureSummary).toContain('no such preset')
+            expect(outcome.failureSummary).toContain('scriptTag')
+
+            expect(said(yield* deployFrom(origin, rootDir, step, { deployed: v1, script: v2 }))).toBe(
+              'the script of v2 got v1 after v0'
+            )
+          }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+    })
+  }
 })
 
 describe('measuring', () => {

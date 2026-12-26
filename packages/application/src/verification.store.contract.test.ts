@@ -27,6 +27,7 @@ import {
   members,
   notifications,
   organizations,
+  releases,
   teamMembers,
   teams,
   repoBindings,
@@ -234,6 +235,20 @@ const seed = Effect.gen(function* () {
     owner: `acme-${id}`,
     name: 'commands',
     defaultTargetBranch: 'main',
+    createdAt: now,
+    updatedAt: now
+  })
+  yield* db.insert(releases).values({
+    id: `${id}-release`,
+    workspaceId,
+    teamId,
+    repoBindingId: commandRepoBindingId,
+    tag: 'v1.2.0',
+    version: '1.2.0',
+    prerelease: false,
+    revision: 'c'.repeat(40),
+    source: 'forge',
+    publishedAt: now,
     createdAt: now,
     updatedAt: now
   })

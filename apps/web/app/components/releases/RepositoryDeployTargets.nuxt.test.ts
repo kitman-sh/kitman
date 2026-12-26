@@ -79,8 +79,8 @@ const view: DeployTargetsView = {
       waitingTruncated: true,
       history: [
         deploy('v1.3.0', 'failed', '2026-11-21T11:00:00.000Z', { runId: 'run-9', detail: 'Health check failed' }),
-        deploy('v1.1.0', 'rolled_back', '2026-11-20T15:00:00.000Z', { runId: 'run-8' }),
-        deploy('v1.2.0', 'deployed', '2026-11-20T11:00:00.000Z')
+        deploy('v1.1.0', 'rolled_back', '2026-11-20T15:00:00.000Z', { runId: 'run-8', scriptTag: 'v1.2.0' }),
+        deploy('v1.2.0', 'deployed', '2026-11-20T11:00:00.000Z', { scriptTag: 'v1.2.0' })
       ],
       historyTruncated: false
     },
@@ -198,7 +198,7 @@ describe("a repository's Deploy Targets view", () => {
 
     expect(history).toEqual([
       `Failed v1.3.0 ${time('2026-11-21T11:00:00.000Z')} Run Health check failed`,
-      `Rolled back v1.1.0 ${time('2026-11-20T15:00:00.000Z')} Run`,
+      `Rolled back v1.1.0 ${time('2026-11-20T15:00:00.000Z')} with the script of v1.2.0 Run`,
       `Deployed v1.2.0 ${time('2026-11-20T11:00:00.000Z')}`
     ])
     expect(wrapper.find('[aria-label="Deploys to production"] a[href="/runs/run-9"]').exists()).toBe(true)

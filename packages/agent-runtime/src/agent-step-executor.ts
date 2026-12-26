@@ -393,6 +393,23 @@ export const runCheckouts = (
   const clone = (repoBinding: RepoBinding) =>
     inCloneOf(repoBinding)(Effect.map(cloned(repoBinding), ({ directory }) => directory))
 
+  /** The commit origin's `tag` names now, which the clone's tag then names too; none when origin has no such tag. */
+  const tagCommit = (repoBinding: RepoBinding, tag: string) =>
+    Effect.gen(function* () {
+      const { directory, env } = yield* cloned(repoBinding)
+      const ref = `refs/tags/${tag}`
+
+      const from = (...args: string[]) =>
+        throughForgeHiccups(gitTransfer(['-C', directory, ...stallLimit, ...args], env))
+
+      if ((yield* from('ls-remote', 'origin', ref)).trim() === '') return undefined
+
+      // An ordinary fetch keeps a tag the clone holds, even once origin moved it.
+      yield* from('fetch', '--no-tags', '--force', 'origin', `${ref}:${ref}`)
+
+      return (yield* runCommand('git', ['-C', directory, 'rev-parse', '--verify', `${ref}^{commit}`])).trim()
+    }).pipe(inCloneOf(repoBinding))
+
   /** The env a transfer of the binding's for `purpose` runs with, asked for just before it. */
   const transferEnv = (repoBinding: RepoBinding | undefined, purpose: ForgeAccessPurpose) =>
     repoBinding === undefined
@@ -654,6 +671,7 @@ export const runCheckouts = (
 
   return {
     clone,
+    tagCommit,
     transferEnv,
     reaches,
     checkout,
@@ -2678,6 +2696,21 @@ const stepAttempt =
           ? undefined
           : yield* Effect.forkScoped(Effect.forever(Effect.andThen(Effect.sleep('2 seconds'), relayed)))
 
+      /** Whether a check saw a Question open since the stall limit last looked, which one answered in between needs. */
+      let questionSeen = false
+
+      // A heartbeat that fails says nothing of a Question, so nothing parks on it.
+      const questionOpen = Effect.suspend(() => input.heartbeat(work)).pipe(
+        Effect.option,
+        Effect.map(state => {
+          const open = Option.isSome(state) && state.value.questionOpen === true
+
+          if (open) questionSeen = true
+
+          return open
+        })
+      )
+
       // Stopping an agent to park it is the Runner's choice, so it stays running until a checkpoint holds its work.
       const parks = Effect.gen(function* () {
         const kept = yield* Effect.uninterruptible(takeCheckpoint(false)).pipe(
@@ -2685,10 +2718,7 @@ const stepAttempt =
           Effect.catch(error => Effect.as(Effect.logWarning('runner_park_checkpoint_failed', error.message), false))
         )
 
-        if (!kept) return false
-        const state = yield* input.heartbeat(work).pipe(Effect.option)
-
-        return Option.isSome(state) && state.value.questionOpen === true
+        return kept && (yield* questionOpen)
       })
 
       const stallAfter = Duration.fromInputUnsafe(input.stallAfter ?? '20 minutes')
@@ -2700,7 +2730,6 @@ const stepAttempt =
           ? Effect.never
           : Effect.gen(function* () {
               const limit = Duration.toMillis(stallAfter)
-              let questionSeen = false
               let answeredAt: number | undefined
 
               for (;;) {
@@ -2787,9 +2816,13 @@ const stepAttempt =
           : Effect.gen(function* () {
               let askedByLastCheck = false
 
+              const waitsOnPerson = Effect.gen(function* () {
+                return (yield* relay.asking) || ((yield* relay.scriptRunning) && (yield* questionOpen))
+              })
+
               for (;;) {
                 yield* Effect.sleep(parkCheckEvery)
-                const asking = yield* relay.asking
+                const asking = yield* waitsOnPerson
                 const answerable = !asking || !askedByLastCheck
                 askedByLastCheck = asking
 

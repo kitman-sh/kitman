@@ -73,6 +73,17 @@ export const versionContains = (version: string, tag: string) => {
   return of !== undefined && release !== undefined && compare(of, release) >= 0
 }
 
+type PublishedTag = { readonly tag: string; readonly publishedAt: Date }
+
+/** Whether `release` comes before `other`: by version where both are semver with one prefix, else by when each was published. */
+export const releasedBefore = (release: PublishedTag, other: PublishedTag) => {
+  const [of, than] = [parsed(release.tag), parsed(other.tag)]
+
+  return of !== undefined && than !== undefined && samePrefix(of, than)
+    ? compare(of, than) < 0
+    : release.publishedAt < other.publishedAt
+}
+
 /** `''` and `v` are one family, as the Runner reads versions with no prefix set. */
 const prefixFamily = (prefix: string) => (prefix === 'v' ? '' : prefix)
 

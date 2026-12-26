@@ -15,6 +15,7 @@ import {
   missions,
   organizations,
   questions,
+  releases,
   repoBindings,
   resourceClaims,
   runnerHarnessHolds,
@@ -104,6 +105,20 @@ const workspace = Effect.gen(function* () {
     owner: id,
     name: 'platform',
     defaultTargetBranch: 'main',
+    createdAt: now,
+    updatedAt: now
+  })
+  // The tag `deployingTo` deploys: a target that names Runners takes only released ones.
+  yield* db.insert(releases).values({
+    id: `${id}-release`,
+    workspaceId: id,
+    repoBindingId,
+    tag: 'v1.2.0',
+    version: '1.2.0',
+    prerelease: false,
+    revision: 'c'.repeat(40),
+    source: 'forge',
+    publishedAt: now,
     createdAt: now,
     updatedAt: now
   })
@@ -847,6 +862,7 @@ const secondRunner = (
     readonly profile?: boolean
     readonly command?: boolean
     readonly deployBesideSlots?: boolean
+    readonly deployFromRelease?: boolean
     readonly harnesses?: readonly string[]
     readonly projectPlatforms?: readonly ProjectPlatform[]
   }
@@ -1134,7 +1150,7 @@ contract('Claiming the oldest Run first', () => {
     it.live('is offered to a Runner its target names only while it still serves the repository, and says so', () =>
       Effect.gen(function* () {
         const space = yield* run(workspace)
-        yield* run(secondRunner(space, { deployBesideSlots: true, command: true }))
+        yield* run(secondRunner(space, { deployBesideSlots: true, deployFromRelease: true, command: true }))
         yield* run(namesRunners(space, { production: [`${space.id}-runner-2`] }))
         const deploy = yield* run(deployingTo(space, 'production'))
         const named = runner(space, { second: true })
@@ -1265,7 +1281,7 @@ contract('Claiming the oldest Run first', () => {
     it.live('says which Runners it waits for while none is online, and that it needs no slot once one is', () =>
       Effect.gen(function* () {
         const space = yield* run(workspace)
-        yield* run(secondRunner(space, { deployBesideSlots: true, command: true }))
+        yield* run(secondRunner(space, { deployBesideSlots: true, deployFromRelease: true, command: true }))
         yield* run(namesRunners(space, { production: [`${space.id}-runner-2`] }))
         const deploy = yield* run(deployingTo(space, 'production'))
 

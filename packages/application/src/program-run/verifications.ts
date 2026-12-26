@@ -90,6 +90,7 @@ import {
   namedDeployClaimLock,
   servesDeployRepository
 } from '../named-deploys'
+import { releasedDeployOf } from '../released-deploys'
 import { workspaceAdminsOf } from '../runner-people'
 import { anyRunnerOnline, personalDeployRunnerOnline } from '../run-displays'
 import {
@@ -748,7 +749,7 @@ export const verificationsStore = ({
                 ? command
                 : { ...command, branch, ...(runBase === undefined ? undefined : { runBase }) }
           })
-          yield* noticed(noticeIfNamedRunnersOffline(tx, verificationId, yield* currentDate))
+          yield* launchedDeploy(tx, verificationId, noticed)
 
           return { verificationId }
         }
@@ -787,7 +788,7 @@ export const verificationsStore = ({
             ...(launch.compare === undefined ? undefined : { compareJson: launch.compare }),
             ...(launch.train === undefined ? undefined : { trainJson: launch.train })
           })
-          yield* noticed(noticeIfNamedRunnersOffline(tx, verificationId, yield* currentDate))
+          yield* launchedDeploy(tx, verificationId, noticed)
 
           return { verificationId }
         }
@@ -918,22 +919,29 @@ export const verificationsStore = ({
 
               if (candidate === undefined) return undefined
 
-              const { verification, unit } = candidate
+              const { unit } = candidate
               const lost = held === undefined && unit.leaseId !== null
               const stopsItsRunners = lost ? yield* recordLostRunner(tx, candidate, now) : undefined
 
               // A command may have changed something before its Runner stopped, so it is never run again by itself.
-              if (lost && verification.commandJson !== null) {
-                yield* settleCommand(tx, verification, interrupted, now)
+              if (lost && candidate.verification.commandJson !== null) {
+                yield* settleCommand(tx, candidate.verification, interrupted, now)
 
                 return undefined
               }
 
               if (stopsItsRunners !== undefined) {
-                yield* failLostTooOften(tx, verification, stopsItsRunners, now)
+                yield* failUnrun(tx, candidate.verification, stopsItsRunners, now)
 
                 return undefined
               }
+
+              const verification =
+                held === undefined ? yield* pinReleased(tx, candidate.verification, now) : candidate.verification
+
+              // Its target stopped naming the Runner a moment ago, so it is another Runner's to run.
+              if (verification === undefined || (input.deployOnly === true && verification.releasedJson === null))
+                return undefined
 
               const claimed =
                 held ??
@@ -1622,7 +1630,7 @@ export const expireVerificationLease = (tx: Transaction, leased: LeasedVerificat
 
     if (verification.commandJson !== null) return yield* settleCommand(tx, verification, interrupted, now)
 
-    if (stopsItsRunners !== undefined) return yield* failLostTooOften(tx, verification, stopsItsRunners, now)
+    if (stopsItsRunners !== undefined) return yield* failUnrun(tx, verification, stopsItsRunners, now)
 
     yield* tx
       .update(workUnits)
@@ -1659,7 +1667,7 @@ const giveBackUnrun = (
           hostCause: crashed.hostCause
         })
 
-      return yield* failLostTooOften(tx, verification, reason, now, crashed.failureClass)
+      return yield* failUnrun(tx, verification, reason, now, crashed.failureClass)
     }
 
     yield* tx
@@ -1667,6 +1675,45 @@ const giveBackUnrun = (
       .set({ ...noLease, consecutiveCrashes, updatedAt: now })
       .where(eq(workUnits.id, verification.id))
     yield* countAttempt(tx, verification, now)
+  })
+
+/**
+ * Records what a deploy runs from, read again at each offer as its target may name Runners since. One that may not run
+ * fails, and is undefined.
+ */
+const pinReleased = (tx: Transaction, verification: Verification, now: Date) =>
+  verification.deployJson === null && !isDeployCommandJson(verification)
+    ? Effect.succeed(verification)
+    : Effect.gen(function* () {
+        const released = (yield* releasedDeployOf(tx, verification)) ?? null
+
+        const [pinned] = yield* tx
+          .update(runVerifications)
+          .set({ releasedJson: released, updatedAt: now })
+          .where(eq(runVerifications.id, verification.id))
+          .returning()
+
+        return pinned
+      }).pipe(
+        Effect.catchTag('ReleasedDeployRefused', refusal =>
+          Effect.as(failUnrun(tx, verification, refusal.message, now, 'DeployRefused'), undefined)
+        )
+      )
+
+/** A deploy just launched: refused at once when it may not run, else its target's admins are told when no Runner is there. */
+const launchedDeploy = (tx: Transaction, verificationId: string, noticed: StoreContext['noticed']) =>
+  Effect.gen(function* () {
+    const now = yield* currentDate
+
+    const [verification] = yield* tx
+      .select()
+      .from(runVerifications)
+      .where(eq(runVerifications.id, verificationId))
+      .limit(1)
+
+    if (verification === undefined || (yield* pinReleased(tx, verification, now)) === undefined) return
+
+    yield* noticed(noticeIfNamedRunnersOffline(tx, verificationId, now))
   })
 
 const unrunLead = 'Its Runner gave the verification back unrun'
@@ -1687,8 +1734,8 @@ const recordLostRunner = (tx: Transaction, { verification, unit }: LeasedVerific
         lead
       )
 
-/** One whose Runners kept stopping fails, so it stops taking them down. */
-const failLostTooOften = (
+/** Fails a verification no Runner holds, such as one whose Runners kept stopping, so it stops taking them down. */
+const failUnrun = (
   tx: Transaction,
   verification: Verification,
   reason: string,
