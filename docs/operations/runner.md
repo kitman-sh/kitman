@@ -459,12 +459,13 @@ stop a deploy that already runs.
 
 `kitman pair <code> --deploy <repository> <target>` joins a machine with the role `deploy` and accepts that deploy in one
 step. The code may be for a new shared Runner, for a Runner that already has the role, or the personal one from **Set up
-your machine**, which registers a Runner beside the one that runs your agents, under the same user. `--allow` works here
-too. With `--credential-file`, run
+your machine**, which registers a Runner beside the one that runs your agents, under the same user. What Kitman sends that
+other Runner can then rewrite the record, so the consent holds against Kitman only when the deploy Runner has a user or
+machine of its own. `--allow` works here too. With `--credential-file`, run
 `kitman runner deploys accept` where the Runner starts instead: in a container, keep the config directory on a volume.
 
-Joining warns when the user can reach a Docker socket whose daemon runs as root. That user is root on the machine, and so
-is every deploy it runs, so Kitman reports no sandbox for a deploy Runner.
+Joining, and each start of a deploy Runner, warns when the user can reach a Docker socket whose daemon runs as root. That
+user is root on the machine, and so is every deploy it runs, so Kitman reports no sandbox for a deploy Runner.
 
 **When you update:** a Runner that a Deploy Target already names refuses its deploys until its machine accepts them, and
 the variables and Secrets they set beside `KITMAN_DEPLOY_TARGET`. The refusal names what is missing.

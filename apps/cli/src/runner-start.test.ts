@@ -24,6 +24,7 @@ import { makeRealWork } from '@kitman/agent-runtime/real-work.test-support'
 import { unixSocketsAllowed } from '@kitman/agent-runtime/unix-sockets.test-support'
 import {
   type AgentStepWorkUnit,
+  type CommandWork,
   type RunnerPriority,
   type RunnerSettings,
   type VerificationWorkUnit,
@@ -66,6 +67,7 @@ import {
 import { RunnerRpcError, UpdateAvailable } from '@kitman/live/rpc/runner'
 import { OpenRunnerEngine } from './runner-engine'
 import { OpenHerdrCore, UpdateHerdrCore } from './runner-startup'
+import { RootDockerSocket } from './accepted-deploys'
 import { CliError } from './errors'
 import { ServiceManager } from './init'
 import { generateAgentKeyPair } from './mcp-auth'
@@ -3478,6 +3480,9 @@ describe('kitman runner start for a Runner with the role deploy', () => {
       const open: (typeof OpenRunnerRpc)['Service'] = () =>
         Effect.map(rpc.open(), client => ({
           ...client,
+          holdConstraints: () => Effect.succeed({ added: [] }),
+          createRunFile: () =>
+            Effect.fail(new RunnerRpcError({ code: 'invalid_request', message: 'keeps no logs', status: 400 })),
           claim: () => Effect.map(Queue.take(ready), workUnit => ({ workUnit })),
           complete: completion => Effect.asVoid(Queue.offer(completions, completion))
         }))
@@ -3497,8 +3502,8 @@ describe('kitman runner start for a Runner with the role deploy', () => {
       return outcomes
     })
 
-  const accept = (action: 'accept' | 'revoke', target = 'production') =>
-    runEffect(['runner', 'deploys', action, 'github.com/acme/platform', target])
+  const accept = (action: 'accept' | 'revoke', target = 'production', ...allow: readonly string[]) =>
+    runEffect(['runner', 'deploys', action, 'github.com/acme/platform', target, ...allow])
 
   it.live('runs the deploy its machine accepts on its host, though it is shared and has no sandbox', () =>
     cliTest(home =>
@@ -3553,6 +3558,69 @@ describe('kitman runner start for a Runner with the role deploy', () => {
           failureSummary: expect.stringContaining('but this one clones from another address')
         })
         expect(yield* exists(`${home}/deployed`)).toBe(false)
+      })
+    )
+  )
+
+  it.live('runs nothing for the accepted target with a variable or Secret its machine did not accept', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* storeRunnerCredential
+        const { deploy: _script, ...work } = yield* deployable(home)
+        yield* accept('accept')
+
+        const setting = (id: string, command: Partial<CommandWork>) => ({
+          ...work,
+          id,
+          lease: { ...work.lease, leaseId: `lease-${id}` },
+          command: { run: 'deploy', args: ['v2'], ...command }
+        })
+
+        const region = { env: { KITMAN_DEPLOY_TARGET: 'production', REGION: 'eu' } }
+        const token = { secrets: ['NPM_TOKEN'], secretValues: { NPM_TOKEN: 'npm-value' } }
+        let ranBeforeAccepted = true
+
+        const outcomes = yield* outcomesOf(deployRunner(), [
+          Effect.succeed(setting('variable', region)),
+          Effect.succeed(setting('secret', token)),
+          Effect.gen(function* () {
+            ranBeforeAccepted = yield* exists(`${home}/deployed`)
+            yield* accept('accept', 'production', '--allow', 'REGION')
+
+            return setting('accepted', region)
+          })
+        ])
+
+        const refusedWithout = (name: string) => ({
+          status: 'failed',
+          failureSummary: expect.stringContaining(
+            `not with ${name} set. To accept that too, run \`kitman runner deploys accept github.com/acme/platform production --allow ${name}\` on it.`
+          )
+        })
+
+        expect(outcomes).toMatchObject([
+          refusedWithout('REGION'),
+          refusedWithout('NPM_TOKEN'),
+          { evidence: { commanded: { status: 'exited', exitCode: 0 } } }
+        ])
+        expect(ranBeforeAccepted).toBe(false)
+        expect((yield* readText(`${home}/deployed`)).trim()).toBe('v2')
+      })
+    )
+  )
+
+  it.live('says when it starts that Docker makes its user root, wherever its credential was written', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* storeRunnerCredential
+        const rootDocker = Effect.provideService(RootDockerSocket, Effect.succeed('/var/run/docker.sock'))
+        const warning = 'can reach the Docker socket /var/run/docker.sock, so it is root on this machine'
+
+        yield* failureMessage(start(fakeKitman().fetch)).pipe(rootDocker)
+        expect(yield* loggedErrors).not.toContain(warning)
+
+        yield* failureMessage(start(deployRunner().fetch)).pipe(rootDocker)
+        expect(yield* loggedErrors).toContain(warning)
       })
     )
   )

@@ -44,15 +44,20 @@ describe('AcceptedDeploy', () => {
   const production = { ...platform, target: 'production' }
   const random = '16C7e42F292c6912E7710c838347Ae178B4a'
 
-  test.each(['acme/task-scheduler', 'acme/sk-learn-contrib-models', 'sk-hynix/platform'])('accepts %s', path => {
-    expect(isAcceptable({ ...production, path })).toBe(true)
-  })
+  test.each(['acme/task-scheduler', 'acme/sk-learn-contrib-models', 'sk-hynix/platform', 'acme/sk-admin-dashboard'])(
+    'accepts %s',
+    path => {
+      expect(isAcceptable({ ...production, path })).toBe(true)
+    }
+  )
 
   test.each([
     `ghp_${random}`,
     `glpat-${random}`,
     `github_pat_${random}`,
     `sk-proj-${random}`,
+    `sk-svcacct-${random}`,
+    `sk-admin-${random}`,
     'eyJhbGci.eyJzdWIi.c2ln'
   ])('refuses a credential in place of a name: %s', token => {
     expect(isAcceptable({ ...production, path: `acme/${token}` })).toBe(false)

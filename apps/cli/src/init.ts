@@ -31,7 +31,7 @@ import * as Result from 'effect/Result'
 import type * as Terminal from 'effect/Terminal'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { hostname } from 'node:os'
-import { acceptDeploy, acceptedDeploys, dockerRootWarning, keepToDeploys, namedDeploy } from './accepted-deploys'
+import { acceptDeploy, dockerRootWarning, keepToDeploys, namedDeploy, withAcceptedDeploy } from './accepted-deploys'
 import { storeAgentCredential, storeSession, type StoredSession } from './auth'
 import { browserSession, clientFor, harnessSync, promptLine, resolveApiUrl, sessionForApiWithRefresh } from './commands'
 import { localConfigPath, readUserConfig, userHarnessSyncPath, writeUserConfig } from './config'
@@ -234,8 +234,8 @@ export function pairCommand(args: readonly string[]) {
             '--deploy records what this machine accepts, and --credential-file starts the Runner elsewhere; run kitman runner deploys accept <repository> <target> [--allow <name>,<name>] where it runs'
         })
 
-      // A file this cannot add to fails here, before the code is spent.
-      yield* acceptedDeploys
+      // What the record cannot take fails here, before the code is spent.
+      yield* withAcceptedDeploy(deploy)
     }
 
     const apiUrl = yield* resolveApiUrl(flags.apiUrl)

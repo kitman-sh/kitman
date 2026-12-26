@@ -740,6 +740,7 @@ describe('kitman pair', () => {
 
 describe('kitman pair --deploy', () => {
   const app = { host: 'github.com', path: 'acme/app', target: 'production' }
+  const variableNames = (count: number) => Array.from({ length: count }, (_, index) => `V${index}`).join(',')
   const rootDocker = Effect.provideService(RootDockerSocket, Effect.succeed('/var/run/docker.sock'))
   const noDocker = Effect.provideService(RootDockerSocket, Effect.undefined)
 
@@ -840,6 +841,11 @@ describe('kitman pair --deploy', () => {
     { args: ['--deploy', 'acme/app', 'production'], says: 'with its forge' },
     { args: ['--deploy', 'github.com/acme/app'], says: 'Name a repository and a Deploy Target' },
     { args: ['--deploy', 'github.com/acme/app', 'no target'], says: 'is no Deploy Target name' },
+    { args: ['--deploy', 'github.com/acme/app', `eu/ghp_${'a1B2'.repeat(9)}`], says: 'is no Deploy Target name' },
+    {
+      args: ['--deploy', 'github.com/acme/app', 'production', '--allow', variableNames(201)],
+      says: 'at most 200 variables'
+    },
     { args: ['--deploy', 'github.com/acme/app', 'production', '--credential-file', 'r.json'], says: 'where it runs' }
   ])('refuses $args before it spends the code', ({ args, says }) =>
     cliTest(
@@ -849,6 +855,27 @@ describe('kitman pair --deploy', () => {
 
           expect(yield* failureMessage(kitman(['pair', 'kp_one', '--api-url', apiUrl, ...args]))).toContain(says)
           expect(api.changes).toEqual([])
+        }),
+      env
+    )
+  )
+
+  it.live('refuses names past what the deploy may set with those accepted before, and spends no code', () =>
+    cliTest(
+      () =>
+        Effect.gen(function* () {
+          const { api, kitman } = setup(['kp_one'])
+          const deploy = ['github.com/acme/app', 'production', '--allow']
+
+          yield* kitman(['runner', 'deploys', 'accept', ...deploy, 'NPM_TOKEN'])
+
+          expect(
+            yield* failureMessage(
+              kitman(['pair', 'kp_one', '--api-url', apiUrl, '--deploy', ...deploy, variableNames(200)])
+            )
+          ).toContain('at most 200 variables')
+          expect(api.changes).toEqual([])
+          expect(yield* acceptedDeploys).toEqual([{ ...app, variables: ['NPM_TOKEN'] }])
         }),
       env
     )

@@ -3581,6 +3581,10 @@ function startCanonicalHerdrRunnerCommand(input: {
         Effect.catch(error => Effect.logWarning('runner_deploy_role_not_kept', error.message))
       )
 
+    const dockerWarning = deploysOnly ? yield* dockerRootWarning : undefined
+
+    if (dockerWarning !== undefined) yield* Console.error(dockerWarning)
+
     const machineSize =
       (yield* RunnerMachineSizeReader) ??
       ((): RunnerMachineSize => ({
