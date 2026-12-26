@@ -31,11 +31,16 @@ const showPm = (subject: PmSubjectRef, cursor?: string) =>
       : api.showMissionPm(subject.workspaceId, subject.id, cursor === undefined ? {} : { cursor })
   )
 
+/** Refreshes every PM panel once something they count changes. */
+export const pmShowReactivity = 'pm-show'
+
 /** A Vision's or Mission's PM, keyed `<workspaceId>:<kind>:<id>`: its state, first page of actions and spend. */
 export const pmShowAtom = Atom.family((key: string) => {
   const [workspaceId = '', kind, id = ''] = key.split(':')
 
-  return kitmanRuntime.atom(showPm({ workspaceId, kind: kind === 'vision' ? 'vision' : 'mission', id }))
+  return kitmanRuntime
+    .atom(showPm({ workspaceId, kind: kind === 'vision' ? 'vision' : 'mission', id }))
+    .pipe(Atom.withReactivity([pmShowReactivity]))
 })
 
 export const pmShowKey = (subject: PmSubjectRef) => `${subject.workspaceId}:${subject.kind}:${subject.id}`
@@ -49,6 +54,10 @@ const tokenWords = (tokens: PmTokens) =>
   [tokens.input, tokens.output, tokens.cached]
     .map((count, index) => `${BigInt(count).toLocaleString('en-US')} ${['input', 'output', 'cached'][index]}`)
     .join(', ')
+
+/** How many Questions the PM put to a person, and how many of those they rated theirs to decide. */
+export const pmInterruptionsWords = ({ asked, rated, mine }: NonNullable<PmShow['interruptions']>) =>
+  `${asked} asked, ${rated} rated, ${mine} of ${rated} yours`
 
 /** The PM's spend as the panel words it. */
 export const pmSpendLines = (spend: PmShow['spend']) => ({

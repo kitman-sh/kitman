@@ -207,6 +207,7 @@ import type {
   RunActionTake,
   RunActionTaken,
   RunAnswer,
+  QuestionRating,
   RunCloseInput,
   RunDrift,
   RunDriftDismiss,
@@ -646,6 +647,8 @@ export type PmShow = {
     readonly releasedTasks: number
     readonly perTask: (PmTokens & { readonly incomplete: boolean }) | 'none yet'
   }
+  /** Questions the PM asked or handed on to a person; `mine` of the `rated` ones its addressee rated theirs to decide. Absent from an older server. */
+  readonly interruptions?: { readonly asked: number; readonly rated: number; readonly mine: number }
 }
 
 export type PmShowOptions = { readonly cursor?: string; readonly limit?: number }
@@ -4058,6 +4061,14 @@ export class KitmanEffectClient {
   /** Answers the Run's only open Question, or the one `question` names. */
   answerRun(runId: string, input: RunAnswer): Effect.Effect<Question, KitmanClientError> {
     return this.request('answerRun', `/runs/${segment(runId)}/answer`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  rateQuestion(questionId: string, input: QuestionRating): Effect.Effect<Question, KitmanClientError> {
+    return this.request('rateQuestion', `/questions/${segment(questionId)}/rating`, {
       method: 'POST',
       headers: this.headers(true),
       body: JSON.stringify(input)

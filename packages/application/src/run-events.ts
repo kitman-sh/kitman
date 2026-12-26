@@ -23,15 +23,13 @@ import { intakeIn } from './program-events'
 import type { Transaction } from './program-journal'
 import { openChangeRequestOf, readsPartial } from './notifications'
 import { readRunFailure } from './run-failure'
+import { ancestorDepth } from './mission-of-run'
 import { currentRunsBelow, reportsUnsettled, unstartedJudge } from './runs-below'
 import { pmRunEndedIn } from './pm'
 
 type RunRow = typeof runs.$inferSelect
 
 type Subjects = { readonly missionId?: string; readonly visionId?: string }
-
-/** How far up its parents a Child Run looks for the Mission or Vision it works for. */
-const ancestorDepth = 32
 
 const missionVision = (tx: Transaction, workspaceId: string, missionId: string) =>
   Effect.map(
