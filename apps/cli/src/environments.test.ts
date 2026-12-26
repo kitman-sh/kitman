@@ -1,7 +1,8 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { expect } from '@effect/vitest'
 import { runCommand } from '@kitman/agent-runtime/command'
-import { cgroupCpuTime } from '@kitman/agent-runtime/check-stall'
+import { CheckPostgresImage } from '@kitman/agent-runtime/check-postgres-container'
+import { cgroupCpuTime, CheckStalled, makeCheckHistory } from '@kitman/agent-runtime/check-stall'
 import { checkedOrigin, checkedWork } from '@kitman/agent-runtime/checked-origin.test-support'
 import { startDockerSecretProxy } from '@kitman/agent-runtime/docker-secret-proxy'
 import { egressControl } from '@kitman/agent-runtime/egress/control'
@@ -58,7 +59,7 @@ import {
   removePlugin
 } from './docker-build.test-support'
 import { checkOutInside, copyIn } from './checkout.test-support'
-import { killDocker, verifyingOn } from './checks-in-vm.test-support'
+import { killDocker, machineDockerWatch, verifyingOn } from './checks-in-vm.test-support'
 import { deciderAnswer, egressDecider, egressDeciderTo } from './egress-decider.test-support'
 import { downloads } from './engine-downloads.test-support'
 import { engineService, systemctl } from './engine-service.test-support'
@@ -1642,7 +1643,7 @@ timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
         runnerId
       })
 
-      return { verify, sizes, left: engine.list({ runnerId }), engine }
+      return { verify, sizes, left: engine.list({ runnerId }), engine, runnerId }
     })
 
     it.effect(
@@ -1810,6 +1811,151 @@ timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
             { name: 'next', status: 'passed', outputTail: 'new\n' }
           ])
           expect(yield* left).toEqual([])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 300_000 }
+    )
+
+    /** Its base branch gives the check `database` a Postgres; its setup keeps what images Docker had before that. */
+    const usesPostgres = {
+      main: {
+        'kitman.config.ts': `import { defineRepository } from '@kitman-sh/sdk/repository'
+
+export default defineRepository({
+  checks: { database: 'true' },
+  sandbox: { services: [{ kind: 'postgres', checks: ['database', 'again'] }] }
+})
+`,
+        '.devcontainer/devcontainer.json': '{ "postCreateCommand": "docker image ls >../images-at-setup" }'
+      },
+      feature: {}
+    }
+
+    const tables = `docker run --rm --network host ${CheckPostgresImage} psql "$POSTGRES_URL" --tuples-only --no-align --quiet --command`
+
+    it.effect(
+      "gives a Verification's checks a Postgres from Docker Hub in their Environment, empty again for the baseline, makes nothing in this machine's Docker, and refuses a registry that is not listed",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const { verify, left, runnerId } = yield* verifications
+          const id = `postgres-${SecureRandom.uuidV4Unsafe().slice(0, 8)}`
+          const madeHere = yield* machineDockerWatch([id, runnerId])
+
+          const outcome = yield* verify(
+            { ...checkedWork(yield* checkedOrigin(usesPostgres), []), id },
+            {
+              resolveChecks: () =>
+                Effect.succeed({
+                  checks: [
+                    { name: 'before', command: 'wc -l <../images-at-setup' },
+                    {
+                      name: 'database',
+                      command: `${tables} "select count(*) from pg_tables where schemaname = 'public'" && ${tables} 'create table written (at vector(3))'`
+                    },
+                    { name: 'again', command: `${tables} 'select count(*) from written'` },
+                    { name: 'none', command: 'echo "${POSTGRES_URL-none}"' },
+                    { name: 'pulled', command: 'docker image ls --digests --no-trunc' },
+                    { name: 'unlisted', command: `docker pull ${images.alpine}` }
+                  ]
+                })
+            }
+          )
+
+          expect(outcome.failureSummary).toBeUndefined()
+
+          const expected = [
+            // The heading alone.
+            { name: 'before', status: 'passed', outputTail: '1\n' },
+            { name: 'database', status: 'passed', outputTail: '0\n' },
+            { name: 'again', status: 'passed', outputTail: '0\n' },
+            { name: 'none', status: 'passed', outputTail: 'none\n' },
+            {
+              name: 'pulled',
+              status: 'passed',
+              outputTail: expect.stringMatching(
+                new RegExp(`^pgvector/pgvector +.*${CheckPostgresImage.split('@')[1]}`, 'mu')
+              )
+            },
+            {
+              name: 'unlisted',
+              status: 'failed',
+              outputTail: expect.stringMatching(/no such host.*Docker was refused mirror\.gcr\.io/su)
+            }
+          ]
+
+          expect(outcome.evidence?.head.checks).toMatchObject(expected)
+          expect(outcome.evidence?.baseline?.checks.slice(1, 3)).toMatchObject(expected.slice(1, 3))
+          expect(yield* madeHere.made).toEqual([])
+          expect(yield* left).toEqual([])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 600_000 }
+    )
+
+    it.effect(
+      "builds and starts a pipeline check's container in its Environment, leaves none for the baseline's, and makes nothing in this machine's Docker",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const { verify, left, runnerId } = yield* verifications
+          const id = `pipeline-${SecureRandom.uuidV4Unsafe().slice(0, 8)}`
+          const madeHere = yield* machineDockerWatch([id, runnerId])
+
+          const origin = yield* checkedOrigin({
+            main: { Dockerfile: 'FROM alpine:3.22\nRUN echo built >/built\n' },
+            feature: {}
+          })
+
+          const starts =
+            'docker build --quiet --tag app . >/dev/null && docker run --detach --name app --volume data:/data app sleep 600 >/dev/null && docker exec app cat /built'
+
+          const outcome = yield* verify(
+            { ...checkedWork(origin, []), id },
+            {
+              resolveChecks: () =>
+                Effect.succeed({
+                  checks: [
+                    { name: 'passes', command: starts, pipeline: true },
+                    { name: 'fails', command: `${starts}; ! cat feature.txt`, pipeline: true },
+                    { name: 'after', command: 'docker ps --all --quiet; docker volume ls --quiet' }
+                  ]
+                })
+            }
+          )
+
+          expect(outcome.failureSummary).toBeUndefined()
+          expect(outcome.evidence?.head.checks).toMatchObject([
+            { name: 'passes', status: 'passed', outputTail: 'built\n' },
+            { name: 'fails', status: 'failed', outputTail: 'built\nnew\n' },
+            { name: 'after', status: 'passed', outputTail: '' }
+          ])
+          expect(outcome.evidence?.baseline?.checks).toMatchObject([
+            { name: 'fails', status: 'passed', outputTail: expect.stringMatching(/^built\n/u) },
+            { name: 'after', status: 'passed' }
+          ])
+          expect(yield* madeHere.made).toEqual([])
+          expect(yield* left).toEqual([])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 600_000 }
+    )
+
+    it.effect(
+      'ends a check in an Environment that makes no progress, however busy its Postgres is',
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const { verify } = yield* verifications
+
+          const busy =
+            'docker exec --detach "$(docker ps --quiet)" sh -c "while :; do :; done" && exec sleep 600 >/dev/null'
+
+          const stalled = yield* Effect.flip(
+            verify(checkedWork(yield* checkedOrigin(usesPostgres), []), {
+              checkHistory: makeCheckHistory({ floor: '20 seconds' }),
+              resolveChecks: () => Effect.succeed({ checks: [{ name: 'database', command: busy }] })
+            })
+          )
+
+          expect(stalled).toBeInstanceOf(CheckStalled)
         }).pipe(Effect.provide(BunServices.layer)),
       { timeout: 300_000 }
     )

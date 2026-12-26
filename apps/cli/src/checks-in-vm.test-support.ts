@@ -1,9 +1,15 @@
+import { dockerCheckDaemon } from '@kitman/agent-runtime/check-docker'
+import { dockerCheckPostgres } from '@kitman/agent-runtime/check-postgres'
 import type { EngineValue, EnvironmentImage } from '@kitman/agent-runtime/environment/engine'
 import type { EngineFiles } from '@kitman/agent-runtime/environment/engine-files'
 import { type EnvironmentSandbox, verificationExecutor } from '@kitman/agent-runtime/verification-executor'
+import { runCommand } from '@kitman/agent-runtime/command'
 import type { VerificationWorkUnit } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import * as Schedule from 'effect/Schedule'
+import * as Stream from 'effect/Stream'
+import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 
 /** Runs a Verification's checks on this machine as a Runner of its own does, in `vm` on `engine` or in `srt`. */
 export const verifyingOn = Effect.fnUntraced(function* (
@@ -30,7 +36,9 @@ export const verifyingOn = Effect.fnUntraced(function* (
 
   return (
     work: VerificationWorkUnit,
-    options: Pick<Parameters<typeof verificationExecutor>[0], 'checkTimeout'> & { readonly in?: 'srt' | 'vm' } = {}
+    options: Pick<Parameters<typeof verificationExecutor>[0], 'checkHistory' | 'checkTimeout' | 'resolveChecks'> & {
+      readonly in?: 'srt' | 'vm'
+    } = {}
   ) => {
     const { in: backend = 'vm', ...rest } = options
 
@@ -38,9 +46,60 @@ export const verifyingOn = Effect.fnUntraced(function* (
       rootDir,
       known: () => Effect.succeed([]),
       sandbox: backend === 'vm' ? vm : srt,
+      postgres: dockerCheckPostgres(runnerId, 'replica-1'),
+      docker: dockerCheckDaemon({ runnerId, replicaId: 'replica-1', image, registryImage: image }),
       ...rest
     })(work)
   }
+})
+
+/**
+ * Watches this machine's own Docker, and gives in `made` what `mine` names of the containers, networks and volumes it
+ * made since. A network of the watch's own, made first and last, shows that it saw everything between.
+ */
+export const machineDockerWatch = Effect.fnUntraced(function* (mine: readonly string[]) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  const made: string[] = []
+
+  const events = yield* spawner.spawn(
+    ChildProcess.make('docker', [
+      'events',
+      ...['container', 'network', 'volume'].flatMap(type => ['--filter', `type=${type}`]),
+      '--filter',
+      'event=create',
+      '--format',
+      '{{.Type}} {{index .Actor.Attributes "name"}} {{.Actor.ID}}'
+    ])
+  )
+
+  yield* Effect.forkScoped(
+    Stream.runForEach(Stream.splitLines(Stream.decodeText(events.stdout)), line =>
+      Effect.sync(() => void made.push(line))
+    )
+  )
+
+  const control = `kitman-watch-${mine.join('-')}`
+
+  const seen = (count: number) =>
+    Effect.gen(function* () {
+      yield* runCommand('docker', ['network', 'create', control])
+      yield* runCommand('docker', ['network', 'rm', control])
+
+      return made.filter(line => line.includes(control)).length >= count
+    }).pipe(
+      Effect.repeat({ until: enough => enough, schedule: Schedule.spaced('200 millis') }),
+      Effect.timeout('30 seconds')
+    )
+
+  yield* seen(1)
+
+  const madeSince = Effect.gen(function* () {
+    yield* seen(made.filter(line => line.includes(control)).length + 1)
+
+    return made.filter(line => !line.includes(control) && mine.some(name => line.includes(name)))
+  })
+
+  return { made: madeSince }
 })
 
 /** Ends the Docker of the Environment it runs in, from a container that sees the Environment's processes. */

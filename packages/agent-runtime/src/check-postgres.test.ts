@@ -8,15 +8,14 @@ import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import * as net from 'node:net'
 import {
   dockerCheckPostgres,
-  checkPostgresUrl,
   liveReplicaIds,
   orphanedCheckPostgres,
   postgresSocketForwarder,
-  publishedPort,
   removeAbandonedCheckPostgres,
   removeCheckPostgres,
   srtPostgresTunnel
 } from './check-postgres'
+import { checkPostgresUrl, publishedPort } from './check-postgres-container'
 import { runCommand, runProcess } from './command'
 import { processIdentity } from './process-identity'
 import { unixSocketsAllowed } from './unix-sockets.test-support'
