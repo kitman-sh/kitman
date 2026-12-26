@@ -14,6 +14,7 @@ const inEnvironment = '/var/tmp/kitman-checks'
 /**
  * An in-memory Engine whose commands really run, on this machine, with each Environment's checks in a directory of its
  * own. `mise` stands in for the image's: it names the tools of a `.tool-versions` and records what it installs.
+ * `docker` stands in too: it keeps the names of what `create` makes, and does not answer once `docker stop` ran.
  */
 export const engineRunningHere = (
   options: { readonly before?: (command: InMemoryCommand) => Effect.Effect<void> } = {}
@@ -35,6 +36,36 @@ esac
 `
     )
     yield* fs.chmod(`${directory}/bin/mise`, 0o755)
+    yield* fs.makeDirectory(`${directory}/docker`)
+    yield* fs.writeFileString(
+      `${directory}/bin/docker`,
+      `#!/bin/sh
+cd "${directory}/docker" || exit 1
+echo "$*" >>calls
+[ ! -e stopped ] || { echo 'Cannot connect to the Docker daemon' >&2; exit 1; }
+last() { for last in "$@"; do :; done; echo "$last"; }
+held() { cat "$1" 2>/dev/null || :; }
+drop() { kind=$1; shift; for name in "$@"; do held "$kind" | grep -vxF -- "$name" >next; mv next "$kind"; done; }
+case "$1 $2" in
+  'stop '*) touch stopped ;;
+  'create '*) echo "$3" >>"$2" ;;
+  'ps '*) held container ;;
+  'network ls' | 'volume ls' | 'image ls') held "$1" ;;
+  'network rm' | 'volume rm' | 'image rm') kind=$1; shift 2; drop "$kind" "$@" ;;
+  'image inspect') held pulled | grep -qxF -- "$3" ;;
+  'pull '*)
+    [ ! -e refuses ] || { cat refuses >&2; exit 1; }
+    last "$@" >>pulled ;;
+  'run --detach')
+    while [ "$1" != --name ]; do shift; done
+    echo "$2" | tee -a container ;;
+  'rm --force') shift 3; drop container "$@" ;;
+  'port '*) echo "127.0.0.1:$((40000 + $(grep -c '^run ' calls)))" ;;
+  'inspect '*) last "$@" ;;
+esac
+`
+    )
+    yield* fs.chmod(`${directory}/bin/docker`, 0o755)
     yield* fs.symlink(process.execPath, `${directory}/bin/bun`)
     yield* fs.writeFileString(`${directory}/bin/git-lfs`, '#!/bin/sh\n')
     yield* fs.chmod(`${directory}/bin/git-lfs`, 0o755)
@@ -94,6 +125,13 @@ esac
       engine: running,
       memory,
       removed,
+      /** What was asked of the Environments' Docker, a command each. */
+      dockerCalls: fs.readFileString(`${directory}/docker/calls`).pipe(
+        Effect.map(calls => calls.trim().split('\n')),
+        Effect.orElseSucceed((): readonly string[] => [])
+      ),
+      /** Has Docker print `output` and fail whenever it pulls an image. */
+      refusePulls: (output: string) => fs.writeFileString(`${directory}/docker/refuses`, output),
       /** What `mise install` was run for. */
       installed: fs.readFileString(`${directory}/installed`).pipe(Effect.orElseSucceed(() => ''))
     }
