@@ -52,7 +52,7 @@ contract("A signed-in browser's writes", () => {
         Effect.map(
           app.call('PATCH', `/v1/workspaces/${workspaceId}`, {
             headers: { cookie: ada.cookie, origin },
-            body: { name: 'Renamed' }
+            body: { name: `Renamed ${app.id}` }
           }),
           response => response.status
         )

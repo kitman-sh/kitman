@@ -723,6 +723,15 @@ describe('Kitman API app shell', () => {
     })
   )
 
+  it.effect('serves its OpenAPI document as data, with no page to read it on', () =>
+    Effect.gen(function* () {
+      const app = yield* createTestApp()
+
+      expect((yield* Effect.promise(() => app.handle(new Request('http://localhost/openapi')))).status).toBe(404)
+      expect((yield* Effect.promise(() => app.handle(new Request('http://localhost/openapi/json')))).status).toBe(200)
+    })
+  )
+
   it.effect('serves an OpenAPI document whose every schema ref resolves', () =>
     Effect.gen(function* () {
       const app = yield* createTestApp()
