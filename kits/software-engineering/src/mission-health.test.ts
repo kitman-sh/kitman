@@ -1,0 +1,86 @@
+import { describe, expect, it } from 'bun:test'
+import type { MissionStanding } from '@kitman-sh/sdk/loop'
+import { healthOf, nextHealthChange } from './mission-health'
+
+const day = 24 * 60 * 60 * 1000
+
+const standing = (fields: Partial<MissionStanding> = {}): MissionStanding => ({
+  at: '2026-12-10T10:00:00.000Z',
+  status: 'active',
+  targetDate: '2026-12-20',
+  openTasks: 3,
+  parked: [],
+  leadTimes: { mission: 2 * day },
+  ...fields
+})
+
+const undated = (fields: Partial<MissionStanding> = {}): MissionStanding => {
+  const { targetDate: _, ...rest } = standing(fields)
+
+  return rest
+}
+
+const health = (fields?: Partial<MissionStanding>) => healthOf(standing(fields)).health
+
+describe("a Mission's health", () => {
+  it('is on track while its open Tasks, at the median lead time, finish by its target date', () => {
+    expect(healthOf(standing())).toEqual({
+      health: 'on_track',
+      reason: '3 open Tasks at the median lead time finish on 2026-12-16, by its target date 2026-12-20'
+    })
+  })
+
+  it('is at risk when that forecast passes its target date', () => {
+    expect(healthOf(standing({ openTasks: 6 }))).toEqual({
+      health: 'at_risk',
+      reason: '6 open Tasks at the median lead time finish on 2026-12-22, past its target date 2026-12-20'
+    })
+  })
+
+  it('is at risk while a Task is parked by the PM, whatever its forecast and with no target date', () => {
+    const parked = [{ id: 'task-1', key: 'KIT-1' }]
+
+    expect(healthOf(standing({ parked }))).toEqual({ health: 'at_risk', reason: 'the PM parked KIT-1' })
+    expect(healthOf(undated({ parked, leadTimes: {} })).health).toBe('at_risk')
+  })
+
+  it('is off track from the end of its target date, unless it completed', () => {
+    expect(health({ at: '2026-12-20T23:59:59.999Z', openTasks: 0 })).toBe('on_track')
+    expect(healthOf(standing({ at: '2026-12-21T00:00:00.000Z' }))).toEqual({
+      health: 'off_track',
+      reason: 'its target date 2026-12-20 passed before it was completed'
+    })
+    expect(health({ at: '2026-12-24T00:00:00.000Z', parked: [{ id: 'task-1', key: 'KIT-1' }] })).toBe('off_track')
+    expect(health({ at: '2026-12-24T00:00:00.000Z', status: 'completed', openTasks: 0 })).toBe('on_track')
+  })
+
+  it("forecasts by its Teams' lead time only when its own Tasks give none", () => {
+    expect(health({ leadTimes: { teams: 4 * day } })).toBe('at_risk')
+    expect(health({ leadTimes: { teams: day } })).toBe('on_track')
+    expect(health({ leadTimes: { mission: day, teams: 30 * day } })).toBe('on_track')
+  })
+
+  it('is never at risk by forecast with no lead time to go by, or with no target date', () => {
+    expect(health({ leadTimes: {}, openTasks: 500 })).toBe('on_track')
+    expect(healthOf(undated({ openTasks: 500 })).health).toBe('on_track')
+  })
+})
+
+describe('the next moment health changes with nothing else happening', () => {
+  it('is when the forecast passes the target date, then the end of the target date', () => {
+    expect(nextHealthChange(standing())).toBe('2026-12-15T00:00:00.000Z')
+    expect(health({ at: '2026-12-14T23:59:59.999Z' })).toBe('on_track')
+    expect(health({ at: '2026-12-15T00:00:00.000Z' })).toBe('at_risk')
+    expect(nextHealthChange(standing({ at: '2026-12-15T00:00:00.000Z' }))).toBe('2026-12-21T00:00:00.000Z')
+  })
+
+  it('is the end of the target date with no lead time to go by', () => {
+    expect(nextHealthChange(standing({ leadTimes: {} }))).toBe('2026-12-21T00:00:00.000Z')
+  })
+
+  it('is none past the target date, with no target date, or once completed', () => {
+    expect(nextHealthChange(standing({ at: '2026-12-21T00:00:00.000Z' }))).toBeUndefined()
+    expect(nextHealthChange(undated())).toBeUndefined()
+    expect(nextHealthChange(standing({ status: 'completed' }))).toBeUndefined()
+  })
+})

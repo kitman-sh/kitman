@@ -292,7 +292,22 @@
     }
   ],
   "pm": [],
-  "pm-mission": [],
+  "pm-mission": [
+    {
+      "name": "reported",
+      "from": "@kitman-sh/software-engineering"
+    },
+    {
+      "name": "written",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.written"
+    },
+    {
+      "name": "posted",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.posted"
+    }
+  ],
   "talk-to-pm": [],
   "release": [
     {

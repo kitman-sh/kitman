@@ -17,6 +17,8 @@ import {
 } from '../cited-proposals'
 import { missionActivityForRun } from '../mission-activity'
 import { postRunNote, transcriptsArtifactKind } from './artifacts'
+import { anyPmRunOfIn } from './missions'
+import { requireMissionPm } from './park-task'
 import type { Transaction } from '../program-journal'
 import { type ProgramLease, type StoreContext, requireGranted, rootRunOf, unsettledStatuses } from './shared'
 
@@ -83,14 +85,20 @@ export interface TranscriptReadsStore {
     request: { readonly projectId: string },
     readableAs: (userId: string, workspaceId: string) => Readable
   ) => Effect.Effect<Effect.Success<ReturnType<typeof missionActivityForRun>>, Error>
-  /** Checks the lease and `draft_update`; `make` drafts the Update for the person the Run acts for. */
+  /**
+   * Checks the lease and `draft_update`; `make` drafts the Update, under the key given it, for the person the Run acts for.
+   * A `draftKey` keys it across the PM Runs of the Mission, and is refused with not_the_pm from any but the Mission's PM
+   * Run or pm-mission Child Run; left out, the Run and the Step key it.
+   */
   readonly draftUpdate: <A>(
     lease: ProgramLease,
+    request: { readonly missionId: string; readonly step: string; readonly draftKey?: string },
     make: (run: {
       readonly id: string
       readonly workspaceId: string
       readonly loopId: string
       readonly actsFor: string
+      readonly draftKey: string
     }) => Effect.Effect<A, Error>
   ) => Effect.Effect<A, Error>
   /** Checks the lease and `record_measure`; `make` records the value for the person the Run acts for. */
@@ -364,19 +372,30 @@ export const transcriptReadsStore = ({ db, redactorFor }: StoreContext): Transcr
     }),
   readMission: (lease, request, readableAs) =>
     Effect.gen(function* () {
-      const run = yield* db.transaction(tx => requireGranted(tx, lease, ReadProjectCapability.literal))
+      const { run, pm } = yield* db.transaction(tx =>
+        Effect.gen(function* () {
+          const run = yield* requireGranted(tx, lease, ReadProjectCapability.literal)
 
-      return yield* missionActivityForRun(db, { run, projectId: request.projectId, readableAs })
+          return { run, pm: yield* anyPmRunOfIn(tx, run.workspaceId, request.projectId, [run.id]) }
+        })
+      )
+
+      return yield* missionActivityForRun(db, { run, projectId: request.projectId, readableAs, sharedOnly: pm })
     }),
-  draftUpdate: (lease, make) =>
+  draftUpdate: (lease, { missionId, step, draftKey }, make) =>
     Effect.gen(function* () {
-      const run = yield* db.transaction(tx => requireGranted(tx, lease, 'draft_update'))
+      const run = yield* db.transaction(tx =>
+        Effect.tap(requireGranted(tx, lease, 'draft_update'), ({ id }) =>
+          draftKey === undefined ? Effect.void : requireMissionPm(tx, id, missionId, 'keys its Updates by an Event')
+        )
+      )
 
       return yield* make({
         id: run.id,
         workspaceId: run.workspaceId,
         loopId: run.loopId,
-        actsFor: yield* actsForOf(run)
+        actsFor: yield* actsForOf(run),
+        draftKey: draftKey === undefined ? `run:${run.id}:${step}` : `pm:${draftKey}`
       })
     }),
   recordMeasure: (lease, make) =>

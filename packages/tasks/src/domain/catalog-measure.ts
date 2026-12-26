@@ -133,6 +133,17 @@ const median = (values: readonly number[]) => {
   return sorted.length % 2 === 1 ? (sorted[middle] ?? 0) : ((sorted[middle - 1] ?? 0) + (sorted[middle] ?? 0)) / 2
 }
 
+/** The median milliseconds from pickup to completion over these Tasks; none when no one of them records both. */
+export const medianLeadTime = (tasks: readonly CatalogTask[]) => {
+  const times = tasks.flatMap(({ stateCategory, completedAt, pickedUpAt }) =>
+    stateCategory === 'completed' && completedAt !== undefined && pickedUpAt !== undefined
+      ? [completedAt.getTime() - pickedUpAt.getTime()]
+      : []
+  )
+
+  return times.length === 0 ? undefined : median(times)
+}
+
 const compute: Record<CatalogMeasureKey, (population: CatalogPopulation, window: Window) => number | undefined> = {
   build_finish_rate: ({ builds }, { start, at }) => {
     const ended = builds.filter(
@@ -144,16 +155,11 @@ const compute: Record<CatalogMeasureKey, (population: CatalogPopulation, window:
       : (ended.filter(run => run.outcome === 'succeeded').length / ended.length) * 100
   },
   task_lead_time: ({ tasks }, { start, at }) => {
-    const hours = tasks.flatMap(task =>
-      task.stateCategory === 'completed' &&
-      task.completedAt !== undefined &&
-      task.pickedUpAt !== undefined &&
-      within(start, at, task.completedAt)
-        ? [(task.completedAt.getTime() - task.pickedUpAt.getTime()) / hour]
-        : []
+    const leadTime = medianLeadTime(
+      tasks.filter(task => task.completedAt !== undefined && within(start, at, task.completedAt))
     )
 
-    return hours.length === 0 ? undefined : median(hours)
+    return leadTime === undefined ? undefined : leadTime / hour
   },
   open_bugs: ({ tasks }) => tasks.filter(task => task.isBug && !isClosedCategory(task.stateCategory)).length,
   released_tasks: ({ releases }, { start, at }) =>

@@ -183,6 +183,8 @@ export interface AgentStepsStore {
       readonly applyChange?: { readonly changeRequestId: string; readonly revert?: boolean }
       /** The agent may ask nobody: its every Question is refused with NeedsDecision, failing the Step. */
       readonly questions?: 'refuse'
+      /** The agent is handed no steers: they wait for the Run's next agent Step that takes them. */
+      readonly steers?: 'leave'
       /** Explicit work domain override for dynamic model routing. */
       readonly domain?: WorkDomain
       /** `io` when left out, since an agent mostly waits on its model. */
@@ -654,6 +656,7 @@ export const agentStepsStore = ({
             role: launch.role,
             agentId: launch.agentId,
             ...(launch.questions === undefined ? undefined : { questions: launch.questions }),
+            ...(launch.steers === undefined ? undefined : { steers: launch.steers }),
             ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass }),
             ...choiceLaunch(firstChoice(choices)),
             choices,
@@ -901,9 +904,9 @@ export const agentStepsStore = ({
             run,
             ...(repoBinding === undefined ? undefined : { repoBinding }),
             handoff,
-            // Steers are for the agents doing the Run's work; a judge or a base sync reads only its brief.
+            // Steers are for the agents doing the Run's work; a judge, a base sync or a side job reads only its brief.
             steering:
-              judge || isBaseSync(attempt) || isChangeApply(attempt)
+              judge || isBaseSync(attempt) || isChangeApply(attempt) || launch.steers === 'leave'
                 ? []
                 : yield* takeQueuedSteers(tx, attempt.runId, { stepAttemptId: attempt.id, leaseId: unit.leaseId }),
             ...(asked === undefined
