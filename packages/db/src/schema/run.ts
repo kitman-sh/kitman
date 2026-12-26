@@ -27,6 +27,7 @@ import type {
   MeasureSpec,
   ResolveSpec,
   DeploySpec,
+  ReleasedDeploy,
   VersionsSpec,
   CompareSpec,
   TrainSpec,
@@ -849,6 +850,8 @@ export const runVerifications = pgTable(
      * it, unless its Deploy Target names Runners.
      */
     deployScriptFoundAt: timestamp('deploy_script_found_at'),
+    /** What a deploy to a target that names Runners runs from, its tags at the commits their Releases recorded; null for any other. */
+    releasedJson: jsonb('released_json').$type<ReleasedDeploy>(),
     /** A `versions` Step's request, which reads the repository's tags for the next version in place of checks. */
     versionsJson: jsonb('versions_json').$type<VersionsSpec>(),
     /** A `compare` Step's revisions, whose histories it reads in place of checks. */

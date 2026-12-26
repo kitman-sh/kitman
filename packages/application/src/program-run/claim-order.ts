@@ -89,7 +89,7 @@ export interface WorkWaitingOnRunner {
   readonly why: string
 }
 
-type VerificationCapability = Exclude<RunnerCapability, 'applyChange' | 'deployBesideSlots'>
+type VerificationCapability = Exclude<RunnerCapability, 'applyChange' | 'deployBesideSlots' | 'deployFromRelease'>
 
 const VerificationCapabilities: readonly VerificationCapability[] = [
   'compare',

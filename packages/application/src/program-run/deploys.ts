@@ -5,6 +5,7 @@ import { and, eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { recordDeployIn, runningOn } from '../deploy-records'
 import { ApplicationError } from '../errors'
+import { scriptTagOf } from '../released-deploys'
 import { intakeIn } from '../program-events'
 import type { Transaction } from '../program-journal'
 import { type ProgramLease, type StoreContext, requireGranted, requireRunLease } from './shared'
@@ -69,6 +70,11 @@ export const deploysStore = ({ db, noticed, redactorFor }: StoreContext): Deploy
             repoBindingId: binding.id,
             target: request.target,
             tag: redact(request.tag.trim()),
+            scriptTag: yield* scriptTagOf(tx, {
+              runId: run.id,
+              repoBindingId: binding.id,
+              target: request.target
+            }),
             revision: request.revision === undefined ? undefined : redact(request.revision.trim()),
             status: request.status,
             detail: request.detail === undefined ? undefined : redact(request.detail),

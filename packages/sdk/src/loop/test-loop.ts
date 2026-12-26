@@ -157,7 +157,7 @@ const askedOrScripted = (scripted: ScriptedRound | undefined, launch: Pick<Agent
 /** The id a test Run gives the Child Run a `call` Step started, which names its Loop and the Step. */
 export const testCalledRunId = (loop: string, step: string) => `test-call:${loop}:${encodeURIComponent(step)}`
 
-/** Scripts a failed agent Step or Child Run, or a verify or host Step Kitman refused with its `code`. */
+/** Scripts a failed agent Step or Child Run, or a verify, command, runDeploy or host Step Kitman refused with its `code`. */
 export const scriptedFailure = (reason: string, code?: string) =>
   new ScriptedFailure(code === undefined ? { reason } : { reason, code })
 
@@ -624,6 +624,9 @@ const scriptedExit = <E>(scripted: Scripted | undefined, failure: (reason: strin
       ? Exit.fail(failure(scripted.reason))
       : Exit.succeed(scripted)
 
+const refusedStep = (step: string, { reason, code }: ScriptedFailure) =>
+  Exit.fail(new StepFailed({ step, reason, ...(code === undefined ? undefined : { code }) }))
+
 const scriptedOutput = (script: TestLoopScript, launch: Pick<AgentWorkLaunch, 'step' | 'deferredName'>) => {
   const round = agentRoundOf(launch.deferredName)?.round ?? 1
   const again = round === 1 ? undefined : script.sentBack?.[launch.step]?.[round - 2]
@@ -904,7 +907,7 @@ const scriptedHost = (
           commandDeferred(launch.step),
           launch.token,
           commanded instanceof ScriptedFailure
-            ? Exit.fail(new StepFailed({ step: launch.step, reason: commanded.reason }))
+            ? refusedStep(launch.step, commanded)
             : Exit.succeed(commanded ?? { status: 'missing' })
         )
       }
@@ -932,7 +935,7 @@ const scriptedHost = (
           deployDeferred(launch.step),
           launch.token,
           deployed instanceof ScriptedFailure
-            ? Exit.fail(new StepFailed({ step: launch.step, reason: deployed.reason }))
+            ? refusedStep(launch.step, deployed)
             : Exit.succeed(deployed ?? { status: 'none', detail: 'The repository has no deploy command' })
         )
       }
@@ -1016,13 +1019,7 @@ const scriptedHost = (
         verifyDeferred(launch.step),
         launch.token,
         scripted instanceof ScriptedFailure
-          ? Exit.fail(
-              new StepFailed({
-                step: launch.step,
-                reason: scripted.reason,
-                ...(scripted.code === undefined ? undefined : { code: scripted.code })
-              })
-            )
+          ? refusedStep(launch.step, scripted)
           : Exit.succeed(
               scripted ?? {
                 revision: launch.revision ?? 'head',

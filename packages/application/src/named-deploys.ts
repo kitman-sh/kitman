@@ -23,6 +23,10 @@ const isDeployOf = (alias: VerificationAlias) => {
 const targetOf = (alias: VerificationAlias) =>
   sql<string>`coalesce(nullif(${sql.raw(alias)}.command_json->'env'->>'KITMAN_DEPLOY_TARGET', ''), ${defaultDeployTarget}::text)`
 
+/** The verification `run_verifications` is a deploy to `target`. */
+export const deploysTo = (target: string) =>
+  sql<boolean>`(${isDeployOf('run_verifications')} AND ${targetOf('run_verifications')} = ${target})`
+
 /** The ids of the Runners the target of the deploy aliased `alias` names, of its RepoBinding `repo_bindings`; null for none. */
 const namedBy = (alias: VerificationAlias) => sql`(${repoBindings.deployTargetRunnersJson}->${targetOf(alias)})`
 

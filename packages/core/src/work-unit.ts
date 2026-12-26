@@ -439,6 +439,19 @@ export const DeploySpec = Schema.Struct({
   previousTag: Schema.optionalKey(ReleaseTag)
 })
 
+/** A released tag, and the commit it named when Kitman recorded its Release. */
+export const ReleasedTag = Schema.Struct({ tag: ReleaseTag, revision: FullCommitSha })
+
+export type ReleasedTag = (typeof ReleasedTag)['Type']
+
+/**
+ * What a deploy to a target that names Runners runs from: the tag it deploys, and the one its `deploy` command and
+ * script come from, which is the same or a newer one a person chose.
+ */
+export const ReleasedDeploy = Schema.Struct({ deployed: ReleasedTag, script: ReleasedTag })
+
+export type ReleasedDeploy = (typeof ReleasedDeploy)['Type']
+
 /**
  * A deploy as a Runner is given it: only one its Deploy Target names, or the Run owner's personal Runner when it names
  * none, is told it `runsScript`.
@@ -446,7 +459,9 @@ export const DeploySpec = Schema.Struct({
 export const DeployWork = Schema.Struct({
   ...DeploySpec.fields,
   /** Any other Runner answers none without the script, and hands the deploy back when it finds one. */
-  runsScript: Schema.optionalKey(Schema.Literal(true))
+  runsScript: Schema.optionalKey(Schema.Literal(true)),
+  /** For a target that names Runners; any other runs the base branch head's command. */
+  released: Schema.optionalKey(ReleasedDeploy)
 })
 
 /**
@@ -684,7 +699,9 @@ export const CommandWork = Schema.Struct({
   secretValues: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   secretDestinations: Schema.optionalKey(Schema.Record(Schema.String, SecretDestination)),
   /** The `deploy` command to a Runner that may not run it: missing without its file, else handed back as found. */
-  findsOnly: Schema.optionalKey(Schema.Literal(true))
+  findsOnly: Schema.optionalKey(Schema.Literal(true)),
+  /** The `deploy` command to a target that names Runners comes from here, not the base branch. */
+  released: Schema.optionalKey(ReleasedDeploy)
 })
 
 /** The most of a command's output its result holds as its last line and its tail. */
@@ -819,10 +836,17 @@ export const programCrashOutputChars = 4000
 
 /**
  * The error class a failed Step names as its code: a conflict only a person or a rebase settles, herdr-core refusing
- * the Step's pane, a check that stalled with no progress — these two are the Runner's infrastructure — or a verify with
- * nothing to run as the base branch declares no checks.
+ * the Step's pane, a check that stalled with no progress — these two are the Runner's infrastructure — a verify with
+ * nothing to run as the base branch declares no checks, or a deploy that started nothing, as its released tags do not
+ * allow it.
  */
-export const WorkUnitFailureClass = Schema.Literals(['BranchConflict', 'HerdrCoreRpcError', 'CheckStalled', 'NoChecks'])
+export const WorkUnitFailureClass = Schema.Literals([
+  'BranchConflict',
+  'HerdrCoreRpcError',
+  'CheckStalled',
+  'NoChecks',
+  'DeployRefused'
+])
 
 export type WorkUnitFailureClass = (typeof WorkUnitFailureClass)['Type']
 

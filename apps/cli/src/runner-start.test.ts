@@ -3381,7 +3381,13 @@ describe('kitman runner start for a Runner with the role deploy', () => {
         for (const beat of beats)
           expect(beat.body).toMatchObject({
             problems: [],
-            capabilities: { harnesses: [], deploy: true, command: true, deployBesideSlots: true }
+            capabilities: {
+              harnesses: [],
+              deploy: true,
+              command: true,
+              deployBesideSlots: true,
+              deployFromRelease: true
+            }
           })
       })
     )

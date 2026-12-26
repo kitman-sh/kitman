@@ -100,6 +100,34 @@ const originOf = (config: Config, proposed: Config = config, files: Readonly<Rec
     return origin
   })
 
+/** Commits to the `main` of an `originOf` after its tags. */
+const aheadOf = (origin: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const clone = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-repositories-ahead-' })
+
+    const git = (...args: string[]) =>
+      runCommand('git', ['-C', clone, '-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', ...args])
+
+    yield* runCommand('git', ['clone', '--quiet', '--branch', 'main', origin, clone])
+
+    const mergingFile = (config: string) =>
+      Effect.gen(function* () {
+        yield* fs.writeFileString(`${clone}/kitman.config.ts`, config)
+        yield* git('commit', '--quiet', '--all', '-m', 'ahead')
+        yield* git('push', '--quiet', 'origin', 'main')
+      })
+
+    return {
+      mergingFile,
+      merging: (config: Config) =>
+        mergingFile(
+          `import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository(${encodeUnknownJsonStringSync(config)})\n`
+        ),
+      revisionOf: (tag: string) => Effect.map(git('rev-parse', `${tag}^{commit}`), commit => commit.trim())
+    }
+  })
+
 const work = (origin: string, revision: string): VerificationWorkUnit => ({
   kind: 'verification',
   resourceClass: 'compute',
@@ -704,4 +732,90 @@ describe('the further repositories of a command', () => {
       expect((yield* deploy(listed, 'v1', 'origin/main')).evidence?.deployed).toMatchObject({ status: 'deployed' })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
+
+  it.live('runs a released deploy as its tag has it, with only what the default branch still allows it', () =>
+    Effect.gen(function* () {
+      const kitman = kitmanOf({ host: 'github.com' })
+      const listed = [pushTo('acme/site', 'deploy')]
+      const origin = yield* originOf({ commands: { deploy: 'echo the script of' }, repositories: listed })
+      const { merging, revisionOf } = yield* aheadOf(origin)
+      const v1 = { tag: 'v1', revision: yield* revisionOf('v1') }
+
+      const deploy = executing(origin, {
+        source: kitman.source,
+        work: { command: { run: 'deploy', args: ['v1'], released: { deployed: v1, script: v1 } } }
+      })
+
+      yield* merging({
+        commands: { deploy: 'echo changed' },
+        repositories: [...listed, pushTo('acme/other', 'deploy')]
+      })
+
+      expect(outputOf(yield* deploy)).toBe('the script of v1\n')
+      expect(kitman.listed).toEqual([listed])
+
+      yield* merging({
+        commands: { deploy: 'echo changed' },
+        repositories: [{ repository: 'acme/site', access: 'read', command: 'deploy' }]
+      })
+
+      expect(yield* deploy).toMatchObject({
+        status: 'failed',
+        failureClass: 'DeployRefused',
+        failureSummary: expect.stringContaining('acme/site')
+      })
+      expect(kitman.listed).toHaveLength(1)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  for (const step of ['deploy', 'command'] as const)
+    it.live(`refuses a released deploy by a ${step} Step what the default branch withdrew or never merged`, () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const kitman = kitmanOf({ host: 'github.com' })
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-repositories-withdrawn-' })
+        const command = `touch ${dir}/ran`
+        const origin = yield* originOf({ commands: { deploy: command }, repositories: [pushTo('acme/site', 'deploy')] })
+        const { merging, mergingFile, revisionOf } = yield* aheadOf(origin)
+
+        const deploy = (tag: string) =>
+          Effect.gen(function* () {
+            const at = { tag, revision: yield* revisionOf(tag) }
+            const released = { deployed: at, script: at }
+            const { command: _command, ...unit } = work(origin, 'origin/main')
+
+            return yield* verificationExecutor({
+              rootDir: yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-repositories-withdrawn-replica-' }),
+              known: () => Effect.succeed([]),
+              runsDeployScripts: true,
+              commandRepositories: kitman.source
+            })({
+              ...unit,
+              ...(step === 'deploy'
+                ? { deploy: { tag, runsScript: true as const, released } }
+                : { command: { run: 'deploy', args: [tag], released } })
+            })
+          })
+
+        const refusedFor = (reason: string) => ({
+          status: 'failed',
+          failureClass: 'DeployRefused',
+          failureSummary: expect.stringContaining(reason)
+        })
+
+        expect(yield* deploy('v2-rc')).toMatchObject(refusedFor('not merged there'))
+
+        yield* merging({ commands: { deploy: command } })
+        expect(yield* deploy('v1')).toMatchObject(refusedFor('acme/site (push)'))
+
+        yield* merging({ commands: { build: 'true' } })
+        expect(yield* deploy('v1')).toMatchObject(refusedFor('acme/site (push)'))
+
+        yield* mergingFile("throw new Error('no such preset')\nexport default {}\n")
+        expect(yield* deploy('v1')).toMatchObject(refusedFor('no such preset'))
+
+        expect(kitman.listed).toEqual([])
+        expect(yield* fs.exists(`${dir}/ran`)).toBe(false)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
 })
