@@ -1,9 +1,7 @@
 import type { ResolvedChange } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
-import type { runCommand } from './command'
-
-export type Git = (...args: readonly string[]) => ReturnType<typeof runCommand>
+import type { Git } from './checkout-git'
 
 type Commit = {
   readonly sha: string
@@ -390,19 +388,9 @@ const fileDiffs = (out: string) => {
   return files
 }
 
-/** A diff that names every unusual path in ASCII, whatever `core.quotePath` says. */
+/** A diff that names every unusual path in ASCII, as the Runner's git always does. */
 const diff = (git: Git, ...args: readonly string[]) =>
-  git(
-    '-c',
-    'core.quotePath=true',
-    'diff',
-    '--no-color',
-    '--no-ext-diff',
-    '--src-prefix=a/',
-    '--dst-prefix=b/',
-    '-U0',
-    ...args
-  )
+  git('diff', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '-U0', ...args)
 
 /** The lines the change adds, by file, and its files with none; with `only`, the lines those of its commits add. */
 const addedLines = (git: Git, span: ChangeSpan, only?: readonly string[]) =>

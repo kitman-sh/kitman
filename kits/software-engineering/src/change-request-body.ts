@@ -10,6 +10,7 @@ import {
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Struct from 'effect/Struct'
+import { type Conclusion, conclusionSection } from './conclusion'
 import { outOfScopeSection } from './out-of-scope'
 
 /** Each part of the Task the reviewer found not done, as a blocker the implementer fixes or rebuts like any other. */
@@ -247,6 +248,8 @@ export const evidenceTable = (head: VerifyResult) => {
  */
 export const changeRequestBody = (build: {
   readonly summary: string
+  /** What an investigation found. */
+  readonly conclusion?: Conclusion
   readonly head: VerifyResult
   readonly claims: readonly string[]
   readonly unsettled: readonly string[]
@@ -263,6 +266,7 @@ export const changeRequestBody = (build: {
 }) =>
   [
     build.summary,
+    ...conclusionSection(build.conclusion),
     '## Evidence',
     evidenceTable(build.head),
     ...(build.criteria === undefined || build.criteria.length === 0

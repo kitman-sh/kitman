@@ -1,8 +1,8 @@
 import type { ActorType } from '@kitman/core'
 import { sql } from 'drizzle-orm'
-import { index, pgTable, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core'
+import { check, index, pgTable, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core'
 import { organizations, teams } from './better-auth'
-import { runs } from './kitman'
+import { repoBindings, runs } from './kitman'
 
 /** A Workspace's or Team's Secret, encrypted with a data key of its own that a keyring key wraps. */
 export const secrets = pgTable(
@@ -14,6 +14,9 @@ export const secrets = pgTable(
       .references(() => organizations.id, { onDelete: 'cascade' }),
     teamId: text('team_id').references(() => teams.id, { onDelete: 'cascade' }),
     name: text('name').notNull(),
+    /** The repository's Deploy Target it is for, whose approved deploys alone get it; null for any other Secret. */
+    deployRepoBindingId: text('deploy_repo_binding_id').references(() => repoBindings.id, { onDelete: 'cascade' }),
+    deployTarget: text('deploy_target'),
     ciphertext: text('ciphertext').notNull(),
     wrappedKey: text('wrapped_key').notNull(),
     keyId: text('key_id').notNull(),
@@ -29,11 +32,18 @@ export const secrets = pgTable(
   table => [
     uniqueIndex('secrets_workspace_name_uidx')
       .on(table.workspaceId, table.name)
-      .where(sql`${table.teamId} IS NULL`),
+      .where(sql`${table.teamId} IS NULL AND ${table.deployTarget} IS NULL`),
     uniqueIndex('secrets_team_name_uidx')
       .on(table.teamId, table.name)
-      .where(sql`${table.teamId} IS NOT NULL`),
-    // Both unique indexes are partial, so neither serves a Workspace's whole list (in this order) or its deletion.
+      .where(sql`${table.teamId} IS NOT NULL AND ${table.deployTarget} IS NULL`),
+    uniqueIndex('secrets_workspace_deploy_name_uidx')
+      .on(table.deployRepoBindingId, table.deployTarget, table.name)
+      .where(sql`${table.teamId} IS NULL AND ${table.deployTarget} IS NOT NULL`),
+    uniqueIndex('secrets_team_deploy_name_uidx')
+      .on(table.deployRepoBindingId, table.deployTarget, table.teamId, table.name)
+      .where(sql`${table.teamId} IS NOT NULL AND ${table.deployTarget} IS NOT NULL`),
+    check('secrets_deploy_target_check', sql`(${table.deployRepoBindingId} IS NULL) = (${table.deployTarget} IS NULL)`),
+    // The unique indexes are partial, so none serves a Workspace's whole list (in this order) or its deletion.
     index('secrets_workspace_team_name_idx').on(table.workspaceId, table.teamId, table.name)
   ]
 )
@@ -49,6 +59,8 @@ export const runSecretDeliveries = pgTable(
     workspaceId: text('workspace_id').notNull(),
     teamId: text('team_id'),
     name: text('name').notNull(),
+    deployRepoBindingId: text('deploy_repo_binding_id'),
+    deployTarget: text('deploy_target'),
     ciphertext: text('ciphertext').notNull(),
     wrappedKey: text('wrapped_key').notNull(),
     keyId: text('key_id').notNull()

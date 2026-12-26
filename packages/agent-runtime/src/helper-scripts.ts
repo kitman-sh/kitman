@@ -7,8 +7,17 @@ import * as Path from 'effect/Path'
 import { fileURLToPath } from 'node:url'
 import { compiled, kitmanCacheDirectory } from './srt-sandbox'
 
-/** The scripts Kitman mounts into a helper container or runs as a process, each importing nothing outside Node. */
-export type HelperScript = 'egress-proxy.ts' | 'tcp-forwarder.ts' | 'half-close-relay.ts' | 'surface-hook.ts'
+/**
+ * The scripts Kitman mounts into a helper container, runs in srt or an Environment, or runs as a process; none needs a
+ * package.
+ */
+export type HelperScript =
+  | 'egress-proxy.ts'
+  | 'tcp-forwarder.ts'
+  | 'half-close-relay.ts'
+  | 'unresolved-dependencies.ts'
+  | 'jsonc.ts'
+  | 'surface-hook.ts'
 
 /**
  * A real file with the helper script's source. A compiled Runner embeds an extensionless copy (see

@@ -1,5 +1,6 @@
 import * as Schema from 'effect/Schema'
 import { ActorType, Id, Timestamp } from './common'
+import { DeployTargetName } from './deploy'
 
 /** A Secret's name, which a Loop reads through Effect `Config`. */
 export const SecretName = Schema.String.check(
@@ -117,6 +118,11 @@ export const secretReferencesIn = (text: string) => [
   )
 ]
 
+/** A repository's Deploy Target, whose approved deploys on the target's own Runners alone get the Secrets set for it. */
+export const SecretDeployTarget = Schema.Struct({ repoBindingId: Id, target: DeployTargetName })
+
+export type SecretDeployTarget = (typeof SecretDeployTarget)['Type']
+
 /** A Secret as anyone may see it: never its value. */
 export const SecretSummary = Schema.Struct({
   name: SecretName,
@@ -124,6 +130,8 @@ export const SecretSummary = Schema.Struct({
   teamId: Schema.optionalKey(Id),
   /** Where a Step's reference to it may be swapped for its value; with none, no Step may take it. */
   hosts: SecretHosts,
+  /** The Deploy Target it is for; no Step, check or other deploy gets it. */
+  deployTarget: Schema.optionalKey(SecretDeployTarget),
   setByActorType: ActorType,
   setByActorId: Schema.String,
   setAt: Timestamp
@@ -140,17 +148,39 @@ export const SecretList = Schema.Struct({ items: Schema.Array(SecretSummary) })
 export type SecretList = (typeof SecretList)['Type']
 
 export const secretSetRefused =
-  'A Secret takes a value of 1 to 65536 characters, an optional teamId, and up to 32 hosts such as api.github.com, *.example.com or example.com:8443'
+  'A Secret takes a value of 1 to 65536 characters, an optional teamId, up to 32 hosts such as api.github.com, *.example.com or example.com:8443, and in place of hosts an optional deployTarget of a repoBindingId and a target'
 
 /** Sets a Secret for the Workspace, or for one of its Teams; a refusal never quotes the value. */
 export const SecretSet = Schema.Struct({
   value: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(65_536)),
   teamId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
-  hosts: Schema.optionalKey(SecretHosts)
-})
+  hosts: Schema.optionalKey(SecretHosts),
+  deployTarget: Schema.optionalKey(SecretDeployTarget)
+}).check(
+  Schema.makeFilter(secret =>
+    secret.deployTarget === undefined || secret.hosts === undefined
+      ? undefined
+      : 'A Secret for a Deploy Target takes no hosts'
+  )
+)
 
 export type SecretSet = (typeof SecretSet)['Type']
 
 export const SecretScopeQuery = Schema.Struct({ teamId: Schema.optionalKey(Id) })
 
 export type SecretScopeQuery = (typeof SecretScopeQuery)['Type']
+
+/** Which of the Secrets of one name: a Deploy Target's takes both its repository and the target. */
+export const SecretRefQuery = Schema.Struct({
+  teamId: Schema.optionalKey(Id),
+  repoBindingId: Schema.optionalKey(Id),
+  deployTarget: Schema.optionalKey(DeployTargetName)
+}).check(
+  Schema.makeFilter(query =>
+    (query.repoBindingId === undefined) === (query.deployTarget === undefined)
+      ? undefined
+      : 'A Secret for a Deploy Target is named by repoBindingId and deployTarget together'
+  )
+)
+
+export type SecretRefQuery = (typeof SecretRefQuery)['Type']

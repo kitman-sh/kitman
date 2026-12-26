@@ -3,6 +3,7 @@ import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
 import { fileURLToPath } from 'node:url'
+import { settleCheckout } from './checkout-git'
 import { runCommand } from './command'
 import { readSurfaces } from './repository-profile'
 
@@ -63,6 +64,7 @@ export const surfaceForge = (
     const origin = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-surface-origin-' })
 
     yield* git(seed, 'init', '--quiet', '--initial-branch', 'main')
+    yield* settleCheckout(seed)
     yield* surfaceRepository(seed, profile, files.base)
     yield* git(seed, 'add', '--all', '--force')
     yield* git(seed, 'commit', '--quiet', '-m', 'base')

@@ -14,6 +14,7 @@ import * as Effect from 'effect/Effect'
 import { Elysia } from 'elysia'
 import type { ActorContext } from '../auth/actor-context'
 import { HttpError } from '../http-error'
+import type { ClientOf } from '../infra/client-address'
 import { fixedWindowLimit } from '../infra/fixed-window-limit'
 import type { RunEffect } from '../plugins/effect'
 import { PairingService } from '../services/pairing.service'
@@ -45,20 +46,6 @@ const reportAttempts = fixedWindowLimit(CodeWindowMs)
 
 const tooManyAttempts = () => new HttpError(429, 'rate_limited', 'Too many Pairing Code attempts; wait a minute')
 
-/** Prefer Cloudflare's edge header when present; otherwise use the last `X-Forwarded-For` hop added by our proxy. */
-export function clientOf(
-  request: Request,
-  server: { requestIP: (request: Request) => { address: string } | null } | null
-) {
-  const cfConnectingIp = request.headers.get('cf-connecting-ip')?.trim()
-
-  if (cfConnectingIp) return cfConnectingIp
-
-  const forwarded = request.headers.get('x-forwarded-for')?.split(',').at(-1)?.trim()
-
-  return forwarded || server?.requestIP(request)?.address || 'unknown'
-}
-
 export const PairingRoutes = new Elysia({ tags: ['Pairing'] })
   .post(
     '/workspaces/:workspaceId/pairing-codes',
@@ -89,28 +76,29 @@ export const PairingRoutes = new Elysia({ tags: ['Pairing'] })
   )
 
 /** These are unauthenticated: the Pairing Code is the credential. */
-export const PairingPublicRoutes = new Elysia({ tags: ['Pairing'] })
-  .post(
-    '/pairing-codes/redeem',
-    ({ body, request, server, ...context }) => {
-      const { run } = parsePublic(routeContextCandidates(context).run)
+export const createPairingPublicRoutes = (clientOf: ClientOf) =>
+  new Elysia({ tags: ['Pairing'] })
+    .post(
+      '/pairing-codes/redeem',
+      ({ body, request, server, ...context }) => {
+        const { run } = parsePublic(routeContextCandidates(context).run)
 
-      if (!redeemAttempts(clientOf(request, server), wallClockMillis(), CodeAttemptsPerWindow))
-        return run(Effect.fail(tooManyAttempts()))
+        if (!redeemAttempts(clientOf(request, server), wallClockMillis(), CodeAttemptsPerWindow))
+          return run(Effect.fail(tooManyAttempts()))
 
-      return run(Effect.flatMap(PairingService, service => service.redeem(body)))
-    },
-    { body: standard(PairingRedeem), response: { 200: standardResponse(PairingRedemption) } }
-  )
-  .post(
-    '/pairing-codes/report',
-    ({ body, request, server, ...context }) => {
-      const { run } = parsePublic(routeContextCandidates(context).run)
+        return run(Effect.flatMap(PairingService, service => service.redeem(body)))
+      },
+      { body: standard(PairingRedeem), response: { 200: standardResponse(PairingRedemption) } }
+    )
+    .post(
+      '/pairing-codes/report',
+      ({ body, request, server, ...context }) => {
+        const { run } = parsePublic(routeContextCandidates(context).run)
 
-      if (!reportAttempts(clientOf(request, server), wallClockMillis(), CodeAttemptsPerWindow))
-        return run(Effect.fail(tooManyAttempts()))
+        if (!reportAttempts(clientOf(request, server), wallClockMillis(), CodeAttemptsPerWindow))
+          return run(Effect.fail(tooManyAttempts()))
 
-      return run(Effect.flatMap(PairingService, service => service.report(body)))
-    },
-    { body: standard(PairingReport), response: { 200: standardResponse(PairingProgress) } }
-  )
+        return run(Effect.flatMap(PairingService, service => service.report(body)))
+      },
+      { body: standard(PairingReport), response: { 200: standardResponse(PairingProgress) } }
+    )

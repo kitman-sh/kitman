@@ -1,4 +1,11 @@
-import type { ForgeAccessPurpose, RepoTokenPurpose } from '@kitman/core'
+import {
+  enteredTokenNeeds,
+  type ForgeAccessPurpose,
+  gitlabPermissionLabels,
+  gitlabTokenReadsItself,
+  gitlabTransferPermissions,
+  type RepoTokenPurpose
+} from '@kitman/core'
 import { parseDate, toDate } from '@kitman/core/time'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -8,31 +15,6 @@ import { tokenRequestFailure } from './errors'
 
 /** The first GitLab whose fine-grained tokens reach git transfers. */
 const firstVersion = { major: 19, minor: 2 }
-
-const permissions = { fetch: 'download_code', push: 'push_code' } as const satisfies Record<ForgeAccessPurpose, string>
-
-/** What a token a person enters must hold, for each purpose. */
-const enteredTokenNeeds = {
-  fetch: { permissions: [permissions.fetch], scope: 'read_repository' },
-  push: { permissions: [permissions.push], scope: 'write_repository' },
-  // Older GitLab limits no token to what an agent may do.
-  agent: {
-    permissions: ['read_project', permissions.fetch, 'read_merge_request', 'create_work_item'],
-    scope: undefined
-  }
-} as const satisfies Record<RepoTokenPurpose, { permissions: readonly string[]; scope: string | undefined }>
-
-/** The one permission on its person's account a token needs, for GitLab to tell it what it may do. */
-const readsItself = 'read_personal_access_token'
-
-/** Each permission as GitLab's token page names it. */
-const permissionLabels = {
-  download_code: 'Code: Download',
-  push_code: 'Code: Push',
-  read_project: 'Project: Read',
-  read_merge_request: 'Merge Request: Read',
-  create_work_item: 'Work Item: Create'
-} as const
 
 const dayMs = 86_400_000
 
@@ -91,6 +73,12 @@ export interface ProjectTokenInput {
   readonly purposes: readonly ForgeAccessPurpose[]
   readonly expiresOn: string
 }
+
+/**
+ * `gone` is revoked, expired or deleted. `refused` means GitLab would not say, as after a reconnect as another account:
+ * the token may still work.
+ */
+export type ProjectTokenState = 'active' | 'gone' | 'refused'
 
 /** GitLab ends a token at midnight UTC of a day it names, tomorrow at the soonest. */
 export const tokenExpiry = (now: Date) => {
@@ -166,7 +154,7 @@ export const gitlabProjectTokens = (provider: ForgeProvider) => {
     make: ({ name, repository, purposes, expiresOn }: ProjectTokenInput) =>
       Effect.gen(function* () {
         const project = yield* projectOf(repository)
-        const asked = purposes.map(purpose => permissions[purpose])
+        const asked = purposes.map(purpose => gitlabTransferPermissions[purpose])
 
         const made = yield* read(MadeToken, 'GitLab token request', () =>
           provider.request<unknown>('POST', '/user/personal_access_tokens', {
@@ -195,20 +183,21 @@ export const gitlabProjectTokens = (provider: ForgeProvider) => {
 
         return { id, token: made.token }
       }),
-    /**
-     * Whether the token is still good to give out: not once it is revoked, has expired or is gone, or when GitLab
-     * refuses to say, as after a reconnect as another account. Fails when GitLab cannot answer.
-     */
-    usable: (id: string) =>
+    /** What GitLab says of the token; fails when GitLab cannot answer. */
+    state: (id: string) =>
       read(TokenState, 'GitLab token check', () =>
         provider
           .request<unknown>('GET', `/personal_access_tokens/${encodeURIComponent(id)}`)
           .catch((cause: unknown) =>
-            cause instanceof ForgeApiError && cause.status < 500 && cause.status !== 429
-              ? { data: { active: false } }
-              : Promise.reject(cause)
+            cause instanceof ForgeApiError && cause.status === 404 ? { data: { active: false } } : Promise.reject(cause)
           )
-      ).pipe(Effect.map(({ active }) => active)),
+      ).pipe(
+        Effect.map(({ active }): ProjectTokenState => (active ? 'active' : 'gone')),
+        Effect.catchIf(
+          error => error instanceof BadRequestError,
+          () => Effect.succeed<ProjectTokenState>('refused')
+        )
+      ),
     /** Revokes the token, or finds that GitLab no longer has it. */
     revoke
   }
@@ -320,7 +309,7 @@ export const checkEnteredToken = (
 
     const onAccount = (scopes ?? [])
       .flatMap(scope => (scope.access === 'user' ? scope.permissions : []))
-      .filter(permission => permission !== readsItself)
+      .filter(permission => permission !== gitlabTokenReadsItself.permission)
 
     // Some of these make further tokens, which reach whatever the person does.
     if (onAccount.length > 0)
@@ -338,7 +327,7 @@ export const checkEnteredToken = (
 
     if (missing.length > 0)
       return yield* new BadRequestError(
-        `This token lacks ${missing.map(permission => permissionLabels[permission]).join(', ')}. A token for ${purpose} needs it on ${fullName}`
+        `This token lacks ${missing.map(permission => gitlabPermissionLabels[permission]).join(', ')}. A token for ${purpose} needs it on ${fullName}`
       )
 
     return { expiresAt }

@@ -31,13 +31,13 @@ watchEffect(() => root.value?.$el.querySelector('[role="tablist"]')?.setAttribut
 
 <template>
   <nav v-if="props.links" :aria-label="props.label" class="w-full min-w-0">
-    <div class="flex w-full overflow-x-auto border-b border-default p-1">
+    <div class="kitman-tabs">
       <NuxtLink
         v-for="link in props.links"
         :key="link.to"
         :to="link.to"
         :aria-current="link.active ? 'page' : undefined"
-        class="relative inline-flex min-w-0 shrink-0 items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium text-muted outline-primary/25 transition-colors after:absolute after:inset-x-0 after:-bottom-1 after:h-px after:rounded-full hover:text-default focus-visible:outline-3 aria-[current=page]:text-primary aria-[current=page]:after:bg-primary"
+        class="kitman-tab"
       >
         {{ link.label }}
       </NuxtLink>
@@ -51,7 +51,7 @@ watchEffect(() => root.value?.$el.querySelector('[role="tablist"]')?.setAttribut
     :content="props.content"
     variant="link"
     size="md"
-    :ui="{ list: 'overflow-x-auto', trigger: 'shrink-0', label: 'overflow-visible text-clip' }"
+    :ui="{ list: 'kitman-tabs border-0', indicator: 'hidden', trigger: 'kitman-tab shrink-0', label: 'overflow-visible text-clip' }"
     class="w-full min-w-0"
   >
     <template v-for="(_, name) in $slots" #[name]="slotProps">

@@ -37,10 +37,14 @@ const label = {
   cpuMillis: 'kitman.cpu-millis'
 } as const
 
+const Mount = Schema.Struct({ source: Schema.String, target: Schema.TemplateLiteral(['/', Schema.String]) })
+
 const Machine = Schema.Struct({
   name: Schema.String,
   state: Schema.String,
   labels: Schema.Record(Schema.String, Schema.String),
+  mounts: Schema.optionalKey(Schema.Array(Mount)),
+  allowedHosts: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String))),
   workloadError: Schema.optionalKey(Schema.NullOr(Schema.String))
 })
 
@@ -73,6 +77,35 @@ const awaitReady = {
   env: {}
 } as const
 
+/**
+ * A VM's network with every way out closed: smolvm looks no name up for it, not even a listed one, and drops its UDP.
+ * Egress is added as a later rule, which can open TCP alone.
+ */
+export const closedNetwork = {
+  allowedCidrs: [],
+  allowedHosts: [],
+  egressRules: [{ transport: 'udp', action: 'deny' }]
+} as const
+
+/** As smolvm lists a name: without the `=` it would allow every subdomain too. */
+const allowedHost = (host: string) => (host.startsWith('*.') ? host : `=${host}`)
+
+/**
+ * Sends name lookups to smolvm, which answers those of `allowedHosts`: Kitman's own image has a resolver that gives
+ * every name one placeholder address.
+ */
+const resolveAllowedHosts = {
+  command: [
+    'sh',
+    '-c',
+    `gateway=$(ip route show default | sed -n 's/^default via \\([^ ]*\\).*/\\1/p')
+[ -n "$gateway" ] || { echo 'the VM has no gateway to look names up at' >&2; exit 1; }
+rm -f /etc/resolv.conf && echo "nameserver $gateway" >/etc/resolv.conf`
+  ],
+  env: {},
+  user: '0'
+} as const
+
 /** Starting an Environment pulls its image first, and a file may be large. */
 const slow: Duration.Input = '30 minutes'
 
@@ -98,7 +131,7 @@ const environmentState = (state: string): EnvironmentState => {
 const isKind = Schema.is(EnvironmentKind)
 
 /** The Environment a machine is, or undefined for one Kitman did not make. */
-const environmentOf = ({ name, state, labels }: Machine): Environment | undefined => {
+const environmentOf = ({ name, state, labels, mounts = [] }: Machine): Environment | undefined => {
   const runnerId = labels[label.runner]
   const kind = labels[label.kind]
   const runId = labels[label.run]
@@ -106,7 +139,13 @@ const environmentOf = ({ name, state, labels }: Machine): Environment | undefine
   const repoBindingId = labels[label.repoBinding]
 
   if (runnerId === undefined || !isKind(kind)) return undefined
-  const own = { id: name, runnerId, state: environmentState(state) }
+
+  const own = {
+    id: name,
+    runnerId,
+    state: environmentState(state),
+    ...(mounts.length === 0 ? undefined : { mounts })
+  }
 
   if (kind === 'other')
     return {
@@ -196,7 +235,11 @@ const engineOver = (socket: string): EngineValue => {
   const execute = (
     environment: string,
     operation: string,
-    given: { readonly command: readonly string[]; readonly env: Readonly<Record<string, string>> }
+    given: {
+      readonly command: readonly string[]
+      readonly env: Readonly<Record<string, string>>
+      readonly user?: string
+    }
   ) =>
     Effect.gen(function* () {
       const answer = yield* ask(environment, operation, {
@@ -301,9 +344,12 @@ const engineOver = (socket: string): EngineValue => {
             memoryMb: spec.memory * 1024,
             // smolvm's default backend breaks Docker's own networks.
             networkBackend: 'virtio-net',
-            allowedCidrs: [],
+            ...closedNetwork,
+            allowedHosts: (spec.hosts ?? []).map(allowedHost),
             // Docker cannot use overlayfs on the VM's root, which is one.
             diskVolumes: ['/var/lib/docker'],
+            mounts: (spec.mounts ?? []).map(({ source, target }) => ({ source, target, readonly: true })),
+            env: spec.env ?? {},
             labels: present({ [label.runner]: spec.runnerId, ...workLabels(spec.work) })
           })
         },
@@ -313,7 +359,13 @@ const engineOver = (socket: string): EngineValue => {
       // The name is new, so a conflict is with this very request, made before its answer was lost.
       if (!succeeded(answer) && answer.status !== 409) return yield* refusal(operation, answer)
 
-      return { id, runnerId: spec.runnerId, work: spec.work, state: 'created' } satisfies Environment
+      return {
+        id,
+        runnerId: spec.runnerId,
+        work: spec.work,
+        state: 'created',
+        ...(spec.mounts === undefined || spec.mounts.length === 0 ? undefined : { mounts: spec.mounts })
+      } satisfies Environment
     })
 
   return {
@@ -322,7 +374,7 @@ const engineOver = (socket: string): EngineValue => {
       Effect.gen(function* () {
         const operation = 'start an Environment'
 
-        const { workloadError } = yield* decoded(
+        const { workloadError, allowedHosts } = yield* decoded(
           Machine,
           operation,
           yield* ask(
@@ -337,6 +389,8 @@ const engineOver = (socket: string): EngineValue => {
           return yield* new EngineRefused({ operation, reason: `its image did not start: ${workloadError}` })
 
         yield* execute(environment, operation, awaitReady)
+
+        if ((allowedHosts ?? []).length > 0) yield* execute(environment, operation, resolveAllowedHosts)
       }),
     pause: environment =>
       Effect.gen(function* () {

@@ -333,6 +333,26 @@ describe('KitmanClient', () => {
           method: 'DELETE'
         },
         {
+          name: 'setSecret',
+          call: client =>
+            client.setSecret('ws_1', 'NPM_TOKEN', {
+              value: 'npm_secret',
+              deployTarget: { repoBindingId: 'repo-1', target: 'npm' }
+            }),
+          response: { name: 'NPM_TOKEN' },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/secrets/NPM_TOKEN',
+          method: 'PUT',
+          body: { value: 'npm_secret', deployTarget: { repoBindingId: 'repo-1', target: 'npm' } }
+        },
+        {
+          name: 'deleteSecret',
+          call: client =>
+            client.deleteSecret('ws_1', 'NPM_TOKEN', { deployTarget: { repoBindingId: 'repo-1', target: 'npm' } }),
+          response: { removed: 'NPM_TOKEN' },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/secrets/NPM_TOKEN?repoBindingId=repo-1&deployTarget=npm',
+          method: 'DELETE'
+        },
+        {
           name: 'listNetworkHosts',
           call: client => client.listNetworkHosts('ws_1', { teamId: 'team-1' }),
           response: { items: [] },
@@ -1329,7 +1349,7 @@ describe('KitmanClient', () => {
         scopeId: 'team-1',
         content: 'Use team vocabulary.'
       })
-    ).toEqualTypeOf<Promise<Memory>>()
+    ).toEqualTypeOf<Promise<Memory | { readonly status: 'already_proposed' }>>()
     expectTypeOf(client.approveMemory('memory-1')).toEqualTypeOf<Promise<{ readonly memory: Memory }>>()
   })
 

@@ -51,6 +51,7 @@ import {
   RunnerRemoveResult,
   ControlCommandList
 } from '@kitman/core'
+import { TeamReader } from '@kitman/db/team-reader'
 import * as Effect from 'effect/Effect'
 import { Elysia } from 'elysia'
 import type { ActorContext } from '../auth/actor-context'
@@ -66,6 +67,9 @@ type RunnerRouteContext = {
 }
 
 const parseRunnerRouteContext = createAuthenticatedRouteContextParser<RunnerRouteContext>()
+
+/** The Runner protocol is Kitman's own work, as over the socket: the Runner's grants, which the service checks, bound it. */
+const asProtocol = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.provideService(effect, TeamReader, undefined)
 
 export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
   .use(
@@ -247,14 +251,16 @@ export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
       const { actor, run } = parseRunnerRouteContext(actorCandidate, runCandidate)
 
       return run(
-        Effect.gen(function* () {
-          const service = yield* RunnerService
+        asProtocol(
+          Effect.gen(function* () {
+            const service = yield* RunnerService
 
-          if (service.heartbeatWorkUnit === undefined)
-            return yield* new InternalError({ message: 'Work Unit heartbeats are not available' })
+            if (service.heartbeatWorkUnit === undefined)
+              return yield* new InternalError({ message: 'Work Unit heartbeats are not available' })
 
-          return yield* service.heartbeatWorkUnit(actor, params.runnerId, body)
-        })
+            return yield* service.heartbeatWorkUnit(actor, params.runnerId, body)
+          })
+        )
       )
     },
     {
@@ -270,14 +276,16 @@ export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
       const { actor, run } = parseRunnerRouteContext(actorCandidate, runCandidate)
 
       return run(
-        Effect.gen(function* () {
-          const service = yield* RunnerService
+        asProtocol(
+          Effect.gen(function* () {
+            const service = yield* RunnerService
 
-          if (service.completeWorkUnit === undefined)
-            return yield* new InternalError({ message: 'Work Unit completion is not available' })
+            if (service.completeWorkUnit === undefined)
+              return yield* new InternalError({ message: 'Work Unit completion is not available' })
 
-          return yield* service.completeWorkUnit(actor, params.runnerId, body)
-        })
+            return yield* service.completeWorkUnit(actor, params.runnerId, body)
+          })
+        )
       )
     },
     {
@@ -293,14 +301,16 @@ export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
       const { actor, run } = parseRunnerRouteContext(actorCandidate, runCandidate)
 
       return run(
-        Effect.gen(function* () {
-          const service = yield* RunnerService
+        asProtocol(
+          Effect.gen(function* () {
+            const service = yield* RunnerService
 
-          if (service.releaseWorkUnit === undefined)
-            return yield* new InternalError({ message: 'Work Unit release is not available' })
+            if (service.releaseWorkUnit === undefined)
+              return yield* new InternalError({ message: 'Work Unit release is not available' })
 
-          return yield* service.releaseWorkUnit(actor, params.runnerId, body)
-        })
+            return yield* service.releaseWorkUnit(actor, params.runnerId, body)
+          })
+        )
       )
     },
     {
@@ -819,14 +829,16 @@ export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
       const { actor, run } = parseRunnerRouteContext(actorCandidate, runCandidate)
 
       return run(
-        Effect.gen(function* () {
-          const service = yield* RunnerService
+        asProtocol(
+          Effect.gen(function* () {
+            const service = yield* RunnerService
 
-          if (service.claimWorkUnit === undefined)
-            return yield* new InternalError({ message: 'Work Unit claiming is not available' })
+            if (service.claimWorkUnit === undefined)
+              return yield* new InternalError({ message: 'Work Unit claiming is not available' })
 
-          return yield* service.claimWorkUnit(actor, params.runnerId, body)
-        })
+            return yield* service.claimWorkUnit(actor, params.runnerId, body)
+          })
+        )
       )
     },
     {
@@ -851,7 +863,8 @@ export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
           return yield* service.heartbeat(actor, params.runnerId, body, {
             protocolOutdated: outdatedClientProtocol(sent) !== undefined,
             beforeVm: !sandboxes.includes('vm'),
-            beforeRoom: !settings.includes('memoryGib')
+            beforeRoom: !settings.includes('memoryGib'),
+            beforePreviousHarnesses: !settings.includes('previousHarnesses')
           })
         })
       )

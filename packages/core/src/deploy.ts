@@ -70,6 +70,8 @@ export const Deploy = Schema.Struct({
   tag: Schema.String,
   /** The commit deployed; absent when neither the deploy nor a Release of its tag named one. */
   revision: Schema.optionalKey(Schema.String),
+  /** The released tag that supplied the deploy script, on a target that names Runners; absent for any other. */
+  scriptTag: Schema.optionalKey(Schema.String),
   status: DeployStatus,
   detail: Schema.optionalKey(Schema.String),
   source: DeploySource,
@@ -95,10 +97,17 @@ export const DeployTargetRunning = Schema.Struct({
 
 export type DeployTargetRunning = typeof DeployTargetRunning.Type
 
+/** A Runner a Deploy Target names; its name is its id once Kitman no longer has the Runner. */
+export const DeployTargetRunner = Schema.Struct({ id: Schema.String, name: Schema.String })
+
+export type DeployTargetRunner = typeof DeployTargetRunner.Type
+
 export const DeployTargetState = Schema.Struct({
   target: Schema.String,
   /** Whether the repository's ordered list names it. */
   listed: Schema.Boolean,
+  /** The only Runners that deploy to it; absent when it names none, where its Run's requester's personal Runner does. */
+  runners: Schema.optionalKey(Schema.Array(DeployTargetRunner)),
   /** Absent until a Deploy left it running a tag Kitman knows. */
   running: Schema.optionalKey(DeployTargetRunning),
   /** Its latest Deploy, whatever its status. */
@@ -113,7 +122,7 @@ export const orderedDeployTargets = (order: readonly string[], named: readonly s
   ...named.filter(target => !order.includes(target)).sort()
 ]
 
-/** A repository's Deploy Targets: those it lists, in its order, then any others a Deploy named, by name. */
+/** A repository's Deploy Targets: those it lists, in its order, then any others with a Deploy or Runners, by name. */
 export const DeployTargets = Schema.Struct({
   repoBindingId: Schema.String,
   repository: Schema.String,
@@ -129,3 +138,13 @@ export const DeployTargetsUpdate = Schema.Struct({
 })
 
 export type DeployTargetsUpdate = typeof DeployTargetsUpdate.Type
+
+/** The Runners a Deploy Target names from now on, by id; with none, it deploys as one that never named any. */
+export const DeployTargetRunnersUpdate = Schema.Struct({
+  target: DeployTargetName,
+  runners: Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(160))).check(
+    Schema.isMaxLength(20)
+  )
+})
+
+export type DeployTargetRunnersUpdate = typeof DeployTargetRunnersUpdate.Type

@@ -9,7 +9,7 @@ import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { runCommand, runScript, ScriptError } from './script'
 
 type Suite = {
-  /** One command of `test:suites`. */
+  /** One command of `test:suites`, or of the `test:rest` it runs. */
   readonly run: string
   /** Files its tests use without importing them: a change to one runs the suite whole. */
   readonly reads: readonly string[]
@@ -36,7 +36,14 @@ export const suites: readonly Suite[] = [
   { run: 'bun run --filter @kitman/npm-release test', reads: ['packages/npm-release/**', 'kits/*/kitman.config.ts'] },
   {
     run: 'bun run --filter @kitman/loop-docs test',
-    reads: ['docs/loops/**', 'apps/web/content/docs/**', 'kits/**', 'packages/loop-docs/**', 'packages/sdk/src/loop/**']
+    reads: [
+      'docs/loops/**',
+      'apps/web/content/docs/**',
+      'kits/**',
+      'packages/loop-docs/**',
+      'packages/sdk/README.md',
+      'packages/sdk/src/loop/**'
+    ]
   },
   { run: 'bun run --filter @kitman/api test:bun', reads: [] },
   { run: 'bun run test:lint-code', reads: ['scripts/lint-*.ts', 'scripts/*thread*.ts', '.oxlintrc.json'] },
@@ -61,7 +68,9 @@ export const suites: readonly Suite[] = [
       'scripts/environment-suite-fixture.test.ts',
       'packages/agent-runtime/src/environment/*'
     ]
-  }
+  },
+  { run: 'bun run test:measure-large-repository', reads: [] },
+  { run: 'bun run test:project-type-hosts', reads: ['docs/research/environments/project-types{.md,/*.json}'] }
 ]
 
 /** Files that change how every test runs, which no test imports. */

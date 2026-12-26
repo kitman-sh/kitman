@@ -18,6 +18,7 @@ import type * as Duration from 'effect/Duration'
 import { deployTargetOrder } from './deploy-target-order'
 import { defineStep } from './host-step'
 import { stepName, waitFor } from './steps'
+import { testPages } from './test-pages'
 import {
   ChildRunsStep,
   PauseChildStep,
@@ -40,7 +41,9 @@ import {
   WithdrawMissionProposalStep
 } from './pm-proposals'
 import { PmConversationGroundsStep } from './pm-conversation'
-import { DiagnosisGroundsStep, NarrowTaskStep, StopIdleRunStep } from './pm-nonconvergence'
+import { DiagnosisGroundsStep, NarrowTaskStep, ProposeLessonStep, StopIdleRunStep } from './pm-nonconvergence'
+import { MissionHealth, MissionStandingStep, MissionWorkStep } from './mission-standing'
+import { MoveTargetDateStep } from './target-date'
 import {
   BlockOnFeedbackStep,
   ConfirmKitmanBugStep,
@@ -87,13 +90,39 @@ export {
 } from './pm-conversation'
 
 export {
+  MissionHealth,
+  missionStanding,
+  MissionStanding,
+  MissionStandingStep,
+  missionWork,
+  MissionWork,
+  MissionWorkStep,
+  MissionWorkTask
+} from './mission-standing'
+
+export {
+  moveTargetDate,
+  moveTargetDateOption,
+  MoveTargetDateRequest,
+  MoveTargetDateStep,
+  TargetDateMove,
+  TargetDateMoved,
+  TargetDateNotMoved
+} from './target-date'
+
+export {
   diagnosisGrounds,
   DiagnosisGrounds,
   DiagnosisGroundsStep,
   IdleRunStop,
+  Lesson,
+  LessonProposed,
   narrowTask,
   NarrowTaskRequest,
   NarrowTaskStep,
+  proposeLesson,
+  ProposeLessonRequest,
+  ProposeLessonStep,
   PurposedRun,
   stopIdleRun,
   StopIdleRunStep,
@@ -180,6 +209,23 @@ export const RunFile = Schema.Struct({ runFile: Schema.String }).pipe(
 )
 
 export type RunFile = typeof RunFile.Type
+
+export const PageSectionsRequest = Schema.Struct({ file: RunFile })
+
+/**
+ * The ids of a page's `section` elements in document order, repeats kept, and of those with `data-changed` on
+ * themselves or anything inside; a section with no id is left out. A file that is not HTML is no page.
+ */
+export const PageSections = Schema.Union([
+  Schema.Struct({
+    page: Schema.Literal(true),
+    ids: Schema.Array(Schema.String),
+    changed: Schema.Array(Schema.String)
+  }),
+  Schema.Struct({ page: Schema.Literal(false) })
+])
+
+export type PageSections = typeof PageSections.Type
 
 /** A file the program wrote, by its path from the program's working directory. */
 export const FileRequest = Schema.Struct({ path: Schema.String, caption: Schema.optional(Schema.String) })
@@ -806,8 +852,6 @@ export const ProposeResult = Schema.Struct({
   task: Schema.optionalKey(Schema.Struct({ id: Schema.String, active: Schema.Boolean }))
 })
 
-const Health = Schema.Literals(['on_track', 'at_risk', 'off_track'])
-
 export const ProjectActivityRequest = Schema.Struct({ missionId: Schema.String })
 
 /**
@@ -817,7 +861,7 @@ export const ProjectActivityRequest = Schema.Struct({ missionId: Schema.String }
 export const ProjectActivityResult = Schema.Struct({
   mission: Schema.Struct({ id: Schema.String, name: Schema.String }),
   /** The latest Update's health; left out while the Mission has none. */
-  health: Schema.optional(Health),
+  health: Schema.optional(MissionHealth),
   /** When the latest Update was posted; left out while there is none. */
   since: Schema.optional(Schema.String),
   runs: Schema.Array(
@@ -843,17 +887,19 @@ export type ProjectActivityResult = typeof ProjectActivityResult.Type
 /**
  * A draft Mission Update for the first of the Mission's lead, its Vision's owner and the person the Run acts for who
  * can see it. The Step's name keys it: called again under that name it is the same draft, posted or not; under a new
- * name it replaces the Run's unposted draft.
+ * name it replaces the Run's unposted draft. With `draftKey`, which only the Mission's PM Run or pm-mission Child Run may
+ * give, that key keys it in place of the Run and the Step, so a PM Run started later finds the same draft.
  */
 export const DraftUpdateRequest = Schema.Struct({
   missionId: Schema.String,
-  health: Health,
+  health: MissionHealth,
   note: Schema.String,
   writtenFrom: Schema.Struct({
     runs: Schema.Int,
     taskChanges: Schema.Int,
     since: Schema.optional(Schema.String)
-  })
+  }),
+  draftKey: Schema.optionalKey(Schema.String)
 })
 
 export type DraftUpdateRequest = typeof DraftUpdateRequest.Type
@@ -1097,6 +1143,24 @@ export const FileStep = defineStep({
         kept.add(step)
 
         return { id: `file-${step}` }
+      })
+  }
+})
+
+export const PageSectionsStep = defineStep({
+  id: 'pageSections',
+  kind: 'page_sections',
+  capability: undefined,
+  request: PageSectionsRequest,
+  result: PageSections,
+  doubleEachRun: shared => {
+    const pages = shared(testPages)
+
+    return ({ file: { id } }) =>
+      Effect.sync(() => {
+        const page = pages.get(id)
+
+        return page === undefined ? { page: false } : { page: true, ids: [...page.ids], changed: [...page.changed] }
       })
   }
 })
@@ -2100,7 +2164,9 @@ export const FailureStandingRequest = Schema.Struct({
   failedAt: Schema.String,
   missionId: Schema.String,
   /** The Step the calling Run asks about it under: once it has asked, the failure stays needed, so the answer is carried out. */
-  askedAs: Schema.optionalKey(Schema.String)
+  askedAs: Schema.optionalKey(Schema.String),
+  /** The `action` Steps the calling Run journals once it dealt with it: once it took one, also on the Loop version before, the failure stays needed, so a replay contradicts none. */
+  actedAs: Schema.optionalKey(Schema.Array(Schema.String))
 })
 
 /**
@@ -2173,6 +2239,7 @@ export const hostSteps = [
   WriteBackStep,
   ArtifactStep,
   FileStep,
+  PageSectionsStep,
   NoteStep,
   CommentStep,
   CreateTasksStep,
@@ -2214,6 +2281,9 @@ export const hostSteps = [
   ReadEventsStep,
   ListMissionsStep,
   GetMissionStep,
+  MissionStandingStep,
+  MissionWorkStep,
+  MoveTargetDateStep,
   RecoverRunStep,
   ClaimMissionPmStep,
   ReleaseMissionPmStep,
@@ -2237,6 +2307,7 @@ export const hostSteps = [
   DiagnosisGroundsStep,
   NarrowTaskStep,
   StopIdleRunStep,
+  ProposeLessonStep,
   FileKitmanBugStep,
   SendKitmanBugStep,
   ConfirmKitmanBugStep,
@@ -2300,6 +2371,12 @@ export const artifact = ArtifactStep.step
  * File it kept.
  */
 export const file = FileStep.step
+
+/**
+ * Reads which sections an HTML Run File of this Run or a Run below it has, and which of them are marked as changed.
+ * Fails for another Run's file, or one no longer available.
+ */
+export const pageSections = PageSectionsStep.step
 
 /** Adds an entry to the thread of the Run's Task. */
 export const note = NoteStep.step
@@ -2600,9 +2677,11 @@ export const missionCatchUp = (name: string, missionId: string) => MissionCatchU
 
 /**
  * Whether a failed or partial Run of the Mission still needs its PM, read when the Step runs: always once the calling
- * Run asked about it under `askedAs`; otherwise not when its Task is Done or canceled, a later Run of its Loop on its
- * Task, or any on its ChangeRequest, is running or succeeded, or it failed before the calling Run moved to the Loop
- * version it runs. A Mission, or a Run the Delivery Owner may not see or of another Mission, fails with `not_found`.
+ * Run asked about it under `askedAs`, or journaled an `action` named in `actedAs`; otherwise not when its Task is Done
+ * or canceled, a later Run of its Loop on its Task, or any on its ChangeRequest, is running or succeeded, or it failed
+ * before the calling Run moved to the Loop version it runs. A Mission or a Run the Delivery Owner may not see, or a Run
+ * whose Task is in another Mission, fails with `not_found`; once that Task is Done or canceled, the Run is answered as
+ * `task_done` or `task_canceled` instead.
  */
 export const failureStanding = (name: string, failure: typeof FailureStandingRequest.Type) =>
   FailureStandingStep.step(name, failure)

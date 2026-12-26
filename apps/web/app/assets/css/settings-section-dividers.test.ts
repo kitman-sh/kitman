@@ -218,18 +218,15 @@ const styledEndings = {
   'wrapped list': { markup: `<div>${list}</div>`, closing: wrapped },
   'wrapped empty': { markup: `<div>${empty}</div>`, closing: wrapped },
   'resource ledger': { markup: ledger, closing: direct },
-  'wrapped resource ledger': { markup: `<div>${ledger}</div>`, closing: wrapped },
-  'storage cards': {
-    markup:
-      '<div class="kitman-storage"><section class="kitman-storage-card"><h3>Usage</h3></section><section class="kitman-storage-card"><h3>Limits</h3></section></div>',
-    closing: wrapped
-  }
+  'wrapped resource ledger': { markup: `<div>${ledger}</div>`, closing: wrapped }
 } satisfies Record<string, { markup: string; closing: string }>
 
-// Endings whose closing line is Nuxt UI's outline ring, outside these stylesheets.
+// Endings closed by something other than a line: Nuxt UI's outline ring, or a card's own fill.
 const componentEndings = {
   'connections empty state':
-    '<div data-slot="root" class="kitman-settings-empty-state ring ring-default"><p>No connections yet</p></div>'
+    '<div data-slot="root" class="kitman-settings-empty-state ring ring-default"><p>No connections yet</p></div>',
+  'storage cards':
+    '<div class="kitman-storage"><section class="kitman-storage-card"><h3>Usage</h3></section><section class="kitman-storage-card"><h3>Limits</h3></section></div>'
 } satisfies Record<string, string>
 
 function sections(markup: string) {

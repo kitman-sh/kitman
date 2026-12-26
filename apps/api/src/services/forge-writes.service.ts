@@ -1,5 +1,6 @@
 import {
   ApplicationError,
+  DeployFileReader,
   ForgeProviderError,
   ForgeWrites,
   ReleaseHistories,
@@ -22,6 +23,7 @@ import { forgeLabel, fullySupported } from '../forge-gateway/errors'
 import { DeliveryForge, type ChangeRequestSnapshot } from '../forge-gateway/forge'
 import { forgeProvider } from '../forge-gateway/provider'
 import { mergeBlockers } from '../forge-gateway/refresh'
+import { deployFilesAt } from './deploy-files'
 import { forgeConnectionSettings, ForgeConnectionService } from './forge-connection.service'
 import { forgeFetch } from './forge-http'
 import { integrationSettings } from './delivery-operation.service'
@@ -560,6 +562,18 @@ export const releaseHistoryOf = (
       ? client.commitsTo(head, releaseCommitLimit)
       : client.commitsBetween(base, head, releaseCommitLimit)
 })
+
+/** A Deploy Target's deploy files on the repository's forge, with the Workspace's connected credentials for that host. */
+export const DeployFileReaderLive = Layer.effect(
+  DeployFileReader,
+  Effect.gen(function* () {
+    const connect = forgeConnector(yield* Db, yield* ForgeConnectionService)
+
+    return DeployFileReader.of({
+      at: (repository, commit) => Effect.flatMap(connect(repository), ({ client }) => deployFilesAt(client, commit))
+    })
+  })
+)
 
 /** A repository's tags and commits on its forge, with the Workspace's connected credentials for that host. */
 export const ReleaseHistoriesLive = Layer.effect(

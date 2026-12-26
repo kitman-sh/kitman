@@ -182,6 +182,7 @@ import type {
   MemoryPropose,
   MemoryTransitionResult,
   MemoryWithdrawal,
+  MemoryWritten,
   Proposal,
   ProposalCheck,
   ProposalComment,
@@ -268,6 +269,7 @@ import type {
   LoopInputDefaultUpdate,
   AutomaticStartList,
   ProgramAgentList,
+  SecretDeployTarget,
   SecretList,
   NetworkHostList,
   NetworkHostSummary,
@@ -735,6 +737,9 @@ export type UseWorkspaceResult = { readonly ok: boolean }
 
 /** A Team's Secrets; without one, the Workspace's. */
 export type SecretScopeOptions = { readonly teamId?: string }
+
+/** One of a scope's Secrets; one set for a Deploy Target is named with it. */
+export type SecretRefOptions = SecretScopeOptions & { readonly deployTarget?: SecretDeployTarget }
 
 /** The level a network host applies at, and whether it is allowed there, as when left out, or blocked; a Run only allows. */
 export type NetworkHostScopeOptions =
@@ -2643,11 +2648,11 @@ export class KitmanEffectClient {
   deleteSecret(
     workspaceId: string,
     name: string,
-    options: SecretScopeOptions = {}
+    options: SecretRefOptions = {}
   ): Effect.Effect<{ readonly removed: string }, KitmanClientError> {
     return this.request(
       'deleteSecret',
-      `/workspaces/${segment(workspaceId)}/secrets/${segment(name)}${secretScopeQuery(options)}`,
+      `/workspaces/${segment(workspaceId)}/secrets/${segment(name)}${secretRefQuery(options)}`,
       { method: 'DELETE', headers: this.headers() }
     )
   }
@@ -3075,11 +3080,11 @@ export class KitmanEffectClient {
     workspaceId: string,
     name: string,
     input: OwnerChange,
-    options: SecretScopeOptions = {}
+    options: SecretRefOptions = {}
   ): Effect.Effect<OwnerMoved, KitmanClientError> {
     return this.request(
       'moveSecret',
-      `/workspaces/${segment(workspaceId)}/secrets/${segment(name)}/owner${secretScopeQuery(options)}`,
+      `/workspaces/${segment(workspaceId)}/secrets/${segment(name)}/owner${secretRefQuery(options)}`,
       { method: 'PATCH', headers: this.headers(true), body: JSON.stringify(input) }
     )
   }
@@ -3205,6 +3210,20 @@ export class KitmanEffectClient {
       'setDeployTargets',
       `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/deploy-targets`,
       { method: 'PUT', headers: this.headers(true), body: JSON.stringify({ targets }) }
+    )
+  }
+
+  /** Names the only Runners that deploy to a target, by id; with none, it deploys as one that never named any. */
+  setDeployTargetRunners(
+    workspaceId: string,
+    repoBindingId: string,
+    target: string,
+    runners: readonly string[]
+  ): Effect.Effect<DeployTargets, KitmanClientError> {
+    return this.request(
+      'setDeployTargetRunners',
+      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/deploy-target-runners`,
+      { method: 'PUT', headers: this.headers(true), body: JSON.stringify({ target, runners }) }
     )
   }
 
@@ -4768,7 +4787,7 @@ export class KitmanEffectClient {
     return this.request('getMemory', `/memories/${segment(memoryId)}`, { headers: this.headers() })
   }
 
-  createMemory(workspaceId: string, input: MemoryPropose): Effect.Effect<Memory, KitmanClientError> {
+  createMemory(workspaceId: string, input: MemoryPropose): Effect.Effect<MemoryWritten, KitmanClientError> {
     return this.request('createMemory', `/workspaces/${segment(workspaceId)}/memories`, {
       method: 'POST',
       headers: this.headers(true),
@@ -4776,7 +4795,7 @@ export class KitmanEffectClient {
     })
   }
 
-  proposeMemory(workspaceId: string, input: MemoryPropose): Effect.Effect<Memory, KitmanClientError> {
+  proposeMemory(workspaceId: string, input: MemoryPropose): Effect.Effect<MemoryWritten, KitmanClientError> {
     return this.request('proposeMemory', `/workspaces/${segment(workspaceId)}/memories/propose`, {
       method: 'POST',
       headers: this.headers(true),
@@ -5540,6 +5559,19 @@ function networkHostQuery(options: NetworkHostListOptions): string {
 
 function secretScopeQuery(options: SecretScopeOptions | KitScopeOptions): string {
   return options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+}
+
+function secretRefQuery({ teamId, deployTarget }: SecretRefOptions): string {
+  const search = new URLSearchParams()
+
+  if (teamId !== undefined) search.set('teamId', teamId)
+
+  if (deployTarget !== undefined) {
+    search.set('repoBindingId', deployTarget.repoBindingId)
+    search.set('deployTarget', deployTarget.target)
+  }
+
+  return search.size === 0 ? '' : `?${search.toString()}`
 }
 
 function kitPreviewQuery(query: { readonly name: string; readonly version?: string }): string {

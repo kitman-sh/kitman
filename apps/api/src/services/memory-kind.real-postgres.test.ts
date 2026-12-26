@@ -8,7 +8,7 @@ import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Redacted from 'effect/Redacted'
-import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
+import { afterAll, assert, beforeAll, describe, expect, it } from '@effect/vitest'
 import type { ActorContext } from '../auth/actor-context'
 import { BetterAuthLive } from '../auth/auth'
 import { AppConfig } from '../infra/config'
@@ -113,6 +113,7 @@ contract('The kind of Memory on real PostgreSQL', () => {
         service.propose(agent, workspaceId, { ...workspace, kind: 'taste', content: 'Plain words over icons.' })
       )
 
+      assert(taste.status !== 'already_proposed')
       expect(taste).toMatchObject({ kind: 'taste', status: 'proposed' })
 
       const accepted = yield* memory(service => service.approve(admin, taste.id))
@@ -129,6 +130,7 @@ contract('The kind of Memory on real PostgreSQL', () => {
         service.propose(agent, workspaceId, { ...workspace, kind: 'taste', content: 'Dark mode only.' })
       )
 
+      assert(rejected.status !== 'already_proposed')
       yield* memory(service => service.reject(admin, rejected.id))
 
       const listed = (query: Parameters<MemoryService['Service']['list']>[2]) =>

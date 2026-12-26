@@ -38,6 +38,8 @@ const emit = defineEmits<{
   move: [task: TeamTask]
 }>()
 
+const address = useAppAddress()
+
 const team = useAtomValue(() => teamAtom(props.workspaceId)(props.task.team.id))
 
 const detail = computed(() => readValue(readView(team.value)))
@@ -112,7 +114,8 @@ const setAssignee = (assigneeId: string | undefined) => {
   emit('change', props.task, assigneeId === undefined ? { kind: 'assignee' } : { kind: 'assignee', assigneeId })
 }
 
-const menuUi = { base: 'px-1.5', trailing: 'hidden', content: 'min-w-48' }
+// `pe` too: the hidden arrow would keep its room.
+const menuUi = { base: 'px-1.5 pe-1.5', trailing: 'hidden', content: 'min-w-48' }
 </script>
 
 <template>
@@ -165,7 +168,7 @@ const menuUi = { base: 'px-1.5', trailing: 'hidden', content: 'min-w-48' }
       </span>
     </USelectMenu>
     <a
-      :href="`/work/tasks/${encodeURIComponent(task.key)}`"
+      :href="address.href(`/work/tasks/${encodeURIComponent(task.key)}`)"
       class="kitman-task-row-link"
       data-row-link
       :aria-current="opened ? 'true' : undefined"

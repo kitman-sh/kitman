@@ -7,6 +7,7 @@ import {
   feedbackPayloadText,
   type RepoBinding,
   runnerSettingChanges,
+  type RunnerSettingName,
   RunnerSettingsUpdate
 } from '@kitman/core'
 import * as Effect from 'effect/Effect'
@@ -425,9 +426,15 @@ describe('command parser', () => {
   })
 })
 
-/** Kitman keeping runner-1's settings and the history of their changes. */
-const fakeRunnerSettings = () => {
+/** Kitman keeping runner-1's settings and the history of their changes; one from before the setting `unknown`, if given. */
+const fakeRunnerSettings = (unknown?: RunnerSettingName) => {
   let settings = { ...defaultRunnerSettings(true) }
+
+  const view = () => ({
+    ...runner(),
+    settings: Object.fromEntries(Object.entries(settings).filter(([setting]) => setting !== unknown))
+  })
+
   const changes: object[] = []
 
   const fetch = fakeFetch((input, init) => {
@@ -452,10 +459,10 @@ const fakeRunnerSettings = () => {
         })
       settings = after
 
-      return Response.json({ ...runner(), settings })
+      return Response.json(view())
     }
 
-    if (pathname === '/v1/runners/runner-1/state') return Response.json({ ...runner(), settings })
+    if (pathname === '/v1/runners/runner-1/state') return Response.json(view())
 
     if (pathname === '/v1/runners/runner-1/settings/history') return Response.json({ items: changes })
 
@@ -2155,7 +2162,7 @@ describe('CLI commands', () => {
               waitingTruncated: false,
               history: [
                 deploy('v1.3.0', 'failed', '2026-11-21T11:00:00.000Z', 'run-9'),
-                deploy('v1.2.0', 'rolled_back', '2026-11-20T11:00:00.000Z')
+                { ...deploy('v1.2.0', 'rolled_back', '2026-11-20T11:00:00.000Z'), scriptTag: 'v1.3.0' }
               ],
               historyTruncated: true
             }
@@ -2220,7 +2227,7 @@ describe('CLI commands', () => {
           `    Deploy: kitman run start deploy --team team-1 --input '{"tag":"v1.3.0","target":"production","promote":false,"repoBindingId":"repo-1"}'`
         )
         expect(printed).toContain('  2026-11-21T11:00:00.000Z  v1.3.0  failed  by Run run-9')
-        expect(printed).toContain('  2026-11-20T11:00:00.000Z  v1.2.0  rolled back')
+        expect(printed).toContain('  2026-11-20T11:00:00.000Z  v1.2.0  rolled back  with the script of v1.3.0')
         expect(printed).toContain('  and older Deploys: kitman deploy-target history acme/platform production')
         expect(printed).toContain(
           `    Deploy: kitman run start deploy --no-team --input '{"tag":"v0.2.0-it'\\''s","target":"docs","promote":false,"repoBindingId":"repo-2"}'`
@@ -2233,6 +2240,61 @@ describe('CLI commands', () => {
         expect(decodeJsonStringSync((yield* logged).slice(printed.length))).toEqual({
           items: [view, workspaceView]
         })
+      })
+    )
+  )
+
+  it.live('release targets names, by name or id, and clears the Runners of a Deploy Target', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const sets: unknown[] = []
+        const eu = { ...runner(), id: 'runner-eu', name: 'fleet-eu' }
+        const twins = ['twin-1', 'twin-2'].map(id => ({ ...runner(), id, name: 'twin' }))
+
+        const fetch = fakeFetch((input, init) => {
+          const url = input.toString()
+
+          if (url.endsWith('/v1/workspaces/ws-2/repo-bindings'))
+            return Response.json({ items: [{ id: 'repo-1', owner: 'acme', name: 'platform' }] })
+
+          if (url.endsWith('/v1/workspaces/ws-2/runners')) return Response.json({ items: [eu, ...twins] })
+
+          // SAFETY: the one request with a body sets the Runners.
+          const { body } = withBody(init) as { body?: { target: string; runners: string[] } }
+
+          if (init?.method !== 'PUT' || !url.endsWith('/repo-bindings/repo-1/deploy-target-runners'))
+            return new Response(null, { status: 404 })
+          sets.push(body)
+          const named = (body?.runners ?? []).map(id => ({ id, name: id === eu.id ? eu.name : id }))
+
+          return Response.json({
+            repoBindingId: 'repo-1',
+            repository: 'acme/platform',
+            order: ['production'],
+            targets: [{ target: 'production', listed: true, ...(named.length === 0 ? undefined : { runners: named }) }]
+          })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        const setting = (...args: string[]) =>
+          run(['release', 'targets', 'acme/platform', ...args, '--api-url', 'https://api.kitman.test'], fetch)
+
+        yield* setting('production', '--runners', 'fleet-eu, runner-unlisted')
+        expect(yield* logged).toContain('production  deployed to only by fleet-eu, runner-unlisted')
+        yield* setting('production', '--runners', 'none')
+        expect(yield* logged).toContain('production  names no Runners')
+
+        expect(sets).toEqual([
+          { target: 'production', runners: ['runner-eu', 'runner-unlisted'] },
+          { target: 'production', runners: [] }
+        ])
+
+        expect(yield* failureMessage(setting('production', '--runners', 'twin'))).toContain('twin-1, twin-2')
+        expect(yield* failureMessage(setting('production', '--runners', ','))).toContain('at least one Runner')
+        expect(yield* failureMessage(setting('--runners', 'fleet-eu'))).toContain('<repository> <target>')
+        expect(sets).toHaveLength(2)
       })
     )
   )
@@ -2623,6 +2685,28 @@ describe('CLI commands', () => {
           ['/v1/workspaces/ws-2/memories', { missionId: 'mission-1', content: 'Ship behind a flag.' }],
           ['/v1/workspaces/ws-2/memories', { visionId: 'vision-1', content: 'By id, not name.' }]
         ])
+      })
+    )
+  )
+
+  it.live('memory add says when the same Memory is already proposed', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const fetch = fakeFetch(input =>
+          input.toString().endsWith('/v1/workspaces/ws-2/memories')
+            ? Response.json({ status: 'already_proposed' })
+            : Response.json({ items: [{ id: 'mission-1', name: 'Launch' }] })
+        )
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(
+          ['memory', 'add', 'Ship it.', '--mission', 'mission-1', '--api-url', 'https://api.kitman.test'],
+          fetch
+        )
+
+        expect(yield* logged).toContain('Already proposed')
       })
     )
   )
@@ -3375,6 +3459,59 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('runner settings puts one Harness back to its previous version, and keeps the others where they are', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const { fetch } = fakeRunnerSettings()
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        const set = (...flags: string[]) =>
+          run(['runner', 'settings', 'runner-1', ...flags, '--json', '--api-url', 'https://api.kitman.test'], fetch)
+
+        yield* set('--harness-version', 'pi=previous', '--harness-version', 'codex=previous')
+        yield* set('--harness-version', 'pi=current', '--memory', '24')
+        yield* set()
+
+        const [first, second, shown] = (yield* loggedLines).map(line => decodeJsonStringSync(line))
+
+        const row = (value: string) => ({
+          items: expect.arrayContaining([{ setting: 'previousHarnesses', value }])
+        })
+
+        expect(first).toMatchObject(row('codex,pi'))
+        expect(second).toMatchObject(row('codex'))
+        expect(shown).toMatchObject(row('codex'))
+      })
+    )
+  )
+
+  it.live('runner settings says to update a control plane from before Harness versions, and shows the others', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const { fetch } = fakeRunnerSettings('previousHarnesses')
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        const settings = (...flags: string[]) =>
+          run(['runner', 'settings', 'runner-1', ...flags, '--json', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(yield* Effect.flip(settings('--harness-version', 'pi=previous'))).toMatchObject({
+          message: 'https://api.kitman.test does not keep the versions of Harnesses; update Kitman there first.'
+        })
+
+        yield* settings()
+        const [shown] = (yield* loggedLines).map(line => decodeJsonStringSync(line))
+        expect(shown).toMatchObject({ items: expect.arrayContaining([{ setting: 'priority', value: 'normal' }]) })
+        expect(shown).not.toMatchObject({
+          items: expect.arrayContaining([expect.objectContaining({ setting: 'previousHarnesses' })])
+        })
+      })
+    )
+  )
+
   it.live('runner settings sets the checks alone to vm, and reads it back with its change', () =>
     cliTest(() =>
       Effect.gen(function* () {
@@ -3668,6 +3805,58 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('runner register takes the role deploy, and no other', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const bodies: unknown[] = []
+
+        const fetch = fakeFetch((_input, init) => {
+          bodies.push(jsonBody(init))
+
+          return Response.json({ runner: runner({ role: 'deploy' }) })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        const register = (role: string) =>
+          run(
+            [
+              'runner',
+              'register',
+              'fleet-eu',
+              '--backend',
+              'herdr',
+              '--role',
+              role,
+              '--api-url',
+              'https://api.kitman.test'
+            ],
+            fetch
+          )
+
+        yield* register('deploy')
+        expect(bodies).toMatchObject([
+          { name: 'fleet-eu', role: 'deploy', capabilities: { harnesses: [], deploy: true } }
+        ])
+        expect(yield* failureMessage(register('build'))).toContain('--role must be deploy')
+
+        const withoutBackend = [
+          'runner',
+          'register',
+          'fleet-eu',
+          '--role',
+          'deploy',
+          '--api-url',
+          'https://api.kitman.test'
+        ]
+
+        expect(yield* failureMessage(run(withoutBackend, fetch))).toContain('--role deploy needs --backend herdr')
+        expect(bodies).toHaveLength(1)
+      })
+    )
+  )
+
   it.live('runner commands call the SDK without printing credential material', () =>
     cliTest(() =>
       Effect.gen(function* () {
@@ -3887,7 +4076,7 @@ describe('CLI commands', () => {
       Effect.gen(function* () {
         const requests: Array<{ method: string; pathname: string; body?: unknown }> = []
 
-        const attachment = { runnerId: 'personal-1', workspaceId: 'ws-dookz', createdAt: '2026-01-01T00:00:00.000Z' }
+        const attachment = { runnerId: 'personal-1', workspaceId: 'ws-globex', createdAt: '2026-01-01T00:00:00.000Z' }
 
         const fetch = fakeFetch((input, init) => {
           const method = init?.method ?? 'GET'
@@ -3900,7 +4089,7 @@ describe('CLI commands', () => {
               items: [
                 runner({
                   id: 'personal-1',
-                  name: 'mk-desktop',
+                  name: 'build-box',
                   ownership: { kind: 'personal', ownerUserId: 'user-1', teamAccess: 'all' }
                 })
               ]
@@ -3912,7 +4101,7 @@ describe('CLI commands', () => {
           if (pathname === '/v1/runners/personal-1/workspace-attachments' && method === 'GET')
             return Response.json({ items: [attachment] })
 
-          if (pathname === '/v1/runners/personal-1/workspace-attachments/ws-dookz' && method === 'DELETE')
+          if (pathname === '/v1/runners/personal-1/workspace-attachments/ws-globex' && method === 'DELETE')
             return Response.json({ removed: true })
 
           return new Response(null, { status: 404 })
@@ -3923,9 +4112,9 @@ describe('CLI commands', () => {
 
         const api = ['--api-url', 'https://api.kitman.test']
 
-        yield* run(['runner', 'attach', 'ws-dookz', '--runner', 'personal-1', '--json', ...api], fetch)
+        yield* run(['runner', 'attach', 'ws-globex', '--runner', 'personal-1', '--json', ...api], fetch)
         yield* run(['runner', 'attachments', '--runner', 'personal-1', '--json', ...api], fetch)
-        yield* run(['runner', 'detach', 'ws-dookz', '--runner', 'personal-1', '--json', ...api], fetch)
+        yield* run(['runner', 'detach', 'ws-globex', '--runner', 'personal-1', '--json', ...api], fetch)
 
         expect(requests.map(request => `${request.method} ${request.pathname}`)).toEqual([
           'GET /v1/workspaces/ws-2/runners',
@@ -3933,13 +4122,13 @@ describe('CLI commands', () => {
           'GET /v1/workspaces/ws-2/runners',
           'GET /v1/runners/personal-1/workspace-attachments',
           'GET /v1/workspaces/ws-2/runners',
-          'DELETE /v1/runners/personal-1/workspace-attachments/ws-dookz'
+          'DELETE /v1/runners/personal-1/workspace-attachments/ws-globex'
         ])
-        expect(requests[1]?.body).toEqual({ workspaceId: 'ws-dookz' })
+        expect(requests[1]?.body).toEqual({ workspaceId: 'ws-globex' })
         expect((yield* loggedLines).map(line => decodeJsonStringSync(line))).toEqual([
           { items: [{ ...attachment, status: 'attached' }] },
           { items: [attachment] },
-          { items: [{ runnerId: 'personal-1', workspaceId: 'ws-dookz', status: 'detached' }] }
+          { items: [{ runnerId: 'personal-1', workspaceId: 'ws-globex', status: 'detached' }] }
         ])
       })
     )

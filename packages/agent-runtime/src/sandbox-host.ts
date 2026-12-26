@@ -92,6 +92,10 @@ export const runnerProjectPlatforms = (
   platform?: NodeJS.Platform
 ) => hostProjectPlatforms(backends, platform).filter(project => project !== 'macos' || harnessesInSrt.length > 0)
 
+/** The platforms whose projects a Runner with the role `deploy` deploys: it runs them on this host, never in `srt`. */
+export const deployProjectPlatforms = (platform: NodeJS.Platform = process.platform): readonly ProjectPlatform[] =>
+  platform === 'darwin' ? ['macos', 'linux'] : ['linux']
+
 /** Whether a project's work runs in `srt` on this host whatever its settings say, as a macOS project's does on a Mac. */
 export const alwaysInSrt = (
   projectPlatform: ProjectPlatform | undefined,
@@ -105,8 +109,8 @@ export const stepSandbox = (
   platform?: NodeJS.Platform
 ): RunnerExecutionBackend => (alwaysInSrt(work.projectPlatform, platform) ? 'srt' : (work.sandbox ?? setting))
 
-/** The work this kitman can run in VMs: none yet. */
-const vmRunnable: readonly RunnerVmWork[] = []
+/** The work this kitman can run in VMs. */
+const vmRunnable: readonly RunnerVmWork[] = ['checks']
 
 /** Whether this machine starts VMs: `untested` until the Runner's start tries one, `no_engine` with nothing to try it on. */
 export type KvmReadiness = 'ready' | 'broken' | 'no_engine' | 'untested'
@@ -124,17 +128,20 @@ export type VmSupport = { readonly runs: readonly RunnerVmWork[]; readonly missi
 export const vmSupport = (input: {
   readonly work: readonly RunnerVmWork[]
   readonly kvm: KvmReadiness
+  /** Why it has no image to boot, if it has none. */
+  readonly imageMissing?: string | undefined
   readonly runnable?: readonly RunnerVmWork[]
 }): VmSupport => {
-  const { work, kvm, runnable = vmRunnable } = input
+  const { work, kvm, imageMissing, runnable = vmRunnable } = input
 
   if (work.length === 0) return { runs: [], missing: [] }
   const unable = work.filter(kind => !runnable.includes(kind))
 
   return {
-    runs: kvm === 'ready' ? work.filter(kind => runnable.includes(kind)) : [],
+    runs: kvm === 'ready' && imageMissing === undefined ? work.filter(kind => runnable.includes(kind)) : [],
     missing: [
       ...kvmMissing[kvm],
+      ...(imageMissing === undefined ? [] : [imageMissing]),
       ...(unable.length === 0 ? [] : [`this version of kitman cannot run ${unable.join(' and ')} in VMs yet`])
     ]
   }

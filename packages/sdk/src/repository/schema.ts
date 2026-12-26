@@ -1,3 +1,9 @@
+import {
+  furtherRepositoriesMax,
+  FurtherRepository,
+  FurtherRepositoryName,
+  furtherRepositoryNameRefused
+} from '@kitman/core/further-repository'
 import { NetworkHost, networkHostRefused } from '@kitman/core/network-host'
 import { PinnedImage } from '@kitman/core/pinned-image'
 import { ProjectPlatform } from '@kitman/core/project-platform'
@@ -76,6 +82,31 @@ export type RepositoryCommand = typeof RepositoryCommand.Type
 
 export const reservedCommandNames = ['setup', 'after-merge', 'deploy'] as const
 
+/** As many as Kitman reads from the forge when a deploy starts. */
+const deployFilesMax = 100
+
+/**
+ * The `deploy` command. `files` are what decides what it does besides its script and the config, such as a chart: each a
+ * file or a directory, from the config's directory. A Deploy Target that names Runners deploys a change to one only once
+ * a person approved it.
+ */
+export const RepositoryDeployCommand = Schema.Union([
+  NonEmptyString,
+  Schema.Struct({
+    command: NonEmptyString,
+    directory: Schema.optionalKey(Directory),
+    files: Schema.optionalKey(
+      Schema.Array(
+        NonEmptyString.check(
+          Schema.makeFilter(file => !file.startsWith('/') || "Expected a path from the config's directory")
+        )
+      ).check(Schema.isMaxLength(deployFilesMax))
+    )
+  })
+])
+
+export type RepositoryDeployCommand = typeof RepositoryDeployCommand.Type
+
 const Names = Schema.Array(NonEmptyString)
 
 export const RepositoryBuildPlatform = Schema.Literals(['linux/amd64', 'linux/arm64'])
@@ -116,7 +147,7 @@ export const RepositoryCommands = Schema.StructWithRest(
   Schema.Struct({
     setup: Schema.optionalKey(RepositoryCommand),
     'after-merge': Schema.optionalKey(RepositoryCommand),
-    deploy: Schema.optionalKey(RepositoryCommand),
+    deploy: Schema.optionalKey(RepositoryDeployCommand),
     build: Schema.optionalKey(RepositoryBuildCommand)
   }),
   [Schema.Record(CommandName, RepositoryCommand)]
@@ -178,6 +209,45 @@ export const RepositorySurface = Schema.Struct({
 
 export type RepositorySurface = typeof RepositorySurface.Type
 
+/** The commands Kitman also runs for agent Steps, checks and Surfaces, none of which reaches a further repository. */
+const sharedCommandNames: ReadonlySet<string> = new Set(['setup', 'after-merge'])
+
+const isFurtherRepositoryName = Schema.is(FurtherRepositoryName)
+
+/** A further repository of the Workspace that one command may `read`, or read and `push` to; no other work gets it. */
+export const RepositoryAccess = Schema.Struct({
+  /** Its `owner/name`, or `host/owner/name` where two forges have one of that name. */
+  repository: Schema.String.check(
+    Schema.makeFilter(name => isFurtherRepositoryName(name) || furtherRepositoryNameRefused)
+  ),
+  access: FurtherRepository.fields.access,
+  /** The name of the command in `commands`. */
+  command: FurtherRepository.fields.command.check(
+    Schema.makeFilter(
+      name =>
+        !sharedCommandNames.has(name) ||
+        `Kitman runs ${name} for agent Steps and checks, which get no further repository; name another command`
+    )
+  )
+})
+
+export type RepositoryAccess = typeof RepositoryAccess.Type
+
+/** What tells two entries apart: one command has one access to a repository. */
+export const repositoryAccessKey = ({ repository, command }: RepositoryAccess) =>
+  `${repository.toLowerCase()} for ${command}`
+
+const RepositoryAccesses = Schema.Array(RepositoryAccess).check(
+  Schema.isMaxLength(furtherRepositoriesMax),
+  Schema.makeFilter(entries => {
+    const twice = entries.find(
+      (entry, index) => entries.findIndex(other => repositoryAccessKey(other) === repositoryAccessKey(entry)) !== index
+    )
+
+    return twice === undefined || `names ${twice.repository} for ${twice.command} twice; keep one`
+  })
+)
+
 /** A service a sandbox starts for the checks and surfaces it names. */
 export const RepositoryService = Schema.Struct({
   kind: Schema.Literal('postgres'),
@@ -226,6 +296,8 @@ const profileFields = {
   ),
   /** Hosts its Steps and checks may reach beyond the default. */
   network: Schema.optionalKey(Schema.Array(RepositoryNetworkHost)),
+  /** Further repositories of the Workspace that one command each may read or push to. */
+  repositories: Schema.optionalKey(RepositoryAccesses),
   /**
    * Whether Kitman signs off the commits it makes here with a `Signed-off-by` line, for a repository that asks for a
    * Developer Certificate of Origin; it does not when left out.
@@ -257,6 +329,15 @@ export const RepositoryProfile = Schema.Struct(profileFields).check(
 
 export type RepositoryProfile = typeof RepositoryProfile.Type
 
+/** Why a resolved Profile's further repositories are refused: one is for a command the Profile does not define. */
+export const undefinedCommandAccess = ({ commands, repositories = [] }: RepositoryProfile) => {
+  const entry = repositories.find(({ command }) => !Object.hasOwn(commands ?? {}, command))
+
+  return entry === undefined
+    ? undefined
+    : `repositories: ${entry.repository} names the command ${entry.command}, which the config does not define`
+}
+
 /** The system a repository's project needs. */
 export const profilePlatform = (profile: RepositoryProfile): RepositoryPlatform => profile.sandbox?.platform ?? 'linux'
 
@@ -279,9 +360,9 @@ export type RepositoryConfigFile = typeof RepositoryConfigFile.Type
 export interface RepositoryCommandsConfig {
   readonly setup?: RepositoryCommand
   readonly 'after-merge'?: RepositoryCommand
-  readonly deploy?: RepositoryCommand
+  readonly deploy?: RepositoryDeployCommand
   readonly build?: RepositoryCommand | RepositoryImageBuild
-  readonly [name: string]: RepositoryCommand | RepositoryImageBuild | undefined
+  readonly [name: string]: RepositoryCommand | RepositoryDeployCommand | RepositoryImageBuild | undefined
 }
 
 export type RepositoryConfig = Omit<RepositoryConfigFile, 'commands'> & { readonly commands?: RepositoryCommandsConfig }

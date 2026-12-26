@@ -169,11 +169,11 @@ definePageMeta({ layout: 'dashboard' })
             <p class="text-muted">{{ teamId ? 'This Team has no Schedules yet.' : 'No Team has a Schedule yet.' }}</p>
             <p>
               Schedules come from Kits: a Kit can declare Schedules, and a Loop can offer one that you turn on from its page, under Starts when.
-              <ULink to="/knowledge/docs/loop-operations#schedules" class="text-primary">How Schedules work</ULink>
+              <ULink to="/knowledge/docs/loop-operations#schedules" class="text-link">How Schedules work</ULink>
             </p>
             <ul v-if="scheduledLoops.length > 0" aria-label="Loops that offer a Schedule" class="space-y-1">
               <li v-for="loop in scheduledLoops" :key="loop.id">
-                <ULink :to="linkKeepingRouteTeam(`/loops/${encodeURIComponent(loop.id)}`, route.query)" class="text-primary">{{ loop.title }}</ULink>
+                <ULink :to="linkKeepingRouteTeam(`/loops/${encodeURIComponent(loop.id)}`, route.query)" class="text-link">{{ loop.title }}</ULink>
                 <span class="text-muted"> · <span :title="loop.times.utc">{{ loop.times.shown }}</span></span>
               </li>
             </ul>

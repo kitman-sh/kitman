@@ -71,11 +71,6 @@ export const WorkUnitLeaseInput = Schema.Struct({
   capacitySlot: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))
 })
 
-/** What a Runner asks a forge credential for: `push` only for a Work Unit with a write checkout. */
-export const ForgeAccessPurpose = Schema.Literals(['fetch', 'push'])
-
-export type ForgeAccessPurpose = (typeof ForgeAccessPurpose)['Type']
-
 const WorkUnitStatus = Schema.Union([
   Schema.Literal('pending'),
   Schema.Literal('claimed'),
@@ -491,11 +486,36 @@ export const DeploySpec = Schema.Struct({
   previousTag: Schema.optionalKey(ReleaseTag)
 })
 
-/** A deploy as a Runner is given it: only the Run owner's personal Runner is told it `runsScript`. */
+/** A released tag, and the commit it named when Kitman recorded its Release. */
+export const ReleasedTag = Schema.Struct({ tag: ReleaseTag, revision: FullCommitSha })
+
+export type ReleasedTag = (typeof ReleasedTag)['Type']
+
+/**
+ * What a deploy to a target that names Runners runs from: the tag it deploys, and the one its `deploy` command and
+ * script come from, which is the same or a newer one a person chose.
+ */
+export const ReleasedDeploy = Schema.Struct({ deployed: ReleasedTag, script: ReleasedTag })
+
+export type ReleasedDeploy = (typeof ReleasedDeploy)['Type']
+
+/**
+ * The values of the Secrets set for the Deploy Target of a deploy to a target that names Runners, by name: only such a
+ * deploy, whose deploy files a person approved, holds any.
+ */
+const DeploySecrets = Schema.Record(Schema.String, Schema.String)
+
+/**
+ * A deploy as a Runner is given it: only one its Deploy Target names, or the Run owner's personal Runner when it names
+ * none, is told it `runsScript`.
+ */
 export const DeployWork = Schema.Struct({
   ...DeploySpec.fields,
   /** Any other Runner answers none without the script, and hands the deploy back when it finds one. */
-  runsScript: Schema.optionalKey(Schema.Literal(true))
+  runsScript: Schema.optionalKey(Schema.Literal(true)),
+  /** For a target that names Runners; any other runs the base branch head's command. */
+  released: Schema.optionalKey(ReleasedDeploy),
+  deploySecrets: Schema.optionalKey(DeploySecrets)
 })
 
 /**
@@ -733,7 +753,10 @@ export const CommandWork = Schema.Struct({
   secretValues: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   secretDestinations: Schema.optionalKey(Schema.Record(Schema.String, SecretDestination)),
   /** The `deploy` command to a Runner that may not run it: missing without its file, else handed back as found. */
-  findsOnly: Schema.optionalKey(Schema.Literal(true))
+  findsOnly: Schema.optionalKey(Schema.Literal(true)),
+  /** The `deploy` command to a target that names Runners comes from here, not the base branch. */
+  released: Schema.optionalKey(ReleasedDeploy),
+  deploySecrets: Schema.optionalKey(DeploySecrets)
 })
 
 /** The most of a command's output its result holds as its last line and its tail. */
@@ -830,7 +853,9 @@ export const WorkUnitClaimInput = Schema.Struct({
   /** `true` to take back only a lease this idempotency key already holds, and no new work. */
   heldOnly: Schema.optionalKey(Schema.Boolean),
   /** `true` to take only a `resolveRevisions` Step, which holds none of the Runner's slots. */
-  resolveOnly: Schema.optionalKey(Schema.Boolean)
+  resolveOnly: Schema.optionalKey(Schema.Boolean),
+  /** `true` to take only a deploy to a target that names the Runner, which holds none of its slots. */
+  deployOnly: Schema.optionalKey(Schema.Boolean)
 })
 
 /** Canonical lease-renewal payload for any externally executed Work Unit. */
@@ -871,15 +896,17 @@ export const programCrashOutputChars = 4000
 /**
  * The error class a failed Step names as its code: a conflict only a person or a rebase settles, herdr-core refusing
  * the Step's pane, a check that stalled with no progress — these two are the Runner's infrastructure — a verify with
- * nothing to run as the base branch declares no checks, or a Surface the Step was given that could not be brought up
- * or was lost.
+ * nothing to run as the base branch declares no checks, a Surface the Step was given that could not be brought up or was
+ * lost, or a deploy that started nothing, as its released tags do not allow it, or a person refused its deploy files.
  */
 export const WorkUnitFailureClass = Schema.Literals([
   'BranchConflict',
   'HerdrCoreRpcError',
   'CheckStalled',
   'NoChecks',
-  ...SurfaceFailureClasses
+  ...SurfaceFailureClasses,
+  'DeployRefused',
+  'DeployNotApproved'
 ])
 
 export type WorkUnitFailureClass = (typeof WorkUnitFailureClass)['Type']

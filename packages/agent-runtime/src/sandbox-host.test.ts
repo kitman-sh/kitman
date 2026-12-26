@@ -1,6 +1,7 @@
 import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
 import {
+  deployProjectPlatforms,
   hostProjectPlatforms,
   probeSandboxHost,
   runnerProjectPlatforms,
@@ -93,6 +94,11 @@ describe('the platform a project needs', () => {
     expect(runnerProjectPlatforms(['host', 'srt'], ['claude'], 'linux')).toEqual(['linux'])
   })
 
+  it('is macOS too for a deploy on a Mac, which needs neither srt nor a Harness', () => {
+    expect(deployProjectPlatforms('darwin')).toEqual(['macos', 'linux'])
+    expect(deployProjectPlatforms('linux')).toEqual(['linux'])
+  })
+
   it('runs a macOS project on a Mac in srt, whatever the Runner is set to and its Agent requires', () => {
     for (const setting of ['host', 'docker', 'srt'] as const) {
       expect(stepSandbox({ projectPlatform: 'macos' }, setting, 'darwin')).toBe('srt')
@@ -115,20 +121,25 @@ describe('vmSupport', () => {
     unavailable: [{ backend: 'docker', missing: ['no image'] }]
   }
 
-  it('runs neither agents nor checks in VMs with this kitman, whatever the machine can do', () => {
+  it('runs checks in VMs with this kitman, and not agents', () => {
     expect(vmSupport({ work: both, kvm: 'ready' })).toEqual({
-      runs: [],
-      missing: ['this version of kitman cannot run agents and checks in VMs yet']
+      runs: ['checks'],
+      missing: ['this version of kitman cannot run agents in VMs yet']
     })
-    expect(vmSupport({ work: ['checks'], kvm: 'ready' }).missing).toEqual([
-      'this version of kitman cannot run checks in VMs yet'
-    ])
+    expect(vmSupport({ work: ['checks'], kvm: 'ready' })).toEqual({ runs: ['checks'], missing: [] })
+  })
+
+  it('runs nothing in VMs without an image to boot, and says why there is none', () => {
+    expect(vmSupport({ work: ['checks'], kvm: 'ready', imageMissing: 'no image was built' })).toEqual({
+      runs: [],
+      missing: ['no image was built']
+    })
   })
 
   it('names KVM first on a machine that cannot start VMs', () => {
-    expect(vmSupport({ work: ['checks'], kvm: 'broken' }).missing).toEqual([
+    expect(vmSupport({ work: both, kvm: 'broken' }).missing).toEqual([
       'KVM starts no VMs on this machine, as its `no_kvm` Problem explains',
-      'this version of kitman cannot run checks in VMs yet'
+      'this version of kitman cannot run agents in VMs yet'
     ])
   })
 

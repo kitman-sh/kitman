@@ -114,7 +114,7 @@ const hint = computed(() => {
           <span class="kitman-question-option-copy">
             <span class="kitman-question-option-label">
               {{ option.label }}
-              <UBadge v-if="option.recommended" label="Recommended" color="primary" variant="subtle" size="sm" icon="i-lucide-sparkles" />
+              <span v-if="option.recommended" class="kitman-pick">Recommended</span>
             </span>
             <span v-if="option.description" class="kitman-question-option-description">{{ option.description }}</span>
             <span v-if="option.recommended && view.reason" class="kitman-question-option-reason">{{ view.reason }}</span>

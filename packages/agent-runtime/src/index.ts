@@ -24,11 +24,15 @@ export * from './herdr-core-agent-backend'
 
 export * from './runner-slice'
 
+export * from './step-herdr-core'
+
 export * from './step-processes'
 
 export * from './checks-under-way'
 
 export * from './check-stall'
+
+export * from './check-environment'
 
 export * from './step-containers'
 
@@ -82,6 +86,8 @@ export { withSourceResolutionCache } from './source-resolver'
 
 export * from './runner-replica'
 
+export * from './deploy-consent'
+
 export * from './runner-host-cause'
 
 export * from './host-cause-reasons'
@@ -113,3 +119,5 @@ export * from './changed-checks'
 export * from './local-verification-queue'
 
 export * from './verification-executor'
+
+export * from './command-repositories'

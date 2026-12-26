@@ -58,6 +58,7 @@ import type {
   ContextRelevanceFeedbackKind,
   DecisionScopeType,
   DecisionStatus,
+  DeployFiles,
   EffectEvidenceGrade,
   EffectIntentKind,
   EffectIntentPublicationStatus,
@@ -107,6 +108,7 @@ import type {
   RunnerCapabilities,
   RunnerSettingsUpdate,
   RunnerProblem,
+  RunnerRole,
   RunnerReplicaCacheHint,
   RunnerReplicaPlacement,
   RunnerReplicaTelemetry,
@@ -231,6 +233,8 @@ export type ProgramStepLaunch = {
   readonly applyChange?: { readonly revision: string; readonly head?: string; readonly revert?: boolean }
   /** The Surfaces the Runner brings up before the agent starts. */
   readonly surfaces?: readonly SurfaceRef[]
+  /** The Step is handed no steers: they wait for the Run's next agent Step that takes them. */
+  readonly steers?: 'leave'
   /** A Judgement's evidence: the brief puts it last, after the Output schema, as untrusted. */
   readonly untrustedEvidence?: string
   /** Dynamic model routing provenance recorded when the Step launched. */
@@ -286,6 +290,11 @@ export const repoBindings = pgTable(
     runnerPushTokenRefusedAt: timestamp('runner_push_token_refused_at'),
     /** Its Deploy Targets in order, for views and promotion; a Deploy may name any other. */
     deployTargetsJson: jsonb('deploy_targets_json').$type<readonly string[]>().default([]).notNull(),
+    /** The ids of the Runners each Deploy Target names, for those that name any; a removed Runner stays named. */
+    deployTargetRunnersJson: jsonb('deploy_target_runners_json')
+      .$type<Readonly<Record<string, readonly string[]>>>()
+      .default({})
+      .notNull(),
     /** The platform of the Repository Profile last read at the default target branch's head; null until one is. */
     projectPlatform: text('project_platform').$type<ProjectPlatform>(),
     ...timestamps
@@ -1303,7 +1312,7 @@ export const forgeTokens = pgTable(
     externalId: text('external_id').notNull(),
     encryptedTokenJson: jsonb('encrypted_token_json').$type<EncryptedCredentialPayload>().notNull(),
     expiresAt: timestamp('expires_at').notNull(),
-    /** When Kitman last tried to revoke it and the forge did not agree. */
+    /** When the forge refused to check it or Kitman last failed to revoke it; once set, it is never given out again. */
     revokeTriedAt: timestamp('revoke_tried_at'),
     createdAt: timestamp('created_at').notNull()
   },
@@ -1510,6 +1519,8 @@ export const runners = pgTable(
     teamAccessMode: text('team_access_mode'),
     credentialHostId: text('credential_host_id').references(() => agentHosts.id, { onDelete: 'set null' }),
     name: text('name').notNull(),
+    /** What it was registered for; null takes any work. */
+    role: text('role').$type<RunnerRole>(),
     status: text('status').default('active').notNull(),
     problemsJson: jsonb('problems_json').$type<readonly RunnerProblem[]>().default([]).notNull(),
     capabilitiesJson: jsonb('capabilities_json').$type<RunnerCapabilities>().notNull(),
@@ -1553,6 +1564,7 @@ export const runners = pgTable(
         (${table.scopeKind} = 'personal' AND ${table.scopeTeamId} IS NULL AND ${table.ownerUserId} IS NOT NULL AND ${table.teamAccessMode} IS NOT NULL AND ${table.teamAccessMode} IN ('all', 'selected'))
       )`
     ),
+    check('runners_role_check', sql`${table.role} IN ('deploy')`),
     foreignKey({
       name: 'runners_scope_team_workspace_fkey',
       columns: [table.scopeTeamId, table.workspaceId],
@@ -2767,7 +2779,12 @@ export const questions = pgTable(
     /** Answering `Send` sends this prepared bug draft, with exactly this payload, as the answering person's Feedback. */
     confirmsFeedbackDraftId: text('confirms_feedback_draft_id'),
     confirmsFeedbackPayload: jsonb('confirms_feedback_payload').$type<JsonValue>(),
+    /** Answering `Approve` approves these deploy files for the target of this deploy, a verification; `Refuse` ends it. */
+    approvesDeployId: text('approves_deploy_id'),
+    approvesDeployFilesJson: jsonb('approves_deploy_files_json').$type<DeployFiles>(),
     pmMissionId: text('pm_mission_id'),
+    /** The target date of `pmMissionId` a PM's deadline Question is about; with `freeText` a later date answers it too. */
+    pmTargetDate: date('pm_target_date', { mode: 'string' }),
     status: text('status').$type<Question['status']>().default('open').notNull(),
     answerJson: jsonb('answer_json').$type<NonNullable<Question['answer']>>(),
     resolutionOutcome: text('resolution_outcome'),
@@ -2793,10 +2810,16 @@ export const questions = pgTable(
     index('questions_open_pm_turn_idx')
       .on(table.pmTurnRunId)
       .where(sql`${table.pmTurn} = 'open'`),
+    index('questions_pm_target_date_idx')
+      .on(table.pmMissionId, table.pmTargetDate)
+      .where(sql`${table.pmTargetDate} IS NOT NULL`),
     uniqueIndex('questions_wait_uidx').on(table.waitId),
     index('questions_open_approvals_idx')
       .on(table.approvesChangeRequestId)
       .where(sql`${table.status} = 'open' AND ${table.approvesChangeRequestId} IS NOT NULL`),
+    uniqueIndex('questions_open_deploy_approval_uidx')
+      .on(table.approvesDeployId)
+      .where(sql`${table.status} = 'open' AND ${table.approvesDeployId} IS NOT NULL`),
     uniqueIndex('questions_run_deferred_uidx')
       .on(table.runId, table.deferredName)
       .where(sql`${table.deferredName} IS NOT NULL`),
@@ -3093,6 +3116,8 @@ export const deploys = pgTable(
     target: text('target').notNull(),
     tag: text('tag').notNull(),
     revision: text('revision'),
+    /** The released tag that supplied the deploy script, on a target that names Runners. */
+    scriptTag: text('script_tag'),
     status: text('status').$type<'deployed' | 'failed' | 'rolled_back' | 'rollback_failed'>().notNull(),
     detail: text('detail'),
     source: text('source').$type<'run' | 'event'>().notNull(),

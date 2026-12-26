@@ -54,14 +54,21 @@ const applySeccomp = target.startsWith('bun-linux-')
     ]
   : []
 
-// The scripts a Runner mounts into helper containers or runs in srt, for the Runner's compile only, as extensionless
+// The scripts a Runner mounts into helper containers or runs in a sandbox, for the Runner's compile only, as extensionless
 // copies: Bun embeds those as files, while a `.ts` entrypoint or a file import would be bundled as code.
 const helperScriptDirectory = args.includes(HelperScriptsFlag)
   ? mkdtempSync(`${tmpdir()}/kitman-helper-scripts-`)
   : undefined
 
 try {
-  const helperScripts = ['egress-proxy', 'tcp-forwarder', 'half-close-relay', 'surface-hook'].flatMap(name => {
+  const helperScripts = [
+    'egress-proxy',
+    'tcp-forwarder',
+    'half-close-relay',
+    'unresolved-dependencies',
+    'jsonc',
+    'surface-hook'
+  ].flatMap(name => {
     if (helperScriptDirectory === undefined) return []
 
     const copy = `${helperScriptDirectory}/${name}`

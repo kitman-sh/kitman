@@ -6,7 +6,7 @@
 
 ## Context
 
-On 2026-12-19, in a Workspace whose Runner has 4 slots, DOO-127's verify Step queued at 09:04. At 10:15 its place said it was #7, behind 3 overdue Runs, and that aging gave it a slot in 12 min, after the 6 Runs overdue before it; at 10:47 it was #10, behind 6 overdue Runs, with a slot in 9 min. After more than 100 minutes it had not started.
+On 2026-12-19, in a Workspace whose Runner has 4 slots, a Task's verify Step queued at 09:04. At 10:15 its place said it was #7, behind 3 overdue Runs, and that aging gave it a slot in 12 min, after the 6 Runs overdue before it; at 10:47 it was #10, behind 6 overdue Runs, with a slot in 9 min. After more than 100 minutes it had not started.
 
 ADR-0115 read each Work Unit's bound from the queue as it stood at every claim. Work queued after a Run made the queue longer, so the Run's bound moved later as work arrived, and a Run already past its bound could fall back under it and behind more urgent Tasks. Its place gave the time the Run would be overdue as the time of its slot, though the Runs overdue before it still had to have theirs first.
 

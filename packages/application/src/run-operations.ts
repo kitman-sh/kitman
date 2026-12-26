@@ -184,6 +184,8 @@ export interface RunOperationsValue {
       readonly authorize: Authorize<string>
       /** The ChangeRequestReview whose requested changes the Run makes. */
       readonly review?: string
+      /** Its Input was carried from a Run it was not all given to by a person. */
+      readonly inputNotTheirs?: boolean
     }
   ) => Effect.Effect<RunStarted, Error>
   /** Hands a Task to a Loop: the start above, refused while the Task has an agent. */
@@ -1699,6 +1701,7 @@ export const RunOperationsLive = Layer.effect(
       readonly overrideBlockers?: boolean | undefined
       readonly retries?: string
       readonly buildExcept?: readonly string[]
+      readonly inputNotTheirs?: boolean
     }) =>
       store.admit({
         workspaceId: input.workspaceId,
@@ -1719,7 +1722,8 @@ export const RunOperationsLive = Layer.effect(
         ...(input.fresh === true ? { fresh: true } : undefined),
         ...(input.overrideBlockers === true ? { overrideBlockers: true } : undefined),
         ...(input.buildExcept === undefined ? undefined : { buildExcept: input.buildExcept }),
-        ...(input.retries === undefined ? undefined : { retries: input.retries })
+        ...(input.retries === undefined ? undefined : { retries: input.retries }),
+        ...(input.inputNotTheirs === true ? { inputNotTheirs: true } : undefined)
       })
 
     /** The Task an id, or any key it has had, names in the Workspace, with its Type's Outcome and default Loop. */
@@ -1972,6 +1976,7 @@ export const RunOperationsLive = Layer.effect(
         readonly requestedByUserId: string
         readonly authorize: Authorize<string>
         readonly review?: string
+        readonly inputNotTheirs?: boolean
       },
       alone: boolean
     ) =>
@@ -2073,6 +2078,7 @@ export const RunOperationsLive = Layer.effect(
               ...(input.constraints === undefined ? undefined : { constraints: input.constraints }),
               ...(input.fresh === true ? { fresh: true } : undefined),
               overrideBlockers: input.overrideBlockers,
+              ...(input.inputNotTheirs === true ? { inputNotTheirs: true } : undefined),
               ...(input.review === undefined
                 ? undefined
                 : { subject: { kind: 'change_request_review', id: input.review } })
@@ -2895,6 +2901,8 @@ export const RunOperationsLive = Layer.effect(
                       actor: input.actor,
                       requestedByUserId: input.requestedByUserId,
                       overrideBlockers: input.overrideBlockers,
+                      inputNotTheirs:
+                        built !== undefined || !RuntimeType.isString(from.triggerJson.metadata?.['inputGivenBy']),
                       // A rerun of a failed Child Run is its parent's Child Run when that parent awaits it with `childRetried`.
                       ...(rerun ? { retries: from.id } : undefined)
                     })

@@ -1,5 +1,6 @@
 import {
   agentNetworkAllowlist,
+  openNetworkRunnerHosts,
   runnerAgentSandboxPolicy,
   type AgentSandboxPolicy,
   type AgentStepWorkUnit,
@@ -84,6 +85,15 @@ export const agentStepSandboxPolicy = (
       ...(work.hosts === undefined ? undefined : { allowed: work.hosts }),
       blocked: blockedHosts
     }),
+    ...(work.network === 'open'
+      ? {
+          runnerHosts: openNetworkRunnerHosts({
+            apiUrl,
+            storageOrigin: work.storageOrigin,
+            repoBindingHost: work.repoBinding?.host
+          })
+        }
+      : undefined),
     blockedHosts
   }
 }

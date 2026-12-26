@@ -143,7 +143,8 @@ export const makeInMemoryEngine = (
           id: `environment-${made}`,
           runnerId: spec.runnerId,
           work: spec.work,
-          state: 'created'
+          state: 'created',
+          ...(spec.mounts === undefined || spec.mounts.length === 0 ? undefined : { mounts: spec.mounts })
         }
 
         environments.set(environment.id, {
@@ -208,6 +209,7 @@ export const makeInMemoryEngine = (
 
         const given: InMemoryCommand = {
           ...spec,
+          env: { ...of.spec.env, ...spec.env },
           environment,
           print: text =>
             Effect.sync(() => {

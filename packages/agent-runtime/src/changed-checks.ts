@@ -1,7 +1,7 @@
 import type { RepositoryCheck } from '@kitman/core'
 import { checkRunsForChange } from '@kitman/core/check-paths'
 import * as Effect from 'effect/Effect'
-import { runCommand } from './command'
+import { gitAt, type Git } from './checkout-git'
 
 export type ChangedCheckSelection<C extends RepositoryCheck> = {
   /** Checks to run, with `changedCommand`, else `affected`, substituted for `command` when defined. */
@@ -38,19 +38,21 @@ const splitLines = (output: string) =>
 
 const baseCandidates = ['origin/HEAD', 'origin/main', 'origin/master'] as const
 
+type ChangeReader<E, R> = (
+  command: 'diff' | 'ls-files' | 'merge-base',
+  ...args: readonly string[]
+) => Effect.Effect<string, E, R>
+
 /**
- * Lists files changed in `checkout` relative to the branch's merge-base with its default remote branch (when available)
- * plus all staged, unstaged, and untracked files, using `git`.
+ * Lists files changed in the checkout `git` reads relative to the branch's merge-base with its default remote branch
+ * (when available) plus all staged, unstaged, and untracked files.
  */
-export const changedFilesWithGit = <E, R>(
-  checkout: string,
-  git: (args: readonly string[]) => Effect.Effect<string, E, R>
-): Effect.Effect<readonly string[], never, R> =>
+export const changedFilesWithGit = <E, R>(git: ChangeReader<E, R>): Effect.Effect<readonly string[], never, R> =>
   Effect.gen(function* () {
     let base: string | undefined
 
     for (const candidate of baseCandidates) {
-      const resolved = yield* git(['-C', checkout, 'merge-base', 'HEAD', candidate]).pipe(
+      const resolved = yield* git('merge-base', 'HEAD', candidate).pipe(
         Effect.map(text => text.trim()),
         Effect.orElseSucceed(() => '')
       )
@@ -63,37 +65,27 @@ export const changedFilesWithGit = <E, R>(
 
     const tracked = yield* (
       base !== undefined
-        ? git(['-C', checkout, 'diff', '--name-only', base])
-        : git(['-C', checkout, 'diff', '--name-only', 'HEAD']).pipe(
-            Effect.catch(() => git(['-C', checkout, 'diff', '--name-only', '--cached']))
-          )
+        ? git('diff', '--name-only', base)
+        : git('diff', '--name-only', 'HEAD').pipe(Effect.catch(() => git('diff', '--name-only', '--cached')))
     ).pipe(Effect.orElseSucceed(() => ''))
 
-    const untracked = yield* git(['-C', checkout, 'ls-files', '--others', '--exclude-standard']).pipe(
-      Effect.orElseSucceed(() => '')
-    )
+    const untracked = yield* git('ls-files', '--others', '--exclude-standard').pipe(Effect.orElseSucceed(() => ''))
 
     return [...new Set([...splitLines(tracked), ...splitLines(untracked)])].toSorted((a, b) => a.localeCompare(b))
   })
 
-/** The files changed between two commits of `checkout`, a rename as both its paths. */
-export const changedFilesBetween = (checkout: string, from: string, to: string) =>
-  Effect.map(
-    runCommand('git', [
-      '-C',
-      checkout,
-      'diff',
-      '--name-only',
-      '--no-renames',
-      '-z',
-      '--end-of-options',
-      from,
-      to,
-      '--'
-    ]),
-    output => output.split('\0').filter(file => file !== '')
+/** The files changed between two commits of the repository `git` reads, a rename as both its paths. */
+export const changedFilesBetween = (git: Git, from: string, to: string) =>
+  Effect.map(git('diff', '--name-only', '--no-renames', '-z', '--end-of-options', from, to, '--'), output =>
+    output.split('\0').filter(file => file !== '')
   )
 
-/** Lists changed files in `checkout` using the host `git` command. */
-export const changedFilesInCheckout = (checkout: string) =>
-  changedFilesWithGit(checkout, args => runCommand('git', args))
+/** The files changed in a checkout the Runner made; `undefined` for any other, whose git the Runner does not run. */
+export const changedFilesInCheckout = (checkout: string) => {
+  const git = gitAt(checkout)
+
+  return git('rev-parse', '--git-dir').pipe(
+    Effect.andThen(changedFilesWithGit(git)),
+    Effect.orElseSucceed(() => undefined)
+  )
+}

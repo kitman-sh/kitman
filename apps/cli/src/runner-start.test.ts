@@ -11,6 +11,10 @@ import {
   runnerSliceName,
   type StepScopes
 } from '@kitman/agent-runtime'
+import { engineRunningHere } from '@kitman/agent-runtime/check-engine.test-support'
+import { runCommand } from '@kitman/agent-runtime/command'
+import { EnvironmentImage, GiB } from '@kitman/agent-runtime/environment/engine'
+import { EnvironmentImageRelease } from '@kitman/agent-runtime/environment/environment-image'
 import {
   HerdrCore,
   HerdrCoreIncompatible,
@@ -24,9 +28,11 @@ import { makeRealWork } from '@kitman/agent-runtime/real-work.test-support'
 import { unixSocketsAllowed } from '@kitman/agent-runtime/unix-sockets.test-support'
 import {
   type AgentStepWorkUnit,
+  type CommandWork,
   type RunnerPriority,
   type RunnerSettings,
-  type VerificationWorkUnit
+  type VerificationWorkUnit,
+  type WorkUnit
 } from '@kitman/core'
 import { decodeJsonStringSync, encodeJsonStringSync, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import type { JsonValue } from '@kitman/core/runtime-type'
@@ -40,6 +46,7 @@ import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as PlatformError from 'effect/PlatformError'
 import * as Predicate from 'effect/Predicate'
+import * as Queue from 'effect/Queue'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { RpcClient, RpcSerialization } from 'effect/rpc'
 import * as Schedule from 'effect/Schedule'
@@ -64,11 +71,14 @@ import {
 import { RunnerRpcError, UpdateAvailable } from '@kitman/live/rpc/runner'
 import { OpenRunnerEngine } from './runner-engine'
 import { OpenHerdrCore, UpdateHerdrCore } from './runner-startup'
+import { RootDockerSocket } from './accepted-deploys'
 import { CliError } from './errors'
 import { ServiceManager } from './init'
 import { generateAgentKeyPair } from './mcp-auth'
 import {
   cliTest,
+  type CliTestServices,
+  exists,
   failureMessage,
   fakeFetch,
   fakeServiceManager,
@@ -86,6 +96,8 @@ import {
 const apiUrl = 'https://api.kitman.test'
 
 const at = '2026-10-25T00:00:00.000Z'
+
+const environmentImage = EnvironmentImage.make(`registry.test/environment@sha256:${'0'.repeat(64)}`)
 
 const personalRunner = {
   id: 'runner-1',
@@ -114,7 +126,8 @@ const defaultSettings: Omit<RunnerSettings, 'failedWorkspaceRetentionHours'> = {
   checkDockerImage: null,
   checkRegistryImage: null,
   memoryGib: 'auto',
-  cpuCores: 'auto'
+  cpuCores: 'auto',
+  previousHarnesses: []
 }
 
 /** Kitman answering the Runner's heartbeat with these settings. */
@@ -1288,6 +1301,7 @@ const fakeRunnerRpc = (
       resumeCheckpoint: () => Effect.undefined,
       settledCheckpoints: Effect.succeed([]),
       forgetCheckpoints: () => Effect.void,
+      commandRepositories: unexpected('commandRepositories'),
       forgeAccess: () => Effect.undefined,
       repositoryFetchAccess: () => Effect.undefined,
       checkpointCleanupAccess: () => Effect.undefined,
@@ -2522,6 +2536,111 @@ describe('a Runner whose access to KVM changes while it runs', () => {
     )
 })
 
+describe('a Runner whose checks run in vm', () => {
+  it.live(
+    'deletes what it left before, runs checks in an Environment, and gives a Verification whose Environment ends back unrun',
+    () =>
+      cliTest(home =>
+        Effect.gen(function* () {
+          const origin = `${home}/origin`
+          yield* makeDir(origin)
+
+          const git = (...args: readonly string[]) =>
+            runCommand('git', ['-C', origin, '-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', ...args])
+
+          yield* git('init', '--quiet', '--initial-branch', 'main')
+          yield* git('commit', '--quiet', '--allow-empty', '-m', 'main')
+
+          const lose = yield* Deferred.make<string>()
+
+          const here = yield* engineRunningHere({
+            before: ({ name, environment }) =>
+              name === 'lost' ? Effect.andThen(Deferred.succeed(lose, environment), Effect.never) : Effect.void
+          })
+
+          yield* Effect.forkChild(Effect.flatMap(Deferred.await(lose), here.memory.kill))
+
+          const left = yield* here.engine.create({
+            runnerId: 'runner-1',
+            work: { kind: 'check', runId: 'run-0', workUnitId: 'unit-0', repoBindingId: 'repo-0' },
+            image: environmentImage,
+            cpus: 1,
+            memory: GiB.make(1)
+          })
+
+          const kitman = fakeKitman(withSettings(() => ({ checkSandbox: 'vm' })))
+          yield* storeRunnerCredential
+          const rpc = yield* fakeRunnerRpc(undefined)
+          const completed = yield* Deferred.make<Parameters<RunnerRpcClient['complete']>[0]>()
+          const released = yield* Deferred.make<Parameters<RunnerRpcClient['release']>[0]>()
+
+          const checked = (id: string, command: string) => {
+            const unit = verification(id, 'compute-1')
+
+            return {
+              ...unit,
+              repoBinding: { ...unit.repoBinding, repositoryUrl: origin },
+              checks: [{ name: id, command }]
+            }
+          }
+
+          const queued = [checked('kept', 'printf "$KITMAN_CHECK_SANDBOX"'), checked('lost', 'true')]
+
+          const open: (typeof OpenRunnerRpc)['Service'] = () =>
+            Effect.map(rpc.open(), client => ({
+              ...client,
+              claim: ({ capacitySlot }) =>
+                Effect.suspend(() => {
+                  const workUnit = capacitySlot === 'compute-1' ? queued.shift() : undefined
+
+                  return workUnit === undefined ? Effect.never : Effect.succeed({ workUnit })
+                }),
+              holdConstraints: () => Effect.succeed({ added: [] }),
+              knownEvidence: () => Effect.succeed([]),
+              resolveChecks: ({ lease }) =>
+                Effect.succeed({
+                  checks:
+                    lease.workUnitId === 'kept'
+                      ? checked('kept', 'printf "$KITMAN_CHECK_SANDBOX"').checks
+                      : checked('lost', 'true').checks
+                }),
+              createRunFile: () =>
+                Effect.fail(new RunnerRpcError({ code: 'refused', message: 'no files', status: 409 })),
+              complete: completion => Effect.asVoid(Deferred.succeed(completed, completion)),
+              release: input => Effect.asVoid(Deferred.succeed(released, input))
+            }))
+
+          const runner = yield* Effect.forkChild(
+            start(kitman.fetch, open).pipe(
+              onCore(makeFakeHerdrCore()),
+              Effect.provideService(RunnerHostPressureReader, idleHost),
+              Effect.provideService(OpenRunnerEngine, () => Effect.succeed(here.engine)),
+              Effect.provideService(EnvironmentImageRelease, environmentImage),
+              Effect.provideService(
+                RunnerKvmDevice,
+                Effect.succeed({ open: Effect.succeed<KvmAccess>({ kind: 'open' }) })
+              )
+            )
+          )
+
+          expect(yield* Deferred.await(completed)).toMatchObject({
+            workUnitId: 'kept',
+            outcome: { evidence: { head: { checks: [{ name: 'kept', status: 'passed', outputTail: 'vm' }] } } }
+          })
+          expect(yield* Deferred.await(released)).toMatchObject({
+            workUnitId: 'lost',
+            crashed: { reason: expect.stringContaining('lost their Environment') }
+          })
+          expect(here.removed).toContain(left.id)
+          expect(yield* here.engine.list({})).toEqual([])
+
+          yield* Fiber.interrupt(runner)
+        })
+      ),
+    60_000
+  )
+})
+
 describe('a Runner set to vm that cannot run it', () => {
   const noKvm = Effect.provideService(
     RunnerKvmDevice,
@@ -2821,6 +2940,9 @@ describe('kitman runner start updates herdr-core', () => {
       () =>
         cliTest(home =>
           Effect.gen(function* () {
+            // A check has an `HC_SESSION` of its own.
+            vi.stubEnv('HC_SESSION', undefined)
+            yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()))
             const updatedAtConnect: boolean[] = []
             const kitman = fakeKitman(answer)
             yield* stubHerdrCore(home, `echo '{"now":"hc 0.1.15","release":"0.1.15","updated":true}'`)
@@ -3325,6 +3447,370 @@ const fakeRootDocker = () => {
   }
 }
 
+describe('kitman runner start for a Runner with the role deploy', () => {
+  const roleless = () =>
+    fakeKitman(route => (route === 'POST /v1/runners/runner-1/heartbeat' ? Response.json(personalRunner) : undefined))
+
+  const deployRunner = () =>
+    fakeKitman(route =>
+      route === 'POST /v1/runners/runner-1/heartbeat'
+        ? Response.json({
+            ...personalRunner,
+            ownership: { kind: 'workspace', teamAccess: 'all' },
+            role: 'deploy',
+            settings: { ...defaultSettings, sandbox: 'vm' }
+          })
+        : undefined
+    )
+
+  it.effect('looks only for deploys, on a machine with no sandbox, Harness, KVM or herdr-core', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* storeRunnerCredential
+        const kitman = deployRunner()
+        const rpc = yield* fakeRunnerRpc(undefined)
+        const claims: Parameters<RunnerRpcClient['claim']>[0][] = []
+
+        const open: (typeof OpenRunnerRpc)['Service'] = () =>
+          Effect.map(rpc.open(), client => ({
+            ...client,
+            claim: input =>
+              Effect.as(
+                Effect.sync(() => claims.push(input)),
+                {}
+              )
+          }))
+
+        const untouched = (what: string) => Effect.die(new Error(`a deploy Runner used ${what}`))
+
+        const runner = yield* Effect.forkChild(
+          start(kitman.fetch, open, () => Effect.succeed(false)).pipe(
+            Effect.provideService(UpdateHerdrCore, () => untouched('herdr-core')),
+            Effect.provideService(OpenRunnerEngine, () => untouched('the Engine'))
+          )
+        )
+
+        for (let seconds = 0; seconds < 90; seconds += 1) {
+          yield* settle
+          yield* TestClock.adjust('1 second')
+        }
+
+        yield* Fiber.interrupt(runner)
+
+        expect(claims.length).toBeGreaterThan(0)
+        expect(claims.every(claim => claim.deployOnly === true && claim.capacitySlot === 'deploy-1')).toBe(true)
+        const beats = kitman.calls.filter(call => call.route === 'POST /v1/runners/runner-1/heartbeat').slice(1)
+        expect(beats.length).toBeGreaterThan(1)
+
+        for (const beat of beats)
+          expect(beat.body).toMatchObject({
+            problems: [],
+            capabilities: {
+              harnesses: [],
+              deploy: true,
+              command: true,
+              deployBesideSlots: true,
+              deployFromRelease: true,
+              deploySecrets: true
+            }
+          })
+      })
+    )
+  )
+
+  it.live('takes the deploys of macOS projects on a Mac with neither srt nor a Harness', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* storeRunnerCredential
+        const { platform } = process
+        const setPlatform = (value: string) => Effect.sync(() => Object.defineProperty(process, 'platform', { value }))
+        yield* Effect.acquireRelease(setPlatform('darwin'), () => setPlatform(platform))
+        const kitman = deployRunner()
+
+        yield* failureMessage(start(kitman.fetch, undefined, () => Effect.succeed(false)))
+
+        expect(
+          kitman.calls.filter(call => call.route === 'POST /v1/runners/runner-1/heartbeat')[1]?.body
+        ).toMatchObject({
+          capabilities: { harnesses: [], projectPlatforms: ['macos', 'linux'] }
+        })
+      })
+    )
+  )
+
+  const repository = 'https://github.com/acme/platform.git'
+
+  /** The deploy of acme/platform's tag v2, whose script writes `<home>/deployed`; `repository` clones from there. */
+  const deployable = (home: string) =>
+    Effect.gen(function* () {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+      const seed = `${home}/seed`
+      const origin = `${home}/origin.git`
+
+      const git = (...args: string[]) =>
+        spawner.string(
+          ChildProcess.make('git', ['-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', ...args])
+        )
+
+      yield* makeDir(seed)
+      yield* makeDir(`${seed}/.kitman`)
+      yield* writeText(`${seed}/.kitman/deploy`, `#!/bin/sh\necho "$1" > "${home}/deployed"\n`, { mode: 0o755 })
+      yield* writeText(
+        `${seed}/kitman.config.ts`,
+        "import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository({ commands: { deploy: '.kitman/deploy' } })\n"
+      )
+      yield* git('init', '-b', 'main', seed)
+      yield* git('-C', seed, 'add', '--all')
+      yield* git('-C', seed, 'commit', '-m', 'main')
+      yield* git('-C', seed, 'tag', 'v2')
+      yield* git('clone', '--bare', seed, origin)
+      yield* writeText(`${home}/gitconfig`, `[url "${origin}"]\n\tinsteadOf = ${repository}\n`)
+      yield* Effect.acquireRelease(
+        Effect.sync(() => vi.stubEnv('GIT_CONFIG_GLOBAL', `${home}/gitconfig`)),
+        () => Effect.sync(() => vi.unstubAllEnvs())
+      )
+
+      return {
+        ...verification('deploy', 'deploy-1'),
+        resourceClass: 'exclusive',
+        repoBinding: {
+          id: 'repo-1',
+          provider: 'github',
+          host: 'github.com',
+          owner: 'acme',
+          name: 'platform',
+          repositoryUrl: repository,
+          defaultTargetBranch: 'main'
+        },
+        revision: 'origin/main',
+        checks: [],
+        deploy: { tag: 'v2', runsScript: true }
+      } satisfies VerificationWorkUnit
+    })
+
+  /** Offers each of `offers`' work in turn once the one before is completed; what the Runner completed each with. */
+  const outcomesOf = (
+    kitman: ReturnType<typeof fakeKitman>,
+    offers: readonly Effect.Effect<WorkUnit, Effect.Error<ReturnType<typeof runEffect>>, CliTestServices>[]
+  ) =>
+    Effect.gen(function* () {
+      const rpc = yield* fakeRunnerRpc(undefined)
+      const services = yield* Effect.context<CliTestServices>()
+      const completions = yield* Queue.unbounded<Parameters<RunnerRpcClient['complete']>[0]>()
+      const ready = yield* Queue.unbounded<WorkUnit>()
+
+      const open: (typeof OpenRunnerRpc)['Service'] = () =>
+        Effect.map(rpc.open(), client => ({
+          ...client,
+          holdConstraints: () => Effect.succeed({ added: [] }),
+          createRunFile: () =>
+            Effect.fail(new RunnerRpcError({ code: 'invalid_request', message: 'keeps no logs', status: 400 })),
+          claim: () => Effect.map(Queue.take(ready), workUnit => ({ workUnit })),
+          complete: completion => Effect.asVoid(Queue.offer(completions, completion))
+        }))
+
+      const runner = yield* Effect.forkChild(start(kitman.fetch, open, () => Effect.succeed(false)))
+
+      const outcomes = yield* Effect.forEach(offers, offer =>
+        Effect.gen(function* () {
+          yield* Queue.offer(ready, yield* Effect.provide(offer, services))
+
+          return (yield* Queue.take(completions)).outcome
+        })
+      )
+
+      yield* Fiber.interrupt(runner)
+
+      return outcomes
+    })
+
+  const accept = (action: 'accept' | 'revoke', target = 'production', ...allow: readonly string[]) =>
+    runEffect(['runner', 'deploys', action, 'github.com/acme/platform', target, ...allow])
+
+  it.live('runs the deploy its machine accepts on its host, though it is shared and has no sandbox', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* storeRunnerCredential
+        const deploy = yield* deployable(home)
+        yield* accept('accept')
+
+        const [outcome] = yield* outcomesOf(deployRunner(), [Effect.succeed(deploy)])
+
+        expect(outcome).toMatchObject({ evidence: { deployed: { status: 'deployed' } } })
+        expect((yield* readText(`${home}/deployed`)).trim()).toBe('v2')
+      })
+    )
+  )
+
+  it.live('runs nothing for a target its machine did not accept, and reports the refusal', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* storeRunnerCredential
+        const deploy = yield* deployable(home)
+        yield* accept('accept', 'staging')
+
+        const [outcome] = yield* outcomesOf(deployRunner(), [Effect.succeed(deploy)])
+
+        expect(outcome).toEqual({
+          status: 'failed',
+          failureSummary:
+            'This machine does not accept deploys of github.com/acme/platform to production. To accept them, run `kitman runner deploys accept github.com/acme/platform production` on it.'
+        })
+        expect(yield* exists(`${home}/deployed`)).toBe(false)
+      })
+    )
+  )
+
+  it.live('runs nothing for the accepted target when the work clones from another address', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* storeRunnerCredential
+        const deploy = yield* deployable(home)
+        yield* accept('accept')
+
+        const elsewhere = {
+          ...deploy,
+          repoBinding: { ...deploy.repoBinding, repositoryUrl: `${home}/origin.git` }
+        }
+
+        const [outcome] = yield* outcomesOf(deployRunner(), [Effect.succeed(elsewhere)])
+
+        expect(outcome).toMatchObject({
+          status: 'failed',
+          failureSummary: expect.stringContaining('but this one clones from another address')
+        })
+        expect(yield* exists(`${home}/deployed`)).toBe(false)
+      })
+    )
+  )
+
+  it.live('runs nothing for the accepted target with a variable or Secret its machine did not accept', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* storeRunnerCredential
+        const { deploy: _script, ...work } = yield* deployable(home)
+        yield* accept('accept')
+
+        const setting = (id: string, command: Partial<CommandWork>) => ({
+          ...work,
+          id,
+          lease: { ...work.lease, leaseId: `lease-${id}` },
+          command: { run: 'deploy', args: ['v2'], ...command }
+        })
+
+        const region = { env: { KITMAN_DEPLOY_TARGET: 'production', REGION: 'eu' } }
+        const token = { secrets: ['NPM_TOKEN'], secretValues: { NPM_TOKEN: 'npm-value' } }
+        let ranBeforeAccepted = true
+
+        const outcomes = yield* outcomesOf(deployRunner(), [
+          Effect.succeed(setting('variable', region)),
+          Effect.succeed(setting('secret', token)),
+          Effect.gen(function* () {
+            ranBeforeAccepted = yield* exists(`${home}/deployed`)
+            yield* accept('accept', 'production', '--allow', 'REGION')
+
+            return setting('accepted', region)
+          })
+        ])
+
+        const refusedWithout = (name: string) => ({
+          status: 'failed',
+          failureSummary: expect.stringContaining(
+            `not with ${name} set. To accept that too, run \`kitman runner deploys accept github.com/acme/platform production --allow ${name}\` on it.`
+          )
+        })
+
+        expect(outcomes).toMatchObject([
+          refusedWithout('REGION'),
+          refusedWithout('NPM_TOKEN'),
+          { evidence: { commanded: { status: 'exited', exitCode: 0 } } }
+        ])
+        expect(ranBeforeAccepted).toBe(false)
+        expect((yield* readText(`${home}/deployed`)).trim()).toBe('v2')
+      })
+    )
+  )
+
+  it.live('says when it starts that Docker makes its user root, wherever its credential was written', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* storeRunnerCredential
+        const rootDocker = Effect.provideService(RootDockerSocket, Effect.succeed('/var/run/docker.sock'))
+        const warning = 'can reach the Docker socket /var/run/docker.sock, so it is root on this machine'
+
+        yield* failureMessage(start(fakeKitman().fetch)).pipe(rootDocker)
+        expect(yield* loggedErrors).not.toContain(warning)
+
+        yield* failureMessage(start(deployRunner().fetch)).pipe(rootDocker)
+        expect(yield* loggedErrors).toContain(warning)
+      })
+    )
+  )
+
+  it.live('refuses an agent Step and a check, also once Kitman no longer says it only deploys', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* storeRunnerCredential
+        const agentWork = Effect.succeed(agentStep)
+        const refused = { status: 'failed', failureSummary: expect.stringContaining('refused an agent Step') }
+
+        expect(
+          yield* outcomesOf(deployRunner(), [agentWork, Effect.succeed(verification('check', 'deploy-1'))])
+        ).toMatchObject([
+          { ...refused, harnessStarted: false },
+          { status: 'failed', failureSummary: expect.stringContaining('a check or command that is no deploy') }
+        ])
+
+        expect(yield* outcomesOf(roleless(), [agentWork])).toMatchObject([refused])
+        expect(yield* exists(`${home}/deployed`)).toBe(false)
+      })
+    )
+  )
+
+  it.live('asks its machine before each deploy, so accepting and revoking need no restart', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* storeRunnerCredential
+        const deploy = yield* deployable(home)
+        const next = (id: string) => ({ ...deploy, id, lease: { ...deploy.lease, leaseId: `lease-${id}` } })
+
+        const outcomes = yield* outcomesOf(deployRunner(), [
+          Effect.succeed(next('one')),
+          Effect.as(accept('accept'), next('two')),
+          Effect.as(accept('revoke'), next('three'))
+        ])
+
+        expect(outcomes).toMatchObject([
+          { status: 'failed' },
+          { evidence: { deployed: { status: 'deployed' } } },
+          { status: 'failed' }
+        ])
+      })
+    )
+  )
+
+  it.live('reports the deploys its machine accepts, and no sandbox', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* storeRunnerCredential
+        yield* accept('accept')
+        const kitman = deployRunner()
+
+        yield* failureMessage(start(kitman.fetch))
+
+        expect(
+          kitman.calls.filter(call => call.route === 'POST /v1/runners/runner-1/heartbeat')[1]?.body
+        ).toMatchObject({
+          capabilities: {
+            acceptedDeploys: [{ host: 'github.com', path: 'acme/platform', target: 'production' }],
+            sandboxBackends: []
+          }
+        })
+      })
+    )
+  )
+})
+
 describe('kitman runner start under host CPU pressure', () => {
   it.effect('claims resolveRevisions Steps beside its slots while other processes contend for the host CPU', () =>
     cliTest(() =>
@@ -3360,6 +3846,7 @@ describe('kitman runner start under host CPU pressure', () => {
         expect(resolving()).toMatchObject([{ capacitySlot: 'resolve-1' }])
         expect(claims.flatMap(claim => (claim.resolveOnly === true ? [] : [claim.capacitySlot])).toSorted()).toEqual([
           'compute-1',
+          'deploy-1',
           'io-1'
         ])
       })

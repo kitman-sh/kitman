@@ -210,7 +210,7 @@ function addComment() {
       @click="emit('toggle')"
     >
       {{ file.flag === 'Generated' ? 'Generated file, folded away.' : file.flag === 'Large diff' ? 'Large diff, folded so the page stays fast.' : 'Cut short by the forge, folded away.' }}
-      <span class="text-primary">Show the diff</span>
+      <span class="text-link">Show the diff</span>
     </button>
   </article>
 </template>

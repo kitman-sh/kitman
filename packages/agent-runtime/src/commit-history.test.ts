@@ -4,6 +4,7 @@ import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import type * as Layer from 'effect/Layer'
 import type * as Scope from 'effect/Scope'
+import { settleCheckout } from './checkout-git'
 import { runCommand } from './command'
 import { readCommitHistory } from './commit-history'
 
@@ -27,6 +28,7 @@ const repository = Effect.gen(function* () {
     })
 
   yield* git('init', '--quiet', '--initial-branch=main')
+  yield* settleCheckout(dir)
   yield* git('config', 'user.name', 'Kitman')
   yield* git('config', 'user.email', 'kitman@example.test')
   const previous = yield* commit('previous')

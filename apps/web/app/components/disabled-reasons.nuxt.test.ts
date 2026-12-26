@@ -52,7 +52,7 @@ const reason = (wrapper: VueWrapper, label: string) => {
 describe('a disabled button says why on hover', () => {
   test('Set on a Secret asks for its name, then its value', async () => {
     const wrapper = await mountSuspended(Secrets, {
-      props: { workspaceId: 'ws-1', title: 'Workspace Secrets', canChange: true },
+      props: { workspaceId: 'ws-1', title: 'Workspace Secrets', canChange: true, canChangeTargets: true },
       global: emptyLists()
     })
 

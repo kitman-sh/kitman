@@ -24,7 +24,7 @@ import { ApplicationError } from './errors'
 import { registryConnectionContext } from './registry-connection.store'
 import { SecretKeyring, secretKeyringFrom } from './secret-keyring'
 import { newTestKey, oldTestKey } from './secret-keyring.fixture'
-import { secretContext, SecretStore, SecretStoreLive } from './secret.store'
+import { secretContext, SecretStore, SecretStoreLive, type SecretStoreValue } from './secret.store'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
@@ -94,7 +94,7 @@ contract('Secrets against Postgres', () => {
         SecretKeyring.use(ring =>
           ring.open(
             { ciphertext: row?.ciphertext ?? '', wrappedKey: row?.wrappedKey ?? '', keyId: row?.keyId ?? '' },
-            secretContext({ workspaceId, teamId, name: row?.name ?? '' })
+            secretContext({ workspaceId, teamId, name: row?.name ?? '', deployRepoBindingId: null, deployTarget: null })
           )
         ).pipe(Effect.map(Redacted.value))
       )
@@ -219,6 +219,90 @@ contract('Secrets against Postgres', () => {
       expect(encodeJsonStringSync(audited)).not.toContain(value)
     })
   )
+
+  describe('of a Deploy Target', () => {
+    const npm = { repoBindingId: `${id}-deploys`, target: 'npm' }
+    const production = { ...npm, target: 'production' }
+    const forTargets = { workspaceId, name: 'DEPLOY_TOKEN' }
+
+    beforeAll(() => {
+      const now = toDate(wallClockMillis())
+
+      return runtime.runPromise(
+        KitmanDb.use(db =>
+          db.insert(repoBindings).values({
+            id: npm.repoBindingId,
+            workspaceId,
+            provider: 'gitlab',
+            host: 'gitlab.com',
+            owner: 'acme',
+            name: 'deploys',
+            defaultTargetBranch: 'main',
+            createdAt: now,
+            updatedAt: now
+          })
+        )
+      )
+    })
+
+    it.live('keeps one value a target beside the unmarked one, and deletes only the one named', () =>
+      Effect.gen(function* () {
+        const set = (deployTarget?: typeof npm) =>
+          run(
+            SecretStore.use(store =>
+              store.set({
+                ...forTargets,
+                value: Redacted.make(value),
+                actor: admin,
+                ...(deployTarget === undefined ? undefined : { deployTarget })
+              })
+            )
+          )
+
+        const targets = run(SecretStore.use(store => store.list({ workspaceId }))).pipe(
+          Effect.map(listed =>
+            listed
+              .filter(secret => secret.name === forTargets.name)
+              .map(secret => secret.deployTarget?.target ?? 'none')
+              .sort()
+          )
+        )
+
+        yield* set()
+        yield* set(npm)
+        yield* set(npm)
+        expect(yield* set(production)).toMatchObject({ deployTarget: production, hosts: [] })
+        expect(yield* targets).toEqual(['none', 'npm', 'production'])
+
+        yield* run(SecretStore.use(store => store.remove({ ...forTargets, deployTarget: npm, actor: admin })))
+        expect(yield* targets).toEqual(['none', 'production'])
+        expect(
+          yield* refusal(SecretStore.use(store => store.remove({ ...forTargets, deployTarget: npm, actor: admin })))
+        ).toBe('not_found')
+      })
+    )
+
+    it.live(
+      "lets only an owner or admin set or delete one, a Team's too, and refuses hosts and unknown repositories",
+      () =>
+        Effect.gen(function* () {
+          const mine = { ...forTargets, teamId, deployTarget: npm }
+
+          const refused = (input: Partial<Parameters<SecretStoreValue['set']>[0]>) =>
+            refusal(
+              SecretStore.use(store => store.set({ ...mine, value: Redacted.make(value), actor: admin, ...input }))
+            )
+
+          expect(yield* refused({ actor: member })).toBe('forbidden')
+          expect(yield* refused({ hosts: ['registry.npmjs.org'] })).toBe('secret_hosts_refused')
+          expect(yield* refused({ deployTarget: { ...npm, repoBindingId: 'elsewhere' } })).toBe('not_found')
+
+          yield* run(SecretStore.use(store => store.set({ ...mine, value: Redacted.make(value), actor: admin })))
+          expect(yield* refusal(SecretStore.use(store => store.remove({ ...mine, actor: member })))).toBe('forbidden')
+          yield* run(SecretStore.use(store => store.remove({ ...mine, actor: admin })))
+        })
+    )
+  })
 
   it.live('re-wraps every data key under a new first key, after which the old key can go', () =>
     Effect.gen(function* () {
@@ -455,7 +539,13 @@ contract('Secrets against Postgres', () => {
             SecretKeyring.use(ring =>
               ring.open(
                 { ciphertext: row?.ciphertext ?? '', wrappedKey: row?.wrappedKey ?? '', keyId: row?.keyId ?? '' },
-                secretContext({ workspaceId, teamId: null, name: 'RACED' })
+                secretContext({
+                  workspaceId,
+                  teamId: null,
+                  name: 'RACED',
+                  deployRepoBindingId: null,
+                  deployTarget: null
+                })
               )
             ).pipe(Effect.map(Redacted.value))
           )

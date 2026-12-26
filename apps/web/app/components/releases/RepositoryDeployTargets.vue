@@ -148,6 +148,7 @@ useSeoMeta({ title: () => (shown.value === undefined ? 'Deploy Targets' : `Deplo
                   <UBadge :color="deployStatusColor(deploy.status)" variant="subtle" :label="deployStatusWords(deploy.status)" />
                   <span class="font-mono [overflow-wrap:anywhere]">{{ deploy.tag }}</span>
                   <span class="text-meta text-(--kitman-ink-muted)">{{ formatTime(deploy.deployedAt) }}</span>
+                  <span v-if="deploy.scriptTag && deploy.scriptTag !== deploy.tag" class="text-meta text-(--kitman-ink-muted) [overflow-wrap:anywhere]">with the script of {{ deploy.scriptTag }}</span>
                   <NuxtLink v-if="deploy.runId" :to="`/runs/${encodeURIComponent(deploy.runId)}`" class="text-meta" :aria-label="`The Run of the ${deploy.tag} deploy`">
                     Run
                   </NuxtLink>

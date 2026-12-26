@@ -8,7 +8,9 @@ Internal packages expose Effect-native APIs. The public SDK offers both `@kitman
 
 `@kitman-sh/sdk/loop` holds what an author writes a Loop, Step, Kit or test with. The engine's internals that the program host, the Runner and the repository's own tooling need, such as `executeLoop`, `takeStep` and the `*Deferred`s, are in `@kitman-sh/sdk/loop/internal`, which is not published; export a new internal there, not from `loop/index.ts`.
 
-Find existing implementations and tests in the [source map](../../CONTEXT-MAP.md#source-navigation) before adding a pattern. The web app uses Nuxt/Vue; the CLI's interactive UI uses OpenTUI/Solid.
+The Runner starts git only through [`checkout-git.ts`](../../packages/agent-runtime/src/checkout-git.ts), and a test fails for any other call. An agent or a check writes to a checkout while the Runner works in it, so `gitAt` names the repository the Runner noted when it made the checkout (`settleCheckout`), and offers only git commands that never start git in a repository nested in it. `git add`, `git status` and `git merge` do start one: use `stageAll`, `nothingStaged` and `mergeInto`.
+
+Find existing implementations and tests in the [source map](../../CONTEXT-MAP.md#source-navigation) before adding a pattern. The app (`apps/web`) and the public site (`apps/site`) use Nuxt/Vue and draw Kitman from `packages/brand`; the CLI's interactive UI uses OpenTUI/Solid.
 
 For Effect API questions, inspect the installed version and the pinned source checkout in `.repos/effect`. If that checkout is missing, run `bun run effect:prepare`. The [preparation script](../../scripts/prepare-effect.sh) owns the pinned revision; it requires a clean checkout and may fetch from the network.
 
@@ -18,12 +20,11 @@ For Effect API questions, inspect the installed version and the pinned source ch
 - Use workspace scripts for focused checks, for example `bun --filter @kitman/core typecheck` and `bun --filter @kitman/core test`. Inspect that workspace's test script before forwarding test-runner flags.
 - Root `bun run typecheck` and `bun run test` cover all workspaces; use them when the change crosses package boundaries.
 - Typecheck needs Bun 1.5.0 or later as the first `bun` on `PATH` after Bun's own directory, because `bun run` removes that directory from `PATH` for nested commands. Older versions reject `bun check --no-script` or `--runExternalCode`. Keep `--no-script`: without it, a package's `check` script replaces the type check, and a passing script hides type errors.
-- `apps/web`'s `tsconfig.vue.json` extends `.nuxt/tsconfig.app.json` with the `vize` TypeScript 7.1 content mapper so `bun check --no-script --runExternalCode` checks `.vue` scripts and templates directly without breaking `oxlint` on `.nuxt/tsconfig.app.json`. Declaration emit in `packages/npm-release` stays on `tsc`.
+- `tsconfig.vue.json` in `apps/web` and `apps/site` extends `.nuxt/tsconfig.app.json` with the `vize` TypeScript 7.1 content mapper so `bun check --no-script --runExternalCode` checks `.vue` scripts and templates directly without breaking `oxlint` on `.nuxt/tsconfig.app.json`. Declaration emit in `packages/npm-release` stays on `tsc`.
 - Root `bun run test` runs vitest under Bun everywhere, as CI does: `vitest` alone starts under whatever `node` is, and `vitest.config.ts` refuses that at the root. For a focused root run use `bun run test:vitest <path>`. It also stops Bun loading a root `.env` into the workers, so the real-Postgres tests only ever use a `POSTGRES_URL` set in the shell: point that at a disposable database, because they drop tables. A workspace's own `test` script still runs under Node on a machine with real Node, so a pass there does not speak for the release gate.
 - `bun run test:affected` runs only the tests that import, through any workspace, a module changed since the merge base with origin's default branch, uncommitted changes included. It covers each suite of `bun run test`: Vitest and `bun test` follow the imports with `--changed`, and [`scripts/test-affected.ts`](../../scripts/test-affected.ts) lists the files a suite reads without importing them, which run that suite whole. It runs everything for a change to a `package.json`, `bun.lock`, `tsconfig.base.json` or `vitest.config.ts`, and when it finds no merge base. It doesn't see a file a Vitest test reads through the filesystem, such as the `.vue` source `ConnectGitlab.test.ts` reads with `readFileSync` or the SQL and snapshots the migration-history tests read, so after editing one, run the test that reads it with `bun run test:vitest <path>`. A module that a package's index re-exports affects every test that imports the index. A Build's verify runs it as `test`'s `affected` command, against `KITMAN_BASE_REVISION`; the gate runs `bun run test`.
 - Without `POSTGRES_URL` the real-Postgres tests skip, and `bun run test` says so at the end of its output. With it, `bun run test` migrates that database first. `kitman.config.ts` asks a Runner for a disposable Postgres in `sandbox.services`, so a Build's checks run them, as CI does; a Runner that cannot start one fails the verification instead. It names `test` as the check that uses it, so a `test` failure whose tests pass at the baseline runs once more on a fresh one before it is charged.
-- `bun run test:environments` holds the pinned Engine to `engineSuite` with real VMs, run as the service `kitman runner engine install` writes, and fails where it cannot start one. It needs KVM, a systemd user manager, Docker and the network; it downloads the Engine once, into `$XDG_CACHE_HOME/kitman-test-environments`, and its images each time, and builds [Kitman's own Environment image](#the-environment-image) with Docker. Once every case has passed, it writes `environment-suite.json` beside the pin, which a unit test compares with it; [raising the Engine's version](#raising-the-engines-version) says how to use that. A failed or skipped case, or a machine without KVM or Docker, ends it with a non-zero exit code and writes nothing. `bun run test` runs the same tests, all but the one that times a VM, records nothing, and skips them on a machine that cannot start VMs. Other packages test against `makeInMemoryEngine`, which the same suite holds to the same behavior.
-
+- `bun run test:environments` holds the pinned Engine to `engineSuite` with real VMs, run as the service `kitman runner engine install` writes, and fails where it cannot start one. It needs KVM, a systemd user manager, unprivileged user namespaces, `openssl`, `herdr-core`, Docker and the network; it downloads the Engine, and the pinned Harnesses, once, into `$XDG_CACHE_HOME/kitman-test-environments`, and its images each time, and builds [Kitman's own Environment image](#the-environment-image) with Docker. Once every case has passed, it writes `environment-suite.json` beside the pin, which a unit test compares with it; [raising the Engine's version](#raising-the-engines-version) says how to use that. A failed or skipped case, or a machine without KVM or Docker, ends it with a non-zero exit code and writes nothing. `bun run test` runs the same tests, all but the one that times a VM, records nothing, and skips them on a machine that cannot start VMs. Other packages test against `makeInMemoryEngine`, which the same suite holds to the same behavior.
 
 - Root `bun run lint` includes code lint, Vue template lint, and formatting checks. Formatting currently covers `apps`, `packages`, `scripts`, and selected root configuration files, not root Markdown or `docs`.
 - The formatter is oxfmt, configured in `.oxfmtrc.json`; the linter is oxlint. Format the files you changed with `node_modules/.bin/oxfmt <paths>`, or everything with `bun run format`. Never run prettier: it wraps at 80 columns, and oxfmt keeps the objects it expanded, so the diff spreads over whole files.
@@ -31,6 +32,7 @@ For Effect API questions, inspect the installed version and the pinned source ch
 - `bun test ./scripts/busy-machine.test.ts` runs the tests that once failed on a busy machine, with their core shared or with their processes, file calls and Web Crypto answering late. It takes about four and a half minutes and no gate runs it, because it loads the machine. Run it after changing one of those tests or how it moves the test clock.
 - `bun scripts/benchmark-outline.ts` fails when reading the shipped Loops' outlines takes 2 seconds of CPU time or 20 seconds or more. No gate runs it, because contention on a busy Runner slows the read. Run it after changing the outline reader or a shipped Loop.
 - For documentation-only changes, check relative links, heading anchors, and `git diff --check`; application builds and tests are unnecessary unless executable examples or behavior changed.
+- `bun scripts/measure-large-repository.ts <https URL or directory>` measures how a repository behaves in an Environment, beside a worktree on the machine. No gate runs it: for a very large repository it takes hours and tens of GB. [Its results](../research/environments/large-repositories.md) are for smolvm 1.45.0, so run it again when a new version may change them.
 
 ## Raising the Engine's version
 
@@ -44,6 +46,16 @@ Kitman runs one version of smolvm, pinned with the sha256 of each architecture's
 The record names the one architecture the suite ran on. The other architecture's archive is only held to its hash when it is installed.
 
 If smolvm stops being released or can no longer be used, the way out is microsandbox: it passed the same first tests ([ADR-0125](../adr/0125-run-every-run-in-a-microvm-of-its-own.md)). It would replace smolvm behind the `Engine` interface and be held to the same suite; Kitman never keeps two Engines.
+
+## Raising a Harness's version
+
+A Runner fetches Claude Code, Codex, Pi, OpenCode and Antigravity for its Environments at the versions pinned in [`harness-releases.ts`](../../packages/agent-runtime/src/environment/harness-releases.ts), each with a `current` and a `previous` one.
+
+1. Read the maker's release notes since the pinned version, for changes to its archive, its arguments and the setting that switches off its updates.
+2. Move `current` to `previous`, and set the new version and the sha256 of its x64 and arm64 archives. Compare each hash with the digest the maker's release page gives.
+3. Run `bun run test:environments`. It runs every Harness from its mount and has Codex, Pi and OpenCode fix a test with a fake model. Only the archives of the machine's own architecture are downloaded, and of the previous versions only Codex's.
+
+An Environment's Harnesses and `kitman` share one mount, because the pinned smolvm starts no VM with more than 7.
 
 ## Benchmark
 
@@ -128,9 +140,27 @@ It leaves out what it does not run: Kitman's API, so the RPC calls the Runner ma
 
 An image that has `kitman-environment-ready` on its `PATH` is started only once that program exits with 0; the Engine runs it before any work.
 
+## Addresses of project types
+
+[`scripts/project-type-hosts.ts`](../../scripts/project-type-hosts.ts) finds which addresses a type of project needs to install, test and build in that image. `bun scripts/project-type-hosts.ts <type>` runs the project [`scripts/project-types.ts`](../../scripts/project-types.ts) names for the type in fresh VMs, and writes its file in `docs/research/environments/project-types` and [the page of all types](../research/environments/project-types.md). It needs what `bun run test:environments` needs to start a VM, and takes 10 to 20 minutes. With `page` for the type it only writes the page, as after a change to its text. To add a type, add its project there; the script stops at an address that has no class there yet. `bun run test:project-type-hosts` fails while the page differs from its files.
+
 ## Docs index
 
-The CLI and Code Mode search a docs index built from `apps/web/content/docs` and the SDK's Kit, Agent and Loop types, generated into `apps/mcp/src/docs/docs-index.generated.ts`. After changing either, regenerate it with `bun apps/mcp/scripts/generate-docs-index.ts`; `docs-search.test.ts` fails while it is out of date. The web app renders the same guides at `/knowledge/docs/<slug>`, and a section's link is its heading's id there.
+The CLI and Code Mode search a docs index built from `apps/web/content/docs` and the SDK's Kit, Agent and Loop types, generated into `apps/mcp/src/docs/docs-index.generated.ts`. After changing either, regenerate it with `bun apps/mcp/scripts/generate-docs-index.ts`; `docs-search.test.ts` fails while it is out of date. The site renders the same guides at `/docs/<slug>`, and the app at `/knowledge/docs/<slug>`; a section's link is its heading's id there.
+
+## The public site
+
+[`apps/site`](../../apps/site) is kitman.sh, made of files at build time ([ADR-0136](../adr/0136-give-the-public-site-an-app-of-its-own.md)). `bun --filter @kitman/site dev` runs it on port 3020, and `bun --filter @kitman/site build` follows every link to a page and fails on one that leads nowhere.
+
+- A new page is a file in `app/pages` that calls `usePage({ title, description })`. The sitemap, `llms.txt` and its share image follow from that.
+- A new guide is a Markdown file in `apps/web/content/docs` and a line in `docs-groups.ts`. `apps/site/test/guides.test.ts` checks that each guide is in the list, parses whole and shows every way, and that every link, file and anchor is there.
+- An inline script runs only if it is in the HTML the build made: the page's Content-Security-Policy names it by hash. One that a component adds later, in the browser, is refused.
+- The site's tests read guides, pages and the brand's colours as files, so `bun run test:affected` does not run them for a change to one: run `bun run test:vitest apps/site`.
+- Share images are drawn by the build alone. The development server answers 404 for them.
+
+## Scripts in the app
+
+`apps/web` sends a Content-Security-Policy as a header with each page it renders, and it names only Nuxt's own inline scripts (`apps/web/server/plugins/content-security-policy.ts`). Put code in a module; an inline script, an `on…` attribute or a script from another address does not run. An HTML Run File runs its scripts in `/html-preview`, a page with an origin of its own.
 
 ## SDK Steps index
 
@@ -227,6 +257,6 @@ Two more transactions take the pruning advisory lock, so no file is pruned or ex
 
 Read a row's ids without a lock to find what comes earlier, as [`requireRunLease`](../../packages/application/src/program-run/shared.ts) and `answerQuestion` do. Real-Postgres tests in `program-run.store.contract.test.ts` and `verification.store.contract.test.ts` hold one of these locks and take the next under a short `lock_timeout`. They cover every step except steers and the Harness Hold. Sweeping expired holds is a transaction of its own, so it locks no other row, and so is waking Runners at quota resets, which locks only Work Units. `claim-order.contract.test.ts` does the same for the replica's lock.
 
-A Workspace's Mission completion lock, the advisory lock in [`mission-completion.ts`](../../packages/tasks/src/infrastructure/mission-completion.ts), comes after the Task and Release rows a transaction writes and before any Mission row it writes. Every evaluation of a Mission's done-when, and every change that can make one hold, takes it before reading, so the second of two such transactions sees the first's commit. It takes the Workspace's Event waits lock first, which a Task change already holds from Event admission and recording `mission.completed` needs. A Task change or a ChangeRequest's delivery change takes it just before commit, a Mission edit of its status or gate Task, or a Milestone's deletion after its Tasks are re-planned, before it saves. A PM setting a Mission active takes both before its own Run, so it never holds that Run while an Event's delivery holds the Event waits lock and waits on it.
+A Workspace's Mission completion lock, the advisory lock in [`mission-completion.ts`](../../packages/tasks/src/infrastructure/mission-completion.ts), comes after the Task and Release rows a transaction writes and before any Mission row it writes. Every evaluation of a Mission's done-when, and every change that can make one hold, takes it before reading, so the second of two such transactions sees the first's commit. It takes the Workspace's Event waits lock first, which a Task change already holds from Event admission and recording `mission.completed` needs. A Task change or a ChangeRequest's delivery change takes it just before commit, a Mission edit of its status, gate Task, lead or target date, or a Milestone's deletion after its Tasks are re-planned, before it saves. A PM setting a Mission active takes both before its own Run, so it never holds that Run while an Event's delivery holds the Event waits lock and waits on it.
 
 Writing a live event takes the global live events commit lock, which every other live writer then waits on until COMMIT. Write live events last: queue the write with `beforeCommit` from [`@kitman/db/pg`](../../packages/db/src/pg.ts), as the tasks outbox does, so a caller's transaction that runs a command doesn't hold the lock for its own later work. What a before-commit effect queues in turn runs after everything already queued.

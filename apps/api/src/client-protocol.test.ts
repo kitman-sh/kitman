@@ -22,10 +22,7 @@ const config: AppConfigValue = {
 const protocolHeader = 'x-kitman-rpc-protocol'
 
 /** The OAuth client each bearer was issued to. */
-const oauthClients = new Map([
-  ['Bearer cli-token', { sub: 'ada', kitman_client_id: 'kitman-cli' }],
-  ['Bearer connector-token', { sub: 'ada', kitman_client_id: 'claude-connector' }]
-])
+const oauthClients = new Map([['Bearer cli-token', { sub: 'ada', kitman_client_id: 'kitman-cli' }]])
 
 /** An app whose callers are a CLI's OAuth token, a Runner's agent bearer, or a browser session; counts route reads. */
 const appFor = () =>
@@ -176,13 +173,12 @@ describe('Client protocol', () => {
     })
   )
 
-  it.effect('serves a browser session, and another OAuth client, that send no protocol', () =>
+  it.effect('serves a browser session that sends no protocol', () =>
     Effect.gen(function* () {
       const { call, reached } = yield* appFor()
 
       expect((yield* call({ cookie: 'session=browser' })).status).toBe(200)
-      expect((yield* call({ authorization: 'Bearer connector-token' })).status).toBe(200)
-      expect(reached).toEqual(['human', 'human'])
+      expect(reached).toEqual(['human'])
     })
   )
 })

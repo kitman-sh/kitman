@@ -636,6 +636,10 @@
             "type": "string",
             "enum": ["refuse"]
           },
+          "steers": {
+            "type": "string",
+            "enum": ["leave"]
+          },
           "mergeTarget": {
             "type": "string",
             "minLength": 1

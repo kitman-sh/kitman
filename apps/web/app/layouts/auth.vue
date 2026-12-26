@@ -1,5 +1,5 @@
 <template>
-  <div class="min-h-screen bg-default">
+  <div class="kitman-auth-layout">
     <slot />
   </div>
 </template>

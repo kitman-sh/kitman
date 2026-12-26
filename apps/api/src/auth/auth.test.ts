@@ -15,6 +15,7 @@ import {
   createCliOAuthProviderOptions
 } from './auth'
 import { NotFoundError } from '../http-error'
+import { encodeJsonStringSync } from '@kitman/core/json'
 
 const UUID_V7_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
@@ -100,6 +101,53 @@ describe('Better Auth session cookie domain', () => {
   )
 })
 
+describe('signing up with a password', () => {
+  const signUpAt = (config: { readonly passwordSignUp?: boolean }) => {
+    const auth = betterAuth({
+      ...createAuthOptions({
+        // SAFETY: test double; the memory adapter below replaces it.
+        db: {} as never,
+        secret: 'x'.repeat(32),
+        baseURL: 'https://api.kitman.example',
+        ...config
+      }),
+      database: memoryAdapter({ user: [], session: [], account: [], verification: [] })
+    })
+
+    const post = (path: string, body: Record<string, string>) =>
+      Effect.promise(() =>
+        auth.handler(
+          new Request(`https://api.kitman.example/v1/auth${path}`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: encodeJsonStringSync(body)
+          })
+        )
+      )
+
+    return { auth, post }
+  }
+
+  const person = { email: 'someone@example.com', password: 'correct-horse-battery', name: 'Someone' }
+
+  it.effect('is refused unless the deployment asks for it, and leaves accounts that have a password', () =>
+    Effect.gen(function* () {
+      const { auth, post } = signUpAt({})
+
+      expect((yield* post('/sign-up/email', person)).status).toBe(404)
+
+      yield* Effect.promise(() => auth.api.signUpEmail({ body: person }))
+      expect((yield* post('/sign-in/email', { email: person.email, password: person.password })).status).toBe(200)
+    })
+  )
+
+  it.effect('works where the deployment asks for it', () =>
+    Effect.gen(function* () {
+      expect((yield* signUpAt({ passwordSignUp: true }).post('/sign-up/email', person)).status).toBe(200)
+    })
+  )
+})
+
 describe('Better Auth CLI OAuth configuration', () => {
   test('configures GitHub social login for browser CLI auth', () => {
     const options = createAuthOptions({
@@ -180,6 +228,20 @@ describe('Better Auth CLI OAuth configuration', () => {
     })
 
     expect(options.trustedOrigins).toEqual(['http://localhost:3010', 'http://localhost:8080'])
+  })
+
+  test('trusts the origin of a web app served below the root, and signs people in below it', () => {
+    const config = {
+      // SAFETY: test double; only the members this test exercises are provided.
+      db: {} as never,
+      secret: 'x'.repeat(32),
+      baseURL: 'https://api.kitman.example',
+      webAppUrl: 'https://kitman.example/app',
+      trustedOrigins: ['https://kitman.example/app']
+    }
+
+    expect(createAuthOptions(config).trustedOrigins).toEqual(['https://kitman.example'])
+    expect(createCliOAuthProviderOptions(config).loginPage).toBe('https://kitman.example/app/login')
   })
 
   test('omits redundant auth base URL from trusted origins', () => {

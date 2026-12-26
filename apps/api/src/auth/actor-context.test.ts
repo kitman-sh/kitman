@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { oauthUserInfoToActorContext, taskActor } from './actor-context'
+import { oauthUserInfoToActorContext, taskActor, teamReaderOf } from './actor-context'
 
 describe('oauthUserInfoToActorContext', () => {
   test('returns null for malformed userinfo responses', () => {
@@ -48,5 +48,16 @@ describe('taskActor', () => {
       type: 'agent',
       id: 'agent-1'
     })
+  })
+})
+
+describe('teamReaderOf', () => {
+  const agent = { actorType: 'agent', actorId: 'agent-1', agentId: 'agent-1' } as const
+
+  test('reads for a person, for a personal Runner’s owner, and otherwise for nobody', () => {
+    expect(teamReaderOf({ actorType: 'human', actorId: 'u', userId: 'u' })).toEqual({ person: 'u' })
+    expect(teamReaderOf({ ...agent, runnerId: 'r', ownerUserId: 'u' })).toEqual({ person: 'u' })
+    expect(teamReaderOf({ ...agent, runnerId: 'r' })).toEqual({ person: undefined, runner: 'r' })
+    expect(teamReaderOf(agent)).toEqual({ person: undefined })
   })
 })

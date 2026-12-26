@@ -16,7 +16,13 @@ import {
 } from '../build/fetch'
 import { isRelativeSpecifier, locateInCheckout } from './checkout'
 import { repositoryConfigFile } from './discover'
-import type { RepositoryConfigFile, RepositoryProfile, RepositorySandbox } from './schema'
+import {
+  repositoryAccessKey,
+  type RepositoryAccess,
+  type RepositoryConfigFile,
+  type RepositoryProfile,
+  type RepositorySandbox
+} from './schema'
 
 /** Where an extends entry's files come from: the repository's checkout, or a fetched npm package or git source. */
 export type ExtendsEntry =
@@ -31,6 +37,9 @@ const packageName = /^(?:@[a-z0-9][\w.~-]*\/)?[a-z0-9][\w.~-]*$/u
 const commit = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u
 
 const forges = { github: 'https://github.com', gitlab: 'https://gitlab.com' } as const
+
+/** Whether an entry names a git tag, which can be moved to other files. */
+export const isMovable = (source: ExtendsEntry) => source.kind === 'git' && !commit.test(source.ref)
 
 const segmentsOf = (path: string) => path.split('/').filter(segment => segment !== '')
 
@@ -251,6 +260,13 @@ type Layer = Omit<RepositoryConfigFile, 'extends'>
 const union = <A>(first: ReadonlyArray<A> | undefined, second: ReadonlyArray<A> | undefined) =>
   first === undefined && second === undefined ? undefined : [...new Set([...(first ?? []), ...(second ?? [])])]
 
+/** `top`'s entries, then those of `below` for another repository or command. */
+const overlayRepositories = (top: readonly RepositoryAccess[], below: readonly RepositoryAccess[]) => {
+  const own = new Set(top.map(repositoryAccessKey))
+
+  return [...top, ...below.filter(entry => !own.has(repositoryAccessKey(entry)))]
+}
+
 const mergeNamed = <A>(
   top: Readonly<Record<string, A | false>> | undefined,
   below: Readonly<Record<string, A>> | undefined
@@ -300,6 +316,11 @@ const overlay = (top: Layer, below: RepositoryProfile): RepositoryProfile => {
   const network = union(top.network, below.network)
   const signOff = top.signOff ?? below.signOff
 
+  const repositories =
+    top.repositories === undefined && below.repositories === undefined
+      ? undefined
+      : overlayRepositories(top.repositories ?? [], below.repositories ?? [])
+
   const sandbox =
     top.sandbox === undefined && below.sandbox === undefined
       ? undefined
@@ -311,6 +332,7 @@ const overlay = (top: Layer, below: RepositoryProfile): RepositoryProfile => {
     ...(commands === undefined ? undefined : { commands }),
     ...(constraints === undefined ? undefined : { constraints }),
     ...(network === undefined ? undefined : { network }),
+    ...(repositories === undefined ? undefined : { repositories }),
     ...(signOff === undefined ? undefined : { signOff }),
     ...(sandbox === undefined ? undefined : { sandbox })
   }
@@ -323,6 +345,8 @@ export type RepositoryProfileSources = {
   readonly commands: Readonly<Record<string, string>>
   readonly constraints: Readonly<Record<string, string>>
   readonly network: Readonly<Record<string, string>>
+  /** By `<repository> for <command>`, in lower case. */
+  readonly repositories: Readonly<Record<string, string>>
   /** By the setting's name. */
   readonly settings: Readonly<Record<string, string>>
   /** By the service's kind. */
@@ -350,6 +374,7 @@ const sourcesOf = (profile: RepositoryProfile, source: string): RepositoryProfil
     commands: all(Object.keys(profile.commands ?? {})),
     constraints: all(profile.constraints ?? []),
     network: all(profile.network ?? []),
+    repositories: all((profile.repositories ?? []).map(repositoryAccessKey)),
     settings: all(settingsOf(profile)),
     services: all((profile.sandbox?.services ?? []).map(service => service.kind)),
     sandbox: all(sandboxKeys(profile))
@@ -376,6 +401,7 @@ const sourcesIn = (
     commands: pick('commands', Object.keys(profile.commands ?? {})),
     constraints: pick('constraints', profile.constraints ?? []),
     network: pick('network', profile.network ?? []),
+    repositories: pick('repositories', (profile.repositories ?? []).map(repositoryAccessKey)),
     settings: pick('settings', settingsOf(profile)),
     services: pick(
       'services',

@@ -5,7 +5,8 @@ import {
   EffectUnconfirmedError,
   servedProtocolVersions,
   type HostEffects,
-  type ProgramRunStoreValue
+  type ProgramRunStoreValue,
+  type RunFileStoreValue
 } from '@kitman/application'
 import type { ProjectedRunner, WorkUnit } from '@kitman/core'
 import {
@@ -46,6 +47,7 @@ import {
   MissionConversation,
   MissionPmHeldBy,
   refusedStep,
+  TargetDateNotMoved,
   type KitmanHostStep
 } from '@kitman-sh/sdk/program'
 import { AgentBindings } from '../auth/agent-actor'
@@ -87,6 +89,30 @@ const programHeaders = {
   'x-kitman-runner-id': 'runner-1',
   'x-kitman-rpc-protocol': '1'
 }
+
+const missionStanding = {
+  at: '2026-12-10T10:00:00.000Z',
+  status: 'active',
+  targetDate: '2026-12-20',
+  openTasks: 2,
+  parked: [{ id: 'task-1', key: 'KIT-1' }],
+  leadTimes: { teams: 7_200_000 },
+  reported: { updateId: 'update-1', health: 'on_track' }
+} as const
+
+const missionWork = {
+  tasks: [
+    {
+      id: 'task-1',
+      key: 'KIT-1',
+      title: 'Save drafts',
+      stateCategory: 'completed',
+      delivery: 'released',
+      releaseTags: ['1.2.0']
+    }
+  ],
+  milestones: [{ id: 'milestone-1', name: 'Beta' }]
+} as const
 
 const stuckTask = {
   task: {
@@ -698,6 +724,12 @@ describe('Runner RPC group', () => {
             result: { artifactId: 'artifact-1' }
           },
           file: { request: { path: 'out.png' }, refused: 'host_step_runner_local' },
+          pageSections: {
+            request: { file: { runFile: 'file-1' } },
+            reaches: ['pageSections', { fileId: 'file-1' }],
+            answer: { page: true, ids: ['list', 'list'], changed: ['list'] },
+            result: { page: true, ids: ['list', 'list'], changed: ['list'] }
+          },
           note: {
             request: { text: 'n', artifactId: 'artifact-1', kind: 'blocker' },
             reaches: ['recordNote', { step: 's', text: 'n', artifactId: 'artifact-1', kind: 'blocker' }],
@@ -874,7 +906,8 @@ describe('Runner RPC group', () => {
               missionId: 'project-1',
               health: 'on_track',
               note: 'n',
-              writtenFrom: { runs: 1, taskChanges: 2, since: '2026-01-01' }
+              writtenFrom: { runs: 1, taskChanges: 2, since: '2026-01-01' },
+              draftKey: '7:milestone.closed'
             },
             reaches: [
               'draftUpdate',
@@ -883,7 +916,8 @@ describe('Runner RPC group', () => {
                 step: 's',
                 health: 'on_track',
                 note: 'n',
-                writtenFrom: { runs: 1, taskChanges: 2, since: '2026-01-01' }
+                writtenFrom: { runs: 1, taskChanges: 2, since: '2026-01-01' },
+                draftKey: '7:milestone.closed'
               }
             ],
             answer: { id: 'update-1' },
@@ -1004,11 +1038,29 @@ describe('Runner RPC group', () => {
             answer: { missions: [{ id: 'mission-1', name: 'Ship', status: 'active', gateReady: false }], cursor: 7 },
             result: { missions: [{ id: 'mission-1', name: 'Ship', status: 'active', gateReady: false }], cursor: 7 }
           },
+          missionStanding: {
+            request: { missionId: 'mission-1' },
+            reaches: ['missionStanding', 'mission-1'],
+            answer: missionStanding,
+            result: missionStanding
+          },
+          missionWork: {
+            request: { missionId: 'mission-1' },
+            reaches: ['missionWork', 'mission-1'],
+            answer: missionWork,
+            result: missionWork
+          },
           getMission: {
             request: { missionId: 'mission-1' },
             reaches: ['getMission', 'mission-1'],
             answer: { ...pmMission, may: { updateTargetDate: true, moveGateToPickup: false } },
             result: { ...pmMission, may: { updateTargetDate: true, moveGateToPickup: false } }
+          },
+          moveTargetDate: {
+            request: { missionId: 'mission-1', questionId: 'question-1' },
+            reaches: ['moveTargetDate', { missionId: 'mission-1', questionId: 'question-1' }],
+            answer: TargetDateNotMoved.make({ reason: 'It moved since' }),
+            result: TargetDateNotMoved.make({ reason: 'It moved since' })
           },
           claimMissionPm: {
             request: { missionId: 'mission-1', childRunId: 'run-2' },
@@ -1191,6 +1243,15 @@ describe('Runner RPC group', () => {
             reaches: ['stopIdleRun', { missionId: 'mission-1', runId: 'run-2', reason: 'Nothing moves it' }],
             answer: { outcome: 'stopped' },
             result: { outcome: 'stopped' }
+          },
+          proposeLesson: {
+            request: { missionId: 'mission-1', about: 'vision', text: 'Build one export at a time.' },
+            reaches: [
+              'proposeLesson',
+              { step: 's', missionId: 'mission-1', about: 'vision', text: 'Build one export at a time.' }
+            ],
+            answer: { status: 'proposed', memoryId: 'memory-1' },
+            result: { status: 'proposed', memoryId: 'memory-1' }
           },
           fileKitmanBug: {
             request: {
@@ -1407,8 +1468,10 @@ describe('Runner RPC group', () => {
           readTranscripts: answering('readTranscripts', 3),
           propose: answering('propose', 3),
           readProject: answering('readProject', 3),
+          proposeLesson: answering('proposeLesson', 3),
           draftUpdate: answering('draftUpdate', 3),
           recordMeasure: answering('recordMeasure', 3),
+          moveTargetDate: answering('moveTargetDate', 3),
           // SAFETY: test double; each method records what it was given and answers the case's answer.
           programHostEffects: () => Effect.succeed(recorder() as never),
           // SAFETY: test double; its store records what each method was given and answers the case's answer.
@@ -1474,7 +1537,11 @@ describe('Runner RPC group', () => {
     { hostStep: 'handOn', code: 'pm_turn_not_open', status: 400 },
     { hostStep: 'passTurn', code: 'pm_reason_required', status: 400 },
     { hostStep: 'passTurn', code: 'pm_turn_not_open', status: 400 },
-    { hostStep: 'passTurn', code: 'question_not_open', status: 409 }
+    { hostStep: 'passTurn', code: 'question_not_open', status: 409 },
+    { hostStep: 'pageSections', code: 'run_file_not_found', status: 404 },
+    { hostStep: 'pageSections', code: 'run_file_unavailable', status: 409 },
+    { hostStep: 'pageSections', code: 'run_file_page_too_large', status: 400 },
+    { hostStep: 'pageSections', code: 'run_file_page_too_complex', status: 400 }
   ] as const)(
     'answers $hostStep refused with $code and $status, which fails the Step rather than replaying it',
     ({ hostStep, code, status }) =>
@@ -1518,9 +1585,13 @@ describe('Runner RPC group', () => {
           passTurn: () => Effect.fail(refusal)
         }
 
+        const files: Pick<RunFileStoreValue, 'pageSections'> = { pageSections: () => Effect.fail(refusal) }
+
         const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
           // SAFETY: a store double; this call reaches only the Mission PM methods, the PM's turn, and its Task and gate Steps.
-          authorizeProgramLease: () => Effect.succeed(store as ProgramRunStoreValue)
+          authorizeProgramLease: () => Effect.succeed(store as ProgramRunStoreValue),
+          // SAFETY: a store double; this call reaches only pageSections.
+          runFiles: () => Effect.succeed({ store: files, scope: {} } as never)
         })
 
         const client = yield* harness.client
@@ -1532,6 +1603,7 @@ describe('Runner RPC group', () => {
               step: 's',
               hostStep,
               request: {
+                file: { runFile: 'file-1' },
                 missionId: 'mission-1',
                 taskId: 'task-1',
                 childRunId: 'run-2',
@@ -1552,11 +1624,12 @@ describe('Runner RPC group', () => {
           programHeaders
         )
 
-        expect({ code: refused.code, status: refused.status, refused: refusedStep(refused) }).toEqual({
-          code,
-          status,
-          refused: true
-        })
+        expect({
+          code: refused.code,
+          message: refused.message,
+          status: refused.status,
+          refused: refusedStep(refused)
+        }).toEqual({ code, message: 'refused', status, refused: true })
       }).pipe(Effect.scoped)
   )
 

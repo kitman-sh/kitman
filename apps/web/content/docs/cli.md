@@ -5,17 +5,19 @@ description: Pair a machine, repair a machine or checkout, and work with Kitman 
 
 # Kitman CLI
 
-You start in the web; see [Getting Started](/docs/getting-started). The CLI is for pairing a machine, repairing one, and working from a terminal. `kitman --help` lists every command, and `kitman <command> --help` (or `-h`) prints one command's usage, options and examples.
+You start in the web; see [Your first fetch](/docs/start/first-fetch). The CLI is for pairing a machine, repairing one, and working from a terminal. `kitman --help` lists every command, and `kitman <command> --help` (or `-h`) prints one command's usage, options and examples.
 
 ## Pair a machine
 
 The **Set up your machine** step shows one command carrying a Pairing Code. It installs Bun, the CLI (`@kitman-sh/cli`) and [herdr-core](/docs/runner-operations#herdr-core) where missing, then runs:
 
 ```sh
-kitman pair <pairing code>
+kitman pair <pairing code> --api-url <your API's address>
 ```
 
-`kitman pair` redeems the code for the same credentials `kitman login` stores and makes its Workspace the active one. It then registers this machine's personal Runner and keeps it running as a user service (systemd on Linux, launchd on macOS), and syncs the Kitman MCP server into each Harness it finds logged in. It asks nothing and opens no browser. A code works once and expires after 10 minutes: a reused, expired or mistyped code is refused, and the web mints another.
+The CLI keeps the address, so later commands need no `--api-url`. `kitman pair` redeems the code for the same credentials `kitman login` stores and makes its Workspace the active one. It then registers this machine's personal Runner and keeps it running as a user service (systemd on Linux, launchd on macOS), and syncs the Kitman MCP server into each Harness it finds logged in. It asks nothing and opens no browser. A code works once and expires after 10 minutes: a reused, expired or mistyped code is refused, and the web mints another.
+
+`kitman pair <pairing code> --deploy <repository> <target> [--allow <name>,<name>]` joins a machine that should only deploy; see [Deploy Targets](/docs/missions-and-views#what-each-deploy-target-runs).
 
 ## Repair a machine or a checkout
 
@@ -152,6 +154,19 @@ export default defineRepository({
 
 If the repository requires a `Signed-off-by` line on every commit, such as one with a DCO check, set `signOff: true`. Kitman then signs off its own commits there as `Kitman <runner@kitman.invalid>`, from the first Step after the change is on the base branch. Without it, Kitman's commits have no such line.
 
+A command that works in another repository, such as one that exports this one to a public copy, needs that repository named for it in `repositories`, with `read` or `push`:
+
+```ts
+import { defineRepository } from '@kitman-sh/sdk/repository'
+
+export default defineRepository({
+  commands: { export: 'scripts/export.sh' },
+  repositories: [{ repository: 'acme/site', access: 'push', command: 'export' }]
+})
+```
+
+Name it as `owner/name`, or `host/owner/name` when the Workspace has that name on two forges. It must be connected to the same Workspace, in a Team your Runner serves; a private Team's repository is only for that Team's own Runs. While that command runs, and for nothing else, git reaches `https://github.com/acme/site.git`, or the same URL on its own forge, with a token for that one repository. Use that HTTPS URL with its `.git` and the owner and name as they are on the forge; git uses no token for any other form. When the Run's base branch lists any repository for a command, Kitman takes the list, and that command, from the repository's default branch, and the command must run at a revision that branch holds. A base branch without the entry, such as an older release branch, gives the command none. `deploy` may then be given only tags the default branch holds. Its Step may set no `env` for it but `KITMAN_DEPLOY_TARGET`. `setup`, `start` and `after-merge` can't have one, since Kitman also runs them for agents and checks. Where Kitman cannot make a GitLab token for the repository, enter one as below, to fetch and also to push for `push`; without it the command fails before it starts.
+
 `kitman validate` checks the file and lists what it gives.
 
 Enter a GitLab token for a repository where Kitman cannot make one: a GitLab older than 19.2, or one that refuses to. Each purpose, `fetch` or `push`, takes its own token, limited to that project. On GitLab 19.2 or newer, `agent` takes one too. The token comes from stdin, and nobody can read it back. Kitman asks GitLab what it may do and refuses one that has ended, reaches another project or lacks the purpose's permission. Whoever may bind the repository may do this, but never an agent:
@@ -163,6 +178,8 @@ kitman repo token remove platform/api --purpose fetch
 ```
 
 Older than 19.2, use a project access token with `read_repository` to fetch or `write_repository` to push. From 19.2, use a fine-grained personal access token with Code: Download to fetch or Code: Push to push, and with Personal Access Token: Read, so Kitman can check it.
+
+In the web, **Settings → Forges** lists under each GitLab connection how Runners reach its repositories, those without a token first. There whoever may bind the repository enters, replaces or removes a token, and the dialog names the permissions to choose and opens the GitLab page that makes it.
 
 Give Kitman a push credential for a container registry as a Registry Connection, for a Team with `--team` or else for the Workspace. The credential comes from stdin, and nobody can read it back. A Team's takes a member of the Team or a Workspace owner or admin; the Workspace's takes an owner or admin. Adding the name again replaces it:
 
@@ -197,6 +214,14 @@ List the Kits deployed and installed on the Workspace, a Team or yourself, and a
 kitman kit list --team API
 kitman kit add @acme/research --me
 kitman kit remove @acme/research
+```
+
+Set a Secret from stdin, for the Workspace, for a Team, or for the deploys of a repository to one Deploy Target. Those deploys get its value once a person has approved their deploy files; see [Missions and views](/docs/missions-and-views):
+
+```sh
+printf %s "$TOKEN" | kitman secret set GRAFANA_TOKEN --host grafana.example.com --team API
+printf %s "$TOKEN" | kitman secret set NPM_TOKEN --deploy-target npm
+printf %s "$TOKEN" | kitman secret set NPM_TOKEN --deploy-target npm --repository acme/app
 ```
 
 Each `run`, `loop`, `agent`, `verify`, `secret`, `registry`, `deploy`, `dev` and `kit` command takes `--json`. See [Handing work to agents](/docs/handing-work-to-agents) and the [Loop Operations Guide](/docs/loop-operations).

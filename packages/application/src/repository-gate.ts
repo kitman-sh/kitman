@@ -151,8 +151,9 @@ export const unknownGate = (why: string) =>
 
 /**
  * Why only a person may approve the change at `head`: it changes a repository's `kitman.config.ts`, a bumped pin among
- * them, or a file any repository config on the target branch extends or imports, which can give checks Secrets and
- * widen the network. Undefined when it changes none of them. A change Kitman cannot read enough of is a person's too.
+ * them, or a file any repository config on the target branch extends or imports, which can give checks Secrets, widen
+ * the network and let commands use further repositories. Undefined when it changes none of them. A change Kitman cannot
+ * read enough of is a person's too.
  */
 export const gateChangeAt = (
   reader: GateReader,
@@ -177,5 +178,5 @@ export const gateChangeAt = (
 
     if (changed.length === 0) return undefined
 
-    return `It changes ${changed.join(', ')}, the repository's gate in ${repositoryConfigFile}, which can give checks Secrets and widen the network: only a person approves it, even in full auto`
+    return `It changes ${changed.join(', ')}, the repository's gate in ${repositoryConfigFile}, which can give checks Secrets, widen the network and let commands use further repositories: only a person approves it, even in full auto`
   })

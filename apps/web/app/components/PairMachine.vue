@@ -125,7 +125,7 @@ onMounted(mint)
 
     <template v-else-if="!(failure && pairing === null)">
       <p v-if="target === undefined" class="text-sm">
-        Paste this into a terminal on the Linux machine that should run your Agents. It installs what is missing, signs
+        Paste this into a terminal on the Linux or macOS machine that should run your Agents. It installs what is missing, signs
         the machine in as you and keeps its Runner running.
       </p>
       <p v-else class="text-sm">

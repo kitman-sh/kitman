@@ -88,6 +88,8 @@ export type HarnessAdapter = {
   readonly requiredArgs?: readonly string[]
   /** A flag passed where the binary's `--help` lists it. It is read at launch, so inside a sandbox it is the sandbox's binary. */
   readonly flagWhereListed?: string
+  /** A setting added last to a comma-separated variable at launch, where it wins over the operator's own before it. */
+  readonly addedSetting?: { readonly variable: string; readonly setting: string }
   /** How a launch that keeps the harness's own tools chooses which of them a Step gets; absent where it cannot. */
   readonly tools?: {
     /** Takes the allowed tools, comma-separated. */
@@ -529,9 +531,10 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
     // 2.x's background service reads OPENCODE_CONFIG_CONTENT, not its client, so an attached Step would have no Kitman
     // MCP. 1.x has no service and refuses the flag.
     flagWhereListed: '--standalone',
+    // `full_codemode` ends a waiting script's call while the script runs on, so nothing would show it still waits. A
+    // flag here wins over OpenCode's config.
+    addedSetting: { variable: 'OPENCODE_FLAGS', setting: '-full_codemode' },
     mcp: { kind: 'config_env', variable: 'OPENCODE_CONFIG_CONTENT' },
-    // Through Code Mode every call is recorded as `execute`, which hides a Step waiting in `ask`.
-    serverFields: { codemode: false },
     skills: { kind: 'config_paths', root: 'skills' },
     // https://opencode.ai/config.json: McpLocalConfig.timeout, which also bounds its tool calls.
     mcpToolTimeout: { kind: 'server_field', field: 'timeout', unit: 'ms' },
@@ -796,7 +799,7 @@ export function resolveHarnessLaunch(input: LaunchInput): HarnessLaunch {
           args: [...temporary.args, ...input.adapter.effortArgs.map(arg => arg.replace('{effort}', effort))]
         }
 
-  return flagProbedLaunch(
+  return shellLaunch(
     input.adapter,
     configFilesLaunch(
       input,
@@ -938,20 +941,24 @@ function sandboxHomeLaunch(input: LaunchInput, launch: HarnessLaunch): HarnessLa
   }
 }
 
-function flagProbedLaunch(adapter: HarnessAdapter, launch: HarnessLaunch): HarnessLaunch {
-  const flag = adapter.flagWhereListed
+/** Settles in a shell, inside any sandbox, what depends on the binary or the environment found there. */
+function shellLaunch(adapter: HarnessAdapter, launch: HarnessLaunch): HarnessLaunch {
+  const { flagWhereListed: flag, addedSetting: added } = adapter
 
-  if (flag === undefined) return launch
+  if (flag === undefined && added === undefined) return launch
+
+  const steps = [
+    ...(added === undefined
+      ? []
+      : [`export ${added.variable}="\${${added.variable}:+$${added.variable},}${added.setting}"`]),
+    ...(flag === undefined ? [] : [`if "$0" --help 2>&1 | grep -q -e ${flag}; then exec "$0" ${flag} "$@"; fi`]),
+    'exec "$0" "$@"'
+  ]
 
   return {
     ...launch,
     binary: 'sh',
-    args: [
-      '-c',
-      `if "$0" --help 2>&1 | grep -q -e ${flag}; then exec "$0" ${flag} "$@"; fi; exec "$0" "$@"`,
-      launch.binary,
-      ...launch.args
-    ]
+    args: ['-c', steps.join('; '), launch.binary, ...launch.args]
   }
 }
 

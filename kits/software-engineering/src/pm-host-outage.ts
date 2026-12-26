@@ -5,7 +5,7 @@ import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { pmAnswerOf, pmAsk } from './pm-ask'
 import { conductorLoop, pmConductorPurpose, pmLoops, releaseLoops } from './pm-stalled-work'
-import { settledWords, standingOf } from './pm-standing'
+import { settledWords, standingOf, taskClosed } from './pm-standing'
 
 /** What each host cause a Runner reports is, as a person reads it after "its". */
 const causes: ReadonlyMap<string, string> = new Map([
@@ -86,21 +86,66 @@ export const hostFailureOf = (data: RecordedEvent['data'], ended: Ended, source:
   }
 }
 
-const onRunner = (failure: HostFailure) =>
-  failure.runner === undefined ? 'on its Runner' : `on Runner ${failure.runner}`
+/** How the host stopped the Run, naming no restricted one. */
+const stopWords = (
+  { restricted, ended }: Pick<Stopped, 'restricted' | 'ended'>,
+  { runner, cause }: { readonly runner?: string; readonly cause: string }
+) =>
+  `${restricted ? 'a Run that not every reader here may open' : 'it'} ` +
+  `${ended === 'failed' ? 'failed' : 'ended partial'} ` +
+  `${runner === undefined ? 'on its Runner' : `on Runner ${runner}`}, whose ${cause}`
 
 /**
- * Journals that the Mission's Run, which its Runner's host stopped, is not retried: a retry fails the same way.
+ * Whether the stopped Run's Task is Done or canceled, so it needs nothing, which it then journals. `dealtWith` names
+ * the Steps the PM may have dealt with the Run by already, also on an earlier Loop version: then it is not closed.
+ */
+const recordedAsClosed = (
+  step: string,
+  run: Omit<Stopped, 'taskId' | 'changeRequestId' | 'source'>,
+  host: Parameters<typeof stopWords>[1],
+  at: string,
+  dealtWith: Pick<Parameters<typeof standingOf>[1], 'askedAs' | 'actedAs'>
+) =>
+  Effect.gen(function* () {
+    const standing = yield* standingOf(step, {
+      runId: run.runId,
+      attempt: run.attempt,
+      failedAt: run.at,
+      missionId: run.missionId,
+      ...dealtWith
+    })
+
+    if (!taskClosed(standing)) return false
+
+    yield* action(`not_needed_host:${run.key}`, {
+      v: 1,
+      at,
+      kind: 'not_needed',
+      subject: subjectOf(run),
+      reason: `Nothing to do: ${settledWords(standing)}: ${stopWords(run, host)}`
+    })
+
+    return true
+  })
+
+/**
+ * Journals that the Mission's Run, which its Runner's host stopped, is not retried, as a retry fails the same way, or
+ * needs nothing, as its Task is Done or canceled.
  */
 export const recordHostFailure = (missionId: string, failure: HostFailure, at: string) =>
-  action(`not_retried:${failure.key}`, {
-    v: 1,
-    at,
-    kind: 'not_retried',
-    subject: subjectOf({ ...failure, missionId }),
-    reason:
-      `Not retried: ${failure.restricted ? 'a Run that not every reader here may open' : 'it'} ` +
-      `${failure.ended === 'failed' ? 'failed' : 'ended partial'} ${onRunner(failure)}, whose ${failure.cause}, until a person fixes it`
+  Effect.gen(function* () {
+    const notRetriedStep = `not_retried:${failure.key}`
+    const run = { ...failure, missionId, at }
+
+    if (yield* recordedAsClosed(`standing_host:${failure.key}`, run, failure, at, { actedAs: [notRetriedStep] })) return
+
+    yield* action(notRetriedStep, {
+      v: 1,
+      at,
+      kind: 'not_retried',
+      subject: subjectOf({ ...failure, missionId }),
+      reason: `Not retried: ${stopWords(failure, failure)}, until a person fixes it`
+    })
   })
 
 /** What an action about the Run is on: its Mission for a restricted one. */
@@ -137,6 +182,8 @@ type Outage = {
   readonly seen: Map<string, number>
   /** Not named by a Question yet. */
   waiting: readonly Stopped[]
+  /** How often it was due to be asked about, which names the Steps that read whether its Runs' Tasks are closed. */
+  timesDue: number
   open?: { readonly questionId: string; readonly stopped: Stopped[] }
   /** Named by a settled Question whose answer is not applied yet, as the PM does not drive their Mission now. */
   answered: readonly Answered[]
@@ -174,11 +221,16 @@ const toStartAgain = (stopped: readonly Stopped[]) => {
 
 const earliest = (stopped: readonly Stopped[]) => Math.min(...stopped.map(({ at }) => Date.parse(at)))
 
+/** Whether a person is asked about the Runs at the ISO time `now`: without one, only about two Runs or more. */
+const isDue = (stopped: readonly Stopped[], now: string | undefined) =>
+  stopped.length >= 2 || (now !== undefined && Date.parse(now) >= earliest(stopped) + hostOutageWindowMillis)
+
 /**
  * A PM's watch over Runs of its Missions that a Runner's host stopped. It asks one human-only Question per Runner and
  * cause: once two Runs stopped, or once the window passed after a lone one. Runs stopped the same way while it is open
- * join it. `standing` says whether the PM drives a Mission: the Runs of one it does not drive now, and a person's answer
- * about them, wait until it does.
+ * join it. One whose Task is Done or canceled by then is journaled, and neither asked about nor joined. `standing` says
+ * whether the PM drives a Mission: the Runs of one it does not drive now, and a person's answer about them, wait until it
+ * does.
  */
 export const hostOutages = (
   subject: { readonly type: ActionSubjectType; readonly id: string },
@@ -207,6 +259,7 @@ export const hostOutages = (
         cause: failure.cause,
         seen: new Map<string, number>(),
         waiting: [],
+        timesDue: 0,
         answered: []
       }
 
@@ -234,9 +287,13 @@ export const hostOutages = (
         return
       }
 
+      const joinedStep = `host_joined:${runKey}`
+
+      if (yield* recordedAsClosed(`host_joining:${runKey}`, stopped, outage, at, { actedAs: [joinedStep] })) return
+
       outage.open.stopped.push(stopped)
 
-      yield* action(`host_joined:${runKey}`, {
+      yield* action(joinedStep, {
         v: 1,
         at,
         kind: 'asked',
@@ -256,21 +313,33 @@ export const hostOutages = (
     return ends.length === 0 ? undefined : new Date(Math.min(...ends)).toISOString()
   }
 
-  /** Asks about each outage that is due at the ISO time `now`: without one, only about two Runs or more. */
+  /** Asks about each outage that is due at the ISO time `now`, once the Runs whose Task is closed are left out. */
   const ask = (now?: string) =>
     Effect.gen(function* () {
       for (const [key, outage] of outages) {
-        const stopped = askable(outage)
-        const [first] = stopped
+        const waiting = askable(outage)
+        const [first] = waiting
 
-        if (first === undefined) continue
-
-        const passed = now !== undefined && Date.parse(now) >= earliest(stopped) + hostOutageWindowMillis
-
-        if (stopped.length < 2 && !passed) continue
+        if (first === undefined || !isDue(waiting, now)) continue
 
         const step = `${key}:${first.source}`
         const at = now ?? first.at
+
+        outage.timesDue += 1
+
+        const closed = yield* Effect.filter(waiting, run =>
+          recordedAsClosed(`host_asking:${run.key}:${outage.timesDue}`, run, outage, at, {
+            askedAs: `host_outage:${step}`,
+            actedAs: [`host_asked:${step}`]
+          })
+        )
+
+        const stopped = waiting.filter(run => !closed.includes(run))
+
+        outage.waiting = outage.waiting.filter(run => !closed.includes(run))
+
+        if (!isDue(stopped, now)) continue
+
         const what = `Runner ${outage.runner}, whose ${outage.cause}, failing ${listed(stopped, withEnd)}`
 
         const asked = yield* pmAsk(`host_outage:${step}`, {
@@ -440,12 +509,7 @@ const takeUp = (stopped: readonly Stopped[], runner: string, at: string) =>
     for (const run of stopped.filter(({ ended }) => ended === 'partial')) {
       const { changeRequestId } = run
 
-      if (changeRequestId === undefined) {
-        yield* left(run, 'it ended partial and left no open ChangeRequest for a Conductor, so a person starts it again')
-        continue
-      }
-
-      if (takenUp.has(changeRequestId)) {
+      if (changeRequestId !== undefined && takenUp.has(changeRequestId)) {
         yield* left(run, 'its ChangeRequest is already taken up')
         continue
       }
@@ -454,6 +518,11 @@ const takeUp = (stopped: readonly Stopped[], runner: string, at: string) =>
 
       if (needless !== undefined) {
         yield* left(run, needless)
+        continue
+      }
+
+      if (changeRequestId === undefined) {
+        yield* left(run, 'it ended partial and left no open ChangeRequest for a Conductor, so a person starts it again')
         continue
       }
 

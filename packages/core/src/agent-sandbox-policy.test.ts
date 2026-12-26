@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   agentNetworkAllowlist,
+  environmentNetworkHosts,
   PackageRegistryHosts,
   programNetworkHosts,
   verificationNetworkAllowlist
@@ -78,6 +79,53 @@ describe('agentNetworkAllowlist', () => {
 
   it('is unrestricted for an Agent that opens it', () => {
     expect(agentNetworkAllowlist({ apiUrl: 'https://api.kitman.dev', providerHosts: [], agent: 'open' })).toBe('open')
+  })
+})
+
+describe('environmentNetworkHosts', () => {
+  const check = { apiUrl: 'https://api.kitman.dev:8443', repoBindingHost: 'gitlab.com' }
+
+  it("adds what a checkout's setup fetches its tools from to a check's hosts, each a name without a port", () => {
+    expect(
+      environmentNetworkHosts({ ...check, hosts: ['*.Example.com:443', 'example.com:80', 'example.com'] })
+    ).toEqual(
+      expect.arrayContaining([
+        'api.kitman.dev',
+        'gitlab.com',
+        'registry.npmjs.org',
+        '*.example.com',
+        'example.com',
+        'mise-versions.jdx.dev',
+        'github.com',
+        'release-assets.githubusercontent.com',
+        'nodejs.org'
+      ])
+    )
+  })
+
+  it('names nothing twice, and nothing of the machine it runs on', () => {
+    const hosts = environmentNetworkHosts({
+      apiUrl: 'http://localhost:3000',
+      repoBindingHost: 'github.com',
+      hosts: ['127.0.0.1:5432', '10.0.0.5']
+    })
+
+    expect(hosts).toEqual([...new Set(hosts)])
+
+    for (const address of ['localhost', '127.0.0.1', '10.0.0.5']) expect(hosts).not.toContain(address)
+  })
+
+  it('leaves out a host that is blocked even in part, as the Engine cannot refuse that part alone', () => {
+    const hosts = environmentNetworkHosts({
+      ...check,
+      hosts: ['*.example.com', 'git.example.org'],
+      blocked: ['private.example.com', 'git.example.org:22', 'nodejs.org', '*.githubusercontent.com']
+    })
+
+    expect(hosts).toEqual(expect.arrayContaining(['github.com', 'gitlab.com']))
+
+    for (const blocked of ['*.example.com', 'git.example.org', 'nodejs.org', 'objects.githubusercontent.com'])
+      expect(hosts).not.toContain(blocked)
   })
 })
 

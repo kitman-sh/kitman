@@ -1509,6 +1509,7 @@ export const KitStoreLive = Layer.effect(
                 eq(runners.workspaceId, input.workspaceId),
                 eq(runners.scopeKind, 'personal'),
                 eq(runners.ownerUserId, author),
+                isNull(runners.role),
                 eq(runners.status, 'active')
               )
             )

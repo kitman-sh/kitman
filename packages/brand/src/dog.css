@@ -1,0 +1,84 @@
+/* Kitman's moving parts. Each turns about its own joint. */
+.dog {
+  display: block;
+  flex: none;
+  aspect-ratio: 88 / 60;
+  height: auto;
+  overflow: visible;
+}
+
+.dog-body {
+  transform-origin: 32px 58.3px;
+}
+
+.dog-tail {
+  transform-origin: 10px 52px;
+}
+
+.dog-leg {
+  transform-origin: 27px 35px;
+}
+
+.dog-head {
+  transform-origin: 23px 27px;
+}
+
+.dog-eye {
+  transform-origin: 25.2px 21.4px;
+}
+
+.dog-ear {
+  transform-origin: 17px 6.5px;
+}
+
+.wag .dog-tail {
+  animation: wag 0.55s ease-in-out infinite alternate;
+}
+
+.wag .dog-ear {
+  animation: ear 0.55s ease-in-out 0.08s infinite alternate;
+}
+
+.wag-slow .dog-tail {
+  animation: wag 1.3s ease-in-out infinite alternate;
+}
+
+.wag-slow .dog-ear {
+  animation: ear 1.3s ease-in-out 0.12s infinite alternate;
+}
+
+.blink .dog-eye {
+  animation: blink 4.2s linear infinite;
+}
+
+@keyframes wag {
+  from {
+    transform: rotate(-9deg);
+  }
+
+  to {
+    transform: rotate(12deg);
+  }
+}
+
+@keyframes ear {
+  from {
+    transform: rotate(-1deg);
+  }
+
+  to {
+    transform: rotate(6deg);
+  }
+}
+
+@keyframes blink {
+  0%,
+  93%,
+  100% {
+    transform: scaleY(1);
+  }
+
+  96% {
+    transform: scaleY(0.06);
+  }
+}

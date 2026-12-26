@@ -1,18 +1,19 @@
 //! How the window draws `Ui`: the Inbox on the left; on the right the chosen item, its Run's status and its open
 //! Questions, the recommended answer first.
 
-use rune::tok::{self, radius, space, type_, Theme};
-use rune::{col, el, row, text, text_input, Cx, El, ScrollSpec, Tx};
+use rune::tok::{radius, space, type_, Theme};
+use rune::{col, el, row, text, text_input, Color, Cx, El, ScrollSpec, Tx};
 
 use crate::api::QuestionSplit;
+use crate::brand;
 use crate::ui::{run_state_label, Detail, QuestionForm, Row, RunPane, Ui};
 
 pub const SIZE: (f32, f32) = (880.0, 600.0);
 const LIST_WIDTH: f32 = 320.0;
 
 fn button(key: String, label: &str, t: Theme, primary: bool, enabled: bool, press: impl Fn(&mut Ui) + 'static) -> El {
-    let fill = if primary { tok::accent(0, true) } else { t.card };
-    let colour = if primary { tok::theme(true).text } else { t.text };
+    let fill = if primary { t.text } else { t.card };
+    let colour = if primary { t.bg } else { t.text };
     let mut button = row()
         .key(key)
         .role("button")
@@ -38,7 +39,7 @@ fn inbox_row(r: &Row, t: Theme) -> El {
     let dot = el()
         .size(8.0, 8.0)
         .radius(4.0)
-        .fill(if r.unread { tok::accent(0, true) } else { t.bg });
+        .fill(if r.unread { t.text } else { Color::TRANSPARENT });
     let heading = row()
         .gap(space::S2)
         .items_center()
@@ -111,14 +112,20 @@ fn choice(form: &QuestionForm, index: usize, t: Theme) -> El {
         .size(14.0, 14.0)
         .radius(7.0)
         .border(1.0, t.indicator)
-        .fill(if chosen { tok::accent(0, true) } else { t.card });
+        .fill(if chosen { t.text } else { t.card });
     let mut line = row()
         .gap(space::S2)
         .items_center()
         .child(mark)
         .child(text(&choice.label).font(type_::BODY).color(t.text));
     if choice.recommended {
-        line = line.child(text("Recommended").font(type_::LABEL).color(tok::accent(0, true)));
+        line = line.child(
+            row()
+                .px(space::S2)
+                .radius(radius::MD)
+                .fill(brand::butter())
+                .child(text("Recommended").font(type_::LABEL).color(brand::ink())),
+        );
     }
     let mut words = col().w_full().gap(space::S1).child(line);
     if let Some(consequence) = &choice.consequence {
@@ -190,7 +197,7 @@ fn split_proposal(id: &str, split: &QuestionSplit, t: Theme) -> El {
     block
 }
 
-fn question(form: &QuestionForm, index: usize, t: Theme) -> El {
+fn question(form: &QuestionForm, index: usize, t: Theme, error_colour: Color) -> El {
     let id = form.question.id.clone();
     let mut card = col()
         .key(format!("question:{}", form.question.id))
@@ -253,7 +260,7 @@ fn question(form: &QuestionForm, index: usize, t: Theme) -> El {
             text(error)
                 .key(format!("error:{}", form.question.id))
                 .font(type_::BODY)
-                .color(tok::accent(4, true))
+                .color(error_colour)
                 .wrap(),
         );
     }
@@ -268,7 +275,7 @@ fn question(form: &QuestionForm, index: usize, t: Theme) -> El {
     )))
 }
 
-fn run_pane(run: &RunPane, t: Theme) -> El {
+fn run_pane(run: &RunPane, t: Theme, error_colour: Color) -> El {
     let note = |key: &str, words: String| text(words).key(key).font(type_::BODY).color(t.text_secondary).wrap();
     match run {
         RunPane::None => col(),
@@ -295,7 +302,7 @@ fn run_pane(run: &RunPane, t: Theme) -> El {
                 pane = pane.child(note("run-summary", summary.clone()));
             }
             for (i, form) in forms.iter().enumerate() {
-                pane = pane.child(question(form, i, t));
+                pane = pane.child(question(form, i, t, error_colour));
             }
             if *all_answered {
                 pane = pane.child(note(
@@ -310,7 +317,7 @@ fn run_pane(run: &RunPane, t: Theme) -> El {
     }
 }
 
-fn detail(detail: Option<&Detail>, t: Theme) -> El {
+fn detail(detail: Option<&Detail>, t: Theme, error_colour: Color) -> El {
     let pane = col()
         .key("detail")
         .grow(1.0)
@@ -352,14 +359,14 @@ fn detail(detail: Option<&Detail>, t: Theme) -> El {
                 .wrap(),
         )
         .child(text(&detail.body).font(type_::BODY).color(t.text_secondary).wrap())
-        .child(run_pane(&detail.run, t))
+        .child(run_pane(&detail.run, t, error_colour))
         .child(actions);
     if let Some(error) = &detail.error {
         body = body.child(
             text(error)
                 .key("detail-error")
                 .font(type_::BODY)
-                .color(tok::accent(4, true))
+                .color(error_colour)
                 .wrap(),
         );
     }
@@ -374,14 +381,15 @@ fn detail(detail: Option<&Detail>, t: Theme) -> El {
 }
 
 pub fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
-    let t = tok::theme(cx.system_dark());
+    let dark = cx.system_dark();
+    let t = brand::theme(dark);
     row()
         .key("window")
         .w_full()
         .h_full()
         .fill(t.bg)
         .child(inbox(ui, t))
-        .child(detail(ui.detail.as_ref(), t))
+        .child(detail(ui.detail.as_ref(), t, brand::error(dark)))
 }
 
 #[cfg(test)]

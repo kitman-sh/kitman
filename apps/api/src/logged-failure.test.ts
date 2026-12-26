@@ -24,6 +24,9 @@ describe('loggedFailure', () => {
       expect(text).not.toContain('line one')
       expect(text).not.toContain('of the token')
     }
+
+    expect(toApiError(failure).message).toContain('insert into "transcript_entries"')
+    expect(toApiError(failure).message).not.toContain('line one')
   })
 
   it("leaves out Postgres's own quotes of a value, and keeps where a constraint failed", () => {

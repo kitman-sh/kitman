@@ -235,9 +235,11 @@ function requestClose() {
 
 const toast = useToast()
 
+const address = useAppAddress()
+
 const copyLink = async (key: string) => {
   try {
-    await navigator.clipboard.writeText(new URL(`/work/tasks/${encodeURIComponent(key)}`, window.location.origin).href)
+    await navigator.clipboard.writeText(address.url(`/work/tasks/${encodeURIComponent(key)}`))
     toast.add({ title: `Link to ${key} copied`, icon: 'i-lucide-link' })
   } catch {
     toast.add({ title: 'The link was not copied', color: 'error', icon: 'i-lucide-circle-alert' })

@@ -113,7 +113,7 @@ export const NotificationPayload = Schema.Struct({
   ),
   moreRepositories: Schema.optionalKey(Schema.Int),
   endsAt: Schema.optionalKey(Timestamp),
-  /** Why a Mission's PM passed a Question on to its person. */
+  /** Why a Mission's PM passed a Question on to its person, or which Runners a Run waits for. */
   reason: Schema.optionalKey(NotificationText),
   /** The Run a Notification about another subject came from, for a recipient who may read it. */
   runId: Schema.optionalKey(Id)
@@ -245,7 +245,10 @@ export type RenderedNotification = Pick<Notification, 'title' | 'body' | 'link'>
 const failedWord = (cause: string | undefined) =>
   cause === 'expired' ? 'expired' : cause === 'canceled' ? 'canceled' : 'failed'
 
-/** The `cause` a `review_ready` shows when a Run waits on a person's approval of a ChangeRequest's head. */
+/**
+ * The `cause` a `review_ready` shows when a Run waits on a person's approval of a ChangeRequest's head, and a
+ * Runner's `no_runner` when a deploy to it waits on one of its deploy files.
+ */
 export const awaitingApproval = 'approval'
 
 /** The `cause` a `review_ready` shows when a Run ended with work left and its Task's ChangeRequest still open. */
@@ -299,6 +302,7 @@ export const renderNotification = (notification: {
   const loop = payload.loopTitle ?? 'The Run'
 
   const runLink = `/runs/${subject.id}`
+  const runnerLink = `/runners?runner=${encodeURIComponent(subject.id)}`
 
   const taskNews = (body: string) => ({
     title: task === '' ? 'A Task' : task,
@@ -342,7 +346,19 @@ export const renderNotification = (notification: {
         link: payload.changeRequestUrl ?? runLink
       }
     case 'no_runner':
-      return { title: `${loop} is waiting for a Runner`, body: about('No eligible Runner is online.'), link: runLink }
+      // Its recipient may not read the Run.
+      if (subject.kind === 'runner')
+        return {
+          title: `A deploy is waiting for ${payload.cause === awaitingApproval ? 'approval' : 'a Runner'}`,
+          body: payload.reason ?? 'No eligible Runner is online.',
+          link: runnerLink
+        }
+
+      return {
+        title: `${loop} is waiting for a Runner`,
+        body: about(payload.reason ?? 'No eligible Runner is online.'),
+        link: runLink
+      }
     case 'run_finished':
       return { title: `${loop} finished`, body: about('The Run completed.'), link: runLink }
     case 'drift_unresolved':
@@ -400,7 +416,7 @@ export const renderNotification = (notification: {
       return {
         title: `${payload.runnerName ?? 'A Runner'} needs attention`,
         body: [payload.problem, payload.fix].filter(part => part !== undefined).join(' '),
-        link: `/runners?runner=${encodeURIComponent(subject.id)}`
+        link: runnerLink
       }
     case 'start_blocked':
       return taskNews(

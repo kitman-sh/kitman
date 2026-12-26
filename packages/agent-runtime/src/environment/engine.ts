@@ -55,6 +55,12 @@ export type EnvironmentWork =
       readonly repoBindingId?: string
     }
 
+/**
+ * A directory of this machine that an Environment reads at `target`. Nothing in it can change it, not even root. The
+ * pinned Engine starts no VM with more than 7.
+ */
+export type EnvironmentMount = { readonly source: string; readonly target: EnvironmentPath }
+
 export type EnvironmentSpec = {
   /** The Runner whose Environment it is. */
   readonly runnerId: string
@@ -63,6 +69,11 @@ export type EnvironmentSpec = {
   readonly image: EnvironmentImage
   readonly cpus: number
   readonly memory: GiB
+  readonly mounts?: readonly EnvironmentMount[]
+  /** The names it may connect to, `*.` and a domain for that domain's subdomains; none by default. */
+  readonly hosts?: readonly string[]
+  /** Added to the image's environment, for every command. */
+  readonly env?: Readonly<Record<string, string>>
 }
 
 /** `stopped` is an Environment whose VM ended without being asked to. */
@@ -73,6 +84,8 @@ export type Environment = {
   readonly runnerId: string
   readonly work: EnvironmentWork
   readonly state: EnvironmentState
+  /** Left out when it has none. */
+  readonly mounts?: readonly EnvironmentMount[]
 }
 
 /** The labels an Environment must all have; an absent one matches any. */
@@ -90,7 +103,7 @@ export type CommandSpec = {
   readonly name?: string
   /** The image's working directory by default. */
   readonly cwd?: string
-  /** Added to the image's environment. */
+  /** Added to the image's environment, over the Environment's own. */
   readonly env?: Readonly<Record<string, string>>
 }
 
@@ -169,7 +182,7 @@ export type EngineError = EngineUnavailable | EngineRefused | EnvironmentLost
 
 /** Runs a Runner's Environments. Every operation is safe to repeat, and waits out a restart of the Engine. */
 export type EngineValue = {
-  /** Makes an Environment that has yet to start. It reaches no network. */
+  /** Makes an Environment that has yet to start. It reaches no network but its `hosts`. */
   readonly create: (spec: EnvironmentSpec) => Effect.Effect<Environment, EngineUnavailable | EngineRefused>
   /** Boots an Environment and returns once it is ready for work: for Kitman's own image, once its Docker answers. */
   readonly start: (environment: string) => Effect.Effect<void, EngineError>
