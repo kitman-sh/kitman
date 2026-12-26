@@ -7,6 +7,25 @@ writes down what was done under it. Without a grant the PM hands all three on.
 Written on 2026-12-26 for KIT-1219, against the code at `fae67a92`. It is a proposal: nothing here is built, and the open
 decisions at the end are a person's. The Research Run's report was corrected against the code before it was written here.
 
+## The case behind it
+
+This section is taken from KIT-1219. The PM Run (`01a28018-ddf7`) and the merge requests were not read for this page, so
+check them before building on a detail. One matters most: whether `scripts/release.sh` pushes a commit to `master`. If
+it does, it [cannot run under a grant](#proving-a-step-is-covered) as it is.
+
+On the Dookz Drive QA Mission the PM merged every fix into `integration/dookz-drive-qa` itself. A person then landed
+each batch on `master` (!895 and !906), tagged it with the repository's `scripts/release.sh` (0.39.4 was one release)
+and waited for `deploy:stage`: four times in two days, with the PM waiting. They had already said that the PM may merge,
+tag and deploy to stage, and never to production.
+
+| In that case                                        | In this design                                                                                    |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| "Merge, tag and deploy to stage, never production"  | A grant for `land`, `tag` and `deploy`, with stage as its only target                             |
+| Batches landed while the Mission went on            | [The batch](#what-the-pm-checks-first)                                                            |
+| `scripts/release.sh` tags                           | KIT-638, and [what bounds the release script](#proving-a-step-is-covered)                         |
+| `deploy:stage` deploys what was tagged              | The repository says [what a tag deploys](#when-a-tag-or-a-merge-is-itself-the-deploy) and the job |
+| PostgreSQL was not ready during the migration check | [When a step fails](#when-a-step-fails)                                                           |
+
 ## What happens today
 
 | Step                 | Without a grant                                                                                                                                                         | Where                                                        |
@@ -33,7 +52,7 @@ repository's would let every Mission in it release.
 | Field        | Meaning                                                         |
 | ------------ | --------------------------------------------------------------- |
 | Steps        | Any of `land`, `tag` and `deploy`                               |
-| Repositories | All repositories of the Mission, or the ones named              |
+| Repositories | The ones named, picked from the Mission's                       |
 | Targets      | The Deploy Targets work may reach, by name; needed for `deploy` |
 | Until        | The end of the Mission, or a date                               |
 | Given by     | The person, and when; also who ended it, when and why           |
@@ -44,14 +63,19 @@ repository's would let every Mission in it release.
   that acts for that person cannot.
 - **A Mission has at most one.** Changing it ends the old one and gives a new one, so an action always points at the exact
   terms it was done under.
-- **It ends by itself** at its date, when the Mission is completed or archived, and when the Mission's lead changes.
+- **A repository the Mission gains later is not covered** until a person adds it. The giver can name only repositories
+  they can see.
+- **It ends by itself** at its date, when the Mission is completed or archived, when the Mission's lead changes, and
+  when the person who gave it could no longer give it: they stop being an admin, leave the Workspace or lose sight of
+  the Mission or a named repository.
 
 `mission_pm_post_grants` already works this way for Updates: one active row per Mission, given by a person and ended when
 the lead changes. The release grant is a table of its own beside it. A Decision is prose, and a Constraint limits one Run,
 so neither can answer "may this Run deploy to stage now?".
 
-In the app it sits on the Mission page next to the switch for posting Updates. The lead and admins can change it. Everyone
-else who sees the Mission can read it, with what was done under it.
+In the app it sits on the Mission page next to the switch for posting Updates. The lead and admins can change it.
+Everyone else who sees the Mission can read it, with what was done under it. A repository, or an act in one, that the
+reader may not see is left out, and the page says that something is hidden.
 
 ### When a tag or a merge is itself the deploy
 
@@ -101,9 +125,13 @@ is a new command, so each is checked and gets a row of its own.
 
 **What bounds the release script.** Kitman gives it the version and the proved revision, and runs the script as it is at
 that revision, which was reviewed. When it ends, or its Runner is lost, Kitman reads the forge: that tag must be at that
-revision, and no other tag may be new. Anything else is written on the row, ends the grant and goes to a person. This finds
-a wrong tag but does not prevent it, as the script can do whatever its Runner's access allows. Before the tag is
-granted, the page therefore says that a script does it, and names the script.
+revision, and the default branch must not have moved. A tag elsewhere or a moved branch is written on the row, ends the
+grant and goes to a person. So does a second new tag at the proved revision or at a commit the forge did not have
+before. Any other new tag is someone else's and changes nothing. A person who pushes to the default branch meanwhile
+also ends the grant, as Kitman cannot tell that push from the script's. A script that commits a version bump to the
+default branch therefore cannot run under a grant. This finds a wrong tag or push but does not prevent it, as the script
+can do whatever its Runner's access allows. Before the tag is granted, the page therefore says that a script does it,
+and names the script.
 
 The PM's prompt is never part of the proof. A deploy under a grant must name its target, because a target left out means
 `production`. A promotion must have every target on its path granted.
@@ -114,10 +142,12 @@ a command a Runner already has. The page lists those as still running.
 ### What is recorded
 
 The control plane writes one row per act before the act starts, as the table above says, and adds the outcome after. A
-crash in between therefore leaves a trace. An act whose row has no outcome is not sent again until Kitman has read from
-the forge whether it happened. A row holds the grant and who gave it, the PM Run and the acting Run, the step, the repository,
-the ChangeRequest, the branch and revision, the tag, the Deploy Target, the outcome and the times. Rows are never changed
-later, apart from adding the outcome.
+crash in between therefore leaves a trace. A merge, a tag, a job run again or a release script whose row has no outcome
+is not sent again until Kitman has read from the forge whether it happened. The forge cannot say that of a `deploy`
+command, so its row is closed as "unknown" and Deploy runs the command again as it does today, with a new check and row.
+A row holds the grant and who gave it, the PM Run and the acting Run, the step, the repository, the ChangeRequest, the
+branch and revision, the tag, the Deploy Target, the outcome and the times. Rows are never changed later, apart from
+adding the outcome.
 
 ## What the PM checks first
 
@@ -131,21 +161,25 @@ later, apart from adding the outcome.
 - **No other release.** A Release already waits for the repository's `release:` claim and the Deploy Target's claim.
 - **The default branch stays still until the deploy is done.** This is missing. Release gives up its `release:` claim
   before it deploys, and keeping it would not be enough, because merges wait on another claim: `merge:` with the
-  repository and branch. A granted Release that asks for this must hold that one until the deploy ends. A merge or tag made
-  outside Kitman ignores both claims, so Release also compares the branch's head with the revision it proved right before
-  it tags.
+  repository and branch. Under a grant for `tag`, the Conductor that lands the batch must keep that claim after its
+  merge and pass it to the Release, whether the PM, Conductor or a Release with `land` started the landing. The Release
+  keeps it until the deploy ends, so no merge by Kitman comes in between. For a merge by a person the Release takes the
+  claim itself. A merge or tag made outside Kitman ignores both claims, so Release also compares the branch's head with
+  the revision it proved right before it tags.
 
 ## Releasing
 
 **Who starts it.** Today the PM starts only the Land, and under a manual release trigger nothing starts a Release after it.
 Under a grant for `tag` the PM does:
 
-- It starts one Release for each merge of the Mission's branch into the default branch, at the merge's revision, whoever
-  merged it. The PM hears of a Land that failed or ended partial, but not of one that landed, so Kitman needs to tell it.
+- Under a `manual` trigger it starts one Release for each merge of the Mission's branch into the default branch, at the
+  merge's revision, whoever merged it. The PM hears of a Land that failed or ended partial, but not of one that landed,
+  so Kitman needs to tell it.
 - It starts none when a Release already holds that revision or one is running for it.
 - Under a `merge` trigger Conductor starts the Release itself. It inherits the grant from the Land and deploys to the
-  targets picked below. A Release that a Mission's or Milestone's end starts, and a Release Set, carry no grant and ask as
-  today.
+  targets picked below.
+- Under a `milestone`, `mission` or `drain` trigger the PM starts none, since the person chose that timing. The Release
+  the trigger starts carries no grant, and neither does a Release Set. Both ask a person.
 
 **Which target.** The PM takes the granted targets from the repository's ordered list, from its first target up to the
 first one not granted. With one it deploys there, with several it promotes through them. If the list does not begin with a
@@ -177,10 +211,12 @@ failed jobs again could include a production job that failed or was canceled, as
 [pipeline retry](https://docs.gitlab.com/api/pipelines/) covers all of them. Deploy's retry does that today (`rerunPipeline` in `recover`), so it cannot be used under a grant.
 
 **Deploy makes that retry, not the PM.** Under a grant for the target, `recover` runs the job again once without asking,
-after the check and with a row like any other act. If the job fails again, `recover` asks its Question and a person answers. It
-also asks at once, retrying nothing, when the job is still running after the time limit, when the repository names no job,
-or when the grant no longer covers the target. A rollback is always asked. A `deploy` command gets no such retry, since it
-verifies and rolls back by itself. When it fails, the PM asks the lead, as today.
+after the check and with a row like any other act. If the job fails again, `recover` asks its Question and a person
+answers. It also asks at once, retrying nothing, when the job is still running after the time limit, when the repository
+names no job, or when the grant no longer covers the target. That Question's "Retry the deploy" and "Roll back" work as
+they do today, on all the tag's failed jobs or its whole pipeline. After a granted deploy it therefore says that
+production jobs may run too, and names the targets the tag's pipeline reaches. A rollback is always asked. A `deploy`
+command gets no such retry, since it verifies and rolls back by itself. When it fails, the PM asks the lead, as today.
 
 ## When a step fails
 
@@ -195,7 +231,7 @@ verifies and rolls back by itself. When it fails, the PM asks the lead, as today
 | The deploy's CI job failed                                   | Deploy runs that job again once by itself, then asks a person                 |
 | The deploy's CI job is still running after the time limit    | A person, with no retry                                                       |
 | The repository's `deploy` command failed                     | A person; the command has already tried to roll back                          |
-| The deploy would take work away that runs on the target      | A person, always                                                              |
+| The deploy would take work away that runs on the target      | A person; with no answer it is not deployed                                   |
 | The grant ended, or does not cover the next step             | A person, with the reason                                                     |
 
 **The first row needs a change.** When a Runner cannot start the PostgreSQL that `kitman.config.ts` gives a check, the
@@ -225,6 +261,33 @@ is for the repository to wait for its database or let Kitman start it.
 - **Always a person's, whatever is granted:** giving or changing a grant, saying what a tag or merge deploys, deploying to
   a target the grant does not name, a rollback, and a deploy that takes work away.
 
+### Which of them are `humanOnly`
+
+**The reserved Questions are not `humanOnly`.** They are handed on, as merges are. Both ways keep every agent from
+answering, but they differ in what else can:
+
+|                        | Handed on, as a merge is              | `humanOnly`    |
+| ---------------------- | ------------------------------------- | -------------- |
+| The PM                 | Gets it first, and code hands it on   | Gets no turn   |
+| Its default            | Is still taken when nobody answers    | Is never taken |
+| Its full-auto answer   | Is still taken at once                | Is never taken |
+| Who can then answer it | A person, and no agent acting for one | The same       |
+
+`humanOnly` would therefore stop a full-auto Team at every release, and make Deploy wait where it now declines safely.
+
+| What a person decides                                              | How it reaches them                                                                                                |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| `approve`, `setApproved`, and `promote:<target>` for any target    | Handed on. No default, so it waits; a full-auto Team's answer stays                                                |
+| `ship`                                                             | Handed on. Keeps its default "Not now" and its full-auto answer                                                    |
+| `take-away`, a deploy that takes work away                         | Handed on. Keeps its default "Don't deploy", taken at once in a Run nobody attends                                 |
+| `recover`, a rollback included                                     | Handed on. No default, so it waits                                                                                 |
+| The PM's own Questions: a failed Release, or which target to pick  | `humanOnly`. The PM has no turn on its own Question, so an agent acting for the lead could answer it otherwise     |
+| Giving or changing a grant, and saying what a tag or merge deploys | Not a Question. The API refuses an agent with `PeopleOnly`, and what that agent then asks is `humanOnly`, as today |
+
+Only the row on the PM's own Questions changes what is `humanOnly`. They have no default, so nothing is lost.
+
+### In the Decision Inbox
+
 The Question in the Decision Inbox says why the PM could not act, such as "No release grant" or "The grant does not cover
 production", and links to the Mission page.
 
@@ -244,8 +307,8 @@ Teams that have protected environments should also use them, as they hold for pe
 KIT-638, the repository's own release command, exists already and needs two more criteria:
 
 - A command that fails after its tag reached the forge has that tag recorded, and its retry only deploys.
-- The command gets the version and the proved revision. A tag at another revision, or a second new tag, is found and handed
-  to a person.
+- The command gets the version and the proved revision. A tag at another revision, a second tag the command made and a
+  moved default branch are found and handed to a person. An unrelated new tag is not.
 
 1. **Reserve tagging and deploying for a person, as merging is.** Worth doing without the rest.
    - A test finds the PM handing on Release's approval, Release Set's approval, Conductor's `ship` and Deploy's take-away,
@@ -254,10 +317,16 @@ KIT-638, the repository's own release command, exists already and needs two more
    - A test fails when Release, Release Set or Deploy has a Question listed as neither reserved nor free.
    - KIT-974's case stays refused.
    - A full-auto Team's Release, Release Set and promotion go on as before.
+   - A test finds none of these Questions `humanOnly`: a handed-on take-away still takes "Don't deploy" and `ship` still
+     takes "Not now" when nobody answers.
+   - A test finds the PM's own Question about a failed Release `humanOnly`, and an agent acting for the lead refused.
 2. **Store release grants and what was done under them.**
    - A contract test finds that only the lead or a Workspace admin gives or ends a grant, and an agent acting for them does
      not.
-   - A test finds a grant ended by its date, by a new lead and by the Mission's end.
+   - A test finds a grant ended by its date, by a new lead, by the Mission's end and when its giver stops being an
+     admin.
+   - A test finds a repository the Mission gained after the grant not covered.
+   - A test finds acts in a repository the reader may not see left out.
    - A test finds a second grant for a Mission refused while one is active.
 3. **Let a repository say what a tag and a merge deploy.** Needs nothing.
    - A contract test finds the targets a tag reaches, the targets a merge reaches and each target's CI job kept per
@@ -273,28 +342,31 @@ KIT-638, the repository's own release command, exists already and needs two more
      command waiting for a Runner.
    - A test finds a row written before a Runner gets a command, and a second check and row when a deploy command runs again
      after its Runner stopped.
-   - A test finds a row for an act whose outcome never came back, and the act not sent twice.
+   - A test finds a row for a merge, tag, job or release script whose outcome never came back, and the act not sent
+     twice.
    - A test finds the grant ended and the lead told when a deploy is recorded to a target the repository left out.
 5. **Land batches and hold the default branch.** Needs 1 and 4.
    - A test finds a batch landed while other Tasks of the Mission are open, and not while a Task in it is not Done.
    - A test finds the merge Question not asked under `land`, and asked without it, after the grant ended and when some tests
      never ran.
-   - A test finds no merge by Kitman into the default branch between a granted Release's proof and the end of its deploy.
+   - A test finds no merge by Kitman into the default branch from the batch's landing to the end of its deploy, also
+     when a Release with `land` lands it.
    - A test finds Release stopping before the tag when the branch moved outside Kitman.
 6. **Release and deploy after a batch lands.** Needs 5.
    - A test finds the PM told that a Land landed, and one Release started at the merge's revision under a manual trigger, for
      a merge by Kitman and for one by a person.
-   - A test finds none started without `tag`, or when a Release already holds the revision, also after the PM restarts.
+   - A test finds none started without `tag`, under a `milestone`, `mission` or `drain` trigger, or when a Release
+     already holds the revision, also after the PM restarts.
    - A test finds `ship` and the release approval not asked under `tag`, and asked without it and after the grant ended.
    - A test finds the Release, whether the PM or Conductor starts it, given stage when the repository lists stage then production and only stage is granted, both in
      order when both are granted, and no deploy when `deploy` is not.
-   - A test finds a person asked when no target can be picked.
+   - A test finds a person asked, with a `humanOnly` Question, when no target can be picked.
    - A test finds a Deploy of a person's tag started under `deploy` alone.
 7. **Follow a deploy job, and run it again once.** Needs 4.
    - A test finds the target's job followed to success, failure and timeout with read requests alone.
    - A test finds a manual job left alone and handed on.
-   - A test finds `recover` running only the granted target's job again, once and with a row, and asking a person when it
-     fails a second time.
+   - A test finds `recover` running only the granted target's job again, once and with a row, and asking a person when
+     it fails a second time, with the Question saying that production jobs may run.
    - A test finds `recover` asking at once, with nothing run again, without a grant, with no job named and while the job
      still runs.
 8. **Try Release's gate again when its services could not start.** Needs nothing.
@@ -307,7 +379,7 @@ KIT-638, the repository's own release command, exists already and needs two more
    - A component test finds what a tag and a merge deploy shown with who said so, and asked for when there is no answer.
    - A component test finds the controls only for the lead and admins, and the acts listed for everyone who can read it.
    - The Decision Inbox shows why the PM could not act.
-10. **Replay the case from KIT-1219.** Needs KIT-638 and 1 to 7.
+10. **Replay the Dookz Drive QA case.** Needs KIT-638 and 1 to 7.
     - The repository says a tag deploys to stage. With a grant for land, tag and deploy to stage, the PM lands a branch that
       is behind, tags it with the repository's command and follows the stage deploy to its end. No Question is asked, and
       every act is recorded.
