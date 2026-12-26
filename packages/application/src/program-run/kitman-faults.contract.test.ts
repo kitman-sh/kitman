@@ -464,7 +464,7 @@ contract('A Kitman fault as a Mission blocker, on Postgres', () => {
       const free = yield* run(m.newTask('Free'))
 
       expect(yield* run(m.store.releaseBacklog(m.lease, { missionId: m.missionId }))).toEqual({
-        released: [{ taskId: free, stateId: m.pickup }]
+        released: [{ taskId: free, fromStateId: m.stateNamed('Backlog'), stateId: m.pickup }]
       })
       expect((yield* run(m.taskRow(filed.blockerTaskId))).stateCategory).toBe('backlog')
     })
@@ -677,6 +677,7 @@ contract('A Kitman fault as a Mission blocker, on Postgres', () => {
 
       expect(withoutPickup).toEqual([])
       expect(unparked.map(task => task.taskId).toSorted()).toEqual([first.taskId, second.taskId].toSorted())
+      expect(unparked.map(task => task.fromStateId)).toEqual([m.stateNamed('Backlog'), m.stateNamed('Backlog')])
 
       for (const taskId of [first.taskId, second.taskId]) {
         expect((yield* run(m.taskRow(taskId))).stateId).toBe(m.pickup)
