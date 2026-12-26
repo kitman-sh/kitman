@@ -55,11 +55,12 @@ const unresolved = (target: string, anchor: string | undefined) =>
   !existsSync(target) || (anchor !== undefined && !anchorsIn(target).includes(anchor))
 
 describe('documentation', () => {
-  test('the first fetch begins in the web and never asks for kitman init', () => {
+  test('the first fetch runs Kitman, goes on in the web and never asks for kitman init', () => {
     const firstFetch = read(guideFile('start/first-fetch'))
-    const firstSection = firstFetch.split('\n## ')[1] ?? ''
+    const [, running = '', inTheWeb = ''] = firstFetch.split('\n## ')
 
-    expect(firstSection).toContain('**Continue with GitHub**')
+    expect(running).toContain('docker compose up -d')
+    expect(inTheWeb).toContain('**Continue with GitHub**')
     expect(firstFetch).not.toContain('kitman init')
   })
 
