@@ -214,6 +214,7 @@ import {
   type HarnessVersionChoices,
   harnessVersionFromFlag,
   isRunnerSettingFlag,
+  keepsSetting,
   previousHarnessesAfter,
   roomRow,
   roomStartsNothing,
@@ -2719,6 +2720,11 @@ function runnerCommand(args: readonly string[]) {
         const { settings } = yield* client.getRunner(runner.id)
 
         if (settings === undefined) return yield* keepsNone
+
+        if (!keepsSetting(settings, 'previousHarnesses'))
+          return yield* new CliError({
+            message: `${apiUrl} does not keep the versions of Harnesses; update Kitman there first.`
+          })
         update = { ...update, previousHarnesses: previousHarnessesAfter(settings.previousHarnesses, harnessVersions) }
       }
 

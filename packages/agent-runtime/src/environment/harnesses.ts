@@ -9,6 +9,7 @@ import * as Option from 'effect/Option'
 import * as Semaphore from 'effect/Semaphore'
 import { runCommand } from '../command'
 import { compiled } from '../srt-sandbox'
+import { compareVersions } from '../tag-versions'
 import { Engine, type EnvironmentMount, type EnvironmentPath } from './engine'
 import { type HarnessRelease, HarnessReleases, type HarnessVersion } from './harness-releases'
 import { downloadPinnedArchive } from './pinned-archive'
@@ -85,8 +86,8 @@ const setEntries = (name: string) => name.split('+').map(entry => entry.replace(
 
 const stagingPrefix = '.install-'
 
-/** An install takes minutes, so one this old was cut off. */
-const abandonedAfterMillis = 60 * 60 * 1000
+/** An install, or making an Environment from what was given for it, takes minutes, so nothing uses what is idle this long. */
+const idleAfterMillis = 60 * 60 * 1000
 
 const shortHash = (sha256: string) => sha256.slice(0, 12)
 
@@ -95,6 +96,8 @@ const versionEntry = (harness: PinnedHarnessId, { version, archives }: HarnessVe
 
   return archive === undefined ? undefined : `${harness}/${version}-${shortHash(archive.sha256)}`
 }
+
+const entryVersion = (name: string) => name.slice(0, name.lastIndexOf('-'))
 
 /**
  * The Harnesses of one Runner's Environments, kept in `directory` as their makers ship them and downloaded when an
@@ -110,6 +113,7 @@ export const makeHarnesses = (options: {
     const releases = yield* HarnessReleases
     const kitmanProgram = yield* KitmanProgram
     const installing = new Map<string, Semaphore.Semaphore>()
+    const cleaning = Semaphore.makeUnsafe(1)
     let kitmanEntry: string | undefined
 
     yield* fs.makeDirectory(options.directory, { recursive: true })
@@ -132,50 +136,71 @@ export const makeHarnesses = (options: {
       return 'env' in updatesOff ? [] : [settingsEntry(harness, updatesOff.content)]
     })
 
-    const removeAbandonedInstalls = Effect.gen(function* () {
-      const now = yield* Clock.currentTimeMillis
+    /** Marks `entry` as in use now; false when it is not there. */
+    const touched = (entry: string) =>
+      Effect.gen(function* () {
+        const nowSeconds = (yield* Clock.currentTimeMillis) / 1000
+        yield* fs.utimes(absolute(entry), nowSeconds, nowSeconds)
 
-      for (const name of yield* fs.readDirectory(root)) {
-        if (!name.startsWith(stagingPrefix)) continue
-        const { mtime } = yield* fs.stat(absolute(name))
+        return true
+      }).pipe(Effect.catchReason('PlatformError', 'NotFound', () => Effect.succeed(false)))
 
-        if (Option.exists(mtime, at => now - at.getTime() > abandonedAfterMillis))
-          yield* fs.remove(absolute(name), { recursive: true, force: true })
-      }
-    })
+    const namesIn = (group: string) =>
+      fs
+        .readDirectory(absolute(group))
+        .pipe(Effect.catchReason('PlatformError', 'NotFound', () => Effect.succeed<string[]>([])))
 
-    /** Moves a directory away before it is deleted, so one half deleted never passes for whole. */
-    const removeWhole = (entry: string) =>
-      Effect.scoped(
-        Effect.flatMap(fs.makeTempDirectoryScoped({ directory: root, prefix: stagingPrefix }), removed =>
-          fs.rename(absolute(entry), `${removed}/removed`)
-        )
+    /** Removes `entry` if it is idle. It is moved away first, so one half deleted never passes for whole. */
+    const removeIdle = (entry: string) =>
+      Effect.gen(function* () {
+        const { mtime } = yield* fs.stat(absolute(entry))
+        const now = yield* Clock.currentTimeMillis
+
+        if (!Option.exists(mtime, at => now - at.getTime() > idleAfterMillis)) return
+        const removed = yield* fs.makeTempDirectoryScoped({ directory: root, prefix: stagingPrefix })
+        yield* fs.rename(absolute(entry), `${removed}/removed`)
+      }).pipe(
+        Effect.scoped,
+        // Another process of this Runner may have been first.
+        Effect.catchReason('PlatformError', 'NotFound', () => Effect.void)
       )
 
-    /** Removes what this `kitman` no longer pins, and each set with some of it that no Environment has mounted. */
-    const removeUnpinned = Effect.gen(function* () {
-      const mounted = new Set((yield* engine.list({})).flatMap(({ mounts = [] }) => mounts.map(({ source }) => source)))
-      const used = new Set([...pinnedEntries, ...settingsEntries, ...(kitmanEntry === undefined ? [] : [kitmanEntry])])
+    /**
+     * Removes what nothing uses: neither this `kitman`, whose program is `own`, nor an Environment. A Harness with no
+     * pinned version here keeps its others, for while its maker is down.
+     */
+    const removeUnused = (own: string) =>
+      Effect.gen(function* () {
+        const mounted = new Set(
+          (yield* engine.list({})).flatMap(({ mounts = [] }) => mounts.map(({ source }) => source))
+        )
 
-      const inUse = (group: string, name: string) =>
-        mounted.has(absolute(`${group}/${name}`)) ||
-        (group === sets ? setEntries(name).every(entry => used.has(entry)) : used.has(`${group}/${name}`))
+        const used = new Set([...pinnedEntries, ...settingsEntries, own])
 
-      const groups = [
-        ...PinnedHarnessIds.flatMap(harness => [harness, `${harness}-settings`]),
-        // Until this process has its own `kitman`, it cannot tell which is in use.
-        ...(kitmanEntry === undefined ? [] : ['kitman', sets])
-      ]
+        const removeFrom = (group: string, names: readonly string[], inUse: (name: string) => boolean) =>
+          Effect.forEach(
+            names.filter(name => !inUse(name) && !mounted.has(absolute(`${group}/${name}`))),
+            name => removeIdle(`${group}/${name}`),
+            { discard: true }
+          )
 
-      for (const group of groups) {
-        if (!(yield* fs.exists(absolute(group)))) continue
+        for (const harness of PinnedHarnessIds) {
+          const names = yield* namesIn(harness)
+          const isPinned = (name: string) => used.has(`${harness}/${name}`)
 
-        for (const name of yield* fs.readDirectory(absolute(group)))
-          if (!inUse(group, name)) yield* removeWhole(`${group}/${name}`)
-      }
+          if (names.some(isPinned)) yield* removeFrom(harness, names, isPinned)
+        }
 
-      yield* removeAbandonedInstalls
-    }).pipe(Effect.catch(error => Effect.logWarning('harness_versions_not_removed', { reason: error.message })))
+        for (const group of ['kitman', ...PinnedHarnessIds.map(harness => `${harness}-settings`)])
+          yield* removeFrom(group, yield* namesIn(group), name => used.has(`${group}/${name}`))
+
+        yield* removeFrom(sets, yield* namesIn(sets), name => setEntries(name).every(entry => used.has(entry)))
+
+        for (const name of yield* fs.readDirectory(root)) if (name.startsWith(stagingPrefix)) yield* removeIdle(name)
+      }).pipe(
+        Effect.catch(error => Effect.logWarning('harness_versions_not_removed', { reason: error.message })),
+        cleaning.withPermits(1)
+      )
 
     /** The directory `entry`, filled by `fill` unless it is there. It appears whole, and once however many ask for it. */
     const placed = <E, R>(entry: string, fill: (directory: string, staging: string) => Effect.Effect<void, E, R>) => {
@@ -184,7 +209,7 @@ export const makeHarnesses = (options: {
       const directory = absolute(entry)
 
       return Effect.gen(function* () {
-        if (yield* fs.exists(directory)) return directory
+        if (yield* touched(entry)) return directory
 
         yield* fs.makeDirectory(directory.slice(0, directory.lastIndexOf('/')), { recursive: true })
         const staging = yield* fs.makeTempDirectoryScoped({ directory: root, prefix: stagingPrefix })
@@ -200,8 +225,8 @@ export const makeHarnesses = (options: {
             Effect.flatMap(fs.exists(directory), there => (there ? Effect.void : Effect.fail(error)))
           )
         )
-
-        yield* removeUnpinned
+        // Unpacking can give it the time of its archive.
+        yield* touched(entry)
 
         return directory
       }).pipe(Effect.scoped, permit.withPermits(1))
@@ -251,25 +276,49 @@ export const makeHarnesses = (options: {
         return { entry, version, program: archive.program }
       })
 
-    const isThere = (harness: PinnedHarnessId, version: HarnessVersion) => {
-      const entry = versionEntry(harness, version)
+    /** The newest version of `harness` on this machine from before `wanted`, also one only an earlier `kitman` pinned. */
+    const newestBefore = (harness: PinnedHarnessId, wanted: HarnessVersion) =>
+      Effect.gen(function* () {
+        const { current, previous }: HarnessRelease = releases[harness]
 
-      return entry === undefined ? Effect.succeed(false) : fs.exists(absolute(entry))
-    }
+        const older = (yield* namesIn(harness))
+          .map(name => ({ entry: `${harness}/${name}`, version: entryVersion(name) }))
+          .filter(
+            ({ entry, version }) =>
+              compareVersions(version, wanted.version) < 0 &&
+              // A pinned version under another hash is one whose pin was corrected.
+              (pinnedEntries.includes(entry) || ![current.version, previous.version].includes(version))
+          )
+          .toSorted((a, b) => compareVersions(b.version, a.version))
 
-    /** `harness` at the version it is set to; the previous one, if it is there, while its maker cannot be reached. */
+        const programs = [current, previous].flatMap(({ archives }) => archives[process.arch]?.program ?? [])
+
+        for (const { entry, version } of older)
+          for (const program of programs)
+            if ((yield* fs.exists(absolute(`${entry}/${program}`))) && (yield* touched(entry)))
+              return { entry, version, program }
+
+        return undefined
+      })
+
+    /** `harness` at the version it is set to, or the newest one before it that is there while its maker is down. */
     const installed = (harness: PinnedHarnessId, usesPrevious: boolean) => {
       const { current, previous }: HarnessRelease = releases[harness]
+      const wanted = usesPrevious ? previous : current
 
-      if (usesPrevious) return install(harness, previous)
-
-      return install(harness, current).pipe(
+      return install(harness, wanted).pipe(
         Effect.catchTag('HarnessUnavailable', error =>
           Effect.gen(function* () {
-            if (!(yield* isThere(harness, previous))) return yield* error
-            yield* Effect.logWarning('harness_previous_version_used', { harness, reason: error.message })
+            const older = yield* newestBefore(harness, wanted)
 
-            return yield* install(harness, previous)
+            if (older === undefined) return yield* error
+            yield* Effect.logWarning('harness_older_version_used', {
+              harness,
+              version: older.version,
+              reason: error.message
+            })
+
+            return older
           })
         )
       )
@@ -299,7 +348,7 @@ export const makeHarnesses = (options: {
 
     /** The entry of the `kitman` program, copied, as an update replaces the original. */
     const kitman = Effect.gen(function* () {
-      if (kitmanEntry !== undefined && (yield* fs.exists(absolute(kitmanEntry)))) return kitmanEntry
+      if (kitmanEntry !== undefined && (yield* touched(kitmanEntry))) return kitmanEntry
       const build = absolute('kitman-build')
 
       if (kitmanProgram === undefined && !(yield* fs.exists(build))) return yield* new KitmanProgramMissing({ build })
@@ -340,6 +389,7 @@ export const makeHarnesses = (options: {
           )
 
           const source = yield* placedSet([...all.map(({ entry }) => entry), own])
+          yield* removeUnused(own)
 
           return {
             mounts: [{ source, target: mountRoot }, ...all.flatMap(({ settings }) => settings)],

@@ -170,20 +170,22 @@ Nothing starts a Step's Environment yet, so today only the test suite uses them.
   directory of hard links to the unpacked files.
 - **No updates.** Each maker's documented setting keeps the Harness from updating
   itself: `DISABLE_UPDATES` for Claude Code, `PI_SKIP_VERSION_CHECK` for Pi,
-  `AGY_CLI_DISABLE_AUTO_UPDATE` for Antigravity, and the system settings
-  `/etc/codex/config.toml` and `/etc/opencode/opencode.json`, mounted read-only.
+  `OPENCODE_DISABLE_AUTOUPDATE` for OpenCode, `AGY_CLI_DISABLE_AUTO_UPDATE` for
+  Antigravity, and the system settings `/etc/codex/config.toml`, mounted read-only,
+  for Codex.
 - **Going back.** `kitman runner settings <runner> --harness-version codex=previous`
   gives the next Environment the older of the two versions; `codex=current` undoes it.
   An Environment that exists keeps its own.
-- **The maker's site is down.** The version that is there is used: the current one,
-  or else the previous one. A Harness set to `previous` never gets the newer one. With
-  neither there, the Harness is unavailable, and a Step for it waits as
-  `failed_to_start`.
+- **The maker's site is down.** The version that is there is used: the one the Harness
+  is set to, or else the newest one before it, even if only an earlier `kitman` pinned
+  it. A Harness set to `previous` never gets the newer one. With none there, the
+  Harness is unavailable, and a Step for it waits as `failed_to_start`.
 - **Another hash.** Nothing of the archive is unpacked or mounted, and the error names
   both hashes.
 
-A version that `kitman` no longer pins is deleted once no Environment has it mounted,
-when the Runner next unpacks something. A Runner from a checkout mounts the `kitman`
+A version that `kitman` no longer pins is deleted when the Runner next prepares an
+Environment, once a pinned version of that Harness is there, no Environment has the
+old one mounted, and none was given it in the last hour. A Runner from a checkout mounts the `kitman`
 at `harnesses/kitman-build`; without one, the error gives the command that builds it.
 
 #### Egress

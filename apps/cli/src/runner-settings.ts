@@ -311,9 +311,12 @@ const settingFlagRefused: Record<RunnerSettingName, string> = {
   disabledModels: 'disabledModels takes model identifiers'
 }
 
+/** Whether the control plane that answered `settings` keeps `setting`; one from before a setting leaves it out. */
+export const keepsSetting = (settings: RunnerSettings, setting: RunnerSettingName) => Object.hasOwn(settings, setting)
+
 /** One row per setting: what Kitman keeps, and what the Runner last reported it applies where that differs. */
 export const settingRows = (settings: RunnerSettings, applied: RunnerAppliedSettings | undefined) =>
-  RunnerSettingNames.map(setting => {
+  RunnerSettingNames.filter(setting => keepsSetting(settings, setting)).map(setting => {
     const value = shownRunnerSetting(settings[setting])
     const appliedValue = applied?.[setting]
 

@@ -89,6 +89,18 @@ const setup = Effect.gen(function* () {
   }
 })
 
+/** Makes everything in a Runner's `directory` look as if it was last used two hours ago. */
+const leaveIdle = (directory: string) =>
+  runCommand('find', [directory, '-mindepth', '1', '-exec', 'touch', '-h', '-d', '2 hours ago', '{}', '+'])
+
+/** The versions of `harness` in a Runner's `directory`. */
+const versionsIn = (directory: string, harness: PinnedHarnessId) =>
+  Effect.gen(function* () {
+    const names = yield* (yield* FileSystem.FileSystem).readDirectory(`${directory}/${harness}`)
+
+    return names.map(name => name.replace(/-[a-f0-9]+$/u, '')).toSorted()
+  })
+
 /** What the program at `path` in an Environment prints, run from where its mount comes from on this machine. */
 const prints = (
   given: { readonly mounts: readonly { readonly source: string; readonly target: string }[] },
@@ -257,9 +269,7 @@ describe('the Harnesses of an Environment', () => {
       const { directory, engine, harnesses, pin, releases } = yield* setup
       const fs = yield* FileSystem.FileSystem
 
-      const versions = Effect.map(fs.readDirectory(`${directory}/codex`), names =>
-        names.map(name => name.replace(/-[a-f0-9]+$/u, '')).toSorted()
-      )
+      const versions = versionsIn(directory, 'codex')
 
       const old = yield* (yield* harnesses(() => ['codex'])).forEnvironment(['codex'])
       const { id } = yield* engine.create({ ...spec, mounts: old.mounts })
@@ -269,6 +279,7 @@ describe('the Harnesses of an Environment', () => {
 
       const { codex } = releases
       const third = { ...releases, codex: { ...codex, current: yield* pin('codex', '3.0.0'), previous: codex.current } }
+      yield* leaveIdle(directory)
       yield* (yield* harnesses(() => [], third)).forEnvironment(['codex'])
       expect(yield* versions).toEqual(['2.0.0', '3.0.0'])
       expect(yield* usedOld).toBe('codex 1.0.0\n')
@@ -280,10 +291,87 @@ describe('the Harnesses of an Environment', () => {
         codex: { ...codex, current: yield* pin('codex', '4.0.0'), previous: third.codex.current }
       }
 
+      yield* leaveIdle(directory)
       const given = yield* (yield* harnesses(() => [], fourth)).forEnvironment(['codex'])
       expect(yield* versions).toEqual(['3.0.0', '4.0.0'])
       expect(yield* fs.exists(old.mounts[0]?.source ?? '')).toBe(false)
       expect(yield* prints(given, given.harnesses.codex?.program)).toBe('codex 4.0.0\n')
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('keep and use the newest older version while a maker is down after an update that pins neither', () =>
+    Effect.gen(function* () {
+      const { directory, harnesses, pin, releases, server } = yield* setup
+      yield* (yield* harnesses(() => ['codex'])).forEnvironment(['codex'])
+      yield* (yield* harnesses()).forEnvironment(['codex'])
+      const current = yield* pin('codex', '4.0.0')
+      const skipped = { ...releases, codex: { ...releases.codex, current, previous: yield* pin('codex', '3.0.0') } }
+      yield* leaveIdle(directory)
+      server.goDown()
+
+      for (const previous of [[], ['codex']] as const) {
+        const { forEnvironment } = yield* harnesses(() => previous, skipped)
+        yield* forEnvironment([])
+        const given = yield* forEnvironment(['codex'])
+
+        expect(given.harnesses.codex?.version).toBe('2.0.0')
+        expect(yield* prints(given, given.harnesses.codex?.program)).toBe('codex 2.0.0\n')
+      }
+
+      server.comeUp()
+      yield* leaveIdle(directory)
+      const given = yield* (yield* harnesses(() => [], skipped)).forEnvironment(['codex'])
+      expect(given.harnesses.codex?.version).toBe('4.0.0')
+      expect(yield* versionsIn(directory, 'codex')).toEqual(['4.0.0'])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('never use an archive whose pinned hash was corrected', () =>
+    Effect.gen(function* () {
+      const { harnesses, pin, releases, server } = yield* setup
+      yield* (yield* harnesses(() => ['codex'])).forEnvironment(['codex'])
+      const [archive] = Object.values(releases.codex.previous.archives)
+      const corrected = { ...archive, program: archive?.program ?? '', url: archive?.url ?? '', sha256: '0'.repeat(64) }
+
+      const codex = {
+        ...releases.codex,
+        current: yield* pin('codex', '3.0.0'),
+        previous: { version: '1.0.0', archives: { x64: corrected, arm64: corrected } }
+      }
+
+      server.goDown()
+
+      const error = yield* Effect.flip((yield* harnesses(() => [], { ...releases, codex })).forEnvironment(['codex']))
+      expect(error).toBeInstanceOf(HarnessUnavailable)
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('stay for the Environment about to be made from them, whichever `kitman` cleans up', () =>
+    Effect.gen(function* () {
+      const { directory, harnesses, kitman, pin, releases } = yield* setup
+      const fs = yield* FileSystem.FileSystem
+      const updated = `${kitman}-updated`
+      yield* fs.writeFileString(updated, '#!/bin/sh\necho updated\n')
+
+      const next = {
+        ...releases,
+        codex: { ...releases.codex, current: yield* pin('codex', '3.0.0'), previous: releases.codex.current }
+      }
+
+      const before = yield* harnesses(() => ['codex'])
+      const after = yield* harnesses(() => [], next, { built: updated })
+      yield* before.forEnvironment(['codex'])
+      yield* leaveIdle(directory)
+
+      const given = yield* before.forEnvironment(['codex'])
+      yield* after.forEnvironment(['codex'])
+
+      for (const { source } of given.mounts) expect(yield* fs.exists(source)).toBe(true)
+      expect(yield* prints(given, given.harnesses.codex?.program)).toBe('codex 1.0.0\n')
+
+      yield* leaveIdle(directory)
+      yield* after.forEnvironment(['codex'])
+      expect(yield* fs.exists(given.mounts[0]?.source ?? '')).toBe(false)
     }).pipe(Effect.provide(BunServices.layer))
   )
 
@@ -296,9 +384,13 @@ describe('the Harnesses of an Environment', () => {
       const read = (target: string, file: string) =>
         fs.readFileString(`${mounts.find(mount => mount.target === target)?.source}/${file}`)
 
-      expect(env).toEqual({ DISABLE_UPDATES: '1', PI_SKIP_VERSION_CHECK: '1', AGY_CLI_DISABLE_AUTO_UPDATE: 'true' })
+      expect(env).toEqual({
+        DISABLE_UPDATES: '1',
+        PI_SKIP_VERSION_CHECK: '1',
+        OPENCODE_DISABLE_AUTOUPDATE: '1',
+        AGY_CLI_DISABLE_AUTO_UPDATE: 'true'
+      })
       expect(yield* read('/etc/codex', 'config.toml')).toBe('check_for_update_on_startup = false\n')
-      expect(yield* read('/etc/opencode', 'opencode.json')).toBe('{"update":"disable"}\n')
       expect((yield* (yield* harnesses()).forEnvironment(['pi'])).env).toEqual({ PI_SKIP_VERSION_CHECK: '1' })
     }).pipe(Effect.provide(BunServices.layer))
   )

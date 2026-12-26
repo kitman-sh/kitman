@@ -36,6 +36,7 @@
     "mounts each Harness and `kitman` so that even root in the Environment cannot change them",
     "mounts the previous version of a Harness set to it in the next Environment, and leaves the last one as it is",
     "runs every Harness at its pinned version, and `kitman`, from their mounts as the image's own user",
+    "starts OpenCode without a look for an update, even for a user whose settings ask for updates",
     "has Codex 0.180.0 fix a failing test in an Environment with an API key and a fake model",
     "has Pi 1.11.0 fix a failing test in an Environment with an API key and a fake model",
     "has OpenCode 2.6.7 fix a failing test in an Environment with an API key and a fake model",

@@ -254,6 +254,13 @@ for attempt in 'touch ${target}/new' 'mkdir ${target}/new' 'rm -f ${file}' 'echo
   if sh -c "$attempt" 2>/dev/null; then echo "$attempt"; fi
 done`
 
+/** Starts OpenCode's terminal, as only that looks for updates, and prints what it logs about them. */
+const updateCheckOf = (opencode: string | undefined) => `mkdir -p ~/.config/opencode
+echo '{"update":"auto"}' >~/.config/opencode/opencode.json
+timeout 90 script -qec '${opencode} --standalone' /dev/null </dev/null >/dev/null 2>&1 &
+i=0
+until grep -h 'update check' ~/.local/share/opencode/log/opencode.log 2>/dev/null; do i=$((i + 1)); [ $i -lt 60 ] || exit 9; sleep 1; done`
+
 /** Waits for the image's own Docker, makes an image from files the Environment has, and runs it on Docker's network. */
 const dockerRun = `i=0
 until docker info >/dev/null 2>&1; do i=$((i + 1)); [ $i -lt 60 ] || exit 9; sleep 1; done
@@ -1028,6 +1035,22 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
             output: 'dev\n',
             exit: { exitCode: 0 }
           })
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
+    )
+
+    it.effect(
+      'starts OpenCode without a look for an update, even for a user whose settings ask for updates',
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+
+          const given = yield* (yield* runnerHarnesses())(['opencode'])
+          const shell = yield* environmentWith(yield* kitmanImage, given)
+          const { exit, output } = yield* shell(updateCheckOf(given.harnesses.opencode?.program))
+
+          expect(output).toContain('update check skipped')
+          expect(exit).toMatchObject({ exitCode: 0 })
         }).pipe(Effect.provide(BunServices.layer)),
       { timeout: 900_000 }
     )

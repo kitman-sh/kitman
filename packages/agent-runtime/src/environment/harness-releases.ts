@@ -118,8 +118,9 @@ export const pinnedHarnesses: HarnessReleasesValue = {
   },
   opencode: {
     name: 'OpenCode',
-    // https://opencode.ai/docs/config#updates
-    updatesOff: { directory: '/etc/opencode', file: 'opencode.json', content: '{"update":"disable"}\n' },
+    // Its `update` setting is read only from a user's own settings.
+    // https://github.com/anomalyco/opencode/blob/v2.6.7/packages/cli/src/services/updater.ts
+    updatesOff: { env: { OPENCODE_DISABLE_AUTOUPDATE: '1' } },
     current: opencode(
       '2.6.7',
       '528ca8f31e1260ac12e3a1898227637fec5254fd0286f0b56dbe740b8ba87217',
