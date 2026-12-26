@@ -23,6 +23,7 @@ import { Pool } from 'pg'
 import { AppConfig } from '../infra/config'
 import { isUniqueConstraintError } from '../infra/db'
 import { isHttpError, toApiError } from '../http-error'
+import { onlyServedRoutes } from './auth-routes'
 
 type BetterAuthJsonSchema = {
   readonly [field: string]: JsonValue
@@ -225,7 +226,10 @@ export function createAgentAuthOnExecute(getExecutor: AgentToolExecutorGetter = 
   return (input: AgentAuthExecuteInput) => executeAgentAuthCapability(input, getExecutor())
 }
 
-const cliOAuthScopes = ['openid', 'profile', 'email', 'offline_access', 'kitman:cli']
+/** The scope that makes a token its person's login. */
+const cliOAuthLoginScope = 'kitman:cli'
+
+const cliOAuthScopes = ['openid', 'profile', 'email', 'offline_access', cliOAuthLoginScope]
 
 export function createCliOAuthClientValues(config: Pick<CliOAuthProviderConfig, 'cliOauthClientId'>) {
   return {
@@ -286,19 +290,31 @@ const refreshTokenReuseIntervalSeconds = 60
 const cliOAuthAccessTokenExpiresInSeconds = 28_800
 
 export function createCliOAuthProviderOptions(config: CliOAuthProviderConfig): OAuthOptions<Scope[]> {
+  const { clientId } = createCliOAuthClientValues(config)
+
   return {
     loginPage: webAddress(config.webAppUrl ?? config.baseURL, '/login'),
     consentPage: '/oauth/consent',
     scopes: cliOAuthScopes,
     accessTokenExpiresIn: cliOAuthAccessTokenExpiresInSeconds,
-    cachedTrustedClients: new Set([config.cliOauthClientId ?? 'kitman-cli']),
+    cachedTrustedClients: new Set([clientId]),
+    // The CLI is the only client, and each boot writes it; nobody registers, reads or changes one.
+    clientPrivileges: () => false,
     refreshTokenReuseInterval: refreshTokenReuseIntervalSeconds,
-    customUserInfoClaims: ({ jwt, user }) => ({
-      kitman_client_id: jwt['client_id'] ?? jwt['azp'],
-      ...(RuntimeType.isString(user['timezone']) && user['timezone'].length > 0
-        ? { zoneinfo: user['timezone'] }
-        : undefined)
-    })
+    customUserInfoClaims: ({ jwt, scopes, user }) => {
+      const issuedTo = jwt['client_id'] ?? jwt['azp']
+
+      // Whoever user info names is signed in to all of Kitman, so it answers for a login of the CLI alone.
+      if (issuedTo !== clientId || !scopes.includes(cliOAuthLoginScope))
+        throw APIError.fromStatus('FORBIDDEN', { message: 'This token is not a Kitman CLI login' })
+
+      return {
+        kitman_client_id: issuedTo,
+        ...(RuntimeType.isString(user['timezone']) && user['timezone'].length > 0
+          ? { zoneinfo: user['timezone'] }
+          : undefined)
+      }
+    }
   }
 }
 
@@ -397,11 +413,13 @@ export function createAuthOptions(config: CreateAuthConfig) {
       }
     },
     hooks: {
-      before: createAuthMiddleware(ctx =>
-        Promise.resolve(
-          ctx.path === '/update-user' || ctx.path === '/sign-up/email' ? refuseInvalidProfile(ctx.body) : undefined
-        )
-      ),
+      before: createAuthMiddleware(ctx => {
+        if (ctx.path === '/update-user' || ctx.path === '/sign-up/email') refuseInvalidProfile(ctx.body)
+
+        if (ctx.path === '/organization/invite-member') refuseTeamInvitation(ctx.body)
+
+        return Promise.resolve()
+      }),
       after: createAuthMiddleware(ctx => {
         const removed = ctx.path === '/organization/leave' || ctx.path === '/organization/remove-member'
 
@@ -459,6 +477,12 @@ function refuseInvalidProfile<BodyType>(body: BodyType) {
 
   if (image !== undefined && image !== null && !(RuntimeType.isString(image) && isImageUrl(image)))
     throw APIError.fromStatus('BAD_REQUEST', { message: 'An avatar is the http or https address of an image' })
+}
+
+/** Kitman's own routes decide who joins a Team; a private one takes nobody its members did not invite. */
+function refuseTeamInvitation<BodyType>(body: BodyType) {
+  if (RuntimeType.isObject(body) && body !== null && RuntimeType.jsonProperty(body, 'teamId') !== undefined)
+    throw APIError.fromStatus('BAD_REQUEST', { message: 'An invitation is to a Workspace, not to a Team' })
 }
 
 type RemovedMember = { readonly userId: string; readonly organizationId: string }
@@ -606,6 +630,7 @@ export function createAuth(config: CreateAuthConfig) {
     ...createAuthOptions(config),
     // Keep plugins inline so Better Auth infers plugin API and session extensions.
     plugins: [
+      onlyServedRoutes,
       organization({
         creatorRole: 'owner',
         // Its delete drops only the organization row; Kitman's own deletion erases the Workspace's data with it.

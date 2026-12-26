@@ -27,6 +27,7 @@ import * as Scope from 'effect/Scope'
 import { Elysia, type AnyElysia } from 'elysia'
 import { BunAdapter } from 'elysia/adapter/bun'
 import { agentSessionActor, type AgentBindings } from './auth/agent-actor'
+import { servesAuthRoute } from './auth/auth-routes'
 import { BetterAuthService, ClientAddressHeader, setAgentToolExecutor, type createAuth } from './auth/auth'
 import { domainError, errorStatus, oversightError, validationMessage, validationStatus } from './error-status'
 import { HttpError, InternalError, isHttpError, OperationalHttpError, toApiError } from './http-error'
@@ -150,6 +151,7 @@ function prefixBetterAuthOpenApi<SchemaType>(schema: SchemaType) {
   const prefixedPaths: typeof paths = Object.create(null)
 
   for (const [path, methods] of Object.entries(paths)) {
+    if (!servesAuthRoute(path)) continue
     const key = path.startsWith('/v1/auth') ? path : `/v1/auth${path}`
     prefixedPaths[key] = methods
 
@@ -389,7 +391,8 @@ function buildApp<R>(
         ? new Elysia()
         : new Elysia()
             .onAfterHandle(({ response }) => withResolvableDefinitions(response))
-            .use(openapi({ documentation }))
+            // The document alone: the plugin's page about it runs a script from a CDN on the API's origin.
+            .use(openapi({ documentation, provider: null }))
     )
     .use(effectPlugin(appContext))
     .use(compressionPlugin)
@@ -546,6 +549,7 @@ function buildApp<R>(
     })
     .use(
       createAuthPageRoutes({
+        cliOauthClientId: config.cliOauthClientId,
         signInProviders: [
           ...(config.githubClientId && config.githubClientSecret ? (['github'] as const) : []),
           ...(config.gitlabClientId && config.gitlabClientSecret ? (['gitlab'] as const) : [])
