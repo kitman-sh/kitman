@@ -2818,6 +2818,9 @@ describe('kitman runner start updates herdr-core', () => {
       () =>
         cliTest(home =>
           Effect.gen(function* () {
+            // A check has an `HC_SESSION` of its own.
+            vi.stubEnv('HC_SESSION', undefined)
+            yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()))
             const updatedAtConnect: boolean[] = []
             const kitman = fakeKitman(answer)
             yield* stubHerdrCore(home, `echo '{"now":"hc 0.1.15","release":"0.1.15","updated":true}'`)

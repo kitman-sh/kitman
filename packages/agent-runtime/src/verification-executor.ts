@@ -132,7 +132,12 @@ import { decodeJsonStringOption, encodeUnknownJsonStringSync } from '@kitman/cor
 import { isJsonObject, type JsonValue } from '@kitman/core/runtime-type'
 import { inheritedEnvironment, srtCacheEnvironment, srtInheritedEnv, type SrtCommand } from './srt-sandbox'
 import { stepHerdrCoreEnvironment } from './step-herdr-core'
-import { reapByEnvironment, stepScopeUnit, workUnitProcessEnvironment, type ReapProcesses } from './step-processes'
+import {
+  stepScopeUnit,
+  workProcessesByEnvironment,
+  workUnitProcessEnvironment,
+  type WorkProcesses
+} from './step-processes'
 import { openWorkspacePackageCache, runnerPackageCacheEnvironment } from './package-cache'
 import { programLease, rpcRunFiles, uploadRunFile } from '@kitman-sh/sdk/program'
 import { tempDirectoryScoped } from './temp-directory'
@@ -437,6 +442,7 @@ export type HostDocker = (checkId: string) => Effect.Effect<Readonly<Record<stri
 const checkRunner =
   (
     work: SandboxedWork,
+    processes: WorkProcesses,
     sandbox: VerificationSandbox | undefined,
     cache: string,
     inherited: Readonly<Record<string, string>>,
@@ -445,8 +451,7 @@ const checkRunner =
     budget?: VerificationBudget,
     systemdScope?: VerificationSystemdOptions,
     packageCacheDir?: string,
-    checksUnderWay?: ChecksUnderWay,
-    reapProcesses?: ReapProcesses
+    checksUnderWay?: ChecksUnderWay
   ) =>
   (checkout: string) =>
   ({
@@ -473,11 +478,7 @@ const checkRunner =
         const ownTmp = declaredTmp === undefined ? checkTmp : undefined
         const processesId = reaped ? `check-${SecureRandom.uuidV4Unsafe()}` : work.id
 
-        if (reaped) {
-          const reap = reapProcesses ?? (yield* reapByEnvironment)
-
-          yield* Effect.addFinalizer(() => reap(processesId))
-        }
+        if (reaped) yield* Effect.addFinalizer(() => processes.reap(processesId))
 
         const gitEnvironment = runnerGitConfig === true ? { GIT_TERMINAL_PROMPT: '0' } : checkGitEnvironment
         const onHost = sandbox === undefined || sandbox.backend === undefined
@@ -495,7 +496,11 @@ const checkRunner =
           ...declared,
           ...budgetEnv,
           ...gitEnvironment,
-          ...workUnitProcessEnvironment(processesId, workUnitProcessEnvironment(work.id)),
+          ...workUnitProcessEnvironment(
+            processes.runnerId,
+            processesId,
+            workUnitProcessEnvironment(processes.runnerId, work.id)
+          ),
           KITMAN_RUN_FILES_DIR: filesDir
         }
 
@@ -1441,7 +1446,7 @@ export const runLocalChecks = (input: {
   readonly systemdScope?: VerificationSystemdOptions | undefined
   readonly hostDocker?: HostDocker | undefined
   /** Stops what a check, and at the end the setup, left running; found by their environment alone by default. */
-  readonly reapProcesses?: ReapProcesses | undefined
+  readonly processes?: WorkProcesses | undefined
   readonly onCheck?: (check: RepositoryCheck) => Effect.Effect<void>
   /** Each command's output as it prints it, with the `secrets` values replaced. */
   readonly onOutput?: (text: string) => Effect.Effect<void>
@@ -1459,22 +1464,20 @@ export const runLocalChecks = (input: {
       blockedHosts: (input.blockedHosts ?? []).map(host => ({ host }))
     }
 
-    const reapProcesses = input.reapProcesses ?? (yield* reapByEnvironment)
+    const processes = input.processes ?? (yield* workProcessesByEnvironment)
 
-    yield* Effect.addFinalizer(() => reapProcesses(id))
+    yield* Effect.addFinalizer(() => processes.reap(id))
 
     const run = checkRunner(
       work,
+      processes,
       input.sandbox,
       cache,
       inherited,
       input.threadBudget,
       input.hostDocker,
       input.budget,
-      input.systemdScope,
-      undefined,
-      undefined,
-      reapProcesses
+      input.systemdScope
     )(input.checkout)
 
     const { onOutput } = input
@@ -2238,7 +2241,8 @@ export const afterMergeRunner =
     threadBudget?: number,
     hostDocker?: HostDocker,
     budget?: VerificationBudget,
-    systemdScope?: VerificationSystemdOptions
+    systemdScope?: VerificationSystemdOptions,
+    processes?: WorkProcesses
   ): AfterMergeRun =>
   (work, worktree, command, args, setup) =>
     Effect.gen(function* () {
@@ -2263,6 +2267,7 @@ export const afterMergeRunner =
           ...(work.hosts === undefined ? undefined : { hosts: work.hosts }),
           ...(work.blockedHosts === undefined ? undefined : { blockedHosts: work.blockedHosts })
         },
+        processes ?? (yield* workProcessesByEnvironment),
         sandbox,
         cache,
         inherited,
@@ -2784,7 +2789,7 @@ export const verificationExecutor =
     /** Watches a Verification that runs checks, and each check process it runs while that runs. */
     readonly checksUnderWay?: ChecksUnderWay
     /** Stops what a check left running once it ends; found by its environment alone by default. */
-    readonly reapProcesses?: ReapProcesses
+    readonly processes?: WorkProcesses
     /** How long checks have taken on this Runner, which bounds how long one may make no progress; none, unbounded. */
     readonly checkHistory?: CheckHistory
     /** The host's disks, measured before a verification's own files are removed; not looked at by default. */
@@ -2812,6 +2817,7 @@ export const verificationExecutor =
           : yield* openWorkspacePackageCache(input.packageCacheDir, work.workspaceId)
 
       const threadBudget = input.threadBudget
+      const processes = input.processes ?? (yield* workProcessesByEnvironment)
 
       const inherited = yield* inheritedEnvironment(srtInheritedEnv)
 
@@ -2823,6 +2829,7 @@ export const verificationExecutor =
       ) =>
         checkRunner(
           withHosts(work, network),
+          processes,
           sandbox,
           cache,
           inherited,
@@ -2831,8 +2838,7 @@ export const verificationExecutor =
           input.budget,
           input.systemdScope,
           sharesPackages ? packageCache : undefined,
-          input.checksUnderWay,
-          input.reapProcesses
+          input.checksUnderWay
         )
 
       const checkouts = runCheckouts(input.rootDir, workUnitCredentials(input.forgeAccess, work))
@@ -2856,7 +2862,7 @@ export const verificationExecutor =
             const env = {
               ...threadBudgetEnvironment(threadBudget),
               ...placedDocker,
-              ...stepHerdrCoreEnvironment(work.id)
+              ...stepHerdrCoreEnvironment(processes.runnerId, work.id)
             }
 
             return yield* deployTag(

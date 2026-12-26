@@ -1,19 +1,20 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
-import { describe, expect, it } from '@effect/vitest'
+import { afterEach, describe, expect, it, vi } from '@effect/vitest'
 import { runnerAgentSandboxPolicy, type RunnerStepAttempt } from '@kitman/core'
 import { toIso } from '@kitman/core/time'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
+import * as Logger from 'effect/Logger'
 import * as Schema from 'effect/Schema'
 import { AgentBackend, type AgentBackendRequest } from './agent-backend'
 import { runCommand } from './command'
-import { processAlive, stopProcess } from './detached-process.test-support'
+import { processAlive } from './detached-process.test-support'
 import { optionalEnv } from './env'
 import { herdrCoreAgentBackendLayer } from './herdr-core-agent-backend'
 import { HerdrCore, herdrCoreLayer } from './herdr-core-connection'
-import { stepHerdrCoreEnvironment } from './step-herdr-core'
-import { stepProcessesLayer } from './step-processes'
+import { stepHerdrCoreEnvironment, stepHerdrCores } from './step-herdr-core'
+import { stepProcessEnvironment, StepProcesses, stepProcessesLayer } from './step-processes'
 import { unixSocketsAllowed } from './unix-sockets.test-support'
 import { runLocalChecks } from './verification-executor'
 
@@ -38,18 +39,39 @@ const decodeStopped = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.St
 const readPid = (file: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
-    const { pid } = yield* decodeCore(yield* fs.readFileString(file))
 
-    yield* Effect.addFinalizer(() => Effect.sync(() => stopProcess(pid)))
+    return (yield* decodeCore(yield* fs.readFileString(file))).pid
+  })
 
-    return pid
+const sessionState = (session: string) =>
+  Effect.gen(function* () {
+    const stateHome = (yield* optionalEnv('XDG_STATE_HOME')) ?? `${yield* optionalEnv('HOME')}/.local/state`
+
+    return `${stateHome}/herdr-core/${session}`
+  })
+
+const sessionStateExists = (session: string) =>
+  Effect.gen(function* () {
+    return yield* (yield* FileSystem.FileSystem).exists(yield* sessionState(session))
   })
 
 const removeSessionState = (session: string) =>
-  Effect.ignore(runCommand('sh', ['-c', `rm -rf "\${XDG_STATE_HOME:-$HOME/.local/state}/herdr-core/${session}"`]))
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+
+    yield* fs.remove(yield* sessionState(session), { recursive: true, force: true })
+  }).pipe(Effect.ignore)
+
+/** Ends what a failed test leaves in `session`. */
+const stopsSession = (session: string) =>
+  Effect.addFinalizer(() =>
+    Effect.ignore(runCommand('herdr-core', ['server', 'stop'], { env: { HC_SESSION: session, HC_SOCKET: '' } })).pipe(
+      Effect.andThen(removeSessionState(session))
+    )
+  )
 
 /** Ends a script that would otherwise reach the person's own herdr-core. */
-const requiresOwnSession = '[ -n "$HC_SESSION" ] || exit 1'
+const requiresOwnSession = 'case "$HC_SESSION" in kitman-step-*) ;; *) exit 1 ;; esac'
 
 /** Leaves a herdr-core running a program, whose environments name no attempt or check Kitman could find them by. */
 const leavesHerdrCore = (
@@ -146,6 +168,8 @@ const stepRequest = (input: {
   executionTimeoutMs: 30_000
 })
 
+const stepProcesses = stepProcessesLayer.pipe(Layer.provideMerge(BunServices.layer))
+
 describe.skipIf(!herdrCoreRuns)('the herdr-core a Step or check reaches', () => {
   it.live(
     "is its own: stopping it leaves the Runner's and another Step's terminal running, and it is gone once the Step ends",
@@ -165,11 +189,11 @@ describe.skipIf(!herdrCoreRuns)('the herdr-core a Step or check reaches', () => 
         yield* fs.chmod(`${dir}/pi`, 0o755)
 
         yield* Effect.addFinalizer(() =>
-          Effect.ignore(runnerCore(['server', 'stop'])).pipe(
-            Effect.andThen(removeSessionState(runnerSession)),
-            Effect.andThen(removeSessionState(stepHerdrCoreEnvironment(id).HC_SESSION))
-          )
+          Effect.ignore(runnerCore(['server', 'stop'])).pipe(Effect.andThen(removeSessionState(runnerSession)))
         )
+
+        const session = stepHerdrCoreEnvironment(runnerId, id).HC_SESSION
+        yield* stopsSession(session)
 
         const core = herdrCoreLayer({ session: runnerSession }).pipe(Layer.provide(BunServices.layer))
 
@@ -207,6 +231,7 @@ describe.skipIf(!herdrCoreRuns)('the herdr-core a Step or check reaches', () => 
           expect(own).not.toBe(before.pid)
           expect(left).not.toBe(before.pid)
           expect([own, left, program].filter(processAlive)).toEqual([])
+          expect(yield* sessionStateExists(session)).toBe(false)
         }).pipe(
           Effect.provide(
             herdrCoreAgentBackendLayer({
@@ -251,14 +276,152 @@ describe.skipIf(!herdrCoreRuns)('the herdr-core a Step or check reaches', () => 
 
         const session = yield* fs.readFileString(`${dir}/leaves.session`)
 
-        yield* Effect.addFinalizer(() => removeSessionState(session))
+        expect(session).toMatch(/^kitman-step-/u)
+        yield* stopsSession(session)
 
         const left = yield* readPid(`${dir}/left.json`)
         const program = yield* readPid(`${dir}/program.json`)
 
         expect([left, program].filter(processAlive)).toEqual([])
+        expect(yield* sessionStateExists(session)).toBe(false)
         expect(yield* fs.readFileString(`${dir}/next.session`)).not.toBe(session)
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
     60_000
+  )
+
+  it.live(
+    "is gone, as another Runner's stays, once the Runner that crashed during the Step or check starts again",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const processes = yield* StepProcesses
+        const directory = fs.makeTempDirectoryScoped({ prefix: 'kitman-crash-herdr-' })
+        const [check, step, other, stepState] = yield* Effect.all([directory, directory, directory, directory])
+        const crashed = `runner-herdr-crashed-${process.pid}`
+        const neighbour = `runner-herdr-neighbour-${process.pid}`
+
+        const pidsIn = (dir: string) => Effect.all([readPid(`${dir}/left.json`), readPid(`${dir}/program.json`)])
+
+        const attemptLeaves = (runner: string, dir: string, env: Readonly<Record<string, string>>) =>
+          Effect.gen(function* () {
+            const own = stepProcessEnvironment(runner, `attempt-${process.pid}`)
+
+            yield* stopsSession(own.HC_SESSION)
+            yield* runCommand('sh', ['-c', leavesHerdrCore(dir)], { env: { ...own, ...env } })
+
+            return yield* pidsIn(dir)
+          })
+
+        yield* runLocalChecks({
+          checkout: check,
+          checks: [
+            {
+              name: 'leaves',
+              command: `${requiresOwnSession}\nprintf %s "$HC_SESSION" > leaves.session\n${leavesHerdrCore(check)}`
+            }
+          ],
+          setup: undefined,
+          network: [],
+          secrets: {},
+          repositoryHost: undefined,
+          processes: { runnerId: crashed, reap: () => Effect.void }
+        })
+
+        const checkSession = yield* fs.readFileString(`${check}/leaves.session`)
+        yield* stopsSession(checkSession)
+
+        const left = [
+          ...(yield* pidsIn(check)),
+          // As OpenCode's Steps have.
+          ...(yield* attemptLeaves(crashed, step, { XDG_STATE_HOME: stepState }))
+        ]
+
+        const neighbours = yield* attemptLeaves(neighbour, other, {})
+
+        expect(left.filter(processAlive)).toEqual(left)
+
+        yield* processes.reapRunner(crashed)
+
+        expect(left.filter(processAlive)).toEqual([])
+        expect(neighbours.filter(processAlive)).toEqual(neighbours)
+        expect(yield* sessionStateExists(checkSession)).toBe(false)
+      }).pipe(Effect.scoped, Effect.provide(stepProcesses)),
+    60_000
+  )
+
+  it.live(
+    'is gone when a process starts it again while the ended Step is being stopped',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const processes = yield* StepProcesses
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-late-herdr-' })
+        const id = `attempt-late-${process.pid}`
+        const env = stepProcessEnvironment(runnerId, id)
+
+        yield* stopsSession(env.HC_SESSION)
+        yield* fs.writeFileString(
+          `${dir}/late.sh`,
+          `late() {\n${leavesHerdrCore(dir)}\nexit\n}\ntrap late TERM\ntouch "${dir}/ready"\nwhile :; do sleep 0.05; done\n`
+        )
+        yield* runCommand(
+          'sh',
+          ['-c', `setsid sh "${dir}/late.sh" > /dev/null 2>&1 &\nuntil [ -e "${dir}/ready" ]; do sleep 0.02; done`],
+          { env, timeout: '10 seconds' }
+        )
+
+        yield* processes.reapAttempt(runnerId, id)
+
+        const left = yield* readPid(`${dir}/left.json`)
+        const program = yield* readPid(`${dir}/program.json`)
+
+        expect([left, program].filter(processAlive)).toEqual([])
+      }).pipe(Effect.scoped, Effect.provide(stepProcesses)),
+    60_000
+  )
+})
+
+describe('a herdr-core Kitman cannot stop', () => {
+  afterEach(() => vi.unstubAllEnvs())
+
+  /** What removing a Step's session logs where `herdr-core` is `script`, or missing without one. */
+  const logged = (script?: string) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const bin = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-herdr-stub-' })
+      const messages: unknown[] = []
+
+      if (script !== undefined)
+        yield* fs.writeFileString(`${bin}/herdr-core`, `#!/bin/sh\n${script}\n`, { mode: 0o755 })
+
+      vi.stubEnv('PATH', bin)
+
+      const cores = yield* stepHerdrCores
+
+      yield* cores
+        .remove('runner-1', 'attempt-1')
+        .pipe(Effect.provide(Logger.layer([Logger.make(({ message }) => void messages.push(message))])))
+
+      return messages
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+
+  it.live('is logged with its session', () =>
+    Effect.gen(function* () {
+      expect(yield* logged('echo refused >&2; exit 1')).toEqual([
+        [
+          'step_herdr_core_left',
+          {
+            session: stepHerdrCoreEnvironment('runner-1', 'attempt-1').HC_SESSION,
+            error: 'herdr-core failed: exit code 1: refused'
+          }
+        ]
+      ])
+    })
+  )
+
+  it.live('is not logged on a host without herdr-core', () =>
+    Effect.gen(function* () {
+      expect(yield* logged()).toEqual([])
+    })
   )
 })

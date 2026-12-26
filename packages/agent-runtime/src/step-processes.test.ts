@@ -231,13 +231,13 @@ describe('Step processes', () => {
     Effect.gen(function* () {
       const { table, signals } = fakeTable(
         [
-          { pid: 21, command: 'bun run test', env: workUnitProcessEnvironment('work-1', {}) },
+          { pid: 21, command: 'bun run test', env: workUnitProcessEnvironment('runner-1', 'work-1', {}) },
           {
             pid: 22,
             command: 'bun fixtures/npm-registry.ts',
-            env: workUnitProcessEnvironment('work-1', { KITMAN_WORK_UNIT: 'outer' })
+            env: workUnitProcessEnvironment('runner-1', 'work-1', { KITMAN_WORK_UNIT: 'outer' })
           },
-          { pid: 23, command: 'bun run test', env: workUnitProcessEnvironment('work-2', {}) }
+          { pid: 23, command: 'bun run test', env: workUnitProcessEnvironment('runner-1', 'work-2', {}) }
         ],
         []
       )
@@ -251,8 +251,8 @@ describe('Step processes', () => {
     Effect.gen(function* () {
       const { table, exit } = fakeTable(
         [
-          { pid: 21, command: 'bun run test', env: workUnitProcessEnvironment('work-1', {}) },
-          { pid: 23, command: 'bun run test', env: workUnitProcessEnvironment('work-2', {}) }
+          { pid: 21, command: 'bun run test', env: workUnitProcessEnvironment('runner-1', 'work-1', {}) },
+          { pid: 23, command: 'bun run test', env: workUnitProcessEnvironment('runner-1', 'work-2', {}) }
         ],
         []
       )
@@ -744,7 +744,7 @@ describe('Step processes', () => {
             repositoryHost: undefined,
             budget: verificationBudget({ computeConcurrency: 1 }),
             systemdScope: { scoped: true, runnerId },
-            reapProcesses: id => Effect.asVoid(processes.reapAttempt(runnerId, id))
+            processes: { runnerId, reap: id => Effect.asVoid(processes.reapAttempt(runnerId, id)) }
           })
 
           const pid = Number(yield* fs.readFileString(`${checkout}/left.pid`))

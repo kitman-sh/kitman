@@ -1199,7 +1199,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       options.stepProcesses.contain(
         request.runnerId,
         attempt.id,
-        withStepHerdrCore(attempt.id, command.success.argv),
+        withStepHerdrCore(request.runnerId, attempt.id, command.success.argv),
         pool
       ),
       argv =>

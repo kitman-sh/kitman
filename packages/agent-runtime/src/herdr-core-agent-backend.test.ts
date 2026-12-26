@@ -2092,7 +2092,7 @@ describe('herdr-core Agent Backend', () => {
         const [command, session, socket] = terminalArgv(core)
 
         expect(command).toBe('env')
-        expect(session).toMatch(/^HC_SESSION=kitman-step-[0-9a-f]{16}$/u)
+        expect(session).toMatch(/^HC_SESSION=kitman-step-[0-9a-f]{8}-[0-9a-f]{12}$/u)
         expect(socket).toBe('HC_SOCKET=')
 
         if (backend === 'srt') expect(keptNames(core)).toEqual(expect.arrayContaining(['HC_SESSION', 'HC_SOCKET']))
