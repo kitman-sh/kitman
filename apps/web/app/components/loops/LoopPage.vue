@@ -234,11 +234,12 @@ const toggleWhen = async (event: string, on: boolean) => {
           />
           <UEmpty
             v-if="recent.length === 0"
-            icon="i-lucide-play"
             title="No Runs of this Loop yet"
             description="Its Runs appear here when it starts."
             :actions="[{ label: 'Run', icon: 'i-lucide-play', variant: 'soft', onClick: newRun }]"
-          />
+          >
+            <template #leading><CommonKitman class="kitman-empty-dog wag-slow blink" /></template>
+          </UEmpty>
           <RunsRunTable
             v-else
             :rows="recent"
@@ -336,7 +337,7 @@ const toggleWhen = async (event: string, on: boolean) => {
           <h2 id="loop-agents">Agents</h2>
           <ul v-if="Object.keys(resolved.agents).length > 0" class="kitman-loop-offers kitman-loop-agents">
             <li v-for="(agent, role) in resolved.agents" :key="role">
-              <NuxtLink :to="linkKeepingRouteTeam(agentPath(agent), $route.query)">{{ agent }}</NuxtLink>
+              <NuxtLink :to="linkKeepingRouteTeam(agentPath(agent), route.query)">{{ agent }}</NuxtLink>
               <span v-if="role !== agent" class="text-muted"> as {{ role }}</span>
             </li>
           </ul>
@@ -349,7 +350,7 @@ const toggleWhen = async (event: string, on: boolean) => {
               {{ offer.label }}
               <p class="text-sm text-muted">
                 Starts
-                <NuxtLink :to="linkKeepingRouteTeam(`/loops/${encodeURIComponent(offer.loop.id)}`, $route.query)">{{ offer.loop.title }}</NuxtLink>
+                <NuxtLink :to="linkKeepingRouteTeam(`/loops/${encodeURIComponent(offer.loop.id)}`, route.query)">{{ offer.loop.title }}</NuxtLink>
               </p>
             </li>
           </ul>

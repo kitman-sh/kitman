@@ -792,12 +792,12 @@ describe('workspace model routing preview', () => {
       expect(result.preview.domains).toEqual(['backend'])
       expect(result.preview.cells.every(cell => cell.domain === 'backend')).toBe(true)
 
-      const reviewerBackend = result.preview.cells.find(cell => cell.role === 'reviewer')
+      const plannerBackend = result.preview.cells.find(cell => cell.role === 'planner')
 
-      expect(reviewerBackend?.primary).toMatchObject({ harness: 'antigravity', model: 'gemini-4-neon' })
+      expect(plannerBackend?.primary).toMatchObject({ harness: 'antigravity', model: 'gemini-4-neon' })
       // Only runner-host has antigravity and its gemini-4-neon is held, so activeChoice falls back to an available choice.
-      expect(reviewerBackend?.availability).toBe('available')
-      expect(reviewerBackend?.activeChoiceIndex).toBeGreaterThan(0)
+      expect(plannerBackend?.availability).toBe('available')
+      expect(plannerBackend?.activeChoiceIndex).toBeGreaterThan(0)
     })
   )
 
@@ -840,11 +840,11 @@ describe('workspace model routing preview', () => {
         { domain: 'devops' }
       )
 
-      const reviewerDevops = result.preview.cells.find(cell => cell.role === 'reviewer')
+      const plannerDevops = result.preview.cells.find(cell => cell.role === 'planner')
 
-      expect(reviewerDevops?.availability).toBe('available')
-      expect(reviewerDevops?.activeChoiceIndex).toBe(0)
-      expect(reviewerDevops?.activeChoice).toMatchObject({ harness: 'antigravity', model: 'gemini-4-neon' })
+      expect(plannerDevops?.availability).toBe('available')
+      expect(plannerDevops?.activeChoiceIndex).toBe(0)
+      expect(plannerDevops?.activeChoice).toMatchObject({ harness: 'antigravity', model: 'gemini-4-neon' })
     })
   )
 })

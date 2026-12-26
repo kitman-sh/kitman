@@ -164,6 +164,21 @@ describe('resolveAgent', () => {
     expect(resolved({}, {})).toBeUndefined()
   })
 
+  it('keeps web search switched off for an Agent that extends one that switched it off', () => {
+    const resolved = (child: Pick<AgentListing, 'webSearch'>, parent: Pick<AgentListing, 'webSearch'>) =>
+      resolveAgent(
+        'builder',
+        agents({
+          team: [{ id: 'builder', extends: 'base', tools: ['web'], ...child }],
+          workspace: [{ id: 'base', harness: 'pi', ...parent }]
+        })
+      )?.agent.webSearch
+
+    expect(resolved({}, { webSearch: 'blocked' })).toBe('blocked')
+    expect(resolved({ webSearch: 'blocked' }, {})).toBe('blocked')
+    expect(resolved({}, {})).toBeUndefined()
+  })
+
   describe('instructions merge by section heading', () => {
     const parent = {
       id: 'reviewer',

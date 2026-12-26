@@ -17,7 +17,7 @@ export interface RetriesStore {
    */
   readonly retryRun: (
     lease: ProgramLease,
-    retry: { readonly runId: string; readonly reason: string }
+    retry: { readonly runId: string; readonly reason: string; readonly attempt?: number }
   ) => Effect.Effect<RetriedRun, Error>
   /**
    * Whether `runId` is a PM Run of the Mission, or of its Vision, any that ever drove it as `pm_runs` holds, or a
@@ -30,7 +30,7 @@ export interface RetriesStore {
 }
 
 export const retriesStore = ({ db, noticed }: StoreContext): RetriesStore => ({
-  retryRun: (lease, { runId, reason }) =>
+  retryRun: (lease, { runId, reason, attempt }) =>
     db
       .transaction(tx =>
         Effect.gen(function* () {
@@ -40,9 +40,11 @@ export const retriesStore = ({ db, noticed }: StoreContext): RetriesStore => ({
           const { reader } = yield* requireReadableRun(tx, run, runId)
           yield* refuseResumeIn(tx)
 
-          const retried = yield* resumeIn(tx, runId, { byRunId: run.id, reason }).pipe(
-            Effect.provideService(TeamReader, reader)
-          )
+          const retried = yield* resumeIn(tx, runId, {
+            byRunId: run.id,
+            reason,
+            ...(attempt === undefined ? undefined : { failedAttempt: attempt })
+          }).pipe(Effect.provideService(TeamReader, reader))
 
           return { runId: retried.id, attempt: retried.attempt }
         })

@@ -209,10 +209,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         <div role="status">
           <UEmpty
             v-if="items.length === 0"
-            icon="i-lucide-list-checks"
             title="Nothing is waiting on you."
             description="ChangeRequests to approve, plans, Questions and proposed Memory arrive here live."
-          />
+          >
+            <template #leading><CommonKitman class="kitman-empty-dog dream-breath" asleep /></template>
+          </UEmpty>
           <p v-else class="sr-only">{{ items.length }} waiting on you</p>
         </div>
         <ol v-if="items.length > 0" ref="list" class="kitman-inbox-list">

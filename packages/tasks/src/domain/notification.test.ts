@@ -56,6 +56,10 @@ describe('who a Notification goes to', () => {
     expect(notificationRecipients({ kind: 'mentioned', mentioned: [user('a'), user('b')] })).toEqual(['a', 'b'])
   })
 
+  test('the rating of a PM interruption goes to the person it was addressed to', () => {
+    expect(notificationRecipients({ kind: 'question_rating', rater: user('lead') })).toEqual(['lead'])
+  })
+
   test('comments, state changes, Run progress and ChangeRequest updates go to the Task’s subscribers', () => {
     const subscribers = [user('a'), user('b')]
 

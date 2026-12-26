@@ -4,7 +4,7 @@ import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import { IntentNotAmendable } from './errors'
 import { Intents, IntentsLive } from './intents'
-import { IntentStore, RunFacts, StandingConstraintStore, type IntentRecord, type RunFact } from './ports'
+import { IntentStore, RunFacts, type IntentRecord, type RunFact } from './ports'
 
 const task = {
   title: 'ENG-1 Login',
@@ -66,11 +66,6 @@ const intentsLayer = (
                 fact.taskId === taskId && fact.parentRunId === undefined && !fact.settled ? [fact.id] : []
               )
             )
-        }),
-        Layer.succeed(StandingConstraintStore)({
-          list: () => Effect.succeed([]),
-          add: () => Effect.die('not added'),
-          remove: () => Effect.succeed(false)
         })
       )
     )

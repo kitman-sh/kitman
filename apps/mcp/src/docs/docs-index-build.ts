@@ -1,31 +1,33 @@
+import { plainGuide } from '@kitman/core/plain-guide'
+
 /** One section of Kitman's docs: a guide's heading and the text under it, or an exported SDK type. */
 export type DocSection = {
-  /** What `kitman docs read` takes: a guide's slug, `#` and a heading's anchor, or `sdk/<file>#<export>`. */
+  /** What `kitman docs read` takes: a guide's path, `#` and a heading's anchor, or `sdk/<file>#<export>`. */
   readonly path: string
   readonly title: string
   /** 1 for a guide's introduction, otherwise its heading level, so a read can take the sections nested under it. */
   readonly level: number
-  /** Its page in the Kitman web app, or for an SDK type its declaration file in the published SDK. */
+  /** Its page on kitman.sh, or for an SDK type its declaration file in the published SDK. */
   readonly link: string
   /** Its own Markdown, up to the next heading. */
   readonly text: string
 }
 
-/** The Markdown guides in `apps/web/content/docs`, keyed by slug, and the SDK sources whose exports are indexed. */
+/** The Markdown guides in `apps/web/content/docs`, keyed by path, and the SDK sources whose exports are indexed. */
 export type DocsSources = {
   readonly guides: readonly { readonly slug: string; readonly markdown: string }[]
   readonly sdk: readonly { readonly module: string; readonly file: string; readonly source: string }[]
 }
 
-/** Where the Kitman web app renders apps/web/content/docs. */
-export const GuidesUrl = 'https://kitman.sh/knowledge/docs'
+/** Where kitman.sh renders apps/web/content/docs. */
+export const GuidesUrl = 'https://kitman.sh/docs'
 
 export const buildDocsIndex = (sources: DocsSources): readonly DocSection[] => [
   ...sources.guides.flatMap(guide => guideSections(guide.slug, guide.markdown)),
   ...sources.sdk.flatMap(file => sdkTypeSections(file.module, file.file, file.source))
 ]
 
-/** The heading's id on its web page; `docs-search.test.ts` checks the web app's renderer gives the same. */
+/** The heading's id on its web page; `docs-search.test.ts` checks the web's renderer gives the same. */
 export const headingAnchor = (heading: string) =>
   heading
     .trim()
@@ -35,7 +37,7 @@ export const headingAnchor = (heading: string) =>
 
 function guideSections(slug: string, markdown: string): DocSection[] {
   const { fields, body } = frontmatter(markdown)
-  const lines = body.split('\n')
+  const lines = plainGuide(body).split('\n')
   const pageHeading = lines.find(line => line.startsWith('# '))
   const pageTitle = fields.title ?? pageHeading?.slice(2).trim() ?? slug
   const page = slug === 'index' ? GuidesUrl : `${GuidesUrl}/${slug}`

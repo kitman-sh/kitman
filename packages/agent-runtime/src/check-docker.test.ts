@@ -225,7 +225,7 @@ describe.skipIf(!dockerReachable || daemonImage === undefined || registryImage =
           const { container, volumes } = yield* Effect.scoped(
             Effect.gen(function* () {
               // Docker Hub is not on this check's allowlist: the daemon reaches it only through the mirror.
-              const daemon = yield* start({ id: 'live-test', network: { hosts: [] } })
+              const daemon = yield* start({ id: 'live-test', network: { hosts: [], blockedHosts: [] } })
 
               const privileged = yield* runCommand('docker', [
                 'inspect',
@@ -297,7 +297,7 @@ describe.skipIf(!dockerReachable || daemonImage === undefined || registryImage =
 
           yield* Effect.scoped(
             Effect.gen(function* () {
-              const daemon = yield* start({ id: 'live-test-next', network: { hosts: [] } })
+              const daemon = yield* start({ id: 'live-test-next', network: { hosts: [], blockedHosts: [] } })
 
               const poisoned = yield* onDaemon(daemon.hostPort, 'image', 'inspect', 'kitman-poisoned:latest').pipe(
                 Effect.as(true),
@@ -380,11 +380,14 @@ describe('dockerCheckDaemon', () => {
     'removes the networks it created when the check fails to start, even when docker cannot remove its containers',
     () =>
       Effect.gen(function* () {
-        const { exit, calls } = yield* withFakeDocker(fakeDaemon({ id: 'check-1', network: { hosts: [] } }), {
-          run: { stderr: 'pull access denied', exitCode: 1 },
-          ps: { stdout: 'abc123\n' },
-          rm: { stderr: 'removal of container abc123 is already in progress', exitCode: 1 }
-        })
+        const { exit, calls } = yield* withFakeDocker(
+          fakeDaemon({ id: 'check-1', network: { hosts: [], blockedHosts: [] } }),
+          {
+            run: { stderr: 'pull access denied', exitCode: 1 },
+            ps: { stdout: 'abc123\n' },
+            rm: { stderr: 'removal of container abc123 is already in progress', exitCode: 1 }
+          }
+        )
 
         expect(Exit.isFailure(exit)).toBe(true)
 
@@ -416,7 +419,7 @@ describe('dockerCheckDaemon', () => {
 
   it.live('removes its networks once docker has detached its containers, which it could not remove at once', () =>
     Effect.gen(function* () {
-      const { calls } = yield* withFakeDocker(fakeDaemon({ id: 'check-1', network: { hosts: [] } }), {
+      const { calls } = yield* withFakeDocker(fakeDaemon({ id: 'check-1', network: { hosts: [], blockedHosts: [] } }), {
         run: { stderr: 'pull access denied', exitCode: 1 },
         ps: { stdout: 'abc123\n' },
         rm: { stderr: 'removal of container abc123 is already in progress', exitCode: 1 },
@@ -435,7 +438,7 @@ describe('dockerCheckDaemon', () => {
 
   it.live('counts a network docker no longer has as removed', () =>
     Effect.gen(function* () {
-      const { calls } = yield* withFakeDocker(fakeDaemon({ id: 'check-1', network: { hosts: [] } }), {
+      const { calls } = yield* withFakeDocker(fakeDaemon({ id: 'check-1', network: { hosts: [], blockedHosts: [] } }), {
         run: { stderr: 'pull access denied', exitCode: 1 },
         'network rm': { stderr: 'Error response from daemon: network kitman-check-docker-net not found', exitCode: 1 }
       })
@@ -448,7 +451,7 @@ describe('dockerCheckDaemon', () => {
     Effect.gen(function* () {
       const created: string[] = []
 
-      const { exit } = yield* withFakeDocker(fakeDaemon({ id: 'check-1', network: { hosts: [] } }), {
+      const { exit } = yield* withFakeDocker(fakeDaemon({ id: 'check-1', network: { hosts: [], blockedHosts: [] } }), {
         'network create': (args, before) => {
           created.push(args.at(-1) ?? '')
 
@@ -477,17 +480,20 @@ describe('dockerCheckDaemon', () => {
     'says Docker has no free address pool, and names the networks no container uses, when it cannot create one',
     () =>
       Effect.gen(function* () {
-        const { exit } = yield* withFakeDocker(fakeDaemon({ id: 'check-1', network: { hosts: [] } }), {
-          'network create': {
-            stderr: 'Error response from daemon: all predefined address pools have been fully subnetted',
-            exitCode: 1
-          },
-          'network ls': { stdout: 'gitlab-ci-local-1\ngone\ngitlab-ci-local-2\nin-use\n' },
-          'network inspect': args =>
-            args.at(-1) === 'gone'
-              ? { stderr: 'Error: No such network: gone', exitCode: 1 }
-              : { stdout: args.at(-1) === 'in-use' ? '3' : '0' }
-        })
+        const { exit } = yield* withFakeDocker(
+          fakeDaemon({ id: 'check-1', network: { hosts: [], blockedHosts: [] } }),
+          {
+            'network create': {
+              stderr: 'Error response from daemon: all predefined address pools have been fully subnetted',
+              exitCode: 1
+            },
+            'network ls': { stdout: 'gitlab-ci-local-1\ngone\ngitlab-ci-local-2\nin-use\n' },
+            'network inspect': args =>
+              args.at(-1) === 'gone'
+                ? { stderr: 'Error: No such network: gone', exitCode: 1 }
+                : { stdout: args.at(-1) === 'in-use' ? '3' : '0' }
+          }
+        )
 
         if (!Exit.isFailure(exit)) return expect.unreachable()
 

@@ -65,7 +65,7 @@ export const officialMarketplaceReferences: readonly MarketplaceReference[] = [
       { id: 'release', export: 'release' },
       { id: 'research', export: 'research' },
       { id: 'review', export: 'review' },
-      { id: 'shepherd', export: 'shepherd' },
+      { id: 'conductor', export: 'conductor' },
       { id: 'sweep', export: 'sweep' },
       { id: 'tidy', export: 'tidy' }
     ]

@@ -1,4 +1,5 @@
 import { taskTemplates } from '@kitman/db'
+import { readableTeam, TeamReader } from '@kitman/db/team-reader'
 import { and, asc, eq, isNull, or } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -37,29 +38,32 @@ export const TaskTemplateRepositoryLive = Layer.effect(
 
     return TaskTemplateRepository.of({
       inWorkspace: (workspaceId, teamId) =>
-        db
-          .select()
-          .from(taskTemplates)
-          .where(
-            and(
-              eq(taskTemplates.workspaceId, workspaceId),
-              teamId === undefined ? undefined : or(isNull(taskTemplates.teamId), eq(taskTemplates.teamId, teamId))
+        Effect.flatMap(TeamReader, reader =>
+          db
+            .select()
+            .from(taskTemplates)
+            .where(
+              and(
+                eq(taskTemplates.workspaceId, workspaceId),
+                teamId === undefined ? undefined : or(isNull(taskTemplates.teamId), eq(taskTemplates.teamId, teamId)),
+                readableTeam(taskTemplates.teamId, reader)
+              )
             )
-          )
-          .orderBy(asc(taskTemplates.name), asc(taskTemplates.id))
-          .pipe(
-            Effect.map(rows => rows.map(templateFromRow)),
-            Effect.orDie
-          ),
+            .orderBy(asc(taskTemplates.name), asc(taskTemplates.id))
+        ).pipe(
+          Effect.map(rows => rows.map(templateFromRow)),
+          Effect.orDie
+        ),
       find: templateId =>
-        db
-          .select()
-          .from(taskTemplates)
-          .where(eq(taskTemplates.id, templateId))
-          .pipe(
-            Effect.map(([row]) => Option.map(Option.fromNullishOr(row), templateFromRow)),
-            Effect.orDie
-          ),
+        Effect.flatMap(TeamReader, reader =>
+          db
+            .select()
+            .from(taskTemplates)
+            .where(and(eq(taskTemplates.id, templateId), readableTeam(taskTemplates.teamId, reader)))
+        ).pipe(
+          Effect.map(([row]) => Option.map(Option.fromNullishOr(row), templateFromRow)),
+          Effect.orDie
+        ),
       insert: template =>
         db
           .insert(taskTemplates)

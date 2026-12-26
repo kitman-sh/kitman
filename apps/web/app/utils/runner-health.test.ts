@@ -63,8 +63,8 @@ describe('the Runner health chip', () => {
   test('counts the Runners that are offline', () => {
     expect(runnerHealth([runner(), runner(offline), runner(offline)])).toEqual({
       label: '2 offline',
-      detail: '1 online · 2 offline',
-      summary: '2 offline: 1 online · 2 offline',
+      detail: '1 online',
+      summary: '2 offline, 1 online',
       tone: 'warning',
       to: '/runners'
     })

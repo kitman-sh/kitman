@@ -11,6 +11,7 @@ export {
   type ClaimLaunch,
   type CommandLaunch,
   type CompareLaunch,
+  type TrainLaunch,
   type ConversationLaunch,
   type DeployLaunch,
   effectUnconfirmed,
@@ -64,6 +65,8 @@ export { gateTicketKey } from './plan'
 export { commandDeferred } from './command'
 
 export { compareDeferred } from './compare'
+
+export { trainDeferred } from './train'
 
 export { firstDeferred } from './first'
 

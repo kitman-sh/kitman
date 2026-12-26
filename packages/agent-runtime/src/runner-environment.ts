@@ -1,16 +1,24 @@
 import { freemem, loadavg, totalmem } from 'node:os'
 import type { RunnerLoad, VerificationWorkUnit, WorkUnit, WorkUnitOutcome } from '@kitman/core'
+import { resourcePool, type ResourceClass } from '@kitman/core/resource-class'
 import * as DateTime from 'effect/DateTime'
 import * as Effect from 'effect/Effect'
 import { effectiveCores } from './thread-budget'
 
-type Verified = Pick<VerificationWorkUnit, 'id' | 'isolated'>
+type Verified = Pick<VerificationWorkUnit, 'id' | 'resourceClass'>
 
 /** A Work Unit's kind as its Runner process counts it: a `resolveRevisions` Step runs no check, so it is no Verification. */
 export type RunningKind = WorkUnit['kind'] | 'resolve'
 
 export const runningKindOf = (work: { readonly kind: WorkUnit['kind']; readonly resolve?: unknown }): RunningKind =>
   work.kind === 'verification' && work.resolve !== undefined ? 'resolve' : work.kind
+
+/** What a Runner process runs now of one Work Unit. */
+export type RunningWork = { readonly kind: RunningKind; readonly resourceClass: ResourceClass }
+
+/** The resource class a Work Unit runs in; a program's own replay is always `io`. */
+export const resourceClassOf = (work: WorkUnit): ResourceClass =>
+  work.kind === 'orchestration' ? 'io' : work.resourceClass
 
 /** What a Runner reads of its machine. */
 export type RunnerMachine = {
@@ -32,12 +40,12 @@ export const hostMachine = (): RunnerMachine => ({
 const loadNow = (
   work: Verified,
   machine: RunnerMachine,
-  running: Effect.Effect<ReadonlyMap<string, RunningKind>>
+  running: Effect.Effect<ReadonlyMap<string, RunningWork>>
 ): Effect.Effect<RunnerLoad> =>
   Effect.gen(function* () {
     const now = yield* DateTime.now
-    const others = [...(yield* running)].flatMap(([id, kind]) => (id === work.id ? [] : [kind]))
-    const counted = (kind: WorkUnit['kind']) => others.filter(other => other === kind).length
+    const others = [...(yield* running)].flatMap(([id, other]) => (id === work.id ? [] : [other]))
+    const counted = (kind: WorkUnit['kind']) => others.filter(other => other.kind === kind).length
 
     return {
       at: DateTime.formatIso(now),
@@ -46,7 +54,8 @@ const loadNow = (
       otherWork: {
         verifications: counted('verification'),
         agentSteps: counted('agent_step'),
-        programs: counted('orchestration')
+        programs: counted('orchestration'),
+        compute: others.filter(other => resourcePool(other.resourceClass) === 'compute').length
       }
     }
   })
@@ -61,7 +70,7 @@ export const withVerificationEnvironment =
     input: {
       readonly machine: RunnerMachine
       /** The Work Units the Runner process runs now, by id. */
-      readonly running: Effect.Effect<ReadonlyMap<string, RunningKind>>
+      readonly running: Effect.Effect<ReadonlyMap<string, RunningWork>>
     }
   ) =>
   <E, R>(execution: Effect.Effect<WorkUnitOutcome, E, R>): Effect.Effect<WorkUnitOutcome, E, R> =>
@@ -80,7 +89,7 @@ export const withVerificationEnvironment =
           environment: {
             cores: Math.max(0, Math.floor(input.machine.cores)),
             totalMemoryMb: Math.max(0, Math.floor(input.machine.totalMemoryMb)),
-            isolated: work.isolated === true,
+            isolated: work.resourceClass === 'exclusive',
             started,
             finished
           }

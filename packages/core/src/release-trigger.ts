@@ -10,10 +10,17 @@ import {
 /**
  * When Release runs. `merge`: after each merge. `milestone`: once a Milestone's Tasks are all done, and once more when
  * the Project's are. `project`: once the Project's Tasks are all done. A Task in no Project releases on merge under
- * either, as nothing can close. `manual`: never by itself, only when a person, a Schedule or a Loop starts it. The
- * version is the Release's Version Scheme's to pick.
+ * either, as nothing can close. `drain`: once for the merges that wait, when no Run is landing work on the default
+ * branch any more, or when the first of them has waited its longest. `manual`: never by itself, only when a person, a
+ * Schedule or a Loop starts it. The version is the Release's Version Scheme's to pick.
  */
-export const ReleaseTrigger = Schema.Literals(['merge', 'milestone', ReleaseTriggerProjectValue.literal, 'manual'])
+export const ReleaseTrigger = Schema.Literals([
+  'merge',
+  'milestone',
+  ReleaseTriggerProjectValue.literal,
+  'drain',
+  'manual'
+])
 
 export type ReleaseTrigger = (typeof ReleaseTrigger)['Type']
 
@@ -71,20 +78,35 @@ export const resolveReleaseTrigger = (layers: ReleaseTriggerLayers): ResolvedRel
   return { trigger: defaultReleaseTrigger, layer: 'workspace' }
 }
 
+/** How long a merge waits at most under `drain` when the layer that sets it gives no time of its own. */
+export const defaultDrainMaxWaitMinutes = 120
+
+/** A `drain` trigger's longest wait: from a minute to a week. */
+export const DrainMaxWaitMinutes = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 7 * 24 * 60 }))
+
 /** A layer's own setting beside what it resolves to. */
 export const ReleaseTriggerSetting = Schema.Struct({
   /** The layer's own value; null inherits. The Workspace's is never null. */
   trigger: Schema.NullOr(ReleaseTrigger),
   /** What a Run on this layer uses when nothing more specific sets one; left out for a Project, whose Team varies. */
-  resolved: Schema.optionalKey(ResolvedReleaseTrigger)
+  resolved: Schema.optionalKey(ResolvedReleaseTrigger),
+  /** Under `drain`, its own or the one it inherits: how long a merge waits at most for its Release. */
+  maxWaitMinutes: Schema.optionalKey(DrainMaxWaitMinutes)
 })
 
 export type ReleaseTriggerSetting = (typeof ReleaseTriggerSetting)['Type']
 
 export const ReleaseTriggerUpdate = Schema.Struct({
   /** null inherits from the next layer; for the Workspace, it goes back to releasing on each merge. */
-  trigger: Schema.NullOr(ReleaseTrigger)
-})
+  trigger: Schema.NullOr(ReleaseTrigger),
+  /** With `drain` only: how long a merge waits at most for its Release; two hours when left out. */
+  maxWaitMinutes: Schema.optionalKey(DrainMaxWaitMinutes)
+}).check(
+  Schema.makeFilter(
+    ({ trigger, maxWaitMinutes }: { readonly trigger: ReleaseTrigger | null; readonly maxWaitMinutes?: number }) =>
+      maxWaitMinutes === undefined || trigger === 'drain' || 'maxWaitMinutes is for the drain trigger'
+  )
+)
 
 export type ReleaseTriggerUpdate = (typeof ReleaseTriggerUpdate)['Type']
 
@@ -105,7 +127,10 @@ const doneCategories: readonly string[] = ['completed', 'canceled', 'duplicate']
 export const closesScope = (categories: readonly string[]) =>
   categories.includes('completed') && categories.every(category => doneCategories.includes(category))
 
-/** The Event Kitman records when a Milestone or Project closes under its release trigger; Release starts on it. */
+/**
+ * The Event Kitman records when a Milestone or Project closes under its release trigger, or, with `drain: true`, when
+ * the merges waiting under `drain` are due; Release starts on it.
+ */
 export const releaseDueEvent = 'release.due'
 
 /**

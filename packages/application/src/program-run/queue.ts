@@ -3,10 +3,13 @@ import {
   harnessesThatCanRun,
   JudgementNeeds,
   offeredChoice,
+  projectNeeds,
   type AgentChoice,
+  type ProjectPlatform,
   type RunWaiting,
   type StepNeeds
 } from '@kitman/core'
+import { resourcePool, type ResourceClass } from '@kitman/core/resource-class'
 import {
   claimRankOf,
   queuePlaces,
@@ -57,14 +60,18 @@ import {
 } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from '../db'
+import { awaitsDeployApproval } from '../named-deploys'
 import { attachedWork, unpausedRun } from '../runner-eligibility'
 import {
   ableRunners,
   acceptingReplicasOf,
+  agentStepCapabilities,
+  agentStepNeedColumns,
   claimantsOf,
   drainingForUpdate,
   heldBackByHostPressure,
   pausedForDiskLow,
+  poolOf,
   drainWaits,
   onlineRunnersIn,
   runsHeldBy,
@@ -124,13 +131,20 @@ const stepLaunch = (row: {
   ...(row.cannotServe === null ? undefined : { cannotServe: row.cannotServe })
 })
 
-const needsOf = (row: { readonly toolless: boolean | null }): StepNeeds => (row.toolless === true ? JudgementNeeds : {})
+const needsOf = (row: {
+  readonly toolless: boolean | null
+  readonly stepPlatform: ProjectPlatform | null
+}): StepNeeds => ({
+  ...(row.toolless === true ? JudgementNeeds : undefined),
+  ...projectNeeds(row.stepPlatform)
+})
 
 const workNeed = (
   row: Parameters<typeof stepLaunch>[0] & {
     readonly kind: WorkUnitKind
     readonly sandbox: string | null
-    readonly appliesChange: boolean | null
+    readonly appliesChange: boolean
+    readonly inRepository: boolean
     readonly openNetwork: boolean
     readonly deploy: boolean
     readonly deployScriptFound: boolean
@@ -140,8 +154,11 @@ const workNeed = (
     readonly compare: boolean
     readonly command: boolean
     readonly profile: boolean
-    readonly isolated: boolean
+    readonly resourceClass: ResourceClass
     readonly requestedByUserId: string | null
+    readonly stepPlatform: ProjectPlatform | null
+    readonly verificationPlatform: ProjectPlatform | null
+    readonly namedDeploy: Parameters<typeof verificationNeed>[0]['namedDeploy']
   }
 ): WorkNeed => {
   switch (row.kind) {
@@ -150,9 +167,11 @@ const workNeed = (
     case 'agent_step':
       return {
         kind: 'agent_step',
+        pool: resourcePool(row.resourceClass),
         harnesses: openChoices(stepLaunch(row)).map(choice => choice.harness ?? null),
         sandbox: row.sandbox,
-        ...(row.appliesChange === true ? { capability: 'applyChange' } : undefined)
+        capabilities: agentStepCapabilities(row),
+        projectPlatform: row.stepPlatform
       }
     case 'verification':
       return verificationNeed(row)
@@ -239,7 +258,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
             ProgramStepLaunch['cannotServe']
           > | null>`${stepAttempts.launchJson}->'cannotServe'`,
           sandbox: sql<string | null>`${stepAttempts.launchJson}->>'sandbox'`,
-          appliesChange: sql<boolean | null>`${stepAttempts.launchJson}->'applyChange' IS NOT NULL`,
+          ...agentStepNeedColumns,
           toolless: sql<boolean | null>`${stepAttempts.launchJson}->'untrustedEvidence' IS NOT NULL`,
           openNetwork,
           readable: sql<boolean>`${readableRun(reader) ?? sql`true`}`,
@@ -265,7 +284,8 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
                 isNotNull(stepAttempts.deferredName),
                 notExists(parkedOnQuestion(db))
               )
-            )
+            ),
+            not(awaitsDeployApproval(workUnits.id))
           )
         )
 
@@ -413,7 +433,8 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
 
     const competes = (row: Queued, other: Queued) =>
       other.id === row.id ||
-      (needsNoSlot(row) === needsNoSlot(other) &&
+      (resourcePool(row.resourceClass) === resourcePool(other.resourceClass) &&
+        needsNoSlot(row) === needsNoSlot(other) &&
         ((sameLane(row, other) && quotaUntilOf(other) === undefined) || sharesClaimingRunner(row, other)))
 
     // As a claim names its holder: in another Workspace only to its members, and in a private Team only to its own.
@@ -563,7 +584,9 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
 
     /** What the next claim of the Runners that would claim `row` takes first: overdue work, while any of them would. */
     const turnFor = (row: Queued): ClaimTurn => {
-      const turns = ableOf(row).flatMap(runner => (acceptingReplicas.get(runner.id) ?? []).map(replica => replica.turn))
+      const turns = ableOf(row).flatMap(runner =>
+        (acceptingReplicas.get(runner.id) ?? []).map(replica => replica.pools[resourcePool(row.resourceClass)].turn)
+      )
 
       return turns.length > 0 && turns.every(turn => turn === 'in_progress') ? 'in_progress' : 'overdue'
     }
@@ -579,7 +602,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
       )
 
       const full = taking.flatMap(runner => {
-        const held = slotsHeld(acceptingReplicas.get(runner.id) ?? [], need.kind === 'verification')
+        const held = slotsHeld(acceptingReplicas.get(runner.id) ?? [], poolOf(need))
 
         return held === undefined ? [] : [{ id: runner.id, name: runner.name, held }]
       })
@@ -602,11 +625,11 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
     )
 
     const namedFullRunnersOf = (row: Queued): readonly FullRunner[] =>
-      (fullOfRow.get(row.id) ?? []).map(({ id, name, held: { runIds, slots, runs, verifications } }) => ({
+      (fullOfRow.get(row.id) ?? []).map(({ id, name, held: { pool, runIds, slots, runs } }) => ({
         name,
+        pool,
         slots,
         runs,
-        ...(verifications === undefined ? undefined : { verifications }),
         heldBy: drainWaits(
           (slotHolders.get(id) ?? []).filter(run => runIds.includes(run.runId)),
           seenFrom(row)
@@ -667,7 +690,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
               hostPressure: hostPressureWords(
                 pressuredRunners.map(runner => ({
                   name: runner.name,
-                  holds: runner.takesWork ? 'checks' : 'new work',
+                  holds: runner.takesWork ? 'compute work' : 'new work',
                   pressure: runner.hostPressure
                 }))
               )

@@ -1,0 +1,2 @@
+ALTER TABLE "questions" ADD COLUMN "pm_target_date" date;--> statement-breakpoint
+CREATE INDEX "questions_pm_target_date_idx" ON "questions" ("pm_mission_id","pm_target_date") WHERE "pm_target_date" IS NOT NULL;

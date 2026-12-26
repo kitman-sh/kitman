@@ -32,7 +32,7 @@ const steps = computed(() => graphNodesById(shown.value?.graph))
   <div class="kitman-run-child" role="group" :aria-label="`${name} Steps`">
     <div class="kitman-run-child-head">
       <span>{{ child.loopTitle }} Run</span>
-      <NuxtLink class="text-primary hover:underline" :to="`/runs/${encodeURIComponent(child.runId)}`">Open</NuxtLink>
+      <NuxtLink class="text-link hover:underline" :to="`/runs/${encodeURIComponent(child.runId)}`">Open</NuxtLink>
     </div>
     <USkeleton v-if="overview.isPending.value" class="h-10" aria-label="Loading the Child Run’s Steps" />
     <p v-else-if="overview.isError.value" class="text-xs text-muted">Its Steps are unavailable.</p>

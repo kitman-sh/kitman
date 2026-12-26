@@ -71,7 +71,7 @@ describe('revert', () => {
     expect(revertTitle({ reference: '#7', title: 'Fix ı-3' })).toBe('Revert #7')
   })
 
-  it('reverts the change on its branch, lands the revert with Shepherd and moves its Tasks back', async () => {
+  it('reverts the change on its branch, lands the revert with Conductor and moves its Tasks back', async () => {
     const { opened, activities } = opening()
 
     const run = await Effect.runPromise(
@@ -79,7 +79,7 @@ describe('revert', () => {
         input: { changeRequestId: 'cr-123', reason: 'It locks people out' },
         hostSteps: { original, 'record-revert': recorded },
         outputs: { revert: { status: 'applied', revision: 'r1', settled: [] } },
-        children: { shepherd: merged },
+        children: { conductor: merged },
         activities
       })
     )
@@ -105,7 +105,7 @@ describe('revert', () => {
     expect(opened[0]?.body).toContain('!123 shipped in 0.14.2.')
     expect(opened[0]?.body).toContain("KIT-7 move back to their Team's first started state")
     expect(run.childLaunches).toEqual([
-      { step: 'shepherd', loop: 'shepherd', input: { changeRequestId: 'cr-200', branch: 'release/0.14' } }
+      { step: 'conductor', loop: 'conductor', input: { changeRequestId: 'cr-200', branch: 'release/0.14' } }
     ])
     expect(run.questions).toEqual([])
   })
@@ -160,7 +160,7 @@ describe('revert', () => {
           }
         },
         answers: { dependents: 'Open the revert' },
-        children: { shepherd: merged },
+        children: { conductor: merged },
         activities
       })
     )
@@ -244,7 +244,7 @@ describe('revert', () => {
     expect(opened).toEqual([])
   })
 
-  it('leaves the revert open when Shepherd does not land it, and moves no Task', async () => {
+  it('leaves the revert open when Conductor does not land it, and moves no Task', async () => {
     const { activities } = opening()
     const waiting = { status: 'needs_you', reason: 'Nobody approved the head', fixRounds: 0, replies: 0 } as const
 
@@ -253,14 +253,14 @@ describe('revert', () => {
         input: { changeRequestId: 'cr-123' },
         hostSteps: { original },
         outputs: { revert: { status: 'applied', revision: 'r1', settled: [] } },
-        children: { shepherd: waiting },
+        children: { conductor: waiting },
         activities
       })
     )
 
     expect(output(run.result)).toMatchObject({
       status: 'opened',
-      reason: 'https://forge.test/mr/200 reverts !123; Shepherd ended needs_you: Nobody approved the head',
+      reason: 'https://forge.test/mr/200 reverts !123; Conductor ended needs_you: Nobody approved the head',
       landed: waiting
     })
     expect(run.steps.map(step => step.name)).not.toContain('record-revert')
@@ -295,7 +295,7 @@ describe('revert', () => {
         input: { changeRequestId: 'cr-123' },
         hostSteps: { original: { ...original, releases: [] }, 'record-revert': recorded },
         outputs: { revert: { status: 'applied', revision: 'r1', settled: [] } },
-        children: { shepherd: merged },
+        children: { conductor: merged },
         activities
       })
     )

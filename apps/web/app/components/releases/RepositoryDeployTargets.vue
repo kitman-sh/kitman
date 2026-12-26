@@ -6,6 +6,7 @@ import {
   deployStatusColor,
   deployStatusWords,
   deployTargetsViewAtom,
+  isRunnerReport,
   latestDeployWords,
   runningWords,
   waitingSummary
@@ -13,7 +14,9 @@ import {
 import { readValue, readView } from '~/utils/kitman-atoms'
 import { contentsSummary } from '~/utils/releases'
 import { taskLoopsAtom } from '~/utils/task-atoms'
+import DeployFileLink from './DeployFileLink.vue'
 import DeployRelease from './DeployRelease.vue'
+import DeployTargetRunners from './DeployTargetRunners.vue'
 import ReleaseContents from './ReleaseContents.vue'
 
 const props = defineProps<{ workspaceId: string; repoBindingId: string }>()
@@ -35,6 +38,17 @@ const deployOffered = computed(
 )
 
 const reload = () => registry.refresh(viewAtom())
+
+const actorName = useActorName(() => props.workspaceId)
+
+const namesRunners = computed(() => shown.value?.targets.some(target => target.runners !== undefined) === true)
+
+useRunScopeLive({
+  workspaceId: computed(() => props.workspaceId),
+  teamId: computed(() => undefined),
+  changed: event => namesRunners.value && isRunnerReport(event),
+  refresh: reload
+})
 
 const formatTime = (time: string) => formatKitmanDate(time, 'dateTime')
 
@@ -112,6 +126,28 @@ useSeoMeta({ title: () => (shown.value === undefined ? 'Deploy Targets' : `Deplo
               </p>
             </div>
 
+            <section :aria-label="`Who deploys to ${target.target}`" class="grid gap-2">
+              <h3 class="text-label text-(--kitman-ink-faint)">Runners</h3>
+              <DeployTargetRunners :target="target" />
+            </section>
+
+            <section v-if="target.runners || target.approval" :aria-label="`Approved deploy files of ${target.target}`" class="grid gap-2 text-sm">
+              <h3 class="text-label text-(--kitman-ink-faint)">Approved deploy files</h3>
+              <template v-if="target.approval">
+                <p data-approved-by>
+                  Approved by {{ actorName(target.approval.approvedByUserId) }} on {{ formatTime(target.approval.approvedAt) }}, at
+                  <span class="font-mono [overflow-wrap:anywhere]">{{ target.approval.tag }}</span>
+                </p>
+                <ul class="grid gap-1">
+                  <li v-for="file in target.approval.files" :key="file.path" class="flex min-w-0 flex-wrap gap-x-3" data-approved-file>
+                    <span class="font-mono [overflow-wrap:anywhere]">{{ file.path }}</span>
+                    <DeployFileLink :path="file.path" :version="file.version" prefix="As approved" />
+                  </li>
+                </ul>
+              </template>
+              <p v-else class="text-muted">None yet. Its first deploy asks an owner or admin of the Workspace to approve them.</p>
+            </section>
+
             <section :aria-label="`Waiting to reach ${target.target}`" class="grid gap-2">
               <h3 class="text-label text-(--kitman-ink-faint)">Not yet on {{ target.target }}</h3>
               <p v-if="target.waiting.length === 0" class="text-sm text-muted">Nothing cut since waits to reach it.</p>
@@ -148,6 +184,7 @@ useSeoMeta({ title: () => (shown.value === undefined ? 'Deploy Targets' : `Deplo
                   <UBadge :color="deployStatusColor(deploy.status)" variant="subtle" :label="deployStatusWords(deploy.status)" />
                   <span class="font-mono [overflow-wrap:anywhere]">{{ deploy.tag }}</span>
                   <span class="text-meta text-(--kitman-ink-muted)">{{ formatTime(deploy.deployedAt) }}</span>
+                  <span v-if="deploy.scriptTag && deploy.scriptTag !== deploy.tag" class="text-meta text-(--kitman-ink-muted) [overflow-wrap:anywhere]">with the script of {{ deploy.scriptTag }}</span>
                   <NuxtLink v-if="deploy.runId" :to="`/runs/${encodeURIComponent(deploy.runId)}`" class="text-meta" :aria-label="`The Run of the ${deploy.tag} deploy`">
                     Run
                   </NuxtLink>

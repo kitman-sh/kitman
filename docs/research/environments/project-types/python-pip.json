@@ -1,0 +1,114 @@
+{
+  "title": "Python with pip and compiled packages",
+  "repository": "https://github.com/glaucojrcarvalho/customer-churn-saas",
+  "commit": "d162c62e944c274e391c7e02b55bf7c37c1c04ab",
+  "date": "2026-12-26",
+  "image": "sha256:f625d191d8c0db2d305caef5a53aa2b39d2495c7fc4ea2638d0df5ec44f0bfa4",
+  "engine": "smolvm 1.45.0",
+  "architecture": "x64",
+  "cpus": 2,
+  "memoryMib": 4096,
+  "steps": [
+    {
+      "step": "install",
+      "command": "mise use --global python@3.11.14 && python -m venv .venv && .venv/bin/pip install -r requirements.txt",
+      "exitCode": 0,
+      "seconds": 26,
+      "refused": [
+        "tuf-repo-cdn.sigstore.dev"
+      ]
+    },
+    {
+      "step": "test",
+      "command": ".venv/bin/python -m pytest",
+      "exitCode": 0,
+      "seconds": 2,
+      "refused": []
+    },
+    {
+      "step": "build",
+      "command": "docker build .",
+      "exitCode": 0,
+      "seconds": 89,
+      "refused": []
+    }
+  ],
+  "addresses": [
+    {
+      "address": "pypi.org",
+      "class": "registries and their file hosts",
+      "neededBy": "install",
+      "failure": "WARNING: Retrying (Retry(total=0, connect=None, read=None, redirect=None, status=None)) after connection broken by 'ProtocolError('Connection aborted.', ConnectionResetError(104, 'Connection reset by peer'))': /simple/fastapi/"
+    },
+    {
+      "address": "files.pythonhosted.org",
+      "class": "registries and their file hosts",
+      "countsUse": {
+        "how": "its download logs are published as a dataset, with the installer, system and country of each download",
+        "source": "https://packaging.python.org/en/latest/guides/analyzing-pypi-package-downloads/"
+      },
+      "neededBy": "install",
+      "failure": "ERROR: Could not install packages due to an OSError: HTTPSConnectionPool(host='files.pythonhosted.org', port=443): Max retries exceeded with url: /packages/c9/14/bbe7776356ef01f830f8085ca3ac2aea59c73727b6ffaa757abeb7d2900b/fastapi-0.115.2-py3-none-any.whl.metadata (Caused by ProtocolError('Connectio…"
+    },
+    {
+      "address": "mise-versions.jdx.dev",
+      "class": "toolchain downloads",
+      "countsUse": {
+        "how": "it logs the IP address, path and User-Agent of each request for up to 35 days, and makes usage counts of them",
+        "source": "https://github.com/jdx/mise/blob/v2026.12.17/settings.toml#L5627-L5632"
+      },
+      "neededBy": "install",
+      "failure": "mise WARN  HTTP GET https://mise-versions.jdx.dev/data/python-precompiled-x86_64-unknown-linux-gnu.gz attempt 3 failed after 1.5ms (transient): error sending request; retrying in 2.49890434s"
+    },
+    {
+      "address": "github.com",
+      "class": "GitHub downloads",
+      "uploads": {
+        "how": "anyone with an account can push to a repository",
+        "source": "https://docs.github.com/en/get-started/using-git/pushing-commits-to-a-remote-repository"
+      },
+      "neededBy": "install",
+      "failure": "mise WARN  HTTP GET https://github.com/astral-sh/python-build-standalone/releases/download/20260211/cpython-3.11.14+20260211-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz attempt 3 failed after 1.6ms (transient): error sending request; retrying in 3.516411924s"
+    },
+    {
+      "address": "release-assets.githubusercontent.com",
+      "class": "GitHub downloads",
+      "neededBy": "install",
+      "failure": "mise ERROR Failed to install core:python@3.11.14: error sending request: client error (Connect): Connection reset by peer (os error 104)"
+    },
+    {
+      "address": "registry-1.docker.io",
+      "class": "Docker Hub and other public image registries",
+      "uploads": {
+        "how": "anyone with an account can push an image",
+        "source": "https://docs.docker.com/docker-hub/repos/manage/hub-images/push/"
+      },
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: python:3.11-slim: failed to resolve source metadata for docker.io/library/python:3.11-slim: failed to do request: Head \"https://registry-1.docker.io/v2/library/python/manifests/3.11-slim\": read tcp 100.96.0.2:52288->198.18.0.2:443: read: connection reset by p…"
+    },
+    {
+      "address": "auth.docker.io",
+      "class": "Docker Hub and other public image registries",
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: failed to fetch anonymous token: Get \"https://auth.docker.io/token\": read tcp 100.96.0.2:33654->198.18.0.2:443: read: connection reset by peer"
+    },
+    {
+      "address": "production.cloudfront.docker.com",
+      "class": "Docker Hub and other public image registries",
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: python:3.11-slim: failed to resolve source metadata for docker.io/library/python:3.11-slim: failed to copy: httpReadSeeker: failed open: failed to do request: Get \"https://production.cloudfront.docker.com/registry-v2/docker/registry/v2/blobs/sha256/17/179b34b…"
+    },
+    {
+      "address": "deb.debian.org",
+      "class": "Debian and Ubuntu packages",
+      "neededBy": "build",
+      "failure": "7.555 W: Failed to fetch http://deb.debian.org/debian-security/dists/trixie-security/InRelease  Connection failed [IP: 198.18.0.2 80]"
+    }
+  ],
+  "notes": [
+    "mise fetches every tool this project needs, so its image has to hold nothing more. Its compiled packages, such as numpy, pandas and scikit-learn, come as wheels.",
+    "A package without a wheel needs a C compiler, which the image does not have. Measured by hand on 2026-12-26: `pip install --no-binary psutil psutil==7.0.0` failed, as there was no `cc`, and passed after `mise use --global conda:gcc@16.2.0`, which adds `conda.anaconda.org`. A project's own image can hold `gcc` instead.",
+    "Where `tuf-repo-cdn.sigstore.dev` is refused, mise installs Python all the same, and warns that it could not check one of its signatures.",
+    "`deb.debian.org` is asked over plain HTTP, on port 80."
+  ]
+}

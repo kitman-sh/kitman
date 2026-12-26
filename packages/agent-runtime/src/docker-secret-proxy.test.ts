@@ -86,6 +86,7 @@ describe.runIf(opensslRuns && unixSocketsAllowed)("a docker Step's secret proxy,
           registryFile,
           socket: dockerSecretProxySocket(root),
           network: { hosts: [`localhost:${upstreamPort}`, `127.0.0.1:${upstreamPort}`] },
+          blockedHosts: [],
           upstreamCA: tls.cert,
           // The test's upstream listens on the Runner's loopback, which a Step otherwise never reaches.
           addressGuard: { allowedDomains: ['127.0.0.1'] }
@@ -239,6 +240,7 @@ describe("a docker Step's secret proxy and the Runner's own host", () => {
               registryFile,
               socket: dockerSecretProxySocket(directory),
               network,
+              blockedHosts: [],
               addressGuard: {
                 resolve: (_name, _options, callback) => callback(null, [{ address: '127.0.0.1', family: 4 }])
               }
@@ -259,5 +261,51 @@ describe("a docker Step's secret proxy and the Runner's own host", () => {
         expect(served).toBe(0)
       }).pipe(Effect.scoped),
     30_000
+  )
+
+  it.live("refuses a blocked host in srt's proxy for an Agent with an open network, however it is spelled", ctx =>
+    Effect.gen(function* () {
+      if (!unixSocketsAllowed) return ctx.skip()
+      const root = temporaryDirectory('kitman-docker-blocked-')
+      const registryFile = join(root, 'registry.json')
+      const served: string[] = []
+
+      const service = yield* Effect.acquireRelease(
+        Effect.callback<ReturnType<typeof createHttpServer>>(resume => {
+          const server = createHttpServer((request, response) => {
+            served.push(request.headers.host ?? '')
+            response.end('reached')
+          })
+
+          server.listen(0, '127.0.0.1', () => resume(Effect.succeed(server)))
+        }),
+        server => Effect.sync(() => server.close())
+      )
+
+      // SAFETY: a TCP server listening on a port reports an AddressInfo.
+      const port = (service.address() as AddressInfo).port
+
+      writeSecretRegistry(registryFile, {})
+
+      const proxy = yield* startDockerSecretProxy({
+        registryFile,
+        socket: dockerSecretProxySocket(root),
+        network: 'open',
+        blockedHosts: ['evil.example', '*.wide.example', `ported.example:${port}`],
+        addressGuard: {
+          allowedDomains: ['127.0.0.1'],
+          resolve: (_name, _options, callback) => callback(null, [{ address: '127.0.0.1', family: 4 }])
+        }
+      })
+
+      const get = (host: string) => absoluteGetStatus(() => connect(proxy.socket), `http://${host}:${port}/`)
+
+      expect(yield* get('elsewhere.example')).toBe(200)
+      expect(yield* get('wide.example')).toBe(200)
+
+      for (const host of ['evil.example', 'EVIL.example', 'evil.example.', 'a.b.wide.example', 'ported.example'])
+        expect([host, yield* get(host)]).toEqual([host, 403])
+      expect(served).toEqual([`elsewhere.example:${port}`, `wide.example:${port}`])
+    }).pipe(Effect.scoped)
   )
 })

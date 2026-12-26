@@ -7,6 +7,12 @@ import { runShell, shellOutputTailChars } from './command'
 /** More than a Unix socket's send and receive buffers hold, so a writer blocks once its reader stops. */
 const pastSocketBuffer = 4 * 1024 * 1024
 
+/**
+ * Fills stderr past the socket's buffer, then ends both streams with a line. stdout's waits for stderr to be read: read
+ * first, it would leave the kept end of the output, which is shorter than what the buffer still holds.
+ */
+const floodsStderr = `head -c ${pastSocketBuffer} /dev/zero | tr '\\0' e >&2; echo stderr drained >&2; sleep 1; echo stdout drained`
+
 describe('runShell', () => {
   it.effect('keeps only the end of a long output', () =>
     Effect.gen(function* () {
@@ -27,15 +33,12 @@ describe('runShell', () => {
       Effect.gen(function* () {
         const stderrByte = 'e'.charCodeAt(0)
 
-        const ran = yield* runShell(
-          `head -c ${pastSocketBuffer} /dev/zero | tr '\\0' e >&2; echo stdout drained; echo stderr drained >&2`,
-          {
-            cwd: '.',
-            timeout: '10 seconds',
-            // A log store that stops answering once the check's stderr arrives.
-            onOutput: chunk => (chunk.includes(stderrByte) ? Effect.never : Effect.void)
-          }
-        )
+        const ran = yield* runShell(floodsStderr, {
+          cwd: '.',
+          timeout: '10 seconds',
+          // A log store that stops answering once the check's stderr arrives.
+          onOutput: chunk => (chunk.includes(stderrByte) ? Effect.never : Effect.void)
+        })
 
         expect(ran.exitCode).toBe(0)
         expect(ran.output).toContain('stdout drained\n')
@@ -48,19 +51,14 @@ describe('runShell', () => {
     Effect.gen(function* () {
       const kept: Uint8Array[] = []
 
-      const ran = yield* runShell(
-        `echo first; head -c ${pastSocketBuffer} /dev/zero | tr '\\0' e >&2; echo stdout drained; echo stderr drained >&2`,
-        {
-          cwd: '.',
-          timeout: '10 seconds',
-          onOutput: chunk =>
-            kept.length === 0
-              ? Effect.sync(() => kept.push(chunk))
-              : Effect.fail(
-                  PlatformError.badArgument({ module: 'FileSystem', method: 'write', description: 'refused' })
-                )
-        }
-      )
+      const ran = yield* runShell(`echo first; ${floodsStderr}`, {
+        cwd: '.',
+        timeout: '10 seconds',
+        onOutput: chunk =>
+          kept.length === 0
+            ? Effect.sync(() => kept.push(chunk))
+            : Effect.fail(PlatformError.badArgument({ module: 'FileSystem', method: 'write', description: 'refused' }))
+      })
 
       expect(ran.exitCode).toBe(0)
       expect(ran.output).toContain('stdout drained\n')

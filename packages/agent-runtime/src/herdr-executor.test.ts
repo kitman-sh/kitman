@@ -1,9 +1,12 @@
 import type { AgentStepWorkUnit } from '@kitman/core'
 import { describe, expect, it } from 'vitest'
 import { agentStepExecutionLimit, agentStepSandboxPolicy, homeDirectories } from './herdr-executor'
+import { profileNetwork, withHosts } from './repository-profile'
 
 const work: AgentStepWorkUnit = {
   kind: 'agent_step',
+  resourceClass: 'io',
+  workspaceId: 'workspace-1',
   id: 'attempt-1',
   teamId: 'team-1',
   runId: 'run-1',
@@ -51,6 +54,28 @@ describe('agentStepSandboxPolicy', () => {
     expect(policy.readAllowedPaths).not.toContain('/home/me')
     expect(policy.readAllowedPaths).not.toContain('/home/meow/bin')
   })
+
+  it("lets the agent use its own Workspace's package cache, and no other's", () => {
+    const policy = agentStepSandboxPolicy(work, 'https://kitman.test', {
+      workRoot: '/runner/.kitman',
+      bundleCache: '/opt/kitman/.bundles',
+      kitmanConfigDir: '/srv/xdg/kitman',
+      authStore: '/srv/xdg/kitman/auth.json',
+      packageCache: '/runner/.kitman/cache'
+    })
+
+    const own = '/runner/.kitman/cache/workspace-1'
+
+    expect(policy.readDeniedPaths).toContain('/runner/.kitman')
+    expect(policy.readAllowedPaths).toContain(own)
+    expect(policy.readAllowedPaths).not.toContain('/runner/.kitman/cache')
+    expect(policy.writablePaths).toContain(own)
+    expect(policy.writablePaths).not.toContain('/runner/.kitman/cache')
+    expect(policy.environment).toMatchObject({
+      BUN_INSTALL_CACHE_DIR: `${own}/bun`,
+      BUN_OPTIONS: '--backend=copyfile'
+    })
+  })
 })
 
 describe("agentStepSandboxPolicy's network", () => {
@@ -87,6 +112,43 @@ describe("agentStepSandboxPolicy's network", () => {
     expect(network === 'open' ? network : network.hosts).not.toContain('github.com')
   })
 
+  it('leaves out what the Workspace or Team blocks, and holds an open network to it too', () => {
+    const blocked = {
+      ...work,
+      hosts: ['github.com', '*.rune.dev'],
+      blockedHosts: [
+        { host: 'evil.rune.dev', level: 'team' },
+        { host: 'chatgpt.com', level: 'workspace' }
+      ]
+    } satisfies AgentStepWorkUnit
+
+    const { blockedHosts, network } = agentStepSandboxPolicy(blocked, 'https://kitman.test', runner)
+
+    expect(blockedHosts).toEqual(['evil.rune.dev', 'chatgpt.com'])
+    expect(network === 'open' ? network : network.hosts).toEqual(expect.arrayContaining(['github.com', '*.rune.dev']))
+    expect(network === 'open' ? network : network.hosts).not.toContain('chatgpt.com')
+    expect(agentStepSandboxPolicy({ ...blocked, network: 'open' }, 'https://kitman.test', runner)).toMatchObject({
+      network: 'open',
+      blockedHosts: ['evil.rune.dev', 'chatgpt.com']
+    })
+  })
+
+  it("leaves out a blocked host the repository's kitman.config.ts names", () => {
+    const blocked = {
+      ...work,
+      blockedHosts: [{ host: '*.leak.example', level: 'workspace' }]
+    } satisfies AgentStepWorkUnit
+
+    const { network } = agentStepSandboxPolicy(
+      withHosts(blocked, profileNetwork({ network: ['repo.leak.example', 'github.com'] })),
+      'https://kitman.test',
+      runner
+    )
+
+    expect(network === 'open' ? network : network.hosts).toContain('github.com')
+    expect(network === 'open' ? network : network.hosts).not.toContain('repo.leak.example')
+  })
+
   it('stays open only for an Agent that opens it, and stays an allowlist with allowed hosts', () => {
     expect(
       agentStepSandboxPolicy({ ...work, network: 'open', hosts: ['github.com'] }, 'https://kitman.test', runner).network
@@ -94,6 +156,25 @@ describe("agentStepSandboxPolicy's network", () => {
     expect(agentStepSandboxPolicy({ ...work, hosts: ['github.com'] }, 'https://kitman.test', runner).network).not.toBe(
       'open'
     )
+  })
+
+  it("leaves an open network Kitman and the Step's git host on the Runner's machine, each on its own port", () => {
+    const repoBinding = {
+      id: 'repo-1',
+      provider: 'gitlab' as const,
+      host: 'git.example',
+      owner: 'kitman',
+      name: 'kitman',
+      defaultTargetBranch: 'main'
+    }
+
+    const open = { ...work, repoBinding, network: 'open' as const, hosts: ['db.example'] }
+
+    expect(agentStepSandboxPolicy(open, 'http://10.0.0.5:3000', runner).runnerHosts).toEqual([
+      '10.0.0.5:3000',
+      'git.example:443'
+    ])
+    expect(agentStepSandboxPolicy(work, 'https://kitman.test', runner)).not.toHaveProperty('runnerHosts')
   })
 })
 

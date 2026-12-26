@@ -4,7 +4,6 @@ import * as Effect from 'effect/Effect'
 import { describe, expect, it } from '@effect/vitest'
 import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from './kitman-atoms'
 import {
-  approvedVerificationsAtom,
   claimReleaseAtom,
   claimsAtom,
   deployBindingChangeAtom,
@@ -15,8 +14,6 @@ import {
   runFileRetentionChangeAtom,
   secretChangeAtom,
   secretsAtom,
-  standingConstraintsAtom,
-  verificationChangeAtom,
   workspaceStorageAtom
 } from './settings-atoms'
 
@@ -75,27 +72,7 @@ describe('Settings atoms', () => {
     ],
     ['Deploy Bindings', read(deployBindingsAtom('ws-1')), ['GET /v1/workspaces/ws-1/deploy-bindings']],
     ['Workspace storage', read(workspaceStorageAtom('ws-1')), ['GET /v1/workspaces/ws-1/storage']],
-    [
-      'Approved verifications',
-      read(approvedVerificationsAtom('ws-1')('rb-1')),
-      ['GET /v1/workspaces/ws-1/repo-bindings/rb-1/verifications']
-    ],
-    [
-      'Team network hosts',
-      read(networkHostsAtom('ws-1')('team:p-1')),
-      ['GET /v1/workspaces/ws-1/network-hosts?teamId=p-1']
-    ],
-    [
-      'Repository network hosts',
-      read(networkHostsAtom('ws-1')('repo-binding:rb-1')),
-      ['GET /v1/workspaces/ws-1/network-hosts?repoBindingId=rb-1']
-    ],
-    ['no network hosts without a repository', read(networkHostsAtom('ws-1')('repo-binding:')), []],
-    [
-      'Standing constraints',
-      read(standingConstraintsAtom('ws-1')('rb-1')),
-      ['GET /v1/workspaces/ws-1/repo-bindings/rb-1/constraints']
-    ]
+    ["every level's network hosts", read(networkHostsAtom('ws-1')), ['GET /v1/workspaces/ws-1/network-hosts']]
   ] as const)('reads %s where it did before', ([, readIn, expected]) =>
     Effect.gen(function* () {
       const { registry, requests } = registryWithApi()
@@ -196,30 +173,10 @@ describe('Settings atoms', () => {
     })
   )
 
-  it.effect("removing a verification reads that repository's verifications again", () =>
-    Effect.gen(function* () {
-      const { registry, requests } = registryWithApi()
-      const verifications = approvedVerificationsAtom('ws-1')('rb-1')
-
-      registry.mount(verifications)
-      yield* settle(registry, verifications)
-
-      registry.set(verificationChangeAtom, { kind: 'remove', workspaceId: 'ws-1', repoBindingId: 'rb-1', name: 'test' })
-      yield* settle(registry, verificationChangeAtom)
-      yield* settle(registry, verifications)
-
-      expect(requests).toEqual([
-        'GET /v1/workspaces/ws-1/repo-bindings/rb-1/verifications',
-        'DELETE /v1/workspaces/ws-1/repo-bindings/rb-1/verifications/test',
-        'GET /v1/workspaces/ws-1/repo-bindings/rb-1/verifications'
-      ])
-    })
-  )
-
-  it.effect("adding a Team's network host reads that Team's hosts again", () =>
+  it.effect("blocking a Team's network host reads the hosts again", () =>
     Effect.gen(function* () {
       const { registry, requests, bodies } = registryWithApi()
-      const hosts = networkHostsAtom('ws-1')('team:p-1')
+      const hosts = networkHostsAtom('ws-1')
 
       registry.mount(hosts)
       yield* settle(registry, hosts)
@@ -228,17 +185,18 @@ describe('Settings atoms', () => {
         kind: 'add',
         workspaceId: 'ws-1',
         scope: { teamId: 'p-1' },
+        effect: 'block',
         host: 'github.com'
       })
       yield* settle(registry, networkHostChangeAtom)
       yield* settle(registry, hosts)
 
       expect(requests).toEqual([
-        'GET /v1/workspaces/ws-1/network-hosts?teamId=p-1',
+        'GET /v1/workspaces/ws-1/network-hosts',
         'PUT /v1/workspaces/ws-1/network-hosts/github.com',
-        'GET /v1/workspaces/ws-1/network-hosts?teamId=p-1'
+        'GET /v1/workspaces/ws-1/network-hosts'
       ])
-      expect(bodies).toEqual([encodeJsonStringSync({ teamId: 'p-1' })])
+      expect(bodies).toEqual([encodeJsonStringSync({ teamId: 'p-1', effect: 'block' })])
     })
   )
 

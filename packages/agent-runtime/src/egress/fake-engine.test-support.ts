@@ -1,0 +1,96 @@
+import * as Effect from 'effect/Effect'
+import { connect } from 'node:net'
+
+/** What came of a connection the Engine asked about: its answer, and what the program in the VM then read. */
+export type Connected = { readonly answer: 'direct' | 'deny' | 'redirect' | 'none'; readonly read: string }
+
+const answers = ['direct', 'deny', 'redirect'] as const
+
+export type FakeConnection = {
+  readonly token: string
+  readonly vm: string
+  /** The IPv4 address and port the program dialled. */
+  readonly to: { readonly address: string; readonly port: number }
+  /** What the Engine read before it asked. */
+  readonly firstBytes?: Uint8Array | string
+  /** What the program sends once it is redirected. */
+  readonly later?: Uint8Array | string
+  /** Whether it stops sending after its first bytes, and still reads. */
+  readonly stopsSending?: boolean
+  readonly magic?: string
+}
+
+export const preludeBytes = ({ token, vm, to, firstBytes = '', magic = 'SMOLMEG2' }: FakeConnection) => {
+  const payload = Buffer.from(firstBytes)
+  const destination = Buffer.alloc(7)
+  destination.writeUInt8(4, 0)
+  destination.writeUInt16BE(to.port, 1)
+  to.address.split('.').forEach((part, index) => destination.writeUInt8(Number(part), 3 + index))
+  const length = Buffer.alloc(2)
+  length.writeUInt16BE(payload.length)
+
+  return Buffer.concat([
+    Buffer.from(magic, 'latin1'),
+    Buffer.from(token, 'hex'),
+    Buffer.from(vm, 'hex'),
+    Buffer.alloc(16),
+    destination,
+    length,
+    payload
+  ])
+}
+
+/** Asks what listens on `port` of loopback about one connection of a VM, as smolvm 1.45.0 does, until it is closed. */
+export const engineConnection = (port: number, connection: FakeConnection) =>
+  Effect.callback<Connected>(resume => {
+    const socket = connect({ host: '127.0.0.1', port, allowHalfOpen: true }, () => {
+      socket.write(preludeBytes(connection))
+
+      if (connection.stopsSending === true) socket.end()
+    })
+
+    let received = Buffer.alloc(0)
+    let sent = false
+
+    socket.on('data', (chunk: Buffer) => {
+      received = Buffer.concat([received, chunk])
+
+      if (sent || received[0] !== 2 || connection.later === undefined) return
+      sent = true
+      socket.write(connection.later)
+    })
+    socket.on('end', () => socket.end())
+    socket.on('error', () => socket.destroy())
+    socket.on('close', () =>
+      resume(
+        Effect.succeed({
+          answer: received[0] === undefined ? 'none' : (answers[received[0]] ?? 'none'),
+          read: received.subarray(1).toString()
+        })
+      )
+    )
+
+    return Effect.sync(() => socket.destroy())
+  })
+
+/** A ClientHello as a TLS record, naming `serverName` if given. */
+export const clientHello = (serverName?: string) => {
+  const u16 = (value: number) => Buffer.from([value >> 8, value & 0xff])
+  const sized = (body: Buffer) => Buffer.concat([u16(body.length), body])
+
+  const extensions =
+    serverName === undefined
+      ? Buffer.concat([u16(0x2b), sized(Buffer.from([2, 3, 4]))])
+      : Buffer.concat([u16(0), sized(sized(Buffer.concat([Buffer.from([0]), sized(Buffer.from(serverName))])))])
+
+  const body = Buffer.concat([
+    Buffer.from([3, 3]),
+    Buffer.alloc(32),
+    Buffer.from([0]),
+    sized(Buffer.from([0x13, 0x01])),
+    Buffer.from([1, 0]),
+    sized(extensions)
+  ])
+
+  return Buffer.concat([Buffer.from([0x16, 3, 1]), sized(Buffer.concat([Buffer.from([1, 0]), u16(body.length), body]))])
+}
