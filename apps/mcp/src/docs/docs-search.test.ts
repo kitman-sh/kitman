@@ -19,10 +19,24 @@ describe('docs search', () => {
     expect(first).toMatchObject({
       title: 'Loop Operations Guide › Agents and effort',
       path: 'loop-operations#agents-and-effort',
-      link: 'https://kitman.sh/knowledge/docs/loop-operations#agents-and-effort'
+      link: 'https://kitman.sh/docs/loop-operations#agents-and-effort'
     })
     expect(first?.excerpt).toContain('overrides one')
     expect(first?.excerpt.length).toBeLessThanOrEqual(240)
+  })
+
+  test('puts the page a query is the title of first', () => {
+    expect(searchDocs({ query: 'Sandbox' }).items[0]?.path).toBe('run/sandbox')
+    expect(searchDocs({ query: 'revert' }).items[0]?.path).toBe('loops/revert')
+  })
+
+  test('shows words, not Markdown, and does not repeat the title', () => {
+    for (const { path, title, excerpt } of searchDocs({ query: 'sandbox runner build', limit: 50 }).items) {
+      if (path.startsWith('sdk/')) continue
+
+      expect(excerpt).not.toMatch(/\*\*|\]\(|\|/u)
+      expect(excerpt.startsWith(title.split(' › ').at(-1) ?? title)).toBe(false)
+    }
   })
 
   test('finds the SDK type that declares Agent fallbacks', () => {
@@ -40,7 +54,7 @@ describe('docs search', () => {
   test('finds the PM section when asked how to turn on the PM', () => {
     const [first] = searchDocs({ query: 'turn on the PM' }).items
 
-    expect(first?.path).toBe('missions-and-views#a-visions-or-a-missions-pm')
+    expect(first?.path).toBe('use/missions#a-pm')
   })
 
   test('returns at most the limit, and how many sections matched', () => {
@@ -91,14 +105,16 @@ describe('docs read', () => {
   })
 
   test('reads a guide by its slug or its web link', () => {
-    const guide = readDoc({ path: '/knowledge/docs/kits' })
+    const guide = readDoc({ path: '/docs/kits' })
 
     expect(guide).toMatchObject({ path: 'kits', title: 'Kits Guide' })
     expect('text' in guide && guide.text).toContain('## Publishing to npm')
     expect(readDoc({ path: 'https://kitman.sh/knowledge/docs/loop-operations#agents-and-effort' })).toMatchObject({
       path: 'loop-operations#agents-and-effort'
     })
-    expect(readDoc({ path: 'https://kitman.sh/knowledge/docs' })).toMatchObject({ path: 'index' })
+    expect(readDoc({ path: 'https://kitman.sh/docs' })).toMatchObject({ path: 'index' })
+    expect(readDoc({ path: 'getting-started#set-up-your-machine' })).toMatchObject({ path: 'start/first-fetch' })
+    expect(readDoc({ path: 'https://kitman.sh/docs/loops' })).toMatchObject({ path: 'loops' })
     expect(readDoc({ path: '/docs/runner-operations#herdr-core' })).toMatchObject({
       path: 'runner-operations#herdr-core'
     })
@@ -118,7 +134,7 @@ describe('docs read', () => {
       'https://cdn.jsdelivr.net/npm/@kitman-sh/sdk@0.11.7/types/packages/sdk/src/loop/config.d.ts'
     )
     expect(pinnedLink(link, undefined)).toBe(link)
-    expect(pinnedLink('https://kitman.sh/knowledge/docs/kits', '0.11.7')).toBe('https://kitman.sh/knowledge/docs/kits')
+    expect(pinnedLink('https://kitman.sh/docs/kits', '0.11.7')).toBe('https://kitman.sh/docs/kits')
   })
 
   test('suggests sections for a path it does not have', () => {
@@ -218,10 +234,9 @@ describe('docs index', () => {
   )
 })
 
-const guideLink = (slug: string) =>
-  slug === 'index' ? 'https://kitman.sh/knowledge/docs' : `https://kitman.sh/knowledge/docs/${slug}`
+const guideLink = (slug: string) => (slug === 'index' ? 'https://kitman.sh/docs' : `https://kitman.sh/docs/${slug}`)
 
-/** The ids the web app's renderer gives the headings below a guide's title. */
+/** The ids the web's renderer gives the headings below a guide's title. */
 const headingIds = (nodes: readonly Node[]): string[] =>
   nodes.flatMap(node => {
     if (RuntimeType.isString(node) || node[0] === null) return []

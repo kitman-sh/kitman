@@ -1,6 +1,7 @@
 import type { AgentSandboxNetwork } from './agent-sandbox-policy'
 import type { AgentFallback } from './loop'
 import type { RoutingRole, WorkDomain } from './model-routing'
+import type { PolicyValue } from './policy'
 
 /** Where a Loop or Agent version lives, nearest first. */
 export const LoopLayers = ['team', 'workspace'] as const
@@ -63,6 +64,8 @@ export type AgentFields = {
   readonly network?: AgentSandboxNetwork
   /** The SandboxBackend its Steps require. */
   readonly sandbox?: 'docker'
+  /** Switches web search off for its Steps; one that extends it cannot switch it on again. */
+  readonly webSearch?: PolicyValue
 }
 
 export type AgentListing = AgentFields & {

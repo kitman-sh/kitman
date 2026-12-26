@@ -46,6 +46,8 @@ export type ActorContext =
       readonly actorId: string
       readonly agentId: string
       readonly runnerId?: string
+      /** A personal Runner's owner, whom it reads as. */
+      readonly ownerUserId?: string
       readonly workspaceId?: string
       readonly activeWorkspaceId?: string
       readonly credentialType?: ActorCredentialType
@@ -63,15 +65,17 @@ export function taskActor(actor: ActorContext): Actor {
   }
 }
 
-/** Whom the actor reads for: its person, or nobody for an agent acting alone. A Runner serves every Team. */
-export function teamReaderOf(actor: ActorContext): TeamReaderValue | undefined {
+/** Whom the actor reads for: its person, or nobody for an agent acting alone. A personal Runner reads as its owner. */
+export function teamReaderOf(actor: ActorContext): TeamReaderValue {
   switch (actor.actorType) {
     case 'human':
       return { person: actor.userId }
     case 'delegated_agent':
       return { person: actor.delegatedByUserId }
     case 'agent':
-      return actor.runnerId === undefined ? { person: undefined } : undefined
+      if (actor.ownerUserId !== undefined) return { person: actor.ownerUserId }
+
+      return { person: undefined, ...(actor.runnerId === undefined ? undefined : { runner: actor.runnerId }) }
   }
 }
 

@@ -29,40 +29,26 @@ useSeoMeta({
 
 <template>
   <UApp>
-    <main class="flex min-h-dvh items-center justify-center bg-muted p-6">
-      <section class="w-full max-w-xl rounded-xl border border-muted bg-default p-6 sm:p-8">
+    <KitmanSprite />
+    <main class="kitman-auth-shell kitman-lost">
+      <section class="kitman-lost-card">
+        <CommonKitman class="kitman-lost-dog wag-slow blink" ground="var(--kitman-field)" />
+        <KitmanWordmark :height="26" />
         <template v-if="isGuideNotFound">
-          <div class="mb-2 text-sm font-semibold uppercase tracking-wide text-muted">
-            Knowledge
+          <div class="grid gap-2">
+            <h1 class="text-title text-highlighted">Guide not found<BallDot /></h1>
+            <p class="text-muted">
+              The requested documentation guide is unavailable. Return to docs to continue with a readable guide.
+            </p>
           </div>
-          <h1 class="text-2xl font-semibold text-highlighted">
-            Guide not found
-          </h1>
-          <p class="mt-2 text-sm text-muted">
-            The requested documentation guide is unavailable. Return to docs to continue with a readable guide.
-          </p>
-            <UButton
-              class="mt-6"
-              icon="i-lucide-arrow-left"
-              label="Back to docs"
-              to="/knowledge/docs"
-            />
+          <UButton icon="i-lucide-arrow-left" label="Back to docs" to="/knowledge/docs" class="justify-self-start" />
         </template>
         <template v-else>
-          <div class="mb-6 flex items-center gap-3">
-            <div class="kitman-brand-mark" aria-hidden="true">K</div>
-            <div>
-              <p class="font-bold tracking-[-0.02em] text-highlighted">Kitman</p>
-              <p class="text-xs text-muted">Recovery starts with a clear state.</p>
-            </div>
-          </div>
-          <UError :error="props.error" />
-          <UButton
-            class="mt-6"
-            icon="i-lucide-inbox"
-            label="Back to the Inbox"
-            to="/inbox"
+          <UError
+            :error="props.error"
+            :ui="{ root: 'min-h-0 items-start text-start', statusMessage: 'text-title sm:text-title wrap-anywhere', message: 'text-base' }"
           />
+          <UButton icon="i-lucide-inbox" label="Back to the Inbox" to="/inbox" color="neutral" variant="outline" class="justify-self-start" />
         </template>
       </section>
     </main>

@@ -16,13 +16,13 @@ Success means a user can orient quickly, trust what the system is telling them, 
 
 ## Brand Personality
 
-Precise, trustworthy, operational, and a little playful. Kitman should feel capable and evidence-led without becoming sterile, intimidating, or joyless. Small moments of warmth and approachability are welcome when they reinforce comprehension and momentum rather than distract from high-stakes state.
+Precise, trustworthy, quick, and a little playful: a good dog. Kitman should feel capable and evidence-led without becoming sterile, intimidating, or joyless. Small moments of warmth and approachability are welcome when they reinforce comprehension and momentum rather than distract from high-stakes state. [The brand](../../brand-spec.md) says what Kitman looks and sounds like, and [the design system](DESIGN.md) how the app uses it.
 
 Existing products can provide useful lessons about approachability and depth, but Kitman should preserve its own product identity rather than copying another tool.
 
 ## Anti-references
 
-- Generic AI/SaaS dashboard patterns: purple gradients, decorative metric cards, excessive rounded surfaces, and interchangeable template composition.
+- Generic AI/SaaS dashboard patterns: purple gradients, decorative metric cards, and interchangeable template composition.
 - Sterile, overly dense enterprise control panels that make every state feel equally urgent.
 - A Linear-like experience that is powerful but harder to learn, less approachable, or emotionally flat.
 - Decorative playfulness that obscures operational truth, hides failure, or weakens user control.

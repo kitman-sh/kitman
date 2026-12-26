@@ -5,7 +5,6 @@ import { setUpOffer, signInLanding } from './sign-in-landing'
 const open: WorkspaceSetup = {
   forgeConnected: true,
   firstRepoBinding: { id: 'rb-1', owner: 'acme', name: 'platform' },
-  verificationsApproved: false,
   machine: { ready: true, harnesses: ['claude'], missing: [] },
   secondMember: true,
   taskRun: false,

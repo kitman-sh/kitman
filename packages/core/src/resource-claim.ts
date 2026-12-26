@@ -33,12 +33,23 @@ export const ClaimResult = Schema.Union([
   Schema.Struct({
     status: Schema.Literal('granted'),
     resource: ResourceName,
-    takenOverFrom: Schema.optionalKey(ClaimHolder)
+    takenOverFrom: Schema.optionalKey(ClaimHolder),
+    /** What the Run before it handed over as it let go; left out when that Run ended, crashed or handed nothing. */
+    handed: Schema.optionalKey(Schema.Json)
   }),
   Schema.Struct({ status: Schema.Literal('kept'), resource: ResourceName, holder: ClaimHolder })
 ])
 
 export type ClaimResult = typeof ClaimResult.Type
+
+/** A Run waiting for a resource, as its holder sees it: the ChangeRequest it claims for, and what its claim offered. */
+export const ClaimOffer = Schema.Struct({
+  runId: Id,
+  changeRequestId: Schema.optionalKey(Id),
+  offer: Schema.optionalKey(Schema.Json)
+})
+
+export type ClaimOffer = typeof ClaimOffer.Type
 
 /** A person holding a resource by hand, so no Run gets it until they let it go, and why. */
 export const ResourceHold = Schema.Struct({
@@ -97,7 +108,7 @@ export const MergeThrough = Schema.Struct({ resource: ResourceName, changeReques
 export type MergeThrough = typeof MergeThrough.Type
 
 /**
- * The claim's resource for the turn to merge into `branch` of a RepoBinding, as Shepherd takes it: `merge:<RepoBinding
+ * The claim's resource for the turn to merge into `branch` of a RepoBinding, as Conductor takes it: `merge:<RepoBinding
  * id>:<branch>`, or `merge:<branch>` without one.
  */
 export const mergeTurnResource = (repoBindingId: string | undefined, branch: string) =>

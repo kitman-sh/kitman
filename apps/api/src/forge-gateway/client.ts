@@ -422,6 +422,29 @@ export class ForgeClient {
     )
   }
 
+  /**
+   * What the directory at `path` holds at commit `revision`, by name, each with its git hash; the root for an empty path.
+   * `hash` is the directory's own, which a forge that lists no path is asked by. With `more` when the forge left some out;
+   * undefined where it cannot list them.
+   */
+  directoryAt({ revision, path, hash }: { readonly revision: string; readonly path: string; readonly hash?: string }) {
+    if (isUnsupported(this.provider.support('contents.tree'))) return Effect.undefined
+
+    const listing = this.provider.contents.tree(this.repo, {
+      perPage: 100,
+      ...(this.provider.forge === 'gitlab'
+        ? { ref: revision, ...(path === '' ? undefined : { path }) }
+        : { ref: hash ?? revision })
+    })
+
+    return Stream.runCollect(forgeListing(this.provider, 'contents_read', listing)).pipe(
+      Effect.map(entries => ({
+        entries: entries.map(({ path: listed, type, sha }) => ({ name: listed.split('/').at(-1) ?? '', type, sha })),
+        ...(listing.warnings.length === 0 ? undefined : { more: true })
+      }))
+    )
+  }
+
   /** The ChangeRequests from `sourceBranch`, in any state. */
   changeRequestsFrom(sourceBranch: string, targetBranch?: string) {
     return this.raw()
@@ -852,6 +875,13 @@ export class ForgeClient {
 
   isQueued(target: QueueTarget) {
     return this.raw().isQueued(this.repo, target)
+  }
+
+  /** Whether ChangeRequests into `branch` land through the forge's own merge queue; false on a forge that has none. */
+  hasMergeQueue(branch: string) {
+    return this.forge === 'github' || this.forge === 'gitlab'
+      ? this.raw().hasMergeQueue(this.repo, branch)
+      : Effect.succeed(false)
   }
 
   revert(number: string, sha: string) {

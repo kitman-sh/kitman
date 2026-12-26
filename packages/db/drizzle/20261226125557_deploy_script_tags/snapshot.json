@@ -1,0 +1,81 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "defc49b8-7b26-4e2e-a64d-ce59af6bffe9",
+  "prevIds": [
+    "baba8a23-4a6b-4032-a0be-6d27fe4f6f95"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "deploys",
+        "script_tag"
+      ],
+      "writes": [
+        "s|col|public.deploys.script_tag",
+        "n|col|public.deploys.script_tag",
+        "e|col|public.deploys.script_tag"
+      ],
+      "reads": [
+        "n|tbl|public.deploys",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_verifications",
+        "released_json"
+      ],
+      "writes": [
+        "s|col|public.run_verifications.released_json",
+        "n|col|public.run_verifications.released_json",
+        "e|col|public.run_verifications.released_json"
+      ],
+      "reads": [
+        "n|tbl|public.run_verifications",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploys",
+        "name": "script_tag",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_verifications",
+        "name": "released_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

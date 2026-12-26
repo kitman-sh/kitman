@@ -82,17 +82,24 @@ describe('auth session presentation', () => {
   })
 
   test('signs a person in to the web, or continues the CLI authorization that sent them here', () => {
-    expect(socialSignInBody('gitlab', '?redirect=%2Finbox', 'http://localhost:3010/inbox')).toEqual({
+    expect(socialSignInBody('gitlab', '?redirect=%2Finbox', 'http://localhost:3010/', '/inbox')).toEqual({
       provider: 'gitlab',
       callbackURL: 'http://localhost:3010/inbox',
       newUserCallbackURL: 'http://localhost:3010/onboarding',
       errorCallbackURL: 'http://localhost:3010/login'
     })
 
+    expect(socialSignInBody('gitlab', '?redirect=%2Finbox', 'https://kitman.example/app/', '/inbox')).toEqual({
+      provider: 'gitlab',
+      callbackURL: 'https://kitman.example/app/inbox',
+      newUserCallbackURL: 'https://kitman.example/app/onboarding',
+      errorCallbackURL: 'https://kitman.example/app/login'
+    })
+
     const signedQuery =
       '?client_id=kitman-cli&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Fauth%2Fcallback&exp=123&sig=signed'
 
-    expect(socialSignInBody('github', signedQuery, 'http://localhost:3010/inbox')).toEqual({
+    expect(socialSignInBody('github', signedQuery, 'http://localhost:3010/', '/inbox')).toEqual({
       provider: 'github',
       oauth_query: signedQuery.slice(1)
     })

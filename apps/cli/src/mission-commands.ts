@@ -9,7 +9,7 @@ import {
   type DeliveryTargetSetting,
   type LoopInputDefaultEntry,
   type LoopInputDefaults,
-  type ReleaseTriggerSetting,
+  type ReleaseTriggerUpdate,
   releasePlanDeployWords,
   releasePlanShipWords,
   releasePlanTagWords
@@ -372,7 +372,7 @@ export const missionReleaseTrigger = (
   client: KitmanEffectClient,
   workspaceId: string,
   named: string,
-  update: { readonly trigger: ReleaseTriggerSetting['trigger'] } | undefined
+  update: ReleaseTriggerUpdate | undefined
 ) =>
   Effect.gen(function* () {
     const mission = yield* missionNamed(client, workspaceId, named)

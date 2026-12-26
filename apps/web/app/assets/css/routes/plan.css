@@ -1,8 +1,6 @@
 .kitman-plan-table-wrap {
   overflow-x: auto;
-  border: 1px solid var(--kitman-border);
   border-radius: var(--kitman-radius-surface);
-  background: var(--kitman-surface);
 }
 
 .kitman-plan-table {
@@ -115,9 +113,8 @@
   display: grid;
   gap: 0.75rem;
   padding: 1rem;
-  border: 1px solid var(--kitman-border);
   border-radius: var(--kitman-radius-surface);
-  background: var(--kitman-surface);
+  background: var(--kitman-card);
 }
 
 .kitman-plan-card-head {
@@ -155,7 +152,6 @@
   align-items: flex-start;
   gap: 0.625rem 0.875rem;
   padding: 0.75rem 0.875rem;
-  border: 1px solid color-mix(in oklch, var(--kitman-attention) 28%, transparent);
   border-radius: var(--kitman-radius-surface);
   background: var(--kitman-attention-soft);
 }

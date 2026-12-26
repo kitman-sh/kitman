@@ -28,6 +28,11 @@ export class LabelNameTaken extends Schema.TaggedError<LabelNameTaken>()('LabelN
   }
 }
 
+/** Marks a Task its Mission's PM parked in Backlog; Kitman takes it off once the Task leaves Backlog. */
+export const parkedByPmLabel = LabelName.make('Parked by PM')
+
+export const isParkedByPm = (label: Pick<Label, 'name'>) => label.name.toLowerCase() === parkedByPmLabel.toLowerCase()
+
 /** Whether another of the Workspace's Labels has `name`, ignoring case. */
 export const labelNameTaken = (labels: readonly Label[], name: string, labelId?: LabelId) =>
   labels.some(label => label.id !== labelId && label.name.toLowerCase() === name.toLowerCase())

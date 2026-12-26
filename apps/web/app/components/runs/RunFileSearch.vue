@@ -246,7 +246,7 @@ const hasFilters = computed(
       <ul v-else class="divide-y divide-default rounded-lg border border-default">
         <li v-for="(hit, idx) in matches" :key="`${hit.file.id}:${hit.lineNumber}:${idx}`" class="space-y-1 p-3">
           <div class="flex flex-wrap items-center gap-2 text-xs">
-            <NuxtLink :to="hit.link" class="font-medium text-primary hover:underline">
+            <NuxtLink :to="hit.link" class="font-medium text-link hover:underline">
               {{ hit.file.name }}:{{ hit.lineNumber }}
             </NuxtLink>
             <UBadge v-if="hit.run.taskKey" color="neutral" variant="subtle" size="sm">{{ hit.run.taskKey }}</UBadge>

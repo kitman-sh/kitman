@@ -78,18 +78,18 @@ impl Credentials for CliSession {
 mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
 
     /// A session whose `kitman` runs `script`, with `$AUTH` set to the auth store's path.
     fn session_with(script: &str) -> (CliSession, PathBuf) {
+        // Tests run at once and can start at the same clock reading, so a counter tells their folders apart.
+        static SESSIONS: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
             "kitman-desktop-session-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            SESSIONS.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir_all(&dir).unwrap();
         let auth_path = dir.join("auth.json");
@@ -99,7 +99,15 @@ mod tests {
         )
         .unwrap();
         let cli = dir.join("kitman");
-        fs::write(&cli, format!("#!/bin/sh\nAUTH='{}'\n{script}\n", auth_path.display())).unwrap();
+        // Another process writes the script: a test starting a process while this one held the script open for writing
+        // would pass that handle on, and running the script would then fail with "Text file busy".
+        let written = Command::new("sh")
+            .args(["-c", r#"printf '%s\n' "$1" > "$0""#])
+            .arg(&cli)
+            .arg(format!("#!/bin/sh\nAUTH='{}'\n{script}", auth_path.display()))
+            .status()
+            .unwrap();
+        assert!(written.success());
         fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
         let connection = Connection {
             api_url: "https://kitman.example".into(),

@@ -13,7 +13,7 @@ type SuggestedCheck = typeof SuggestedCheck.Type
 // Kitman's refusals of a check an agent named; a refusal for anything else, such as a Run without a repository, renames nothing.
 const checkRefusals = ['Already a check of this repository with another command', 'Two checks named', 'Could not start']
 
-/** Kitman refused a check an agent named: for its name, such as an approved check's with another command, or a command that did not start. */
+/** Kitman refused a check an agent named: for its name, such as a repository check's with another command, or a command that did not start. */
 export const refusedCheck = (error: StepFailed) =>
   error.code === 'step_refused' && checkRefusals.some(refusal => error.reason.startsWith(refusal))
 
@@ -59,7 +59,7 @@ export const unstartedRefusal = (step: string, result: VerifyResult, named: read
         reason: [
           `Could not start: ${unstarted.map(check => `${check.name}: \`${check.command}\` printed ${JSON.stringify(check.outputTail ?? '')}`).join('; ')}`,
           (result.runnable ?? []).length === 0
-            ? 'The repository approves no checks'
+            ? 'The repository has no checks'
             : `Its checks are ${(result.runnable ?? []).map(shownCheck).join('; ')}`
         ].join('. ')
       })

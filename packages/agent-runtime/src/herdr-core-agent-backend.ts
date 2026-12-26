@@ -1,5 +1,6 @@
 import type { RunnerExecutionBackend } from '@kitman/core'
 import { redactCredentials } from '@kitman/core/redaction'
+import { resourcePool } from '@kitman/core/resource-class'
 import { availableParallelism, homedir, loadavg } from 'node:os'
 import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
@@ -99,6 +100,7 @@ import {
   type StepSecretRegistry
 } from './step-secrets'
 import { secretReference } from '@kitman/core/secret'
+import { withStepHerdrCore } from './step-herdr-core'
 import { StepProcesses, stepProcessEnvironment, type StepProcessesValue } from './step-processes'
 import { reservedSecretRefusal } from './reserved-secrets'
 import { threadBudgetEnvironment } from './thread-budget'
@@ -751,6 +753,9 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
     if (request.signal?.aborted === true) return canceled
 
+    if (request.sandbox.backend === 'vm')
+      return failed('sandbox_unavailable', 'This version of kitman cannot run agents in VMs yet.')
+
     const { attempt } = request.attempt
     const workspace = request.workspace.path
     const secrets = request.launch.secrets ?? {}
@@ -786,6 +791,8 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       referenced === undefined || request.launch.secrets === undefined
         ? request.launch
         : { ...request.launch, secrets: referenced.references }
+
+    const pool = resourcePool(request.resourceClass ?? 'io')
 
     const prepared = yield* Effect.result(
       prepareHarness({
@@ -839,7 +846,9 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       const token = yield* queue.grant({
         attemptId: attempt.id,
         workspace,
-        sandboxed: request.sandbox.backend !== 'host'
+        ...(request.sandbox.backend === 'host' ? { sandboxed: false } : { sandboxed: true, hosts: request.checkHosts }),
+        blockedHosts: policy.blockedHosts,
+        ...(request.projectPlatform === undefined ? undefined : { projectPlatform: request.projectPlatform })
       })
 
       return { queue, token }
@@ -995,7 +1004,8 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
               : yield* startDockerSecretProxy({
                   registryFile: registry.file,
                   socket: dockerSecretProxySocket(registry.directory),
-                  network: policy.network
+                  network: policy.network,
+                  blockedHosts: policy.blockedHosts
                 }).pipe(
                   Effect.tapError(error => Effect.logWarning('secret_proxy_unavailable', error.cause)),
                   Effect.mapError(
@@ -1014,6 +1024,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
             runnerId: request.runnerId,
             attemptId: attempt.id,
             policy,
+            pool,
             workspace,
             configDir,
             ...(secretProxy === undefined ? undefined : { secretProxy }),
@@ -1185,7 +1196,12 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
     // Each launch takes a scope of its own: a systemd scope's name cannot be used again while it is still collected.
     const launchTerminal = Effect.flatMap(
-      options.stepProcesses.contain(request.runnerId, attempt.id, command.success.argv),
+      options.stepProcesses.contain(
+        request.runnerId,
+        attempt.id,
+        withStepHerdrCore(request.runnerId, attempt.id, command.success.argv),
+        pool
+      ),
       argv =>
         call(run(argv), connection =>
           Effect.flatMap(connection.list({ labels: { 'kitman.attempt': attempt.id }, all: true }), ([started]) =>

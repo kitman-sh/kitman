@@ -108,4 +108,25 @@ describe('startRun', () => {
       expect(replayed.activities).toEqual(['run_result/result'])
     })
   )
+
+  it.effect('reports a Run a test scripted startRun to find, with its status, also replayed from the journal', () =>
+    Effect.gen(function* () {
+      const loop = pm(() => startRun('plan-m1', plan, { missionId: 'm1' }, { idempotencyKey: 'plan:m1' }))
+      const found = { runId: 'plan-run-1', status: 'completed', startedByRunId: 'earlier-pm' }
+
+      const ran = yield* testLoop(loop, { input: {}, hostSteps: { 'plan-m1': found } })
+      const replayed = yield* testLoop(loop, { input: {}, journal: ran.journal })
+
+      expect(ran.startedRuns).toEqual([
+        {
+          runId: 'plan-run-1',
+          loop: 'plan',
+          step: 'plan-m1',
+          status: 'completed',
+          request: { loop: 'plan', input: { missionId: 'm1' }, idempotencyKey: 'plan:m1' }
+        }
+      ])
+      expect(replayed.startedRuns.map(started => started.status)).toEqual(['completed'])
+    })
+  )
 })

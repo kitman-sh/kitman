@@ -1,4 +1,5 @@
 import { describe, expect, it } from '@effect/vitest'
+import type { BlockedPolicies } from '@kitman/core'
 import type { KitSetupEntry } from '@kitman/agent-runtime/kit-setup-materializer'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
@@ -70,7 +71,7 @@ type ConversationState = { live?: Lease | undefined; epoch: number; settled?: Se
 const shortExpiry = () => DateTime.formatIso(DateTime.add(DateTime.nowUnsafe(), { seconds: 2 }))
 
 /** A Kitman API holding one Run's converse Step, enforcing its fenced lease as Kitman does. */
-const conversationApi = (options: { readonly starter?: boolean } = {}) => {
+const conversationApi = (options: { readonly starter?: boolean; readonly policies?: BlockedPolicies } = {}) => {
   const state: ConversationState = { epoch: 0, renewed: 0 }
 
   const refuse = (status: number, code: string) => Response.json({ error: { code, message: code } }, { status })
@@ -137,6 +138,7 @@ const conversationApi = (options: { readonly starter?: boolean } = {}) => {
         prompt,
         agent: { id: 'pm', role: 'pm', skills: ['focus'] },
         output: { type: 'object' },
+        ...(options.policies === undefined ? undefined : { policies: options.policies }),
         attached: leaseLive()
       })
 
@@ -304,6 +306,26 @@ describe('kitman run attach', () => {
         yield* attach(api, session => Effect.sync(() => sessions.push(session)))
 
         expect(sessions[0]?.binary).toBe('claude')
+      })
+    )
+  )
+
+  it.live('launches the Harness without web search when Kitman blocks it for the session', () =>
+    machine(() =>
+      Effect.gen(function* () {
+        const argsOf = (policies: BlockedPolicies) =>
+          Effect.gen(function* () {
+            const sessions: HarnessSession[] = []
+
+            yield* attach(conversationApi({ policies }), session => Effect.sync(() => sessions.push(session)))
+
+            return sessions[0]?.args
+          })
+
+        expect(yield* argsOf({ webSearch: { level: 'workspace' } })).toEqual(
+          expect.arrayContaining(['--disallowedTools', 'WebSearch'])
+        )
+        expect(yield* argsOf({})).not.toContain('--disallowedTools')
       })
     )
   )

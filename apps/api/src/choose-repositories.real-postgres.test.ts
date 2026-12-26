@@ -294,14 +294,9 @@ const connect = (body: ForgeConnectionWrite) =>
     return `${tested.id}`
   })
 
-const checks = (repoBindingId: string) =>
-  Effect.map(asAda.listApprovedVerifications(workspaceId, repoBindingId), ({ items }) =>
-    items.map(({ name, command }) => ({ name, command }))
-  )
-
 contract('Choosing repositories on real PostgreSQL', () => {
   it.live(
-    'lists what a connection reaches, then binds the chosen repositories into the Workspace or one Team with their branches and webhooks, approving no checks',
+    'lists what a connection reaches, then binds the chosen repositories into the Workspace or one Team with their branches and webhooks',
     () =>
       Effect.gen(function* () {
         const now = toDate(wallClockMillis())
@@ -370,10 +365,7 @@ contract('Choosing repositories on real PostgreSQL', () => {
         ])
         expect(intoWorkspace.alreadyBound).toEqual([])
 
-        const [web, api] = intoWorkspace.bound
-
-        expect(yield* checks(web?.id ?? '')).toEqual([])
-        expect(yield* checks(api?.id ?? '')).toEqual([])
+        const [web] = intoWorkspace.bound
 
         const again = yield* asAda.bindForgeRepositories(workspaceId, github, {
           repositories: ['acme/docs', 'acme/web'],
@@ -414,8 +406,6 @@ contract('Choosing repositories on real PostgreSQL', () => {
           ['acme/group', 'api', 'develop', { status: 'active' }]
         ])
         expect(forges.hooks.map(hook => hook.project)).toEqual(['acme/group/web', 'acme/group/api'])
-        expect(yield* checks(intoExisting.bound[0]?.id ?? '')).toEqual([])
-        expect(yield* checks(intoExisting.bound[1]?.id ?? '')).toEqual([])
         expect((yield* asAda.getTeamDeliverySettings(existingTeamId)).defaultRepoBindingId).toBe(again.bound[0]?.id)
 
         const workspaceTeams = yield* db(client =>
@@ -458,7 +448,6 @@ contract('Choosing repositories on real PostgreSQL', () => {
           'acme/platform/tools/cli'
         ])
         expect(chosen.alreadyBound.map(binding => `${binding.owner}/${binding.name}`)).toEqual(['acme/group/web'])
-        expect(yield* checks(chosen.bound[0]?.id ?? '')).toEqual([])
 
         const tooMany = yield* Effect.flip(
           asAda.bindForgeRepositories(workspaceId, gitlab, {

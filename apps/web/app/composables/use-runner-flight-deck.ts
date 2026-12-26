@@ -1,4 +1,5 @@
 import { guard } from '@kitman/core/schema'
+import { webAddress } from '@kitman/core/web-address'
 import type { RunnerFlightDeck, RunnerFlightDeckInput, RunnerFlightDeckLiveSnapshot } from '@kitman/core'
 import { RunnerFlightDeckLiveSnapshot as RunnerFlightDeckLiveSnapshotSchema } from '@kitman/core/browser'
 import type { Ref } from 'vue'
@@ -73,23 +74,17 @@ export async function fetchRunnerFlightDeckLiveSnapshot(input: {
   readonly limitPerRunnerRun: number
   readonly lowerBound: string
 }): Promise<RunnerFlightDeckLiveSnapshot> {
-  const response = await fetch(
-    new URL(
-      runnerFlightDeckLiveSnapshotPath(input.workspaceId),
-      input.baseUrl.endsWith('/') ? input.baseUrl : `${input.baseUrl}/`
-    ),
-    {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        runIds: [...input.runIds],
-        limitPerRunnerRun: input.limitPerRunnerRun,
-        consistency: 'lower_bound',
-        workspaceCursor: input.lowerBound
-      })
-    }
-  )
+  const response = await fetch(webAddress(input.baseUrl, runnerFlightDeckLiveSnapshotPath(input.workspaceId)), {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      runIds: [...input.runIds],
+      limitPerRunnerRun: input.limitPerRunnerRun,
+      consistency: 'lower_bound',
+      workspaceCursor: input.lowerBound
+    })
+  })
 
   if (!response.ok) throw new Error(`Runner Flight Deck lower-bound snapshot failed with HTTP ${response.status}.`)
   const snapshot = parseRunnerFlightDeckLiveSnapshot(await response.json(), input)

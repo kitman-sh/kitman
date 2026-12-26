@@ -11,13 +11,15 @@ import {
   type AgentChoice,
   type CustomModelEntry,
   type FleetRunnerSupply,
+  type HarnessSupply,
+  type LoopCheckout,
   type ModelProvider,
   type ResolvedAgent,
   type RouteModelChoicesResult,
   type RoutingRole,
-  type RunnerCapabilities,
   type RunnerHarnessHold,
   type StepRoutingSource,
+  type ProjectPlatform,
   type StepNeeds,
   ToollessHarnessIds,
   type WorkDomain,
@@ -36,7 +38,8 @@ import {
 import { and, desc, eq, inArray } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from '../program-journal'
-import { claimantsOf, onlineRunnersOf, type OnlineRunner, type WorkFor } from '../runner-fit'
+import { runPlatform, worksInProject } from '../project-platform'
+import { agentStepCapabilities, claimantsOf, onlineRunnersOf, type OnlineRunner, type WorkFor } from '../runner-fit'
 import { ApplicationError } from '../errors'
 import { workspaceModelRouting } from '../workspace-preferences'
 import { liveHolds, passedOver, placedStepChoices, stepNeeds } from './quota-wait'
@@ -359,8 +362,16 @@ const routingRuleWords: Record<StepRoutingSource, string> = {
 }
 
 const noHarnessReason = (agentId: string, routed: RouteModelChoicesResult): string => {
-  if (routed.choices.length === 0)
-    return `No Harness can run the ${agentId} Step: its ${routed.provenance.role} role runs only on flagship models, and no flagship is enabled in the Workspace’s model routing.`
+  if (routed.choices.length === 0) {
+    const { role } = routed.provenance
+
+    const missing =
+      role === 'designer'
+        ? 'runs only on flagship models, and no flagship is enabled in the Workspace’s model routing'
+        : 'runs on no Google model unless an override names one, and no other model is enabled in the Workspace’s model routing'
+
+    return `No Harness can run the ${agentId} Step: its ${role} role ${missing}.`
+  }
 
   const chosen = routed.choices.map(choice =>
     [choice.harness ?? 'the Runner’s default', ...(choice.model === undefined ? [] : [choice.model])].join('/')
@@ -394,26 +405,34 @@ export const routedThatCanRun = (
 export const canClaimAttemptAtFleetBest = (input: {
   readonly runner: {
     readonly id: string
-    readonly capabilities: Pick<RunnerCapabilities, 'harnesses' | 'defaultHarness'>
+    readonly capabilities: HarnessSupply
     readonly holds: readonly RunnerHarnessHold[]
     readonly disabledModels?: readonly string[] | undefined
   }
   readonly onlineRunners: readonly OnlineRunner[]
   readonly holdsByRunner: ReadonlyMap<string, readonly RunnerHarnessHold[]>
   readonly work: WorkFor & { readonly heldIn: string | null }
+  /** The repository the Step runs in, null for none. */
+  readonly repoBindingId: string | null
+  /** The platform that repository's project needs, null while unknown or for a Step that checks nothing out. */
+  readonly projectPlatform: ProjectPlatform | null
   readonly launch: ProgramStepLaunch
   readonly now: Date
 }): boolean => {
   const choices = placedStepChoices(input.launch).map(({ choice }) => choice)
   const passed = passedOver(input.launch, input.now)
-  const needs = stepNeeds(input.launch)
+  const needs = stepNeeds(input.launch, input.projectPlatform)
   const runnerCapabilities = harnessesThatCanRun(input.runner.capabilities, needs)
 
   const eligibleFleet = claimantsOf(input.onlineRunners, input.work, {
     kind: 'agent_step',
     harnesses: choices.map(choice => choice.harness ?? null),
     sandbox: input.launch.sandbox ?? null,
-    ...(input.launch.applyChange === undefined ? undefined : { capability: 'applyChange' as const })
+    projectPlatform: input.projectPlatform,
+    capabilities: agentStepCapabilities({
+      appliesChange: input.launch.applyChange !== undefined,
+      inRepository: input.repoBindingId !== null
+    })
   })
 
   const fleetSupply: FleetRunnerSupply[] = eligibleFleet.map(fleetRunner =>
@@ -447,10 +466,12 @@ export const runnerMeetsFleetBestForAttempt = (
   tx: Transaction,
   input: {
     readonly runnerId: string
-    readonly capabilities: Pick<RunnerCapabilities, 'harnesses' | 'defaultHarness'>
+    readonly capabilities: HarnessSupply
     readonly ownHolds: readonly RunnerHarnessHold[]
     readonly disabledModels?: readonly string[] | undefined
     readonly runId: string
+    readonly repoBindingId: string | null
+    readonly checkout: LoopCheckout | null
     readonly launch: ProgramStepLaunch
     readonly now: Date
   }
@@ -462,7 +483,8 @@ export const runnerMeetsFleetBestForAttempt = (
         teamId: runs.teamId,
         requestedByUserId: runRequester,
         heldFor: kitVersions.deployedForUserId,
-        heldIn: kitVersions.workspaceId
+        heldIn: kitVersions.workspaceId,
+        projectPlatform: runPlatform
       })
       .from(runs)
       .leftJoin(kitVersions, and(eq(kitVersions.id, runs.kitVersionId), eq(kitVersions.status, 'dev')))
@@ -501,6 +523,8 @@ export const runnerMeetsFleetBestForAttempt = (
       onlineRunners: online,
       holdsByRunner,
       work: run,
+      repoBindingId: input.repoBindingId,
+      projectPlatform: worksInProject(input) ? run.projectPlatform : null,
       launch: input.launch,
       now: input.now
     })

@@ -54,7 +54,7 @@ const output = <A>(result: Exit.Exit<A, unknown>) => {
 }
 
 describe('backport', () => {
-  it('applies the change with no agent of its own, verifies, opens a ChangeRequest naming the original, and Shepherd lands it', async () => {
+  it('applies the change with no agent of its own, verifies, opens a ChangeRequest naming the original, and Conductor lands it', async () => {
     const { opened, activities } = host()
 
     const run = await Effect.runPromise(
@@ -62,7 +62,7 @@ describe('backport', () => {
         input,
         outputs: { apply: { status: 'applied', revision: 'b'.repeat(40), settled: [] } },
         verifications: { verify: passing },
-        children: { shepherd: landed },
+        children: { conductor: landed },
         activities
       })
     )
@@ -70,7 +70,7 @@ describe('backport', () => {
     expect(output(run.result)).toEqual({
       status: 'opened',
       reason:
-        'https://forge.test/mr/200 backports https://forge.test/mr/123 to release/1.x; Shepherd ended merged: Merged at m1',
+        'https://forge.test/mr/200 backports https://forge.test/mr/123 to release/1.x; Conductor ended merged: Merged at m1',
       original: { reference: '!123', url: 'https://forge.test/mr/123', title: 'Fix the cache key' },
       changeRequest: { id: 'cr-200', number: '200', url: 'https://forge.test/mr/200' },
       landed
@@ -90,14 +90,14 @@ describe('backport', () => {
     ])
     expect(run.childLaunches).toEqual([
       {
-        step: 'shepherd',
-        loop: 'shepherd',
+        step: 'conductor',
+        loop: 'conductor',
         input: { changeRequestId: 'cr-200', branch: 'release/1.x', offersBackports: false }
       }
     ])
   })
 
-  it('says which files an agent settled, and hands Shepherd the merge choice it was given', async () => {
+  it('says which files an agent settled, and hands Conductor the merge choice it was given', async () => {
     const { opened, activities } = host()
 
     const run = await Effect.runPromise(
@@ -105,7 +105,7 @@ describe('backport', () => {
         input: { ...input, merge: true },
         outputs: { apply: { status: 'applied', revision: 'b'.repeat(40), settled: ['src/cache.ts'] } },
         verifications: { verify: passing },
-        children: { shepherd: landed },
+        children: { conductor: landed },
         activities
       })
     )
@@ -154,14 +154,14 @@ describe('backport', () => {
           }
         },
         verifications: { verify: passing },
-        children: { shepherd: landed },
+        children: { conductor: landed },
         activities
       })
     )
 
     expect(output(run.result)).toMatchObject({ status: 'opened', landed })
     expect(opened[0]?.body).toContain('An earlier attempt on this branch applied it.')
-    expect(run.childLaunches.map(launch => launch.loop)).toEqual(['shepherd'])
+    expect(run.childLaunches.map(launch => launch.loop)).toEqual(['conductor'])
   })
 
   it.each([
