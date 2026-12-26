@@ -53,7 +53,14 @@ const loopTitleOf = (tx: Transaction, run: RunRow) =>
     RuntimeType.isJsonObject(manifest) && RuntimeType.isString(manifest.title) ? manifest.title : run.loopId
   )
 
-type RunNotice = 'question_waiting' | 'run_failed' | 'review_ready' | 'no_runner' | 'run_finished' | 'drift_unresolved'
+type RunNotice =
+  | 'question_waiting'
+  | 'question_rating'
+  | 'run_failed'
+  | 'review_ready'
+  | 'no_runner'
+  | 'run_finished'
+  | 'drift_unresolved'
 
 /**
  * Tells a Run's Delivery Owner about a cause, and for a Question the Task's assignee too, inside the transaction that
@@ -70,7 +77,7 @@ export const notify = (
     readonly byUserId?: string
     /** The ChangeRequest it is about; for `review_ready`, the newest one the Run opened when left out. */
     readonly changeRequestId?: string
-    /** The one person a Question is addressed to, told in place of the Delivery Owner and the Task's assignee. */
+    /** The one person a Question, or the rating of one, is addressed to, told in place of the Delivery Owner and the Task's assignee. */
     readonly addressee?: string
     /** Why a Mission's PM passed the Question on. */
     readonly reason?: string
@@ -140,6 +147,11 @@ export const notify = (
             }
           : { ...about, kind: input.kind, deliveryOwner: UserId.make(input.addressee) }
       )
+
+    if (input.kind === 'question_rating')
+      return input.addressee === undefined
+        ? undefined
+        : yield* notifications.notify({ ...about, kind: input.kind, rater: UserId.make(input.addressee) })
 
     const fromPm = pushEventOf(input.kind) !== undefined && (yield* fromPmIn(tx, run))
 

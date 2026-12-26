@@ -7,6 +7,7 @@ import * as RuntimeType from '@kitman/core/runtime-type'
 import type { DropdownMenuItem } from '@nuxt/ui'
 import TaskLaunchDialog from '~/components/tasks/TaskLaunchDialog.vue'
 import TaskLoopMenu from '~/components/tasks/TaskLoopMenu.vue'
+import PmRatings from '~/components/pm/PmRatings.vue'
 import { browserFetchJson, refusedForBlockers } from '~/utils/browser-request'
 import { awaitedApproval } from '~/utils/change-request-approval'
 import { readValue, readView } from '~/utils/kitman-atoms'
@@ -157,6 +158,8 @@ provideMainActionGroup()
 const pauseAction = computed(() => runPauseAction(actions.value))
 
 const people = useWorkspacePeople(() => run.value?.workspaceId ?? '')
+
+const personId = useSignedInPersonId(computed(() => run.value?.workspaceId ?? ''))
 
 const nameOf = (userId: string) => people.value.find(person => person.id === userId)?.name
 
@@ -850,6 +853,7 @@ const statusColor = (status: string) => {
               :workspace-id="run.workspaceId"
             />
           </CommonMainActionRank>
+          <PmRatings v-if="personId" :questions="shown.questions" :user-id="personId" />
           <UAlert
             v-if="actionError"
             color="error"

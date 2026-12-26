@@ -21,6 +21,15 @@ export const inboxHeadline = (item: InboxItem) => {
   return latest?.payload.taskKey ?? latest?.title ?? ''
 }
 
+/** Answered PM interruptions, Questions a PM asked or handed on, addressed to the person, who rates each one. */
+export const ratablePmQuestions = (questions: readonly Question[], userId: string) =>
+  questions.filter(
+    question =>
+      question.pm !== undefined &&
+      question.status === 'answered' &&
+      question.responderPolicy.eligibleMemberIds[0] === userId
+  )
+
 /** The label of the action an item asks for. */
 export const inboxActionLabel = (item: InboxItem) => (item.action === undefined ? undefined : actionLabels[item.action])
 
@@ -341,6 +350,7 @@ const outcomeOfNotification = (notification: Notification): InboxOutcome => {
     case 'update_drafted':
     case 'idea_drafted':
     case 'gate_ready':
+    case 'question_rating':
     case 'runner_problem':
     case 'assigned':
     case 'mentioned':

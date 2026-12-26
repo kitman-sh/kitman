@@ -125,6 +125,8 @@ const ApplicationBadRequestCodes = new Set([
   'pm_turn_not_open',
   'pm_reason_required',
   'pm_recommendation_required',
+  'question_not_pm_interruption',
+  'question_not_answered',
   'question_declaration_invalid',
   'question_needs_recommendation',
   'question_split_invalid',
@@ -221,6 +223,7 @@ function applicationErrorStatus(error: ApplicationError) {
     error.code === 'forbidden' ||
     error.code === 'capability_denied' ||
     error.code === 'not_the_pm' ||
+    error.code === 'question_rating_not_addressee' ||
     error.code === 'question_responder_refused' ||
     error.code === 'HumanOnly'
   )

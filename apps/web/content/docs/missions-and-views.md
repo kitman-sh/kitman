@@ -122,6 +122,7 @@ Loop versions:
   Child Run for Mission mission-1 run-child-1: pm-mission 1.0.0 (behind: 1.1.0 is released; it moves at its next turn)
 Spend: 1,234,567 input, 2,000 output, 0 cached; incomplete: 1 Step attempt reported no tokens
 Tasks released while a PM was on: 2
+PM interruptions: 4 asked, 3 rated, 2 of 3 yours
 Per released Task: 617,283 input, 1,000 output, 0 cached (incomplete)
 Actions:
   2026-12-10T10:05:00.000Z  retried  run build-1: Retried once after AgentBackendRefusal in implement
@@ -131,6 +132,7 @@ More: repeat this command with --cursor next-page
 - **State** is `off`, `running` or `paused`, with the PM Run when there is one.
 - **Loop versions** lists the PM Run and the Child Runs driving the Missions you can see, each with the version of its Loop it runs. One whose Loop has a newer release is marked behind, with that release's version, until its next turn moves it. One that cannot move yet says why: this server cannot run the release yet, or the release needs a capability its PM Run was not granted, so it moves once the PM Run does.
 - **Spend** is the tokens of its PM Runs and of the Child Runs driving the Missions you can see. It is incomplete when an agent Step attempt of those Runs ended without reporting its tokens, and says how many.
+- **PM interruptions** counts the Questions its PM Runs and their Child Runs asked a person or handed on to one, how many of those their addressee rated, and how many they rated theirs to decide. Once such a Question is answered, its addressee sees **Was this yours to decide?** with **Yes** and **No** in the Inbox item and on the Run page, and can change their answer; `questions.rate` does the same in Code Mode. A Question in a Run you cannot read, or about a Mission you cannot see, is left out.
 - **Per released Task** divides that spend by the Tasks released into those Missions while a PM was on, or says `none yet`.
 - **Actions** are what it did, newest first, from every PM Run it has had and their Child Runs: when, what kind, such as `child_started`, `retried`, `handed_on` or `gate_started`, what it acted on, and the reason, in a sentence. An action about a Mission you cannot see is left out. `--limit` sets how many, 50 by default, and `--cursor` reads the next page.
 

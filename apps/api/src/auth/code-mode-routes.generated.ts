@@ -230,6 +230,7 @@ export const generatedCodeModeRoutes: {
   "POST /v1/proposals/{}/apply": {"operation":"proposals.apply","readOnly":false},
   "POST /v1/proposals/{}/approve": {"operation":"proposals.approve","readOnly":false},
   "POST /v1/proposals/{}/reject": {"operation":"proposals.reject","readOnly":false},
+  "POST /v1/questions/{}/rating": {"operation":"questions.rate","readOnly":false},
   "POST /v1/runners/{}/control-commands": {"operation":"runners.listControlCommands","readOnly":true},
   "POST /v1/runners/{}/credential": {"operation":"runners.provisionCredential","readOnly":false},
   "POST /v1/runners/{}/heartbeat": {"operation":"runners.heartbeat","readOnly":false},
