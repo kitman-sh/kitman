@@ -28,6 +28,8 @@
     "resumes a paused VM with its egress binding, files and processes after a restart of its server",
     "names the VM and its parent for each mediated connection",
     "refuses UDP from a mediated VM",
+    "swaps a reference for its Secret's host in a connection the Engine redirects to Kitman's proxy",
+    "refuses the same reference for another host in a connection the Engine redirects to Kitman's proxy",
     "keeps a VM's lookups inside once smolvm's own resolver is closed",
     "answers from a VM started from saved state in under 5 s"
   ]
