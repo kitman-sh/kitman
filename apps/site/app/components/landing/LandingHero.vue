@@ -20,6 +20,8 @@ const game = useThrow({ stage, home, kennel, card, dot, ball, trail })
 
 const { phase, task, thrown, pullRequest, merged, working, puffs } = game
 
+useKeptFocus(card, () => `${phase.value} ${merged.value}`)
+
 const pick = (idea: string) => {
   game.touch()
   task.value = idea
@@ -42,7 +44,7 @@ const pick = (idea: string) => {
       </div>
     </div>
 
-    <div ref="stage" class="stage" @pointermove="game.watchPointer">
+    <div ref="stage" class="stage" @pointermove="game.watchPointer" @focusin="game.touch">
       <div class="grass" />
       <div class="horizon">
         <svg v-for="(tuft, index) in 4" :key="tuft" class="tuft" :data-at="index" viewBox="0 0 30 18" aria-hidden="true">
@@ -68,7 +70,7 @@ const pick = (idea: string) => {
         <div ref="ball" class="ball" aria-hidden="true" hidden />
       </div>
 
-      <form v-if="phase === 'idle'" ref="card" class="card" @submit.prevent="game.throwIt">
+      <form v-if="phase === 'idle'" ref="card" class="card" tabindex="-1" @submit.prevent="game.throwIt">
         <label for="task">What should it fetch?</label>
         <input id="task" v-model="task" type="text" maxlength="46" autocomplete="off" @input="game.touch" />
         <div class="ideas">
@@ -76,11 +78,11 @@ const pick = (idea: string) => {
         </div>
         <button type="submit" class="button button-ball throw">Throw it</button>
       </form>
-      <div v-else-if="phase === 'out'" class="card card-out" role="status">
+      <div v-else-if="phase === 'out'" ref="card" class="card card-out" tabindex="-1" role="status">
         <b>Fetching</b>
         <span>{{ thrown }}</span>
       </div>
-      <div v-else class="card card-back pop" role="status">
+      <div v-else ref="card" class="card card-back pop" tabindex="-1" role="status">
         <p class="kind"><code>#{{ pullRequest }}</code>Pull request</p>
         <b class="title">{{ thrown }}</b>
         <ul class="quiet-list checks">
@@ -246,7 +248,8 @@ h1 {
 .home {
   position: absolute;
   bottom: -24px;
-  left: 45%;
+  /* Left of the card, however narrow the page. */
+  left: min(45%, 100% - 620px);
   width: 178px;
   padding: 0;
   border: 0;
@@ -411,7 +414,8 @@ h1 {
   min-height: 52px;
 }
 
-@media (max-width: 760px) {
+/* The same width as `narrow` in useThrow.ts. */
+@media (max-width: 900px) {
   .actions .button {
     padding-inline: 19px;
   }
@@ -444,6 +448,8 @@ h1 {
     bottom: 28px;
     left: 20px;
     width: auto;
+    max-width: 560px;
+    margin-inline: auto;
   }
 }
 </style>

@@ -1,5 +1,9 @@
 <script setup lang="ts">
+const card = useTemplateRef<HTMLElement>('card')
+
 const merged = ref(false)
+
+useKeptFocus(card, merged)
 
 /** It holds out a paw while the button waits. */
 const paw = ref(false)
@@ -35,7 +39,7 @@ const checks = [
         <div :class="['partner', { hop: merged, paw: paw || merged }]">
           <KitmanDog class="wag" ground="var(--ball)" />
         </div>
-        <div class="card">
+        <div ref="card" class="card" tabindex="-1">
           <p class="kind"><code>#482</code>GitHub or GitLab</p>
           <h3>Add SSO to the admin app</h3>
           <ul class="quiet-list">

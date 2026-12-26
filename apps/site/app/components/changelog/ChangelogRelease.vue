@@ -255,6 +255,7 @@ summary .icon {
 .notes :deep(ul),
 .notes :deep(ol) {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   padding-left: 22px;
 }

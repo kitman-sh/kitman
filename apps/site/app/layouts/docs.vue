@@ -11,6 +11,14 @@ provide('open-search', () => search.value?.open())
 
 const menu = ref(false)
 
+const button = useTemplateRef<HTMLButtonElement>('button')
+
+const close = () => {
+  if (!menu.value) return
+  menu.value = false
+  button.value?.focus()
+}
+
 const route = useRoute()
 
 watch(
@@ -25,7 +33,7 @@ const front = computed(() => route.path.replace(/\/$/u, '') === '/docs')
 
 <template>
   <div>
-    <header class="bar">
+    <header class="bar" @keydown.esc="close">
       <NuxtLink to="/" class="home" aria-label="Kitman home"><KitmanWordmark :height="27" /></NuxtLink>
       <NuxtLink to="/docs" class="docs">Docs</NuxtLink>
       <button type="button" class="find" aria-label="Search the docs" @click="search?.open()">
@@ -37,12 +45,12 @@ const front = computed(() => route.path.replace(/\/$/u, '') === '/docs')
         <a :href="site.repo" aria-label="Kitman on GitHub"><GithubMark /></a>
       </nav>
       <a :href="site.app" class="button open">Open app</a>
-      <button type="button" class="menu" aria-label="Pages" :aria-expanded="menu" aria-controls="pages" @click="menu = !menu">
+      <button ref="button" type="button" class="menu" aria-label="Pages" :aria-expanded="menu" aria-controls="pages" @click="menu = !menu">
         <SiteIcon :name="menu ? 'close' : 'menu'" :size="22" />
       </button>
     </header>
     <div :class="['frame', { front, menu }]">
-      <aside id="pages" class="side">
+      <aside id="pages" class="side" @keydown.esc="close">
         <DocsWay />
         <DocsNav />
       </aside>

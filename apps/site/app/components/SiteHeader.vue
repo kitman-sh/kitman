@@ -10,6 +10,14 @@ const links = [
 
 const open = ref(false)
 
+const button = useTemplateRef<HTMLButtonElement>('button')
+
+const close = () => {
+  if (!open.value) return
+  open.value = false
+  button.value?.focus()
+}
+
 const route = useRoute()
 
 watch(
@@ -21,20 +29,21 @@ watch(
 </script>
 
 <template>
-  <header class="top" @keydown.esc="open = false">
+  <header class="top" @keydown.esc="close">
     <NuxtLink to="/" class="home" aria-label="Kitman home"><KitmanWordmark :height="34" /></NuxtLink>
     <nav aria-label="Main" class="wide">
       <NuxtLink v-for="link in links" :key="link.to" :to="link.to" class="link">{{ link.text }}</NuxtLink>
       <a :href="site.repo" class="link" aria-label="Kitman on GitHub"><GithubMark /></a>
     </nav>
     <a :href="site.app" class="button open">Open app</a>
-    <button type="button" class="menu" aria-label="Menu" :aria-expanded="open" aria-controls="menu" @click="open = !open">
+    <button ref="button" type="button" class="menu" aria-label="Menu" :aria-expanded="open" aria-controls="menu" @click="open = !open">
       <SiteIcon :name="open ? 'close' : 'menu'" :size="24" />
     </button>
     <nav v-show="open" id="menu" aria-label="Menu" class="sheet">
       <NuxtLink v-for="link in links" :key="link.to" :to="link.to">{{ link.text }}</NuxtLink>
       <a :href="site.repo">GitHub</a>
     </nav>
+    <span id="main" tabindex="-1" />
   </header>
 </template>
 
@@ -122,6 +131,22 @@ watch(
   .menu,
   .sheet {
     display: flex;
+  }
+}
+
+@media (max-width: 380px) {
+  .top {
+    column-gap: 8px;
+  }
+
+  .home :deep(.wordmark) {
+    width: auto;
+    height: 26px;
+  }
+
+  .open {
+    padding-inline: 13px;
+    font-size: 16px;
   }
 }
 </style>
