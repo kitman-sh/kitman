@@ -68,12 +68,21 @@ describe.skipIf(process.platform !== 'linux')("a Verification's checks in an Env
       const outside = yield* verifying({}, verification)
       const inside = yield* verifying({ sandbox: inVm(here.engine) }, verification)
 
+      // Outside, a check's two output streams are read from two pipes, so which of them comes first is chance.
+      const sortedLines = (output?: string) => output?.split('\n').toSorted()
+
       const timeless = (outcome: typeof inside) => ({
         ...outcome,
         evidence: Object.fromEntries(
           Object.entries({ head: outcome.evidence?.head, baseline: outcome.evidence?.baseline }).map(([at, tree]) => [
             at,
-            { ...tree, checks: tree?.checks.map(({ durationMs: _took, ...check }) => check) }
+            {
+              ...tree,
+              checks: tree?.checks.map(({ durationMs: _took, outputTail, ...check }) => ({
+                ...check,
+                output: sortedLines(outputTail)
+              }))
+            }
           ])
         )
       })
