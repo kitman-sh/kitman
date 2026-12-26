@@ -2,7 +2,14 @@ import * as Effect from 'effect/Effect'
 import { describe, expect, it, test } from '@effect/vitest'
 import * as Fiber from 'effect/Fiber'
 import * as TestClock from 'effect/testing/TestClock'
-import { buildAuthorizeUrl, createPkcePair, parseCallbackUrl, refreshToken, retryAfterMs } from './oauth'
+import {
+  buildAuthorizeUrl,
+  createPkcePair,
+  parseCallbackUrl,
+  refreshToken,
+  retryAfterMs,
+  startLoopbackServer
+} from './oauth'
 import { fakeFetch } from './test-support'
 
 describe('CLI OAuth flow', () => {
@@ -45,6 +52,21 @@ describe('CLI OAuth flow', () => {
 
       expect(error.message).toBe('OAuth state mismatch')
     })
+  )
+
+  it.live("waits on for Kitman's answer when another request reaches its callback", () =>
+    Effect.gen(function* () {
+      const server = yield* startLoopbackServer({ state: 'expected' })
+
+      const answered = (query: string) =>
+        // oxlint-disable-next-line effecttsgo/global-fetch-in-effect -- a request to the test's own loopback server
+        Effect.promise(() => fetch(`${server.redirectUri}${query}`)).pipe(Effect.map(response => response.status))
+
+      expect(yield* answered('?code=other&state=wrong')).toBe(400)
+      expect(yield* answered('?error=access_denied')).toBe(400)
+      expect(yield* answered('?code=abc&state=expected')).toBe(200)
+      expect(yield* server.waitForCode).toBe('abc')
+    }).pipe(Effect.scoped)
   )
 
   it.effect('gives up on a token request Kitman never answers, aborting it', () =>

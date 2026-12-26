@@ -7,7 +7,7 @@ import {
 } from '@kitman/core'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
-import { runCommand } from './command'
+import { gitAt, type Git } from './checkout-git'
 
 /** Why two revisions cannot be compared. */
 export class HistoryUnread extends Data.TaggedError('HistoryUnread')<{ readonly message: string }> {}
@@ -15,7 +15,7 @@ export class HistoryUnread extends Data.TaggedError('HistoryUnread')<{ readonly 
 /** Compares `spec.base` and `spec.head` in a clone: what each has that the other lacks, and its first-parent line. */
 export const readCommitHistory = (checkout: string, spec: CompareSpec, commitMax = compareCommitMax) =>
   Effect.gen(function* () {
-    const git = (...args: string[]) => Effect.map(runCommand('git', ['-C', checkout, ...args]), out => out.trim())
+    const git = (...args: Parameters<Git>) => Effect.map(gitAt(checkout)(...args), out => out.trim())
 
     const commitOf = (revision: string) =>
       git('rev-parse', '--verify', '--quiet', '--end-of-options', `${revision}^{commit}`).pipe(

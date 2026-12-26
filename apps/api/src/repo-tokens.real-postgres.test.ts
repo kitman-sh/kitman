@@ -6,6 +6,7 @@ import { TestFailure } from '@kitman/core/test-failure'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import { integrations, members, organizations, repoBindings, repoTokens, teamMembers, teams, users } from '@kitman/db'
 import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
+import { seedTeam } from '@kitman/db/test-tasks'
 import { KitmanEffectClient } from '@kitman-sh/sdk/effect'
 import { asc, eq } from 'drizzle-orm'
 import * as ConfigProvider from 'effect/ConfigProvider'
@@ -206,6 +207,7 @@ const workspaceOn = (name: string, host: string) =>
         yield* client
           .insert(teams)
           .values({ id: teamId, organizationId: workspaceId, name: 'Hidden', visibility: 'private', createdAt: now })
+        yield* seedTeam(client, { workspaceId, teamId, key: 'HID' })
         yield* client.insert(teamMembers).values({ id: `${ada}-team`, teamId, userId: ada, createdAt: now })
       })
     )

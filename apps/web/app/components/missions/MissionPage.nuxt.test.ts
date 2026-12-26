@@ -946,15 +946,14 @@ describe("a Mission page's Vision", () => {
 
       expect(wrapper.find('#project-removed-visions').exists()).toBe(true)
 
-      await readAgainAnswering(404)
+      for (const status of [404, 503]) {
+        await readAgainAnswering(status)
 
-      expect(wrapper.find('#project-removed-visions').exists()).toBe(false)
-      expect(wrapper.text()).not.toContain('Growth')
-
-      await readAgainAnswering(503)
-
-      expect(wrapper.find('#project-removed-visions').exists()).toBe(false)
-      expect(wrapper.text()).not.toContain('Growth')
+        await vi.waitFor(() => {
+          expect(wrapper.find('#project-removed-visions').exists()).toBe(false)
+          expect(wrapper.text()).not.toContain('Growth')
+        })
+      }
     } finally {
       removedVisionLinks = []
       projectStatus = 200

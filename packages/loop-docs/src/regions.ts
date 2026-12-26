@@ -1,6 +1,6 @@
-/** A Markdown page's TypeScript blocks, each with the line its fence opens on. */
+/** A Markdown page's TypeScript blocks, named or not, each with the line its fence opens on. */
 export const typescriptBlocks = (markdown: string) =>
-  [...markdown.matchAll(/^```ts\n([\s\S]*?)^```$/gmu)].map(match => ({
+  [...markdown.matchAll(/^```ts(?: \[[^\]\n]+\])?\n([\s\S]*?)^```$/gmu)].map(match => ({
     code: match[1] ?? '',
     line: markdown.slice(0, match.index).split('\n').length
   }))

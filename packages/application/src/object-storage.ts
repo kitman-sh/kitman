@@ -426,7 +426,10 @@ type LocalUpload = { readonly key: string; readonly contentType: string; readonl
 
 const maxLocalTokens = 2048
 
-/** A development-only object store in a local directory, reachable through short-lived single-use tokens. */
+/**
+ * An object store in a local directory, for development or one server, reachable through short-lived tokens. They live in
+ * this process, so a deployment that runs several needs a bucket.
+ */
 export function makeLocalObjectStorage(
   fs: FileSystem.FileSystem,
   path: Path.Path,

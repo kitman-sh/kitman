@@ -120,7 +120,7 @@ describe('land', () => {
       const run = await Effect.runPromise(
         testLoop(land, {
           context,
-          input: { source: 'integration/drive-qa', releaseTrigger },
+          input: { source: 'integration/checkout-qa', releaseTrigger },
           children: { conductor: conducted('merged', 'Merged at m1', 'm1') },
           activities: forge(() => open).activities
         })
@@ -423,14 +423,14 @@ describe('land', () => {
     const run = await Effect.runPromise(
       testLoop(land, {
         context,
-        input: { source: 'integration/drive-qa', waitForBranch: true },
+        input: { source: 'integration/checkout-qa', waitForBranch: true },
         ...forge(() => ({ status: 'elsewhere', team: 'a private Team' }))
       })
     )
 
     expect(output(run.result)).toMatchObject({
       status: 'elsewhere',
-      unsettled: ['a private Team holds the ChangeRequest from integration/drive-qa into master, so nothing merged']
+      unsettled: ['a private Team holds the ChangeRequest from integration/checkout-qa into master, so nothing merged']
     })
   })
 

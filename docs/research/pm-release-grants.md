@@ -9,22 +9,19 @@ decisions at the end are a person's. The Research Run's report was corrected aga
 
 ## The case behind it
 
-This section is taken from KIT-1219. The PM Run (`01a28018-ddf7`) and the merge requests were not read for this page, so
-check them before building on a detail. One matters most: whether `scripts/release.sh` pushes a commit to `master`. If
-it does, it [cannot run under a grant](#proving-a-step-is-covered) as it is.
+On a Mission with an integration branch of its own, the PM merged every fix into that branch itself. A person then had to
+land each batch on the default branch, tag it with the repository's release script and wait for the stage deploy, again
+and again, with the PM waiting. They had already said that the PM may merge, tag and deploy to stage, and never to
+production. Whether such a script also pushes a commit to the default branch matters: if it does, it
+[cannot run under a grant](#proving-a-step-is-covered) as it is.
 
-On the Dookz Drive QA Mission the PM merged every fix into `integration/dookz-drive-qa` itself. A person then landed
-each batch on `master` (!895 and !906), tagged it with the repository's `scripts/release.sh` (0.39.4 was one release)
-and waited for `deploy:stage`: four times in two days, with the PM waiting. They had already said that the PM may merge,
-tag and deploy to stage, and never to production.
-
-| In that case                                        | In this design                                                                                    |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| "Merge, tag and deploy to stage, never production"  | A grant for `land`, `tag` and `deploy`, with stage as its only target                             |
-| Batches landed while the Mission went on            | [The batch](#what-the-pm-checks-first)                                                            |
-| `scripts/release.sh` tags                           | KIT-638, and [what bounds the release script](#proving-a-step-is-covered)                         |
-| `deploy:stage` deploys what was tagged              | The repository says [what a tag deploys](#when-a-tag-or-a-merge-is-itself-the-deploy) and the job |
-| PostgreSQL was not ready during the migration check | [When a step fails](#when-a-step-fails)                                                           |
+| In that case                                       | In this design                                                                                    |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| "Merge, tag and deploy to stage, never production" | A grant for `land`, `tag` and `deploy`, with stage as its only target                             |
+| Batches landed while the Mission went on           | [The batch](#what-the-pm-checks-first)                                                            |
+| `scripts/release.sh` tags                          | KIT-638, and [what bounds the release script](#proving-a-step-is-covered)                         |
+| `deploy:stage` deploys what was tagged             | The repository says [what a tag deploys](#when-a-tag-or-a-merge-is-itself-the-deploy) and the job |
+| A check's services did not start                   | [When a step fails](#when-a-step-fails)                                                           |
 
 ## What happens today
 
@@ -79,8 +76,8 @@ reader may not see is left out, and the page says that something is hidden.
 
 ### When a tag or a merge is itself the deploy
 
-In many repositories CI deploys on its own when a tag is pushed or the default branch moves, as `deploy:stage` does for a
-Dookz tag. There, granting `tag` grants that deploy, whatever Kitman starts itself. So each repository says, beside its
+In many repositories CI deploys on its own when a tag is pushed or the default branch moves, as a `deploy:stage` job does
+for a new tag. There, granting `tag` grants that deploy, whatever Kitman starts itself. So each repository says, beside its
 Deploy Targets under **Settings → Delivery and releases**:
 
 - which targets a new tag reaches with nobody starting them, and which a merge into the default branch reaches;
@@ -379,7 +376,7 @@ KIT-638, the repository's own release command, exists already and needs two more
    - A component test finds what a tag and a merge deploy shown with who said so, and asked for when there is no answer.
    - A component test finds the controls only for the lead and admins, and the acts listed for everyone who can read it.
    - The Decision Inbox shows why the PM could not act.
-10. **Replay the Dookz Drive QA case.** Needs KIT-638 and 1 to 7.
+10. **Replay the case above.** Needs KIT-638 and 1 to 7.
     - The repository says a tag deploys to stage. With a grant for land, tag and deploy to stage, the PM lands a branch that
       is behind, tags it with the repository's command and follows the stage deploy to its end. No Question is asked, and
       every act is recorded.

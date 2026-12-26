@@ -120,7 +120,7 @@ const eventsCopy = computed(() => {
   if (connection.value?.provider === 'github')
     return connection.value.webhookActive
       ? "and their Tasks move with their ChangeRequests through Kitman's GitHub App"
-      : 'though Kitman makes no webhooks there, so their Tasks do not move with their ChangeRequests'
+      : 'and Kitman looks at those every 15 minutes, so their Tasks move with them'
 
   if (connection.value?.eventIngress === 'off')
     return `though ${ForgeLabels[connection.value.provider]} makes no webhooks Kitman can use, so their Tasks do not move with their ChangeRequests`

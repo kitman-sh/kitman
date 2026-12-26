@@ -287,7 +287,10 @@ contract('Moving between the Workspace and a Team on Postgres', () => {
       )
 
       expect(yield* refusal({ kind: 'repository', id: hiddenRepository }, null, ada)).toBe('not_found')
-      expect(yield* move({ kind: 'repository', id: hiddenRepository }, null, bob)).toMatchObject({ team: null })
+      expect(yield* refusal({ kind: 'repository', id: hiddenRepository }, null, bob)).toBe('forbidden')
+      expect(
+        yield* move({ kind: 'repository', id: hiddenRepository }, null, { ...bob, workspaceRole: 'admin' })
+      ).toMatchObject({ team: null })
     })
   )
 

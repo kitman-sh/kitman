@@ -266,6 +266,7 @@ import {
   readReply,
   valueLines
 } from './question-prompt'
+import { printableText, terminalText } from './terminal-text'
 import {
   foreignRunnerServiceFile,
   initCommand,
@@ -1114,7 +1115,7 @@ const readStdin = Stdio.Stdio.pipe(
 export function promptLine(prompt: string) {
   return Effect.gen(function* () {
     const terminal = yield* Terminal.Terminal
-    yield* terminal.display(prompt)
+    yield* terminal.display(printableText(prompt))
 
     return yield* terminal.readLine
   })
@@ -1143,9 +1144,34 @@ function login(args: readonly string[]) {
   })
 }
 
+/** Fails when `apiUrl` is the hosted Kitman and a page of its host answers for it, as it does everyone until it opens. */
+export const requireOpenApi = (apiUrl: string) =>
+  Effect.gen(function* () {
+    if (apiUrl !== DefaultApiUrl) return
+
+    const unreachable = (cause: unknown) => new CliError({ message: String(cause) })
+
+    const closed = yield* send(HttpClientRequest.get(`${apiUrl}/v1/health`), unreachable).pipe(
+      Effect.map(
+        ({ headers, status }) => status < 500 && !(headers['content-type'] ?? '').includes('application/json')
+      ),
+      Effect.timeout('30 seconds'),
+      // What cannot be reached says so itself when it is asked for more.
+      Effect.orElseSucceed(() => false)
+    )
+
+    if (closed)
+      return yield* new CliError({
+        message:
+          "The hosted Kitman isn't open yet. Run your own (https://kitman.sh/docs/start/first-fetch), and name its API: --api-url http://localhost:3002"
+      })
+  })
+
 /** Logs in through the browser and stores the session for `apiUrl`. */
 export function browserSession(apiUrl: string) {
   return Effect.gen(function* () {
+    yield* requireOpenApi(apiUrl)
+
     const token = yield* browserLogin({
       apiUrl,
       clientId: ClientId,
@@ -4483,6 +4509,9 @@ function startCanonicalHerdrRunnerCommand(input: {
                 ? { runner: runnerState, backend: 'srt' as const }
                 : sharedSandbox
 
+            // Its owner chose a sandbox it cannot start, which is not leave to run checks on the host.
+            if (checks === 'docker' && docker === undefined) return { runner: runnerState, backend: undefined }
+
             const personalChecks = personalCheckBackend(checks, docker !== undefined)
 
             if (personalChecks === 'docker' && docker !== undefined)
@@ -4667,6 +4696,10 @@ function startCanonicalHerdrRunnerCommand(input: {
                       launched,
                       revokedSecrets: heartbeatOf(work).pipe(Effect.map(state => state.revokedSecrets ?? [])),
                       ...(work.projectPlatform === undefined ? undefined : { projectPlatform: work.projectPlatform }),
+                      checkHosts: [
+                        ...(work.repoBinding === undefined ? [] : [work.repoBinding.host]),
+                        ...(work.hosts ?? [])
+                      ],
                       // An Agent that requires docker was offered only because this Runner advertises it, or runs in srt.
                       sandbox: {
                         backend: sandboxOf(work),
@@ -6418,11 +6451,6 @@ const stepTokenLines = (step: RunShow['steps'][number]) =>
     : step.attempts.some(attempt => attempt.tokens === 'none')
       ? ['  Tokens: none reported']
       : []
-
-/** Shows a control character in stored text as its escape, so it cannot move the cursor or hide other lines. */
-export const terminalText = (text: string) =>
-  // oxlint-disable-next-line no-control-regex -- matching control characters is the point.
-  text.replace(/[\u0000-\u001f\u007f-\u009f]/gu, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`)
 
 const reportedTokenWords = (tokens: TokenUsage | TokenTotal | undefined) =>
   tokens === undefined ? 'none reported' : tokenWords(tokens)

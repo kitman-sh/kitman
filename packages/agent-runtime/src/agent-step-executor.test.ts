@@ -55,6 +55,7 @@ import {
   type StepCheckpointValue,
   type StepSession
 } from './agent-step-executor'
+import { gitAlone, settleCheckout } from './checkout-git'
 import { runCommand } from './command'
 import { AfterMergeUnrun } from './verification-executor'
 import { repositoryUrl } from './repo-materializer'
@@ -5610,6 +5611,7 @@ describe('agentStepExecutor', () => {
       for (const clone of [theirs, ours]) yield* runCommand('git', ['clone', '--quiet', origin, clone])
       yield* runCommand('git', ['-C', theirs, ...author, 'commit', '--quiet', '--allow-empty', '-m', 'Their commit'])
       yield* runCommand('git', ['-C', theirs, 'push', '--quiet', 'origin', 'HEAD:refs/heads/fix/theirs'])
+      yield* settleCheckout(ours)
       yield* fs.writeFileString(`${ours}/OURS.md`, 'ours\n')
 
       const transfers = yield* transfersOf(() =>
@@ -5720,6 +5722,7 @@ describe('agentStepExecutor', () => {
       const origin = yield* forge
       const worktree = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-pusher-' })
       yield* runCommand('git', ['clone', '--quiet', origin, worktree])
+      yield* settleCheckout(worktree)
 
       const { env } = gitRemote(
         {
@@ -7423,7 +7426,7 @@ describe('gitRemote', () => {
         const { url, asked } = yield* refusingForge(1)
         const { env } = gitRemote(binding, { username: 'oauth2', password: 'secret-token' })
 
-        yield* gitTransfer(['ls-remote', url], { ...env, ...noPrompt })
+        yield* gitTransfer(gitAlone, { ...env, ...noPrompt }, 'ls-remote', url)
         expect(asked()).toBe(2)
       }).pipe(Effect.scoped, Effect.provide(services))
     )
@@ -7431,7 +7434,7 @@ describe('gitRemote', () => {
     it.live("fails at once with the Runner's own git auth", () =>
       Effect.gen(function* () {
         const { url, asked } = yield* refusingForge(1)
-        const failed = yield* Effect.flip(gitTransfer(['ls-remote', url], noPrompt))
+        const failed = yield* Effect.flip(gitTransfer(gitAlone, noPrompt, 'ls-remote', url))
 
         expect(failed.message).toContain('could not read Username')
         expect(asked()).toBe(1)

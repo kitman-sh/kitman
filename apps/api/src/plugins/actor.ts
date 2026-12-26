@@ -16,6 +16,7 @@ import { HttpError, toApiError } from '../http-error'
 import { ApplicationError, RunOperations } from '@kitman/application'
 import { converseRefusal, memoryOfWrite } from '../auth/converse-grants'
 import { RunnerService, stepCredentialSecret } from '../services/runner.service'
+import { ownOrigins, type AppConfigValue } from '../infra/config'
 import type { RunEffect } from './effect'
 
 function hasBearerCredential(headers: Headers) {
@@ -363,7 +364,26 @@ const heldWorkRoute = /\/runners\/[^/]+\/(?:heartbeat|replicas\/[^/]+\/(?:heartb
 
 type Resolved = { readonly actor: ActorContext | undefined; readonly ciIdToken: string | undefined }
 
-export function actorPlugin(run: RunEffect<BetterAuthService | AgentBindings>, cliOauthClientId: string) {
+/**
+ * Refuses a write a page of another origin sent with the person's cookie. The cookie is `SameSite=Lax`, so a browser
+ * also sends it for a page on a sibling subdomain or another port, whose form needs no CORS preflight. A browser names
+ * the page's origin on every such write.
+ */
+const writesFromElsewhere = (request: Request, actor: ActorContext, origins: ReadonlySet<string>) => {
+  if (actor.credentialType !== 'human_session' || !request.headers.has('cookie')) return false
+
+  const origin = request.headers.get('origin')
+
+  return !reads.has(request.method.toUpperCase()) && (origin === null || !origins.has(origin))
+}
+
+export function actorPlugin(
+  run: RunEffect<BetterAuthService | AgentBindings>,
+  config: Pick<AppConfigValue, 'cliOauthClientId' | 'betterAuthUrl' | 'webAppUrl' | 'corsOrigins'>
+) {
+  const { cliOauthClientId } = config
+  const origins = ownOrigins(config)
+
   return new Elysia({ name: 'kitman/actor' })
     .onRequest(({ request }) => copyConverseBody(request))
     .resolve({ as: 'scoped' }, ({ request, set, route }) => {
@@ -396,6 +416,13 @@ export function actorPlugin(run: RunEffect<BetterAuthService | AgentBindings>, c
         })
       ).then(({ actor, finishingHeldWork }): Resolved => {
         if (actor) {
+          if (writesFromElsewhere(request, actor, origins))
+            throw new HttpError(
+              403,
+              'origin_refused',
+              "A signed-in browser changes something only from this Kitman's own pages: set KITMAN_WEB_URL or CORS_ORIGINS to the web app's address"
+            )
+
           const outdated = outdatedFor(actor)
 
           if (outdated && !finishingHeldWork) throw new HttpError(outdated.status, outdated.code, outdated.message)

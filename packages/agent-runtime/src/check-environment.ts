@@ -9,8 +9,9 @@ import * as Stream from 'effect/Stream'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { isKeepableCheckFile } from './check-files'
 import type { StallBound } from './check-stall'
+import { type Git, gitAlone, gitAt, gitIn, lfsObjectsOf, packCommits } from './checkout-git'
 import { preparing } from './checks-under-way'
-import { CommandFailed, observeCommand, type OutputSink, runCommand, runProcess, timedOut } from './command'
+import { CommandFailed, observeCommand, type OutputSink, type runProcess, timedOut } from './command'
 import { CommandEvent, type CommandSpec, type EngineValue, type EnvironmentImage, GiB } from './environment/engine'
 import type { EngineFiles } from './environment/engine-files'
 import { defaultEnvironmentImage } from './environment/environment-image'
@@ -97,14 +98,12 @@ const packRepository = ({ clone, worktrees, branches }: CheckRepository, directo
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
 
-    const inClone = (...args: readonly string[]) =>
-      Effect.map(runCommand('git', ['-C', clone, ...args]), said => said.trim())
-
-    const git = (...args: readonly string[]) => runCommand('git', ['--git-dir', directory, ...args])
+    const inClone = (...args: Parameters<Git>) => Effect.map(gitIn(clone)(...args), said => said.trim())
+    const git = gitAlone.with({ env: { GIT_DIR: directory } })
     const format = yield* inClone('rev-parse', '--show-object-format')
 
     const heads = yield* Effect.forEach(worktrees, worktree =>
-      Effect.map(runCommand('git', ['-C', worktree, 'rev-parse', 'HEAD']), said => said.trim())
+      Effect.map(gitAt(worktree)('rev-parse', 'HEAD'), said => said.trim())
     )
 
     const refs = yield* Effect.forEach([...new Set(branches)], branch =>
@@ -114,23 +113,14 @@ const packRepository = ({ clone, worktrees, branches }: CheckRepository, directo
       )
     ).pipe(Effect.map(found => found.flat()))
 
-    yield* runCommand('git', ['init', '--quiet', '--bare', '--template=', `--object-format=${format}`, directory])
+    yield* gitAlone('init', '--quiet', '--bare', '--template=', `--object-format=${format}`, directory)
 
-    const packed = yield* runProcess(
-      [
-        'git',
-        '-C',
-        clone,
-        'pack-objects',
-        '--quiet',
-        '--revs',
-        '--delta-base-offset',
-        `${directory}/objects/pack/pack`
-      ],
-      { stdin: [...heads, ...refs.map(({ commit }) => commit), ''].join('\n'), timeout: transferTimeout }
+    yield* packCommits(
+      clone,
+      [...heads, ...refs.map(({ commit }) => commit)],
+      `${directory}/objects/pack/pack`,
+      transferTimeout
     )
-
-    if (packed.exitCode !== 0) return yield* new CommandFailed({ command: 'git pack-objects', reason: packed.output })
 
     for (const { name, commit } of refs) yield* git('update-ref', name, commit)
 
@@ -141,13 +131,11 @@ const packRepository = ({ clone, worktrees, branches }: CheckRepository, directo
     yield* git('config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*')
 
     // Without Git LFS on this machine the worktrees hold its pointers too.
-    const pointers = yield* Effect.forEach(worktrees, worktree =>
-      runCommand('git', ['-C', worktree, 'lfs', 'ls-files', '--long']).pipe(Effect.orElseSucceed(() => ''))
-    )
+    const lfsObjects = yield* Effect.forEach(heads, head => lfsObjectsOf(clone, head))
 
     const store = path.resolve(clone, yield* inClone('rev-parse', '--git-common-dir'), 'lfs', 'objects')
 
-    for (const [oid] of new Set(pointers.flatMap(listed => listed.match(/^[a-f0-9]{64}(?= )/gmu) ?? [])).entries()) {
+    for (const [oid] of new Set(lfsObjects.flat()).entries()) {
       const object = path.join(oid.slice(0, 2), oid.slice(2, 4), oid)
 
       if (!(yield* fs.exists(path.join(store, object)))) continue
@@ -328,7 +316,7 @@ export type CheckEnvironment = {
   ) => Effect.Effect<Effect.Success<ReturnType<typeof runProcess>>, CheckEnvironmentLost | HostError, HostServices>
 }
 
-type HostError = Effect.Error<ReturnType<typeof runCommand>>
+type HostError = Effect.Error<ReturnType<typeof gitAlone>>
 
 type HostServices = FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
 
@@ -501,7 +489,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
       checkOut: worktree =>
         Effect.gen(function* () {
           const environment = yield* opened
-          const revision = (yield* runCommand('git', ['-C', worktree, 'rev-parse', 'HEAD'])).trim()
+          const revision = (yield* gitAt(worktree)('rev-parse', 'HEAD')).trim()
           made += 1
           const checkout = `${root}/checkout-${made}`
           yield* own(environment, checkOut, `${root}/git`, checkout, revision)

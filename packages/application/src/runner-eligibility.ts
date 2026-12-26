@@ -65,7 +65,7 @@ export const attachedToWorkspace = (tx: Pick<Transaction, 'select'>, workspaceId
   )
 
 /** Team `teamId` is none, or one `ownerUserId` can read. */
-const attachedTeamReadable = (teamId: AnyPgColumn, ownerUserId: SQL | string) => sql`(${teamId} IS NULL OR NOT EXISTS (
+export const teamReadableBy = (teamId: AnyPgColumn, ownerUserId: SQL | string) => sql`(${teamId} IS NULL OR NOT EXISTS (
       SELECT 1 FROM ${teams} AS attached_team
       WHERE attached_team.id = ${teamId}
         AND attached_team.visibility = 'private'
@@ -74,6 +74,10 @@ const attachedTeamReadable = (teamId: AnyPgColumn, ownerUserId: SQL | string) =>
           WHERE attached_team_member.team_id = attached_team.id AND attached_team_member.user_id = ${ownerUserId}
         )
     ))`
+
+/** For the Runner the alias `runner` names: a personal one serves only Teams its owner can read, in every Workspace. */
+const ownerMayRead = (runner: 'lease_holder' | 'serving', teamId: AnyPgColumn) =>
+  sql`(${sql.raw(runner)}.scope_kind <> 'personal' OR ${teamReadableBy(teamId, sql.raw(`${runner}.owner_user_id`))})`
 
 /**
  * Whether personal Runner `runnerId` of `ownerUserId` serves work of `work`'s Run in a Workspace the owner attached it
@@ -93,7 +97,7 @@ export const attachedWork = (
   WHERE attachment.runner_id = ${runnerId}
     AND attachment.workspace_id = ${work.workspaceId}
     AND attached_run.trigger_json->'metadata'->>'requestedByUserId' = ${ownerUserId}
-    AND ${attachedTeamReadable(work.teamId, ownerUserId)}
+    AND ${teamReadableBy(work.teamId, ownerUserId)}
 )`
 
 /**
@@ -109,7 +113,7 @@ export const leaseHolderServes = (work: {
   SELECT 1 FROM ${runners} AS lease_holder
   WHERE lease_holder.id = ${work.leaseOwnerId}
     AND (
-      lease_holder.workspace_id = ${work.workspaceId}
+      (lease_holder.workspace_id = ${work.workspaceId} AND ${ownerMayRead('lease_holder', work.teamId)})
       OR (
         lease_holder.scope_kind = 'personal'
         AND ${attachedWork(sql`lease_holder.id`, sql`lease_holder.owner_user_id`, work)}
@@ -138,7 +142,7 @@ export const runnerServesTeamRun = (
   SELECT 1 FROM ${runners} AS serving
   WHERE serving.id = ${runnerId}
     AND (
-      (serving.workspace_id = ${work.workspaceId} AND ${servingTeam(work.teamId)})
+      (serving.workspace_id = ${work.workspaceId} AND ${servingTeam(work.teamId)} AND ${ownerMayRead('serving', work.teamId)})
       OR (
         serving.scope_kind = 'personal'
         AND ${attachedWork(sql`serving.id`, sql`serving.owner_user_id`, work)}
@@ -157,7 +161,7 @@ export const runnerServesRepository = (
   SELECT 1 FROM ${runners} AS serving
   WHERE serving.id = ${runnerId}
     AND (
-      (serving.workspace_id = ${repository.workspaceId} AND CASE
+      (serving.workspace_id = ${repository.workspaceId} AND ${ownerMayRead('serving', repository.teamId)} AND CASE
         WHEN ${repository.teamId} IS NOT NULL THEN ${servingTeam(repository.teamId)}
         ELSE serving.scope_kind = 'personal' OR ${servingTeam()}
       END)
@@ -171,7 +175,7 @@ export const runnerServesRepository = (
             AND attached_member.user_id = serving.owner_user_id
           WHERE attachment.runner_id = serving.id AND attachment.workspace_id = ${repository.workspaceId}
         )
-        AND ${attachedTeamReadable(repository.teamId, sql`serving.owner_user_id`)}
+        AND ${teamReadableBy(repository.teamId, sql`serving.owner_user_id`)}
       )
     )
 )`
@@ -287,10 +291,11 @@ const runnerServes = (
     const teamId = run.teamId
 
     // A Run in no Team goes to Workspace-wide Runners or its requester's personal Runner.
+    if (ownership.kind === 'personal' && teamId !== null && !(yield* ownerReadsTeam(tx, teamId, ownership.ownerUserId)))
+      return false
+
     return runner.workspaceId !== run.workspaceId
-      ? ownership.kind === 'personal' &&
-          ownership.ownerUserId === run.requestedByUserId &&
-          (teamId === null || (yield* ownerReadsTeam(tx, teamId, ownership.ownerUserId)))
+      ? ownership.kind === 'personal' && ownership.ownerUserId === run.requestedByUserId
       : teamId === null
         ? ownership.kind === 'personal'
           ? ownership.ownerUserId === run.requestedByUserId

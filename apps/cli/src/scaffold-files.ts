@@ -240,14 +240,14 @@ kitman-plan:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   script:
     - bun test
-    - bunx kitman deploy --plan --workspace "$KITMAN_WORKSPACE_ID"
+    - bun run kitman deploy --plan --workspace "$KITMAN_WORKSPACE_ID"
 
 kitman-deploy:
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
   resource_group: kitman-deploy
   script:
-    - bunx kitman deploy --workspace "$KITMAN_WORKSPACE_ID"
+    - bun run kitman deploy --workspace "$KITMAN_WORKSPACE_ID"
 `
 
 const readme = (name: string, scaffold: Scaffold) =>
@@ -263,9 +263,9 @@ const readme = (name: string, scaffold: Scaffold) =>
         }; once deployed, the fork replaces the installed Loop in its layer.`,
     '',
     '1. `bun install`, then `bun test`.',
-    '2. `bunx kitman deploy --plan` shows what deploying would change.',
+    '2. `bun run kitman deploy --plan` shows what deploying would change.',
     '3. Push this repository to GitLab, then let its CI deploy the default branch: a Workspace owner or admin runs',
-    '   `bunx kitman deploy bind --branch main` (add `--team <team>` to deploy to one Team).',
+    '   `bun run kitman deploy bind --branch main` (add `--team <team>` to deploy to one Team).',
     '4. Merge requests print the plan, and merging deploys. `.gitlab-ci.yml` names the Workspace to deploy to.',
     ''
   ].join('\n')

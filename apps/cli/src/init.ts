@@ -33,7 +33,15 @@ import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { hostname } from 'node:os'
 import { acceptDeploy, dockerRootWarning, keepToDeploys, namedDeploy, withAcceptedDeploy } from './accepted-deploys'
 import { storeAgentCredential, storeSession, type StoredSession } from './auth'
-import { browserSession, clientFor, harnessSync, promptLine, resolveApiUrl, sessionForApiWithRefresh } from './commands'
+import {
+  browserSession,
+  clientFor,
+  harnessSync,
+  promptLine,
+  requireOpenApi,
+  resolveApiUrl,
+  sessionForApiWithRefresh
+} from './commands'
 import { localConfigPath, readUserConfig, userHarnessSyncPath, writeUserConfig } from './config'
 import { CliError } from './errors'
 import {
@@ -249,6 +257,8 @@ export function pairCommand(args: readonly string[]) {
 
       return yield* pairAsOwner(apiUrl, yield* storedPairing(apiUrl), 'already', deploy, step)
     }
+
+    yield* requireOpenApi(apiUrl)
 
     const keys = yield* generateAgentKeyPair
     const anonymous = new KitmanEffectClient({ baseUrl: apiUrl, fetch: yield* FetchHttpClient.Fetch })

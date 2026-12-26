@@ -29,8 +29,10 @@ type Manifest = typeof Manifest.Type
 
 /** A public npm package built from a workspace package, with the private ones it imports inlined. */
 type Published = {
-  /** The workspace directory, from the repository root. */
+  /** The workspace directory, from the repository root. Its README.md is the package's page on npm. */
   readonly directory: string
+  readonly description: string
+  readonly keywords: readonly string[]
   /** Published subpath → source entry, from the workspace directory. */
   readonly entries: Readonly<Record<string, string>>
   /** Workspace packages it depends on as published packages instead of inlining them. */
@@ -51,6 +53,8 @@ export const publicPackages: readonly (Published & { readonly name: PublicPackag
   {
     name: '@kitman-sh/sdk',
     directory: 'packages/sdk',
+    description: 'Teach Kitman a new trick: write Loops and Agents in TypeScript.',
+    keywords: ['kitman', 'coding-agents', 'agents', 'workflows', 'effect'],
     entries: {
       './loop': 'src/loop/index.ts',
       './program': 'src/program/index.ts',
@@ -63,6 +67,8 @@ export const publicPackages: readonly (Published & { readonly name: PublicPackag
   {
     name: '@kitman-sh/cli',
     directory: 'apps/cli',
+    description: 'Throw Kitman a task from your terminal. It fetches a pull request.',
+    keywords: ['kitman', 'coding-agents', 'claude-code', 'codex', 'cli', 'mcp'],
     entries: { './kitman': 'src/index.ts' },
     published: [],
     // Effect is hundreds of modules: loaded from one bundle, `kitman --help` starts in ~95 ms instead of ~155 ms.
@@ -79,6 +85,13 @@ export const publicPackages: readonly (Published & { readonly name: PublicPackag
     types: false
   }
 ]
+
+/** Where a package's page on npm points. */
+const links = (directory: string, homepage: string) => ({
+  homepage,
+  repository: { type: 'git', url: 'git+https://github.com/kitman-sh/kitman.git', directory },
+  bugs: 'https://github.com/kitman-sh/kitman/issues'
+})
 
 const builtins = new Set([...builtinModules, 'bun'])
 
@@ -378,6 +391,9 @@ export const packPublicPackages = (input: { readonly root: string; readonly vers
       const manifest = {
         name,
         version: input.version,
+        description: spec.description,
+        keywords: spec.keywords,
+        ...links(spec.directory, 'https://kitman.sh'),
         type: 'module',
         license: 'SEE LICENSE IN LICENSE.md',
         ...(spec.bin === undefined
@@ -399,6 +415,7 @@ export const packPublicPackages = (input: { readonly root: string; readonly vers
 
       yield* fs.writeFileString(path.join(stage, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`)
       yield* fs.copyFile(path.join(input.root, 'LICENSE.md'), path.join(stage, 'LICENSE.md'))
+      yield* fs.copyFile(path.join(source, 'README.md'), path.join(stage, 'README.md'))
 
       const filename = `${name.replace('@', '').replace('/', '-')}-${input.version}.tgz`
       yield* run('bun', ['pm', 'pack', '--filename', path.join(input.out, filename), '--quiet'], stage)
@@ -433,6 +450,8 @@ export const packPublicPackages = (input: { readonly root: string; readonly vers
             name,
             version: input.version,
             description,
+            keywords: ['kitman', 'kitman-kit', 'coding-agents', 'agent-skills'],
+            ...links(`kits/${slug}`, 'https://kitman.sh/kits'),
             type: 'module',
             license: 'SEE LICENSE IN LICENSE.md',
             exports: { '.': './kitman.config.ts', './package.json': './package.json' },

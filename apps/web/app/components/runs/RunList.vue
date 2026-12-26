@@ -184,11 +184,12 @@ watch(
       />
       <UEmpty
         v-else-if="rows.length === 0"
-        icon="i-lucide-play"
         title="No Runs yet"
         description="Runs appear here when a Loop starts."
         :actions="[{ label: 'New run', icon: 'i-lucide-play', variant: 'soft', onClick: () => (newWork = { what: 'run' }) }]"
-      />
+      >
+        <template #leading><CommonKitman class="kitman-empty-dog wag-slow blink" /></template>
+      </UEmpty>
       <div v-else ref="table">
         <RunsRunTable :rows="rows" labelledby="runs-heading" :busy="view.state === 'ready' && view.refreshing" />
         <div class="kitman-runs-pager">
