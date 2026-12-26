@@ -20,7 +20,7 @@ const here = docsOrder.findIndex(other => other.path === path)
 
 const back = here > 0 ? docsOrder[here - 1] : undefined
 
-const next = here >= 0 ? docsOrder[here + 1] : { path: 'loops', text: 'All 23 Loops' }
+const next = here >= 0 ? docsOrder[here + 1] : { path: 'loops', text: 'All Loops' }
 
 const markdown = `/docs/${path}.md`
 
@@ -174,7 +174,8 @@ article {
     padding: 16px 16px 60px;
   }
 
-  .phone {
+  /* Only where a step is shown in more than one way. */
+  .text:has(.way) .phone {
     display: block;
   }
 }

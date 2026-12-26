@@ -15,6 +15,28 @@ type Elements = {
   readonly trail: Readonly<ShallowRef<SVGPathElement | null>>
 }
 
+/** How Kitman stands: where, how it is turned and squashed, and what it holds. */
+type Pose = {
+  x: number
+  y: number
+  flip: number
+  turn: number
+  wide: number
+  tall: number
+  head: number
+  leg: number
+  tail: number
+  wag: number
+  mouth: '' | 'ball' | 'slip'
+  gaze: Point
+  look: Point
+  /** The size of the full stop, 0 while Kitman has it. */
+  dot: number
+  ear: number
+  earSpeed: number
+  lastY: number
+}
+
 type Puff = { readonly text: string; readonly left: string; readonly top: string }
 
 export const ideas = [
@@ -51,7 +73,7 @@ export function useThrow(elements: Elements) {
   const working = ref(false)
   const puffs = ref<readonly Puff[]>([])
 
-  const pose = {
+  const pose: Pose = {
     x: 0,
     y: 0,
     flip: 1,
@@ -62,9 +84,9 @@ export function useThrow(elements: Elements) {
     leg: 0,
     tail: 0,
     wag: 1,
-    mouth: '' as '' | 'ball' | 'slip',
-    gaze: [0, 0] as Point,
-    look: [0, 0] as Point,
+    mouth: '',
+    gaze: [0, 0],
+    look: [0, 0],
     dot: 1,
     ear: 0,
     earSpeed: 0,

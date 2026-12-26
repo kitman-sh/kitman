@@ -114,13 +114,14 @@ let shippedIndex: ReturnType<typeof indexSections> | undefined
 const shipped = () => (shippedIndex ??= indexSections(docsIndex))
 
 /**
- * Ranks the docs sections for `query` by BM25, title words counting thrice, favouring sections that match every word
- * and the SDK export a query word names.
+ * Ranks the docs sections for `query` by BM25, title words counting thrice, favouring sections that match every word,
+ * the SDK export a query word names and the section it is the title of.
  */
 export function searchDocs(input: { readonly query: string; readonly limit?: number | undefined }): DocsSearchResult {
   const index = shipped()
   const queryTerms = [...new Set(words(input.query).filter(word => !stopWords.has(word)))].map(stem)
-  const named = new Set(input.query.toLowerCase().match(/[a-z0-9_]+/gu))
+  const whole = input.query.trim().toLowerCase()
+  const named = new Set(whole.match(/[a-z0-9_]+/gu))
   const limit = Math.min(Math.max(Math.floor(input.limit ?? DefaultDocsSearchLimit), 1), MaxDocsSearchLimit)
 
   const scored = index.indexed.flatMap(({ section, frequencies, length }) => {
@@ -137,7 +138,8 @@ export function searchDocs(input: { readonly query: string; readonly limit?: num
       score += (idf * frequency * 2.2) / (frequency + 1.2 * (0.25 + (0.75 * length) / index.averageLength))
     }
 
-    const weight = named.has(exportName(section).toLowerCase()) ? ExactNameWeight : 1
+    const asked = named.has(exportName(section).toLowerCase()) || section.title.toLowerCase() === whole
+    const weight = asked ? ExactNameWeight : 1
 
     return matched === 0 ? [] : [{ section, score: score * weight * (matched / queryTerms.length) }]
   })
@@ -149,7 +151,7 @@ export function searchDocs(input: { readonly query: string; readonly limit?: num
       title: section.title,
       path: section.path,
       link: pinnedLink(section.link),
-      excerpt: excerpt(section.text, queryTerms),
+      excerpt: excerpt(section, queryTerms),
       score: Math.round(score * 100) / 100
     })),
     total: ranked.length
@@ -211,13 +213,19 @@ const pageOf = (path: string) => path.split('#')[0]
 
 const exportName = (section: DocSection) => (section.path.startsWith('sdk/') ? (section.path.split('#')[1] ?? '') : '')
 
-/** The window of the text holding the most of the query's words. */
-function excerpt(text: string, queryTerms: readonly string[]) {
-  const plain = text
-    .replaceAll(/^```\w*$/gmu, '')
-    .replaceAll(/^#+ /gmu, '')
-    .replaceAll(/\s+/gu, ' ')
-    .trim()
+/** A guide's section without its heading, which is the hit's title, and without its Markdown. */
+const proseOf = (text: string) =>
+  text
+    .replace(/^#+ .*$/mu, '')
+    .replaceAll(/^\s*(?:```.*|#+ |>(?: \[!\w+\]$)?|[-*] |\|[\s|:-]+\|$)/gmu, '')
+    .replaceAll(/^\|\s*(.*?)\s*\|$/gmu, (_, cells: string) => `${cells.replaceAll('|', '·')}.`)
+    .replaceAll(/^\*\*(.+)\*\*$/gmu, '$1:')
+    .replaceAll(/\[([^\]]+)\]\([^)]*\)/gu, '$1')
+    .replaceAll(/\*\*|`/gu, '')
+
+/** The window of a section's text holding the most of the query's words. */
+function excerpt(section: DocSection, queryTerms: readonly string[]) {
+  const plain = (section.path.startsWith('sdk/') ? section.text : proseOf(section.text)).replaceAll(/\s+/gu, ' ').trim()
 
   const lower = plain.toLowerCase()
 

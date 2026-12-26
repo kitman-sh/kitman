@@ -31,7 +31,10 @@ const usage = read(resolve(root, 'apps/cli/src/command-help.ts')).replaceAll('${
 
 /** Whether `kitman --help` has the command, with this subcommand or with a name of the reader's own in its place. */
 const inUsage = (command: string, subcommand: string | undefined) =>
-  new RegExp(`kitman ${command}${subcommand === undefined ? '\\b' : `(?: (?:[a-z-]+\\|)*${subcommand}\\b| \\[?"?<)`}`, 'u').test(usage)
+  new RegExp(
+    `kitman ${command}${subcommand === undefined ? '\\b' : `(?: (?:[a-z-]+\\|)*${subcommand}\\b| \\[?"?<)`}`,
+    'u'
+  ).test(usage)
 
 const anchorOf = (heading: string) =>
   heading

@@ -18,16 +18,16 @@ export type DocsPage = {
 
 type GroupColor = 'butter' | 'mint' | 'blush' | 'ink' | 'grey'
 
-const colors: { readonly [group: string]: GroupColor | undefined } = {
-  Start: 'butter',
-  'Use it': 'mint',
-  Tricks: 'mint',
-  'Teach it': 'blush',
-  'Run it': 'ink'
-}
+const colors = new Map<string, GroupColor>([
+  ['Start', 'butter'],
+  ['Use it', 'mint'],
+  ['Tricks', 'mint'],
+  ['Teach it', 'blush'],
+  ['Run it', 'ink']
+])
 
 /** The sidebar, in reading order, each group with the colour of its pages' heads. */
-export const docsGroups = groups.map(group => ({ ...group, color: colors[group.title] ?? 'grey' }))
+export const docsGroups = groups.map(group => ({ ...group, color: colors.get(group.title) ?? 'grey' }))
 
 export type DocsGroup = (typeof docsGroups)[number]
 

@@ -1662,6 +1662,13 @@ export const docsIndex: readonly DocSection[] = [
     "text": "## How is it?\n\n```sh\nkitman runner doctor\n```\n\n```sh\nkitman runner logs <runner> --follow\n```"
   },
   {
+    "title": "Runners › It's offline",
+    "path": "run/runners#its-offline",
+    "level": 2,
+    "link": "https://kitman.sh/docs/run/runners#its-offline",
+    "text": "## It's offline\n\nThe Runner's page says since when. On its machine, this brings it back:\n\n```sh\nkitman runner restart <runner>\n```\n\nYour Runs wait until it's back."
+  },
+  {
     "title": "Runners › Keep your desktop fast",
     "path": "run/runners#keep-your-desktop-fast",
     "level": 2,

@@ -17,6 +17,16 @@ kitman runner doctor
 kitman runner logs <runner> --follow
 ```
 
+## It's offline
+
+The Runner's page says since when. On its machine, this brings it back:
+
+```sh
+kitman runner restart <runner>
+```
+
+Your Runs wait until it's back.
+
 ## Keep your desktop fast
 
 In the background, a Runner only uses CPU nobody else wants:

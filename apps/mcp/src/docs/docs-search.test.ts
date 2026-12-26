@@ -25,6 +25,20 @@ describe('docs search', () => {
     expect(first?.excerpt.length).toBeLessThanOrEqual(240)
   })
 
+  test('puts the page a query is the title of first', () => {
+    expect(searchDocs({ query: 'Sandbox' }).items[0]?.path).toBe('run/sandbox')
+    expect(searchDocs({ query: 'revert' }).items[0]?.path).toBe('loops/revert')
+  })
+
+  test('shows words, not Markdown, and does not repeat the title', () => {
+    for (const { path, title, excerpt } of searchDocs({ query: 'sandbox runner build', limit: 50 }).items) {
+      if (path.startsWith('sdk/')) continue
+
+      expect(excerpt).not.toMatch(/\*\*|\]\(|\|/u)
+      expect(excerpt.startsWith(title.split(' › ').at(-1) ?? title)).toBe(false)
+    }
+  })
+
   test('finds the SDK type that declares Agent fallbacks', () => {
     const paths = searchDocs({ query: 'AgentConfig fallbacks' }).items.map(hit => hit.path)
 

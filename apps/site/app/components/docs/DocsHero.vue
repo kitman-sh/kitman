@@ -4,18 +4,18 @@ import type { TrickLoop } from '@kitman/brand/components/TrickScene.vue'
 
 const { page, color } = defineProps<{ readonly page: DocsPage; readonly color: DocsGroup['color'] }>()
 
-const scenes: Partial<Record<string, TrickLoop>> = {
-  'loops/research': 'Research',
-  'loops/firewatch': 'Firewatch',
-  'loops/tidy': 'Tidy',
-  'loops/hillclimb': 'Hillclimb',
-  'loops/sweep': 'Sweep',
-  'loops/revert': 'Revert',
-  'loops/review': 'Review',
-  'loops/hindsight': 'Hindsight'
-}
+const scenes = new Map<string, TrickLoop>([
+  ['loops/research', 'Research'],
+  ['loops/firewatch', 'Firewatch'],
+  ['loops/tidy', 'Tidy'],
+  ['loops/hillclimb', 'Hillclimb'],
+  ['loops/sweep', 'Sweep'],
+  ['loops/revert', 'Revert'],
+  ['loops/review', 'Review'],
+  ['loops/hindsight', 'Hindsight']
+])
 
-const scene = computed(() => scenes[page.path])
+const scene = computed(() => scenes.get(page.path))
 
 const field = computed(() => (color === 'grey' ? 'mint' : color))
 
