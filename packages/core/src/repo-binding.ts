@@ -50,6 +50,11 @@ export const RepoBindingCredentialRef = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('ssh_agent') })
 ])
 
+/** What a Runner asks a forge credential for: `push` only for a Work Unit with a write checkout. */
+export const ForgeAccessPurpose = Schema.Literals(['fetch', 'push'])
+
+export type ForgeAccessPurpose = (typeof ForgeAccessPurpose)['Type']
+
 /** What a token a person enters for a repository is for: a Runner's git transfers, or an agent's reads of its forge. */
 export const RepoTokenPurposes = ['fetch', 'push', 'agent'] as const
 
@@ -72,14 +77,23 @@ export const gitlabTokenReadsItself = {
   label: 'Personal Access Token: Read'
 } as const
 
+/** The permission of a fine-grained token, made or entered, that each git transfer needs. */
+export const gitlabTransferPermissions = {
+  fetch: 'download_code',
+  push: 'push_code'
+} as const satisfies Record<ForgeAccessPurpose, keyof typeof gitlabPermissionLabels>
+
 /**
  * What an entered token must hold for each purpose: the `permissions` of a fine-grained token, from GitLab 19.2, or the
  * `scope` of a project access token on an older one, which limits no token to what an agent may do.
  */
 export const enteredTokenNeeds = {
-  fetch: { permissions: ['download_code'], scope: 'read_repository' },
-  push: { permissions: ['push_code'], scope: 'write_repository' },
-  agent: { permissions: ['read_project', 'download_code', 'read_merge_request', 'create_work_item'], scope: undefined }
+  fetch: { permissions: [gitlabTransferPermissions.fetch], scope: 'read_repository' },
+  push: { permissions: [gitlabTransferPermissions.push], scope: 'write_repository' },
+  agent: {
+    permissions: ['read_project', gitlabTransferPermissions.fetch, 'read_merge_request', 'create_work_item'],
+    scope: undefined
+  }
 } as const satisfies Record<
   RepoTokenPurpose,
   { permissions: readonly (keyof typeof gitlabPermissionLabels)[]; scope: string | undefined }
@@ -93,10 +107,11 @@ export const repoTokenPurposeRefused = 'A token is for fetch, push or agent'
 
 /**
  * What a Runner's transfers of a GitLab repository use: a token Kitman makes for each, one a person `entered` for each
- * purpose, or the `connection`'s own until `endsAt`. `missing`: they fail until a person enters one.
+ * purpose, or the `connection`'s own until `endsAt`. `missing`: those for `purposes` fail until a person enters one.
  */
 export const RunnerAccess = Schema.Union([
-  Schema.Struct({ state: Schema.Literals(['made', 'entered', 'missing']) }),
+  Schema.Struct({ state: Schema.Literals(['made', 'entered']) }),
+  Schema.Struct({ state: Schema.Literal('missing'), purposes: Schema.Array(ForgeAccessPurpose) }),
   Schema.Struct({ state: Schema.Literal('connection'), endsAt: Timestamp })
 ])
 

@@ -3,6 +3,7 @@ import {
   type ForgeAccessPurpose,
   gitlabPermissionLabels,
   gitlabTokenReadsItself,
+  gitlabTransferPermissions,
   type RepoTokenPurpose
 } from '@kitman/core'
 import { parseDate, toDate } from '@kitman/core/time'
@@ -14,8 +15,6 @@ import { tokenRequestFailure } from './errors'
 
 /** The first GitLab whose fine-grained tokens reach git transfers. */
 const firstVersion = { major: 19, minor: 2 }
-
-const permissions = { fetch: 'download_code', push: 'push_code' } as const satisfies Record<ForgeAccessPurpose, string>
 
 const dayMs = 86_400_000
 
@@ -149,7 +148,7 @@ export const gitlabProjectTokens = (provider: ForgeProvider) => {
     make: ({ name, repository, purposes, expiresOn }: ProjectTokenInput) =>
       Effect.gen(function* () {
         const project = yield* projectOf(repository)
-        const asked = purposes.map(purpose => permissions[purpose])
+        const asked = purposes.map(purpose => gitlabTransferPermissions[purpose])
 
         const made = yield* read(MadeToken, 'GitLab token request', () =>
           provider.request<unknown>('POST', '/user/personal_access_tokens', {

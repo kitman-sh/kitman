@@ -107,7 +107,7 @@ kitman repo token remove platform/api --purpose fetch
 
 Older than 19.2, use a project access token with `read_repository` to fetch or `write_repository` to push. From 19.2, use a fine-grained personal access token with Code: Download to fetch or Code: Push to push, and with Personal Access Token: Read, so Kitman can check it.
 
-In the web, **Settings → Forges** lists under each GitLab connection how Runners reach its repositories, those without a token first. There a Workspace owner or admin enters, replaces or removes a token, and the dialog names the permissions to choose and opens the GitLab page that makes it.
+In the web, **Settings → Forges** lists under each GitLab connection how Runners reach its repositories, those without a token first. There whoever may bind the repository enters, replaces or removes a token, and the dialog names the permissions to choose and opens the GitLab page that makes it.
 
 Give Kitman a push credential for a container registry as a Registry Connection, for a Team with `--team` or else for the Workspace. The credential comes from stdin, and nobody can read it back. A Team's takes a member of the Team or a Workspace owner or admin; the Workspace's takes an owner or admin. Adding the name again replaces it:
 

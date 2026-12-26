@@ -19,7 +19,13 @@ const purposes = computed(() => (props.replaces === undefined ? props.row.entera
 
 const chosen = ref<RepoTokenPurpose>()
 
-const purpose = computed(() => chosen.value ?? purposes.value[0] ?? 'fetch')
+const missing = computed(() => {
+  const { access } = props.row
+
+  return access?.state === 'missing' ? purposes.value.find(value => access.purposes.some(of => of === value)) : undefined
+})
+
+const purpose = computed(() => chosen.value ?? missing.value ?? purposes.value[0] ?? 'fetch')
 
 const token = ref('')
 

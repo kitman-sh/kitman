@@ -288,7 +288,7 @@ const gitlabRepositories = computed(() => {
   const connections = forgeConnections.data.value ?? [];
 
   return new Map(
-    connections.map((connection) => [connection.id, repositoriesOf(connection, connections, repoBindings.data.value ?? [])]),
+    connections.map((connection) => [connection.id, repositoriesOf(connection, connections, repoBindings.data.value)]),
   );
 });
 
@@ -877,11 +877,11 @@ async function submitAction() {
                         <UButton v-else label="Connect" size="sm" variant="soft" icon="i-lucide-plug-zap" @click="openAction('forge', $event)" />
                       </div>
                       <SettingsGitlabRunnerAccess
-                        v-if="row.connection && gitlabRepositories.get(row.connection.id)?.length"
+                        v-if="row.connection && gitlabRepositories.get(row.connection.id)?.length !== 0"
                         :workspace-id="selectedWorkspaceId"
                         :connection="row.connection"
-                        :bindings="gitlabRepositories.get(row.connection.id) ?? []"
-                        :can-change="workspaceAdmin"
+                        :bindings="gitlabRepositories.get(row.connection.id)"
+                        :bindings-failed="repoBindings.isError.value"
                         @changed="repoBindings.refetch()"
                       />
                     </li>

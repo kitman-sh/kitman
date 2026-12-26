@@ -12,29 +12,28 @@ export interface EnteredToken extends RepoTokenSummary {
   readonly ended: boolean
 }
 
-/** A GitLab repository with how Runners reach it, as Settings lists it. */
 export interface RepositoryAccess {
   readonly binding: RepoBinding
   readonly repository: string
-  /** Absent until Kitman has read the GitLab's version. */
+  /** Absent until Kitman has read the GitLab's version, and while no connection to it works. */
   readonly access: RunnerAccess | undefined
   /** Absent when they could not be read. */
   readonly tokens: readonly EnteredToken[] | undefined
   /** The purposes that take a token here and have none that still works. */
   readonly enterable: readonly RepoTokenPurpose[]
-  /** The one transfer that lacks a token while the other has one. */
-  readonly missingFor: 'fetch' | 'push' | undefined
+  readonly replaceable: readonly RepoTokenPurpose[]
 }
-
-const transfers = ['fetch', 'push'] as const
 
 const sameHost = (one: string, other: string) => one.toLowerCase() === other.toLowerCase()
 
-/** The active repositories Runners reach through `connection`: a repository takes the first made one at its host. */
+/**
+ * The active repositories Runners reach through `connection`: a repository takes the first made one at its host.
+ * Undefined when that is `connection` and `bindings` is not read.
+ */
 export const repositoriesOf = (
   connection: ForgeConnection,
   connections: readonly ForgeConnection[],
-  bindings: readonly RepoBinding[]
+  bindings: readonly RepoBinding[] | undefined
 ) => {
   const [first] = connections
     .filter(
@@ -48,18 +47,18 @@ export const repositoriesOf = (
     )
 
   return first?.id === connection.id
-    ? bindings.filter(
+    ? bindings?.filter(
         binding =>
           binding.provider === 'gitlab' && binding.status === 'active' && sameHost(binding.host, connection.host)
       )
     : []
 }
 
-/** What a token may be entered for: a GitLab that makes no fine-grained tokens limits none to what an agent may do. */
-const purposesAt = (fineGrained: boolean | undefined) =>
-  fineGrained === undefined
+/** What the API takes a token for: a GitLab that makes no fine-grained tokens limits none to what an agent may do. */
+const purposesAt = ({ status, makesRunnerTokens }: ForgeConnection) =>
+  status !== 'connected' || makesRunnerTokens === undefined
     ? []
-    : RepoTokenPurposes.filter(purpose => fineGrained || enteredTokenNeeds[purpose].scope !== undefined)
+    : RepoTokenPurposes.filter(purpose => makesRunnerTokens || enteredTokenNeeds[purpose].scope !== undefined)
 
 /** When what Runners use ends: at once where it is missing, never where nothing says so. */
 const endOf = ({ access, tokens }: RepositoryAccess) => {
@@ -82,11 +81,11 @@ const byEnd = (one: RepositoryAccess, other: RepositoryAccess) => {
   return first === second ? one.repository.localeCompare(other.repository) : first < second ? -1 : 1
 }
 
-/** The repositories with what Runners use for each, those that lack a token first, then those whose access ends soonest. */
+/** Those that lack a token first, then those whose access ends soonest. */
 export const repositoryAccessRows = (
   bindings: readonly RepoBinding[],
   tokensOf: ReadonlyMap<string, readonly RepoTokenSummary[] | undefined>,
-  fineGrained: boolean | undefined,
+  connection: ForgeConnection,
   now: number
 ): readonly RepositoryAccess[] =>
   bindings
@@ -98,15 +97,15 @@ export const repositoryAccessRows = (
       const works = (purpose: RepoTokenPurpose) =>
         tokens?.some(token => token.purpose === purpose && !token.ended) === true
 
-      const without = transfers.filter(purpose => !works(purpose))
+      const purposes = purposesAt(connection)
 
       return {
         binding,
         repository: `${binding.owner}/${binding.name}`,
         access: binding.runnerAccess,
         tokens,
-        enterable: purposesAt(fineGrained).filter(purpose => !works(purpose)),
-        missingFor: without.length === 1 ? without[0] : undefined
+        enterable: purposes.filter(purpose => !works(purpose)),
+        replaceable: purposes.filter(works)
       }
     })
     .toSorted(byEnd)
@@ -124,7 +123,6 @@ interface TokenInstructions {
   readonly page: string
 }
 
-/** How a person makes the token at GitLab for one project and purpose, as Kitman checks it. */
 export const tokenInstructions = (
   connection: ForgeConnection,
   binding: RepoBinding,
@@ -147,7 +145,6 @@ export const tokenInstructions = (
   }
 }
 
-/** What stops working once the entered token is removed. */
 export const removalConsequence = (
   { repository, access }: Pick<RepositoryAccess, 'repository' | 'access'>,
   token: EnteredToken,
@@ -164,6 +161,8 @@ export const removalConsequence = (
 
   if (access?.state === 'connection')
     return `Runners use the connection's own token until ${formatKitmanDate(access.endsAt, 'date')}. After that they can no longer ${transfer}.`
+
+  if (access?.state === 'missing') return `Runners can no longer ${transfer}.`
 
   return `Runners can no longer ${transfer}, unless the connection's own token still stands in.`
 }

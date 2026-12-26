@@ -36,7 +36,7 @@ const binding = (id: string, over: Partial<RepoBinding> = {}): RepoBinding => ({
 })
 
 const listed = (of: ForgeConnection, connections: readonly ForgeConnection[], bindings: readonly RepoBinding[]) =>
-  repositoriesOf(of, connections, bindings).map(item => item.id)
+  repositoriesOf(of, connections, bindings)?.map(item => item.id)
 
 test('lists the active GitLab repositories at the host of a connection', () => {
   const only = connection('fc-1', { host: 'GitLab.com' })
@@ -65,6 +65,13 @@ test('lists a repository once, under the connection its Runners use', () => {
   expect(all.map(item => listed(item, all, [binding('api')]))).toEqual([[], ['api'], [], []])
 })
 
+test('leaves the repositories unread only under the connection their Runners use', () => {
+  const [first, second] = [connection('fc-1'), connection('fc-2')]
+
+  expect(repositoriesOf(first, [first, second], undefined)).toBeUndefined()
+  expect(repositoriesOf(second, [first, second], undefined)).toEqual([])
+})
+
 test('says what removing a token stops', () => {
   const token = {
     purpose: 'push',
@@ -80,6 +87,9 @@ test('says what removing a token stops', () => {
   )
   expect(removalConsequence(row, token, false)).toBe(
     "Runners can no longer push to acme/api until someone enters another, unless the connection's own token still stands in."
+  )
+  expect(removalConsequence({ ...row, access: { state: 'missing', purposes: ['fetch'] } }, token, false)).toBe(
+    'Runners can no longer push to acme/api until someone enters another.'
   )
   expect(
     removalConsequence(

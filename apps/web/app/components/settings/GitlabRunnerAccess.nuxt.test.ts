@@ -51,10 +51,12 @@ const token = (purpose: RepoTokenSummary['purpose'], endsAt?: string): RepoToken
 })
 
 type Mounted = {
-  readonly bindings: readonly RepoBinding[]
+  readonly bindings: readonly RepoBinding[] | undefined
+  readonly bindingsFailed?: boolean
   readonly tokens?: Readonly<Record<string, readonly RepoTokenSummary[]>>
   readonly over?: Partial<ForgeConnection>
-  readonly canChange?: boolean
+  /** The API lists a repository's tokens only to whoever may change them. */
+  readonly mayChange?: boolean
   /** How the API answers a change; it takes every one when left out. */
   readonly answerChange?: () => Response | Promise<Response>
 }
@@ -67,7 +69,14 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-const mountAccess = async ({ bindings, tokens = {}, over, canChange = true, answerChange }: Mounted) => {
+const mountAccess = async ({
+  bindings,
+  bindingsFailed = false,
+  tokens = {},
+  over,
+  mayChange = true,
+  answerChange
+}: Mounted) => {
   const changes: { readonly request: string; readonly body?: unknown }[] = []
 
   const fetchFake = (input: RequestInfo | URL, init?: RequestInit) => {
@@ -96,6 +105,9 @@ const mountAccess = async ({ bindings, tokens = {}, over, canChange = true, answ
 
     const id = /^\/repo-bindings\/([^/]+)\/tokens$/u.exec(path)?.[1]
 
+    if (id !== undefined && !mayChange)
+      return Promise.resolve(Response.json({ error: 'forbidden', message: 'Not a member' }, { status: 403 }))
+
     return Promise.resolve(Response.json({ items: id === undefined ? [] : (tokens[id] ?? []) }))
   }
 
@@ -104,14 +116,14 @@ const mountAccess = async ({ bindings, tokens = {}, over, canChange = true, answ
   })
 
   const wrapper = await mountSuspended(GitlabRunnerAccess, {
-    props: { workspaceId: 'ws-1', connection: connection(over), bindings, canChange },
+    props: { workspaceId: 'ws-1', connection: connection(over), bindings, bindingsFailed },
     attachTo: document.body,
     // SAFETY: an InjectionKey is the symbol Vue provides the value under.
     global: { provide: { [registryKey as symbol]: registry } }
   })
 
   mounted = wrapper
-  await vi.waitFor(() => expect(wrapper.find('ul').exists()).toBe(true))
+  await vi.waitFor(() => expect(wrapper.find('ul').exists()).toBe(bindings !== undefined))
   await flushPromises()
 
   return { wrapper, changes }
@@ -121,6 +133,16 @@ const words = (text: string | null | undefined) => (text ?? '').replace(/\s+/gu,
 
 const rowsOf = (wrapper: VueWrapper) =>
   wrapper.findAll('ul[aria-label="Runner access at gitlab.example.com"] > li').map(row => words(row.text()))
+
+const waysOf = (wrapper: VueWrapper) =>
+  wrapper.findAll('ul[aria-label="Runner access at gitlab.example.com"] > li').map(row => {
+    const read = document.createElement('div')
+    read.innerHTML = row.html()
+
+    for (const button of read.querySelectorAll('button')) button.remove()
+
+    return words(read.textContent)
+  })
 
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')
 
@@ -158,15 +180,14 @@ test('shows each way Runners reach a repository, the missing and soonest ending 
       repository('made', { state: 'made' }),
       repository('entered', { state: 'entered' }),
       repository('connection', { state: 'connection', endsAt: soon }),
-      repository('missing', { state: 'missing' })
+      repository('missing', { state: 'missing', purposes: ['fetch', 'push'] })
     ],
-    tokens: { 'repo-entered': [token('fetch', later), token('push')] },
-    canChange: false
+    tokens: { 'repo-entered': [token('fetch', later), token('push')] }
   })
 
   await vi.waitFor(() => expect(wrapper.text()).toContain('Ada'))
 
-  expect(rowsOf(wrapper)).toEqual([
+  expect(waysOf(wrapper)).toEqual([
     'acme/tools/missing Token missing',
     `acme/tools/connection Uses the connection's own token until ${formatKitmanDate(soon, 'date')}`,
     `acme/tools/entered Token entered by Ada for fetch, ends ${formatKitmanDate(later, 'date')} Token entered by Ada for push, with no end`,
@@ -178,7 +199,7 @@ test('names the transfer that lacks a token, and a token that has ended', async 
   const ended = inDays(-3)
 
   const { wrapper } = await mountAccess({
-    bindings: [repository('api', { state: 'missing' })],
+    bindings: [repository('api', { state: 'missing', purposes: ['push'] })],
     tokens: { 'repo-api': [token('fetch', inDays(9)), token('push', ended)] }
   })
 
@@ -194,7 +215,7 @@ test('sends an entered token once and leaves its field empty', async () => {
   let answer = (_response: Response) => {}
 
   const { wrapper, changes } = await mountAccess({
-    bindings: [repository('api', { state: 'missing' })],
+    bindings: [repository('api', { state: 'missing', purposes: ['fetch', 'push'] })],
     answerChange: () => new Promise(resolve => (answer = resolve))
   })
 
@@ -220,7 +241,7 @@ test('shows why Kitman refused a token and keeps the dialog open', async () => {
   const reason = 'This token lacks read_repository. A token to fetch needs that scope'
 
   const { wrapper } = await mountAccess({
-    bindings: [repository('api', { state: 'missing' })],
+    bindings: [repository('api', { state: 'missing', purposes: ['fetch', 'push'] })],
     answerChange: () => Response.json({ error: 'bad_request', message: reason }, { status: 400 })
   })
 
@@ -234,21 +255,22 @@ test('shows why Kitman refused a token and keeps the dialog open', async () => {
 test('shows a person who may not change them every repository and no button', async () => {
   const { wrapper } = await mountAccess({
     bindings: [
-      repository('missing', { state: 'missing' }),
+      repository('missing', { state: 'missing', purposes: ['fetch', 'push'] }),
       repository('entered', { state: 'entered' }),
       repository('made', { state: 'made' })
     ],
     tokens: { 'repo-entered': [token('fetch'), token('push')] },
-    canChange: false
+    mayChange: false
   })
 
   expect(rowsOf(wrapper)).toHaveLength(3)
   expect(wrapper.findAll('button')).toEqual([])
-  expect(wrapper.text()).toContain('Only Workspace owners and admins enter tokens.')
 })
 
 test('names a project access token and its scope on an older GitLab, which takes none for agents', async () => {
-  const { wrapper } = await mountAccess({ bindings: [repository('api', { state: 'missing' })] })
+  const { wrapper } = await mountAccess({
+    bindings: [repository('api', { state: 'missing', purposes: ['fetch', 'push'] })]
+  })
 
   await openDialog(wrapper, 'Enter token for acme/tools/api')
 
@@ -344,4 +366,45 @@ test('offers no token to enter until Kitman has read the version of the GitLab',
   expect(rowsOf(wrapper)[0]).toContain('Not known yet')
   expect(wrapper.text()).toContain("Kitman has not read this GitLab's version yet")
   expect(wrapper.findAll('button')).toEqual([])
+})
+
+test('chooses the transfer whose token GitLab refused to make', async () => {
+  const { wrapper } = await mountAccess({
+    bindings: [repository('api', { state: 'missing', purposes: ['push'] })],
+    over: { makesRunnerTokens: true }
+  })
+
+  expect(rowsOf(wrapper)[0]).toContain('Token missing for push')
+
+  await openDialog(wrapper, 'Enter token for acme/tools/api')
+
+  expect(dialog()?.textContent).toContain('Enter the push token of acme/tools/api')
+  expect(permissions()[0]).toBe('Code: Push (push_code)')
+})
+
+test('takes no token while the connection does not work, and still removes one', async () => {
+  const { wrapper } = await mountAccess({
+    bindings: [repository('api')],
+    tokens: { 'repo-api': [token('fetch')] },
+    over: { status: 'degraded' }
+  })
+
+  expect(wrapper.text()).toContain('Reconnect it to see how Runners reach a repository and to enter a token')
+  expect(wrapper.findAll('button').map(button => button.attributes('aria-label'))).toEqual([
+    'Remove the fetch token of acme/tools/api'
+  ])
+})
+
+test('says when the repositories could not be read', async () => {
+  const { wrapper } = await mountAccess({ bindings: undefined, bindingsFailed: true })
+
+  expect(wrapper.get('[role="alert"]').text()).toContain('Repositories unavailable')
+  expect(wrapper.find('[role="status"]').exists()).toBe(false)
+})
+
+test('shows that the repositories are being read', async () => {
+  const { wrapper } = await mountAccess({ bindings: undefined })
+
+  expect(wrapper.find('[role="status"]').exists()).toBe(true)
+  expect(wrapper.text()).not.toContain('Repositories unavailable')
 })
