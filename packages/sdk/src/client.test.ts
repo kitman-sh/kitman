@@ -332,6 +332,26 @@ describe('KitmanClient', () => {
           method: 'DELETE'
         },
         {
+          name: 'setSecret',
+          call: client =>
+            client.setSecret('ws_1', 'NPM_TOKEN', {
+              value: 'npm_secret',
+              deployTarget: { repoBindingId: 'repo-1', target: 'npm' }
+            }),
+          response: { name: 'NPM_TOKEN' },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/secrets/NPM_TOKEN',
+          method: 'PUT',
+          body: { value: 'npm_secret', deployTarget: { repoBindingId: 'repo-1', target: 'npm' } }
+        },
+        {
+          name: 'deleteSecret',
+          call: client =>
+            client.deleteSecret('ws_1', 'NPM_TOKEN', { deployTarget: { repoBindingId: 'repo-1', target: 'npm' } }),
+          response: { removed: 'NPM_TOKEN' },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/secrets/NPM_TOKEN?repoBindingId=repo-1&deployTarget=npm',
+          method: 'DELETE'
+        },
+        {
           name: 'listNetworkHosts',
           call: client => client.listNetworkHosts('ws_1', { teamId: 'team-1' }),
           response: { items: [] },
@@ -339,12 +359,20 @@ describe('KitmanClient', () => {
           method: 'GET'
         },
         {
+          name: 'listNetworkHosts for a repository, which the types refuse',
+          // @ts-expect-error A repository names its hosts in its kitman.config.ts.
+          call: client => client.listNetworkHosts('ws_1', { repoBindingId: 'repo-1' }),
+          response: { items: [] },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/network-hosts',
+          method: 'GET'
+        },
+        {
           name: 'addNetworkHost',
-          call: client => client.addNetworkHost('ws_1', '*.rune.dev', { repoBindingId: 'repo-1' }),
+          call: client => client.addNetworkHost('ws_1', '*.rune.dev', { teamId: 'team-1' }),
           response: { host: '*.rune.dev' },
           url: 'https://api.kitman.test/v1/workspaces/ws_1/network-hosts/*.rune.dev',
           method: 'PUT',
-          body: { repoBindingId: 'repo-1' }
+          body: { teamId: 'team-1' }
         },
         {
           name: 'removeNetworkHost',
@@ -354,12 +382,111 @@ describe('KitmanClient', () => {
           method: 'DELETE'
         },
         {
+          name: 'listNetworkHosts for a Run',
+          call: client => client.listNetworkHosts('ws_1', { runId: 'run-1' }),
+          response: { items: [] },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/network-hosts?runId=run-1',
+          method: 'GET'
+        },
+        {
+          name: 'addNetworkHost',
+          call: client => client.addNetworkHost('ws_1', 'evil.example', { level: 'workspace', effect: 'block' }),
+          response: { host: 'evil.example' },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/network-hosts/evil.example',
+          method: 'PUT',
+          body: { level: 'workspace', effect: 'block' }
+        },
+        {
+          name: 'removeNetworkHost',
+          call: client => client.removeNetworkHost('ws_1', 'evil.example', { level: 'workspace', effect: 'block' }),
+          response: { removed: 'evil.example' },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/network-hosts/evil.example?level=workspace&effect=block',
+          method: 'DELETE'
+        },
+        {
+          name: 'listPolicies',
+          call: client => client.listPolicies('ws_1', { runId: 'run-1' }),
+          response: { items: [] },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/policies?runId=run-1',
+          method: 'GET'
+        },
+        {
+          name: 'blockPolicy',
+          call: client => client.blockPolicy('ws_1', 'webSearch', { teamId: 'team-1' }),
+          response: { policy: 'webSearch', level: 'team' },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/policies/webSearch',
+          method: 'PUT',
+          body: { teamId: 'team-1' }
+        },
+        {
+          name: 'unblockPolicy',
+          call: client => client.unblockPolicy('ws_1', 'webSearch', { level: 'workspace' }),
+          response: { unblocked: 'webSearch' },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/policies/webSearch?level=workspace',
+          method: 'DELETE'
+        },
+        {
+          name: 'listRegistryConnections',
+          call: client => client.listRegistryConnections('ws_1', { teamId: 'team-1' }),
+          response: { items: [] },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/registry-connections?teamId=team-1',
+          method: 'GET'
+        },
+        {
+          name: 'addRegistryConnection',
+          call: client =>
+            client.addRegistryConnection('ws_1', 'images', {
+              host: 'registry.gitlab.com',
+              pathPrefix: 'acme/app',
+              username: 'deployer',
+              credential: 'gldt-credential'
+            }),
+          response: { name: 'images' },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/registry-connections/images',
+          method: 'PUT',
+          body: {
+            host: 'registry.gitlab.com',
+            pathPrefix: 'acme/app',
+            username: 'deployer',
+            credential: 'gldt-credential'
+          }
+        },
+        {
+          name: 'removeRegistryConnection',
+          call: client => client.removeRegistryConnection('ws_1', 'images', { teamId: 'team-1' }),
+          response: { removed: 'images' },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/registry-connections/images?teamId=team-1',
+          method: 'DELETE'
+        },
+        {
           name: 'moveSecret',
           call: client => client.moveSecret('ws_1', 'GRAFANA_TOKEN', { team: null }, { teamId: 'team-1' }),
           response: { kind: 'secret', id: 'secret-1', team: null },
           url: 'https://api.kitman.test/v1/workspaces/ws_1/secrets/GRAFANA_TOKEN/owner?teamId=team-1',
           method: 'PATCH',
           body: { team: null }
+        },
+        {
+          name: 'listRepoTokens',
+          call: client => client.listRepoTokens('ws_1', 'repo-1'),
+          response: { items: [] },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/repo-bindings/repo-1/tokens',
+          method: 'GET'
+        },
+        {
+          name: 'setRepoToken',
+          call: client => client.setRepoToken('ws_1', 'repo-1', 'push', { token: 'glpat-entered' }),
+          response: { purpose: 'push', enteredByUserId: 'user-1', enteredAt: '2026-12-25T00:00:00.000Z' },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/repo-bindings/repo-1/tokens/push',
+          method: 'PUT',
+          body: { token: 'glpat-entered' }
+        },
+        {
+          name: 'removeRepoToken',
+          call: client => client.removeRepoToken('ws_1', 'repo-1', 'fetch'),
+          response: { removed: 'fetch' },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/repo-bindings/repo-1/tokens/fetch',
+          method: 'DELETE'
         },
         {
           name: 'moveRepoBinding',
@@ -1149,35 +1276,6 @@ describe('KitmanClient', () => {
     })
   )
 
-  it.effect("approves a check under the check's name", () =>
-    Effect.gen(function* () {
-      const requests: RecordedRequest[] = []
-
-      const fetchImpl = testFetch(request =>
-        Effect.map(recordRequest(request), recorded => {
-          requests.push(recorded)
-
-          return Response.json({ name: 'deploy', command: 'bun run deploy', approvedBy: 'user-1' })
-        })
-      )
-
-      const client = new KitmanClient({ baseUrl: 'https://api.kitman.test', fetch: fetchImpl })
-
-      yield* Effect.promise(() =>
-        client.approveVerification('workspace-1', 'binding-1', {
-          name: 'deploy',
-          command: 'bun run deploy',
-          workingDirectory: 'apps/api'
-        })
-      )
-
-      expect(requests.map(request => `${request.method} ${request.url}`)).toEqual([
-        'PUT https://api.kitman.test/v1/workspaces/workspace-1/repo-bindings/binding-1/verifications/deploy'
-      ])
-      expect(yield* jsonBody(requests[0]?.body)).toEqual({ command: 'bun run deploy', workingDirectory: 'apps/api' })
-    })
-  )
-
   it.effect('normalizes trailing-slash base URLs', () =>
     Effect.gen(function* () {
       const requests: RecordedRequest[] = []
@@ -1250,7 +1348,7 @@ describe('KitmanClient', () => {
         scopeId: 'team-1',
         content: 'Use team vocabulary.'
       })
-    ).toEqualTypeOf<Promise<Memory>>()
+    ).toEqualTypeOf<Promise<Memory | { readonly status: 'already_proposed' }>>()
     expectTypeOf(client.approveMemory('memory-1')).toEqualTypeOf<Promise<{ readonly memory: Memory }>>()
   })
 

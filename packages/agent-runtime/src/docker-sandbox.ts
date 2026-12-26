@@ -8,7 +8,9 @@ import * as FileSystem from 'effect/FileSystem'
 import { ChildProcessSpawner } from 'effect/process'
 import { runCommand, runProcess, type CpuTime, type OutputSink, type ProcessResult, type StallWatch } from './command'
 import { dockerContainerCpuTime } from './check-stall'
+import { runnerAddresses } from './docker-secret-proxy'
 import { helperScriptPath } from './helper-scripts'
+import { egressProxyArguments } from './egress-proxy'
 import { cpuSharesArgs } from './resource-budget'
 import { type CgroupParent, cgroupParentArgs } from './runner-slice'
 import { srtCacheEnvironment } from './srt-sandbox'
@@ -59,8 +61,11 @@ export type ContainerRun = {
 }
 
 /** Starts and removes the containers and networks around agent StepAttempts. */
+/** A network with no route out, on which the host has no address either: an internal one still gives it the gateway's. */
+export const internalNetworkArgs = ['--internal', '--opt', 'com.docker.network.bridge.inhibit_ipv4=true'] as const
+
 export interface ContainerRunner {
-  /** A network with no route out. */
+  /** A network that reaches neither the outside nor the host. */
   readonly createInternalNetwork: (input: {
     readonly name: string
     readonly labels: readonly ContainerLabel[]
@@ -108,7 +113,7 @@ export const dockerContainerRunnerIn = (options: { readonly cgroupParent?: Cgrou
 
     return {
       createInternalNetwork: input =>
-        Effect.asVoid(docker(['network', 'create', '--internal', ...labelArgs(input.labels), input.name])),
+        Effect.asVoid(docker(['network', 'create', ...internalNetworkArgs, ...labelArgs(input.labels), input.name])),
       run: input =>
         Effect.flatMap(options.cgroupParent ?? Effect.undefined, cgroupParent =>
           docker(
@@ -197,7 +202,10 @@ export const dockerHome = (configDir: string) => `${configDir}/home`
 
 const dockerName = (id: string) => id.replaceAll(/[^a-zA-Z0-9_.-]/g, '-')
 
-/** A running container for the StepAttempt, removed with the scope; an allowlisted network leaves only through the egress proxy. */
+/**
+ * A running container for the StepAttempt, removed with the scope. It leaves its network only through the egress proxy,
+ * an open network too, which does not open the Runner's own machine.
+ */
 export const startDockerSandbox = (input: {
   readonly docker: DockerSandbox
   readonly runnerId: string
@@ -230,69 +238,80 @@ export const startDockerSandbox = (input: {
     const agent = `kitman-agent-${id}`
     const { secretProxy } = input
 
-    const network = input.policy.network === 'open' && secretProxy === undefined ? undefined : `kitman-agent-net-${id}`
+    const { blockedHosts, network: reached } = input.policy
+    const network = `kitman-agent-net-${id}`
 
     yield* Effect.acquireRelease(Effect.void, () => containers.removeLabelled([StepAttemptLabel, input.attemptId]))
 
-    if (network !== undefined) {
-      const proxy = `kitman-egress-${id}`
+    const proxy = `kitman-egress-${id}`
 
-      const script = {
-        source: yield* helperScriptPath('egress-proxy.ts'),
-        target: '/kitman/egress-proxy.ts',
-        readOnly: true
-      }
-
-      yield* containers.createInternalNetwork({ name: network, labels })
-
-      const image = input.docker.proxyImage ?? EgressProxyImage
-
-      if (secretProxy === undefined) {
-        yield* containers.run({
-          name: proxy,
-          image,
-          labels,
-          mounts: [script],
-          env: {},
-          command: ['bun', script.target, input.policy.network === 'open' ? '' : input.policy.network.hosts.join(',')]
-        })
-        yield* containers.connect({ network, container: proxy, alias: 'kitman-egress' })
-      } else {
-        // On the internal network alone: only this attempt's containers reach the proxy that holds its Secrets.
-        yield* containers.run({
-          name: proxy,
-          image,
-          labels,
-          network,
-          alias: 'kitman-egress',
-          mounts: [script, { source: secretProxy.socket, target: relayedSocket }],
-          env: {},
-          command: ['bun', script.target, '--relay', relayedSocket]
-        })
-
-        const probe = yield* containers.exec({
-          container: proxy,
-          workdir: '/',
-          env: {},
-          command: ['bun', script.target, '--probe', relayedSocket],
-          timeout: '1 minute'
-        })
-
-        if (probe.exitCode !== 0) return yield* new SecretProxyUnreachable({ output: probe.output })
-      }
-
-      for (const service of input.services ?? [])
-        yield* Effect.acquireRelease(containers.connect({ network, ...service }), () =>
-          containers.disconnect({ network, container: service.container })
-        )
+    const script = {
+      source: yield* helperScriptPath('egress-proxy.ts'),
+      target: '/kitman/egress-proxy.ts',
+      readOnly: true
     }
+
+    yield* containers.createInternalNetwork({ name: network, labels })
+
+    const image = input.docker.proxyImage ?? EgressProxyImage
+
+    if (secretProxy === undefined) {
+      yield* containers.run({
+        name: proxy,
+        image,
+        labels,
+        mounts: [script],
+        env: {},
+        command: [
+          'bun',
+          script.target,
+          ...egressProxyArguments(
+            reached === 'open'
+              ? {
+                  hosts: reached,
+                  blocked: blockedHosts,
+                  runner: { addresses: runnerAddresses(), except: input.policy.runnerHosts ?? [] }
+                }
+              : { hosts: reached.hosts, blocked: blockedHosts }
+          )
+        ]
+      })
+      yield* containers.connect({ network, container: proxy, alias: 'kitman-egress' })
+    } else {
+      // On the internal network alone: only this attempt's containers reach the proxy that holds its Secrets.
+      yield* containers.run({
+        name: proxy,
+        image,
+        labels,
+        network,
+        alias: 'kitman-egress',
+        mounts: [script, { source: secretProxy.socket, target: relayedSocket }],
+        env: {},
+        command: ['bun', script.target, '--relay', relayedSocket]
+      })
+
+      const probe = yield* containers.exec({
+        container: proxy,
+        workdir: '/',
+        env: {},
+        command: ['bun', script.target, '--probe', relayedSocket],
+        timeout: '1 minute'
+      })
+
+      if (probe.exitCode !== 0) return yield* new SecretProxyUnreachable({ output: probe.output })
+    }
+
+    for (const service of input.services ?? [])
+      yield* Effect.acquireRelease(containers.connect({ network, ...service }), () =>
+        containers.disconnect({ network, container: service.container })
+      )
 
     yield* containers.run({
       name: agent,
       image: input.docker.image,
       labels,
       ...(input.pool === undefined ? undefined : { pool: input.pool }),
-      ...(network === undefined ? undefined : { network }),
+      network,
       ...(input.docker.user === undefined ? undefined : { user: input.docker.user }),
       mounts: [
         ...input.policy.writablePaths.map(writable => ({ source: writable, target: writable })),
@@ -308,16 +327,12 @@ export const startDockerSandbox = (input: {
       env: {
         HOME: dockerHome(input.configDir),
         ...srtCacheEnvironment(`${input.configDir}/cache`),
-        ...(network === undefined
-          ? undefined
-          : {
-              HTTPS_PROXY: egressProxyAddress,
-              HTTP_PROXY: egressProxyAddress,
-              https_proxy: egressProxyAddress,
-              http_proxy: egressProxyAddress,
-              NO_PROXY: 'localhost,127.0.0.1',
-              no_proxy: 'localhost,127.0.0.1'
-            }),
+        HTTPS_PROXY: egressProxyAddress,
+        HTTP_PROXY: egressProxyAddress,
+        https_proxy: egressProxyAddress,
+        http_proxy: egressProxyAddress,
+        NO_PROXY: 'localhost,127.0.0.1',
+        no_proxy: 'localhost,127.0.0.1',
         ...(secretProxy === undefined ? undefined : Object.fromEntries(CA_TRUST_VARS.map(name => [name, trustBundle])))
       },
       command: ['sleep', 'infinity']

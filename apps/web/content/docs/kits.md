@@ -56,7 +56,7 @@ export class ChecksFailed extends Schema.TaggedError<ChecksFailed>()('ChecksFail
   failed: Schema.Array(Schema.String)
 }) {}
 
-/** Runs the repository's approved checks at the Run's head. */
+/** Runs the repository's checks at the Run's head. */
 export const checked = step('checked', {
   payload: {},
   success: Passed,
@@ -135,10 +135,10 @@ A replacement takes the Step's payload and gives one of its results, so one of a
 
 ## Publishing to npm
 
-Add `kitman kit build` to `prepack` in the Kit's `package.json`:
+Add `kitman kit build` to `prepack` in the Kit's `package.json`, and a `version`. A Kit that `kitman init --kit` made also has `"private": true`, which npm refuses to publish: take it out.
 
 ```json
-{ "scripts": { "prepack": "kitman kit build" } }
+{ "version": "1.0.0", "scripts": { "prepack": "kitman kit build" } }
 ```
 
 `kitman kit build` writes the bundle, setup archives and declarations into `dist/kit` and names them in `package.json`'s `kitman` field, so `npm publish` ships the built Kit. There is no Kitman publish command. A package published without the build cannot be added.

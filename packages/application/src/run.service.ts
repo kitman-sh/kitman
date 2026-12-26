@@ -318,6 +318,7 @@ export function questionFromRow(row: typeof questions.$inferSelect): Question {
       : {
           split: row.splitJson
         }),
+    ...(row.deployFilesQuestionJson === null ? undefined : { deployFiles: row.deployFilesQuestionJson }),
     ...(row.humanOnly ? { humanOnly: true } : undefined),
     ...(row.refusedOperation === null ? undefined : { refusedOperation: row.refusedOperation }),
     responderPolicy: row.responderPolicyJson,
@@ -332,7 +333,8 @@ export function questionFromRow(row: typeof questions.$inferSelect): Question {
             recommendation: redactCredentials(row.pmRecommendation),
             reason: redactCredentials(row.pmReason),
             ...(row.askedByRunId === null ? undefined : { askedByRunId: row.askedByRunId }),
-            ...(row.handedOnByRunId === null ? undefined : { handedOnByRunId: row.handedOnByRunId })
+            ...(row.handedOnByRunId === null ? undefined : { handedOnByRunId: row.handedOnByRunId }),
+            ...(row.pmRatedMine === null ? undefined : { mine: row.pmRatedMine })
           }
         }),
     ...(row.pmTurn === null ? undefined : { pmTurn: row.pmTurn }),
@@ -352,6 +354,9 @@ export function questionFromRow(row: typeof questions.$inferSelect): Question {
         }
       : undefined),
     ...(row.approvesChangeRequestId === null ? undefined : { changeRequestId: row.approvesChangeRequestId }),
+    ...(row.confirmsFeedbackDraftId === null
+      ? undefined
+      : { feedbackConfirm: { draftId: row.confirmsFeedbackDraftId, payload: row.confirmsFeedbackPayload } }),
     status: row.status,
     ...(row.defaultValue === null ? undefined : { default: row.defaultValue }),
     ...(row.defaultAt === null ? undefined : { defaultAt: row.defaultAt.toISOString() }),

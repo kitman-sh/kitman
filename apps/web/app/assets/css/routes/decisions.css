@@ -26,9 +26,7 @@
 
 .kitman-decision-queue {
   overflow: hidden;
-  border: 1px solid var(--kitman-border);
   border-radius: 0.85rem;
-  background: var(--kitman-surface);
 }
 
 .kitman-decision-queue-heading {
@@ -72,8 +70,8 @@
 }
 
 .kitman-decision-queue-item.is-active {
-  background: color-mix(in srgb, var(--ui-primary) 9%, var(--kitman-surface));
-  box-shadow: inset 3px 0 0 var(--ui-primary);
+  border-radius: var(--kitman-radius-control);
+  background: var(--kitman-primary-soft);
 }
 
 .kitman-decision-queue-item strong {

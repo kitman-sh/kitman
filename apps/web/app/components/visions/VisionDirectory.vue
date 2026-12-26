@@ -40,11 +40,12 @@ const nameOf = (userId: string | undefined) =>
     />
     <UEmpty
       v-else-if="view.value.items.length === 0"
-      icon="i-lucide-flag"
       title="No Visions yet"
       :description="`A Vision groups ${missionCopy.plural} under one goal, so leadership can follow progress without opening a Task.`"
       :actions="[{ label: 'New vision', icon: 'i-lucide-plus', variant: 'soft', onClick: () => emit('create') }]"
-    />
+    >
+      <template #leading><CommonKitman class="kitman-empty-dog wag-slow blink" /></template>
+    </UEmpty>
     <template v-else>
       <UAlert
         v-if="view.state === 'stale'"

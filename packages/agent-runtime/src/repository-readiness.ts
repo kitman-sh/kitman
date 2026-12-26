@@ -1,5 +1,7 @@
+import * as ByteSize from 'effect/ByteSize'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
 import * as PlatformError from 'effect/PlatformError'
 import { ChildProcessSpawner } from 'effect/process'
@@ -39,6 +41,24 @@ const filesOnly = (files: ReadonlyMap<string, string>) => {
   const relative = (path: string) => path.slice(checkout.length + 1)
 
   const fs = FileSystem.makeNoop({
+    realPath: Effect.succeed,
+    stat: path =>
+      Effect.succeed({
+        type: files.has(relative(path)) ? 'File' : 'Directory',
+        mtime: Option.none(),
+        atime: Option.none(),
+        birthtime: Option.none(),
+        dev: 0n,
+        ino: Option.none(),
+        mode: 0o644,
+        nlink: Option.none(),
+        uid: Option.none(),
+        gid: Option.none(),
+        rdev: Option.none(),
+        size: ByteSize.zero,
+        blksize: Option.none(),
+        blocks: Option.none()
+      }),
     readFileString: path => {
       const text = files.get(relative(path))
 

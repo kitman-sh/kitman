@@ -44,4 +44,4 @@ Code should explain itself. For each comment the change adds or alters, check th
 
 ## Output
 
-Submit your Output with the Kitman MCP `submit_output` tool, in the shape the brief's Output schema gives. A test result you report is a claim; Kitman's evidence gate runs the approved verifications itself.
+Submit your Output with the Kitman MCP `submit_output` tool, in the shape the brief's Output schema gives. A test result you report is a claim; Kitman's evidence gate runs the repository's checks itself.

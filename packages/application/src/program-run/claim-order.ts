@@ -1,6 +1,6 @@
 import { claimRankOf, compareClaimOrder, type ClaimTurn, type RunnerCapability } from '@kitman/core/run-queue'
 import { currentDate } from '@kitman/core/time'
-import type { WorkUnitClaimInput } from '@kitman/core'
+import type { ProjectPlatform, WorkUnitClaimInput } from '@kitman/core'
 import type { ResourcePool } from '@kitman/core/resource-class'
 import { kitVersions, runs, runVerifications, stepAttempts, workUnits, type WorkUnitKind } from '@kitman/db'
 import { and, asc, eq, getTableName, inArray, isNotNull, isNull, like, lte, or, sql, type SQL } from 'drizzle-orm'
@@ -8,11 +8,20 @@ import * as Effect from 'effect/Effect'
 import { ApplicationError } from '../errors'
 import { judgementPrefix } from '../oversight'
 import { settleAgentStep, type Transaction } from '../program-journal'
-import { onlineRunnersIn, unrunnable, verificationNeed, verificationNeedColumns, type WorkNeed } from '../runner-fit'
+import {
+  agentStepCapabilities,
+  agentStepNeedColumns,
+  onlineRunnersIn,
+  unrunnable,
+  verificationNeed,
+  verificationNeedColumns,
+  type WorkNeed
+} from '../runner-fit'
 import { offeredFinishedJudgement, offeredStep, requireStepLease } from './agent-steps'
 import { offeredOrchestration } from './lifecycle'
 import { stepHarnesses } from './queue'
 import {
+  asksBesideSlots,
   claimOrderBy,
   claimOverdueRecorded,
   claimOverdueSince,
@@ -30,7 +39,7 @@ import {
   type StoreContext,
   type TeamReach
 } from './shared'
-import { offeredVerification } from './verifications'
+import { offeredVerification, readsBaseProfile } from './verifications'
 
 /** At most this many Work Units are recorded overdue at once, the earliest overdue first. */
 const overdueRecordBatch = 200
@@ -43,6 +52,8 @@ type Claimant = TeamReach & {
   readonly personalOwnerUserId?: string
   readonly harnesses: readonly string[]
   readonly defaultHarness?: string
+  /** Which of them start in `srt`, where the Runner reports it. */
+  readonly harnessesInSrt?: readonly string[]
   readonly sandboxBackends: readonly string[]
   /** The Runner benchmarks a measure. */
   readonly measures: boolean
@@ -54,12 +65,14 @@ type Claimant = TeamReach & {
   readonly readsVersions?: boolean
   /** The Runner compares revisions' histories. */
   readonly compares?: boolean
-  /** The Runner runs a repository's approved commands. */
+  /** The Runner runs a repository's commands. */
   readonly runsCommands?: boolean
   /** The Runner reads the Repository Profile at a Run's base branch head. */
   readonly readsProfiles?: boolean
   /** The Runner runs `exclusive` work alone. */
   readonly isolates?: boolean
+  /** The platforms whose projects the Runner runs; Linux alone when it reports none. */
+  readonly projectPlatforms?: readonly ProjectPlatform[]
   /** The Runner applies a merged change. */
   readonly appliesChanges?: boolean
   readonly now?: Date
@@ -70,12 +83,16 @@ export interface WorkWaitingOnRunner {
   readonly workUnitId: string
   readonly runId: string
   readonly step: string
+  /** The capability this Runner lacks. */
   readonly capability: RunnerCapability
   /** Why no online Runner can run it, naming the Runners that reach it. */
   readonly why: string
 }
 
-type VerificationCapability = Exclude<RunnerCapability, 'applyChange'>
+type VerificationCapability = Exclude<
+  RunnerCapability,
+  'applyChange' | 'deployBesideSlots' | 'deployFromRelease' | 'deploySecrets'
+>
 
 const VerificationCapabilities: readonly VerificationCapability[] = [
   'compare',
@@ -106,7 +123,7 @@ const needsCapability: Record<VerificationCapability, SQL | undefined> = {
   resolve: isNotNull(runVerifications.resolveJson),
   versions: isNotNull(runVerifications.versionsJson),
   command: isNotNull(runVerifications.commandJson),
-  profile: or(isNotNull(runVerifications.requestJson), isNotNull(runVerifications.commandJson)),
+  profile: readsBaseProfile,
   isolate: eq(workUnits.resourceClass, 'exclusive')
 }
 
@@ -143,7 +160,8 @@ export interface ClaimOrderStore {
    * comes first, whatever the kind, and a completed Run's Judgement after all that moves a Run forward. A lease the
    * claim already holds, from a retry, is the only kind: claiming anything else would take a second Work Unit for the
    * slot, and it comes back whatever pool it is in. With `heldOnly` there is no other. With `resolveOnly` the only work
-   * is a `resolveRevisions` Step. Claim by it with `claimInOrder`.
+   * is a `resolveRevisions` Step, and with `deployOnly` a deploy to a target that names the Runner. Claim by it with
+   * `claimInOrder`.
    */
   readonly claimOrder: (
     input: Claimant &
@@ -152,6 +170,8 @@ export interface ClaimOrderStore {
         readonly idempotencyKey: string
         readonly heldOnly?: boolean | undefined
         readonly resolveOnly?: boolean | undefined
+        readonly deployOnly?: boolean | undefined
+        readonly capacitySlot?: string | undefined
       }
   ) => Effect.Effect<ClaimOrder, Error>
   /**
@@ -234,7 +254,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
 
       const turn = yield* replicaClaimTurn(db, input.runnerReplicaId, input.pool)
 
-      if (input.resolveOnly === true)
+      if (asksBesideSlots(input))
         return { kinds: (yield* oldest(db, now, turn, offeredVerification(db, input, now))).map(head => head.kind) }
 
       const [[orchestration, step, verification], judgement] = yield* Effect.all([
@@ -300,7 +320,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
               .limit(20)
 
       const steps =
-        claimant.appliesChanges === true
+        claimant.appliesChanges === true && claimant.readsProfiles === true
           ? []
           : yield* db
               .select({
@@ -308,6 +328,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
                 step: stepAttempts.stepKey,
                 harnesses: stepHarnesses,
                 sandbox: sql<string | null>`${stepAttempts.launchJson}->>'sandbox'`,
+                ...agentStepNeedColumns,
                 requestedByUserId: runRequester
               })
               .from(workUnits)
@@ -316,21 +337,25 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
               .leftJoin(kitVersions, eq(kitVersions.id, runs.kitVersionId))
               .where(
                 and(
-                  offeredStep(db, { ...claimant, appliesChanges: true }, now),
-                  sql`${stepAttempts.launchJson}->'applyChange' IS NOT NULL`
+                  offeredStep(db, { ...claimant, appliesChanges: true, readsProfiles: true }, now),
+                  or(
+                    claimant.appliesChanges === true ? undefined : agentStepNeedColumns.appliesChange,
+                    claimant.readsProfiles === true ? undefined : agentStepNeedColumns.inRepository
+                  )
                 )
               )
               .orderBy(...claimOrderBy(now, 'overdue'))
               .limit(20)
 
       const waiting = [
-        ...steps.map(({ harnesses, sandbox, ...step }) => ({
+        ...steps.map(({ harnesses, sandbox, appliesChange, inRepository, stepPlatform, ...step }) => ({
           ...step,
           need: {
             kind: 'agent_step',
             harnesses: harnesses ?? [null],
             sandbox,
-            capability: 'applyChange'
+            capabilities: agentStepCapabilities({ appliesChange, inRepository }),
+            projectPlatform: stepPlatform
           } satisfies WorkNeed
         })),
         ...verifications.map(row => ({ ...row, need: verificationNeed(row) }))
@@ -345,21 +370,11 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
           work.need
         )
 
-        const onThisRunner = fit?.lacking.some(
-          runner => runner.runnerId === claimant.runnerId && runner.lack.kind === 'capability'
-        )
+        const lack = fit?.lacking.find(runner => runner.runnerId === claimant.runnerId)?.lack
 
-        return fit === undefined || work.need.capability === undefined || onThisRunner !== true
+        return fit === undefined || lack?.kind !== 'capability'
           ? []
-          : [
-              {
-                workUnitId: work.id,
-                runId: work.runId,
-                step: work.step,
-                capability: work.need.capability,
-                why: fit.why
-              }
-            ]
+          : [{ workUnitId: work.id, runId: work.runId, step: work.step, capability: lack.capability, why: fit.why }]
       })
     }),
   recordOverdueWork: candidateNow =>

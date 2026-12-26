@@ -27,7 +27,6 @@ import {
 } from '@kitman/core'
 import {
   agents,
-  approvedVerifications,
   changeRequestObservations,
   changeRequestReviewComments,
   changeRequestReviews,
@@ -59,6 +58,7 @@ import {
   latestReportedPipeline,
   mergedAfter,
   observedChangeRequest,
+  repositoryProfileChecksAt,
   settleApprovalQuestionsIn,
   teamDelivery,
   unannounced
@@ -1185,15 +1185,17 @@ export const ChangeRequestServiceLive = Layer.effect(
                   .from(tasks)
                   .where(inArray(tasks.id, taskIds))
 
-          const verificationRows = yield* db
-            .select({ command: approvedVerifications.command })
-            .from(approvedVerifications)
-            .where(
-              and(
-                eq(approvedVerifications.repoBindingId, changeRequest.repoBindingId),
-                eq(approvedVerifications.kind, 'check')
-              )
-            )
+          const targetHead = changeRequest.providerMetadataJson.baseCommitSha
+
+          // Only the profile at the target branch's current head names its checks; any other leaves them unknown.
+          const profileChecks =
+            targetHead === undefined
+              ? undefined
+              : yield* repositoryProfileChecksAt(db, {
+                  repoBindingId: changeRequest.repoBindingId,
+                  branch: changeRequest.targetBranch,
+                  revision: targetHead
+                })
 
           const reviewRows = yield* db
             .select()
@@ -1238,7 +1240,7 @@ export const ChangeRequestServiceLive = Layer.effect(
             changeRequest: toChangeRequest(changeRequest, taskIds),
             ...(delivery === undefined ? undefined : { delivery }),
             taskAcceptanceCriteria: delivered.map(task => task.acceptanceCriteriaJson),
-            verificationCommands: verificationRows.map(row => row.command),
+            verificationCommands: (profileChecks ?? []).map(check => check.command),
             reviews: reviewRows.map(review => ({
               outcome: review.outcome,
               ...(review.reviewerActorType === null ? undefined : { reviewerActorType: review.reviewerActorType }),

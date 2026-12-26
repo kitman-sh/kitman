@@ -6,7 +6,6 @@ Use the Kitman Code Mode MCP `execute` tool. Use `kitman.search({ query })` to d
 
 Don't duplicate Kitman work as forge issues.
 
-
 ## Branches and ChangeRequests for a Task
 
 Work on a Task names its key, such as `KIT-47`:

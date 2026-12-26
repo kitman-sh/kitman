@@ -41,6 +41,9 @@ const batchSize = 100
 /** A real line gives a few; one built to give millions would hold them all in the Runner's memory. */
 const maxEventsPerLine = 1024
 
+/** Leaves room for the script's own call and result. */
+const maxScriptCallEvents = maxEventsPerLine - 2
+
 /** Kitman closes the socket every Step on the Runner shares at a 16 MiB frame; this leaves room for 3-byte characters. */
 const maxBatchChars = 2 * 1024 * 1024
 
@@ -170,6 +173,10 @@ const isKitmanAsk = (tool: string) => /kitman/.test(tool) && /(?:^|_|\.)ask$/.te
 
 /** A call that can wait on a person: `ask`, or `submit_output` once a second refusal puts its Step on a Question. */
 const waitsOnPerson = (tool: string) => /kitman/.test(tool) && /(?:^|_|\.)(?:ask|submit_output)$/.test(tool)
+
+const opencodeScriptTool = 'execute'
+
+const scriptCallStatuses: ReadonlySet<string> = new Set(['running', 'completed', 'error', 'interrupted'])
 
 /** The files a tool call reads or changes, as the Harness names its file tools. */
 const filesOf = (tool: string, args: JsonValue): AgentEvent[] => {
@@ -654,11 +661,8 @@ const subagentTokens = (harness: string, file: { readonly path: string; readonly
 const sessionNormalizer = (harness: string) => {
   const asks = new Set<string>()
 
-  const called = (fullCallId: string, name: string, args: JsonValue): AgentEvent[] => {
-    const callId = cutId(fullCallId)
+  const callEvents = (callId: string, name: string, args: JsonValue): AgentEvent[] => {
     const question = isKitmanAsk(name) && RuntimeType.isJsonObject(args) ? args.prompt : undefined
-
-    if (RuntimeType.isString(question)) remembered(asks, callId)
 
     return [
       {
@@ -667,9 +671,17 @@ const sessionNormalizer = (harness: string) => {
         name: name.slice(0, maxToolNameChars) || 'unnamed',
         arguments: shownArguments(args)
       },
-      ...(RuntimeType.isString(question) ? [{ kind: 'question', text: bounded(question) } as const] : []),
-      ...filesOf(name, args)
+      ...(RuntimeType.isString(question) ? [{ kind: 'question', text: bounded(question) } as const] : [])
     ]
+  }
+
+  const called = (fullCallId: string, name: string, args: JsonValue): AgentEvent[] => {
+    const callId = cutId(fullCallId)
+    const events = callEvents(callId, name, args)
+
+    if (events.some(event => event.kind === 'question')) remembered(asks, callId)
+
+    return [...events, ...filesOf(name, args)]
   }
 
   const answerOf = (callId: string, output: string): AgentEvent => {
@@ -777,6 +789,43 @@ const sessionNormalizer = (harness: string) => {
     })
   }
 
+  /**
+   * The Kitman calls an ended script made, each with its end, because one without it reads as still running. OpenCode
+   * lists `kitman_ask` as `kitman.ask`, and no call's own output.
+   */
+  const scriptCalls = (scriptCallId: string, metadata: JsonValue | undefined): AgentEvent[] => {
+    const listed = RuntimeType.isJsonObject(metadata) ? metadata.toolCalls : undefined
+    const events: AgentEvent[] = []
+
+    for (const [index, call] of (Array.isArray(listed) ? listed : []).entries()) {
+      if (!RuntimeType.isJsonObject(call)) continue
+      const { tool, status, input } = call
+
+      if (!RuntimeType.isString(tool) || !tool.startsWith('kitman.')) continue
+
+      if (!RuntimeType.isString(status) || !scriptCallStatuses.has(status)) continue
+
+      if (input !== undefined && !RuntimeType.isJsonObject(input)) continue
+      const callId = cutId(`${index}.${scriptCallId}`)
+      const completed = status === 'completed'
+
+      const nested: AgentEvent[] = [
+        ...callEvents(callId, tool.replace('.', '_'), input ?? null),
+        {
+          kind: 'tool_result',
+          callId,
+          output: completed ? '' : status,
+          ...(completed ? undefined : { isError: true })
+        }
+      ]
+
+      if (events.length + nested.length > maxScriptCallEvents) break
+      events.push(...nested)
+    }
+
+    return events
+  }
+
   const opencode = (line: JsonObject): AgentEvent[] => {
     const { part, stage } = line
 
@@ -803,6 +852,7 @@ const sessionNormalizer = (harness: string) => {
 
     return [
       ...(line.callRecorded === true ? [] : called(part.callID, part.tool, state.input ?? null)),
+      ...(stage === 'settled' && part.tool === opencodeScriptTool ? scriptCalls(part.callID, state.metadata) : []),
       ...(stage === 'settled' ? answered(part.callID, output, state.status === 'error') : [])
     ]
   }
@@ -922,6 +972,7 @@ const opencodeV2Part = (part: JsonValue | undefined): JsonValue | undefined => {
     state: {
       status: state.status ?? null,
       input: state.input ?? null,
+      metadata: state.metadata ?? null,
       ...(RuntimeType.isString(error) ? { error } : { output: textOf(state.content) })
     }
   }
@@ -979,6 +1030,8 @@ export const transcriptRelay = (input: {
   /** How far the session had got when last looked at without being read. */
   let lastSeen: number | undefined
   const asking = new Set<string>()
+  /** OpenCode's scripts still running, which may wait on a person inside; only Kitman knows whether one does. */
+  const scripts = new Set<string>()
   let loginLost: string | undefined
   let refusal: ProviderRefusal | undefined
   let harnessError: string | undefined
@@ -1020,8 +1073,14 @@ export const transcriptRelay = (input: {
       if (events.length > 0) progressAt = yield* Clock.currentTimeMillis
 
       for (const event of events)
-        if (event.kind === 'tool_call' && waitsOnPerson(event.name)) remembered(asking, event.callId)
-        else if (event.kind === 'tool_result') asking.delete(event.callId)
+        if (event.kind === 'tool_call') {
+          if (waitsOnPerson(event.name)) remembered(asking, event.callId)
+
+          if (input.harness === 'opencode' && event.name === opencodeScriptTool) remembered(scripts, event.callId)
+        } else if (event.kind === 'tool_result') {
+          asking.delete(event.callId)
+          scripts.delete(event.callId)
+        }
 
       // The RPC client dies on an entry it cannot encode, so one bad line would end the attempt.
       for (const event of events.flatMap(event => [storable(event)].filter(isAgentEvent)).flatMap(ownEvent)) {
@@ -1298,6 +1357,8 @@ export const transcriptRelay = (input: {
       if (!closed) return
 
       openMessage.clear()
+      // A killed script never ends, and nothing of a closed message still runs.
+      scripts.clear()
       closedTo = seq
     }).pipe(Effect.uninterruptible)
 
@@ -1460,6 +1521,7 @@ export const transcriptRelay = (input: {
         now => asking.size === 0 && progressAt !== undefined && now - progressAt >= millis
       ),
     asking: Effect.sync(() => asking.size > 0),
+    scriptRunning: Effect.sync(() => scripts.size > 0),
     /** What the Harness said, once the session has shown the API refused its login. */
     loginLost: Effect.sync(() => loginLost),
     /** Why the provider would not serve the Harness, once the session has said so. */

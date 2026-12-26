@@ -5,7 +5,6 @@ import {
   isLoopSafeText,
   type AnswerSchema,
   type AnswerSchemaJson,
-  type ApprovedCheck,
   type EarlierAnswer,
   journalSuccess,
   runQuestionAskedEvent,
@@ -18,6 +17,7 @@ import {
 import { needsDecisionCode, type QuestionsPolicy } from '@kitman/core/needs-decision'
 import { redactCredentials } from '@kitman/core/redaction'
 import * as RuntimeType from '@kitman/core/runtime-type'
+import { targetDateAnswered } from '@kitman/core/target-date-answer'
 import { currentDate, toDate } from '@kitman/core/time'
 import {
   changeRequests,
@@ -45,9 +45,14 @@ import { questionFromRow, questionRow } from '../run.service'
 import { isPmRunIn, pmQuestionRecipientIn, runHiddenFromIn } from '../pm-questions'
 import { questionSettledIn, runQuestionAskedIn, runSubjectsIn } from '../run-events'
 import { teamDelivery } from '../team-delivery'
-import { approveVerificationIn, refuseSuggestedCommandIn } from '../verification.store'
 import { announceQuestionApprovalIn, reviewThroughQuestionIn } from '../approval-questions'
+import { approveDeployThroughQuestionIn } from '../deploy-approvals'
+import { confirmThroughQuestionIn, sendOption } from '../feedback-confirm-questions'
+import type { ConfirmedFeedbackFilerValue } from '../confirmed-feedback-filer'
 import { humanOnlyClass } from './human-only'
+import { readerOf, visibleMissions } from './missions'
+import { requireMissionPm } from './park-task'
+import { lockVerification, refuseWaitingDeploy } from './verifications'
 import { planTasksStore } from './plan-tasks'
 import { endLapsedPmTurnsIn, lapsingPmTurnWhere, noticeAfterPmTurnIn, pmTurnLimitMillis } from './pm-turn'
 import {
@@ -69,8 +74,6 @@ export interface QuestionsStore {
       readonly options?: readonly string[]
       /** The schema a structured answer is checked against. */
       readonly answerSchema?: AnswerSchemaJson
-      /** Answering `Approve` approves this verification for the Run's repository. */
-      readonly verification?: ApprovedCheck
       /** Only a person may answer it; Kitman also holds an approval to a person whether declared or not. */
       readonly humanOnly?: boolean
       /** Taken at once when the Run is unattended, else when nobody answers within `timeoutMillis`. */
@@ -110,7 +113,7 @@ export interface QuestionsStore {
     step: string,
     question: Omit<
       Parameters<QuestionsStore['putQuestion']>[1],
-      'step' | 'deferredName' | 'settlesAsEvent' | 'verification' | 'answerSchema'
+      'step' | 'deferredName' | 'settlesAsEvent' | 'answerSchema'
     >
   ) => Effect.Effect<{ readonly questionId: string; readonly runId: string }, Error>
   /**
@@ -131,6 +134,15 @@ export interface QuestionsStore {
     lease: ProgramLease,
     pass: { readonly questionId: string; readonly reason: string }
   ) => Effect.Effect<Question, Error>
+  /**
+   * The addressee of an answered PM interruption, a Question a PM asked or handed on, rates whether it was theirs to
+   * decide; they can change it.
+   */
+  readonly rateQuestion: (rating: {
+    readonly questionId: string
+    readonly userId: string
+    readonly mine: boolean
+  }) => Effect.Effect<Question, Error>
   /**
    * What the Mission's PM decides a work Run's Question from, on its turn: the Question, its Run's Steps and Task, and
    * the Mission's Promise. The same authority and refusals as `pmAnswer`.
@@ -202,13 +214,29 @@ export type PmHandOff = {
   readonly reason: string
 }
 
-/** What a PM's Question declares: its kind, recommendation and reason, and the Mission it is about. */
+/** What a PM's Question declares: its kind, recommendation and reason, and the Mission of that PM's it is about. */
 export type PmQuestionInput = {
   readonly kind: NonNullable<Question['pm']>['kind']
   readonly recommendation: string
   readonly reason: string
   readonly missionId?: string
+  /** The target date of that Mission it is about; with `mayMove` a later date answers it too, besides its options. */
+  readonly deadline?: { readonly targetDate: string; readonly mayMove: boolean }
 }
+
+/** Refuses a Mission the Run's Delivery Owner cannot see, or that the Run is not the PM of. */
+const requireOwnMission = (tx: Transaction, run: typeof runs.$inferSelect, missionId: string) =>
+  Effect.gen(function* () {
+    const reader = yield* readerOf(tx, run)
+
+    const [mission] = reader.member
+      ? yield* visibleMissions(tx, run.workspaceId, reader.person, eq(missions.id, missionId))
+      : []
+
+    if (mission === undefined) return yield* new ApplicationNotFoundError(`Mission ${missionId} not found`)
+
+    yield* requireMissionPm(tx, run.id, missionId, 'asks a Question about it')
+  })
 
 /** Who a Question goes to and may answer it: its `to`, or a PM's recipient; undefined for the Run's requester. */
 const addresseeOf = (
@@ -243,6 +271,8 @@ const addresseeOf = (
 
     if (question.pm === undefined) return undefined
 
+    if (question.pm.missionId !== undefined) yield* requireOwnMission(tx, run, question.pm.missionId)
+
     return yield* pmQuestionRecipientIn(
       tx,
       run,
@@ -255,7 +285,7 @@ const addresseeOf = (
  * or `question.settled`, in delivery's order, so the PM's Runs it then locks come after it, as they do when an Event
  * wakes them.
  */
-const lockMissionEventWaitsIn = (tx: Transaction, lease: ProgramLease, settlesAsEvent = false) =>
+export const lockMissionEventWaitsIn = (tx: Transaction, lease: ProgramLease, settlesAsEvent = false) =>
   Effect.gen(function* () {
     const [leased] = yield* tx
       .select({ run: runs })
@@ -637,7 +667,7 @@ const declaredSchema = (question: Parameters<QuestionsStore['putQuestion']>[1]) 
     return problem === undefined ? read.schema : yield* declarationRefused(problem)
   })
 
-export const questionsStore = ({ db, noticed, ...context }: StoreContext): QuestionsStore => ({
+export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: StoreContext): QuestionsStore => ({
   putQuestion: (lease, question) =>
     db
       .transaction(tx =>
@@ -682,11 +712,13 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
 
           const answerSchema = yield* declaredSchema(question)
 
-          if (question.verification !== undefined && run.repoBindingId !== null)
-            yield* refuseSuggestedCommandIn(tx, run.repoBindingId, question.verification.name)
-
           const addressee = yield* addresseeOf(tx, run, question)
-          const classed = humanOnlyClass({ declared: question.humanOnly, verification: question.verification })
+
+          const classed = humanOnlyClass({
+            // The answer may move the Mission's target date, on a person's authority alone.
+            declared: question.humanOnly === true || question.pm?.deadline?.mayMove === true
+          })
+
           // Only a person settles a human-only Question, so its default is never offered.
           const fallback = classed.humanOnly ? undefined : question.default
 
@@ -705,10 +737,9 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
               prompt: question.prompt,
               deferredName: question.deferredName,
               options: question.options === undefined ? null : [...question.options],
-              ...(question.verification === undefined
-                ? undefined
-                : { suggestedVerificationJson: question.verification }),
-              freeText: question.options === undefined && answerSchema === undefined,
+              freeText:
+                (question.options === undefined && answerSchema === undefined) ||
+                question.pm?.deadline?.mayMove === true,
               ...(answerSchema === undefined ? undefined : { answerSchemaJson: answerSchema }),
               ...questionRow(question),
               humanOnly: classed.humanOnly,
@@ -726,7 +757,11 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
                     pmKind: question.pm.kind,
                     pmRecommendation: question.pm.recommendation,
                     pmReason: question.pm.reason,
-                    askedByRunId: run.id
+                    askedByRunId: run.id,
+                    ...(question.pm.missionId === undefined ? undefined : { pmMissionId: question.pm.missionId }),
+                    ...(question.pm.deadline === undefined
+                      ? undefined
+                      : { pmTargetDate: question.pm.deadline.targetDate })
                   })
             })
             .onConflictDoNothing()
@@ -775,7 +810,7 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
       .pipe(noticed),
   openQuestion: (lease, step, { timeoutMillis, ...question }) =>
     Effect.map(
-      questionsStore({ db, noticed, ...context }).putQuestion(lease, {
+      questionsStore({ db, noticed, feedbackFiler, ...context }).putQuestion(lease, {
         ...question,
         step,
         deferredName: `open_question/${step}`,
@@ -788,12 +823,17 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
     Effect.gen(function* () {
       const answered = yield* db
         .transaction(tx =>
-          answerIn(tx, input.questionId, {
-            value: input.value,
-            answeredByUserId: input.answeredByUserId,
-            ...(input.byAgent === true ? { byAgent: true } : undefined),
-            idempotencyKey: input.idempotencyKey
-          })
+          answerIn(
+            tx,
+            input.questionId,
+            {
+              value: input.value,
+              answeredByUserId: input.answeredByUserId,
+              ...(input.byAgent === true ? { byAgent: true } : undefined),
+              idempotencyKey: input.idempotencyKey
+            },
+            feedbackFiler
+          )
         )
         .pipe(noticed)
 
@@ -802,7 +842,7 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
 
       // After the answer commits, so a retry with its idempotency key files what a failure here left unfiled.
       if (answered.split !== undefined)
-        yield* planTasksStore({ db, noticed, ...context }).fileApprovedSplit(answered.id)
+        yield* planTasksStore({ db, noticed, feedbackFiler, ...context }).fileApprovedSplit(answered.id)
 
       return answered
     }),
@@ -899,6 +939,41 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
           yield* noticeAfterPmTurnIn(tx, passed, reason)
 
           return questionFromRow(passed)
+        })
+      )
+      .pipe(noticed),
+  rateQuestion: ({ questionId, userId, mine }) =>
+    db
+      .transaction(tx =>
+        Effect.gen(function* () {
+          const [question] = yield* tx.select().from(questions).where(eq(questions.id, questionId)).limit(1)
+
+          if (question === undefined) return yield* new ApplicationNotFoundError('Question not found')
+
+          if (!isPmInterruption(question))
+            return yield* new ApplicationError(
+              'question_not_pm_interruption',
+              'Only a Question a PM asked or handed on is rated'
+            )
+
+          if (question.status !== 'answered')
+            return yield* new ApplicationError('question_not_answered', 'A PM interruption is rated once answered')
+
+          if (addresseeOfInterruption(question) !== userId)
+            return yield* new ApplicationError(
+              'question_rating_not_addressee',
+              'Only the person a PM interruption was addressed to rates it'
+            )
+
+          const [rated] = yield* tx
+            .update(questions)
+            .set({ pmRatedMine: mine })
+            .where(eq(questions.id, questionId))
+            .returning()
+
+          if (rated === undefined) return yield* new ApplicationNotFoundError('Question not found')
+
+          return questionFromRow(rated)
         })
       )
       .pipe(noticed),
@@ -1151,11 +1226,21 @@ export const cancelOpenQuestionsIn = (tx: Transaction, run: typeof runs.$inferSe
           eq(questions.status, 'open')
         )
       )
-      .returning({ id: questions.id, stepKey: questions.stepKey, settlesAsEvent: questions.settlesAsEvent })
+      .returning({
+        id: questions.id,
+        stepKey: questions.stepKey,
+        settlesAsEvent: questions.settlesAsEvent,
+        pmMissionId: questions.pmMissionId
+      })
 
     for (const question of canceled)
       if (question.settlesAsEvent)
-        yield* questionSettledIn(tx, run, { id: question.id, name: question.stepKey, at: now }, { status: 'canceled' })
+        yield* questionSettledIn(
+          tx,
+          run,
+          { id: question.id, name: question.stepKey, at: now, missionId: question.pmMissionId },
+          { status: 'canceled' }
+        )
   })
 
 /** The code Kitman refuses an answer to a human-only Question with, when anyone but a person gave it. */
@@ -1171,14 +1256,52 @@ const takenBy = (answer: Answer) =>
         ? 'pm'
         : 'person'
 
+type QuestionRow = typeof questions.$inferSelect
+
+/** A Question a PM asked or handed on to a person. */
+const isPmInterruption = (question: QuestionRow) =>
+  question.pmKind !== null && (question.askedByRunId !== null || question.handedOnByRunId !== null)
+
+/** Who a PM interruption was addressed to, and so who rates it: `putQuestion` and `handOn` name them first. */
+const addresseeOfInterruption = (question: QuestionRow) => question.responderPolicyJson.eligibleMemberIds[0]
+
+/** Asks the addressee of an answered PM interruption whether it was theirs to decide. */
+const askForRatingIn = (tx: Transaction, question: QuestionRow) =>
+  Effect.gen(function* () {
+    const addressee = addresseeOfInterruption(question)
+
+    if (!isPmInterruption(question) || addressee === undefined) return
+
+    const [run] = yield* tx.select().from(runs).where(eq(runs.id, question.runId)).limit(1)
+
+    if (run === undefined) return
+
+    yield* notify(tx, { run, kind: 'question_rating', cause: question.waitId, shown: question.stepKey, addressee })
+  })
+
+const takesTargetDate = (question: QuestionRow) => question.pmTargetDate !== null && question.freeText
+
+/** Whether an answer beside a deadline Question's options names a later target date, which it takes too. */
+const movesTargetDate = (question: QuestionRow, answer: string) => {
+  const targetDate = targetDateAnswered(answer)
+
+  return (
+    takesTargetDate(question) &&
+    targetDate !== undefined &&
+    question.pmTargetDate !== null &&
+    targetDate > question.pmTargetDate
+  )
+}
+
 /** Answers the Question, resolving its deferred and offering its Run again. */
-const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
+const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackFiler?: ConfirmedFeedbackFilerValue) =>
   Effect.gen(function* () {
     const [asked] = yield* tx
       .select({
         runId: questions.runId,
         workspaceId: questions.workspaceId,
-        settlesAsEvent: questions.settlesAsEvent
+        settlesAsEvent: questions.settlesAsEvent,
+        approvesDeployId: questions.approvesDeployId
       })
       .from(questions)
       .where(eq(questions.id, questionId))
@@ -1186,6 +1309,9 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
 
     // Settling an openQuestion Question records question.settled, which takes Event waits before the Run.
     if (asked?.settlesAsEvent === true) yield* lockEventWaits(tx, asked.workspaceId)
+
+    // A deploy a refusal ends is locked before its Run, the order a claim takes them in.
+    if (asked !== undefined && asked.approvesDeployId !== null) yield* lockVerification(tx, asked.approvesDeployId)
 
     // The Run before its Question, the order stopping the Run takes them in.
     const [run] =
@@ -1204,6 +1330,16 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
 
     if (question.deferredName === null && question.stepAttemptId === null)
       return yield* new ApplicationError('not_a_program_question', 'Question was not put by a program')
+
+    // Sending a confirmed bug again returns the Feedback it was sent as, and sends nothing more.
+    if (
+      question.status !== 'open' &&
+      question.confirmsFeedbackDraftId !== null &&
+      answer.value === sendOption &&
+      question.answerJson?.value === sendOption &&
+      question.answerJson.answeredByUserId === answer.answeredByUserId
+    )
+      return questionFromRow(question)
 
     if (run !== undefined) yield* refuseClosed(run)
 
@@ -1237,8 +1373,17 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
         "Only the Mission's PM may answer this Question as an agent: once its turn ends, a person answers it"
       )
 
-    if (question.options !== null && !question.options.includes(answer.value))
-      return yield* new ApplicationError('answer_not_offered', `Answer must be one of: ${question.options.join(', ')}`)
+    if (
+      question.options !== null &&
+      !question.options.includes(answer.value) &&
+      !movesTargetDate(question, answer.value)
+    )
+      return yield* new ApplicationError(
+        'answer_not_offered',
+        `Answer must be one of: ${question.options.join(', ')}${
+          takesTargetDate(question) ? `; or a new target date after ${question.pmTargetDate}, as YYYY-MM-DD` : ''
+        }`
+      )
 
     const undecoded =
       question.answerSchemaJson === null ? undefined : answerProblem(question.answerSchemaJson, answer.value)
@@ -1246,11 +1391,26 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
     if (undecoded !== undefined) return yield* new ApplicationError('answer_not_accepted', undecoded)
 
     const approves = question.approvesChangeRequestId
-    // An approval Question resumes nothing itself: its Run waits on the approval Event.
-    const resumes = question.deferredName !== null && !question.settlesAsEvent && approves === null
+    const deploys = question.approvesDeployId
+
+    // An approval Question resumes nothing itself: its Run waits on the approval Event, or on the deploy.
+    const resumes = question.deferredName !== null && !question.settlesAsEvent && approves === null && deploys === null
 
     if (approves !== null)
       yield* reviewThroughQuestionIn(tx, { ...question, approvesChangeRequestId: approves }, answer)
+
+    const refusedDeploy =
+      deploys === null
+        ? undefined
+        : yield* approveDeployThroughQuestionIn(tx, { ...question, approvesDeployId: deploys }, answer)
+
+    const confirms = question.confirmsFeedbackDraftId
+
+    const feedbackId =
+      confirms === null
+        ? undefined
+        : yield* confirmThroughQuestionIn(tx, { ...question, confirmsFeedbackDraftId: confirms }, answer, feedbackFiler)
+
     const now = yield* currentDate
 
     if (question.deferredName !== null && resumes)
@@ -1274,6 +1434,7 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
           ...(answer.byAuto === undefined ? undefined : { byAuto: true }),
           ...(answer.answeredByAgent === undefined ? undefined : { answeredByAgent: answer.answeredByAgent }),
           ...(answer.evidence === undefined ? undefined : { evidence: answer.evidence }),
+          ...(feedbackId === undefined ? undefined : { feedbackId }),
           answeredAt: now.toISOString(),
           idempotencyKey: answer.idempotencyKey
         },
@@ -1286,14 +1447,9 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
 
     if (answered === undefined) return yield* new ApplicationNotFoundError('Question not found')
     yield* resolveRun(question.runId, ['question_waiting'], question.waitId)
+    yield* askForRatingIn(tx, answered)
 
-    // A default never approves a verification: only a person can.
-    if (
-      question.suggestedVerificationJson !== null &&
-      answer.value === 'Approve' &&
-      answer.answeredByUserId !== undefined
-    )
-      yield* approveSuggestion(tx, question, answer.answeredByUserId)
+    if (refusedDeploy !== undefined) yield* refuseWaitingDeploy(tx, refusedDeploy, now)
 
     // An agent's Question is read back by its agent, not resumed; `openQuestion`'s Loop reads its Event.
     if (question.settlesAsEvent) {
@@ -1303,36 +1459,15 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
         yield* questionSettledIn(
           tx,
           asker,
-          { id: question.id, name: question.stepKey, at: now },
+          { id: question.id, name: question.stepKey, at: now, missionId: question.pmMissionId },
           {
             status: answer.byDefault === true || answer.byAuto === true ? 'defaulted' : 'answered',
             answer: answer.value,
-            by: takenBy(answer)
+            by: takenBy(answer),
+            ...(feedbackId === undefined ? undefined : { feedbackId })
           }
         )
     } else if (resumes) yield* offerResume(tx, question.runId, now)
 
     return questionFromRow(answered)
-  })
-
-const approveSuggestion = (tx: Transaction, question: typeof questions.$inferSelect, answeredByUserId: string) =>
-  Effect.gen(function* () {
-    const [run] = yield* tx.select().from(runs).where(eq(runs.id, question.runId)).limit(1)
-
-    if (
-      run === undefined ||
-      run.repoBindingId === null ||
-      run.teamId === null ||
-      question.suggestedVerificationJson === null
-    )
-      return yield* new ApplicationError('step_refused', 'The Run has no repository to approve a verification for')
-
-    yield* approveVerificationIn(tx, {
-      workspaceId: run.workspaceId,
-      teamId: run.teamId,
-      repoBindingId: run.repoBindingId,
-      check: question.suggestedVerificationJson,
-      actor: { actorType: 'human', actorId: answeredByUserId },
-      via: 'question'
-    })
   })

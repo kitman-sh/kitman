@@ -73,8 +73,8 @@ const testing = async (
     input: Schema.Struct({ cars: Schema.Array(Car), gate: TrainGate }),
     output: Schema.Struct({ tested: Schema.Union([TrainTested, TrainTargetRed, TrainOff]) }),
     checkout: 'read',
-    agents: {},
-    capabilities: ['merge_change_request', 'read_change_request', 'verify'],
+    agents: { reviewer: 'reviewer' },
+    capabilities: ['agent_work', 'merge_change_request', 'read_change_request', 'verify'],
     run: input => Effect.map(trainTested({ target: 'main', ...input }), tested => ({ tested }))
   })
 
@@ -190,6 +190,46 @@ describe('a train', () => {
     })
 
     expect(run.tested).toMatchObject({ _tag: 'TrainTargetRed', targetHead, checks: ['quality'] })
+    expect(names(run).some(name => name.includes('prefixChecked'))).toBe(false)
+  })
+
+  const stoppedOnRunner = (revision: string): VerifyResult => {
+    const failed = verified(revision, ['quality'])
+
+    return {
+      ...failed,
+      checks: failed.checks.map(check => ({ ...check, failedTests: [], outputTail: 'No such container: 4f1c' }))
+    }
+  }
+
+  const stoppedByRunner = { stopped: ['quality'], summary: "The Runner's Docker removed the job's containers" }
+
+  const infrastructure = {
+    _tag: 'TrainOff',
+    reason: `The failing job could not run on the Runner, an infrastructure failure: ${stoppedByRunner.summary}`
+  }
+
+  it('goes on without a train the Runner stopped the checks of, blaming nobody', async () => {
+    const run = await testing(eight, onRunner, {
+      verifications: { 'trainTested/trainChecked/trainVerified/verify': stoppedOnRunner(upTo(8)) },
+      outputs: { 'trainTested/trainChecked/trainVerified/runnerStopped/runner-stopped': stoppedByRunner }
+    })
+
+    expect(run.tested).toMatchObject(infrastructure)
+    expect(run.verifyLaunches).toHaveLength(1)
+  })
+
+  it('calls neither the target red nor a ChangeRequest to blame when the Runner stopped the check at the target', async () => {
+    const run = await testing(eight, onRunner, {
+      verifications: {
+        'trainTested/trainChecked/trainVerified/verify': verified(upTo(8), ['quality']),
+        'trainTested/trainRechecked/trainVerified/verify': verified(upTo(8), ['quality']),
+        'trainTested/trainTargetChecked/trainVerified/verify': stoppedOnRunner(targetHead)
+      },
+      outputs: { 'trainTested/trainTargetChecked/trainVerified/runnerStopped/runner-stopped': stoppedByRunner }
+    })
+
+    expect(run.tested).toMatchObject(infrastructure)
     expect(names(run).some(name => name.includes('prefixChecked'))).toBe(false)
   })
 

@@ -117,7 +117,6 @@ export type ProgramCapabilities = {
       readonly prompt: string
       readonly options?: readonly string[]
       readonly answerSchema?: AnswerSchema
-      readonly verification?: SuggestedVerification
       readonly humanOnly?: true
       readonly default?: string
       readonly auto?: string
@@ -162,6 +161,7 @@ export type ProgramCapabilities = {
     readonly mergeTarget?: string
     readonly applyChange?: ChangeToApply
     readonly questions?: 'refuse'
+    readonly steers?: 'leave'
     readonly domain?: WorkDomain
     readonly resourceClass?: ResourceClass
   }) => Effect.Effect<{ readonly stepAttemptId: string }, Error>
@@ -476,6 +476,7 @@ const refusedCodes = new Set<unknown>([
   'not_the_pm',
   'child_run_settled',
   'question_not_open',
+  'run_file_unavailable',
   'HumanOnly'
 ])
 
@@ -607,7 +608,6 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         ...questionAdvice(launch),
         ...(launch.options === undefined ? undefined : { options: launch.options }),
         ...(launch.answerSchema === undefined ? undefined : { answerSchema: launch.answerSchema }),
-        ...(launch.verification === undefined ? undefined : { verification: launch.verification }),
         ...(launch.humanOnly === true ? { humanOnly: true } : undefined),
         ...(launch.default === undefined ? undefined : { default: launch.default }),
         ...(launch.auto === undefined ? undefined : { auto: launch.auto }),
@@ -676,6 +676,7 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         ...(launch.mergeTarget === undefined ? undefined : { mergeTarget: launch.mergeTarget }),
         ...(launch.applyChange === undefined ? undefined : { applyChange: launch.applyChange }),
         ...(launch.questions === undefined ? undefined : { questions: launch.questions }),
+        ...(launch.steers === undefined ? undefined : { steers: launch.steers }),
         ...(launch.domain === undefined ? undefined : { domain: launch.domain }),
         ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass })
       })
@@ -1021,7 +1022,6 @@ export const rpcProgramPorts = (rpc: ProgramRpcClient, work: ProgramWorkUnit): P
         ...questionAdvice(question),
         ...(question.options === undefined ? undefined : { options: [...question.options] }),
         ...(question.answerSchema === undefined ? undefined : { answerSchema: question.answerSchema }),
-        ...(question.verification === undefined ? undefined : { verification: question.verification }),
         ...(question.humanOnly === true ? { humanOnly: true } : undefined),
         ...(question.default === undefined ? undefined : { default: question.default }),
         ...(question.auto === undefined ? undefined : { auto: question.auto }),

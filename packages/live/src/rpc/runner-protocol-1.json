@@ -656,6 +656,10 @@
           "questions": {
             "type": "string",
             "enum": ["refuse"]
+          },
+          "steers": {
+            "type": "string",
+            "enum": ["leave"]
           }
         },
         "required": ["lease", "step", "deferredName", "role", "agentId", "prompt", "outputSchema"],

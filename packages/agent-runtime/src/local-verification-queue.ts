@@ -1,3 +1,4 @@
+import type { ProjectPlatform } from '@kitman/core'
 import { decodeJsonStringOption } from '@kitman/core/json'
 import * as Clock from 'effect/Clock'
 import * as Data from 'effect/Data'
@@ -24,11 +25,11 @@ import { chmodSync, realpathSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { changedFilesInCheckout, selectChangedChecks } from './changed-checks'
 import type { StartCheckPostgres } from './check-postgres'
-import { runCommand } from './command'
+import { gitAt } from './checkout-git'
 import { readLocalChecks } from './repository-profile'
 import type { VerificationBudget, VerificationSystemdOptions } from './resource-budget'
 import type { ComputePermits } from './runner-replica'
-import type { ReapProcesses } from './step-processes'
+import type { WorkProcesses } from './step-processes'
 import { runLocalChecks, type HostDocker, type VerificationSandbox } from './verification-executor'
 
 /** Runner-provided environment variable pointing Step-invoked `kitman verify` at the Runner's local queue. */
@@ -47,9 +48,19 @@ export const verifyQueueProxiedVariable = 'KITMAN_VERIFY_QUEUE_PROXIED'
 export type VerificationQueueGrant = {
   readonly attemptId: string
   readonly workspace: string
-  /** The attempt's agent ran in a sandbox, so its checks run in the Runner's check sandbox. */
-  readonly sandboxed: boolean
-}
+  /** The platform its project needs, read at the base branch: the agent can edit what its workspace says. */
+  readonly projectPlatform?: ProjectPlatform
+  /** The hosts the attempt's Workspace and Team block, which its checks' sandbox refuses too. */
+  readonly blockedHosts: readonly string[]
+} & (
+  | { readonly sandboxed: false }
+  | {
+      /** The attempt's agent ran in a sandbox, so its checks run in the Runner's check sandbox. */
+      readonly sandboxed: true
+      /** The hosts its Run may reach, and so its checks: the agent can edit what its workspace says. */
+      readonly hosts: readonly string[]
+    }
+)
 
 /** Default bounded wait window (8 minutes) so agent shells never hit a 10-minute timeout and kill checks mid-flight. */
 export const defaultVerifyWaitTimeoutMs = 480_000
@@ -94,6 +105,10 @@ export const LocalVerificationSubmitInput = Schema.Struct({
 
 export type LocalVerificationSubmitInput = typeof LocalVerificationSubmitInput.Type
 
+/** A submission as the queue takes it, with the platform and hosts its grant gives; no request can name them. */
+export type LocalVerificationSubmission = LocalVerificationSubmitInput &
+  Pick<VerificationQueueGrant, 'projectPlatform'> & { readonly hosts?: readonly string[] }
+
 export const LocalVerificationJobSnapshot = Schema.Struct({
   jobId: Schema.String,
   status: LocalVerificationJobStatus,
@@ -127,13 +142,18 @@ export type LocalVerificationRunOutcome = {
 }
 
 export type LocalVerificationRunRequest = {
-  readonly input: LocalVerificationSubmitInput
+  readonly input: LocalVerificationSubmission
+  readonly blockedHosts: readonly string[]
   readonly onCheck: (name: string, command: string) => Effect.Effect<void>
   readonly onOutput: (text: string) => Effect.Effect<void>
 }
 
 export type LocalVerificationQueue = {
-  readonly submit: (input: LocalVerificationSubmitInput, owner?: string) => Effect.Effect<LocalVerificationJobSnapshot>
+  readonly submit: (
+    input: LocalVerificationSubmission,
+    owner?: string,
+    blockedHosts?: readonly string[]
+  ) => Effect.Effect<LocalVerificationJobSnapshot>
   readonly ownerOf: (jobId: string) => string | undefined
   readonly cancelOwnedBy: (owner: string) => Effect.Effect<void>
   readonly status: (jobId: string, offset?: number) => Effect.Effect<LocalVerificationJobSnapshot | undefined>
@@ -271,7 +291,7 @@ export const makeLocalVerificationQueue = (options: {
     }
   }
 
-  const submit: LocalVerificationQueue['submit'] = (input, owner) =>
+  const submit: LocalVerificationQueue['submit'] = (input, owner, blockedHosts = []) =>
     Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis
       const jobId = `vq-${SecureRandom.uuidV4Unsafe().slice(0, 12)}`
@@ -308,6 +328,7 @@ export const makeLocalVerificationQueue = (options: {
           const outcome = yield* Effect.result(
             options.execute({
               input,
+              blockedHosts,
               onCheck: (name, command) =>
                 Effect.sync(() => {
                   job.currentCheck = name
@@ -435,11 +456,12 @@ export const defaultLocalVerificationExecutor =
     ) => Effect.Effect<LocalVerificationRunOutcome, { readonly message: string }>
     /** Starts the checks' Postgres, in the Runner's slice where it has one: `hostDocker` does not place it. */
     readonly postgres: StartCheckPostgres
-    readonly sandbox?: () => VerificationSandbox | undefined
+    /** Where a sandboxed agent's checks run, by the platform its grant gives. */
+    readonly sandbox?: (projectPlatform: ProjectPlatform | undefined) => VerificationSandbox | undefined
     readonly budget?: () => VerificationBudget | undefined
     readonly systemdScope?: VerificationSystemdOptions | undefined
     readonly hostDocker?: HostDocker | undefined
-    readonly reapProcesses?: ReapProcesses | undefined
+    readonly processes?: WorkProcesses | undefined
   }) =>
   (request: LocalVerificationRunRequest): Effect.Effect<LocalVerificationRunOutcome, { readonly message: string }> =>
     options.platform(
@@ -459,18 +481,33 @@ export const defaultLocalVerificationExecutor =
 
         if (selected.length === 0) return yield* Effect.fail({ message: 'This repository resolves no checks' })
 
+        const changedFiles = input.changed === true ? yield* changedFilesInCheckout(input.checkout) : undefined
+
         const { run: checks, skipped } =
-          input.changed === true
-            ? selectChangedChecks(selected, yield* changedFilesInCheckout(input.checkout))
-            : { run: selected, skipped: [] }
+          changedFiles === undefined ? { run: selected, skipped: [] } : selectChangedChecks(selected, changedFiles)
 
         if (checks.length === 0) return { results: [], skipped: skipped.map(check => check.name) }
 
-        const origin = yield* runCommand('git', ['-C', input.checkout, 'remote', 'get-url', 'origin']).pipe(
-          Effect.orElseSucceed(() => '')
-        )
+        const activeSandbox = input.sandbox === true ? options.sandbox?.(input.projectPlatform) : undefined
 
-        const activeSandbox = input.sandbox === true ? options.sandbox?.() : undefined
+        if (activeSandbox !== undefined && activeSandbox.backend === undefined)
+          return yield* Effect.fail({
+            message:
+              'This Runner cannot run checks for an agent in the sandbox its settings give them; Kitman runs them once the Step ends'
+          })
+
+        const { hosts } = input
+
+        const reached =
+          hosts === undefined
+            ? {
+                network: resolved.network,
+                repositoryHost: remoteHost(
+                  yield* gitAt(input.checkout)('remote', 'get-url', 'origin').pipe(Effect.orElseSucceed(() => ''))
+                )
+              }
+            : { network: hosts, repositoryHost: undefined }
+
         const activeBudget = options.budget?.()
 
         const ran = yield* runLocalChecks({
@@ -478,15 +515,15 @@ export const defaultLocalVerificationExecutor =
           checks,
           setup: resolved.setup,
           postgresChecks: resolved.postgresChecks,
-          network: resolved.network,
+          ...reached,
+          blockedHosts: request.blockedHosts,
           secrets: input.secrets ?? {},
-          repositoryHost: remoteHost(origin),
           postgres: options.postgres,
           ...(activeSandbox === undefined ? undefined : { sandbox: activeSandbox }),
           ...(activeBudget === undefined ? undefined : { budget: activeBudget }),
           ...(options.systemdScope === undefined ? undefined : { systemdScope: options.systemdScope }),
           ...(options.hostDocker === undefined ? undefined : { hostDocker: options.hostDocker }),
-          ...(options.reapProcesses === undefined ? undefined : { reapProcesses: options.reapProcesses }),
+          ...(options.processes === undefined ? undefined : { processes: options.processes }),
           onCheck: check => request.onCheck(check.name, check.command),
           onOutput: request.onOutput
         })
@@ -555,10 +592,12 @@ const grantedSubmission = (grant: VerificationQueueGrant, input: LocalVerificati
 
     return {
       ...input,
-      checkout: checkout.value,
+      // By the name the Runner gave its own checkout, which is how it knows where that one's repository is.
+      checkout: checkout.value === workspace.value ? grant.workspace : checkout.value,
       ...(prefix === undefined ? undefined : { pathPrefix: prefix.value.slice(checkout.value.length + 1) }),
       attemptId: grant.attemptId,
-      ...(grant.sandboxed ? { sandbox: true } : undefined)
+      ...(grant.sandboxed ? { sandbox: true, hosts: grant.hosts } : undefined),
+      ...(grant.projectPlatform === undefined ? undefined : { projectPlatform: grant.projectPlatform })
     }
   })
 
@@ -640,7 +679,7 @@ const routeRequest = (
       if (submission === undefined)
         return jsonResponse(403, { error: 'A Step may verify only a checkout in its own workspace' })
 
-      return jsonResponse(201, yield* queue.submit(submission, caller.owner))
+      return jsonResponse(201, yield* queue.submit(submission, caller.owner, caller.grant.blockedHosts))
     }
 
     const waitMatch = /^\/jobs\/([^/]+)\/wait$/u.exec(pathname)

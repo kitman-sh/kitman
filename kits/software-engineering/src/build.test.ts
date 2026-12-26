@@ -430,6 +430,7 @@ describe('build', () => {
         })
 
         expect(run.verifyLaunches.map(launch => [launch.step, launch.checks, launch.extra])).toEqual([
+          ['implemented/declared', [], undefined],
           ['implemented/proofs', [], [npmRelease]],
           ['rallied/reviewed/verify', undefined, [npmRelease]]
         ])
@@ -474,6 +475,7 @@ describe('build', () => {
           run.steps.map(step => step.name).indexOf('rallied/reviewed/sync')
         )
         expect(run.verifyLaunches.map(launch => [launch.step, launch.extra])).toEqual([
+          ['implemented/declared', undefined],
           ['implemented/proofs', [narrower]],
           ['implemented/proofs-renamed', [renamed]],
           ['rallied/reviewed/verify', [renamed]]
@@ -709,6 +711,7 @@ describe('build', () => {
           'write-back:started',
           'criteria:start',
           'implemented/implement',
+          'implemented/declared',
           'rallied/reviewed/sync',
           'rallied/reviewed/verify',
           'rallied/reviewed/review',
@@ -1099,7 +1102,14 @@ describe('build', () => {
           const run = yield* testLoop(build, {
             context: buildContext,
             input: { ...words, outcome: 'investigation' },
-            outputs: { ...synced, 'implemented/implement': implemented },
+            outputs: {
+              ...synced,
+              'deliverable/read': { deliverable: 'repository_change', reason: 'It asks for a rule' },
+              'implemented/implement': {
+                ...implemented,
+                conclusion: { text: 'The lint rule is new', sources: ['bun run lint'] }
+              }
+            },
             verifications: {
               'rallied/reviewed/verify': { ...verified('main', [check('lint', 'failed')]), unchanged: true }
             },
@@ -1420,6 +1430,7 @@ describe('build', () => {
         expect(run.verifyLaunches.map(launch => [launch.step, launch.extra])).toEqual([
           ['reproduced/verify', [regression]],
           ['implemented/reproducing', [regression]],
+          ['implemented/declared', undefined],
           ['rallied/reviewed/verify', [regression]],
           ['rallied/fixed/reproducing', [regression]],
           ['rallied/reviewed#2/verify', [regression]]
@@ -1494,6 +1505,7 @@ describe('build', () => {
         })
 
         expect(run.verifyLaunches.map(launch => launch.step)).toEqual([
+          'implemented/declared',
           'implemented/proofs',
           'implemented/proofs-renamed'
         ])
@@ -1548,6 +1560,7 @@ describe('build', () => {
         expect(prompt).toContain('Could not start: example: `bunx kitman-example` printed "kitman-example: not found"')
         expect(prompt).toContain('Its checks are test: `bun run test`')
         expect(run.verifyLaunches.map(launch => [launch.step, launch.extra])).toEqual([
+          ['implemented/declared', undefined],
           ['implemented/proofs', [example]],
           ['implemented/proofs-renamed', [fixed]],
           ['rallied/reviewed/verify', [fixed]]
@@ -1581,6 +1594,7 @@ describe('build', () => {
         })
 
         expect(run.verifyLaunches.map(launch => launch.step)).toEqual([
+          'implemented/declared',
           'implemented/proofs',
           'implemented/proofs-renamed'
         ])
@@ -1671,6 +1685,7 @@ describe('build', () => {
           ['reproduced/verify', [narrower]],
           ['reproduced/verify-renamed', [regression]],
           ['implemented/reproducing', [regression]],
+          ['implemented/declared', undefined],
           ['rallied/reviewed/verify', [regression]]
         ])
         expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [] })
@@ -1712,6 +1727,7 @@ describe('build', () => {
           ['reproduced/verify', [missing]],
           ['reproduced/verify-renamed', [regression]],
           ['implemented/reproducing', [regression]],
+          ['implemented/declared', undefined],
           ['rallied/reviewed/verify', [regression]]
         ])
         expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [] })
@@ -1805,6 +1821,7 @@ describe('build', () => {
         expect(run.verifyLaunches.map(launch => [launch.step, launch.checks, launch.extra])).toEqual([
           ['reproduced/verify', undefined, [bound]],
           ['implemented/reproducing', [], [bound]],
+          ['implemented/declared', [], undefined],
           ['rallied/reviewed/verify', undefined, [bound]],
           ['rallied/fixed/reproducing', [], [bound]],
           ['rallied/fixed/reproducing-rebound', [], [renamed]],
@@ -1892,6 +1909,7 @@ describe('build', () => {
         expect(run.verifyLaunches.map(launch => [launch.step, launch.extra])).toEqual([
           ['reproduced/verify', [bound]],
           ['implemented/reproducing', [bound]],
+          ['implemented/declared', undefined],
           ['rallied/reviewed/verify', [bound]],
           ['rallied/fixed/reproducing', [renamed]],
           ['rallied/reviewed#2/verify', [renamed]]
@@ -1934,6 +1952,7 @@ describe('build', () => {
         expect(run.verifyLaunches.map(launch => [launch.step, launch.revision, launch.checks, launch.extra])).toEqual([
           ['reproduced/verify', undefined, undefined, [bound]],
           ['implemented/reproducing', undefined, [], [bound]],
+          ['implemented/declared', undefined, [], undefined],
           ['rallied/reviewed/verify', undefined, undefined, [bound]],
           ['rallied/reviewed/verify-rebound', 'r1', [], [moved]]
         ])
@@ -2044,6 +2063,7 @@ describe('build', () => {
         expect(run.verifyLaunches.map(launch => [launch.step, launch.extra])).toEqual([
           ['reproduced/verify', [regression]],
           ['implemented/reproducing', [regression]],
+          ['implemented/declared', undefined],
           ['rallied/reviewed/verify', [regression]]
         ])
         expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [] })
@@ -2131,6 +2151,7 @@ describe('build', () => {
         expect(run.verifyLaunches.map(launch => [launch.step, launch.extra])).toEqual([
           ['reproduced/verify', [regression]],
           ['implemented/reproducing', [renamed]],
+          ['implemented/declared', undefined],
           ['rallied/reviewed/verify', [renamed]]
         ])
         expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [] })
@@ -2171,6 +2192,7 @@ describe('build', () => {
           ['reproduced/verify', [regression]],
           ['implemented/reproducing', [regression]],
           ['implemented/reproducing-rebound', [moved]],
+          ['implemented/declared', undefined],
           ['rallied/reviewed/verify', [moved]]
         ])
         expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [] })
@@ -2368,6 +2390,7 @@ describe('build', () => {
           'reproduced/verify',
           'reproduced/setUp/verify',
           'implemented/reproducing',
+          'implemented/declared',
           'rallied/reviewed/verify'
         ])
         expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true })
@@ -2436,6 +2459,7 @@ describe('build', () => {
         expect(run.verifyLaunches.map(launch => [launch.step, launch.extra])).toEqual([
           ['reproduced/verify', [regression]],
           ['implemented/reproducing', [renamed]],
+          ['implemented/declared', undefined],
           ['rallied/reviewed/verify', [renamed]]
         ])
       })
@@ -2473,6 +2497,7 @@ describe('build', () => {
         expect(run.verifyLaunches.map(launch => [launch.step, launch.extra])).toEqual([
           ['reproduced/verify', [bound]],
           ['implemented/reproducing', [bound]],
+          ['implemented/declared', undefined],
           ['rallied/reviewed/verify', [bound]],
           ['rallied/fixed/reproducing', [renamed]],
           ['rallied/reviewed#2/verify', [renamed]]
@@ -2639,7 +2664,7 @@ describe('build', () => {
           'criteria:start',
           'implemented/implement',
           'implemented/criteria',
-          'rallied/reviewed/sync'
+          'implemented/declared'
         ])
         expect(run.agentLaunches.find(launch => launch.step === 'implemented/criteria')?.prompt).toContain(
           'You did not answer the Task'
@@ -2949,6 +2974,102 @@ describe('build', () => {
         expect(opened[0]?.body).toContain("these are the agent's suggestions")
       })
     ))
+
+  describe('on a base branch without checks, where the implementer named none (KIT-1486)', () => {
+    const added = [
+      { name: 'lint', command: 'mise run lint' },
+      { name: 'test', command: 'mise run test' }
+    ]
+
+    const buildOn = (
+      declared: ReturnType<typeof scriptedFailure> | VerifyResult,
+      outputs: { readonly [step: string]: Schema.Json },
+      verifications: { readonly [step: string]: ReturnType<typeof scriptedFailure> | VerifyResult } = {}
+    ) =>
+      Effect.gen(function* () {
+        const { opened, activities } = host()
+
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: words,
+          outputs: { ...synced, 'implemented/implement': implemented, ...outputs },
+          verifications: { 'implemented/declared': declared, ...verifications },
+          children: { 'rallied/reviewed/review': review([]) },
+          activities
+        })
+
+        return { run, opened, asked: run.agentLaunches.filter(launch => launch.step === 'implemented/checks') }
+      })
+
+    const noChecks = scriptedFailure('Any words', 'NoChecks')
+
+    it('asks it for them once before the verify, which runs them as suggested checks', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, opened, asked } = yield* buildOn(noChecks, { 'implemented/checks': { checks: added } })
+
+          expect(asked).toHaveLength(1)
+          expect(run.verifyLaunches).toEqual([
+            { step: 'implemented/declared', tier: 'inner', checks: [], resourceClass: 'io' },
+            { step: 'rallied/reviewed/verify', tier: 'inner', suggested: added }
+          ])
+          expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [] })
+          expect(opened[0]?.body).toContain('| test (suggested by the agent) | `mise run test` | passed |')
+        })
+      ))
+
+    it('asks it again after an empty list, and only once when it still names none', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, asked } = yield* buildOn(
+            noChecks,
+            { 'implemented/implement': { ...implemented, checks: [] }, 'implemented/checks': { checks: [] } },
+            { 'rallied/reviewed/verify': noChecks }
+          )
+
+          expect(asked).toHaveLength(1)
+          expect(Exit.isFailure(run.result)).toBe(true)
+        })
+      ))
+
+    it('does not ask when the base branch has checks, or when only the words of a failure say it has none', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const worded = scriptedFailure('The repository has no kitman.config.ts and no conventional checks')
+
+          for (const declared of [verified('head', []), worded]) {
+            const { run, asked } = yield* buildOn(declared, {}, { 'rallied/reviewed/verify': passing('r1') })
+
+            expect(asked).toEqual([])
+            expect(run.verifyLaunches.at(-1)).toEqual({ step: 'rallied/reviewed/verify', tier: 'inner' })
+            expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true })
+          }
+        })
+      ))
+
+    it('neither reads the base branch nor asks when the implementer named its checks', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, asked } = yield* buildOn(noChecks, {
+            'implemented/implement': { ...implemented, checks: added }
+          })
+
+          expect(asked).toEqual([])
+          expect(run.verifyLaunches).toEqual([{ step: 'rallied/reviewed/verify', tier: 'inner', suggested: added }])
+        })
+      ))
+
+    it('tells the implementer that the checks its own change adds are not on the base branch yet', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run } = yield* buildOn(noChecks, { 'implemented/checks': { checks: added } })
+          const prompt = run.agentLaunches.find(launch => launch.step === 'implemented/implement')?.prompt
+
+          expect(prompt).toContain('before your change')
+          expect(prompt).toContain('the checks your change adds')
+        })
+      ))
+  })
 
   it('implements a plan-reviewed Task as the planned-implementer, and runs every other Step as the implementer', () =>
     Effect.runPromise(
@@ -4927,6 +5048,189 @@ describe('build', () => {
         expect(run.agentLaunches).toEqual([])
       })
     ))
+
+  describe('of an Investigation Task (KIT-1443)', () => {
+    const asksForChange = { deliverable: 'repository_change', reason: 'It asks for a note in docs' }
+    const conclusion = { text: 'The cache key ignores the locale', sources: ['src/cache.ts:40'] }
+    const note = { ...implemented, title: 'Note why sessions mix locales', criteria: [] }
+    const landed = { status: 'merged' as const, reason: 'Merged at m1', fixRounds: 0, replies: 0 }
+    const investigation = { taskId: 'task-1', outcome: 'investigation' }
+
+    const investigating = (script: Partial<Parameters<typeof testLoop>[1]>) => {
+      const recorded = host()
+
+      return Effect.map(
+        testLoop(build, {
+          context: buildContext,
+          input: investigation,
+          verifications: { 'rallied/reviewed/verify': passing('r1'), 'rallied/reviewed#2/verify': passing('r2') },
+          children: {
+            'rallied/reviewed/review': review([]),
+            'rallied/reviewed#2/review': review([]),
+            'landed/land': landed
+          },
+          activities: recorded.activities,
+          ...script,
+          outputs: { ...synced, 'deliverable/read': asksForChange, ...script.outputs }
+        }),
+        run => ({ ...recorded, run })
+      )
+    }
+
+    it('goes from start to landing, recording the conclusion with its sources', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, opened, approvals } = yield* investigating({
+            outputs: { 'implemented/implement': { ...note, conclusion } }
+          })
+
+          expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
+            settled: true,
+            unsettled: [],
+            conclusion,
+            landed
+          })
+          expect(opened[0]?.body).toContain(
+            '## Conclusion\n\nThe cache key ignores the locale\n\nSources:\n\n- src/cache.ts:40'
+          )
+          expect(approvals).toHaveLength(1)
+          expect(run.childLaunches.find(child => child.step === 'rallied/reviewed/review')?.input).toMatchObject({
+            claims: expect.arrayContaining([
+              'Conclusion: The cache key ignores the locale',
+              'Source of the conclusion: src/cache.ts:40'
+            ])
+          })
+        })
+      ))
+
+    it('refuses one that only asks a question after one read of it, naming Research, before any other Step', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, written } = yield* investigating({
+            outputs: { 'deliverable/read': { deliverable: 'answer', reason: 'It asks why sessions mix locales' } }
+          })
+
+          expect(Exit.isFailure(run.result) && String(run.result.cause)).toContain('start Research')
+          expect(run.agentLaunches.map(launch => launch.step)).toEqual(['deliverable/read'])
+          expect(run.verifyLaunches).toEqual([])
+          expect(run.childLaunches).toEqual([])
+          expect(written.map(({ milestone }) => milestone)).toEqual(['failed'])
+        })
+      ))
+
+    it('takes no answer about the deliverable but the two it can act on', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run } = yield* investigating({
+            outputs: { 'deliverable/read': { deliverable: 'probably a note', reason: 'It says note' } }
+          })
+
+          expect(Exit.isFailure(run.result)).toBe(true)
+          expect(run.agentLaunches.every(launch => launch.step.startsWith('deliverable/'))).toBe(true)
+        })
+      ))
+
+    it('reads no Task of another Outcome, nor one whose ChangeRequest is already open', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const feature = yield* investigating({
+            input: { taskId: 'task-1', outcome: 'feature' },
+            outputs: { 'implemented/implement': note }
+          })
+
+          const continued = yield* investigating({
+            context: {
+              continuing: {
+                changeRequestId: 'cr-1',
+                number: '7',
+                url: 'https://code.example/acme/app/pull/7',
+                branch: 'kitman/task-1',
+                targetBranch: 'main'
+              }
+            },
+            outputs: { 'implemented/implement': { ...note, conclusion } }
+          })
+
+          for (const { run } of [feature, continued]) {
+            expect(run.agentLaunches[0]?.step).toBe('implemented/implement')
+            expect(run.agentLaunches.map(launch => launch.step)).not.toContain('deliverable/read')
+          }
+        })
+      ))
+
+    it('asks for a conclusion left out once, before any review', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run } = yield* investigating({
+            outputs: { 'implemented/implement': note, 'implemented/conclusion': { conclusion } }
+          })
+
+          expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, conclusion, landed })
+        })
+      ))
+
+    it('records the conclusion as a fix left it, and has that reviewed', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const revised = { text: 'The cache key ignores the tenant', sources: ['src/cache.ts:44'] }
+
+          const { run, opened } = yield* investigating({
+            outputs: {
+              'implemented/implement': { ...note, conclusion },
+              'rallied/fixed/fix': { ...fixed(), conclusion: revised }
+            },
+            children: {
+              'rallied/reviewed/review': review([merged('major', 'docs/note.md', 3, 'The locale is in the key')]),
+              'rallied/reviewed#2/review': review([]),
+              'landed/land': landed
+            }
+          })
+
+          expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, conclusion: revised })
+          expect(opened[0]?.body).not.toContain(conclusion.text)
+
+          const second = run.childLaunches.find(child => child.step === 'rallied/reviewed#2/review')
+
+          expect(JSON.stringify(second?.input)).toContain('Conclusion: The cache key ignores the tenant')
+          expect(JSON.stringify(second?.input)).not.toContain('Conclusion: The cache key ignores the locale')
+        })
+      ))
+
+    it('does not land on its conclusion alone when a check fails, a review blocks or a new test never ran', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const input = { ...investigation, maxRounds: 1, land: false }
+          const outputs = { 'implemented/implement': { ...note, conclusion } }
+
+          const failing = yield* investigating({
+            input,
+            outputs,
+            verifications: { 'rallied/reviewed/verify': verified('r1', [check('test', 'failed')]) }
+          })
+
+          const blocked = yield* investigating({
+            input,
+            outputs,
+            children: {
+              'rallied/reviewed/review': review([merged('blocker', 'docs/note.md', 3, 'The source says otherwise')])
+            }
+          })
+
+          const skipped = yield* investigating({
+            input,
+            outputs,
+            verifications: {
+              'rallied/reviewed/verify': verified('r1', [{ ...check('test', 'passed'), newNotRun: ['reads the note'] }])
+            }
+          })
+
+          for (const { run, approvals } of [failing, blocked, skipped]) {
+            expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: false, conclusion })
+            expect(approvals).toEqual([])
+          }
+        })
+      ))
+  })
 
   it('refuses to fix forward on a ChangeRequest whose branch Kitman did not put it on', () =>
     Effect.runPromise(

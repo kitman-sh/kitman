@@ -40,7 +40,7 @@ import { buildEndedIn } from '../catalog-measures'
 import { deployFinishedIn, releaseFinishedIn } from '../release-events'
 import { readyAfterRunIn } from '../change-request-ready-after'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
-import { notifySettled, resolveRun } from '../notifications'
+import { notifySettled, resolveDeployApprovalWait, resolveRun } from '../notifications'
 import { resolveAskedApproval, waitedChangeRequest } from '../event-waits'
 import { declaredNetwork, runManifest } from '../loop-catalog'
 import { resolveDeferred, settleChild, type Transaction } from '../program-journal'
@@ -82,7 +82,10 @@ import { lockExpiredAgentSteps, releaseUnstartedStep, retryIfAbandoned } from '.
 import { expireVerificationLease, lockExpiredVerifications } from './verifications'
 
 /** A claimed orchestration Work Unit; `kitLoop` names the Run's Loop, whose bundle the Runner spawns. */
-export type ClaimedOrchestration = Omit<OrchestrationWorkUnit, 'program'> & { readonly kitLoop: string }
+export type ClaimedOrchestration = Omit<OrchestrationWorkUnit, 'program' | 'blockedHosts'> & {
+  readonly kitLoop: string
+  readonly workspaceId: string
+}
 
 export interface LifecycleStore {
   readonly claimOrchestration: (input: {
@@ -499,6 +502,7 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
                   runId: unit.runId,
                   loopDigest: digest,
                   kitLoop: run.loopId,
+                  workspaceId: run.workspaceId,
                   input: run.inputJson,
                   ...(run.contextJson === null ? undefined : { context: run.contextJson }),
                   granted: run.grantedCapabilities ?? [],
@@ -666,7 +670,7 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
  * settling Step or verification holds its row and then takes its Run, so taking them the other way round deadlocked a
  * stop that met a finishing Step. A Child Run's parent comes first.
  */
-const lockRunAfterItsSteps = (tx: Transaction, runId: string) =>
+export const lockRunAfterItsSteps = (tx: Transaction, runId: string) =>
   Effect.gen(function* () {
     const [child] = yield* tx.select({ parentRunId: runs.parentRunId }).from(runs).where(eq(runs.id, runId)).limit(1)
     yield* lockParent(tx, child?.parentRunId ?? null)
@@ -810,7 +814,8 @@ const stopLaunchesIn = (
 
     const { run } = yield* requireRunLease(tx, lease)
     const now = yield* currentDate
-    const canceled = [...attempts, ...verifications].map(row => row.id)
+    const verificationIds = verifications.map(row => row.id)
+    const canceled = [...attempts.map(row => row.id), ...verificationIds]
 
     if (attempts.length > 0)
       yield* tx
@@ -827,12 +832,7 @@ const stopLaunchesIn = (
       yield* tx
         .update(runVerifications)
         .set({ status: 'canceled', failureSummary: reason, completedAt: now, updatedAt: now })
-        .where(
-          inArray(
-            runVerifications.id,
-            verifications.map(row => row.id)
-          )
-        )
+        .where(inArray(runVerifications.id, verificationIds))
 
     yield* Effect.forEach(attempts, attempt => failPendingSteers(tx, attempt.id), { discard: true })
 
@@ -867,15 +867,14 @@ const stopLaunchesIn = (
         and(
           eq(questions.runId, run.id),
           eq(questions.status, 'open'),
-          attempts.length === 0
-            ? inArray(questions.deferredName, deferredNames)
-            : or(
-                inArray(questions.deferredName, deferredNames),
-                inArray(
-                  questions.stepAttemptId,
-                  attempts.map(row => row.id)
-                )
-              )
+          or(
+            inArray(questions.deferredName, deferredNames),
+            inArray(
+              questions.stepAttemptId,
+              attempts.map(row => row.id)
+            ),
+            inArray(questions.approvesDeployId, verificationIds)
+          )
         )
       )
       .returning({ waitId: questions.waitId })
@@ -883,6 +882,7 @@ const stopLaunchesIn = (
     yield* Effect.forEach(withdrawn, question => resolveRun(run.id, ['question_waiting'], question.waitId), {
       discard: true
     })
+    yield* Effect.forEach(verificationIds, resolveDeployApprovalWait, { discard: true })
     yield* dropClaimWaitsIn(tx, run, deferredNames)
     yield* tx
       .delete(runConversations)

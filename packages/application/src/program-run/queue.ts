@@ -3,7 +3,9 @@ import {
   harnessesThatCanRun,
   JudgementNeeds,
   offeredChoice,
+  projectNeeds,
   type AgentChoice,
+  type ProjectPlatform,
   type RunWaiting,
   type StepNeeds
 } from '@kitman/core'
@@ -58,10 +60,13 @@ import {
 } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from '../db'
+import { awaitsDeployApproval } from '../named-deploys'
 import { attachedWork, unpausedRun } from '../runner-eligibility'
 import {
   ableRunners,
   acceptingReplicasOf,
+  agentStepCapabilities,
+  agentStepNeedColumns,
   claimantsOf,
   drainingForUpdate,
   heldBackByHostPressure,
@@ -126,13 +131,20 @@ const stepLaunch = (row: {
   ...(row.cannotServe === null ? undefined : { cannotServe: row.cannotServe })
 })
 
-const needsOf = (row: { readonly toolless: boolean | null }): StepNeeds => (row.toolless === true ? JudgementNeeds : {})
+const needsOf = (row: {
+  readonly toolless: boolean | null
+  readonly stepPlatform: ProjectPlatform | null
+}): StepNeeds => ({
+  ...(row.toolless === true ? JudgementNeeds : undefined),
+  ...projectNeeds(row.stepPlatform)
+})
 
 const workNeed = (
   row: Parameters<typeof stepLaunch>[0] & {
     readonly kind: WorkUnitKind
     readonly sandbox: string | null
-    readonly appliesChange: boolean | null
+    readonly appliesChange: boolean
+    readonly inRepository: boolean
     readonly openNetwork: boolean
     readonly deploy: boolean
     readonly deployScriptFound: boolean
@@ -144,6 +156,9 @@ const workNeed = (
     readonly profile: boolean
     readonly resourceClass: ResourceClass
     readonly requestedByUserId: string | null
+    readonly stepPlatform: ProjectPlatform | null
+    readonly verificationPlatform: ProjectPlatform | null
+    readonly namedDeploy: Parameters<typeof verificationNeed>[0]['namedDeploy']
   }
 ): WorkNeed => {
   switch (row.kind) {
@@ -155,7 +170,8 @@ const workNeed = (
         pool: resourcePool(row.resourceClass),
         harnesses: openChoices(stepLaunch(row)).map(choice => choice.harness ?? null),
         sandbox: row.sandbox,
-        ...(row.appliesChange === true ? { capability: 'applyChange' } : undefined)
+        capabilities: agentStepCapabilities(row),
+        projectPlatform: row.stepPlatform
       }
     case 'verification':
       return verificationNeed(row)
@@ -242,7 +258,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
             ProgramStepLaunch['cannotServe']
           > | null>`${stepAttempts.launchJson}->'cannotServe'`,
           sandbox: sql<string | null>`${stepAttempts.launchJson}->>'sandbox'`,
-          appliesChange: sql<boolean | null>`${stepAttempts.launchJson}->'applyChange' IS NOT NULL`,
+          ...agentStepNeedColumns,
           toolless: sql<boolean | null>`${stepAttempts.launchJson}->'untrustedEvidence' IS NOT NULL`,
           openNetwork,
           readable: sql<boolean>`${readableRun(reader) ?? sql`true`}`,
@@ -268,7 +284,8 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
                 isNotNull(stepAttempts.deferredName),
                 notExists(parkedOnQuestion(db))
               )
-            )
+            ),
+            not(awaitsDeployApproval(workUnits.id))
           )
         )
 

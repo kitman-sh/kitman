@@ -239,6 +239,7 @@ const launchedAgent = ['agent', 'agentWork', 'agentWorkOnce']
 /** Their launch is an Activity too, and all of it when it fails. */
 const launchedAsAgent = ['agentWorkAs', 'syncBase', 'applyChange']
 
+/** `suggestVerification` still stands in the outlines of Kits built with it. */
 const asked = ['ask', 'suggestVerification']
 
 const launchedKinds = new Set<RunGraphNode['kind']>(['agent', 'question', 'child'])
@@ -1589,6 +1590,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     write_back: ['writeBack'],
     artifact: ['artifact'],
     file: ['file'],
+    page_sections: ['pageSections'],
     note: ['note'],
     comment: ['comment'],
     create_tasks: ['createTasks', 'alertTask', 'followUp', 'splitOff'],
@@ -1612,6 +1614,9 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     task_split: ['taskSplit'],
     list_missions: ['listMissions'],
     get_mission: ['getMission'],
+    mission_standing: ['missionStanding'],
+    mission_work: ['missionWork'],
+    move_target_date: ['moveTargetDate'],
     recover_run: ['recoverRun'],
     claim_mission_pm: ['claimMissionPm'],
     release_mission_pm: ['releaseMissionPm'],
@@ -1630,7 +1635,17 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     withdraw_mission_proposal: ['withdrawMissionProposal'],
     record_proposal_round: ['recordProposalRound'],
     start_gate: ['startGate'],
+    activate_mission: ['activateMission'],
     park_task: ['parkTask'],
+    diagnosis_grounds: ['diagnosisGrounds'],
+    narrow_task: ['narrowTask'],
+    stop_idle_run: ['stopIdleRun'],
+    propose_lesson: ['proposeLesson'],
+    file_kitman_bug: ['fileKitmanBug'],
+    send_kitman_bug: ['sendKitmanBug'],
+    confirm_kitman_bug: ['confirmKitmanBug'],
+    block_on_feedback: ['blockOnFeedback'],
+    unpark_tasks: ['unparkTasks'],
     release_backlog: ['releaseBacklog'],
     open_question: ['openQuestion'],
     proposal: ['proposal'],

@@ -27,8 +27,11 @@ describe('affectedCommands', () => {
       const fs = yield* FileSystem.FileSystem
       const { scripts } = yield* decodePackageScripts(yield* fs.readFileString(`${root}/package.json`))
 
-      const commands = [...(scripts['test:suites'] ?? '').matchAll(/'([^']+)'/gu)].flatMap(([, run = '']) =>
-        run.split(' && ')
+      const commandsOf = (script: string) =>
+        [...(scripts[script] ?? '').matchAll(/'([^']+)'/gu)].flatMap(([, run = '']) => run.split(' && '))
+
+      const commands = commandsOf('test:suites').flatMap(run =>
+        run === 'bun run test:rest' ? commandsOf('test:rest') : [run]
       )
 
       expect(suites.map(suite => suite.run).toSorted()).toEqual(commands.toSorted())
@@ -104,11 +107,20 @@ const fixture = Effect.gen(function* () {
     const report = path.join(origin, 'report.json')
 
     const vitest = Bun.spawnSync(
-      ['bun', '--bun', 'vitest', 'run', `--changed=${base}`, '--reporter=json', `--outputFile=${report}`],
+      [
+        'bun',
+        '--bun',
+        'vitest',
+        'run',
+        `--changed=${base}`,
+        '--reporter=default',
+        '--reporter=json',
+        `--outputFile.json=${report}`
+      ],
       { cwd: repo }
     )
 
-    expect(vitest.exitCode).toBe(0)
+    expect(vitest.exitCode, `${vitest.stdout.toString()}${vitest.stderr.toString()}`).toBe(0)
 
     const { testResults } = yield* decodeReport(yield* fs.readFileString(report))
 

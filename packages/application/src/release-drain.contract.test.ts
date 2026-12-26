@@ -3,9 +3,20 @@ import { afterAll, describe, expect, it } from '@effect/vitest'
 import { createId, type ReleaseTrigger } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { changeRequests, events, releaseCommits, releaseDrainMerges, releases, runs } from '@kitman/db'
+import {
+  changeRequests,
+  changeRequestTasks,
+  events,
+  missions,
+  releaseCommits,
+  releaseDrainMerges,
+  releases,
+  runs,
+  tasks
+} from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
+import { seedTask, seedTeam } from '@kitman/db/test-tasks'
 import { TeamCommands } from '@kitman/tasks/application'
 import { UserId } from '@kitman/tasks/domain'
 import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
@@ -159,7 +170,9 @@ const line = (name: string, trigger: ReleaseTrigger | null = 'drain', maxWaitMin
 
     /** A Run at work, as Conductor is on `changeRequestId` and Release in the repository. */
     const working = (
-      work: { readonly lands: string; readonly releaseTrigger?: ReleaseTrigger } | { readonly releases: true }
+      work:
+        | { readonly lands: string; readonly releaseTrigger?: ReleaseTrigger; readonly calledBy?: string }
+        | { readonly releases: true }
     ) =>
       Effect.gen(function* () {
         const runId = createId()
@@ -175,6 +188,7 @@ const line = (name: string, trigger: ReleaseTrigger | null = 'drain', maxWaitMin
               ...('lands' in work
                 ? {
                     inputJson: { changeRequestId: work.lands },
+                    ...(work.calledBy === undefined ? undefined : { parentRunId: work.calledBy }),
                     grantedCapabilities: ['agent_work', 'merge_change_request'],
                     ...(work.releaseTrigger === undefined
                       ? undefined
@@ -202,6 +216,39 @@ const line = (name: string, trigger: ReleaseTrigger | null = 'drain', maxWaitMin
             Effect.flatMap(KitmanDb, db => db.update(runs).set({ status: 'completed' }).where(eq(runs.id, runId)))
           )
         }
+      })
+
+    /** A Land Run its PM started for the Mission, which calls a Conductor. */
+    const landOf = (missionId: string) =>
+      Effect.gen(function* () {
+        const runId = createId()
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db.insert(runs).values({
+              id: runId,
+              workspaceId,
+              teamId: team.id,
+              repoBindingId,
+              loopId: 'land',
+              inputJson: {},
+              contextJson: {
+                mission: { id: missionId },
+                startedBy: { kind: 'person', userId: ada, attended: true },
+                releaseTrigger: { trigger: 'drain', layer: 'run' }
+              },
+              // SAFETY: nothing here reads the Run's trigger.
+              triggerJson: {} as never,
+              // SAFETY: nor its state.
+              stateJson: {} as never,
+              status: 'running',
+              resourceVersion: 1,
+              claimable: false
+            })
+          )
+        )
+
+        return runId
       })
 
     /** What a pass of the worker, `later` minutes from now, records for this repository. */
@@ -239,7 +286,7 @@ const line = (name: string, trigger: ReleaseTrigger | null = 'drain', maxWaitMin
       )
     )
 
-    return { workspaceId, repoBindingId, team, opened, merged, working, due, waiting, started }
+    return { workspaceId, repoBindingId, team, opened, merged, working, landOf, due, waiting, started }
   })
 
 contract('Releases under the drain trigger against Postgres', () => {
@@ -366,6 +413,74 @@ contract('Releases under the drain trigger against Postgres', () => {
       yield* merging.merged(held)
       yield* landed.settled
       expect(yield* merging.due()).toMatchObject([{ data: { releaseWhen: { trigger: 'drain', layer: 'run' } } }])
+    })
+  )
+
+  it.effect("keeps the layer and longest wait of the trigger a Mission's Land passes on", () =>
+    Effect.gen(function* () {
+      for (const { layer, wait } of [
+        { layer: 'mission', wait: 15 },
+        { layer: 'team', wait: 20 }
+      ] as const) {
+        const { workspaceId, opened, merged, working, landOf, due } = yield* line(`${layer}-land`, 'merge')
+        const branch = `integration/${layer}`
+        const work = yield* opened('work', branch)
+        const landing = yield* opened(branch)
+        const missionId = `${workspaceId}-mission`
+        const taskTeamId = `${workspaceId}-tasks`
+        const taskId = `${workspaceId}-task`
+        const now = toDate(wallClockMillis())
+
+        yield* run(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+
+            yield* db.insert(missions).values({
+              id: missionId,
+              workspaceId,
+              name: layer,
+              status: 'active',
+              targetBranch: branch,
+              ...(layer === 'mission' ? { releaseTrigger: 'drain' as const, drainMaxWaitMinutes: wait } : undefined)
+            })
+            yield* seedTeam(db, { workspaceId, teamId: taskTeamId, key: 'DRL' })
+            yield* seedTask(db, { id: taskId, workspaceId, teamId: taskTeamId, key: 'DRL', number: 1 })
+            yield* db.update(tasks).set({ missionId }).where(eq(tasks.id, taskId))
+            yield* db.insert(changeRequestTasks).values({
+              changeRequestId: work,
+              taskId,
+              workspaceId,
+              linkedByActorType: 'human',
+              linkedByActorId: 'ada',
+              createdAt: now,
+              updatedAt: now
+            })
+
+            if (layer === 'team')
+              yield* (yield* ReleaseTriggers).setTeam(workspaceId, taskTeamId, {
+                trigger: 'drain',
+                maxWaitMinutes: wait
+              })
+          })
+        )
+        yield* merged(work)
+
+        const conductor = yield* working({
+          lands: landing,
+          releaseTrigger: 'drain',
+          calledBy: yield* landOf(missionId)
+        })
+
+        // Work still landing holds the Release back until the longest wait.
+        yield* working({ lands: yield* opened('other') })
+        yield* merged(landing)
+        yield* conductor.settled
+
+        expect(yield* due(wait - 1)).toEqual([])
+        expect(yield* due(wait + 1)).toMatchObject([
+          { teamId: taskTeamId, data: { releaseWhen: { trigger: 'drain', layer }, changeRequestIds: [landing] } }
+        ])
+      }
     })
   )
 

@@ -98,8 +98,6 @@ export type IntentSeed = {
     readonly outOfScope?: readonly string[]
   }
   readonly launchConstraints: readonly ConstraintSpec[]
-  /** The RepoBinding's standing constraints, by their own id. */
-  readonly repositoryConstraints?: readonly (ConstraintSpec & { readonly id: string })[]
   /** The out-of-scope list of the plan the Task came from. */
   readonly planOutOfScope?: readonly string[]
   /** The Loop manifest's declaration; left out for a Kit built before Loops declared one, which seeds from the Task. */
@@ -132,20 +130,15 @@ export const seedIntent = (seed: IntentSeed): Intent => {
     .map(constraint => ({ ...constraint, source: 'parent' as const }))
 
   // Ids are stable per seed, so a Child Run holds what its parent already passed on, or removed, once.
-  const seeded: readonly Constraint[] = [
-    ...(seed.repositoryConstraints ?? []).map(({ id, ...spec }) => ({
-      ...spec,
-      id: `repository:${id}`,
-      source: 'repository' as const
-    })),
-    ...(seed.planOutOfScope ?? []).map((item, index) => ({
+  const seeded: readonly Constraint[] = (seed.planOutOfScope ?? [])
+    .map((item, index) => ({
       id: `plan:${index + 1}`,
       text: `Out of scope: ${item}`,
       kind: 'semantic' as const,
       severity: 'block' as const,
       source: 'plan' as const
     }))
-  ].filter(constraint => !removed.includes(constraint.id) && !inherited.some(held => held.id === constraint.id))
+    .filter(constraint => !removed.includes(constraint.id) && !inherited.some(held => held.id === constraint.id))
 
   const child = seed.child === true || seed.parent !== undefined
   const declared = seed.declared === undefined || seed.declared === 'task' ? undefined : seed.declared

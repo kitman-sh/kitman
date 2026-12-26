@@ -615,7 +615,7 @@ const ranAlone = (result: VerifyResult) => {
 }
 
 /**
- * Proves the revision to release before anyone is asked: the approved checks pass on it, or its pipeline passed on the
+ * Proves the revision to release before anyone is asked: the repository's checks pass on it, or its pipeline passed on the
  * same tree in the last day, as it did when the work landed. A failed check runs once more
  * in a fresh checkout, alone on its Runner process; one that passes there is recorded as an environment failure, and
  * one that fails there too as the code's, each with how busy the Runner was on both runs.

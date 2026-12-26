@@ -12,6 +12,7 @@ import {
   KitStore,
   ProgramRunStore,
   pruneExpiredRunFiles,
+  pruneRunnerSizes,
   pruneExpiredTranscripts,
   releaseDrained,
   pruneSentPushes,
@@ -113,6 +114,14 @@ export const overdueRecordIntervalMs = 10_000
 export const recordOverdueWork = ProgramRunStore.use(programs => programs.recordOverdueWork()).pipe(
   Effect.catch(error => Effect.logWarning('overdue_record_failed', error.message)),
   logDefect('overdue_record_failed')
+)
+
+/** The Workspace's admins hear within about this long that no Runner a waiting deploy's target names is online. */
+export const waitingDeployNoticeIntervalMs = 10_000
+
+export const noticeWaitingDeploys = ProgramRunStore.use(programs => programs.noticeWaitingDeploys()).pipe(
+  Effect.catch(error => Effect.logWarning('waiting_deploy_notice_failed', error.message)),
+  logDefect('waiting_deploy_notice_failed')
 )
 
 /** Merges waiting under a `drain` release trigger release within about this long of their line going quiet. */
@@ -219,6 +228,11 @@ export const pruneWorkUnits = pruneSettledWorkUnits().pipe(
 export const pruneRunFiles = pruneExpiredRunFiles().pipe(
   Effect.catch(error => Effect.logWarning('run_files_prune_failed', error.message)),
   logDefect('run_files_prune_failed')
+)
+
+export const pruneSizes = pruneRunnerSizes().pipe(
+  Effect.catch(error => Effect.logWarning('runner_sizes_prune_failed', error.message)),
+  logDefect('runner_sizes_prune_failed')
 )
 
 /** Active Runner replicas silent for this long are reaped so zombie rows do not accumulate. */
@@ -371,6 +385,9 @@ export function runWorker<Error>(
       )
       yield* Effect.forkScoped(Effect.forever(Effect.andThen(recordOverdueWork, Effect.sleep(overdueRecordIntervalMs))))
       yield* Effect.forkScoped(
+        Effect.forever(Effect.andThen(noticeWaitingDeploys, Effect.sleep(waitingDeployNoticeIntervalMs)))
+      )
+      yield* Effect.forkScoped(
         Effect.forever(Effect.andThen(startDrainedReleases, Effect.sleep(releaseDrainIntervalMs)))
       )
       yield* Effect.forkScoped(Effect.forever(Effect.andThen(pruneKitBundles, Effect.sleep(kitBundlePruneIntervalMs))))
@@ -380,7 +397,7 @@ export function runWorker<Error>(
       yield* Effect.forkScoped(
         Effect.forever(
           Effect.andThen(
-            Effect.all([prunePushOutbox, pruneWorkUnits, pruneRunFiles], { discard: true }),
+            Effect.all([prunePushOutbox, pruneWorkUnits, pruneRunFiles, pruneSizes], { discard: true }),
             Effect.sleep(kitBundlePruneIntervalMs)
           )
         )

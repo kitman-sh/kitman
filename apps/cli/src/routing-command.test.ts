@@ -133,7 +133,7 @@ test('prints every choice of a role, in order', () => {
     /backend +claude\/opus +antigravity\/claude-opus-5-5 -> codex\/gpt-6\.3-astra -> pi\/openai-codex\/gpt-6\.3-astra -> claude\/sonnet -> opencode\/deepseek-v4\.1-flash -> claude\/haiku -> antigravity\/gemini-4-neon +available/
   )
   expect(row('plan-reviewer')).toMatch(
-    /backend +codex\/gpt-6\.3-astra +pi\/openai-codex\/gpt-6\.3-astra -> claude\/opus -> antigravity\/claude-opus-5-5 -> antigravity\/gemini-4-neon -> claude\/sonnet -> opencode\/deepseek-v4\.1-flash -> claude\/haiku +available/
+    /backend +claude\/opus +antigravity\/claude-opus-5-5 -> codex\/gpt-6\.3-astra -> pi\/openai-codex\/gpt-6\.3-astra -> claude\/sonnet -> opencode\/deepseek-v4\.1-flash -> claude\/haiku +available/
   )
 })
 

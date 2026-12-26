@@ -44,8 +44,6 @@ import {
   judgementStoreOn,
   OwnerNotifications,
   type JudgeResult,
-  standingConstraintStoreOn,
-  StandingConstraintsLive,
   JudgeUnlaunchable,
   RunFacts,
   RunNotFound,
@@ -74,7 +72,7 @@ import { Notifications } from '@kitman/tasks/application'
 const settledStatuses: readonly string[] = ['completed', 'failed', 'canceled', 'expired']
 
 /** The out-of-scope list of the plan a Task's ticket came from, as its latest stored spec holds it. */
-const planOutOfScopeOf = (db: Queryable, task: { readonly origin: TaggedJson }) =>
+export const planOutOfScopeOf = (db: Queryable, task: { readonly origin: TaggedJson }) =>
   Effect.gen(function* () {
     const planRunId =
       task.origin.kind === 'plan_ticket' && RuntimeType.isString(task.origin.runId) ? task.origin.runId : undefined
@@ -242,13 +240,9 @@ export const runFactsOn = (db: Queryable) =>
 
 /** Oversight's Intents, reading and writing through `db`, which may be the transaction recording the cause. */
 export const intentsOn = (db: Queryable) =>
-  IntentsLive.pipe(Layer.provide(Layer.mergeAll(intentStoreOn(db), runFactsOn(db), standingConstraintStoreOn(db))))
+  IntentsLive.pipe(Layer.provide(Layer.mergeAll(intentStoreOn(db), runFactsOn(db))))
 
 export const IntentsAppLive = Layer.unwrap(Effect.map(KitmanDb, intentsOn))
-
-export const StandingConstraintsAppLive = Layer.unwrap(
-  Effect.map(KitmanDb, db => StandingConstraintsLive.pipe(Layer.provide(standingConstraintStoreOn(db))))
-)
 
 /** Seeds a Run's Intent in its admission transaction. */
 export const seedIntentIn = (db: Queryable, input: IntentSeedRequest) =>

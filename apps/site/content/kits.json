@@ -1,0 +1,17 @@
+[
+  {
+    "name": "@kitman-sh/software-engineering",
+    "title": "Software Engineering",
+    "by": "Kitman",
+    "says": "23 Loops and the agents that run them. Plan, build, review, release, clean up.",
+    "source": "https://github.com/kitman-sh/kitman/tree/master/kits/software-engineering",
+    "included": true
+  },
+  {
+    "name": "@kitman-sh/go-to-market",
+    "title": "Go-to-market",
+    "by": "Kitman",
+    "says": "Copywriting, marketing psychology and SEO audits.",
+    "source": "https://github.com/kitman-sh/kitman/tree/master/kits/go-to-market"
+  }
+]

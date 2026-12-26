@@ -2,31 +2,46 @@ import { canonicalSha256, type Event, releaseDueEvent, releasesOn, type Resolved
 import { currentDate, toDate } from '@kitman/core/time'
 import { changeRequests, releaseDrainMerges, repoBindings, runs, tasks } from '@kitman/db'
 import { and, arrayContains, asc, desc, eq, inArray, or, sql } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import { inRepository } from './change-request-ready'
 import { tasksOf } from './change-request-tasks'
 import type { Transaction } from './program-journal'
-import { drainMaxWaitMinutesIn, releasedRevisionsIn, releaseTriggerOfTaskIn } from './release-trigger'
+import {
+  drainMaxWaitMinutesIn,
+  missionBranchTriggerIn,
+  releasedRevisionsIn,
+  releaseTriggerOfTaskIn
+} from './release-trigger'
 import { contextReleaseTrigger } from './run-context'
 
 type ChangeRequestRow = typeof changeRequests.$inferSelect
 
-type Merge = Pick<ChangeRequestRow, 'id' | 'workspaceId' | 'teamId'>
+type Merge = Pick<ChangeRequestRow, 'id' | 'workspaceId' | 'teamId' | 'repoBindingId' | 'sourceBranch'>
 
 const activeStatuses = ['pending', 'running', 'blocked'] as const
 
 /** A Run of a Loop that may merge, given the ChangeRequest it works on, as Conductor is. */
 const landing = arrayContains(runs.grantedCapabilities, ['merge_change_request'])
 
+const callers = alias(runs, 'callers')
+
+/** The Mission a Run was started for, itself or, for a Conductor that Land called, the Run that called it. */
+const landedMissionId = sql<
+  string | null
+>`coalesce(${runs.contextJson}->'mission'->>'id', ${callers.contextJson}->'mission'->>'id')`
+
 /**
  * The release trigger a merge falls under: the landing Run's own choice when it made one, as Conductor reads it, else
- * the one its Task's Mission, the Team or the Workspace sets.
+ * the one its Task's Mission, the Team or the Workspace sets. A Run landing a Mission's branch is given the trigger the
+ * Mission's work resolves to, as the merge has no Task to read it from, so that keeps the layer that set it.
  */
 const releaseTriggerOfMergeIn = (tx: Transaction, merge: Merge) =>
   Effect.gen(function* () {
     const landers = yield* tx
-      .select({ context: runs.contextJson })
+      .select({ context: runs.contextJson, missionId: landedMissionId })
       .from(runs)
+      .leftJoin(callers, eq(callers.id, runs.parentRunId))
       .where(
         and(
           eq(runs.workspaceId, merge.workspaceId),
@@ -39,7 +54,20 @@ const releaseTriggerOfMergeIn = (tx: Transaction, merge: Merge) =>
       .limit(1)
 
     const own = contextReleaseTrigger(landers[0]?.context ?? null)
+    const missionId = landers[0]?.missionId ?? undefined
     const [taskId] = yield* tasksOf(tx, merge.id)
+
+    const passedOn =
+      taskId !== undefined || missionId === undefined
+        ? undefined
+        : yield* missionBranchTriggerIn(tx, {
+            workspaceId: merge.workspaceId,
+            projectId: missionId,
+            repoBindingId: merge.repoBindingId,
+            branch: merge.sourceBranch
+          })
+
+    if (passedOn !== undefined && passedOn.trigger.trigger === own?.trigger) return passedOn
 
     const [task] =
       taskId === undefined
@@ -60,10 +88,7 @@ const releaseTriggerOfMergeIn = (tx: Transaction, merge: Merge) =>
   })
 
 /** Has a ChangeRequest's merge into its repository's default branch wait for a Release, under a `drain` trigger. */
-export const drainMergeIn = (
-  tx: Transaction,
-  merged: Merge & Pick<ChangeRequestRow, 'repoBindingId' | 'targetBranch'>
-) =>
+export const drainMergeIn = (tx: Transaction, merged: Merge & Pick<ChangeRequestRow, 'targetBranch'>) =>
   Effect.gen(function* () {
     const [repository] = yield* tx
       .select({ defaultBranch: repoBindings.defaultTargetBranch })

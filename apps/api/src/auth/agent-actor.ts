@@ -10,7 +10,7 @@ import { Db } from '../infra/db'
 import type { ActorContext } from './actor-context'
 
 /** The Workspace, and the Runner, that Kitman's own rows give an autonomous agent identity (ADR-0068). */
-export type AgentBinding = { readonly workspaceId: string; readonly runnerId?: string }
+export type AgentBinding = { readonly workspaceId: string; readonly runnerId?: string; readonly ownerUserId?: string }
 
 export class AgentBindings extends Context.Service<
   AgentBindings,
@@ -51,7 +51,11 @@ export const AgentBindingsLive = Layer.effect(
           return yield* new ForbiddenError('Runner credential required')
 
         if (runner !== undefined && (runner.scopeKind !== 'personal' || runner.owner !== null))
-          return { workspaceId: runner.workspaceId, runnerId: runner.id }
+          return {
+            workspaceId: runner.workspaceId,
+            runnerId: runner.id,
+            ...(runner.scopeKind === 'personal' && runner.owner !== null ? { ownerUserId: runner.owner } : undefined)
+          }
 
         const [personal] = yield* db
           .select({ workspaceId: personalAgentIdentityDefaults.workspaceId })
@@ -169,6 +173,7 @@ export const agentSessionActor = <AgentSessionType>(
       agentId,
       credentialType: 'agent_auth',
       ...(binding?.runnerId === undefined ? undefined : { runnerId: binding.runnerId }),
+      ...(binding?.ownerUserId === undefined ? undefined : { ownerUserId: binding.ownerUserId }),
       ...(binding === undefined
         ? undefined
         : { workspaceId: binding.workspaceId, activeWorkspaceId: binding.workspaceId })

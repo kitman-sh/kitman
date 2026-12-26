@@ -35,7 +35,13 @@ const deliveryFacts = [
 
 type Delivered = Pick<
   ChangeRequestRow,
-  'id' | 'workspaceId' | 'status' | 'mergedAfter' | 'providerMetadataJson' | (typeof deliveryFacts)[number]
+  | 'id'
+  | 'workspaceId'
+  | 'status'
+  | 'sourceBranch'
+  | 'mergedAfter'
+  | 'providerMetadataJson'
+  | (typeof deliveryFacts)[number]
 >
 
 /**

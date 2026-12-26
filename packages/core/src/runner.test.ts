@@ -3,11 +3,14 @@ import { guard, jsonSchema } from './schema'
 import type { JsonValue } from './runtime-type'
 import { describe, expect, test } from 'vitest'
 import {
+  findForbiddenRunnerCapabilitiesPath,
   mergeContainersOutsideSlice,
   runnerCapacitySlots,
   RunnerActivityList,
   runnerTakesAgentSteps,
   runnerUpdate,
+  servesRepository,
+  servesTeam,
   Runner,
   RunnerOwnership,
   RunnerTeamGrant,
@@ -389,6 +392,7 @@ describe('Runner core contracts', () => {
       'name',
       'ownership',
       'teamId',
+      'role',
       'capabilities',
       'labels'
     ])
@@ -1007,6 +1011,35 @@ describe('Runner core contracts', () => {
   })
 })
 
+describe('servesTeam', () => {
+  test.each<[string, RunnerValue['ownership'], readonly string[], boolean]>([
+    ['its own Team', { kind: 'team', teamId: 'team-1' }, [], true],
+    ['not another Team', { kind: 'team', teamId: 'team-2' }, [], false],
+    ['every Team of its Workspace', { kind: 'workspace', teamAccess: 'all' }, [], true],
+    ['a Team granted to it', { kind: 'workspace', teamAccess: 'selected' }, ['team-1'], true],
+    ['not a Team it was never granted', { kind: 'personal', ownerUserId: 'user-1', teamAccess: 'selected' }, [], false]
+  ])('a Runner serves %s', (_name, ownership, teamGrantIds, serves) => {
+    expect(servesTeam({ ownership, teamGrantIds }, 'team-1')).toBe(serves)
+  })
+})
+
+describe('servesRepository', () => {
+  const shared = { kind: 'workspace', teamAccess: 'selected' } as const
+  const personal = { kind: 'personal', ownerUserId: 'user-1', teamAccess: 'selected' } as const
+
+  test.each<[string, RunnerValue['ownership'], readonly string[], string | undefined, boolean]>([
+    ["its Team's", { kind: 'team', teamId: 'team-1' }, [], 'team-1', true],
+    ["not another Team's", shared, ['team-2'], 'team-1', false],
+    ["the Workspace's own, as a Team's Runner", { kind: 'team', teamId: 'team-1' }, [], undefined, true],
+    ["the Workspace's own, for every Team", { kind: 'workspace', teamAccess: 'all' }, [], undefined, true],
+    ["the Workspace's own, for a Team granted to it", shared, ['team-1'], undefined, true],
+    ["not the Workspace's own while it serves no Team", shared, [], undefined, false],
+    ["the Workspace's own, for its owner's Runs in no Team", personal, [], undefined, true]
+  ])('a Runner works in %s', (_name, ownership, teamGrantIds, teamId, serves) => {
+    expect(servesRepository({ ownership, teamGrantIds }, teamId)).toBe(serves)
+  })
+})
+
 describe('runnerTakesAgentSteps', () => {
   test('a Runner that advertises no agent step kind takes no agent Steps', () => {
     const { runs, ...withoutRuns } = defaultRunnerCapabilities()
@@ -1185,4 +1218,16 @@ describe('mergeContainersOutsideSlice', () => {
     expect(merged).toHaveLength(70)
     expect(merged[0]?.replicaId).toBe('r0')
   })
+})
+
+test('a Runner may report the deploys its machine accepts, and still no local path elsewhere', () => {
+  const capabilities = {
+    ...defaultRunnerCapabilities(),
+    acceptedDeploys: [{ host: 'github.com', path: 'acme/task-scheduler', target: 'production' }]
+  }
+
+  expect(findForbiddenRunnerCapabilitiesPath(capabilities)).toBeUndefined()
+  expect(findForbiddenRunnerCapabilitiesPath({ ...capabilities, harnesses: ['/home/someone/.codex'] })).toBe(
+    'harnesses.0'
+  )
 })

@@ -6,6 +6,8 @@ import {
   type HostEffects,
   type OpenedChangeRequest,
   type ProgramRunStoreValue,
+  type RunFileScope,
+  type RunFileStoreValue,
   startedChildPrefix
 } from '@kitman/application'
 import {
@@ -30,7 +32,12 @@ import {
   ReviseMissionProposalStep,
   WithdrawMissionProposalStep,
   RecordProposalRoundStep,
+  NarrowTaskStep,
+  ProposeLessonStep,
+  ConfirmKitmanBugStep,
   OpenQuestionStep,
+  StartChildStep,
+  StartRunStep,
   type HostStepHandlers,
   type KitmanHostStep
 } from '@kitman-sh/sdk/program'
@@ -105,12 +112,24 @@ export type HostStepHandlerContext = {
     lease: ProgramLease,
     write: (store: ProgramRunStoreValue) => Effect.Effect<A, Error>
   ) => Effect.Effect<A, RunnerRpcError>
+  /** The Run File store, for the Run the caller's lease holds. */
+  readonly runFilesOf: (
+    clientId: number,
+    lease: ProgramLease
+  ) => Effect.Effect<{ readonly store: RunFileStoreValue; readonly scope: RunFileScope }, RunnerRpcError>
   readonly call: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, RunnerRpcError, R>
   readonly required: <A>(method: A | undefined) => Effect.Effect<A, RunnerRpcError>
 }
 
 /** One handler per host Step the SDK defines; RunHostStep and each older tag reach it. */
-export const hostStepHandlersFor = ({ runners, programCaller, journal, call, required }: HostStepHandlerContext) => {
+export const hostStepHandlersFor = ({
+  runners,
+  programCaller,
+  journal,
+  runFilesOf,
+  call,
+  required
+}: HostStepHandlerContext) => {
   /** Asks the host effects the program's lease may make. */
   const withHostEffects = <A>(
     caller: StepCaller,
@@ -188,6 +207,10 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
           message: `Step "${step}" keeps its file through the Run File procedures`,
           status: 400
         })
+      ),
+    pageSections: ({ file }, { lease, options }) =>
+      Effect.flatMap(runFilesOf(options.clientId, lease), ({ store, scope }) =>
+        call(store.pageSections(scope, { fileId: file.id }))
       ),
     note: ({ artifactId, kind, text }, { lease, step, options }) =>
       journal(options.clientId, lease, store =>
@@ -393,6 +416,17 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
       journal(options.clientId, lease, store => store.listMissions(lease, request)),
     getMission: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.getMission(lease, request.missionId)),
+    missionStanding: (request, { lease, options }) =>
+      journal(options.clientId, lease, store => store.missionStanding(lease, request.missionId)),
+    missionWork: (request, { lease, options }) =>
+      journal(options.clientId, lease, store => store.missionWork(lease, request.missionId)),
+    moveTargetDate: (request, { lease, options }) =>
+      Effect.gen(function* () {
+        const program = yield* programCaller(options.clientId)
+        const moveTargetDate = yield* required(runners.moveTargetDate)
+
+        return yield* call(moveTargetDate(program.as, program.runnerId, lease, request))
+      }),
     claimMissionPm: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.claimMissionPm(lease, request)),
     recoverRun: (request, { lease, options }) =>
@@ -454,8 +488,38 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
       ),
     startGate: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.startGate(lease, request)),
-    parkTask: (request, { lease, options }) =>
-      journal(options.clientId, lease, store => store.parkTask(lease, request)),
+    activateMission: (request, { lease, options }) =>
+      journal(options.clientId, lease, store => store.activateMission(lease, request)),
+    parkTask: (request, { lease, step, options }) =>
+      journal(options.clientId, lease, store => store.parkTask(lease, { step, ...request })),
+    diagnosisGrounds: (request, { lease, options }) =>
+      journal(options.clientId, lease, store => store.diagnosisGrounds(lease, request)),
+    narrowTask: (request, { lease, options }) =>
+      Effect.flatMap(checked(NarrowTaskStep.request, request), narrow =>
+        journal(options.clientId, lease, store => store.narrowTask(lease, narrow))
+      ),
+    stopIdleRun: (request, { lease, options }) =>
+      journal(options.clientId, lease, store => store.stopIdleRun(lease, request)),
+    proposeLesson: (request, { lease, step, options }) =>
+      Effect.gen(function* () {
+        const lesson = yield* checked(ProposeLessonStep.request, request)
+        const program = yield* programCaller(options.clientId)
+        const proposeLesson = yield* required(runners.proposeLesson)
+
+        return yield* call(proposeLesson(program.as, program.runnerId, lease, { step, ...lesson }))
+      }),
+    fileKitmanBug: (request, { lease, step, options }) =>
+      journal(options.clientId, lease, store => store.fileKitmanBug(lease, { step, ...request })),
+    sendKitmanBug: (request, { lease, step, options }) =>
+      journal(options.clientId, lease, store => store.sendKitmanBug(lease, { step, ...request })),
+    confirmKitmanBug: (request, { lease, step, options }) =>
+      Effect.flatMap(checked(ConfirmKitmanBugStep.request, request), confirm =>
+        journal(options.clientId, lease, store => store.confirmKitmanBug(lease, { step, ...confirm }))
+      ),
+    blockOnFeedback: (request, { lease, step, options }) =>
+      journal(options.clientId, lease, store => store.blockOnFeedback(lease, { step, ...request })),
+    unparkTasks: (request, { lease, options }) =>
+      journal(options.clientId, lease, store => store.unparkTasks(lease, request)),
     releaseBacklog: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.releaseBacklog(lease, request)),
     openQuestion: (request, { lease, step, options }) =>
@@ -488,15 +552,17 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
           store.readEvents(lease, { step, ...read, ...(wait === true ? { wait: waitFor } : undefined) })
         )
       }),
-    startChild: ({ constraints, byId, ...child }, { lease, step, options }) =>
-      journal(options.clientId, lease, store =>
-        store.admitChild(lease, {
-          step,
-          ...child,
-          deferredName: `${startedChildPrefix}${step}`,
-          ...(constraints === undefined ? undefined : { constraints }),
-          ...(byId === true ? { byId } : undefined)
-        })
+    startChild: (request, { lease, step, options }) =>
+      Effect.flatMap(checked(StartChildStep.request, request), ({ constraints, byId, ...child }) =>
+        journal(options.clientId, lease, store =>
+          store.admitChild(lease, {
+            step,
+            ...child,
+            deferredName: `${startedChildPrefix}${step}`,
+            ...(constraints === undefined ? undefined : { constraints }),
+            ...(byId === true ? { byId } : undefined)
+          })
+        )
       ),
     stopChild: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.stopChild(lease, request)),
@@ -506,8 +572,10 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
       journal(options.clientId, lease, store => store.resumeChild(lease, request)),
     childRuns: (_request, { lease, options }) =>
       journal(options.clientId, lease, store => Effect.map(store.childRuns(lease), children => ({ children }))),
-    startRun: ({ byId: _byId, ...request }, { lease, step, options }) =>
-      journal(options.clientId, lease, store => store.startRun(lease, { step, ...request })),
+    startRun: (request, { lease, step, options }) =>
+      Effect.flatMap(checked(StartRunStep.request, request), ({ byId: _byId, ...start }) =>
+        journal(options.clientId, lease, store => store.startRun(lease, { step, ...start }))
+      ),
     runResult: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.runResult(lease, request)),
     openConversation: (request, { lease, step, options }) =>

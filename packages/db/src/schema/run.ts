@@ -20,22 +20,28 @@ import { sql } from 'drizzle-orm'
 import type {
   AgentEvent,
   CheckTests,
+  RepositoryCheck,
   SelectedCheck,
   GateProof,
   VerifyRequest,
   MeasureSpec,
   ResolveSpec,
   DeploySpec,
+  DeployFile,
+  DeployFiles,
+  ReleasedDeploy,
   VersionsSpec,
   CompareSpec,
   TrainSpec,
   CommandLaunched,
+  CommandRepository,
   ControlCommand,
   RunClosureKind,
   RunEvent,
   RunMessage,
   RunMessagePayload
 } from '@kitman/core'
+import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { organizations, teams } from './better-auth'
 import { missions, repoBindings, runnerReplicas, runs, stepAttempts, tasks } from './kitman'
 import { events } from './trigger-dispatch'
@@ -171,6 +177,10 @@ export const workUnits = pgTable(
     /** Releases in a row whose program crashed; a release without a crash resets it. */
     consecutiveCrashes: integer('consecutive_crashes').default(0).notNull(),
     settledAt: timestamp('settled_at'),
+    /** The cause on its own host its Runner reported failing it for: a retry fails the same way until a person fixes it. */
+    hostCause: text('host_cause').$type<RunnerHostCause>(),
+    /** The Runner that held it when it failed for `host_cause`. */
+    hostRunnerId: text('host_runner_id'),
     /** The next quota reset that gives an agent Step a choice back, when idle Runners are woken for it. */
     wakeAt: timestamp('wake_at'),
     /** The index in `StoredClaimRanks`. */
@@ -806,53 +816,7 @@ export const runJudgements = pgTable(
   ]
 )
 
-/** A check a human approved for a repository. Kitman holds the set; nothing in a branch changes it. */
-export const approvedVerifications = pgTable(
-  'approved_verifications',
-  {
-    id: text('id').primaryKey(),
-    workspaceId: text('workspace_id').notNull(),
-    teamId: text('team_id').references(() => teams.id, { onDelete: 'restrict' }),
-    repoBindingId: text('repo_binding_id')
-      .notNull()
-      .references(() => repoBindings.id, { onDelete: 'cascade' }),
-    name: text('name').notNull(),
-    command: text('command').notNull(),
-    workingDirectory: text('working_directory'),
-    pipeline: boolean('pipeline').notNull().default(false),
-    readsTarget: boolean('reads_target').notNull().default(false),
-    /** A check runs in `verify`; a command runs only in a `command` Step that names it, or `after-merge` in a base sync. */
-    kind: text('kind').$type<'check' | 'command'>().notNull().default('check'),
-    approvedByUserId: text('approved_by_user_id').notNull(),
-    ...immutableTimestamps
-  },
-  table => [
-    uniqueIndex('approved_verifications_repo_name_uidx').on(table.repoBindingId, table.name),
-    index('approved_verifications_team_name_idx').on(table.teamId, table.name)
-  ]
-)
-
-/** A constraint every Run on a repository starts with, spelled as a person gave it. Only people change them. */
-export const standingConstraints = pgTable(
-  'standing_constraints',
-  {
-    id: text('id').primaryKey(),
-    workspaceId: text('workspace_id').notNull(),
-    teamId: text('team_id').references(() => teams.id, { onDelete: 'restrict' }),
-    repoBindingId: text('repo_binding_id')
-      .notNull()
-      .references(() => repoBindings.id, { onDelete: 'cascade' }),
-    text: text('text').notNull(),
-    addedByUserId: text('added_by_user_id').notNull(),
-    ...immutableTimestamps
-  },
-  table => [
-    uniqueIndex('standing_constraints_repo_text_uidx').on(table.repoBindingId, table.text),
-    check('standing_constraints_text_check', sql`char_length(${table.text}) BETWEEN 1 AND 1000`)
-  ]
-)
-
-/** A program's `verify` Step: the approved checks to run at a revision, leased as the Work Unit of the same id. */
+/** A program's `verify` Step: the checks to run at a revision, leased as the Work Unit of the same id. */
 export const runVerifications = pgTable(
   'run_verifications',
   {
@@ -868,26 +832,40 @@ export const runVerifications = pgTable(
     step: text('step').notNull(),
     deferredName: text('deferred_name').notNull(),
     revision: text('revision').notNull(),
-    /** The checks to run: the approved ones when the Step launched, then those selected from the base's Repository Profile. */
+    /** The checks to run, selected from the base's Repository Profile once its Runner has read it. */
     checksJson: jsonb('checks_json').$type<readonly SelectedCheck[]>().notNull(),
+    /** Every check of the Repository Profile its Runner read at the base, which pipeline and target reads go by. */
+    profileChecksJson: jsonb('profile_checks_json').$type<readonly RepositoryCheck[]>(),
+    /** The branch and commit its Runner read that Repository Profile at; null before Runners reported them. */
+    profileBranch: text('profile_branch'),
+    profileRevision: text('profile_revision'),
     /** What a `verify` asked for, which its checks are selected by once its Runner has read the Repository Profile. */
     requestJson: jsonb('request_json').$type<VerifyRequest>(),
     /** A `measure` Step's benchmark, which it runs in place of checks. */
     measureJson: jsonb('measure_json').$type<MeasureSpec>(),
     /** A `resolveRevisions` Step's revisions, which it resolves to commits in place of checks. */
     resolveJson: jsonb('resolve_json').$type<ResolveSpec>(),
-    /** A `deploy` Step's tag, which it deploys with the repository's `.kitman/deploy` in place of checks. */
+    /** A `deploy` Step's tag, which it deploys with the repository's `deploy` command in place of checks. */
     deployJson: jsonb('deploy_json').$type<DeploySpec>(),
-    /** When a Runner that may not run the deploy script found it; from then only the Run owner's personal Runner is offered it. */
+    /**
+     * When a Runner that may not run the deploy script found it; from then only the Run owner's personal Runner is offered
+     * it, unless its Deploy Target names Runners.
+     */
     deployScriptFoundAt: timestamp('deploy_script_found_at'),
+    /** What a deploy to a target that names Runners runs from, its tags at the commits their Releases recorded; null for any other. */
+    releasedJson: jsonb('released_json').$type<ReleasedDeploy>(),
+    /** Its target's deploy files at the tag that supplies the script, as the forge gave them; null until Kitman read them. */
+    deployFilesJson: jsonb('deploy_files_json').$type<DeployFiles>(),
     /** A `versions` Step's request, which reads the repository's tags for the next version in place of checks. */
     versionsJson: jsonb('versions_json').$type<VersionsSpec>(),
     /** A `compare` Step's revisions, whose histories it reads in place of checks. */
     compareJson: jsonb('compare_json').$type<CompareSpec>(),
     /** A `buildTrain` Step's heads, which it merges and pushes as one branch in place of checks. */
     trainJson: jsonb('train_json').$type<TrainSpec>(),
-    /** A `command` Step's request, which runs one approved command in place of checks. */
+    /** A `command` Step's request, which runs one Repository Command in place of checks. */
     commandJson: jsonb('command_json').$type<CommandLaunched>(),
+    /** The further repositories its command may use, as the default branch's Repository Profile lists them. */
+    repositoriesJson: jsonb('repositories_json').$type<readonly CommandRepository[]>(),
     /** A check whose evidence at the tree failed runs again, and its new evidence replaces the failure. */
     rerunFailed: boolean('rerun_failed').default(false).notNull(),
     status: text('status').$type<'waiting' | 'completed' | 'failed' | 'canceled'>().default('waiting').notNull(),
@@ -910,8 +888,32 @@ export const runVerifications = pgTable(
     index('run_verifications_workspace_claim_idx')
       .on(table.workspaceId, table.createdAt, table.id)
       .where(sql`${table.status} = 'waiting'`),
+    index('run_verifications_repo_profile_idx')
+      .on(table.repoBindingId, table.createdAt)
+      .where(sql`${table.profileChecksJson} IS NOT NULL`),
     check('run_verifications_status_check', sql`${table.status} IN ('waiting', 'completed', 'failed', 'canceled')`)
   ]
+)
+
+/** The deploy files a person last approved for a Deploy Target that names Runners; its Secrets go only to a deploy that matches. */
+export const deployApprovals = pgTable(
+  'deploy_approvals',
+  {
+    repoBindingId: text('repo_binding_id')
+      .notNull()
+      .references(() => repoBindings.id, { onDelete: 'cascade' }),
+    target: text('target').notNull(),
+    workspaceId: text('workspace_id').notNull(),
+    tag: text('tag').notNull(),
+    revision: text('revision').notNull(),
+    filesJson: jsonb('files_json').$type<readonly DeployFile[]>().notNull(),
+    /** The deploy it was asked for, the only one it lets run when a hash could not be read. */
+    verificationId: text('verification_id').notNull(),
+    questionId: text('question_id').notNull(),
+    approvedByUserId: text('approved_by_user_id').notNull(),
+    approvedAt: timestamp('approved_at').notNull()
+  },
+  table => [primaryKey({ name: 'deploy_approvals_pkey', columns: [table.repoBindingId, table.target] })]
 )
 
 /**

@@ -1,0 +1,309 @@
+:root {
+  color-scheme: light;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+* {
+  -webkit-tap-highlight-color: transparent;
+}
+
+html {
+  scroll-behavior: smooth;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--white);
+  color: var(--ink);
+  font-family: var(--text);
+  font-size: 18px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+p,
+ul,
+ol,
+pre,
+figure {
+  margin: 0;
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+
+/* Code is read letter by letter: `>=` and `--` must not join up. */
+code,
+kbd,
+pre {
+  font-variant-ligatures: none !important;
+}
+
+a {
+  color: var(--moss);
+  text-underline-offset: 4px;
+}
+
+a:hover {
+  color: var(--ink);
+}
+
+img,
+svg,
+video {
+  display: block;
+}
+
+:focus-visible {
+  outline: 3px solid var(--ink);
+  outline-offset: 3px;
+  border-radius: 8px;
+}
+
+/* On ink, the ring is butter. */
+.on-ink :focus-visible {
+  outline-color: var(--butter);
+}
+
+.wrap {
+  max-width: 1240px;
+  margin-inline: auto;
+  padding-inline: clamp(20px, 4vw, 40px);
+}
+
+.section {
+  padding-block: clamp(52px, 8vw, 104px);
+}
+
+.clip {
+  overflow: hidden;
+}
+
+/* Two halves side by side, or one above the other. */
+.halves {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(440px, 100%), 1fr));
+  gap: clamp(90px, 9vw, 110px) clamp(32px, 6vw, 90px);
+  align-items: center;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+}
+
+/* A headline on the left, what it means on the right. */
+.lead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 20px 60px;
+}
+
+.display {
+  font-family: var(--display);
+  font-weight: 900;
+  letter-spacing: -0.042em;
+  line-height: 0.92;
+}
+
+/* One word that fills its half. */
+.shout {
+  font-size: clamp(84px, 13.2vw, 186px);
+  letter-spacing: -0.045em;
+  line-height: 0.86;
+  white-space: nowrap;
+}
+
+.headline {
+  font-size: clamp(46px, 7vw, 92px);
+}
+
+.says {
+  max-width: 17em;
+  font-size: clamp(21px, 2.3vw, 29px);
+  font-weight: 500;
+  line-height: 1.32;
+  text-wrap: pretty;
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 0 24px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--ink);
+  color: var(--white);
+  font-family: var(--display);
+  font-size: 19px;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    transform 0.18s var(--bounce),
+    background 0.18s;
+}
+
+.button:hover {
+  transform: translateY(-2px);
+  color: var(--white);
+}
+
+.button:active {
+  transform: translateY(1px) scale(0.98);
+}
+
+.button-white,
+.button-white:hover {
+  background: var(--white);
+  color: var(--ink);
+}
+
+.button-butter,
+.button-butter:hover {
+  background: var(--butter);
+  color: var(--ink);
+}
+
+.button-grey,
+.button-grey:hover {
+  background: var(--grey);
+  color: var(--ink);
+}
+
+.button-ball,
+.button-ball:hover {
+  background: var(--ball);
+  color: var(--ink);
+}
+
+/* A link that goes on to more. */
+.more {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  color: inherit;
+  font-family: var(--display);
+  font-size: 19px;
+  font-weight: 700;
+  text-underline-offset: 5px;
+}
+
+.more:hover {
+  color: inherit;
+  text-decoration-thickness: 3px;
+}
+
+.quiet-list {
+  padding: 0;
+  list-style: none;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.skip {
+  position: absolute;
+  left: 12px;
+  top: -80px;
+  z-index: 40;
+}
+
+.skip:focus {
+  top: 12px;
+}
+
+/* Things that land. */
+.pop {
+  animation: pop 0.5s cubic-bezier(0.3, 1.7, 0.5, 1);
+}
+
+@keyframes pop {
+  from {
+    transform: scale(0.3) rotate(-8deg);
+  }
+}
+
+.stamp {
+  display: inline-block;
+  padding: 7px 16px;
+  border-radius: 12px;
+  background: var(--mint);
+  font-family: var(--display);
+  font-size: 24px;
+  font-weight: 900;
+  transform: rotate(-7deg);
+  animation: stamp 0.45s cubic-bezier(0.2, 1.6, 0.4, 1);
+}
+
+@keyframes stamp {
+  from {
+    transform: scale(2.2) rotate(14deg);
+  }
+}
+
+.hop {
+  transform-origin: 50% 100%;
+  animation: hop 0.62s cubic-bezier(0.4, 0, 0.6, 1);
+}
+
+@keyframes hop {
+  18% {
+    transform: scale(1.1, 0.86);
+  }
+
+  50% {
+    transform: translateY(-54px) scale(0.96, 1.06) rotate(-6deg);
+  }
+
+  82% {
+    transform: scale(1.12, 0.86);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

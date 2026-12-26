@@ -90,7 +90,7 @@ export interface ChangeRequestProviderWebhookInput {
   readonly connectionId?: string
   /** The secret of the GitLab webhook Kitman made, checked in place of the connection's own. */
   readonly bindingWebhookSecret?: string
-  /** The RepoBinding whose own webhook received the delivery; a release it reports must be on that repository. */
+  /** The RepoBinding whose own webhook received the delivery; it only counts for that repository. */
   readonly repoBindingId?: string
   readonly provider: ChangeRequestProvider
   readonly host?: string
@@ -2218,6 +2218,22 @@ export const ChangeRequestProviderServiceLive = Layer.effect(
 
           const read = yield* readDelivery(input, host, secret)
 
+          /** A binding's own webhook speaks for its repository alone; a connection's speaks for all it reaches. */
+          const isReceivingRepository = (owner: string, name: string) =>
+            Effect.gen(function* () {
+              if (input.repoBindingId === undefined) return true
+
+              const [binding] = yield* db
+                .select({ owner: repoBindings.owner, name: repoBindings.name })
+                .from(repoBindings)
+                .where(eq(repoBindings.id, input.repoBindingId))
+
+              return (
+                binding?.owner.toLowerCase() === owner.toLowerCase() &&
+                binding.name.toLowerCase() === name.toLowerCase()
+              )
+            })
+
           const published =
             input.provider === 'github' || input.provider === 'gitlab'
               ? publishedRelease(input.provider, eventName, input.payload)
@@ -2226,18 +2242,8 @@ export const ChangeRequestProviderServiceLive = Layer.effect(
           if (published !== undefined) {
             const { owner, name, ...facts } = published
 
-            if (input.repoBindingId !== undefined) {
-              const [binding] = yield* db
-                .select({ owner: repoBindings.owner, name: repoBindings.name })
-                .from(repoBindings)
-                .where(eq(repoBindings.id, input.repoBindingId))
-
-              if (
-                binding?.owner.toLowerCase() !== owner.toLowerCase() ||
-                binding.name.toLowerCase() !== name.toLowerCase()
-              )
-                return yield* new BadRequestError('Provider webhook names a different repository than its delivery')
-            }
+            if (!(yield* isReceivingRepository(owner, name)))
+              return yield* new BadRequestError('Provider webhook names a different repository than its delivery')
 
             // A release Kitman's own Run published is recorded once, by whichever of the Run and this delivery is first.
             yield* releaseRecords
@@ -2284,6 +2290,7 @@ export const ChangeRequestProviderServiceLive = Layer.effect(
                       and(
                         eq(repoBindings.workspaceId, input.workspaceId),
                         eq(repoBindings.provider, input.provider),
+                        eq(repoBindings.status, 'active'),
                         eq(repoBindings.host, host),
                         sql`lower(${repoBindings.owner}) = ${delivery.owner.toLowerCase()}`,
                         sql`lower(${repoBindings.name}) = ${delivery.name.toLowerCase()}`,
@@ -2332,6 +2339,17 @@ export const ChangeRequestProviderServiceLive = Layer.effect(
               admittedLoopDispatchCount: startedIn(admitted.flat())
             }
           }
+
+          // Accepted and left alone, not refused: a forge stops a webhook that keeps failing, and after a rename the
+          // repository goes by another name than its binding.
+          if (!(yield* isReceivingRepository(normalized.owner, normalized.repositoryName)))
+            return {
+              provider: input.provider,
+              eventName,
+              ...(deliveryId === undefined ? undefined : { deliveryId }),
+              changeRequestCount: 0,
+              admittedLoopDispatchCount: 0
+            }
 
           const complete = completed(normalized)
           const settings = objectValue(integration.settingsJson)

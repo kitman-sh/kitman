@@ -6,6 +6,8 @@ export * from './errors'
 
 export * from './event.service'
 
+export * from './expected-size'
+
 export { ProgramEvents, ProgramEventsLive, type ProgramStart } from './program-events'
 
 export { AdmissionsHeld } from './admission-hold'
@@ -42,7 +44,7 @@ export * from './program-run.store'
 
 export { pmLoop, type PmRun, type PmSubject } from './pm'
 
-export type { PmAction, PmShow, PmShowRequest, PmSpend, PmState } from './pm-show'
+export type { PmAction, PmInterruptions, PmShow, PmShowRequest, PmSpend, PmState } from './pm-show'
 
 export * from './host-effect'
 
@@ -51,6 +53,8 @@ export * from './reported-pipeline'
 export * from './kitman-approval'
 
 export { settleApprovalQuestionsIn } from './approval-questions'
+
+export { DeployFileReader } from './deploy-file-reader'
 
 export * from './steering'
 
@@ -95,13 +99,15 @@ export * from './review-queue'
 
 export * from './run-displays'
 
-export { agentWorkClaimable, attachedToWorkspace, attachedWork, runsBesideSlots } from './runner-eligibility'
+export { runsBesideSlots } from './named-deploys'
+
+export { agentWorkClaimable, attachedToWorkspace, attachedWork, runnerServesRepository } from './runner-eligibility'
+
+export { servedRepository } from './step-checkpoints'
 
 export { drainWaits, onlineRunnersOf, runsHeldBy, type OnlineRunner } from './runner-fit'
 
 export { notifyRunnerPeople } from './runner-people'
-
-export * from './verification.store'
 
 export {
   ownerChainKits,
@@ -119,7 +125,17 @@ export * from './secret-keyring'
 
 export * from './secret.store'
 
+export type { TeamResourceActor } from './team-resource'
+
 export * from './network-host.store'
+
+export * from './policy.store'
+
+export * from './registry-connection.store'
+
+export * from './repository-profile-checks'
+
+export { recordProjectPlatform } from './project-platform'
 
 export * from './owner'
 
@@ -174,6 +190,12 @@ export * from './push'
 export * from './retention'
 
 export * from './feedback-forwarding'
+
+export { ConfirmedFeedbackFiler, type ConfirmedFeedbackFilerValue } from './confirmed-feedback-filer'
+
+export { dontSendOption, openFeedbackConfirmQuestionIn, sendOption } from './feedback-confirm-questions'
+
+export { agentMaySendBugIn, feedbackFingerprint } from './feedback-bugs'
 
 export * from './feedback-fixes'
 

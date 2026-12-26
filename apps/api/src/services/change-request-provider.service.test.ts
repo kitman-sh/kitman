@@ -69,6 +69,9 @@ function integrationRow(overrides: Partial<typeof integrations.$inferSelect> = {
     settingsJson: { host: 'gitlab.com' },
     connectedAt: now,
     disconnectedAt: null,
+    makesRunnerTokens: null,
+    runnerTokenNoticeDue: false,
+    runnerTokenGraceEndsAt: null,
     createdAt: now,
     updatedAt: now,
     ...overrides
@@ -151,7 +154,11 @@ function repoBindingRow(overrides: Partial<typeof repoBindings.$inferSelect> = {
     status: 'active',
     webhookJson: null,
     encryptedWebhookSecretJson: null,
+    runnerFetchTokenRefusedAt: null,
+    runnerPushTokenRefusedAt: null,
     deployTargetsJson: [],
+    deployTargetRunnersJson: {},
+    projectPlatform: null,
     createdAt: now,
     updatedAt: now,
     ...overrides
@@ -2315,6 +2322,37 @@ describe('ChangeRequestProviderService', () => {
 
       yield* deliver('Acme/Platform')
       expect(published.map(([repository]) => `${repository.owner}/${repository.name}`)).toEqual(['Acme/Platform'])
+    })
+  )
+
+  it.effect("leaves a ChangeRequest alone when another repository's webhook names it", () =>
+    Effect.gen(function* () {
+      const received = (binding: { readonly owner: string; readonly name: string }) =>
+        Effect.gen(function* () {
+          const service = yield* Effect.promise(() =>
+            createService({
+              db: createDb({
+                integration: integrationRow({ encryptedCredentialsJson: encryptedPayload }),
+                changes: [changeRequestRow()],
+                repoBindings: [repoBindingRow({ provider: 'gitlab', host: 'gitlab.com', ...binding })]
+              })
+            })
+          )
+
+          return yield* service.receiveWebhook({
+            workspaceId: 'ws-1',
+            provider: 'gitlab',
+            bindingWebhookSecret: 'binding-secret',
+            repoBindingId: 'repo-1',
+            headers: gitlabHeaders({ gitlabSecretToken: 'binding-secret' }),
+            ...webhookBody(gitlabPayload())
+          })
+        })
+
+      const { owner, repositoryName: name } = changeRequestRow()
+
+      expect(yield* received({ owner, name })).toMatchObject({ changeRequestCount: 1 })
+      expect(yield* received({ owner, name: 'other' })).toMatchObject({ changeRequestCount: 0 })
     })
   )
 

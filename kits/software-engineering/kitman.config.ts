@@ -228,7 +228,7 @@ export default defineKit({
       instructions: { file: 'agents/implementer.md' }
     },
     'planned-implementer': { extends: 'implementer', effort: 'medium' },
-    reviewer: { role: 'reviewer', effort: 'high', instructions: { file: 'agents/reviewer.md' } },
+    reviewer: { role: 'reviewer', effort: 'medium', instructions: { file: 'agents/reviewer.md' } },
     'code-reviewer': { extends: 'reviewer', skills: ['code-review'] },
     'quality-reviewer': {
       extends: 'reviewer',

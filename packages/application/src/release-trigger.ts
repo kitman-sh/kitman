@@ -1139,7 +1139,10 @@ const deliveriesOnto = (
     return (target: string, mergedAt: Date | null) => deliveries(target, mergedAt, new Set())
   })
 
-/** Merges into `branch`, or into a branch delivered into it after them, by Task key. */
+/**
+ * Merges into `branch`, or into a branch delivered into it after them, by Task key; with a `reader`, only those whose
+ * Task and ChangeRequest it may see.
+ */
 export const missionMergesOn = (
   tx: Reader,
   repository: {
@@ -1147,7 +1150,8 @@ export const missionMergesOn = (
     readonly projectId: string
     readonly repoBindingId: string
     readonly branch: string
-  }
+  },
+  reader?: TeamReaderValue
 ) =>
   Effect.gen(function* () {
     const rows = yield* tx
@@ -1183,7 +1187,10 @@ export const missionMergesOn = (
           eq(changeRequests.workspaceId, repository.workspaceId),
           eq(changeRequests.repoBindingId, repository.repoBindingId),
           eq(changeRequests.status, 'merged'),
-          isNull(changeRequests.revertedAt)
+          isNull(changeRequests.revertedAt),
+          ...(reader === undefined
+            ? []
+            : [readableTeam(tasks.teamId, reader), readableTeam(changeRequests.teamId, reader)])
         )
       )
       .orderBy(asc(tasks.taskKey), asc(changeRequests.id))
@@ -1201,7 +1208,37 @@ export const missionMergesOn = (
     })
   })
 
-const repositoriesMergedIn = (tx: Transaction, workspaceId: string, projectId: string) =>
+/**
+ * The release trigger of a Mission's work merged into `branch`, and the scope it was resolved in: the Team is that of
+ * the Task merged there last, as a Mission's close releases under. Undefined when none of its work reached the branch.
+ */
+export const missionBranchTriggerIn = (
+  tx: Reader,
+  repository: {
+    readonly workspaceId: string
+    readonly projectId: string
+    readonly repoBindingId: string
+    readonly branch: string
+  },
+  reader?: TeamReaderValue
+) =>
+  Effect.gen(function* () {
+    const merges = yield* missionMergesOn(tx, repository, reader)
+    const mergedAt = (merge: (typeof merges)[number]) => merge.changeRequest.mergedAt?.getTime() ?? 0
+    const last = merges.toSorted((one, other) => mergedAt(one) - mergedAt(other)).at(-1)
+
+    if (last === undefined) return undefined
+
+    const scope = {
+      workspaceId: repository.workspaceId,
+      teamId: last.task.teamId ?? undefined,
+      projectId: repository.projectId
+    }
+
+    return { ...scope, trigger: yield* resolveReleaseTriggerIn(tx, scope) }
+  })
+
+export const repositoriesMergedIn = (tx: Transaction, workspaceId: string, projectId: string) =>
   Effect.map(
     tx
       .selectDistinct({ repoBindingId: changeRequests.repoBindingId })

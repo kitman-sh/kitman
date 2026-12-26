@@ -2,10 +2,12 @@
 //! platform's tray; the menu's status line says it in words, since Linux trays show no tooltip.
 
 const SIZE: usize = 32;
-const KITMAN: [u8; 4] = [0x1f, 0x6f, 0xeb, 0xff];
-const BADGE: [u8; 4] = [0xe5, 0x39, 0x35, 0xff];
+/// Kitman as `SIZE`×`SIZE` RGBA pixels, drawn by `packages/brand`.
+const KITMAN: &[u8; SIZE * SIZE * 4] = include_bytes!("../icons/tray-32.rgba");
+const BADGE: [u8; 4] = [0xff, 0x5a, 0x3c, 0xff];
+const INK: [u8; 4] = [0x10, 0x18, 0x2b, 0xff];
 const WHITE: [u8; 4] = [0xff, 0xff, 0xff, 0xff];
-const PROBLEM: [u8; 4] = [0x80, 0x80, 0x80, 0xff];
+const PROBLEM: [u8; 4] = [0x4a, 0x54, 0x68, 0xff];
 
 /// 3×5 digits, one row per byte, high three bits used.
 const DIGITS: [[u8; 5]; 10] = [
@@ -41,13 +43,13 @@ fn disc(pixels: &mut [u8], cx: f32, cy: f32, radius: f32, colour: [u8; 4]) {
     }
 }
 
-fn glyph(pixels: &mut [u8], rows: &[u8; 5], left: usize, top: usize, scale: usize) {
+fn glyph(pixels: &mut [u8], rows: &[u8; 5], left: usize, top: usize, scale: usize, colour: [u8; 4]) {
     for (row, bits) in rows.iter().enumerate() {
         for column in 0..3 {
             if bits & (0b100 >> column) != 0 {
                 for dy in 0..scale {
                     for dx in 0..scale {
-                        put(pixels, left + column * scale + dx, top + row * scale + dy, WHITE);
+                        put(pixels, left + column * scale + dx, top + row * scale + dy, colour);
                     }
                 }
             }
@@ -64,10 +66,9 @@ pub fn badge_text(count: usize) -> Option<String> {
     }
 }
 
-/// RGBA pixels of the tray icon with `count` in a red badge, `SIZE`×`SIZE`.
+/// RGBA pixels of the tray icon with `count` in the ball, for a badge, `SIZE`×`SIZE`.
 pub fn icon_rgba(count: usize) -> Vec<u8> {
-    let mut pixels = vec![0u8; SIZE * SIZE * 4];
-    disc(&mut pixels, 16.0, 16.0, 13.0, KITMAN);
+    let mut pixels = KITMAN.to_vec();
     if let Some(text) = badge_text(count) {
         disc(&mut pixels, 22.0, 10.0, 10.0, BADGE);
         let glyphs: Vec<&[u8; 5]> = text
@@ -78,7 +79,7 @@ pub fn icon_rgba(count: usize) -> Vec<u8> {
         let width = glyphs.len() * 3 * scale + (glyphs.len() - 1) * scale;
         let mut left = 22 - width / 2;
         for rows in glyphs {
-            glyph(&mut pixels, rows, left, 10 - 5 * scale / 2, scale);
+            glyph(&mut pixels, rows, left, 10 - 5 * scale / 2, scale, INK);
             left += 4 * scale;
         }
     }
@@ -87,9 +88,13 @@ pub fn icon_rgba(count: usize) -> Vec<u8> {
 
 /// RGBA pixels of the grey icon shown while the Inbox cannot be read, so a stale count is not taken as current.
 pub fn problem_icon_rgba() -> Vec<u8> {
-    let mut pixels = vec![0u8; SIZE * SIZE * 4];
-    disc(&mut pixels, 16.0, 16.0, 13.0, PROBLEM);
-    glyph(&mut pixels, &BANG, 11, 8, 3);
+    let mut pixels = KITMAN.to_vec();
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        let grey = ((u16::from(pixel[0]) + u16::from(pixel[1]) + u16::from(pixel[2])) / 3) as u8;
+        pixel[..3].fill(grey);
+    }
+    disc(&mut pixels, 22.0, 10.0, 10.0, PROBLEM);
+    glyph(&mut pixels, &BANG, 19, 5, 2, WHITE);
     pixels
 }
 

@@ -10,7 +10,7 @@
     "./secret-keyring-fixture": "./src/secret-keyring.fixture.ts"
   },
   "scripts": {
-    "build": "tsc --noEmit",
+    "build": "bun ../../scripts/with-threads.ts bun check --no-script",
     "typecheck": "bun ../../scripts/with-threads.ts bun check --no-script",
     "test": "vitest run",
     "secrets:rewrap": "bun src/rewrap-secrets.main.ts",
@@ -28,6 +28,7 @@
     "aws4fetch": "1.0.20",
     "drizzle-orm": "1.0.0-rc.5",
     "effect": "4.1.2",
+    "parse5": "8.1.1",
     "typebox": "^1.4.5"
   },
   "devDependencies": {

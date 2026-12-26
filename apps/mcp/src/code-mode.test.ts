@@ -155,7 +155,7 @@ describe('Code Mode MCP primitives', () => {
         top: {
           title: 'Loop Operations Guide › Agents and effort',
           path: 'loop-operations#agents-and-effort',
-          link: 'https://kitman.sh/knowledge/docs/loop-operations#agents-and-effort',
+          link: 'https://kitman.sh/docs/loop-operations#agents-and-effort',
           excerpt: expect.any(String)
         },
         count: 3,
@@ -670,52 +670,6 @@ describe('Code Mode MCP primitives', () => {
         {
           capability: 'stopRun',
           arguments: { runId: 'run-1', idempotencyKey: 'stop-1' }
-        }
-      ])
-    }).pipe(Effect.provide(McpPlatformLive))
-  )
-
-  it.effect('verifications.approve approves a check under the name it gives', () =>
-    Effect.gen(function* () {
-      const requests: Array<{ method: string; url: string; body: string }> = []
-
-      const fetchImpl = Object.assign(
-        (input: RequestInfo | URL, init?: RequestInit) => {
-          const request = new Request(input, init)
-
-          return request.text().then(body => {
-            requests.push({ method: request.method, url: request.url, body })
-
-            return Response.json({ name: 'deploy', command: 'bun run deploy', approvedBy: 'user-1' })
-          })
-        },
-        { preconnect: () => {} }
-      )
-
-      const client = new KitmanClient({ baseUrl: 'https://api.kitman.test', fetch: fetchImpl })
-
-      const host = createCodeModeHost({
-        executeCapability: (capability, args) => dispatchSdkOperation(client, capability, args)
-      })
-
-      const result = yield* host.execute({
-        code: `async ({ kitman }) => {
-        const approved = await kitman.verifications.approve({
-          workspaceId: 'ws_1',
-          repoBindingId: 'binding-1',
-          check: { name: 'deploy', command: 'bun run deploy' }
-        });
-        return approved.data.name;
-      }`,
-        reason: 'Approve a named check from Code Mode'
-      })
-
-      expect(result.value).toBe('deploy')
-      expect(requests).toEqual([
-        {
-          method: 'PUT',
-          url: 'https://api.kitman.test/v1/workspaces/ws_1/repo-bindings/binding-1/verifications/deploy',
-          body: '{"command":"bun run deploy"}'
         }
       ])
     }).pipe(Effect.provide(McpPlatformLive))

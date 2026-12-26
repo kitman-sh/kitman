@@ -3,10 +3,19 @@ import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as TestClock from 'effect/testing/TestClock'
+import { makeRealWork } from '@kitman/agent-runtime/real-work.test-support'
 import { computePermits, superviseReplica, type RunnerReplicaControl } from '@kitman/agent-runtime/runner-replica'
 import type { WorkUnit } from '@kitman/core'
 import { holdsUpdateDrain, RunnerUpdated, runnerUpdater } from './runner-update'
-import { cliTest, fakeFetch, makeDir, runnerRelease, withFetch, writeText } from './test-support'
+import {
+  type CliTestServices,
+  cliTest as cliTestHome,
+  fakeFetch,
+  makeDir,
+  runnerRelease,
+  withFetch,
+  writeText
+} from './test-support'
 
 const apiUrl = 'https://api.kitman.test'
 
@@ -40,8 +49,17 @@ const installed = (home: string, release: ReturnType<typeof runnerRelease>) =>
     return { old, fresh: `${versions}/${release.version}/kitman`, linked: fs.readLink(link), fetched, fetch }
   })
 
-// Lets the download and the `--version` check, which run on the live clock, move on.
-const settle = TestClock.withLive(Effect.sleep('20 millis'))
+const work = makeRealWork()
+
+/** `cliTest`, with the file calls and processes of its effect counted in `work`. */
+const cliTest = <A, E>(body: (home: string) => Effect.Effect<A, E, CliTestServices>) =>
+  cliTestHome(home => work.of(body(home)))
+
+// Lets the download and the `--version` check, which run on the live clock, finish however slow the host is.
+const settle = Effect.gen(function* () {
+  do yield* TestClock.withLive(Effect.sleep('20 millis'))
+  while (work.running() > 0)
+})
 
 // SAFETY: a partial WorkUnit fixture; the replica loop reads only its id and lease.
 const queuedUnit = (id: string) =>

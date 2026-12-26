@@ -143,6 +143,7 @@ export const runHeaderFacts = (
     ...(header.inputSources === undefined
       ? undefined
       : { inputSources: header.inputSources.map(source => `${source.field} from ${inputSourceWords(source)}`) }),
+    ...(header.isolationNotice === undefined ? undefined : { isolationNotice: header.isolationNotice }),
     ...tokenFacts(shown)
   }
 }

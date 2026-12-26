@@ -12,6 +12,7 @@ COPY apps/web/package.json apps/web/package.json
 COPY apps/worker/package.json apps/worker/package.json
 COPY packages/agent-runtime/package.json packages/agent-runtime/package.json
 COPY packages/application/package.json packages/application/package.json
+COPY packages/brand/package.json packages/brand/package.json
 COPY packages/context/package.json packages/context/package.json
 COPY packages/core/package.json packages/core/package.json
 COPY packages/db/package.json packages/db/package.json
@@ -30,6 +31,7 @@ FROM scratch AS source
 WORKDIR /app
 COPY apps/api apps/api
 COPY apps/web apps/web
+COPY packages/brand packages/brand
 COPY packages/core packages/core
 COPY packages/live packages/live
 COPY packages/sdk packages/sdk

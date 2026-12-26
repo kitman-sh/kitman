@@ -11,10 +11,12 @@ export const deployDeferred = (step: string) =>
   DurableDeferred.make(`deploy/${step}`, { success: DeployOutcome, error: StepFailed })
 
 /**
- * Runs the repository's own `.kitman/deploy <tag> [previousTag]` on a Runner with no agent: from the base branch head
- * when it has an executable one, so a rerun of an older tag gets the script's later fixes, else from `tag`. Its exit code
- * is the outcome; `none` when neither has the script, which any deploying Runner may find. Only the Run owner's personal
- * Runner runs the script, with its own environment.
+ * Runs the repository's own `deploy` command with `<tag> [previousTag]` on a Runner with no agent, as the base branch
+ * head's Repository Profile gives it, or, when `production` names Runners, as the released tag's does; a tag that target
+ * refuses fails the Step with the code `DeployRefused`, and one whose changed deploy files a person refuses with
+ * `DeployNotApproved`. Its exit code is the outcome; `none` when the repository has no `deploy` command,
+ * which any deploying Runner may find. Only the Run owner's personal Runner, or one its Deploy Target names, runs it,
+ * with its own environment.
  */
 export const runDeploy = (name: string, request: { readonly tag: string; readonly previousTag?: string | undefined }) =>
   takeStep(name, 'verify', 'publish_release', name =>

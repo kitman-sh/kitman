@@ -202,7 +202,7 @@ const claim = (runId: string, takeOver?: boolean) =>
 
     const claimed = yield* post(
       `/v1/runs/${runId}/conversation/claim`,
-      { cookie },
+      { origin: apiUrl, cookie },
       {
         step: 'talk',
         ...(takeOver === undefined ? undefined : { takeOver })

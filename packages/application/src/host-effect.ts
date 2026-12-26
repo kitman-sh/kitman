@@ -253,7 +253,7 @@ export type PipelineState = {
   readonly readAt?: string
   /** The checks approved as the repository's pipeline, where the forge runs none: a Runner runs them and reports them. */
   readonly runnerChecks?: readonly string[]
-  /** The approved checks that read the target branch, which a Loop runs again when the target moves. */
+  /** The checks that read the target branch, which a Loop runs again when the target moves. */
   readonly targetChecks?: readonly string[]
   /** The newest head of the ChangeRequest an approval covers, with no request for changes on it since. */
   readonly approved?: string
@@ -1658,7 +1658,11 @@ export const HostEffectsLive = Layer.effect(
           })
 
           const approved = yield* programs.approvedHead({ workspaceId: target.workspaceId, changeRequestId })
-          const targetChecks = yield* programs.targetChecks(target.repository.repoBindingId)
+
+          const targetChecks = yield* programs.targetChecks({
+            repoBindingId: target.repository.repoBindingId,
+            branch: target.targetBranch
+          })
 
           const reviewed =
             approved === head.toLowerCase()
@@ -1707,7 +1711,11 @@ export const HostEffectsLive = Layer.effect(
             head
           })
 
-          const runnerChecks = yield* programs.runnerPipeline(target.repository.repoBindingId)
+          const runnerChecks = yield* programs.runnerPipeline({
+            repoBindingId: target.repository.repoBindingId,
+            branch: target.targetBranch
+          })
+
           const onRunner = runnerChecks.length === 0 ? undefined : { runnerChecks }
 
           if (reported !== undefined)
@@ -1736,7 +1744,8 @@ export const HostEffectsLive = Layer.effect(
 
           const { head, result } = yield* programs.verifiedPipeline(lease, {
             step: verification,
-            repoBindingId: target.repository.repoBindingId
+            repoBindingId: target.repository.repoBindingId,
+            branch: target.targetBranch
           })
 
           const actor = { actorType: 'agent', actorId: runActorId(target.runId) } as const

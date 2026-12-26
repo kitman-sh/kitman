@@ -1,5 +1,5 @@
 import { Owners, type OwnedRef, type OwnerActor } from '@kitman/application'
-import { OwnerChange, OwnerMoved, SecretName, SecretScopeQuery } from '@kitman/core'
+import { OwnerChange, OwnerMoved, SecretName, SecretRefQuery } from '@kitman/core'
 import { standard, standardResponse } from '@kitman/core/schema'
 import * as Effect from 'effect/Effect'
 import * as Match from 'effect/Match'
@@ -10,6 +10,7 @@ import type { RunEffect } from '../plugins/effect'
 import { rawQuery } from '../raw-query'
 import { WorkspaceAccessService } from '../services/workspace-access.service'
 import { createAuthenticatedRouteContextParser, routeContextCandidates } from './route-context'
+import { queriedDeployTarget } from './secret-ref'
 
 type OwnerRouteContext = {
   readonly actor: ActorContext
@@ -101,7 +102,12 @@ export const OwnerRoutes = new Elysia({ tags: ['Owners'] })
         move(
           actor,
           params.workspaceId,
-          { kind: 'secret', name: params.name, ...(query.teamId === undefined ? undefined : { team: query.teamId }) },
+          {
+            kind: 'secret',
+            name: params.name,
+            ...(query.teamId === undefined ? undefined : { team: query.teamId }),
+            ...queriedDeployTarget(query)
+          },
           body
         )
       )
@@ -110,9 +116,9 @@ export const OwnerRoutes = new Elysia({ tags: ['Owners'] })
       ...ownerRoute,
       params: standard(Schema.Struct({ workspaceId: Schema.String, name: SecretName })),
       transform: rawQuery,
-      query: standard(SecretScopeQuery),
+      query: standard(SecretRefQuery),
       detail: {
-        description: `Moves a Team's Secret, or the Workspace's without teamId, resealed for its new owner. ${moved} Into or out of the Workspace takes an owner or admin.`
+        description: `Moves a Team's Secret, or the Workspace's without teamId, resealed for its new owner. ${moved} Into or out of the Workspace, or one set for a Deploy Target (repoBindingId and deployTarget), takes an owner or admin.`
       }
     }
   )

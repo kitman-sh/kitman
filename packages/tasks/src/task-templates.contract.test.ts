@@ -2,6 +2,7 @@ import { PgClient } from '@effect/sql-pg'
 import { describe, expect, layer } from '@effect/vitest'
 import { createId } from '@kitman/core'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
+import { TeamReader } from '@kitman/db/team-reader'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -68,6 +69,30 @@ contract('Task templates through the application services on Postgres', () => {
           everywhere.id
         ])
         expect((yield* queries.list({ workspaceId })).items).toHaveLength(2)
+      })
+    )
+
+    it.effect("keeps a private Team's templates from who cannot read it", () =>
+      Effect.gen(function* () {
+        const { workspaceId, actor, design } = yield* workspace('Private')
+        const sql = yield* PgClient.PgClient
+        const commands = yield* TaskTemplateCommands
+        const queries = yield* TaskTemplateQueries
+        const hidden = yield* commands.create({ workspaceId, actor, name: 'Moodboard', teamId: design.id })
+
+        yield* sql`UPDATE teams SET visibility = 'private' WHERE id = ${design.id}`
+
+        const outsider = Effect.provideService(TeamReader, { person: `${workspaceId}-outsider` })
+
+        expect((yield* queries.list({ workspaceId }).pipe(outsider)).items).toEqual([])
+        expect(
+          yield* Effect.flip(
+            commands.update({ workspaceId, actor, templateId: hidden.id, body: 'Theirs' }).pipe(outsider)
+          )
+        ).toBeInstanceOf(TaskTemplateNotFound)
+        expect(
+          (yield* queries.list({ workspaceId }).pipe(Effect.provideService(TeamReader, { person: actor.id }))).items
+        ).toMatchObject([{ id: hidden.id, body: '' }])
       })
     )
 

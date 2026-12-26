@@ -10,13 +10,11 @@ import { h, ref } from 'vue'
 import { marketplaceAction } from '~/utils/marketplace'
 import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
 import { presetQuery } from '~/utils/task-query'
-import ApprovedVerifications from './settings/ApprovedVerifications.vue'
 import Claims from './settings/Claims.vue'
 import DeployBindings from './settings/DeployBindings.vue'
 import Kits from './settings/Kits.vue'
 import MarketplaceAction from './marketplace/Action.vue'
 import Secrets from './settings/Secrets.vue'
-import StandingConstraints from './settings/StandingConstraints.vue'
 import TaskTypes from './settings/TaskTypes.vue'
 import SavedViewDirectory from './tasks/SavedViewDirectory.vue'
 import TeamDirectory from './teams/TeamDirectory.vue'
@@ -89,15 +87,6 @@ const repoBinding: RepoBinding = {
   updatedAt: '2026-11-01T12:00:00.000Z'
 }
 
-const verification = {
-  id: 'check-1',
-  repoBindingId: 'binding-1',
-  name: 'test',
-  command: 'bun run test',
-  approvedByUserId: 'ada',
-  createdAt: '2026-11-01T12:00:00.000Z'
-}
-
 const secret = {
   name: 'GRAFANA_TOKEN',
   scope: 'workspace',
@@ -107,12 +96,11 @@ const secret = {
   setAt: '2026-11-01T12:00:00.000Z'
 }
 
-const constraint = {
-  id: 'constraint-1',
-  repoBindingId: 'binding-1',
-  text: 'rule:protected_paths:db/migrations/**',
-  addedByUserId: 'ada',
-  createdAt: '2026-11-01T12:00:00.000Z'
+const targetSecret = {
+  ...secret,
+  name: 'NPM_TOKEN',
+  hosts: [],
+  deployTarget: { repoBindingId: repoBinding.id, target: 'npm' }
 }
 
 const savedView = {
@@ -164,9 +152,8 @@ const fakeApi = (
     ['/marketplace', { items: [softwareEngineering] }],
     ['/kits', { items: [] }],
     ['/kit-installs/preview', softwareEngineeringPreview],
-    ['/verifications', { items: [verification] }],
-    ['/secrets', { items: [secret] }],
-    ['/constraints', { items: [constraint] }],
+    ['/secrets', { items: [secret, targetSecret] }],
+    ['/repo-bindings', { items: [repoBinding] }],
     ['/saved-views', { items: [savedView] }],
     ['/deploy-bindings', { items: [deployBinding] }],
     ['/claims', { items: claims }],
@@ -181,7 +168,7 @@ const fakeApi = (
     const url = new URL(input instanceof Request ? input.url : input)
     const method = init?.method ?? 'GET'
 
-    if (method !== 'GET') writes.push(`${method} ${url.pathname}`)
+    if (method !== 'GET') writes.push(`${method} ${url.pathname}${url.search}`)
 
     const body = (method === 'GET' ? listed.find(([suffix]) => url.pathname.endsWith(suffix))?.[1] : undefined) ?? team
 
@@ -425,24 +412,11 @@ describe('Destructive actions ask before they run', () => {
     expect(writes).toEqual(['DELETE /v1/workspaces/ws-1/kit-installs/%40kitman-sh%2Fsoftware-engineering'])
   })
 
-  test('Remove on an approved verification sends only once confirmed', async () => {
-    const { writes, global } = fakeApi()
-
-    const wrapper = await mountSuspended(ApprovedVerifications, {
-      props: { workspaceId: 'ws-1', repoBinding },
-      global
-    })
-
-    await confirmThrough(wrapper, writes, '[aria-label="Remove test"]', 'Remove test, so no Runner runs it as evidence')
-
-    expect(writes).toHaveLength(1)
-  })
-
   test("Delete on a Secret says its value can't be recovered before it deletes it", async () => {
     const { writes, global } = fakeApi()
 
     const wrapper = await mountSuspended(Secrets, {
-      props: { workspaceId: 'ws-1', title: 'Workspace Secrets', canChange: true },
+      props: { workspaceId: 'ws-1', title: 'Workspace Secrets', canChange: true, canChangeTargets: true },
       global
     })
 
@@ -456,22 +430,38 @@ describe('Destructive actions ask before they run', () => {
     expect(writes).toEqual(['DELETE /v1/workspaces/ws-1/secrets/GRAFANA_TOKEN'])
   })
 
-  test('Remove on a standing constraint sends only once confirmed', async () => {
+  test("A Deploy Target's Secret names the deploys that get it, and Delete is that target's alone", async () => {
     const { writes, global } = fakeApi()
 
-    const wrapper = await mountSuspended(StandingConstraints, {
-      props: { workspaceId: 'ws-1', repoBinding },
+    const wrapper = await mountSuspended(Secrets, {
+      props: { workspaceId: 'ws-1', title: 'Workspace Secrets', canChange: true, canChangeTargets: true },
       global
     })
+
+    await flushPromises()
+    expect(wrapper.text()).toContain('Only deploys of acme/platform to npm get it')
+    expect(wrapper.text()).not.toContain('No hosts')
 
     await confirmThrough(
       wrapper,
       writes,
-      `[aria-label="Remove ${constraint.text}"]`,
-      'Remove it from the Intent of every new Run'
+      '[aria-label="Delete NPM_TOKEN for deploys of acme/platform to npm"]',
+      'Delete NPM_TOKEN for deploys of acme/platform to npm; its value cannot be recovered'
     )
 
-    expect(writes).toHaveLength(1)
+    expect(writes).toEqual(['DELETE /v1/workspaces/ws-1/secrets/NPM_TOKEN?repoBindingId=binding-1&deployTarget=npm'])
+  })
+
+  test("Someone who is no admin gets no Delete on a Deploy Target's Secret", async () => {
+    const wrapper = await mountSuspended(Secrets, {
+      props: { workspaceId: 'ws-1', title: 'Secrets', canChange: true, canChangeTargets: false },
+      global: fakeApi().global
+    })
+
+    await flushPromises()
+
+    expect(wrapper.find('[aria-label="Delete GRAFANA_TOKEN"]').exists()).toBe(true)
+    expect(wrapper.find('[aria-label^="Delete NPM_TOKEN"]').exists()).toBe(false)
   })
 
   test("Delete on a Team's saved View names that it goes for everyone in the Team", async () => {
@@ -687,7 +677,7 @@ describe('Destructive actions ask before they run', () => {
     const { writes, global } = fakeApi(undefined, undefined, '/secrets/GRAFANA_TOKEN')
 
     const wrapper = await mountSuspended(Secrets, {
-      props: { workspaceId: 'ws-1', title: 'Workspace Secrets', canChange: true },
+      props: { workspaceId: 'ws-1', title: 'Workspace Secrets', canChange: true, canChangeTargets: true },
       global
     })
 
