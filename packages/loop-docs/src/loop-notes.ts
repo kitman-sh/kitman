@@ -34,7 +34,10 @@ export const loopGroups: readonly { readonly title: string; readonly loops: read
 
 const run = 'Open **Loops**, find it, and press **Run**.'
 
-export const loopNotes: { readonly [loop in LoopKey]: LoopNotes } = {
+/** Every shipped Loop has notes. */
+type NotesByLoop = { readonly [loop in LoopKey]: LoopNotes }
+
+export const loopNotes: NotesByLoop = {
   build: {
     trick: 'Fetch',
     says: 'Takes a Task. Writes the change, has it reviewed, fixes it, and opens a pull request with the evidence.',
