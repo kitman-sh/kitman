@@ -109,6 +109,8 @@ export const egressService = Effect.fnUntraced(function* (runnerId: string) {
   return {
     files,
     control,
+    /** What it logged: one line for each connection it refused. */
+    log: runCommand('journalctl', ['--user', '--unit', unit, '--output', 'cat', '--no-pager']),
     stop: Effect.asVoid(systemctl('stop', unit)),
     start: Effect.andThen(systemctl('start', unit), Effect.asVoid(answers))
   }

@@ -804,7 +804,9 @@ export const WorkUnitClaimInput = Schema.Struct({
   /** `true` to take only a `resolveRevisions` Step, which holds none of the Runner's slots. */
   resolveOnly: Schema.optionalKey(Schema.Boolean),
   /** `true` to take only a deploy to a target that names the Runner, which holds none of its slots. */
-  deployOnly: Schema.optionalKey(Schema.Boolean)
+  deployOnly: Schema.optionalKey(Schema.Boolean),
+  /** `true` to be offered no verify Step, as while the Runner can start no Environment for its checks. */
+  withoutChecks: Schema.optionalKey(Schema.Boolean)
 })
 
 /** Canonical lease-renewal payload for any externally executed Work Unit. */

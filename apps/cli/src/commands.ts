@@ -3889,6 +3889,17 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     if (runnerEngine !== undefined) yield* removeLeftCheckEnvironments(runnerEngine, input.runnerId)
 
+    /** Removes the policies of Environments that were deleted while Egress did not answer. */
+    const forgetLeftPolicies =
+      runnerEngine === undefined
+        ? Effect.void
+        : runnerEngine.forgetLeftPolicies.pipe(
+            Effect.timeout('10 seconds'),
+            Effect.catch(({ message }) => Effect.logWarning('egress_policies_left', message))
+          )
+
+    yield* forgetLeftPolicies
+
     const teamId = input.teamId
 
     const repoBinding =
@@ -4609,10 +4620,13 @@ function startCanonicalHerdrRunnerCommand(input: {
             Effect.gen(function* () {
               const waited = checksWaitForEgress()
               const changed = found?.message !== live.vmProblem?.message || tested !== vmTest
+              const egressReturned = live.vmProblem?.code === 'egress_down' && found?.code !== 'egress_down'
               live.vmProblem = found
               vmTest = tested
 
               if (changed) yield* applySettings(live.settings)
+
+              if (egressReturned) yield* Effect.forkIn(forgetLeftPolicies, scope)
 
               if (waited && !checksWaitForEgress()) yield* signals.push(WorkAvailable.make({}))
             })
@@ -4908,7 +4922,6 @@ function startCanonicalHerdrRunnerCommand(input: {
                   if (!updater.claiming() || diskLow || pressureMonitor.current().memorySaturated)
                     return Effect.succeed({})
 
-                  if (options.pool === 'compute' && checksWaitForEgress()) return Effect.succeed({})
                   claimsInFlight += 1
 
                   return claims
@@ -4918,6 +4931,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                         capacitySlot,
                         rpc.claim({
                           ...options,
+                          ...(checksWaitForEgress() ? { withoutChecks: true } : undefined),
                           ...(input.teamId === undefined ? undefined : { teamId: input.teamId }),
                           runnerReplicaId: replica.id,
                           capacitySlot,
@@ -5073,9 +5087,10 @@ function startCanonicalHerdrRunnerCommand(input: {
                         Effect.succeed(deferredStalledVerification(stalled))
                       ),
                     CheckEnvironmentLost: ({ message }) =>
-                      Effect.andThen(
-                        Effect.logError('runner_check_environment_lost', message),
-                        Effect.succeed({ status: 'deferred' as const, crashed: { reason: message.slice(0, 500) } })
+                      Effect.logError('runner_check_environment_lost', message).pipe(
+                        // When Egress is why, no claim takes the checks again before it is back.
+                        Effect.andThen(refreshVmProblem),
+                        Effect.as({ status: 'deferred' as const, crashed: { reason: message.slice(0, 500) } })
                       )
                   }),
                   failedWhenUnrun('verification'),

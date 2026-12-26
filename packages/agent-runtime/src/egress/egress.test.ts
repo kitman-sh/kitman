@@ -447,6 +447,30 @@ describe.skipIf(!unixSocketsAllowed)('Egress', () => {
     }).pipe(Effect.provide(BunServices.layer))
   )
 
+  it.live('names each of its starts, and the VMs it holds a policy for', () =>
+    Effect.gen(function* () {
+      const files = egressFilesIn(yield* directory)
+
+      const first = yield* Effect.gen(function* () {
+        const { control } = yield* startedEgress({ files })
+        const start = yield* control.start
+
+        expect(yield* control.start).toBe(start)
+        expect(yield* control.policies).toEqual([])
+        yield* control.setPolicy(vm, policy([]))
+        yield* control.setPolicy(otherVm, policy([]))
+        yield* control.removePolicy(vm)
+
+        return start
+      }).pipe(Effect.scoped)
+
+      const { control } = yield* startedEgress({ files })
+
+      expect(yield* control.start).not.toBe(first)
+      expect(yield* control.policies).toEqual([otherVm])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
   it.live('gives the policy it holds a VM to, and none for one it does not know', () =>
     Effect.gen(function* () {
       const { control } = yield* startedEgress()

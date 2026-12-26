@@ -214,8 +214,13 @@ runs it from that checkout.
   nothing.
 - **While it is down, every connection is refused.** The Runner starts no new
   Environment and reports `egress_down`, with the command that restarts it. Checks
-  set to `vm` wait rather than run in another sandbox; its other work goes on. Within
-  a heartbeat of Egress answering again, the Problem clears and the Runner takes
+  set to `vm` wait rather than run in another sandbox: its claims carry
+  `withoutChecks: true`, and Kitman offers those no verify Step. Which checks a verify
+  Step runs is known only once a Runner has read the Repository Profile, so one whose
+  checks would run outside an Environment, such as a pipeline check, waits too. Its
+  other work goes on: commands, measures, deploys and agent Steps. A check that fails
+  after Egress stopped under it counts for nothing, and its Verification is offered
+  again. Within a heartbeat of Egress answering again, the Problem clears and the Runner takes
   checks again, after its test VM if it could not try one when it started. systemd
   restarts Egress when it ends on its own, so it stays down only when someone
   stopped it or it cannot start: `journalctl --user --unit
@@ -250,9 +255,13 @@ only the Runner's user can open:
   allowed hosts, its blocked hosts with the level that blocks each, and whose work
   is in it. A VM without a policy reaches nothing.
 - `policies/<vm>.json`: those policies, which a restart reads again. One it cannot
-  read is logged as `egress_policy_unreadable`, and its VM reaches nothing.
-- `token`: what the Engine shows with each connection. Running VMs hold the token
-  and the port, so both stay over a restart. When install has to give Egress another
+  read is logged as `egress_policy_unreadable`, and its VM reaches nothing. The Runner
+  removes those of Environments deleted while Egress was down when it starts, and when
+  Egress returns.
+- `token`: what the Engine shows with each connection. It proves the Engine to Egress
+  and not the reverse: while Egress is down, another user of this machine who listens on
+  its port could answer in its place, so give a Runner a machine whose users you trust.
+  Running VMs hold the token and the port, so both stay over a restart. When install has to give Egress another
   port, because another program took its own, it makes a new token too.
 - `versions/<version>/kitman`: the program it runs.
 

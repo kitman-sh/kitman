@@ -2549,15 +2549,16 @@ describe('a Runner whose Egress stops', () => {
         yield* storeRunnerCredential
         const rpc = yield* fakeRunnerRpc(undefined)
         const here = yield* engineRunningHere()
-        const claimed: (string | undefined)[] = []
+        const claimed: { readonly pool: string; readonly checks: boolean }[] = []
         let created = 0
+        let forgot = 0
 
         const open: (typeof OpenRunnerRpc)['Service'] = () =>
           Effect.map(rpc.open(), client => ({
             ...client,
-            claim: ({ pool }) =>
+            claim: ({ pool, withoutChecks }) =>
               Effect.as(
-                Effect.sync(() => claimed.push(pool)),
+                Effect.sync(() => claimed.push({ pool, checks: withoutChecks !== true })),
                 {}
               )
           }))
@@ -2569,6 +2570,7 @@ describe('a Runner whose Egress stops', () => {
             Effect.provideService(OpenRunnerEngine, () =>
               Effect.succeed({
                 ...here.engine,
+                forgetLeftPolicies: Effect.sync(() => void (forgot += 1)),
                 create: spec =>
                   Effect.suspend(() => {
                     created += 1
@@ -2588,7 +2590,7 @@ describe('a Runner whose Egress stops', () => {
 
         const ProblemOf = Schema.Struct({ code: Schema.String, message: Schema.String, fix: Schema.String })
 
-        /** Its last heartbeat after two minutes, and the pools it claimed from and the Environments made in the last. */
+        /** Its last heartbeat after two minutes, and the claims it sent and the Environments made in the last. */
         const later = Effect.gen(function* () {
           for (let seconds = 0; seconds < 120; seconds += 1) {
             if (seconds === 60) {
@@ -2603,27 +2605,31 @@ describe('a Runner whose Egress stops', () => {
           const beat = kitman.calls.findLast(({ route }) => route === 'POST /v1/runners/runner-1/heartbeat')?.body
           const problems = heartbeatProblems(kitman.calls).at(-1) ?? []
 
-          return { beat, problems: problems.filter(Schema.is(ProblemOf)), pools: new Set(claimed), created }
+          return { beat, problems: problems.filter(Schema.is(ProblemOf)), claims: claimed.slice(), created }
         })
 
         const down = yield* later
+        const forgotWhileDown = forgot
         problem = undefined
         const back = yield* later
         problem = egressDown
         const downAgain = yield* later
         yield* Fiber.interrupt(runner)
 
-        for (const { beat, problems, pools, created: environments } of [down, downAgain]) {
+        for (const { beat, problems, claims, created: environments } of [down, downAgain]) {
           expect(problems).toEqual([egressDown])
-          expect(pools).toContain('io')
-          expect(pools).not.toContain('compute')
+          // Commands, measures and Steps go on; a claim that takes checks is never sent.
+          expect(new Set(claims.map(({ pool }) => pool))).toEqual(new Set(['io', 'compute']))
+          expect(claims.filter(({ checks }) => checks)).toEqual([])
           expect(environments).toBe(0)
           // Its checks wait, rather than run in another sandbox.
           expect(beat).toMatchObject({ appliedSettings: { checkSandbox: 'vm' } })
         }
 
         expect(back.problems).toEqual([])
-        expect(back.pools).toContain('compute')
+        expect(back.claims).toContainEqual({ pool: 'compute', checks: true })
+        expect(back.claims.filter(({ checks }) => !checks)).toEqual([])
+        expect(forgot).toBe(forgotWhileDown + 1)
         // The Environment every start tries.
         expect(here.removed).toHaveLength(1)
       })

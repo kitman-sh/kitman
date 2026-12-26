@@ -186,8 +186,8 @@ export class EnvironmentFileMissing extends Data.TaggedError('EnvironmentFileMis
 export type EngineError = EngineUnavailable | EngineRefused | EnvironmentLost | EgressUnavailable
 
 /**
- * Runs a Runner's Environments, with every connection out of them through its Egress. Every operation is safe to repeat,
- * and waits out a restart of either.
+ * Runs a Runner's Environments, with every connection out of them through its Egress. Every operation is safe to repeat
+ * and to run beside another, and waits out a restart of either unless it says otherwise.
  */
 export type EngineValue = {
   /** Makes an Environment that has yet to start. It connects to nothing but what its `network` allows. */
@@ -220,6 +220,10 @@ export type EngineValue = {
   readonly sample: (environment: string) => Effect.Effect<EnvironmentUsage, EngineError>
   /** Gives an Environment to another Work Unit: its labels become `work`'s. */
   readonly assign: (environment: string, work: EnvironmentWork) => Effect.Effect<void, EngineError>
+  /** Names this run of Egress: every restart, which closes all connections, gives another. It waits for none. */
+  readonly egressStart: Effect.Effect<string, EgressUnavailable>
+  /** Has Egress forget the policies that a removal left there, such as one made while it was down. It waits for none. */
+  readonly forgetLeftPolicies: Effect.Effect<void, EngineUnavailable | EngineRefused | EgressUnavailable>
 }
 
 export class Engine extends Context.Service<Engine, EngineValue>()('Engine') {}

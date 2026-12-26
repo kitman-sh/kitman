@@ -5,6 +5,7 @@ import * as FiberSet from 'effect/FiberSet'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
+import * as SecureRandom from 'effect/crypto/SecureRandom'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- the Engine's request over a Unix socket has the same reason
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { type EngineRequest, requestEngine } from '../environment/engine-request'
@@ -32,11 +33,19 @@ export type EgressBinding = typeof EgressBinding.Type
 
 const bindingPath = '/binding'
 
+const startPath = '/start'
+
+const policiesPath = '/policies'
+
 const PolicyBody = Schema.fromJsonString(EnvironmentPolicy)
 
 const maxBodyBytes = 1024 * 1024
 
-const policyPath = (vm: VmId) => `/policies/${vm}`
+const EgressStart = Schema.fromJsonString(Schema.String)
+
+const VmIds = Schema.fromJsonString(Schema.Array(VmId))
+
+const policyPath = (vm: VmId) => `${policiesPath}/${vm}`
 
 const answerWithin = '10 seconds'
 
@@ -56,13 +65,20 @@ export const egressControl = (socket: string) => {
       status === 204 ? Effect.void : Effect.fail(new EgressPolicyRefused({ reason: body.toString('utf8') }))
     )
 
-  return {
-    /** What a VM is started or resumed with. An answer also says that Egress runs. */
-    binding: Effect.flatMap(ask({ method: 'GET', path: bindingPath }), ({ body }) =>
-      Schema.decodeEffect(Schema.fromJsonString(EgressBinding))(body.toString('utf8')).pipe(
+  const read = <S extends Schema.Constraint>(schema: S, path: string) =>
+    Effect.flatMap(ask({ method: 'GET', path }), ({ body }) =>
+      Schema.decodeEffect(schema)(body.toString('utf8')).pipe(
         Effect.mapError(({ message }) => new EgressUnavailable({ reason: `its answer makes no sense: ${message}` }))
       )
-    ),
+    )
+
+  return {
+    /** What a VM is started or resumed with. An answer also says that Egress runs. */
+    binding: read(Schema.fromJsonString(EgressBinding), bindingPath),
+    /** Names this run of Egress: every restart, which closes all connections, gives another. */
+    start: read(EgressStart, startPath),
+    /** The VMs it holds a policy for. */
+    policies: read(VmIds, policiesPath),
     /** The policy a VM is held to, if any. */
     policy: (vm: VmId) =>
       Effect.flatMap(ask({ method: 'GET', path: policyPath(vm) }), ({ status, body }) =>
@@ -103,10 +119,16 @@ const bodyOf = (request: IncomingMessage) =>
     request.on('error', ({ message }) => resume(Effect.fail(new EgressPolicyRefused({ reason: message }))))
   })
 
-const answer = (policies: Policies, binding: EgressBinding, request: IncomingMessage) =>
+const answer = (policies: Policies, binding: EgressBinding, start: string, request: IncomingMessage) =>
   Effect.gen(function* () {
     if (request.method === 'GET' && request.url === bindingPath)
       return { status: 200, body: encodeJsonStringSync(binding) }
+
+    if (request.method === 'GET' && request.url === startPath) return { status: 200, body: encodeJsonStringSync(start) }
+
+    if (request.method === 'GET' && request.url === policiesPath)
+      return { status: 200, body: encodeJsonStringSync(policies.vms()) }
+
     const vm = Schema.decodeOption(VmId)(/^\/policies\/([^/]+)$/u.exec(request.url ?? '')?.[1] ?? '')
 
     if (Option.isNone(vm)) return { status: 404, body: 'there is no such path' }
@@ -140,10 +162,11 @@ export const serveControl = (socket: string, policies: Policies, binding: Egress
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const run = yield* FiberSet.makeRuntime()
+    const start = SecureRandom.uuidV4Unsafe()
 
     const server = createServer((request: IncomingMessage, response: ServerResponse) => {
       run(
-        Effect.map(answer(policies, binding, request), ({ status, body }) => {
+        Effect.map(answer(policies, binding, start, request), ({ status, body }) => {
           response.writeHead(status, { connection: 'close' }).end(body)
         })
       )

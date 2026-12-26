@@ -4,6 +4,7 @@ import { runCommand } from '@kitman/agent-runtime/command'
 import { cgroupCpuTime } from '@kitman/agent-runtime/check-stall'
 import { checkedOrigin, checkedWork } from '@kitman/agent-runtime/checked-origin.test-support'
 import { startDockerSecretProxy } from '@kitman/agent-runtime/docker-secret-proxy'
+import { decodeJsonStringSync } from '@kitman/core/json'
 import { egressControl } from '@kitman/agent-runtime/egress/control'
 import { startEgress } from '@kitman/agent-runtime/egress/egress'
 import { egressFilesIn } from '@kitman/agent-runtime/egress/egress-files'
@@ -131,6 +132,7 @@ class EgressUnderTest extends Context.Service<
   EgressUnderTest,
   Pick<Effect.Success<ReturnType<typeof egressService>>, 'files'> & {
     readonly runnerId: string
+    readonly log: Effect.Effect<string>
     readonly stop: Effect.Effect<void>
     readonly start: Effect.Effect<void>
   }
@@ -148,6 +150,7 @@ const realEngine = Layer.unwrap(
       Layer.succeed(EgressUnderTest, {
         files: egressUnderTest.files,
         runnerId,
+        log: egressUnderTest.log.pipe(Effect.orDie, Effect.provide(services)),
         stop: egressUnderTest.stop.pipe(Effect.orDie, Effect.provide(services)),
         start: egressUnderTest.start.pipe(Effect.orDie, Effect.provide(services))
       }),
@@ -1901,17 +1904,30 @@ timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
               { name: 'tools', command: 'jq --version && node --version' },
               { name: 'clean', command: 'git status --porcelain && git rev-parse HEAD' },
               { name: 'home', command: `cat ${home}/secret` },
-              { name: 'network', command: 'curl -sS --max-time 10 https://example.com' }
+              { name: 'network', command: 'curl -sS --max-time 10 https://unlisted.example.com' }
             ])
           )
+
+          const refused = (yield* (yield* EgressUnderTest).log)
+            .split('\n')
+            .filter(line => line.includes('"unlisted.example.com"'))
 
           expect(outcome.failureSummary).toBeUndefined()
           expect(outcome.evidence?.head.checks).toMatchObject([
             { name: 'tools', status: 'passed', outputTail: 'jq-1.8.2\nv26.15.1\n' },
             { name: 'clean', status: 'passed', outputTail: `${origin.feature}\n` },
             { name: 'home', status: 'failed', outputTail: expect.stringContaining('No such file') },
-            { name: 'network', status: 'failed', outputTail: expect.stringContaining('curl: (') }
+            { name: 'network', status: 'failed' }
           ])
+          expect(refused).not.toEqual([])
+
+          for (const line of refused)
+            expect(decodeJsonStringSync(line)).toMatchObject({
+              event: 'egress_refused',
+              host: 'unlisted.example.com',
+              port: 443,
+              reason: 'not_allowed'
+            })
         }).pipe(Effect.provide(BunServices.layer)),
       { timeout: 600_000 }
     )

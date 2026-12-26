@@ -7,6 +7,7 @@ export const makeInMemoryEgress = () => {
   const policies = new Map<VmId, EnvironmentPolicy>()
   const binding = { address: '127.0.0.1:20100', token: 'a'.repeat(64) }
   let answers = true
+  let starts = 1
 
   const answering = <A>(answer: () => A) =>
     Effect.suspend(() =>
@@ -15,6 +16,8 @@ export const makeInMemoryEgress = () => {
 
   const control: EgressControl = {
     binding: answering(() => binding),
+    start: answering(() => `start-${starts}`),
+    policies: answering(() => [...policies.keys()]),
     policy: vm => answering(() => policies.get(vm)),
     setPolicy: (vm, policy) => answering(() => void policies.set(vm, policy)),
     removePolicy: vm => answering(() => void policies.delete(vm))
@@ -25,6 +28,9 @@ export const makeInMemoryEgress = () => {
     binding,
     policies,
     stop: Effect.sync(() => void (answers = false)),
-    start: Effect.sync(() => void (answers = true))
+    start: Effect.sync(() => {
+      if (!answers) starts += 1
+      answers = true
+    })
   }
 }

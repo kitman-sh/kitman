@@ -4,6 +4,7 @@ import * as Option from 'effect/Option'
 import * as Predicate from 'effect/Predicate'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
+import * as Semaphore from 'effect/Semaphore'
 import * as Stream from 'effect/Stream'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import type * as Duration from 'effect/Duration'
@@ -177,7 +178,35 @@ const whileEgressRestarts = <A, E>(asking: Effect.Effect<A, E>) =>
     schedule: Schedule.spaced('500 millis').pipe(Schedule.upTo({ duration: engineRetryTime }))
   })
 
+/** Runs what is given under one key one at a time, in turn. */
+const takingTurns = () => {
+  const queues = new Map<string, { readonly turn: Semaphore.Semaphore; users: number }>()
+
+  return <A, E, R>(key: string, effect: Effect.Effect<A, E, R>) =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const queue = queues.get(key) ?? { turn: Semaphore.makeUnsafe(1), users: 0 }
+        queues.set(key, queue)
+        queue.users += 1
+
+        return queue
+      }),
+      ({ turn }) => turn.withPermits(1)(effect),
+      queue =>
+        Effect.sync(() => {
+          queue.users -= 1
+
+          if (queue.users === 0) queues.delete(key)
+        })
+    )
+}
+
 const engineOver = (socket: string, egress: EgressControl): EngineValue => {
+  /** Held by whatever moves, changes or removes the policy of one Environment. */
+  const holdingPolicyOf = takingTurns()
+  /** The ids that hold the policies of Environments being made, which no machine names yet. */
+  const beingMade = new Set<VmId>()
+
   /** One answer, tried again while nothing answers on the socket. */
   const send = (request: EngineRequest, within: Duration.Input = '2 minutes') =>
     requestEngine(socket, request).pipe(
@@ -209,6 +238,15 @@ const engineOver = (socket: string, egress: EgressControl): EngineValue => {
 
       return yield* decoded(Machine, 'find an Environment', answer)
     })
+
+  const machines = Effect.gen(function* () {
+    const operation = 'list Environments'
+    const answer = yield* send({ method: 'GET', path: machinesPath })
+
+    if (!succeeded(answer)) return yield* refusal(operation, answer)
+
+    return (yield* decoded(Machines, operation, answer)).machines
+  })
 
   /** The machine, unless its VM has ended. */
   const liveMachine = (environment: string) =>
@@ -305,6 +343,27 @@ const engineOver = (socket: string, egress: EgressControl): EngineValue => {
         : { heldBy, policy }
     })
 
+  /** Holds the VM an Environment has now to its policy, in place of the id that held it. */
+  const movePolicy = (environment: string, operation: string) =>
+    Effect.gen(function* () {
+      // Another start or resume may have moved it since this one was answered.
+      const machine = yield* liveMachine(environment)
+
+      // Paused meanwhile, it has no VM until its next resume, which moves the policy.
+      if (environmentState(machine.state) === 'paused') return
+      const vm = machine.mediationMachineId
+
+      if (vm === undefined || vm === null)
+        return yield* new EngineRefused({ operation, reason: 'it gave no name for the VM to Egress' })
+
+      const { heldBy, policy } = yield* policyOf(operation, machine)
+
+      if (heldBy === vm) return
+      yield* setPolicy(operation, vm, policy)
+      yield* relabel(environment, operation, { [label.policy]: vm })
+      yield* forgetPolicy(heldBy)
+    })
+
   /** Starts or resumes a VM whose every connection Egress decides on, by the policy of its Environment. */
   const launch = (environment: string, operation: string, action: 'start' | 'resume') =>
     Effect.gen(function* () {
@@ -328,17 +387,7 @@ const engineOver = (socket: string, egress: EgressControl): EngineValue => {
       if (machine.workloadError !== undefined && machine.workloadError !== null)
         return yield* new EngineRefused({ operation, reason: `its image did not start: ${machine.workloadError}` })
 
-      const vm = machine.mediationMachineId
-
-      if (vm === undefined || vm === null)
-        return yield* new EngineRefused({ operation, reason: 'it gave no name for the VM to Egress' })
-
-      const { heldBy, policy } = yield* policyOf(operation, machine)
-
-      if (heldBy === vm) return
-      yield* setPolicy(operation, vm, policy)
-      yield* relabel(environment, operation, { [label.policy]: vm })
-      yield* forgetPolicy(heldBy)
+      yield* holdingPolicyOf(environment, movePolicy(environment, operation))
     })
 
   const sample = (environment: string) =>
@@ -408,9 +457,8 @@ const engineOver = (socket: string, egress: EgressControl): EngineValue => {
       // It has no VM yet: until one starts, a random id holds its policy.
       const heldBy = VmId.make(Buffer.from(SecureRandom.randomBytesUnsafe(16)).toString('hex'))
       const { allowed, blocked } = spec.network ?? noNetwork
-      yield* setPolicy(operation, heldBy, { allowed, blocked, work: workOf(spec.work) })
 
-      yield* send(
+      const make = send(
         {
           method: 'POST',
           path: machinesPath,
@@ -435,8 +483,17 @@ const engineOver = (socket: string, egress: EgressControl): EngineValue => {
         Effect.filterOrElse(
           answered => succeeded(answered) || answered.status === 409,
           answered => refusal(operation, answered)
-        ),
-        Effect.onError(() => forgetPolicy(heldBy))
+        )
+      )
+
+      yield* Effect.acquireUseRelease(
+        Effect.sync(() => beingMade.add(heldBy)),
+        () =>
+          setPolicy(operation, heldBy, { allowed, blocked, work: workOf(spec.work) }).pipe(
+            Effect.andThen(make),
+            Effect.onError(() => forgetPolicy(heldBy))
+          ),
+        () => Effect.sync(() => beingMade.delete(heldBy))
       )
 
       return {
@@ -486,21 +543,15 @@ const engineOver = (socket: string, egress: EgressControl): EngineValue => {
 
         // Its start may have ended before the label named the VM.
         if (mediationMachineId !== labels[label.policy]) yield* forgetPolicy(mediationMachineId)
-      }),
+      }).pipe(removing => holdingPolicyOf(environment, removing)),
     list: labels =>
-      Effect.gen(function* () {
-        const operation = 'list Environments'
-        const answer = yield* send({ method: 'GET', path: machinesPath })
-
-        if (!succeeded(answer)) return yield* refusal(operation, answer)
-        const { machines } = yield* decoded(Machines, operation, answer)
-
-        return machines.flatMap(machine => {
+      Effect.map(machines, listed =>
+        listed.flatMap(machine => {
           const environment = environmentOf(machine)
 
           return environment !== undefined && hasLabels(environment, labels) ? [environment] : []
         })
-      }),
+      ),
     run: (environment, spec) =>
       Effect.gen(function* () {
         const id = SecureRandom.uuidV4Unsafe()
@@ -555,7 +606,24 @@ const engineOver = (socket: string, egress: EgressControl): EngineValue => {
         )
         const { heldBy, policy } = yield* policyOf(operation, yield* machineOf(environment))
         yield* setPolicy(operation, heldBy, { ...policy, work: workOf(work) })
-      })
+      }).pipe(assigning => holdingPolicyOf(environment, assigning)),
+    egressStart: egress.start,
+    forgetLeftPolicies: Effect.gen(function* () {
+      const held = yield* egress.policies
+      // Read between the two lists, so that each policy held then is of one being made or of a machine listed after.
+      const inUse = new Set<string | null | undefined>(beingMade)
+
+      for (const { labels, mediationMachineId } of yield* machines) {
+        inUse.add(labels[label.policy])
+        inUse.add(mediationMachineId)
+      }
+
+      yield* Effect.forEach(
+        held.filter(vm => !inUse.has(vm)),
+        forgetPolicy,
+        { discard: true }
+      )
+    })
   }
 }
 

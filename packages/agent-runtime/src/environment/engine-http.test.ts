@@ -15,6 +15,7 @@ import { createServer, type Server } from 'node:http'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- as above
 import { dirname } from 'node:path'
 import { temporaryDirectories } from '../temporary-directory.test-support'
+import { EgressUnavailable } from '../egress/control'
 import { makeInMemoryEgress } from '../egress/in-memory-egress.test-support'
 import { unixSocketsAllowed } from '../unix-sockets.test-support'
 import { Engine, EngineRefused, EnvironmentImage, type EnvironmentNetwork, type EnvironmentSpec, GiB } from './engine'
@@ -539,6 +540,80 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
 
         expect(egress.policies.size).toBe(0)
       }).pipe(Effect.provide(engineLayer(stub.socket, egress.control)))
+    })
+  )
+
+  it.live('gives an Environment to other work while a resume moves its policy, and resumes it twice at once', () =>
+    Effect.gen(function* () {
+      const stub = yield* servedStub('keng-')
+      const egress = makeInMemoryEgress()
+      const other = { kind: 'check', runId: 'run-2', workUnitId: 'unit-2', repoBindingId: 'binding-2' } as const
+
+      // Leaves room between each read of a policy and the change that follows it.
+      const slowly = <A, E>(asking: Effect.Effect<A, E>) => Effect.tap(asking, () => Effect.sleep('20 millis'))
+
+      const control: typeof egress.control = {
+        ...egress.control,
+        policy: vm => slowly(egress.control.policy(vm)),
+        setPolicy: (vm, policy) => slowly(egress.control.setPolicy(vm, policy))
+      }
+
+      yield* Effect.gen(function* () {
+        const engine = yield* Engine
+        const { id } = yield* engine.create({ ...spec, network })
+        yield* engine.start(id)
+
+        for (const work of [other, spec.work, other, spec.work]) {
+          yield* engine.pause(id)
+          yield* Effect.all([engine.resume(id), engine.assign(id, work), engine.resume(id)], {
+            concurrency: 'unbounded'
+          })
+
+          expect([...egress.policies.values()]).toEqual([{ ...network, work }])
+        }
+
+        yield* Effect.all([engine.assign(id, other).pipe(Effect.ignore), engine.remove(id)], {
+          concurrency: 'unbounded'
+        })
+        expect(egress.policies.size).toBe(0)
+      }).pipe(Effect.provide(engineLayer(stub.socket, control)))
+    })
+  )
+
+  it.live('forgets the policies of Environments deleted while Egress was down, and no other', () =>
+    Effect.gen(function* () {
+      const stub = yield* servedStub('keng-')
+      const egress = makeInMemoryEgress()
+      let onceSet: Effect.Effect<void, Error> = Effect.void
+
+      const control: typeof egress.control = {
+        ...egress.control,
+        setPolicy: (vm, policy) => Effect.tap(egress.control.setPolicy(vm, policy), () => Effect.orDie(onceSet))
+      }
+
+      yield* Effect.gen(function* () {
+        const engine = yield* Engine
+        const deleted = yield* engine.create(spec)
+        yield* engine.start(deleted.id)
+        const kept = { created: yield* engine.create(spec), paused: yield* engine.create(spec) }
+        yield* engine.start(kept.paused.id)
+        yield* engine.pause(kept.paused.id)
+        yield* egress.stop
+        yield* engine.remove(deleted.id)
+
+        expect(yield* Effect.flip(engine.forgetLeftPolicies)).toBeInstanceOf(EgressUnavailable)
+        yield* egress.start
+        expect(egress.policies.size).toBe(3)
+
+        // One being made, or started, has a policy before the Engine names who holds it.
+        onceSet = engine.forgetLeftPolicies
+        const made = yield* engine.create(spec)
+        expect(egress.policies.size).toBe(3)
+
+        for (const { id } of [made, kept.created]) yield* engine.start(id)
+        yield* engine.resume(kept.paused.id)
+        expect(egress.policies.size).toBe(3)
+      }).pipe(Effect.provide(engineLayer(stub.socket, control)))
     })
   )
 

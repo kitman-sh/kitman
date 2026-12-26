@@ -3,6 +3,7 @@ import * as Data from 'effect/Data'
 import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
 import * as Scope from 'effect/Scope'
 import * as Stream from 'effect/Stream'
@@ -381,6 +382,22 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         Effect.map(({ output }) => output)
       )
 
+    /** What `running` gives, unless it failed with its connections cut or refused because Egress stopped meanwhile. */
+    const unlessEgressStopped = <A extends { readonly exitCode: number | undefined }, E, R>(
+      running: Effect.Effect<A, E, R>
+    ) =>
+      Effect.gen(function* () {
+        const start = yield* Effect.option(engine.egressStart)
+        const ran = yield* running
+
+        if (ran.exitCode === 0) return ran
+        const now = yield* Effect.option(engine.egressStart)
+
+        return Option.isSome(start) && Option.isSome(now) && start.value === now.value
+          ? ran
+          : yield* new CheckEnvironmentLost({ reason: 'its Egress stopped while they ran, and one of them failed' })
+      })
+
     const bringLinkProbe = (environment: string) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
@@ -543,7 +560,10 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
                       )
                     }
             }
-          ).pipe(Effect.timeoutOrElse({ duration: call.timeout, orElse: () => Effect.succeed(timedOut) }))
+          ).pipe(
+            Effect.timeoutOrElse({ duration: call.timeout, orElse: () => Effect.succeed(timedOut) }),
+            unlessEgressStopped
+          )
 
           if (call.reaped) {
             yield* own(environment, reap, call.processesId)

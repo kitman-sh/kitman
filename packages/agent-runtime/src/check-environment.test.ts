@@ -395,6 +395,47 @@ setsid sleep 300 >/dev/null 2>&1 & echo $! >/tmp/${repository.feature}`
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  for (const { returns, when } of [
+    { returns: false, when: 'stays down' },
+    { returns: true, when: 'is back before they end' }
+  ])
+    it.live(`are lost, and none fails, when Egress stops under one that then fails and ${when}`, () =>
+      Effect.gen(function* () {
+        const repository = yield* checkedOrigin(none)
+        let stop: Effect.Effect<void> = Effect.void
+
+        const here = yield* engineRunningHere({
+          before: ({ name }) => Effect.suspend(() => (name === 'downloads' ? stop : Effect.void))
+        })
+
+        const { stopEgress, startEgress } = here.memory
+        stop = returns ? Effect.andThen(stopEgress, startEgress) : stopEgress
+
+        const checks = [passing, { name: 'downloads', command: 'echo refused; exit 7' }]
+        const lost = yield* Effect.flip(verifying({ sandbox: inVm(here.engine) }, checkedWork(repository, checks)))
+
+        expect(lost).toBeInstanceOf(CheckEnvironmentLost)
+        expect(String(lost)).toContain('Egress stopped')
+        expect(yield* here.engine.list({})).toEqual([])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+  it.live('keep the results of checks that pass while Egress is down', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin(none)
+      let stop: Effect.Effect<void> = Effect.void
+
+      const here = yield* engineRunningHere({
+        before: ({ name }) => Effect.suspend(() => (name === 'test' ? stop : Effect.void))
+      })
+
+      stop = here.memory.stopEgress
+      const outcome = yield* verifying({ sandbox: inVm(here.engine) }, checkedWork(repository, [passing]))
+
+      expect(outcome.evidence?.head.checks).toMatchObject([{ name: 'test', status: 'passed' }])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('are lost when no Environment starts, which leaves none behind', () =>
     Effect.gen(function* () {
       const repository = yield* checkedOrigin(none)
