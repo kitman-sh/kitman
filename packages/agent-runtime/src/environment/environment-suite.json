@@ -31,6 +31,9 @@
     "swaps a reference for its Secret's host in a connection the Engine redirects to Kitman's proxy",
     "refuses the same reference for another host in a connection the Engine redirects to Kitman's proxy",
     "keeps a VM's lookups inside once smolvm's own resolver is closed",
+    "has Codex 0.180.0 fix a failing test in an Environment with an API key and a fake model",
+    "has Pi 1.11.0 fix a failing test in an Environment with an API key and a fake model",
+    "has OpenCode 2.6.7 fix a failing test in an Environment with an API key and a fake model",
     "answers from a VM started from saved state in under 5 s"
   ]
 }
