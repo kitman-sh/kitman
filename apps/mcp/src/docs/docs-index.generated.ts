@@ -140,7 +140,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "handing-work-to-agents#the-research-loop",
     "level": 2,
     "link": "https://kitman.sh/knowledge/docs/handing-work-to-agents#the-research-loop",
-    "text": "## The Research Loop\n\nResearch answers an Investigation Task's question. A researcher Agent investigates against primary sources, attaches a report to the Run with its citations, and posts the report's summary to the Task's timeline. The Run finishing moves the Task to In Review, so you read the report and decide what to build."
+    "text": "## The Research Loop\n\nResearch answers an Investigation Task's question. A researcher Agent investigates against primary sources, attaches a report to the Run with its citations, and posts the report's summary to the Task's timeline. The Run finishing moves the Task to In Review, so you read the report and decide what to build.\n\nWhen an Investigation asks for a change to the repository, such as a research note kept there, start it with Build. Build lands the change once its checks and reviews pass, and records the conclusion and its sources in the ChangeRequest. Given an Investigation that only asks a question, Build stops after one short read of the Task and names Research."
   },
   {
     "title": "Handing Work to Agents › Waiting on other Tasks",
