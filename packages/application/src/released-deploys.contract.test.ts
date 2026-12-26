@@ -264,7 +264,10 @@ contract('a deploy to a target that names Runners', () => {
       })
     )
 
-  const complete = (claimed: VerificationClaim | undefined, commanded: CommandResult) =>
+  const settle = (
+    claimed: VerificationClaim | undefined,
+    outcome: Parameters<ProgramRunStore['Service']['completeVerification']>[1]
+  ) =>
     claimed === undefined
       ? Effect.die('the deploy was not offered')
       : withStore(store =>
@@ -278,12 +281,15 @@ contract('a deploy to a target that names Runners', () => {
               fencingToken: claimed.unit.fencingToken ?? '',
               capacitySlot: claimed.unit.capacitySlot ?? ''
             },
-            {
-              status: 'completed',
-              evidence: { head: { revision: 'a'.repeat(40), tree: 'b'.repeat(40), checks: [] }, commanded }
-            }
+            outcome
           )
         )
+
+  const complete = (claimed: VerificationClaim | undefined, commanded: CommandResult) =>
+    settle(claimed, {
+      status: 'completed',
+      evidence: { head: { revision: 'a'.repeat(40), tree: 'b'.repeat(40), checks: [] }, commanded }
+    })
 
   const exited: CommandResult = { status: 'exited', exitCode: 0, lastLine: '', outputTail: '', durationMs: 1 }
 
@@ -364,6 +370,19 @@ contract('a deploy to a target that names Runners', () => {
     })
   )
 
+  it.live('records no script tag where the Runner refused the deploy, so no script ran', () =>
+    Effect.gen(function* () {
+      const lease = yield* programOf(yield* admit())
+      yield* launch(lease)
+      yield* settle(yield* claimDeploy(), {
+        status: 'failed',
+        failureClass: 'DeployRefused',
+        failureSummary: 'v1.1.0 was moved since its Release'
+      })
+      expect(yield* record(lease, named)).not.toHaveProperty('scriptTag')
+    })
+  )
+
   it.live('refuses a script tag no person chose', () =>
     Effect.gen(function* () {
       const byAgent = /^Only a person may choose the tag that supplies the deploy script.*v1\.2\.0/u
@@ -408,6 +427,28 @@ contract('a deploy to a target that names Runners', () => {
       expect(yield* again({ actorType: 'agent', actorId: 'agent-1' })).toMatch(/^Only a person may choose/u)
       expect(yield* again(human)).toBeUndefined()
       yield* complete(yield* claimDeploy(), exited)
+    })
+  )
+
+  it.live('refuses a script tag a person’s start carries on from a Run no person gave it', () =>
+    Effect.gen(function* () {
+      const started = yield* run(
+        Effect.flatMap(RunOperations, operations =>
+          operations.start({
+            workspaceId,
+            teamId,
+            loop,
+            input: { repoBindingId, scriptTag: 'v1.2.0' },
+            inputNotTheirs: true,
+            actor: human,
+            requestedByUserId: person,
+            authorize: () => Effect.void
+          })
+        )
+      )
+
+      yield* launch(yield* programOf(started.run.id))
+      expect(yield* refusalOf(started.run.id)).toMatch(/^Only a person may choose/u)
     })
   )
 

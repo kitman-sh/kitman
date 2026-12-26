@@ -175,6 +175,8 @@ export interface RunOperationsValue {
       readonly authorize: Authorize<string>
       /** The ChangeRequestReview whose requested changes the Run makes. */
       readonly review?: string
+      /** Its Input was carried from a Run it was not all given to by a person. */
+      readonly inputNotTheirs?: boolean
     }
   ) => Effect.Effect<RunStarted, Error>
   /** Hands a Task to a Loop: the start above, refused while the Task has an agent. */
@@ -1934,6 +1936,7 @@ export const RunOperationsLive = Layer.effect(
         readonly requestedByUserId: string
         readonly authorize: Authorize<string>
         readonly review?: string
+        readonly inputNotTheirs?: boolean
       },
       alone: boolean
     ) =>
@@ -2035,6 +2038,7 @@ export const RunOperationsLive = Layer.effect(
               ...(input.constraints === undefined ? undefined : { constraints: input.constraints }),
               ...(input.fresh === true ? { fresh: true } : undefined),
               overrideBlockers: input.overrideBlockers,
+              ...(input.inputNotTheirs === true ? { inputNotTheirs: true } : undefined),
               ...(input.review === undefined
                 ? undefined
                 : { subject: { kind: 'change_request_review', id: input.review } })

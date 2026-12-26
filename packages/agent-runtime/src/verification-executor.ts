@@ -94,7 +94,7 @@ import {
   type StallBound
 } from './check-stall'
 import { deployTag } from './deploy-script'
-import { refusedToStart, releasedDeployCommand, type NotStarted } from './released-deploy'
+import { refusedToStart, releasedDeployCommand, setupFailed, type NotStarted } from './released-deploy'
 import {
   approvedCommand,
   openCommandRepositories,
@@ -2375,7 +2375,7 @@ const watchRevocations = (
 }
 
 /** What running a `command` Step came to: its result, or why the Step fails. */
-type CommandRan = { readonly result: CommandResult } | { readonly failed: string }
+type CommandRan = { readonly result: CommandResult } | NotStarted
 
 const commandRan = (ran: CommandRan) => ran
 
@@ -2406,8 +2406,8 @@ const notStartedOutcome = ({ failed, failureClass }: NotStarted) =>
   }) satisfies WorkUnitOutcome
 
 /** A command that could not be set up to run fails: nothing ran, so it is not interrupted. */
-const notStarted = (run: string) => (error: { readonly message: string }) =>
-  Effect.succeed({ failed: redactCredentials(`${run} could not be set up to run: ${error.message}`) })
+const notStarted = (run: string, released?: ReleasedDeploy) => (error: { readonly message: string }) =>
+  Effect.succeed(setupFailed(`${run} could not be set up to run`, error, released))
 
 /**
  * Runs a `command` Step's Repository Command once in the checkout, with its arguments, environment and Secrets, and keeps
@@ -2500,7 +2500,7 @@ const runApprovedCommand = <E, R>(
           ? undefined
           : { secretRegistry: { file: registry.file, directory: registry.directory } })
       }
-    }).pipe(Effect.catch(notStarted(command.run)))
+    }).pipe(Effect.catch(notStarted(command.run, command.released)))
 
     if ('result' in prepared || 'failed' in prepared) return prepared
 
@@ -3035,8 +3035,7 @@ export const verificationExecutor =
                     }
               )
 
-              if ('failed' in commanded)
-                return { status: 'failed', failureSummary: commanded.failed } satisfies WorkUnitOutcome
+              if ('failed' in commanded) return notStartedOutcome(commanded)
 
               // A command that failed leaves the Run's branch as it was.
               const pushed =

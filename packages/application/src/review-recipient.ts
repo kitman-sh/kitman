@@ -27,6 +27,8 @@ export type ReviewRecipient =
         readonly repoBindingId?: string
         /** The writer's own Input, which a writer without a Task starts again with. */
         readonly input?: JsonObject
+        /** Its Input was not all given by a person: an agent, a program or an Input Default chose some of it. */
+        readonly inputNotTheirs?: true
       }
     }
   | { readonly kind: 'none'; readonly reason: string }
@@ -40,6 +42,10 @@ const carriedInput = (input: RunRow['inputJson']): JsonObject | undefined => {
 
   return carried
 }
+
+const givenByPerson = ({ triggerJson, inputSourcesJson }: RunRow) =>
+  RuntimeType.isString(triggerJson.metadata?.['inputGivenBy']) &&
+  (inputSourcesJson ?? []).every(source => source.layer === 'run')
 
 export const reviewRecipient = (db: KitmanDbValue, changeRequestId: string, now: Date) =>
   db.transaction(tx =>
@@ -125,7 +131,8 @@ export const reviewRecipient = (db: KitmanDbValue, changeRequestId: string, now:
           loopId: writer.loopId,
           ...(writer.taskId === null ? undefined : { taskId: writer.taskId }),
           repoBindingId: writes.repoBindingId,
-          ...(input === undefined ? undefined : { input })
+          ...(input === undefined ? undefined : { input }),
+          ...(givenByPerson(writer) ? undefined : { inputNotTheirs: true })
         }
       } satisfies ReviewRecipient
     })

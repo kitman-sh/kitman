@@ -118,7 +118,7 @@ export const releasedDeployOf = (tx: Transaction, verification: Verification) =>
     return { deployed, script: yield* releasedAt(script) } satisfies ReleasedDeploy
   })
 
-/** The released tag that supplied the script of the Run's latest deploy to `target`; undefined for none, or a branch's. */
+/** The released tag whose script the Run's latest deploy to `target` ran; undefined when none did, or a branch's. */
 export const scriptTagOf = (
   tx: Transaction,
   { runId, repoBindingId, target }: { readonly runId: string; readonly repoBindingId: string; readonly target: string }
@@ -135,5 +135,6 @@ export const scriptTagOf = (
 
     const status = RuntimeType.isJsonObject(latest?.result) ? latest.result.status : undefined
 
-    return status === 'missing' || status === 'none' ? undefined : latest?.released?.script.tag
+    // A refused deploy has no result.
+    return status === undefined || status === 'missing' || status === 'none' ? undefined : latest?.released?.script.tag
   })

@@ -1,6 +1,5 @@
 import {
   deployCommandName,
-  redactCredentials,
   redactedOutputTail,
   type DeployOutcome,
   type DeployWork,
@@ -14,7 +13,7 @@ import * as Path from 'effect/Path'
 import { runCommand, runProcess, shellOutputTailChars } from './command'
 import type { runCheckouts } from './agent-step-executor'
 import { approvedCommand, requireMerged } from './command-repositories'
-import { refusedToStart, releasedDeployCommand, type NotStarted } from './released-deploy'
+import { refusedToStart, releasedDeployCommand, setupFailed, type NotStarted } from './released-deploy'
 import { profileRepositories, readRepositoryProfile, repositoryCommand } from './repository-profile'
 
 const deployCommandRan = 'The deploy command'
@@ -110,9 +109,9 @@ const commandAtRelease = (
  * Runs the base branch's Repository Profile's `deploy` command, or for a `released` deploy the one of the tag that
  * supplies its script, with the tag and previous tag as its arguments, with the Runner's own environment and `env`. A
  * Runner that may not run it (`mayRun` false) hands the deploy back when it finds one; a repository without one deploys
- * none. One whose Profile lists further repositories for it runs, unless `released`, the command as the default branch
- * has it, in a clean checkout, and only for a revision and tags merged there. `reach` gives it those the default branch
- * lists; the deploy fails before the script starts when it cannot.
+ * none. One whose Profile lists further repositories for it runs in a clean checkout, and only for a revision and tags
+ * merged to the default branch, whose command it runs unless `released`. `reach` gives it the repositories; the deploy
+ * fails before the script starts when it cannot.
  */
 export const deployTag = <E extends { readonly message: string }, R>(
   work: VerificationWorkUnit,
@@ -168,11 +167,7 @@ export const deployTag = <E extends { readonly message: string }, R>(
             yield* requireMerged(approved, checkout, tags)
 
             return { command: approved.line, reached: yield* reach(approved.listed) }
-          }).pipe(
-            Effect.catch(error =>
-              Effect.succeed<NotStarted>({ failed: redactCredentials(`deploy did not start: ${error.message}`) })
-            )
-          )
+          }).pipe(Effect.catch(error => Effect.succeed(setupFailed('deploy did not start', error, released))))
 
     if ('failed' in prepared) return prepared
 

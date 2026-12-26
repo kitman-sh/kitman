@@ -10,7 +10,7 @@ import {
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
 import type { RunCheckouts } from './agent-step-executor'
-import { approvedCommand, type ApprovedCommand } from './command-repositories'
+import { approvedCommand, CommandRepositoryRefused, type ApprovedCommand } from './command-repositories'
 import {
   configProfile,
   profileAtHead,
@@ -29,6 +29,18 @@ export type NotStarted = { readonly failed: string; readonly failureClass?: Work
 
 export const refusedToStart = (refusal: DeployRefused) =>
   Effect.succeed<NotStarted>({ failed: redactCredentials(refusal.message), failureClass: refusal._tag })
+
+/** Why a command that could not be set up did not start; a `released` deploy refused its further repositories is refused. */
+export const setupFailed = (
+  failed: string,
+  error: { readonly message: string },
+  released: ReleasedDeploy | undefined
+): NotStarted => ({
+  failed: redactCredentials(`${failed}: ${error.message}`),
+  ...(released !== undefined && error instanceof CommandRepositoryRefused
+    ? { failureClass: 'DeployRefused' }
+    : undefined)
+})
 
 const requireUnmoved = (work: VerificationWorkUnit, { tag, revision }: ReleasedTag, checkouts: RunCheckouts) =>
   Effect.gen(function* () {
@@ -62,13 +74,28 @@ const approvedAtTag = (
   checkouts: RunCheckouts
 ) =>
   Effect.gen(function* () {
-    const { branch, listed: approved } = yield* approvedCommand(work, deployCommandName, listed, checkouts)
+    const branch = work.repoBinding.defaultTargetBranch
+
+    const noLongerAllowed = (entries: readonly FurtherRepository[]) =>
+      new DeployRefused({
+        message: `${tag} lists ${entries.map(entry => `${entry.repository} (${entry.access})`).join(', ')} for its deploy command, which the default branch ${branch} no longer allows it, so nothing ran`
+      })
+
+    const { listed: approved } = yield* approvedCommand(work, deployCommandName, listed, checkouts).pipe(
+      Effect.catchTags({
+        CommandRepositoryRefused: () => Effect.fail(noLongerAllowed(listed)),
+        RepositoryConfigInvalid: error =>
+          Effect.fail(
+            new DeployRefused({
+              message: `What the default branch ${branch} allows the deploy command of ${tag} could not be read, so nothing ran. The reason: ${error.message}`
+            })
+          )
+      })
+    )
+
     const unapproved = listed.filter(entry => !approved.some(known => covers(known, entry)))
 
-    if (unapproved.length > 0)
-      return yield* new DeployRefused({
-        message: `${tag} lists ${unapproved.map(entry => `${entry.repository} (${entry.access})`).join(', ')} for its deploy command, which the default branch ${branch} no longer allows it, so nothing ran`
-      })
+    if (unapproved.length > 0) return yield* noLongerAllowed(unapproved)
 
     return { line, listed, network, branch } satisfies ApprovedCommand
   })
