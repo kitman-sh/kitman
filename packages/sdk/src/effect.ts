@@ -169,6 +169,10 @@ import type {
   TeamDeliverySettingsUpdate,
   RepoBindingList,
   RepositoryReadiness,
+  RepoTokenList,
+  RepoTokenPurpose,
+  RepoTokenSet,
+  RepoTokenSummary,
   Memory,
   MemoryEdit,
   MemoryListQuery,
@@ -401,6 +405,10 @@ export type {
   RepoBindingCreate,
   RepoBindingList,
   RepositoryReadiness,
+  RepoTokenList,
+  RepoTokenPurpose,
+  RepoTokenSet,
+  RepoTokenSummary,
   Follow,
   FollowCreate,
   FollowDelete,
@@ -2956,6 +2964,39 @@ export class KitmanEffectClient {
     return this.request(
       'removeRepoBinding',
       `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  listRepoTokens(workspaceId: string, repoBindingId: string): Effect.Effect<RepoTokenList, KitmanClientError> {
+    return this.request(
+      'listRepoTokens',
+      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/tokens`,
+      { headers: this.headers() }
+    )
+  }
+
+  setRepoToken(
+    workspaceId: string,
+    repoBindingId: string,
+    purpose: RepoTokenPurpose,
+    input: RepoTokenSet
+  ): Effect.Effect<RepoTokenSummary, KitmanClientError> {
+    return this.request(
+      'setRepoToken',
+      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/tokens/${segment(purpose)}`,
+      { method: 'PUT', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  removeRepoToken(
+    workspaceId: string,
+    repoBindingId: string,
+    purpose: RepoTokenPurpose
+  ): Effect.Effect<{ readonly removed: RepoTokenPurpose }, KitmanClientError> {
+    return this.request(
+      'removeRepoToken',
+      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/tokens/${segment(purpose)}`,
       { method: 'DELETE', headers: this.headers() }
     )
   }

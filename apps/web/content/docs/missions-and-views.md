@@ -75,6 +75,14 @@ It asks the Mission's lead instead when the decision is theirs, with a recommend
 
 A diagnosis may also return a lesson: one thing later work on the Mission, or its Vision, should know. The PM proposes it as Memory, records `lesson_proposed` with the Memory's id, and whoever reviews that Memory accepts or rejects it, as with any [standing order](#standing-orders) an agent proposes. A lesson about the Vision is proposed about the Mission instead when someone who sees the Vision may not read the Mission or the PM's Run. While the same lesson still waits for review it proposes nothing and records `lesson_already_proposed`; when Kitman refuses it, as for a Vision the Mission does not serve, it records `lesson_not_proposed`.
 
+For a fault of Kitman's, the PM first files a blocker Task in the Mission's Backlog, `Kitman bug: <error class>`, that blocks the Task it parks, and records `blocker_filed`. Later Tasks parked by the same fault are blocked by the same one. Its note holds the evidence and the cause the PM suspects, which is never sent; for a Task or Run that someone who can read the blocker may not see, it says only that they are withheld.
+
+- When your Workspace lets its agents send Kitman bugs, the PM sends the evidence as Kitman Feedback and records `feedback_sent`.
+- Otherwise it asks the Mission's lead to send it, recommending **Send**, and records `asked`. On **Don't send** nothing is sent, and the blocker and its Tasks stay until a person acts.
+- When no Run it names ended failed, or your Kitman sends no Feedback, nothing is sent: the PM records `feedback_not_sent` with the reason, and the blocker's note says that it waits for a person.
+
+Once the Kitman you run contains the fix, the blocker is completed and the PM moves each Task still parked behind it to its Team's pickup state, recording `rebuilt_after_fix`. Pickup then builds it. A Task someone already moved out of Backlog is left alone.
+
 When a Task's Team is private and someone who can read the PM's Run is not in it, the PM shows nothing of the Task and does not diagnose it: it asks the lead whether to rebuild it, take it over or park it.
 
 #### Standing orders

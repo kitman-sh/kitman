@@ -21,6 +21,7 @@ export {
   RecoverRunStep,
   NarrowTaskStep,
   ProposeLessonStep,
+  ConfirmKitmanBugStep,
   RetryRunStep,
   PmAnswerStep,
   HandOnStep,

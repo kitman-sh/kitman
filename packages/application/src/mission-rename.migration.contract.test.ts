@@ -17,7 +17,7 @@ import {
   users
 } from '@kitman/db'
 import { admissionsCommand } from '@kitman/db/admissions'
-import { databaseBefore, Migrations } from '@kitman/db/migration-test-support'
+import { databaseBefore, migrationNamed, Migrations } from '@kitman/db/migration-test-support'
 import { missionCutoverCheck } from '@kitman/db/mission-cutover'
 import {
   preCutoverWorkspace,
@@ -124,6 +124,9 @@ const resourceClassesMigration = '20261224093630_resource_classes'
 const workUnitHostCauseMigration = '20261225175131_work_unit_host_cause'
 
 const projectPlatformMigration = '20261225185848_repo_bindings_active_unique'
+
+/** Adds the repository columns an admission reads. */
+const repoTokensMigration = await Effect.runPromise(migrationNamed('repo_tokens'))
 
 const failureText = <A, E>(exit: Exit.Exit<A, E>) => (Exit.isFailure(exit) ? Cause.pretty(exit.cause) : '')
 
@@ -337,7 +340,8 @@ contract('the Mission rename runbook', () => {
     verifyRequestMigration,
     resourceClassesMigration,
     workUnitHostCauseMigration,
-    projectPlatformMigration
+    projectPlatformMigration,
+    repoTokensMigration
   ]
 
   const check = run(missionCutoverCheck([]))

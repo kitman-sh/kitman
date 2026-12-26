@@ -33,3 +33,5 @@ export * from './network-host'
 export * from './policy'
 
 export * from './registry-connection'
+
+export * from './repo-token'

@@ -48,6 +48,11 @@ import {
   parkTask,
   diagnosisGrounds,
   narrowTask,
+  fileKitmanBug,
+  sendKitmanBug,
+  confirmKitmanBug,
+  blockOnFeedback,
+  unparkTasks,
   stopIdleRun,
   proposeLesson,
   releaseBacklog,
@@ -229,6 +234,30 @@ export const hostStepsLoop = defineLoop({
           about: 'mission',
           text: 'Build one export at a time.'
         }),
+        bugFiled: yield* fileKitmanBug('bug-filed', {
+          missionId: 'mission',
+          taskId: 'task',
+          runIds: ['build-run'],
+          suspectedCause: 'It lost the Output'
+        }),
+        bugSent: yield* sendKitmanBug('bug-sent', {
+          missionId: 'mission',
+          blockerTaskId: 'blocker',
+          runIds: ['build-run']
+        }),
+        bugConfirmed: yield* confirmKitmanBug('bug-confirmed', {
+          missionId: 'mission',
+          blockerTaskId: 'blocker',
+          runIds: ['build-run'],
+          recommendation: 'Send',
+          reason: 'A Task waits on its fix'
+        }),
+        blocked: yield* blockOnFeedback('blocked', {
+          missionId: 'mission',
+          blockerTaskId: 'blocker',
+          feedbackId: 'feedback'
+        }),
+        unparked: yield* unparkTasks('unparked', { missionId: 'mission', blockerTaskId: 'blocker' }),
         backlogReleased: yield* releaseBacklog('backlog-released', 'mission'),
         asked: yield* openQuestion('asked', {
           prompt: 'Ship it?',

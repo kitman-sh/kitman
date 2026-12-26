@@ -31,6 +31,7 @@ import { gateStartStore, type GateStartStore } from './program-run/gate-start'
 import { missionActivationStore, type MissionActivationStore } from './program-run/mission-activation'
 import { parkTaskStore, type ParkTaskStore } from './program-run/park-task'
 import { pmNonconvergenceStore, type PmNonconvergenceStore } from './program-run/pm-nonconvergence'
+import { kitmanFaultsStore, type KitmanFaultsStore } from './program-run/kitman-faults'
 import { releaseBacklogStore, type ReleaseBacklogStore } from './program-run/release-backlog'
 import { pmStore, type PmStore } from './pm'
 import { startedRunsStore, type StartedRunsStore } from './program-run/started-runs'
@@ -82,6 +83,8 @@ export type {
   PurposedRun,
   TaskNarrowed
 } from './program-run/pm-nonconvergence'
+
+export type { BlockedOnFeedback, KitmanBugFiled, KitmanBugSending, TasksUnparked } from './program-run/kitman-faults'
 
 export type { BacklogReleased } from './program-run/release-backlog'
 
@@ -142,6 +145,7 @@ export type ProgramRunStoreValue = AdmissionStore &
   MissionActivationStore &
   ParkTaskStore &
   PmNonconvergenceStore &
+  KitmanFaultsStore &
   ReleaseBacklogStore &
   PmStore &
   StartedRunsStore &
@@ -183,6 +187,7 @@ export const ProgramRunStoreLive = Layer.effect(
       ...missionActivationStore(context),
       ...parkTaskStore(context),
       ...pmNonconvergenceStore(context),
+      ...kitmanFaultsStore(context),
       ...releaseBacklogStore(context),
       ...pmStore(context),
       ...startedRunsStore(context),
