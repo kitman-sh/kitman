@@ -163,7 +163,7 @@ export const projectTypesPage = (results: readonly ProjectTypeResult[], usageDat
     ),
     `## How an address got here
 
-\`bun scripts/project-type-hosts.ts <type>\` repeats all of it for one type, and writes its file in [\`project-types\`](project-types) and this page. The types are the names of those files. It needs KVM, Docker and a systemd user manager, and took 10 to 20 minutes for each of these.
+\`bun scripts/project-type-hosts.ts <type>\` repeats all of it for one type, and writes its file in [\`project-types\`](project-types) and this page. The types are the names of those files. It needs KVM, Docker and a systemd user manager, and took 10 to 20 minutes for most of these, and up to an hour for Rust.
 
 1. A VM starts with \`PackageRegistryHosts\` as its list. When a step fails, the names it was refused are added and it runs again. A name that has no class yet is never opened: the script stops and asks for one.
 2. For each address reached or added, a fresh VM runs every step without it. If they do as well as before, it is dropped for good; an address that takes uploads is tried first. If one fails and the address was refused in it, the address stays, with that step and what it said. A step that cannot pass even with all it asks for keeps each address it was refused, so that the reason given for it is not a refusal.

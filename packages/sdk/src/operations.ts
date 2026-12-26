@@ -2045,7 +2045,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['deployTargets', 'get'],
     tags: ['deploys'],
     summary:
-      "A repository's Deploy Targets: `order`, its ordered list as set, and `targets`, those it lists in that order and then any other with a Deploy or Runners, each with `listed`, `runners` (the `id` and `name` of the only Runners that deploy to it; absent when it names none), `running` (the `tag`, `revision` and `since` of its latest `deployed` or `rolled_back` Deploy; absent until one) and its `latest` Deploy. Not found for a repository you may not see."
+      "A repository's Deploy Targets: `order`, its ordered list as set, and `targets`, those it lists in that order and then any other with a Deploy or Runners, each with `listed`, `runners` (the only Runners that deploy to it, each with its `id`, `name` and `role`, `accepts`, the variables its machine accepts the target's deploys with, absent until it accepts them, and `outOfReach` when it gets none; absent when it names none), `consent` (the `repository` and `variables` each machine must accept with `kitman runner deploys accept <repository> <target> --allow <variables>`), `approval` (the deploy files last approved for it, at which `tag`, by whom and when), `running` (the `tag`, `revision` and `since` of its latest `deployed` or `rolled_back` Deploy; absent until one) and its `latest` Deploy. Not found for a repository you may not see."
   },
   {
     name: 'getDeployTargetsView',
@@ -2053,7 +2053,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['deployTargets', 'view'],
     tags: ['deploys'],
     summary:
-      "A repository's Deploy Targets in its order, then any other a Deploy named, each with `running` and `runningRelease`, the Release it runs and since when; `waiting`, the Releases published after that one, or all while it runs none, newest first and at most 20 (`waitingTruncated` when more wait), each with its `changeRequests` and their Tasks and its `latestDeploy` to the target; and `history`, its Deploys newest first, at most 20 (`historyTruncated`), each with its `status` and `runId`. Start the `deploy` Loop with `{ tag, target, repoBindingId }` to deploy a waiting Release. Not found for a repository you may not see."
+      "A repository's Deploy Targets in its order, then any other a Deploy named, each with `running` and `runningRelease`, the Release it runs and since when; `waiting`, the Releases published after that one, or all while it runs none, newest first and at most 20 (`waitingTruncated` when more wait), each with its `changeRequests` and their Tasks and its `latestDeploy` to the target; and `history`, its Deploys newest first, at most 20 (`historyTruncated`), each with its `status` and `runId`. `runners`, `consent` and `approval` are as `deployTargets.get` gives them. Start the `deploy` Loop with `{ tag, target, repoBindingId }` to deploy a waiting Release. Not found for a repository you may not see."
   },
   {
     name: 'setDeployTargets',

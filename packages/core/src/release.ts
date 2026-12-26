@@ -1,6 +1,7 @@
 import * as Schema from 'effect/Schema'
 import { Timestamp } from './common'
-import { Deploy, DeployTargetRunner, DeployTargetRunning, runsDeployedTag } from './deploy'
+import { Deploy, DeployTargetConsent, DeployTargetRunner, DeployTargetRunning, runsDeployedTag } from './deploy'
+import { DeployFilesApproval } from './deploy-review'
 import { RepoBindingProvider } from './repo-binding'
 
 /** The Event Kitman records once per Release, as soon as it knows the Release's revision and previous full version. */
@@ -317,6 +318,10 @@ export const DeployTargetView = Schema.Struct({
   listed: Schema.Boolean,
   /** The only Runners that deploy to it; absent when it names none. */
   runners: Schema.optionalKey(Schema.Array(DeployTargetRunner)),
+  /** Absent when it names no Runners, or no machine can accept a repository or target of its name. */
+  consent: Schema.optionalKey(DeployTargetConsent),
+  /** The deploy files last approved for it; absent until a person approved some. */
+  approval: Schema.optionalKey(DeployFilesApproval),
   /** Absent until a Deploy left it running a tag. */
   running: Schema.optionalKey(DeployTargetRunning),
   /** The Release of the tag it runs, when Kitman recorded one the reader may see. */

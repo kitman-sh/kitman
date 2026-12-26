@@ -1,5 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
-import { canonicalSha256, createId, LiveEventTypes, type DeployStatus, type TriggerIngress } from '@kitman/core'
+import {
+  canonicalSha256,
+  createId,
+  LiveEventTypes,
+  type DeployStatus,
+  type RunnerCapabilities,
+  type TriggerIngress
+} from '@kitman/core'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import { toDate, toIso, wallClockMillis } from '@kitman/core/time'
 import {
@@ -13,6 +20,7 @@ import {
   releases,
   repoBindings,
   runners,
+  secrets,
   teamDeliverySettings,
   teams,
   users
@@ -644,6 +652,73 @@ contract('Deploy records against Postgres', () => {
         expect(set?.targets.map(target => target.target)).not.toContain('third')
         expect(set?.targets.find(target => target.target === 'production')).not.toHaveProperty('runners')
         expect(yield* run(named('fleet', [eu], undefined, secretRepoBindingId))).toBeUndefined()
+      })
+    )
+
+    it.effect('show their role, what their machines accept, and what those must accept', () =>
+      Effect.gen(function* () {
+        const accepting = (name: string, acceptedDeploys: RunnerCapabilities['acceptedDeploys'], role?: 'deploy') =>
+          run(
+            registered(name, {
+              ...(role === undefined ? undefined : { role }),
+              capabilitiesJson: {
+                harnesses: [],
+                configWriters: [],
+                sandboxBackends: [],
+                deliveryTools: [],
+                bun: { available: true },
+                secretProviderTypes: [],
+                resourceLimits: {},
+                ...(acceptedDeploys === undefined ? undefined : { acceptedDeploys })
+              }
+            })
+          )
+
+        const app = { host: 'gitlab.com', path: 'acme/platform' }
+        const ready = yield* accepting('ready', [{ ...app, target: 'vault', variables: ['NPM_TOKEN'] }], 'deploy')
+        const elsewhere = yield* accepting('elsewhere', [{ ...app, target: 'staging' }])
+        const gone = yield* accepting('gone', undefined)
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db.insert(secrets).values(
+              [
+                { name: 'NPM_TOKEN', teamId: null, deployTarget: 'vault' },
+                { name: 'HIDDEN_KEY', teamId: secretTeamId, deployTarget: 'vault' },
+                { name: 'OTHER_KEY', teamId: null, deployTarget: 'staging' }
+              ].map(secret => ({
+                ...secret,
+                id: createId(),
+                workspaceId,
+                deployRepoBindingId: repoBindingId,
+                ciphertext: 'x',
+                wrappedKey: 'x',
+                keyId: 'x',
+                setByActorType: 'human' as const,
+                setByActorId: ada,
+                setAt: toDate(wallClockMillis())
+              }))
+            )
+          )
+        )
+        yield* run(named('vault', [ready, elsewhere, gone]))
+        yield* run(
+          Effect.flatMap(KitmanDb, db => db.update(runners).set({ status: 'disabled' }).where(eq(runners.id, gone)))
+        )
+
+        const targets = yield* run(
+          Effect.flatMap(KitmanDb, db => db.transaction(tx => deployTargetsOf(tx, reader(), repoBindingId)))
+        )
+
+        expect(runnersOf(targets, 'vault')).toEqual([
+          { id: ready, name: 'ready', role: 'deploy', accepts: ['NPM_TOKEN'] },
+          { id: elsewhere, name: 'elsewhere' },
+          { id: gone, name: 'gone', outOfReach: true }
+        ])
+        expect(targets?.targets.find(state => state.target === 'vault')?.consent).toEqual({
+          repository: 'gitlab.com/acme/platform',
+          variables: ['NPM_TOKEN']
+        })
       })
     )
 

@@ -209,10 +209,12 @@ export type RunChangeRequests = {
     },
     Error
   >
-  /** The head of `branch`, or `revision`, and the forge's checks on it, without log tails; null without such a branch. */
-  readonly pipelineAt: (
-    input: { readonly branch: string } | { readonly revision: string }
-  ) => Effect.Effect<{ readonly head: string; readonly jobs: readonly PipelineJob[] } | null, Error>
+  /** The head of `branch` and the forge's checks on it, without log tails; null without such a branch. */
+  readonly pipelineAt: (input: {
+    readonly branch: string
+  }) => Effect.Effect<{ readonly head: string; readonly jobs: readonly PipelineJob[] } | null, Error>
+  /** Every check the forge has on a commit, each run of one that ran more than once. */
+  readonly checksAt: (input: { readonly revision: string }) => Effect.Effect<readonly CommitCheck[], Error>
   readonly reviewThreads: (input: { readonly number: string }) => Effect.Effect<readonly OpenReviewThread[], Error>
   /** The open ChangeRequests `author` opened. */
   readonly openBy: (input: { readonly author: string }) => Effect.Effect<readonly OpenChangeRequest[], Error>
@@ -241,6 +243,13 @@ export type PipelineJob = {
   readonly url?: string
   /** The redacted end of a failed job's log. */
   readonly logTail?: string
+}
+
+export type CommitCheck = {
+  readonly name: string
+  /** The forge's app that ran it, where the forge names one. */
+  readonly app?: string
+  readonly status: PipelineJob['status'] | 'canceled'
 }
 
 /** The pipeline at a ChangeRequest's head: the forge's, or else a reported one; `none` while neither has one. */
@@ -598,6 +607,19 @@ const pipelineOf = (jobs: readonly PipelineJob[]) =>
     : jobs.some(job => job.status === 'running')
       ? 'running'
       : 'success'
+
+/**
+ * Whether a commit's checks prove it to a gate: one passed, none failed, and none is unfinished without a pass. A merge
+ * queue's commit is checked again once it lands, so a run still going or canceled leaves its check's pass standing.
+ */
+const provesCommit = (checks: readonly CommitCheck[]) => {
+  const passed = checks.filter(check => check.status === 'success')
+
+  const settled = (check: CommitCheck) =>
+    check.status === 'skipped' || passed.some(pass => pass.name === check.name && pass.app === check.app)
+
+  return passed.length > 0 && checks.every(check => check.status !== 'failed' && settled(check))
+}
 
 const day = 24 * 60 * 60 * 1000
 
@@ -1608,14 +1630,7 @@ export const HostEffectsLive = Layer.effect(
           const reader = yield* forges.changeRequests(repository)
 
           // GitHub ends one suite at a time, so the pass Kitman heard of may not have been the whole pipeline's.
-          const green = (revision: string) =>
-            Effect.map(
-              reader.pipelineAt({ revision }),
-              read =>
-                read !== null && read.jobs.some(job => job.status === 'success') && pipelineOf(read.jobs) === 'success'
-            )
-
-          for (const revision of revisions) if (yield* green(revision)) return revision
+          for (const revision of revisions) if (provesCommit(yield* reader.checksAt({ revision }))) return revision
 
           return undefined
         }).pipe(
