@@ -442,6 +442,8 @@ contract('A Kitman fault as a Mission blocker, on Postgres', () => {
       expect(first.filed).toMatchObject({ errorClass: 'unknown', created: true, sending: 'agent' })
       expect(second.filed.created).toBe(true)
       expect(idle).toMatchObject({ errorClass: 'unknown', created: true, sending: 'no_evidence' })
+      expect((yield* run(m.notesOf(idle.blockerTaskId))).at(-1)).toContain('wait until a person acts')
+      expect((yield* run(m.notesOf(first.filed.blockerTaskId))).at(-1)).not.toContain('wait until a person acts')
       expect(
         yield* refusal(
           m.store.sendKitmanBug(m.lease, {
@@ -531,14 +533,17 @@ contract('A Kitman fault as a Mission blocker, on Postgres', () => {
 
       const fault = yield* filedFault(m)
 
-      const ask = m.store.confirmKitmanBug(m.lease, {
-        missionId: m.missionId,
-        blockerTaskId: fault.filed.blockerTaskId,
-        runIds: [fault.runId],
-        recommendation: 'Send',
-        reason: 'Only a fix unblocks it'
-      })
+      const askIn = (step: string) =>
+        m.store.confirmKitmanBug(m.lease, {
+          step,
+          missionId: m.missionId,
+          blockerTaskId: fault.filed.blockerTaskId,
+          runIds: [fault.runId],
+          recommendation: 'Send',
+          reason: 'Only a fix unblocks it'
+        })
 
+      const ask = askIn('ask')
       const { questionId } = yield* run(ask)
 
       const answer = (value: string) =>
@@ -551,7 +556,7 @@ contract('A Kitman fault as a Mission blocker, on Postgres', () => {
           and(eq(events.eventType, 'question.settled'), sql`${events.payloadJson} ->> 'questionId' = ${questionId}`)
         )
 
-      return { ...m, ...fault, ask, questionId, answer, settled }
+      return { ...m, ...fault, ask, askIn, questionId, answer, settled }
     })
 
   it.live("asks the Mission's lead once, recommending Send, and links the Feedback their Send produces", () =>
@@ -560,6 +565,7 @@ contract('A Kitman fault as a Mission blocker, on Postgres', () => {
 
       expect(m.filed.sending).toBe('person')
       expect(yield* run(m.ask)).toEqual({ questionId: m.questionId, runId: m.pmRunId })
+      expect(yield* run(m.askIn('ask again'))).toEqual({ questionId: m.questionId, runId: m.pmRunId })
       expect(yield* run(m.fault(m.taskId, [m.runId], 'again'))).toMatchObject({ sending: 'handled' })
 
       const [question] = yield* run(m.db.select().from(questions).where(eq(questions.id, m.questionId)))
@@ -612,6 +618,10 @@ contract('A Kitman fault as a Mission blocker, on Postgres', () => {
             )
         )
       ).toEqual([{ feedbackId }])
+
+      // A retried Step finds the Question it asked, though it is answered.
+      expect(yield* run(m.ask)).toEqual({ questionId: m.questionId, runId: m.pmRunId })
+      expect(yield* run(m.feedbackSent)).toHaveLength(1)
     })
   )
 
@@ -626,6 +636,8 @@ contract('A Kitman fault as a Mission blocker, on Postgres', () => {
       expect(yield* run(m.blockedBy(m.filed.blockerTaskId))).toEqual([m.taskId])
       expect((yield* run(m.taskRow(m.taskId))).stateCategory).toBe('backlog')
       expect(yield* run(m.labelsOf(m.taskId))).toEqual([parkedByPmLabel])
+
+      expect(yield* run(m.ask)).toEqual({ questionId: m.questionId, runId: m.pmRunId })
 
       const second = yield* filedFault(m)
 
@@ -697,36 +709,101 @@ contract('A Kitman fault as a Mission blocker, on Postgres', () => {
     })
   )
 
-  it.live("leaves a private Team's suspected cause out of a blocker another Team reads", () =>
+  it.live('is sent once though its fix already ran when the send is retried, and anew by a later Step', () =>
+    Effect.gen(function* () {
+      const m = yield* drivenMission('resends')
+      const { runId, filed } = yield* filedFault(m)
+
+      const send = (step: string) =>
+        m.store.sendKitmanBug(m.lease, {
+          step,
+          missionId: m.missionId,
+          blockerTaskId: filed.blockerTaskId,
+          runIds: [runId]
+        })
+
+      const { feedbackId } = yield* run(send('send'))
+
+      yield* run(m.publishFix(feedbackId, runningVersion))
+
+      expect(yield* run(reconcileFeedbackFixes(runningVersion, { feedbackIds: [feedbackId] }))).toBe(1)
+      expect(yield* run(send('send'))).toEqual({ feedbackId, fixed: true })
+      expect(yield* run(m.feedbackSent)).toHaveLength(1)
+
+      yield* run(m.move(filed.blockerTaskId, 'Backlog'))
+
+      expect((yield* run(send('later'))).feedbackId).not.toBe(feedbackId)
+    })
+  )
+
+  it.live('files no blocker of a closed Task', () =>
+    Effect.gen(function* () {
+      const m = yield* drivenMission('closed')
+      const taskId = yield* run(m.newTask('Already done'))
+      const runId = yield* run(m.failedRun('StepFailed'))
+
+      yield* run(m.move(taskId, 'Done'))
+
+      expect(yield* refusal(m.fault(taskId, [runId]))).toBe('task_closed')
+    })
+  )
+
+  const hiddenTeam = (m: Driven) =>
+    run(
+      Effect.gen(function* () {
+        const team = yield* (yield* TeamCommands).create({
+          workspaceId: m.workspaceId,
+          name: 'Hidden',
+          creator: m.ada,
+          actor: { type: 'human', id: m.ada }
+        })
+
+        yield* m.db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, team.id))
+
+        return { id: team.id, backlog: team.states.find(state => state.name === 'Backlog')?.id ?? '' }
+      })
+    )
+
+  it.live("names nothing of a private Team's Task, Runs or failure on a blocker another Team reads", () =>
     Effect.gen(function* () {
       const m = yield* drivenMission('private')
       const { filed } = yield* filedFault(m)
-
-      const hidden = yield* run(
-        Effect.flatMap(TeamCommands, commands =>
-          commands.create({
-            workspaceId: m.workspaceId,
-            name: 'Hidden',
-            creator: m.ada,
-            actor: { type: 'human', id: m.ada }
-          })
-        )
-      )
-
-      yield* run(m.db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, hidden.id)))
-
-      const hiddenBacklog = hidden.states.find(state => state.name === 'Backlog')?.id ?? ''
+      const hidden = yield* hiddenTeam(m)
       const taskId = yield* run(m.newTask('Hidden work'))
 
-      yield* run(m.db.update(tasks).set({ teamId: hidden.id, stateId: hiddenBacklog }).where(eq(tasks.id, taskId)))
+      yield* run(m.db.update(tasks).set({ teamId: hidden.id, stateId: hidden.backlog }).where(eq(tasks.id, taskId)))
 
       const runId = yield* run(m.failedRun('StepFailed'))
 
-      expect(yield* run(m.fault(taskId, [runId]))).toMatchObject({ blockerTaskId: filed.blockerTaskId })
+      yield* run(m.db.update(runs).set({ teamId: hidden.id }).where(eq(runs.id, runId)))
 
-      const note = (yield* run(m.notesOf(filed.blockerTaskId))).at(-1)
+      expect(yield* run(m.fault(taskId, [runId]))).toMatchObject({ blockerTaskId: filed.blockerTaskId, created: false })
+      expect(yield* run(m.blockedBy(filed.blockerTaskId))).toContain(taskId)
 
-      expect(note).toContain('The suspected cause is withheld')
+      const { taskKey } = yield* run(m.taskRow(taskId))
+      const [, note] = yield* run(m.notesOf(filed.blockerTaskId))
+
+      expect(note).toContain('withheld')
+
+      for (const secret of [taskKey, taskId, 'Hidden', runId, 'StepFailed', 'verify', 'Harness', 'sweeper'])
+        expect(note).not.toContain(secret)
+    })
+  )
+
+  it.live("withholds a private Team's Run of a Task whose own Team everyone reads", () =>
+    Effect.gen(function* () {
+      const m = yield* drivenMission('private-run')
+      const hidden = yield* hiddenTeam(m)
+      const taskId = yield* run(m.parkedTask('Moved here'))
+      const runId = yield* run(m.failedRun('StepFailed'))
+
+      yield* run(m.db.update(runs).set({ teamId: hidden.id }).where(eq(runs.id, runId)))
+
+      const { blockerTaskId } = yield* run(m.fault(taskId, [runId]))
+      const [note] = yield* run(m.notesOf(blockerTaskId))
+
+      expect(note).toContain('withheld')
+      expect(note).not.toContain(runId)
       expect(note).not.toContain('sweeper')
     })
   )
@@ -747,7 +824,13 @@ contract('A Kitman fault as a Mission blocker, on Postgres', () => {
           suspectedCause: 'None'
         }),
         m.store.sendKitmanBug(lease, { ...of, step: 's', runIds: [runId] }),
-        m.store.confirmKitmanBug(lease, { ...of, runIds: [runId], recommendation: 'Send', reason: 'A fix' }),
+        m.store.confirmKitmanBug(lease, {
+          ...of,
+          step: 'c',
+          runIds: [runId],
+          recommendation: 'Send',
+          reason: 'A fix'
+        }),
         m.store.blockOnFeedback(lease, { ...of, step: 'b', feedbackId: 'feedback' }),
         m.store.unparkTasks(lease, of)
       ]

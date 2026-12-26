@@ -1243,6 +1243,7 @@ describe('Runner RPC group', () => {
             reaches: [
               'confirmKitmanBug',
               {
+                step: 's',
                 missionId: 'mission-1',
                 blockerTaskId: 'task-2',
                 runIds: ['run-2'],

@@ -146,8 +146,8 @@ describe('a Task a Kitman fault keeps from converging', () => {
     ])
     expect(requests(ran, 'confirm_kitman_bug')).toEqual([])
     expect(builds(ran)).toEqual([])
-    expect(kinds(ran)).toEqual(['handed_on', 'parked', 'blocker_filed', 'feedback_sent'])
-    expect(actions(ran).at(-2)?.reason).toContain('KIT-9')
+    expect(kinds(ran)).toEqual(['handed_on', 'blocker_filed', 'parked', 'feedback_sent'])
+    expect(actions(ran)[1]?.reason).toContain('KIT-9')
   })
 
   it('has its bug prepared and the lead asked, with a recommendation, when agents may not send', async () => {
@@ -164,7 +164,7 @@ describe('a Task a Kitman fault keeps from converging', () => {
       }
     ])
     expect(ran.openedQuestions).toEqual([])
-    expect(kinds(ran)).toEqual(['handed_on', 'parked', 'blocker_filed', 'asked'])
+    expect(kinds(ran)).toEqual(['handed_on', 'blocker_filed', 'parked', 'asked'])
   })
 
   it('tells its suspected cause nowhere but in the blocker it files', async () => {
@@ -176,14 +176,25 @@ describe('a Task a Kitman fault keeps from converging', () => {
     }
   })
 
-  it.each(['handled', 'no_evidence', 'off'] as const)(
+  it.each([
+    ['handled', []],
+    ['no_evidence', ['feedback_not_sent']],
+    ['off', ['feedback_not_sent']]
+  ] as const)(
     'sends and asks nothing when the bug is %s, and stays parked behind its blocker',
-    async sending => {
+    async (sending, journaled) => {
       const ran = await faulted(filed({ sending }))
 
       expect(requests(ran, 'send_kitman_bug')).toEqual([])
       expect(requests(ran, 'confirm_kitman_bug')).toEqual([])
-      expect(kinds(ran)).toEqual(['handed_on', 'parked', 'blocker_filed'])
+      expect(kinds(ran)).toEqual(['handed_on', 'blocker_filed', 'parked', ...journaled])
+
+      for (const action of actions(ran).slice(3))
+        expect(action).toEqual({
+          kind: 'feedback_not_sent',
+          subject: 'blocker-1',
+          reason: expect.stringContaining('until a person acts')
+        })
     }
   )
 
@@ -219,23 +230,41 @@ describe('a Task a Kitman fault keeps from converging', () => {
     ])
   })
 
-  it('files no blocker when Kitman refuses to park it', async () => {
+  it('is left alone when it closed meanwhile', async () => {
     const ran = await faulted(filed(), {
-      hostSteps: { [`park:${keyOf('task-1')}`]: scriptedFailure('It is completed', 'task_closed') }
+      hostSteps: { [`file_kitman_bug:${keyOf('task-1')}`]: scriptedFailure('It is completed', 'task_closed') }
     })
 
-    expect(requests(ran, 'file_kitman_bug')).toEqual([])
+    expect(requests(ran, 'park_task')).toEqual([])
     expect(kinds(ran)).toEqual(['handed_on', 'not_needed'])
   })
 
+  it('has its blocker filed and its bug sent though Kitman refuses to park it', async () => {
+    const ran = await faulted(filed(), {
+      hostSteps: { [`park:${keyOf('task-1')}`]: scriptedFailure('No Backlog state', 'no_backlog_state') }
+    })
+
+    expect(kinds(ran)).toEqual(['handed_on', 'blocker_filed', 'not_parked', 'feedback_sent'])
+  })
+
+  it('keeps the suspected cause in its own note when Kitman refuses its blocker', async () => {
+    const ran = await faulted(filed(), {
+      hostSteps: { [`file_kitman_bug:${keyOf('task-1')}`]: scriptedFailure('It would block itself', 'step_refused') }
+    })
+
+    expect(requests(ran, 'park_task')).toEqual([
+      expect.objectContaining({ note: expect.stringMatching(/It would block itself.*The Runner dropped its Output/) })
+    ])
+  })
+
   it.each([
-    ['its blocker', 'file_kitman_bug', filed(), ['handed_on', 'parked', 'blocker_not_filed']],
-    ['its send', 'send_kitman_bug', filed(), ['handed_on', 'parked', 'blocker_filed', 'feedback_not_sent']],
+    ['its blocker', 'file_kitman_bug', filed(), ['handed_on', 'blocker_not_filed', 'parked']],
+    ['its send', 'send_kitman_bug', filed(), ['handed_on', 'blocker_filed', 'parked', 'feedback_not_sent']],
     [
       'its Question',
       'ask_kitman_bug',
       filed({ sending: 'person' }),
-      ['handed_on', 'parked', 'blocker_filed', 'not_asked']
+      ['handed_on', 'blocker_filed', 'parked', 'not_asked']
     ]
   ])('stays parked, and says so, when Kitman refuses %s', async (_, step, blocker, expected) => {
     const ran = await faulted(blocker, {
@@ -259,7 +288,7 @@ describe("the lead's answer about sending a Kitman bug", () => {
     expect(requests(ran, 'block_on_feedback')).toEqual([
       { missionId, blockerTaskId: 'blocker-1', feedbackId: 'feedback-1' }
     ])
-    expect(kinds(ran)).toEqual(['handed_on', 'parked', 'blocker_filed', 'asked', 'feedback_sent'])
+    expect(kinds(ran)).toEqual(['handed_on', 'blocker_filed', 'parked', 'asked', 'feedback_sent'])
   })
 
   it.each([
@@ -272,7 +301,7 @@ describe("the lead's answer about sending a Kitman bug", () => {
     expect(requests(ran, 'unpark_tasks')).toEqual([])
     expect(requests(ran, 'park_task')).toHaveLength(1)
     expect(builds(ran)).toEqual([])
-    expect(kinds(ran)).toEqual(['handed_on', 'parked', 'blocker_filed', 'asked', 'feedback_not_sent'])
+    expect(kinds(ran)).toEqual(['handed_on', 'blocker_filed', 'parked', 'asked', 'feedback_not_sent'])
   })
 })
 

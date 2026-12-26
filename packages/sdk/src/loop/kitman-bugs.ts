@@ -4,7 +4,7 @@ import { defineStep } from './host-step'
 
 export const FileKitmanBugRequest = Schema.Struct({
   missionId: Schema.String,
-  /** The Task the fault parked, which the blocker Task blocks. */
+  /** The Task the fault keeps from converging, which the blocker Task blocks. */
   taskId: Schema.String,
   runIds: Schema.Array(Schema.String),
   /** Written only in the blocker Task's note; no Feedback carries it. */

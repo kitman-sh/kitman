@@ -14,7 +14,7 @@ import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { clipped } from './pm-reason'
 
-/** A parked Task whose Runs Kitman itself failed. */
+/** A Task whose Runs Kitman itself failed. */
 export type KitmanFault = {
   readonly missionId: string
   readonly taskId: string
@@ -73,24 +73,33 @@ const ask = (fault: KitmanFault, { errorClass, ...blocker }: KitmanBugFiled, ask
   )
 }
 
-/**
- * Files the fault as the blocker of its parked Task, or blocks the Task with the open blocker the Mission has of it, then
- * sends the bug when the Workspace lets agents send, else asks the lead to.
- */
-export const followKitmanFault = (fault: KitmanFault, asked: AskedKitmanBugs) =>
+/** Files the fault as the blocker of its Task, or blocks the Task with the open blocker the Mission has of it. */
+export const fileKitmanFault = (fault: KitmanFault) =>
   Effect.gen(function* () {
     const { key, missionId, taskId, runIds, suspectedCause } = fault
 
-    const filed = yield* fileKitmanBug(`file_kitman_bug:${key}`, { missionId, taskId, runIds, suspectedCause }).pipe(
-      Effect.catchTag('StepFailed', refused =>
-        Effect.as(
-          journal(fault, 'blocker_not_filed', `No blocker filed: Kitman refused it: ${refused.reason}`),
-          undefined
+    const filing = yield* fileKitmanBug(`file_kitman_bug:${key}`, { missionId, taskId, runIds, suspectedCause }).pipe(
+      Effect.map(filed => ({ _tag: 'Filed' as const, filed })),
+      Effect.catchTag('StepFailed', ({ code, reason }) =>
+        Effect.succeed(
+          code === 'task_closed' ? { _tag: 'TaskClosed' as const, reason } : { _tag: 'Refused' as const, reason }
         )
       )
     )
 
-    if (filed === undefined) return
+    if (filing._tag === 'TaskClosed') {
+      yield* journal(fault, 'not_needed', `Nothing to do: ${filing.reason}`)
+
+      return filing
+    }
+
+    if (filing._tag === 'Refused') {
+      yield* journal(fault, 'blocker_not_filed', `No blocker filed: Kitman refused it: ${filing.reason}`)
+
+      return filing
+    }
+
+    const { filed } = filing
 
     yield* journal(
       fault,
@@ -100,10 +109,31 @@ export const followKitmanFault = (fault: KitmanFault, asked: AskedKitmanBugs) =>
         : `Blocked it with the existing blocker ${filed.blockerTaskKey}, "Kitman bug: ${filed.errorClass}"`
     )
 
-    if (filed.sending === 'agent') yield* send(fault, filed)
-
-    if (filed.sending === 'person') yield* ask(fault, filed, asked)
+    return filing
   })
+
+/** Sends the filed bug when the Workspace lets agents send, else asks the lead to, or says why nobody can. */
+export const reportKitmanBug = (fault: KitmanFault, filed: KitmanBugFiled, asked: AskedKitmanBugs) => {
+  const unsent = (why: string) =>
+    journal(
+      { ...fault, taskId: filed.blockerTaskId },
+      'feedback_not_sent',
+      `Not sent: ${why}; ${filed.blockerTaskKey} and the Tasks it blocks stay until a person acts`
+    )
+
+  switch (filed.sending) {
+    case 'agent':
+      return send(fault, filed)
+    case 'person':
+      return ask(fault, filed, asked)
+    case 'no_evidence':
+      return unsent('none of its Runs ended failed, so there is no evidence')
+    case 'off':
+      return unsent('this control plane sends no Kitman Feedback')
+    case 'handled':
+      return Effect.void
+  }
+}
 
 /** Links the Feedback the lead's Send produced to its blocker, once; any other end leaves the blocker and its Tasks. */
 export const followKitmanBugAnswer = (settled: QuestionSettled, at: string, asked: AskedKitmanBugs) =>

@@ -474,9 +474,9 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
       journal(options.clientId, lease, store => store.fileKitmanBug(lease, { step, ...request })),
     sendKitmanBug: (request, { lease, step, options }) =>
       journal(options.clientId, lease, store => store.sendKitmanBug(lease, { step, ...request })),
-    confirmKitmanBug: (request, { lease, options }) =>
+    confirmKitmanBug: (request, { lease, step, options }) =>
       Effect.flatMap(checked(ConfirmKitmanBugStep.request, request), confirm =>
-        journal(options.clientId, lease, store => store.confirmKitmanBug(lease, confirm))
+        journal(options.clientId, lease, store => store.confirmKitmanBug(lease, { step, ...confirm }))
       ),
     blockOnFeedback: (request, { lease, step, options }) =>
       journal(options.clientId, lease, store => store.blockOnFeedback(lease, { step, ...request })),

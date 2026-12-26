@@ -71,14 +71,15 @@ A PM diagnoses a Task whose Build fails again after its retry, or whose Run goes
 
 It parks a Task at once when nothing it can build would help, or when Kitman itself looks at fault, naming the Runs that show it.
 
-For a fault of Kitman's it also files a blocker Task in the Mission's Backlog, `Kitman bug: <error class>`, that blocks the parked Task, and records `blocker_filed`. Later Tasks parked by the same fault are blocked by the same one. Its note holds the evidence and the cause the PM suspects, which is never sent.
+It asks the Mission's lead instead when the decision is theirs, with a recommendation and why. Dropping an acceptance criterion, or splitting off work the Mission leaves out of scope, changes the Mission's scope, so only a person answers that. The Task waits until the Question settles, and is parked when it is canceled or settles with nobody answering. A standing order such as "never park Tasks labelled release-blocker" makes a diagnosis ask, or narrow a Task it has not narrowed before, instead of parking. It does not hold back step 3, which diagnoses nothing.
+
+For a fault of Kitman's, the PM first files a blocker Task in the Mission's Backlog, `Kitman bug: <error class>`, that blocks the Task it parks, and records `blocker_filed`. Later Tasks parked by the same fault are blocked by the same one. Its note holds the evidence and the cause the PM suspects, which is never sent; for a Task or Run that someone who can read the blocker may not see, it says only that they are withheld.
 
 - When your Workspace lets its agents send Kitman bugs, the PM sends the evidence as Kitman Feedback and records `feedback_sent`.
 - Otherwise it asks the Mission's lead to send it, recommending **Send**, and records `asked`. On **Don't send** nothing is sent, and the blocker and its Tasks stay until a person acts.
+- When no Run it names ended failed, or your Kitman sends no Feedback, nothing is sent: the PM records `feedback_not_sent` with the reason, and the blocker's note says that it waits for a person.
 
 Once the Kitman you run contains the fix, the blocker is completed and the PM moves each Task still parked behind it to its Team's pickup state, recording `rebuilt_after_fix`. Pickup then builds it. A Task someone already moved out of Backlog is left alone.
-
-It asks the Mission's lead instead when the decision is theirs, with a recommendation and why. Dropping an acceptance criterion, or splitting off work the Mission leaves out of scope, changes the Mission's scope, so only a person answers that. The Task waits until the Question settles, and is parked when it is canceled or settles with nobody answering. A standing order such as "never park Tasks labelled release-blocker" makes a diagnosis ask, or narrow a Task it has not narrowed before, instead of parking. It does not hold back step 3, which diagnoses nothing.
 
 When a Task's Team is private and someone who can read the PM's Run is not in it, the PM shows nothing of the Task and does not diagnose it: it asks the lead whether to rebuild it, take it over or park it.
 

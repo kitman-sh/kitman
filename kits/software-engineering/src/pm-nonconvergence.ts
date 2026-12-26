@@ -17,7 +17,7 @@ import * as Schema from 'effect/Schema'
 import { pm } from './agents'
 import build from './build'
 import { pmAsk, PmQuestionKind } from './pm-ask'
-import { type AskedKitmanBugs, followKitmanFault } from './pm-kitman-fault'
+import { type AskedKitmanBugs, fileKitmanFault, reportKitmanBug } from './pm-kitman-fault'
 import { clipped, Reason, reasonChars } from './pm-reason'
 
 /** The purpose of the one Build of a Task the PM narrowed. */
@@ -222,8 +222,7 @@ const narrowingOf = ({ task, mission }: DiagnosisGrounds, narrow: Narrow) => {
 const buildable = ({ keep, dropped, splitOff }: Narrowing) =>
   keep.length > 0 || (dropped.length === 0 && splitOff === undefined)
 
-/** Parks the Task and succeeds with whether it did. */
-const parked = (stuck: Stuck, note: string) =>
+const park = (stuck: Stuck, note: string) =>
   Effect.gen(function* () {
     const refused = yield* parkTask(`park:${stuck.key}`, stuck.needed.taskId, stuck.missionId, clipped(note)).pipe(
       Effect.as<StepFailed | undefined>(undefined),
@@ -234,11 +233,7 @@ const parked = (stuck: Stuck, note: string) =>
       yield* journal(stuck, 'parked', `Moved it to Backlog with the "Parked by PM" Label: ${note}`)
     else if (refused.code === 'task_closed') yield* journal(stuck, 'not_needed', `Not parked: ${refused.reason}`)
     else yield* journal(stuck, 'not_parked', `Not parked: Kitman refused it: ${refused.reason}: ${note}`)
-
-    return refused === undefined
   })
-
-const park = (stuck: Stuck, note: string) => Effect.asVoid(parked(stuck, note))
 
 /** Another Run works on the Task by now, so the PM leaves it to that one; any other refusal parks the Task. */
 const refusedStart = (stuck: Stuck, what: string, refused: StepFailed) =>
@@ -632,20 +627,22 @@ export const diagnose = (reported: Stuck, asked: DiagnosisQuestions) =>
 
         if (!(yield* idleRunStopped(stuck))) return
 
-        const note = `Kitman itself looks at fault, in Runs ${runIds.join(', ')}: its blocker Task holds the evidence`
+        const { suspectedCause } = diagnosis
+        const fault = { missionId: stuck.missionId, taskId: needed.taskId, key, at: stuck.at, runIds, suspectedCause }
+        const filing = yield* fileKitmanFault(fault)
 
-        if (yield* parked(stuck, note))
-          yield* followKitmanFault(
-            {
-              missionId: stuck.missionId,
-              taskId: needed.taskId,
-              key,
-              at: stuck.at,
-              runIds,
-              suspectedCause: diagnosis.suspectedCause
-            },
-            asked.kitmanBugs
-          )
+        if (filing._tag === 'TaskClosed') return
+
+        const atFault = `Kitman itself looks at fault, in Runs ${runIds.join(', ')}`
+
+        yield* park(
+          stuck,
+          filing._tag === 'Filed'
+            ? `${atFault}: a blocker Task in its Mission waits on the fix`
+            : `${atFault}, and refused to file its blocker Task: ${filing.reason}. Suspected cause: ${suspectedCause}`
+        )
+
+        if (filing._tag === 'Filed') yield* reportKitmanBug(fault, filing.filed, asked.kitmanBugs)
 
         return
       }

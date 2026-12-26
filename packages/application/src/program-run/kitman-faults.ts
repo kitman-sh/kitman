@@ -1,5 +1,7 @@
 import { createId, runActorId } from '@kitman/core'
 import { bugFailures, BugEvidenceRefused, type BugFailure, BugRunId, KitmanVersion } from '@kitman/core/bug-evidence'
+import { digestSha256 } from '@kitman/core/crypto'
+import { encodeJsonStringSync } from '@kitman/core/json'
 import { type AgentBugPayload, FeedbackRefused, foldingFailure } from '@kitman/core/kitman-feedback'
 import {
   feedbackBlockers,
@@ -11,9 +13,9 @@ import {
   tasks,
   teams
 } from '@kitman/db'
-import { readableRun } from '@kitman/db/team-reader'
+import { readableRun, runReadByEveryReaderOf } from '@kitman/db/team-reader'
 import { MissionId, TaskId, TeamId, WorkflowStateId } from '@kitman/tasks/domain'
-import { and, asc, eq, exists, inArray, isNotNull, isNull, notInArray, or, sql } from 'drizzle-orm'
+import { and, asc, eq, exists, inArray, isNotNull, isNull, not, notInArray, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import type { ConfirmedFeedbackFilerValue } from '../confirmed-feedback-filer'
@@ -28,7 +30,14 @@ import { readRunFailure } from '../run-failure'
 import { kitmanFaultKind } from '../split-offs'
 import { postRunNoteOnce } from './artifacts'
 import type { readerOf } from './missions'
-import { backlogStateOf, closedCategories, parkedByPmLabelIn, requirePmTask, type TaskParked } from './park-task'
+import {
+  backlogStateOf,
+  closedCategories,
+  isClosedTask,
+  parkedByPmLabelIn,
+  requirePmTask,
+  type TaskParked
+} from './park-task'
 import { followUpDigest } from './plan-tasks'
 import { lockMissionEventWaitsIn } from './questions'
 import { pickupStatesOf, type ProgramLease, requireGranted, type StoreContext } from './shared'
@@ -62,8 +71,9 @@ type OfBlocker = { readonly missionId: string; readonly blockerTaskId: string }
 /** Each only from the Mission's PM Run or pm-mission Child Run: refused with not_the_pm from any other. */
 export interface KitmanFaultsStore {
   /**
-   * Files a fault of Kitman itself as a Backlog Task that blocks the parked Task, or blocks it with the Mission's open
-   * blocker of the same fingerprint, noting the evidence and the suspected cause on the blocker. It sends nothing.
+   * Files a fault of Kitman itself as a Backlog Task that blocks the Task, or blocks it with the Mission's open blocker
+   * of the same fingerprint, noting the evidence and the suspected cause on the blocker, or only that they are withheld
+   * where its readers may not see them. It sends nothing. A closed Task is refused with task_closed.
    */
   readonly fileKitmanBug: (
     lease: ProgramLease,
@@ -75,15 +85,21 @@ export interface KitmanFaultsStore {
       readonly suspectedCause: string
     }
   ) => Effect.Effect<KitmanBugFiled, Error>
-  /** Files the blocker's bug as this agent's Kitman Feedback and links it, or returns the one already linked. */
+  /** Files the blocker's bug as this agent's Kitman Feedback and links it, or returns the one linked or sent by this Step. */
   readonly sendKitmanBug: (
     lease: ProgramLease,
     request: OfBlocker & { readonly step: string; readonly runIds: readonly string[] }
   ) => Effect.Effect<BlockedOnFeedback, Error>
-  /** Prepares the blocker's bug and asks the PM's recipient to send it; a `Send` links it whether or not the PM still runs. */
+  /**
+   * Prepares the blocker's bug and asks the PM's recipient to send it; a `Send` links it whether or not the PM still
+   * runs. A repeat of the Step returns its Question, settled or not.
+   */
   readonly confirmKitmanBug: (
     lease: ProgramLease,
-    request: OfBlocker & { readonly runIds: readonly string[] } & Omit<PmConfirmAdvice, 'missionId'>
+    request: OfBlocker & { readonly step: string; readonly runIds: readonly string[] } & Omit<
+        PmConfirmAdvice,
+        'missionId'
+      >
   ) => Effect.Effect<{ readonly questionId: string; readonly runId: string }, Error>
   readonly blockOnFeedback: (
     lease: ProgramLease,
@@ -94,6 +110,9 @@ export interface KitmanFaultsStore {
 }
 
 const refused = (reason: string) => new ApplicationError('step_refused', reason)
+
+/** Names what a Step of this Run sends or prepares, so its retry finds it. */
+const stepEffectId = (runId: string, step: string) => digestSha256(encodeJsonStringSync([runId, step]), 'hex')
 
 const isBugRunId = Schema.is(BugRunId)
 
@@ -217,6 +236,44 @@ const sendingOf = (
     return (yield* agentMaySendBugIn(tx, blocker.workspaceId, filer.hosting)) ? 'agent' : 'person'
   })
 
+/** Whether someone who may read the blocker may not read the Task it blocks or one of the Runs that show the fault. */
+const hiddenFromBlockerReaders = (tx: Transaction, blocker: TaskRow, task: TaskRow, runIds: readonly string[]) =>
+  Effect.gen(function* () {
+    if (blocker.teamId !== task.teamId) {
+      const [team] = yield* tx
+        .select({ visibility: teams.visibility })
+        .from(teams)
+        .where(eq(teams.id, task.teamId))
+        .limit(1)
+
+      if (team?.visibility !== 'workspace') return true
+    }
+
+    const [hiddenRun] = yield* tx
+      .select({ id: runs.id })
+      .from(runs)
+      .where(
+        and(
+          inArray(runs.id, [...runIds]),
+          not(runReadByEveryReaderOf('runs', { runId: sql`''`, teamId: sql`${blocker.teamId}` }))
+        )
+      )
+      .limit(1)
+
+    return hiddenRun !== undefined
+  })
+
+const waitsForPerson = 'so this Task and those it blocks wait until a person acts.'
+
+/** Why nobody sends the bug, for a blocker no fix will complete. */
+const unsentNotes: Partial<Record<KitmanBugSending, string>> = {
+  no_evidence: `Nothing is sent to Kitman, ${waitsForPerson}`,
+  off: `This control plane sends no Kitman Feedback, ${waitsForPerson}`
+}
+
+const withheldNote =
+  'Kitman failed a Task this one blocks. Not everyone who reads this one may see that Task and its Runs, so they and the suspected cause are withheld.'
+
 const evidenceNote = (failures: readonly BugFailure[], runIds: readonly string[], task: TaskRow, cause: string) =>
   [
     `Kitman failed ${task.taskKey}, which this Task blocks until the fix runs.`,
@@ -228,7 +285,7 @@ const evidenceNote = (failures: readonly BugFailure[], runIds: readonly string[]
               `- Run ${runId}: ${errorClass} in a Step of kind ${stepKind}, Harness ${harnessKind}`
           )
           .join('\n')}`,
-    cause
+    `Suspected cause: ${cause}`
   ].join('\n\n')
 
 export const kitmanFaultsStore = ({
@@ -323,6 +380,12 @@ export const kitmanFaultsStore = ({
             'files a Kitman bug as a blocker of one of its Tasks'
           )
 
+          if (isClosedTask(task))
+            return yield* new ApplicationError(
+              'task_closed',
+              `Task ${taskId} is ${task.stateCategory}, so nothing blocks it`
+            )
+
           const failures = yield* failuresOf(tx, run, reader, runIds).pipe(
             Effect.catchIf(Schema.is(BugEvidenceRefused), ({ message }) => refused(message))
           )
@@ -352,7 +415,7 @@ export const kitmanFaultsStore = ({
               stateId: WorkflowStateId.make(backlog.id),
               title: `Kitman bug: ${errorClass}`,
               description:
-                'Kitman itself failed the Tasks this one blocks. It waits for a fix in Kitman, and no Run builds it: Kitman completes it once the running version contains the fix.',
+                'Kitman itself failed the Tasks this one blocks. It waits for a fix in Kitman, and no Run builds it: Kitman completes it once the running version contains the fix of the Kitman Feedback sent for it. Until one is sent, it waits for a person.',
               outcome: 'bug',
               projectId: MissionId.make(missionId),
               origin: {
@@ -388,28 +451,16 @@ export const kitmanFaultsStore = ({
               })
             )
 
-          const [team] = yield* tx
-            .select({ visibility: teams.visibility })
-            .from(teams)
-            .where(eq(teams.id, task.teamId))
-            .limit(1)
-
-          const causeShown = blocker.teamId === task.teamId || team?.visibility === 'workspace'
+          const sending = yield* sendingOf(tx, blocker, failures, feedbackFiler)
+          const withheld = yield* hiddenFromBlockerReaders(tx, blocker, task, runIds)
+          const note = withheld ? withheldNote : evidenceNote(failures, runIds, task, suspectedCause)
+          const unsent = unsentNotes[sending]
           const redact = yield* redactorFor(run.id)
 
           yield* postRunNoteOnce(tx, {
             run,
             task: blocker,
-            content: redact(
-              evidenceNote(
-                failures,
-                runIds,
-                task,
-                causeShown
-                  ? `Suspected cause: ${suspectedCause}`
-                  : `The suspected cause is withheld: ${task.taskKey}'s Team is private.`
-              )
-            ),
+            content: redact(unsent === undefined ? note : `${note}\n\n${unsent}`),
             metadata: { runId: run.id, step }
           })
 
@@ -418,7 +469,7 @@ export const kitmanFaultsStore = ({
             blockerTaskKey: blocker.taskKey,
             errorClass,
             created: existing === undefined,
-            sending: yield* sendingOf(tx, blocker, failures, feedbackFiler)
+            sending
           }
         })
       ),
@@ -437,7 +488,20 @@ export const kitmanFaultsStore = ({
               'sends the Kitman bug one of its Tasks waits on'
             )
 
-            const earlier = yield* linkedFeedbackOf(tx, blocker.id)
+            const submissionId = stepEffectId(run.id, step)
+
+            const [sentByStep] = yield* tx
+              .select({ feedbackId: kitmanFeedback.id })
+              .from(kitmanFeedback)
+              .where(
+                and(
+                  eq(kitmanFeedback.submissionId, submissionId),
+                  eq(kitmanFeedback.senderWorkspaceId, run.workspaceId)
+                )
+              )
+              .limit(1)
+
+            const earlier = sentByStep ?? (yield* linkedFeedbackOf(tx, blocker.id))
 
             if (earlier !== undefined) return earlier.feedbackId
 
@@ -449,7 +513,7 @@ export const kitmanFaultsStore = ({
             const filed = yield* filer
               .file({
                 id: createId(),
-                submissionId: createId(),
+                submissionId,
                 workspaceId: run.workspaceId,
                 sender: { type: 'agent', id: runActorId(run.id), runId: payload.evidence.failures[0]?.runId },
                 payload
@@ -465,7 +529,7 @@ export const kitmanFaultsStore = ({
 
         return yield* fixedAlready(blockerTaskId, feedbackId)
       }).pipe(noticed),
-    confirmKitmanBug: (lease, { missionId, blockerTaskId, runIds, recommendation, reason }) =>
+    confirmKitmanBug: (lease, { step, missionId, blockerTaskId, runIds, recommendation, reason }) =>
       db
         .transaction(tx =>
           Effect.gen(function* () {
@@ -483,6 +547,8 @@ export const kitmanFaultsStore = ({
               'asks about the Kitman bug one of its Tasks waits on'
             )
 
+            const draftId = stepEffectId(run.id, step)
+
             const [asked] = yield* tx
               .select({ questionId: questions.id })
               .from(feedbackBlockers)
@@ -491,9 +557,10 @@ export const kitmanFaultsStore = ({
                 and(
                   eq(feedbackBlockers.blockerTaskId, blocker.id),
                   eq(questions.runId, run.id),
-                  eq(questions.status, 'open')
+                  or(eq(questions.confirmsFeedbackDraftId, draftId), eq(questions.status, 'open'))
                 )
               )
+              .orderBy(sql`${questions.confirmsFeedbackDraftId} = ${draftId} desc`)
               .limit(1)
 
             if (asked !== undefined) return { questionId: asked.questionId, runId: run.id }
@@ -518,8 +585,6 @@ export const kitmanFaultsStore = ({
                 'question_addressee_refused',
                 "None of the Mission's lead, the Vision's owner and the Delivery Owner may read every Run the bug reports"
               )
-
-            const draftId = createId()
 
             yield* tx
               .insert(feedbackDrafts)
