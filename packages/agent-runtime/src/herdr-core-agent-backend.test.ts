@@ -131,6 +131,7 @@ const request = (overrides: Partial<AgentBackendRequest> = {}): AgentBackendRequ
     preflight: () => Effect.void
   },
   sandbox: { backend: 'host', policy: { ...runnerAgentSandboxPolicy(), environment: { GIT_AUTHOR_NAME: 'Kitman' } } },
+  checkHosts: ['github.com'],
   settled: acceptedAtTurnEnd,
   executionTimeoutMs: 60_000,
   ...overrides
@@ -2580,6 +2581,7 @@ describe('herdr-core Agent Backend in docker', () => {
             attemptId: 'attempt-1',
             workspace: '/runner/worktree/task-1',
             sandboxed: true,
+            hosts: ['github.com'],
             blockedHosts: [],
             projectPlatform: 'macos'
           }
@@ -2633,7 +2635,13 @@ describe('herdr-core Agent Backend in docker', () => {
         target: '/kitman/verify'
       })
       expect(queue.grants).toEqual([
-        { attemptId: 'attempt-1', workspace: '/runner/worktree/task-1', sandboxed: true, blockedHosts: [] }
+        {
+          attemptId: 'attempt-1',
+          workspace: '/runner/worktree/task-1',
+          sandboxed: true,
+          hosts: ['github.com'],
+          blockedHosts: []
+        }
       ])
       expect(queue.revoked()).toEqual(['attempt-token-1'])
     })

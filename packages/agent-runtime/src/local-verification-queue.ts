@@ -48,13 +48,19 @@ export const verifyQueueProxiedVariable = 'KITMAN_VERIFY_QUEUE_PROXIED'
 export type VerificationQueueGrant = {
   readonly attemptId: string
   readonly workspace: string
-  /** The attempt's agent ran in a sandbox, so its checks run in the Runner's check sandbox. */
-  readonly sandboxed: boolean
   /** The platform its project needs, read at the base branch: the agent can edit what its workspace says. */
   readonly projectPlatform?: ProjectPlatform
   /** The hosts the attempt's Workspace and Team block, which its checks' sandbox refuses too. */
   readonly blockedHosts: readonly string[]
-}
+} & (
+  | { readonly sandboxed: false }
+  | {
+      /** The attempt's agent ran in a sandbox, so its checks run in the Runner's check sandbox. */
+      readonly sandboxed: true
+      /** The hosts its Run may reach, and so its checks: the agent can edit what its workspace says. */
+      readonly hosts: readonly string[]
+    }
+)
 
 /** Default bounded wait window (8 minutes) so agent shells never hit a 10-minute timeout and kill checks mid-flight. */
 export const defaultVerifyWaitTimeoutMs = 480_000
@@ -99,8 +105,9 @@ export const LocalVerificationSubmitInput = Schema.Struct({
 
 export type LocalVerificationSubmitInput = typeof LocalVerificationSubmitInput.Type
 
-/** A submission as the queue takes it, with the platform its grant gives; no request can name one. */
-export type LocalVerificationSubmission = LocalVerificationSubmitInput & Pick<VerificationQueueGrant, 'projectPlatform'>
+/** A submission as the queue takes it, with the platform and hosts its grant gives; no request can name them. */
+export type LocalVerificationSubmission = LocalVerificationSubmitInput &
+  Pick<VerificationQueueGrant, 'projectPlatform'> & { readonly hosts?: readonly string[] }
 
 export const LocalVerificationJobSnapshot = Schema.Struct({
   jobId: Schema.String,
@@ -481,9 +488,26 @@ export const defaultLocalVerificationExecutor =
 
         if (checks.length === 0) return { results: [], skipped: skipped.map(check => check.name) }
 
-        const origin = yield* gitAt(input.checkout)('remote', 'get-url', 'origin').pipe(Effect.orElseSucceed(() => ''))
-
         const activeSandbox = input.sandbox === true ? options.sandbox?.(input.projectPlatform) : undefined
+
+        if (activeSandbox !== undefined && activeSandbox.backend === undefined)
+          return yield* Effect.fail({
+            message:
+              'This Runner cannot run checks for an agent in the sandbox its settings give them; Kitman runs them once the Step ends'
+          })
+
+        const { hosts } = input
+
+        const reached =
+          hosts === undefined
+            ? {
+                network: resolved.network,
+                repositoryHost: remoteHost(
+                  yield* gitAt(input.checkout)('remote', 'get-url', 'origin').pipe(Effect.orElseSucceed(() => ''))
+                )
+              }
+            : { network: hosts, repositoryHost: undefined }
+
         const activeBudget = options.budget?.()
 
         const ran = yield* runLocalChecks({
@@ -491,10 +515,9 @@ export const defaultLocalVerificationExecutor =
           checks,
           setup: resolved.setup,
           postgresChecks: resolved.postgresChecks,
-          network: resolved.network,
+          ...reached,
           blockedHosts: request.blockedHosts,
           secrets: input.secrets ?? {},
-          repositoryHost: remoteHost(origin),
           postgres: options.postgres,
           ...(activeSandbox === undefined ? undefined : { sandbox: activeSandbox }),
           ...(activeBudget === undefined ? undefined : { budget: activeBudget }),
@@ -573,7 +596,7 @@ const grantedSubmission = (grant: VerificationQueueGrant, input: LocalVerificati
       checkout: checkout.value === workspace.value ? grant.workspace : checkout.value,
       ...(prefix === undefined ? undefined : { pathPrefix: prefix.value.slice(checkout.value.length + 1) }),
       attemptId: grant.attemptId,
-      ...(grant.sandboxed ? { sandbox: true } : undefined),
+      ...(grant.sandboxed ? { sandbox: true, hosts: grant.hosts } : undefined),
       ...(grant.projectPlatform === undefined ? undefined : { projectPlatform: grant.projectPlatform })
     }
   })

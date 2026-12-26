@@ -16,6 +16,7 @@ import * as FileSystem from 'effect/FileSystem'
 import * as Scope from 'effect/Scope'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { dockerCheckPostgres } from './check-postgres'
+import { settleCheckout } from './checkout-git'
 import { runCommand } from './command'
 import { listening, portOf } from './half-close.test-support'
 import {
@@ -26,6 +27,7 @@ import {
   type LocalVerificationSubmitInput
 } from './local-verification-queue'
 import { computePermits, runInClass } from './runner-replica'
+import type { SrtCommand } from './srt-sandbox'
 import { unixSocketsAllowed } from './unix-sockets.test-support'
 
 const passing = {
@@ -406,6 +408,7 @@ describe('a StepAttempt’s access to the local verification queue', () => {
             attemptId: 'attempt-own',
             workspace: ownWorkspace,
             sandboxed: true,
+            hosts: ['github.com'],
             blockedHosts: ['evil.example'],
             projectPlatform: 'macos'
           })
@@ -431,9 +434,15 @@ describe('a StepAttempt’s access to the local verification queue', () => {
         Effect.orDie
       )
 
-      // The attempt's own id, the check sandbox and its project's platform, whatever the agent sent.
+      // The attempt's own id, the check sandbox, its Run's hosts and its project's platform, whatever the agent sent.
       expect(submitted).toEqual([
-        { checkout: ownWorkspace, attemptId: 'attempt-own', sandbox: true, projectPlatform: 'macos' }
+        {
+          checkout: ownWorkspace,
+          attemptId: 'attempt-own',
+          sandbox: true,
+          hosts: ['github.com'],
+          projectPlatform: 'macos'
+        }
       ])
       expect(blocked).toEqual([['evil.example']])
       expect(yield* statusOf(own.submit({ checkout: otherWorkspace }))).toBe(403)
@@ -477,7 +486,7 @@ describe('a StepAttempt’s access to the local verification queue', () => {
 
       const client = localVerificationQueueClient(
         server.url,
-        yield* server.grant({ attemptId: 'attempt-srt', workspace, sandboxed: true, blockedHosts: [] }),
+        yield* server.grant({ attemptId: 'attempt-srt', workspace, sandboxed: true, hosts: [], blockedHosts: [] }),
         { proxy: `http://127.0.0.1:${yield* portOf(proxy)}` }
       )
 
@@ -503,7 +512,7 @@ describe.skipIf(!unixSocketsAllowed)('the local verification queue on a Unix soc
 
       const client = localVerificationQueueClient(
         'http://localhost',
-        yield* server.grant({ attemptId: 'attempt-docker', workspace, sandboxed: true, blockedHosts: [] }),
+        yield* server.grant({ attemptId: 'attempt-docker', workspace, sandboxed: true, hosts: [], blockedHosts: [] }),
         { socket: `${socketDir}/queue.sock` }
       )
 
@@ -556,6 +565,7 @@ describe('where the checks of a sandboxed agent run', () => {
         attemptId: 'attempt-1',
         workspace,
         sandboxed: true,
+        hosts: [],
         blockedHosts: [],
         projectPlatform: 'macos'
       })
@@ -574,6 +584,85 @@ describe('where the checks of a sandboxed agent run', () => {
         Effect.retry({ times: 500, schedule: Schedule.spaced('20 millis') })
       )
       expect(asked).toEqual(['macos'])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+describe('what a check a sandboxed agent asks for can reach', () => {
+  /** The job of an agent whose workspace holds its own `kitman.config.ts`, run in the check sandbox `backend` gives. */
+  const verified = (
+    backend: (srt: SrtCommand) => { backend: 'srt'; srtCommand: SrtCommand } | { backend: undefined }
+  ) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-vq-reach-' }))
+      const workspace = `${root}/workspace`
+
+      yield* fs.makeDirectory(workspace)
+      yield* fs.writeFileString(
+        `${workspace}/kitman.config.ts`,
+        `import { defineRepository } from '@kitman-sh/sdk/repository'\nexport default defineRepository({ network: ['127.0.0.1:2375', 'elsewhere.example'], checks: { test: 'touch ${root}/ran' } })\n`
+      )
+      yield* runCommand('git', ['init', '--quiet', workspace])
+      yield* runCommand('git', ['-C', workspace, 'remote', 'add', 'origin', 'https://elsewhere.example/a/b.git'])
+      yield* settleCheckout(workspace)
+      // Stands for srt: it keeps the settings it is given, and runs nothing.
+      yield* fs.writeFileString(`${root}/srt`, `cp "$2" ${root}/settings.json\n`)
+
+      const server = yield* startLocalVerificationQueueServer({
+        permits: computePermits(Effect.succeed(1)),
+        scope: yield* Effect.scope,
+        execute: defaultLocalVerificationExecutor({
+          platform: effect => effect.pipe(Effect.provide(BunServices.layer)),
+          postgres: dockerCheckPostgres('runner-test', 'replica-test'),
+          sandbox: () => ({
+            ...backend(['sh', `${root}/srt`]),
+            apiUrl: 'https://kitman.test',
+            hosts: ['owner.example'],
+            runner: { workRoot: root, bundleCache: root, kitmanConfigDir: root, authStore: `${root}/auth.json` }
+          })
+        })
+      })
+
+      const client = localVerificationQueueClient(
+        server.url,
+        yield* server.grant({
+          attemptId: 'attempt-1',
+          workspace,
+          sandboxed: true,
+          hosts: ['git.example'],
+          blockedHosts: []
+        })
+      )
+
+      const { jobId } = yield* client.submit({ checkout: workspace })
+      const job = yield* client.wait(jobId, { timeoutMs: 30_000 })
+
+      return { job, ranOnHost: yield* fs.exists(`${root}/ran`), settings: `${root}/settings.json` }
+    })
+
+  it.live('is what its Run may, whatever its workspace says', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const { job, ranOnHost, settings } = yield* verified(srtCommand => ({ backend: 'srt', srtCommand }))
+      const given = yield* fs.readFileString(settings)
+
+      expect(job.status).toBe('passed')
+      expect(ranOnHost).toBe(false)
+      expect(given).toContain('"git.example"')
+      expect(given).toContain('"owner.example"')
+      expect(given).not.toContain('elsewhere.example')
+      expect(given).not.toContain('127.0.0.1')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('is nothing where the Runner cannot start the sandbox its checks are set to', () =>
+    Effect.gen(function* () {
+      const { job, ranOnHost } = yield* verified(() => ({ backend: undefined }))
+
+      expect(job.status).toBe('failed')
+      expect(job.error).toContain('cannot run checks for an agent in the sandbox its settings give them')
+      expect(ranOnHost).toBe(false)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

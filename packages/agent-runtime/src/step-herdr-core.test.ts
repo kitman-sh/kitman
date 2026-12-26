@@ -164,6 +164,7 @@ const stepRequest = (input: {
     // The workspace holds the stand-in for Pi.
     policy: { ...runnerAgentSandboxPolicy(), environment: { PATH: `${input.workspace}:${input.path}` } }
   },
+  checkHosts: [],
   settled: input.settled,
   executionTimeoutMs: 30_000
 })

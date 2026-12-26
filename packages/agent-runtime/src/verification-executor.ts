@@ -211,6 +211,9 @@ export type VerificationSandbox = {
   | { readonly backend: undefined }
 )
 
+/** A sandbox checks can run in. Who holds a `VerificationSandbox` with no backend has to refuse, never run on the host. */
+export type RunnableSandbox = Exclude<VerificationSandbox, { readonly backend: undefined }>
+
 const checkTimeout = '30 minutes'
 
 /** The capability procedures a check's files are kept through, under its verification's lease. */
@@ -384,7 +387,7 @@ type SandboxedWork = Pick<VerificationWorkUnit, 'id' | 'storageOrigin' | 'hosts'
 /** A check's policy: its Run's agent read rules, its checkout writable, and Kitman, registries and the git host. */
 const checkSandboxPolicy = (
   work: SandboxedWork,
-  sandbox: VerificationSandbox,
+  sandbox: RunnableSandbox,
   checkout: string,
   cache: string,
   checkDirectories: readonly string[],
@@ -424,11 +427,11 @@ const checkSandboxPolicy = (
 /** Where a pipeline check's daemon lets its containers connect: where the check itself may, so anywhere on the host. */
 const checkDaemonNetwork = (
   work: SandboxedWork,
-  sandbox: VerificationSandbox | undefined,
+  sandbox: RunnableSandbox | undefined,
   checkout: string,
   cache: string
 ): CheckDockerNetwork => {
-  if (sandbox === undefined || sandbox.backend === undefined) return 'open'
+  if (sandbox === undefined) return 'open'
   const { blockedHosts, network } = checkSandboxPolicy(work, sandbox, checkout, cache, [cache], [])
 
   return network === 'open' ? 'open' : { hosts: network.hosts, blockedHosts }
@@ -447,7 +450,7 @@ const checkRunner =
   (
     work: SandboxedWork,
     processes: WorkProcesses,
-    sandbox: VerificationSandbox | undefined,
+    sandbox: RunnableSandbox | undefined,
     cache: string,
     inherited: Readonly<Record<string, string>>,
     threadBudget: number | undefined,
@@ -485,7 +488,7 @@ const checkRunner =
         if (reaped) yield* Effect.addFinalizer(() => processes.reap(processesId))
 
         const gitEnvironment = runnerGitConfig === true ? { GIT_TERMINAL_PROMPT: '0' } : checkGitEnvironment
-        const onHost = sandbox === undefined || sandbox.backend === undefined
+        const onHost = sandbox === undefined
         const hostEnv = onHost ? hostCheckEnvironment(docker) : undefined
 
         const existingNodeOptions =
@@ -786,13 +789,24 @@ const checkedTests = (filesDir: string, printed: readonly string[]) =>
 /** Fails the verification: the checks cannot run as the repository declares them. */
 class ServicesUnavailable extends Data.TaggedError('ServicesUnavailable')<{
   readonly reason: string
-  /** The Runner's own Docker could not start what the checks need. */
-  readonly hostCause?: 'docker'
+  /** The Runner's own Docker could not start what the checks need, or it cannot start the sandbox they run in. */
+  readonly hostCause?: 'docker' | 'sandbox'
 }> {
   override get message() {
     return this.reason
   }
 }
+
+/** The sandbox to run in, or `undefined` for the host; it fails where neither is what the Runner's settings say. */
+const runnableSandbox = (sandbox: VerificationSandbox | undefined) =>
+  sandbox !== undefined && sandbox.backend === undefined
+    ? Effect.fail(
+        new ServicesUnavailable({
+          reason: 'A shared Runner runs verifications only in `srt` or `docker`.',
+          hostCause: 'sandbox'
+        })
+      )
+    : Effect.succeed(sandbox)
 
 /**
  * The Postgres a checkout's checks share when its Repository Profile gives them one, started by the Runner outside the
@@ -1436,14 +1450,15 @@ export const runLocalChecks = (input: {
   readonly setup: SetupStep | undefined
   /** The checks the Repository Profile gives a Postgres; none without one. */
   readonly postgresChecks?: readonly string[] | undefined
-  /** The hosts the Repository Profile lets its checks reach beyond the default. */
+  /** The hosts its checks may reach beyond the default. */
   readonly network: readonly string[]
   /** The hosts the Workspace and Team of the Step that asked for the checks block. */
   readonly blockedHosts?: readonly string[]
   readonly secrets: Readonly<Record<string, string>>
   /** The host of the repository's git remote, which a sandboxed check may reach; none without one. */
   readonly repositoryHost: string | undefined
-  readonly sandbox?: VerificationSandbox
+  /** Where the checks run; the host without one. */
+  readonly sandbox?: RunnableSandbox
   readonly postgres?: StartCheckPostgres
   readonly threadBudget?: number | undefined
   readonly budget?: VerificationBudget | undefined
@@ -1534,7 +1549,7 @@ export const runLocalChecks = (input: {
     const startedPostgres = postgres !== undefined && 'unavailable' in postgres ? undefined : postgres
 
     const unstarted = (check: RepositoryCheck) => {
-      if (check.pipeline === true && sandbox?.backend !== undefined)
+      if (check.pipeline === true && sandbox !== undefined)
         return `The pipeline check ${check.name} runs with Docker, which kitman verify run --sandbox cannot give it; run it without --sandbox to use this machine's Docker.`
 
       if (postgres === undefined || !('unavailable' in postgres)) return undefined
@@ -2817,17 +2832,13 @@ export const verificationExecutor =
   }) =>
   (work: VerificationWorkUnit) =>
     Effect.gen(function* () {
+      // Asked again for each platform and each time, as the Runner's settings may change while it verifies.
       const sandboxFor = (projectPlatform: ProjectPlatform | undefined) =>
-        Predicate.isFunction(input.sandbox) ? input.sandbox(projectPlatform) : input.sandbox
+        Effect.suspend(() =>
+          runnableSandbox(Predicate.isFunction(input.sandbox) ? input.sandbox(projectPlatform) : input.sandbox)
+        )
 
-      const claimedIn = sandboxFor(work.projectPlatform)
-
-      if (claimedIn !== undefined && claimedIn.backend === undefined)
-        return {
-          status: 'failed',
-          failureSummary: 'A shared Runner runs verifications only in `srt` or `docker`.',
-          hostCause: 'sandbox'
-        } satisfies WorkUnitOutcome
+      yield* sandboxFor(work.projectPlatform)
 
       const cache = yield* tempDirectoryScoped(yield* FileSystem.FileSystem, { prefix: 'kitman-verify-cache-' })
 
@@ -2842,11 +2853,7 @@ export const verificationExecutor =
       const inherited = yield* inheritedEnvironment(srtInheritedEnv)
 
       // A check or command may also reach the hosts the base branch's Repository Profile names.
-      const hostedRunner = (
-        network: readonly string[],
-        sandbox: VerificationSandbox | undefined,
-        sharesPackages = true
-      ) =>
+      const hostedRunner = (network: readonly string[], sandbox: RunnableSandbox | undefined, sharesPackages = true) =>
         checkRunner(
           withHosts(work, network),
           processes,
@@ -2985,8 +2992,8 @@ export const verificationExecutor =
                     : { head: ranAt, commanded: { status: 'missing' } }
                 } satisfies WorkUnitOutcome
 
-              const sandbox = sandboxFor(declared.platform)
-              const sandboxed = sandbox?.backend !== undefined
+              const sandbox = yield* sandboxFor(declared.platform)
+              const sandboxed = sandbox !== undefined
 
               const revocations =
                 input.revokedSecrets === undefined
@@ -3071,7 +3078,7 @@ export const verificationExecutor =
                 work,
                 work.measure,
                 checkouts,
-                hostedRunner(atBase.network, sandboxFor(atBase.constraints.platform))
+                hostedRunner(atBase.network, yield* sandboxFor(atBase.constraints.platform))
               )
 
               const outcome: WorkUnitOutcome =
@@ -3102,13 +3109,13 @@ export const verificationExecutor =
 
             const { checks: given } = resolved
             const checkedWork = withHosts(work, atBase.network ?? [])
-            const sandbox = sandboxFor(atBase.constraints.platform)
+            const sandbox = yield* sandboxFor(atBase.constraints.platform)
             const runChecksIn = hostedRunner(atBase.network ?? [], sandbox)
 
             const checkSecrets: CheckSecrets = {
               values: resolved.secretValues ?? {},
               destinations: resolved.secretDestinations ?? {},
-              sandboxed: sandbox?.backend !== undefined
+              sandboxed: sandbox !== undefined
             }
 
             const keep =

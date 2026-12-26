@@ -4467,6 +4467,9 @@ function startCanonicalHerdrRunnerCommand(input: {
                 ? { runner: runnerState, backend: 'srt' as const }
                 : sharedSandbox
 
+            // Its owner chose a sandbox it cannot start, which is not leave to run checks on the host.
+            if (checks === 'docker' && docker === undefined) return { runner: runnerState, backend: undefined }
+
             const personalChecks = personalCheckBackend(checks, docker !== undefined)
 
             if (personalChecks === 'docker' && docker !== undefined)
@@ -4651,6 +4654,10 @@ function startCanonicalHerdrRunnerCommand(input: {
                       launched,
                       revokedSecrets: heartbeatOf(work).pipe(Effect.map(state => state.revokedSecrets ?? [])),
                       ...(work.projectPlatform === undefined ? undefined : { projectPlatform: work.projectPlatform }),
+                      checkHosts: [
+                        ...(work.repoBinding === undefined ? [] : [work.repoBinding.host]),
+                        ...(work.hosts ?? [])
+                      ],
                       // An Agent that requires docker was offered only because this Runner advertises it, or runs in srt.
                       sandbox: {
                         backend: sandboxOf(work),
