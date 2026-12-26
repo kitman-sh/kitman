@@ -16,6 +16,11 @@ export default defineNuxtConfig({
     enabled: false
   },
 
+  // The 404 page is a whole page in its file, for a visitor without JavaScript too.
+  experimental: {
+    prerenderErrorPages: true
+  },
+
   // Components go by their own names, wherever they are.
   components: [
     { path: '~/components', pathPrefix: false },

@@ -3,8 +3,7 @@ const bowls = [
   { name: 'Claude Code', bowl: 'var(--mint)', food: 'var(--leaf)' },
   { name: 'Codex', bowl: 'var(--butter)', food: 'var(--ball)' },
   { name: 'Pi', bowl: '#ffb3a3', food: 'var(--ink)' },
-  { name: 'OpenCode', bowl: 'var(--mint)', food: 'var(--leaf)' },
-  { name: 'Antigravity', bowl: 'var(--butter)', food: 'var(--ball)' }
+  { name: 'Antigravity', bowl: 'var(--mint)', food: 'var(--leaf)' }
 ] as const
 
 const kibble = [

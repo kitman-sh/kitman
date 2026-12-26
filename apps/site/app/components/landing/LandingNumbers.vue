@@ -1,7 +1,3 @@
-<script setup lang="ts">
-import { site } from '#shared/site'
-</script>
-
 <template>
   <section class="numbers clip">
     <div class="wrap section">
@@ -10,8 +6,8 @@ import { site } from '#shared/site'
         <div><dt>builds fetched</dt><dd>434</dd></div>
         <div><dt>merges it landed itself</dt><dd>157</dd></div>
         <div>
-          <dt><a :href="`${site.repo}/tags`">versions shipped</a></dt>
-          <dd>193</dd>
+          <dt><NuxtLink to="/changelog">versions shipped</NuxtLink></dt>
+          <dd>194</dd>
         </div>
       </dl>
       <p>Counted on 26 December 2026. Runs since 2 November, public versions since 28 November.</p>

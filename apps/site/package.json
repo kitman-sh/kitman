@@ -24,6 +24,7 @@
   },
   "devDependencies": {
     "@resvg/resvg-js": "^2.6.2",
+    "effect": "4.1.2",
     "typescript": "^6.0.3",
     "vize": "0.935.0"
   }
