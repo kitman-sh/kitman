@@ -6,6 +6,7 @@ import { EnvironmentImageRelease } from '@kitman/agent-runtime/environment/envir
 import { unixSocketsAllowed } from '@kitman/agent-runtime/unix-sockets.test-support'
 import { digestSha256 } from '@kitman/core/crypto'
 import * as Effect from 'effect/Effect'
+import * as SecureRandom from 'effect/crypto/SecureRandom'
 import * as FileSystem from 'effect/FileSystem'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- a server of the test's own, for the real fetch to download from
 import { createServer } from 'node:http'
@@ -17,13 +18,20 @@ import { cliTest, exists, failureMessage, logged, makeDir, readText, withFetch, 
 
 const apiUrl = 'https://api.kitman.test'
 
-const runnerUnit = 'kitman-runner-runner-1.service'
+/** New in each run: an Engine's port comes from its Runner's id, and other runs of these tests share this machine's ports. */
+const run = `r${SecureRandom.uuidV4Unsafe().slice(0, 5)}`
 
-const engineUnit = 'kitman-engine-runner-1.service'
+const runner1 = `${run}-1`
+
+const runner2 = `${run}-2`
+
+const runnerUnit = `kitman-runner-${runner1}.service`
+
+const engineUnit = `kitman-engine-${runner1}.service`
 
 const unitPath = (home: string, unit: string) => `${home}/.config/systemd/user/${unit}`
 
-const engineDirectory = (home: string, runnerId = 'runner-1') => `${home}/.kitman/runner/data/engines/${runnerId}`
+const engineDirectory = (home: string, runnerId = runner1) => `${home}/.kitman/runner/data/engines/${runnerId}`
 
 const socketPath = (home: string, runnerId?: string) => `${engineDirectory(home, runnerId)}/engine.sock`
 
@@ -105,7 +113,7 @@ const setup = (home: string, options: { readonly runnerIds?: readonly string[]; 
     yield* writeText(`${home}/bin/kitman`, '#!/bin/sh\nexec sleep 600\n', { mode: 0o755 })
     yield* makeDir(`${home}/.config/systemd/user`, { recursive: true })
 
-    for (const runnerId of options.runnerIds ?? ['runner-1']) {
+    for (const runnerId of options.runnerIds ?? [runner1]) {
       const unit = `kitman-runner-${runnerId}.service`
       yield* writeText(
         unitPath(home, unit),
@@ -150,7 +158,7 @@ describe.skipIf(!unixSocketsAllowed)('kitman runner engine install', () => {
 
           const unit = yield* readText(unitPath(home, engineUnit))
 
-          expect(unit).toContain('Slice=kitman\\x2drunner\\x2drunner\\x2d1.slice\n')
+          expect(unit).toContain(`Slice=kitman\\x2drunner\\x2d${run}\\x2d1.slice\n`)
           expect(unit).toContain(
             `ExecStart=${engineDirectory(home)}/versions/1.45.0/smolvm serve --state-dir ${engineDirectory(home)}/state start --listen unix://${socketPath(home)} `
           )
@@ -168,7 +176,7 @@ describe.skipIf(!unixSocketsAllowed)('kitman runner engine install', () => {
           expect((yield* fs.stat(engineDirectory(home))).mode & 0o777).toBe(0o700)
           expect((yield* fs.stat(socketPath(home))).mode & 0o077).toBe(0)
           expect(yield* fs.readDirectory(`${engineDirectory(home)}/versions`)).toEqual(['1.45.0'])
-          expect(yield* logged).toContain('runner-1')
+          expect(yield* logged).toContain(runner1)
         })
       )
   )
@@ -200,7 +208,7 @@ describe.skipIf(!unixSocketsAllowed)('kitman runner engine install', () => {
         const files = [yield* filesUnder(`${home}/.kitman`), yield* filesUnder(`${home}/.config`)]
         services.calls.length = 0
 
-        yield* kitman(['runner', 'engine', 'install', '--runner', 'runner-1'])
+        yield* kitman(['runner', 'engine', 'install', '--runner', runner1])
 
         expect([yield* filesUnder(`${home}/.kitman`), yield* filesUnder(`${home}/.config`)]).toEqual(files)
         expect(server.downloads()).toBe(1)
@@ -245,20 +253,20 @@ describe.skipIf(!unixSocketsAllowed)('kitman runner engine install', () => {
   it.live('gives each Runner on this machine an Engine of its own', () =>
     cliTest(home =>
       Effect.gen(function* () {
-        const { services, kitman } = yield* setup(home, { runnerIds: ['runner-1', 'runner-2'] })
-        yield* kitman(['runner', 'engine', 'install', '--runner', 'runner-1'])
-        yield* kitman(['runner', 'engine', 'install', '--runner', 'runner-2'])
+        const { services, kitman } = yield* setup(home, { runnerIds: [runner1, runner2] })
+        yield* kitman(['runner', 'engine', 'install', '--runner', runner1])
+        yield* kitman(['runner', 'engine', 'install', '--runner', runner2])
 
         const portOf = (unit: string) => /--guest-rollout-port (\d+)/u.exec(unit)?.[1]
 
         expect(portOf(yield* readText(unitPath(home, engineUnit)))).not.toBe(
-          portOf(yield* readText(unitPath(home, 'kitman-engine-runner-2.service')))
+          portOf(yield* readText(unitPath(home, `kitman-engine-${runner2}.service`)))
         )
 
-        yield* kitman(['runner', 'engine', 'remove', '--runner', 'runner-1'])
+        yield* kitman(['runner', 'engine', 'remove', '--runner', runner1])
 
-        expect(services.pid('kitman-engine-runner-2.service')).toBeDefined()
-        expect(yield* health(socketPath(home, 'runner-2'))).toEqual({ version: '1.45.0' })
+        expect(services.pid(`kitman-engine-${runner2}.service`)).toBeDefined()
+        expect(yield* health(socketPath(home, runner2))).toEqual({ version: '1.45.0' })
       })
     )
   )
@@ -295,7 +303,7 @@ describe.skipIf(!unixSocketsAllowed)('kitman runner engine status', () => {
         const { services, kitman } = yield* setup(home)
 
         yield* kitman(['runner', 'engine', 'status'])
-        expect(yield* logged).toContain('No Engine is installed for Runner runner-1')
+        expect(yield* logged).toContain(`No Engine is installed for Runner ${runner1}`)
 
         yield* kitman(['runner', 'engine', 'install'])
         yield* kitman(['runner', 'engine', 'status'])
@@ -344,7 +352,7 @@ describe.skipIf(!unixSocketsAllowed)('kitman runner engine remove', () => {
         expect(services.pid(runnerUnit)).toBe(runner)
 
         yield* kitman(['runner', 'engine', 'remove'])
-        expect(yield* logged).toContain('No Engine is installed for Runner runner-1')
+        expect(yield* logged).toContain(`No Engine is installed for Runner ${runner1}`)
       })
     )
   )
@@ -357,7 +365,7 @@ describe.skipIf(!unixSocketsAllowed)('kitman runner engine remove', () => {
         yield* kitman(['runner', 'engine', 'install'])
         yield* fs.remove(unitPath(home, runnerUnit))
 
-        yield* kitman(['runner', 'engine', 'remove', '--runner', 'runner-1'])
+        yield* kitman(['runner', 'engine', 'remove', '--runner', runner1])
 
         expect(yield* exists(unitPath(home, engineUnit))).toBe(false)
         expect(yield* exists(engineDirectory(home))).toBe(false)
@@ -434,8 +442,8 @@ describe('kitman runner engine, refused', () => {
         const { services, kitman } = yield* setup(home)
         yield* makeDir(`${home}/Library/LaunchAgents`, { recursive: true })
         yield* writeText(
-          `${home}/Library/LaunchAgents/dev.kitman.kitman-runner-runner-1.plist`,
-          '<key>ProgramArguments</key><array><string>kitman</string><string>runner</string><string>start</string><string>runner-1</string></array>'
+          `${home}/Library/LaunchAgents/dev.kitman.kitman-runner-${runner1}.plist`,
+          `<key>ProgramArguments</key><array><string>kitman</string><string>runner</string><string>start</string><string>${runner1}</string></array>`
         )
 
         expect(
