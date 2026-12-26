@@ -7,6 +7,7 @@ import * as Path from 'effect/Path'
 import * as Schema from 'effect/Schema'
 import * as Semaphore from 'effect/Semaphore'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
+import { gitAt, gitIn, settleCheckout } from './checkout-git'
 import { runCommand } from './command'
 
 const randomId = SecureRandom.SecureRandom.pipe(
@@ -35,6 +36,8 @@ const WarmBaseMetadataSchema = Schema.Struct({
   repoBindingId: Schema.String,
   lockfileHash: Schema.String,
   revision: Schema.String,
+  /** Whether merged code installed it; a base an older Runner saved does not say, and is not used. */
+  merged: Schema.Literal(true),
   setupKey: Schema.String,
   createdAt: Schema.Finite,
   lastUsedAt: Schema.Finite
@@ -61,30 +64,30 @@ const hashLines = (entries: readonly (readonly [file: string, oid: string])[]) =
 
 /** Computes a deterministic lockfile hash for `revision` in `repository` using git's tree blob OIDs. */
 export const lockfileHashAtRevision = (repository: string, revision: string) =>
-  runCommand('git', ['-C', repository, 'ls-tree', revision, '--', ...warmBaseLockfiles], {
-    timeout: '30 seconds'
-  }).pipe(
-    Effect.map(output => {
-      const entries: (readonly [string, string])[] = []
+  gitIn(repository)
+    .with({ timeout: '30 seconds' })('ls-tree', revision, '--', ...warmBaseLockfiles)
+    .pipe(
+      Effect.map(output => {
+        const entries: (readonly [string, string])[] = []
 
-      for (const line of output.split('\n')) {
-        const trimmed = line.trim()
+        for (const line of output.split('\n')) {
+          const trimmed = line.trim()
 
-        if (trimmed === '') continue
-        const tab = trimmed.indexOf('\t')
+          if (trimmed === '') continue
+          const tab = trimmed.indexOf('\t')
 
-        if (tab < 0) continue
-        const meta = trimmed.slice(0, tab).split(/\s+/)
-        const oid = meta[2]
-        const file = trimmed.slice(tab + 1)
+          if (tab < 0) continue
+          const meta = trimmed.slice(0, tab).split(/\s+/)
+          const oid = meta[2]
+          const file = trimmed.slice(tab + 1)
 
-        if (oid !== undefined && file !== '') entries.push([file, oid])
-      }
+          if (oid !== undefined && file !== '') entries.push([file, oid])
+        }
 
-      return hashLines(entries)
-    }),
-    Effect.orElseSucceed(() => undefined)
-  )
+        return hashLines(entries)
+      }),
+      Effect.orElseSucceed(() => undefined)
+    )
 
 /** Computes the same deterministic lockfile hash for the working tree files on disk in `worktree`. */
 export const lockfileHashInWorktree = (worktree: string) =>
@@ -102,9 +105,7 @@ export const lockfileHashInWorktree = (worktree: string) =>
 
     if (present.length === 0) return undefined
 
-    const output = yield* runCommand('git', ['-C', worktree, 'hash-object', '--', ...present], {
-      timeout: '30 seconds'
-    })
+    const output = yield* gitAt(worktree).with({ timeout: '30 seconds' })('hash-object', '--', ...present)
 
     const oids = output
       .split('\n')
@@ -388,67 +389,36 @@ export const warmBases = (input: {
 
             if (yield* fs.exists(worktreeGit)) yield* fs.remove(worktreeGit, { recursive: true, force: true })
 
-            const resolvedTarget = (yield* runCommand(
-              'git',
-              ['-C', options.repository, 'rev-parse', `${targetRev}^{commit}`],
-              {
-                timeout: '30 seconds'
-              }
-            )).trim()
+            const clone = gitIn(options.repository)
+            const resolvedTarget = (yield* clone('rev-parse', `${targetRev}^{commit}`)).trim()
 
-            yield* runCommand(
-              'git',
-              ['-C', options.repository, 'worktree', 'add', '--no-checkout', '--detach', metaTmp, resolvedTarget],
-              { timeout: '1 minute' }
-            )
-
+            yield* clone('worktree', 'add', '--no-checkout', '--detach', metaTmp, resolvedTarget)
             yield* fs.rename(path.join(metaTmp, '.git'), worktreeGit)
             yield* fs.remove(metaTmp, { recursive: true, force: true })
-            yield* runCommand('git', ['-C', options.repository, 'worktree', 'repair', options.worktree], {
-              timeout: '30 seconds'
-            })
+            yield* clone('worktree', 'repair', options.worktree)
+            yield* settleCheckout(options.worktree)
+
+            const git = gitAt(options.worktree)
 
             if (fallbackMatch.meta.revision === resolvedTarget) {
               // Working tree already matches resolvedTarget; populate index without touching files on disk.
-              yield* runCommand('git', ['-C', options.worktree, 'read-tree', resolvedTarget], { timeout: '1 minute' })
+              yield* git('read-tree', resolvedTarget)
             } else {
               // Seed index from base's revision so git cleanly removes deleted tracked files and updates changed ones
               // while preserving gitignored dependencies (e.g. node_modules) untouched via CoW.
               const hasBaseCommit = Exit.isSuccess(
-                yield* Effect.exit(
-                  runCommand('git', [
-                    '-C',
-                    options.repository,
-                    'cat-file',
-                    '-e',
-                    `${fallbackMatch.meta.revision}^{commit}`
-                  ])
-                )
+                yield* Effect.exit(clone('cat-file', '-e', `${fallbackMatch.meta.revision}^{commit}`))
               )
 
               if (hasBaseCommit) {
-                yield* runCommand('git', ['-C', options.worktree, 'read-tree', fallbackMatch.meta.revision], {
-                  timeout: '1 minute'
-                })
-                yield* runCommand('git', ['-C', options.worktree, 'checkout', '--force', '--detach', resolvedTarget], {
-                  timeout: '2 minutes'
-                })
-              } else {
-                yield* runCommand('git', ['-C', options.worktree, 'reset', '--hard', '--quiet', resolvedTarget], {
-                  timeout: '2 minutes'
-                })
-              }
+                yield* git('read-tree', fallbackMatch.meta.revision)
+                yield* git('checkout', '--force', '--detach', resolvedTarget)
+              } else yield* git('reset', '--hard', '--quiet', resolvedTarget)
             }
 
             if (options.checkpoint !== undefined) {
-              yield* runCommand(
-                'git',
-                ['-C', options.worktree, 'read-tree', '-u', '--reset', options.checkpoint.revision],
-                {
-                  timeout: '2 minutes'
-                }
-              )
-              yield* runCommand('git', ['-C', options.worktree, 'reset', '--quiet'], { timeout: '30 seconds' })
+              yield* git('read-tree', '-u', '--reset', options.checkpoint.revision)
+              yield* git('reset', '--quiet')
             }
 
             return true
@@ -458,7 +428,7 @@ export const warmBases = (input: {
                 [
                   Effect.ignore(fs.remove(metaTmp, { recursive: true, force: true })),
                   Effect.ignore(fs.remove(options.worktree, { recursive: true, force: true })),
-                  Effect.ignore(runCommand('git', ['-C', options.repository, 'worktree', 'prune']))
+                  Effect.ignore(gitIn(options.repository)('worktree', 'prune'))
                 ],
                 { discard: true }
               ).pipe(Effect.as(false))
@@ -483,12 +453,14 @@ export const warmBases = (input: {
 
   /**
    * Saves a freshly-installed `worktree` as a warm base for `(repoBindingId, lockfileHash)` via atomic CoW clone,
-   * then enforces the per-repo LRU cap.
+   * then enforces the per-repo LRU cap. Later Runs of any branch start from it, so only a commit `trunk` holds is saved:
+   * what an unmerged branch installs stays in its own checkout.
    */
   const saveBase = (options: {
     readonly repoBindingId: string
     readonly worktree: string
-    readonly revision: string
+    /** The ref of the default branch, as last fetched. */
+    readonly trunk: string
     readonly setupKey?: string
   }) =>
     withRepoLock(options.repoBindingId)(
@@ -500,6 +472,16 @@ export const warmBases = (input: {
         const lockfileHash = yield* lockfileHashInWorktree(options.worktree)
 
         if (lockfileHash === undefined) return false
+
+        const git = gitAt(options.worktree)
+
+        const revision = yield* git('merge-base', '--is-ancestor', 'HEAD', options.trunk).pipe(
+          Effect.andThen(git('rev-parse', 'HEAD')),
+          Effect.map(head => head.trim()),
+          Effect.orElseSucceed(() => undefined)
+        )
+
+        if (revision === undefined) return false
 
         const repoDir = path.join(input.basesDir, options.repoBindingId)
         const targetDir = path.join(repoDir, lockfileHash)
@@ -532,7 +514,8 @@ export const warmBases = (input: {
           const meta: WarmBaseMetadata = {
             repoBindingId: options.repoBindingId,
             lockfileHash,
-            revision: options.revision,
+            revision,
+            merged: true,
             setupKey,
             createdAt: now,
             lastUsedAt: now
@@ -588,8 +571,8 @@ export const warmBases = (input: {
     }
   })
 
-  /** Removes leftover `.staging-*` directories from interrupted warm-base saves; call at startup. */
-  const clearStaging = Effect.gen(function* () {
+  /** Removes what interrupted saves left and the bases this Runner does not read; call at startup. */
+  const clearUnusable = Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
 
@@ -602,13 +585,15 @@ export const warmBases = (input: {
       const entries = yield* fs.readDirectory(repoDir).pipe(Effect.orElseSucceed((): readonly string[] => []))
 
       for (const entry of entries) {
-        if (entry.startsWith(stagingPrefix))
+        if (inUse.has(baseKey(repo, entry))) continue
+
+        if (entry.startsWith(stagingPrefix) || (yield* readBaseMeta(repo, entry)) === undefined)
           yield* Effect.ignore(fs.remove(path.join(repoDir, entry), { recursive: true, force: true }))
       }
     }
   })
 
-  /** Prunes unused warm bases whose `lastUsedAt` is older than `maxAgeMs`, plus leftover staging directories. */
+  /** Prunes unused warm bases whose `lastUsedAt` is older than `maxAgeMs`, plus what no Runner can use. */
   const pruneStale = (maxAgeMs = DefaultWarmBaseMaxAgeMs, now?: number) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
@@ -616,7 +601,7 @@ export const warmBases = (input: {
       const all = yield* listAllBases
       let removed = 0
 
-      yield* clearStaging
+      yield* clearUnusable
 
       for (const base of all) {
         if (inUse.has(baseKey(base.meta.repoBindingId, base.meta.lockfileHash))) continue
@@ -637,7 +622,7 @@ export const warmBases = (input: {
     seedWorktree,
     saveBase,
     evictOldest,
-    clearStaging,
+    clearUnusable,
     pruneStale
   }
 }

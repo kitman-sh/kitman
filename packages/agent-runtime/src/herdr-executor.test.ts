@@ -157,6 +157,25 @@ describe("agentStepSandboxPolicy's network", () => {
       'open'
     )
   })
+
+  it("leaves an open network Kitman and the Step's git host on the Runner's machine, each on its own port", () => {
+    const repoBinding = {
+      id: 'repo-1',
+      provider: 'gitlab' as const,
+      host: 'git.example',
+      owner: 'kitman',
+      name: 'kitman',
+      defaultTargetBranch: 'main'
+    }
+
+    const open = { ...work, repoBinding, network: 'open' as const, hosts: ['db.example'] }
+
+    expect(agentStepSandboxPolicy(open, 'http://10.0.0.5:3000', runner).runnerHosts).toEqual([
+      '10.0.0.5:3000',
+      'git.example:443'
+    ])
+    expect(agentStepSandboxPolicy(work, 'https://kitman.test', runner)).not.toHaveProperty('runnerHosts')
+  })
 })
 
 describe('agentStepExecutionLimit', () => {

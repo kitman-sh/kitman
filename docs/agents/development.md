@@ -8,6 +8,8 @@ Internal packages expose Effect-native APIs. The public SDK offers both `@kitman
 
 `@kitman-sh/sdk/loop` holds what an author writes a Loop, Step, Kit or test with. The engine's internals that the program host, the Runner and the repository's own tooling need, such as `executeLoop`, `takeStep` and the `*Deferred`s, are in `@kitman-sh/sdk/loop/internal`, which is not published; export a new internal there, not from `loop/index.ts`.
 
+The Runner starts git only through [`checkout-git.ts`](../../packages/agent-runtime/src/checkout-git.ts), and a test fails for any other call. An agent or a check writes to a checkout while the Runner works in it, so `gitAt` names the repository the Runner noted when it made the checkout (`settleCheckout`), and offers only git commands that never start git in a repository nested in it. `git add`, `git status` and `git merge` do start one: use `stageAll`, `nothingStaged` and `mergeInto`.
+
 Find existing implementations and tests in the [source map](../../CONTEXT-MAP.md#source-navigation) before adding a pattern. The app (`apps/web`) and the public site (`apps/site`) use Nuxt/Vue and draw Kitman from `packages/brand`; the CLI's interactive UI uses OpenTUI/Solid.
 
 For Effect API questions, inspect the installed version and the pinned source checkout in `.repos/effect`. If that checkout is missing, run `bun run effect:prepare`. The [preparation script](../../scripts/prepare-effect.sh) owns the pinned revision; it requires a clean checkout and may fetch from the network.

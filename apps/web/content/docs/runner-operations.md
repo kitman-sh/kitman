@@ -91,9 +91,9 @@ kitman network-host block evil.example --workspace   # or --team <team>
 kitman network-host unblock evil.example --workspace
 ```
 
-While a host is blocked, an Agent with an open network runs behind a proxy that refuses it, so only HTTP and HTTPS work there. The `host` sandbox enforces no network, so blocks do not hold there.
+An Agent with an open network runs behind a proxy that refuses what is blocked and the Runner's own machine, so only HTTP and HTTPS work there. The `host` sandbox enforces no network, so blocks do not hold there.
 
-A repository names its own hosts in the `network` list of the `kitman.config.ts` at the head of a Run's base branch, such as `network: ['github.com']`, so they are versioned and reviewed with its code. The Runner reads that file as each agent Step, check, command or measure starts, and adds its hosts to the ones Kitman allows the Step's Workspace and Team. A branch that changes `network` widens nothing until it merges, and a file that does not evaluate fails the Step with its error.
+A repository names its own hosts in the `network` list of the `kitman.config.ts` at the head of a Run's base branch, such as `network: ['github.com']`, so they are versioned and reviewed with its code. The Runner reads that file as each agent Step, check, command or measure starts, and adds its hosts to the ones Kitman allows the Step's Workspace and Team. A branch that changes `network` widens nothing until it merges, for the checks a sandboxed agent runs itself with `kitman verify run` too, and a file that does not evaluate fails the Step with its error.
 
 A host is a name, `name:port` or `*.domain`. A host kept in Kitman is reached only by that Workspace's, Team's or Run's Steps and checks, on any Runner, and each change to it is in the audit log; one in `kitman.config.ts` changes as the file merges. A member of the Team, or a Workspace owner or admin, may change a Team's hosts; the Workspace's own take an owner or admin. Only a person can change them: Kitman refuses an agent. A host never opens the network: only an Agent that declares `network: 'open'` does.
 

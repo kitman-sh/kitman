@@ -8,7 +8,7 @@ import type { ChildProcessSpawner } from 'effect/process'
 import { preparing } from './checks-under-way'
 import { runCommand } from './command'
 import { publishedPort } from './check-postgres'
-import { EgressProxyImage } from './docker-sandbox'
+import { EgressProxyImage, internalNetworkArgs } from './docker-sandbox'
 import { egressProxyArguments } from './egress-proxy'
 import { cpuSharesArgs } from './resource-budget'
 import { type CgroupParent, cgroupParentArgs } from './runner-slice'
@@ -429,7 +429,7 @@ export const dockerCheckDaemon =
         )
 
       yield* createNetwork(['--opt', 'com.docker.network.bridge.enable_icc=false', ...labelArgs, outside])
-      yield* createNetwork([...(allowed === 'open' ? [] : ['--internal']), ...labelArgs, network])
+      yield* createNetwork([...(allowed === 'open' ? [] : internalNetworkArgs), ...labelArgs, network])
 
       // By address: the daemon, and its containers, resolve no name on the daemon's network.
       const addressOn = (container: string) =>

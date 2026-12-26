@@ -24,7 +24,7 @@ import * as Path from 'effect/Path'
 import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import type { RunCheckouts } from './agent-step-executor'
-import { runCommand } from './command'
+import { gitAt, gitIn } from './checkout-git'
 import { readConventions, type Conventions } from './repository-conventions'
 
 /** The Repository Profile a checkout's `kitman.config.ts` gives, and the directory, from the checkout's root, it runs in. */
@@ -190,7 +190,7 @@ export const profileAtHeadOf = (
       worktree =>
         Effect.all({
           read: readRepositoryProfile(worktree, source.repoBinding.pathPrefix),
-          at: runCommand('git', ['-C', worktree, 'rev-parse', 'HEAD']).pipe(
+          at: gitAt(worktree)('rev-parse', 'HEAD').pipe(
             Effect.map((revision): ReadAt => ({ branch, revision: revision.trim() })),
             Effect.orElseSucceed((): ReadAt => ({ branch }))
           )
@@ -226,7 +226,7 @@ export const profileAtBaseWhere = (source: ProfileSource, checkouts: RunCheckout
       Exit.isFailure(
         yield* Effect.exit(
           Effect.flatMap(checkouts.clone(source.repoBinding), repository =>
-            runCommand('git', ['-C', repository, 'rev-parse', '--verify', '--quiet', `${baseline}^{commit}`])
+            gitIn(repository)('rev-parse', '--verify', '--quiet', `${baseline}^{commit}`)
           )
         )
       )
