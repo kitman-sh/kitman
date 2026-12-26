@@ -663,6 +663,25 @@ describe('pm-mission and a Run that failed on its Runner host', () => {
     ])
   })
 
+  it.each([
+    ['run.failed', 'failed'],
+    ['run.partial', 'ended partial']
+  ])('records that a Run its Runner host stopped needs nothing once its Task is Done, on %s', async (type, ended) => {
+    const ran = await run({
+      recordedEvents: [{ ...buildFailed({ ...diskFull, runId: 'review-1', loop: 'review' }), type }, completed()],
+      hostSteps: { 'standing_host:review-1:1': { needed: false, why: 'task_done' } }
+    })
+
+    expect(ran.openedQuestions).toEqual([])
+    expect(actions(ran.journal.activities)).toEqual([
+      {
+        kind: 'not_needed',
+        subject: { type: 'run', id: 'review-1' },
+        reason: `Nothing to do: its Task is Done: it ${ended} on Runner mk-desktop, whose disk is full`
+      }
+    ])
+  })
+
   it('leaves a Child Run that failed on its Runner host to its parent', async () => {
     const ran = await run({
       recordedEvents: [buildFailed({ ...diskFull, runId: 'review-1', parentRunId: 'build-1' }), completed()]
@@ -2199,6 +2218,28 @@ describe("pm-mission and a person's answer to its own Question", () => {
     expect(onTheAnswer(ran).map(action => action.kind)).toEqual(['finding'])
     expect(ran.openedQuestions.map(question => question.step)).toEqual(['ask_partial:conductor-1:1'])
   })
+
+  it.each(['conductor', 'again', 'hand_on', 'park'])(
+    'carries out no answer, such as %s, once its Task is Done, and journals a finding',
+    async action => {
+      const ran = await answered('go on with it', {
+        ...readAs(action),
+        hostSteps: {
+          'standing_answer:test-question/ask_partial:conductor-1:1': { needed: false, why: 'task_done' }
+        }
+      })
+
+      expect(retries(ran)).toEqual([])
+      expect(ran.steps.filter(step => ['start_run', 'park_task'].includes(step.kind))).toEqual([])
+      expect(onTheAnswer(ran)).toEqual([
+        expect.objectContaining({
+          kind: 'finding',
+          reason: expect.stringContaining('Not carried out: its Task is Done, so it needs nothing')
+        })
+      ])
+      expect(ran.openedQuestions).toHaveLength(1)
+    }
+  )
 
   it('asks nothing again, recommending no park, when its Task is Done by the time an answer cannot be carried out', async () => {
     const ran = await answered('start it again', {

@@ -83,7 +83,8 @@ export interface CatchUpStore {
    * later top-level Run of its Loop on its Task, or any on its ChangeRequest, is running or succeeded, or when it failed
    * before the leased Run, moved to the Loop version it runs, last read Events on the version before. A Release's Task
    * does not settle it: only itself settling again after `failedAt`, or a later Release of its scope in its repository
-   * that is running or released, supersedes it.
+   * that is running or released, supersedes it. A Run whose Task moved to another Mission is not found unless that Task
+   * is closed.
    */
   readonly failureStanding: (
     lease: ProgramLease,
@@ -378,8 +379,7 @@ export const catchUpStore = ({ db }: StoreContext): CatchUpStore => ({
                 .where(eq(tasks.id, failed.taskId))
                 .limit(1)
 
-        if (failed === undefined || (task !== undefined && task.missionId !== missionId))
-          return yield* new ApplicationNotFoundError(`Run ${runId} not found`)
+        if (failed === undefined) return yield* new ApplicationNotFoundError(`Run ${runId} not found`)
 
         if (askedAs !== undefined) {
           const [asked] = yield* tx
@@ -395,6 +395,9 @@ export const catchUpStore = ({ db }: StoreContext): CatchUpStore => ({
 
         if (task !== undefined && canceledCategories.includes(task.stateCategory))
           return { needed: false, why: 'task_canceled' } as const
+
+        if (task !== undefined && task.missionId !== missionId)
+          return yield* new ApplicationNotFoundError(`Run ${runId} not found`)
 
         const takenBy = yield* release
           ? releaseTakingOver(tx, failed, failedAt, { person: reader.person })

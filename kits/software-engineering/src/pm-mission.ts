@@ -1244,6 +1244,19 @@ const followAnswer = (event: RecordedEvent, asked: Asked) =>
         )
       })
 
+    const standingNow = yield* standingOf(`standing_answer:${questionId}`, {
+      runId,
+      attempt: stalled.attempt,
+      failedAt: stalled.at,
+      missionId
+    })
+
+    if (taskClosed(standingNow))
+      return yield* journal(
+        'finding',
+        `Not carried out: ${settledWords(standingNow)}, so it needs nothing, on ${answered}`
+      )
+
     const reading: typeof PmAnswerReading.Type = yield* pm(`read_answer:${questionId}`, {
       prompt: readAnswerPrompt(stalled, answer),
       output: PmAnswerReading
