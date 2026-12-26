@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import * as Schema from 'effect/Schema'
-import { AcceptedDeploy, isCloneAddressOf, namedRepository } from './accepted-deploy'
+import { acceptDeployCommand, AcceptedDeploy, isCloneAddressOf, namedRepository } from './accepted-deploy'
 
 const platform = { host: 'github.com', path: 'acme/platform' }
 
@@ -36,6 +36,19 @@ describe('namedRepository', () => {
     ''
   ])('refuses %j', named => {
     expect(namedRepository(named)).toBeUndefined()
+  })
+})
+
+describe('acceptDeployCommand', () => {
+  test('names every variable with --allow, and leaves it out where there is none', () => {
+    const app = { repository: 'github.com/acme/app', target: 'production' }
+
+    expect(acceptDeployCommand({ ...app, variables: ['NPM_TOKEN', 'REGION'] })).toBe(
+      'kitman runner deploys accept github.com/acme/app production --allow NPM_TOKEN,REGION'
+    )
+    expect(acceptDeployCommand({ ...app, variables: [] })).toBe(
+      'kitman runner deploys accept github.com/acme/app production'
+    )
   })
 })
 

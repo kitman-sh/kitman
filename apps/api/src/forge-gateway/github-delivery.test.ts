@@ -5,7 +5,7 @@ import { isJsonObject, isString, type JsonObject, type JsonValue } from '@kitman
 import { withCommentMarker } from 'forges/helpers'
 import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
-import { behindOn, enqueueOn, mergeOn, mergeQueueOn } from '../services/forge-writes.service'
+import { behindOn, checksOn, enqueueOn, mergeOn, mergeQueueOn } from '../services/forge-writes.service'
 import { ForgeClient } from './client'
 import { DeliveryForge } from './forge'
 import { forgeProvider } from './provider'
@@ -123,6 +123,45 @@ function github(
 const ends = (request: Sent, suffix: string) => request.url.pathname.endsWith(suffix)
 
 describe('DeliveryForge on GitHub', () => {
+  it.effect('reads each run of a check on a commit with its app, and a cancelled one apart from a failed one', () =>
+    Effect.gen(function* () {
+      const checkRun = (id: number, status: string, conclusion: string | null) => ({
+        id,
+        name: 'platform',
+        head_sha: B,
+        app: { slug: 'github-actions' },
+        status,
+        conclusion
+      })
+
+      const { client } = github(request =>
+        ends(request, '/check-runs')
+          ? {
+              total_count: 4,
+              check_runs: [
+                checkRun(4, 'in_progress', null),
+                checkRun(3, 'completed', 'cancelled'),
+                checkRun(2, 'completed', 'failure'),
+                checkRun(1, 'completed', 'success')
+              ]
+            }
+          : ends(request, '/status')
+            ? { state: 'success', statuses: [{ id: 5, context: 'legacy', state: 'success' }] }
+            : undefined
+      )
+
+      const platform = { name: 'platform', app: 'github-actions' }
+
+      expect(yield* checksOn(client, B)).toEqual([
+        { ...platform, status: 'running' },
+        { ...platform, status: 'canceled' },
+        { ...platform, status: 'failed' },
+        { ...platform, status: 'success' },
+        { name: 'legacy', status: 'success' }
+      ])
+    })
+  )
+
   it.effect("reads the repository's own id when Kitman only knows its path", () =>
     Effect.gen(function* () {
       const { forge } = github(() => ({ id: 1296269, default_branch: 'main', full_name: 'acme/kitman' }), {

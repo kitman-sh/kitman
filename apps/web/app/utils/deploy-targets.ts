@@ -1,5 +1,17 @@
 import { Atom } from '@effect/atom-vue'
-import type { DeployStatus, DeployTargetView, DeployTargetsView, RunStart, WaitingRelease } from '@kitman/core'
+import type {
+  DeployStatus,
+  DeployTargetConsent,
+  DeployTargetRunner,
+  DeployTargetState,
+  DeployTargetView,
+  DeployTargetsView,
+  RunnerRole,
+  RunStart,
+  WaitingRelease
+} from '@kitman/core'
+import { acceptDeployCommand } from '@kitman/core/accepted-deploy'
+import { LiveEventTypes } from '@kitman/core/browser'
 import { kitmanRuntime, withApi } from './kitman-atoms'
 import { releasesKey } from './releases'
 
@@ -13,6 +25,39 @@ export const deployTargetsViewAtom = Atom.family((key: `${string}/${string}`) =>
     .atom(withApi(api => api.getDeployTargetsView(workspaceId, repoBindingId)))
     .pipe(Atom.withReactivity([releasesKey(workspaceId)]))
 })
+
+/** What a Runner takes, by the role it is registered with. */
+export const runnerRoleWords = (role: RunnerRole | undefined) => (role === 'deploy' ? 'Deploys only' : 'Any work')
+
+/** Whether a Runner's machine accepts the deploys of a target that names it, as the machine last reported. */
+export type RunnerConsent =
+  | { readonly state: 'accepted' | 'not_accepted' | 'out_of_reach' }
+  /** It refuses a deploy that sets one of the names in `missing`. */
+  | { readonly state: 'partly_accepted'; readonly missing: readonly string[] }
+
+export const runnerConsent = (runner: DeployTargetRunner, consent: DeployTargetConsent | undefined): RunnerConsent => {
+  if (runner.outOfReach === true) return { state: 'out_of_reach' }
+
+  const { accepts } = runner
+
+  if (accepts === undefined) return { state: 'not_accepted' }
+  const missing = (consent?.variables ?? []).filter(name => !accepts.includes(name))
+
+  return missing.length === 0 ? { state: 'accepted' } : { state: 'partly_accepted', missing }
+}
+
+/** What to run on a machine for it to accept a target's deploys; undefined when none can. */
+export const acceptCommandOf = ({ target, consent }: Pick<DeployTargetState, 'target' | 'consent'>) =>
+  consent && acceptDeployCommand({ ...consent, target })
+
+const runnerReports: readonly string[] = [
+  LiveEventTypes.RunnerHeartbeatRecorded,
+  LiveEventTypes.RunnerUpdated,
+  LiveEventTypes.RunnerStatusChanged
+]
+
+/** Whether a live event can change what a Runner's machine accepts, or whether Kitman has the Runner. */
+export const isRunnerReport = (event: { readonly type: string }) => runnerReports.includes(event.type)
 
 const statusWords: Record<DeployStatus, string> = {
   deployed: 'Deployed',

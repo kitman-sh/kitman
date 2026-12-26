@@ -16,7 +16,9 @@ Conductor checks a train or a head before it lands. Release then gated the merge
 
 **A pipeline that passed on a tree proves the repository's checks there**, for a `verify` that asks with `reuseProof`. This is the rule Conductor lands by ([ADR-0130](0130-land-changerequests-from-a-line-with-conductor.md)): where the forge runs CI its pipeline decides, and where it runs none the repository's `pipeline` checks do. Never covered are checks that read the target, checks an agent named, and a check whose own failure at the tree stands.
 
-**The forge's word is read, not remembered.** Kitman offers the Runner the commits whose pipeline it heard pass in the last 24 hours. The Runner, which has the repository, says which of them have the tree it is about to verify. Kitman then reads that commit's checks on the forge, because GitHub reports a pass for each suite, and only a commit with every check finished and none failed counts.
+**The forge's word is read, not remembered.** Kitman offers the Runner the commits whose pipeline it heard pass in the last 24 hours. The Runner, which has the repository, says which of them have the tree it is about to verify. Kitman then reads that commit's checks on the forge, because GitHub reports a pass for each suite, and only a commit whose every check passed or was skipped, with none failed, counts.
+
+**A check that runs again does not take back its pass.** GitHub's merge queue passes a commit, and the target's `push` CI then starts on that same commit, just as the Release does. So of the checks with one name, from one app, on the commit, a pass counts while another run of it is still going or was canceled. A run that failed takes the pass back, and a name that has not passed yet leaves the commit unproven. This is only what a gate reuses: Conductor still waits for every running check before it lands.
 
 The result names the pipeline in `proof` and leaves the covered checks out of `checks`. No evidence is written for a check that did not run.
 

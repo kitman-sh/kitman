@@ -6,7 +6,7 @@ import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
 import { withFakeFetch } from '../test/fake-fetch'
 import { forgeFetch } from '../services/forge-http'
-import { behindOn, findMergeOn, mergeOn, pipelineOn } from '../services/forge-writes.service'
+import { behindOn, checksOn, findMergeOn, mergeOn, pipelineOn } from '../services/forge-writes.service'
 import { ForgeClient } from './client'
 import { DeliveryForge } from './forge'
 import { forgeProvider } from './provider'
@@ -569,6 +569,25 @@ describe('DeliveryForge on GitLab', () => {
       expect(yield* behindOn(client, { targetBranch: 'main', targetSha: C }, B)).toBe(false)
       expect(yield* behindOn(client, { targetBranch: 'gone', targetSha: C }, B)).toBeUndefined()
       expect(sent.some(request => at(request, '/repository/compare'))).toBe(false)
+    })
+  )
+
+  it.effect('reads the jobs of every pipeline on a commit, and a canceled one apart from a failed one', () =>
+    Effect.gen(function* () {
+      const job = (id: number, name: string, status: string) => ({ id, sha: B, name, status })
+
+      const { client } = gitlab(request =>
+        at(request, `/repository/commits/${B}/statuses`)
+          ? [job(1, 'unit', 'success'), job(2, 'e2e', 'failed'), job(3, 'unit', 'running'), job(4, 'e2e', 'canceled')]
+          : undefined
+      )
+
+      expect(yield* checksOn(client, B)).toEqual([
+        { name: 'unit', status: 'success' },
+        { name: 'e2e', status: 'failed' },
+        { name: 'unit', status: 'running' },
+        { name: 'e2e', status: 'canceled' }
+      ])
     })
   )
 

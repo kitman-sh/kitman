@@ -75,6 +75,8 @@ export interface ReviewCommentRecord {
 export interface CheckRecord {
   readonly id: string
   readonly name: string
+  /** The app that ran it, which only GitHub names. */
+  readonly app?: string
   readonly state: CheckState
   readonly stateRaw: string
   readonly conclusionRaw?: string
@@ -143,6 +145,7 @@ function toCheck(check: Check): CheckRecord {
   return {
     id: check.ref.id,
     name: check.name,
+    ...(check.ref.app === undefined ? undefined : { app: check.ref.app }),
     state: check.state,
     stateRaw: check.stateRaw,
     ...(check.conclusionRaw === undefined ? undefined : { conclusionRaw: check.conclusionRaw }),
