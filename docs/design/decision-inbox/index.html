@@ -1365,8 +1365,8 @@
           margin-left: 4px;
         }
       }
-      /* under 800px the list and the decision take turns */
-      @media (max-width: 799px) {
+      /* under 834px the list and the decision take turns */
+      @media (max-width: 833px) {
         .paper {
           grid-template-columns: minmax(0, 1fr);
         }
@@ -3638,7 +3638,7 @@ type Decision = { id; scope: { mission | vision }; question; choice; by: person 
 
         const start = (location.hash || '').slice(1)
         open(D.find(d => d.id === start) ? start : (needList()[0] || ranked[0]).id)
-        if (innerWidth <= 1100 && !start) app.classList.remove('open')
+        if (innerWidth < 834 && !start) app.classList.remove('open')
 
         ;(async () => {
           try {

@@ -93,7 +93,7 @@ index eff791d0..0f81d650 100644
 +  button also opens. On an open Task, T opens the sidebar's Type picker. In the
 +  Inbox J/K move between decisions, 1–9 choose an option, Enter uses it, R goes to
 +  the reply and Z undoes, each also a button on the decision. A decision opens
-+  beside the list from 800px and in its place below that, where Esc or _Inbox_ goes
++  beside the list from 834px and in its place below that, where Esc or _Inbox_ goes
 +  back to the list.
  - A Task's Type shows as a coloured chip on its row and in its sidebar. _Start
    run_ starts the Type's default Loop; with none, or one no longer deployed, it
