@@ -4493,7 +4493,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                   : { backend: host.backends.includes('srt') ? ('srt' as const) : undefined })
               }
 
-          /** Where commands, measures and what else does not run in `vm` run, as do checks without it. */
+          /** Where what cannot run in `vm` runs, as does everything without it. */
           const checkSandbox = (projectPlatform: ProjectPlatform | undefined) => {
             if (deploysOnly) return undefined
 
@@ -4518,6 +4518,29 @@ function startCanonicalHerdrRunnerCommand(input: {
               return { runner: runnerState, backend: 'docker' as const, docker, runnerId: input.runnerId }
 
             return personalChecks === 'srt' ? { runner: runnerState, backend: 'srt' as const } : undefined
+          }
+
+          /** Where checks, commands, measures and `after-merge` run. */
+          const checkSandboxOrVm = (projectPlatform: ProjectPlatform | undefined) => {
+            const sandbox = checkSandbox(projectPlatform)
+
+            const reach = { apiUrl: input.apiUrl, hosts: live.settings.checkHosts }
+            const otherwise = sandbox === undefined ? undefined : { ...sandbox, ...reach }
+
+            return deploysOnly ||
+              alwaysInSrt(projectPlatform) ||
+              checksNow().sandbox !== 'vm' ||
+              runnerEngine === undefined ||
+              environments === undefined
+              ? otherwise
+              : {
+                  backend: 'vm' as const,
+                  ...reach,
+                  engine: runnerEngine,
+                  files: environments.files,
+                  runnerId: input.runnerId,
+                  otherwise
+                }
           }
 
           let preparingSrt = false
@@ -4648,20 +4671,15 @@ function startCanonicalHerdrRunnerCommand(input: {
               return projectPlatformsNow()
             },
             harnessRunning: work => stepProcessesBase.attemptRunning(input.runnerId, work.id),
-            runAfterMerge: (work, worktree, command, args, setup) => {
-              const sandbox = checkSandbox(work.projectPlatform)
-
-              return afterMergeRunner(
-                sandbox === undefined
-                  ? undefined
-                  : { ...sandbox, apiUrl: input.apiUrl, hosts: live.settings.checkHosts },
+            runAfterMerge: (work, worktree, command, args, setup) =>
+              afterMergeRunner(
+                checkSandboxOrVm(work.projectPlatform),
                 computeThreadBudget(currentPools().compute, hostResources().cores),
                 hostDocker,
                 currentVerificationBudget(),
                 verificationSystemdScope,
                 workProcesses
-              )(work, worktree, command, args, setup)
-            },
+              )(work, worktree, command, args, setup),
             runAgent: (work, worktree, session, steered, refused, launched) =>
               Effect.flatMap(
                 Effect.andThen(
@@ -4787,28 +4805,6 @@ function startCanonicalHerdrRunnerCommand(input: {
           )
 
           const runVerification = (work: VerificationWorkUnit) => {
-            const sandboxFor = (projectPlatform: ProjectPlatform | undefined) => {
-              const sandbox = checkSandbox(projectPlatform)
-
-              const reach = { apiUrl: input.apiUrl, hosts: live.settings.checkHosts }
-              const otherwise = sandbox === undefined ? undefined : { ...sandbox, ...reach }
-
-              return deploysOnly ||
-                alwaysInSrt(projectPlatform) ||
-                checksNow().sandbox !== 'vm' ||
-                runnerEngine === undefined ||
-                environments === undefined
-                ? otherwise
-                : {
-                    backend: 'vm' as const,
-                    ...reach,
-                    engine: runnerEngine,
-                    files: environments.files,
-                    runnerId: input.runnerId,
-                    otherwise
-                  }
-            }
-
             const execution = verificationExecutor({
               disks: hostDisks,
               rootDir: layout.root,
@@ -4838,7 +4834,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                     secrets: [...secrets]
                   })
                   .pipe(Effect.map(state => state.revokedSecrets ?? [])),
-              sandbox: sandboxFor,
+              sandbox: checkSandboxOrVm,
               projectPlatforms: projectPlatformsNow()
             })(work)
 
@@ -4987,6 +4983,12 @@ function startCanonicalHerdrRunnerCommand(input: {
               }
             })
 
+          const givenBackWithoutEnvironment = ({ message }: Error) =>
+            Effect.as(Effect.logError('runner_check_environment_lost', message), {
+              status: 'deferred' as const,
+              crashed: { reason: message.slice(0, 500) }
+            })
+
           const executeWork = (work: WorkUnit): ReturnType<WorkExecutor['execute']> => {
             switch (work.kind) {
               case 'orchestration':
@@ -5009,6 +5011,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                     Effect.ensuring(Effect.sync(() => stepSandboxes.delete(work.id))),
                     Effect.provide(Compression.layer),
                     Effect.provideContext(platform),
+                    Effect.catchTag('CheckEnvironmentLost', givenBackWithoutEnvironment),
                     failedWhenUnrun('agent Step'),
                     onHost
                   )
@@ -5022,11 +5025,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                         Effect.logError('runner_check_stalled', stalled.message),
                         Effect.succeed(deferredStalledVerification(stalled))
                       ),
-                    CheckEnvironmentLost: ({ message }) =>
-                      Effect.andThen(
-                        Effect.logError('runner_check_environment_lost', message),
-                        Effect.succeed({ status: 'deferred' as const, crashed: { reason: message.slice(0, 500) } })
-                      )
+                    CheckEnvironmentLost: givenBackWithoutEnvironment
                   }),
                   failedWhenUnrun('verification'),
                   onHost

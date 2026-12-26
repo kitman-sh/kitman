@@ -1,11 +1,20 @@
+import { agentStepExecutor } from '@kitman/agent-runtime/agent-step-executor'
 import type { EngineValue, EnvironmentImage } from '@kitman/agent-runtime/environment/engine'
 import type { EngineFiles } from '@kitman/agent-runtime/environment/engine-files'
-import { type EnvironmentSandbox, verificationExecutor } from '@kitman/agent-runtime/verification-executor'
-import type { VerificationWorkUnit } from '@kitman/core'
+import {
+  afterMergeRunner,
+  type EnvironmentSandbox,
+  verificationExecutor
+} from '@kitman/agent-runtime/verification-executor'
+import type { AgentStepWorkUnit, VerificationWorkUnit } from '@kitman/core'
+import { Compression } from '@kitman/core/compression'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 
-/** Runs a Verification's checks on this machine as a Runner of its own does, in `vm` on `engine` or in `srt`. */
+/**
+ * Runs Verifications on this machine as a Runner of its own does, in `vm` on `engine` or in `srt`, and base syncs that
+ * need no agent, with their `after-merge` in `vm`.
+ */
 export const verifyingOn = Effect.fnUntraced(function* (
   engine: EngineValue,
   { files, image, runnerId }: { files: EngineFiles; image: EnvironmentImage; runnerId: string }
@@ -28,7 +37,7 @@ export const verifyingOn = Effect.fnUntraced(function* (
 
   const vm: EnvironmentSandbox = { backend: 'vm', apiUrl, engine, files, image, runnerId, otherwise: srt }
 
-  return (
+  const verify = (
     work: VerificationWorkUnit,
     options: Pick<Parameters<typeof verificationExecutor>[0], 'checkTimeout'> & { readonly in?: 'srt' | 'vm' } = {}
   ) => {
@@ -41,6 +50,16 @@ export const verifyingOn = Effect.fnUntraced(function* (
       ...rest
     })(work)
   }
+
+  const sync = (work: AgentStepWorkUnit) =>
+    agentStepExecutor({
+      rootDir,
+      heartbeat: () => Effect.die('a sync that needs no agent asked for a heartbeat'),
+      runAgent: (_work, _worktree, session) => Effect.die(new Error((session.notes ?? []).join('\n'))),
+      runAfterMerge: afterMergeRunner(vm)
+    })(work).pipe(Effect.provide(Compression.layer))
+
+  return { verify, sync }
 })
 
 /** Ends the Docker of the Environment it runs in, from a container that sees the Environment's processes. */

@@ -2,7 +2,12 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import { expect } from '@effect/vitest'
 import { runCommand } from '@kitman/agent-runtime/command'
 import { cgroupCpuTime } from '@kitman/agent-runtime/check-stall'
-import { checkedOrigin, checkedWork } from '@kitman/agent-runtime/checked-origin.test-support'
+import {
+  checkedOrigin,
+  checkedWork,
+  declaringCommands,
+  syncWork
+} from '@kitman/agent-runtime/checked-origin.test-support'
 import { startDockerSecretProxy } from '@kitman/agent-runtime/docker-secret-proxy'
 import { egressControl } from '@kitman/agent-runtime/egress/control'
 import { startEgress } from '@kitman/agent-runtime/egress/egress'
@@ -1636,13 +1641,13 @@ timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
         Engine
       )
 
-      const verify = yield* verifyingOn(engine, {
+      const { verify, sync } = yield* verifyingOn(engine, {
         files: yield* EngineFilesUnderTest,
         image: yield* kitmanImage,
         runnerId
       })
 
-      return { verify, sizes, left: engine.list({ runnerId }), engine }
+      return { verify, sync, sizes, left: engine.list({ runnerId }), engine }
     })
 
     it.effect(
@@ -1809,6 +1814,104 @@ timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
             { name: 'kills', status: 'passed', outputTail: expect.stringMatching(/no Docker\n$/u) },
             { name: 'next', status: 'passed', outputTail: 'new\n' }
           ])
+          expect(yield* left).toEqual([])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 300_000 }
+    )
+
+    const changesFiles = 'echo 2 >app/VERSION; echo added >added.txt; rm feature.txt'
+
+    const threeChanged = ['A\tadded.txt', 'M\tapp/VERSION', 'D\tfeature.txt']
+
+    it.effect(
+      "pushes what a base sync's after-merge changed in an Environment, without what its setup left",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const { sync, left } = yield* verifications
+
+          const origin = yield* checkedOrigin({
+            main: declaringCommands({
+              setup: 'echo left >left.txt; echo by setup >>secret.txt',
+              'after-merge': `grep -q left left.txt && test "$(cat secret.txt)" = "of another Run" || exit 9
+${changesFiles}; true`
+            }),
+            feature: {}
+          })
+
+          expect(yield* sync(syncWork(origin))).toMatchObject({ status: 'completed', cleanSync: 'merged' })
+          expect(yield* origin.changed('synced')).toEqual(threeChanged)
+          expect(yield* origin.git('show', 'synced:app/VERSION', 'synced:added.txt')).toBe('2\nadded')
+          expect(yield* left).toEqual([])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 300_000 }
+    )
+
+    it.effect(
+      'pushes what a command Step changed in an Environment, and nothing when it fails',
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const { verify, left } = yield* verifications
+
+          const origin = yield* checkedOrigin({
+            main: declaringCommands({ works: changesFiles, fails: `${changesFiles}; exit 3` }),
+            feature: {}
+          })
+
+          const commanded = (run: string) =>
+            verify({ ...checkedWork(origin, []), id: `command-${run}`, command: { run, branch: run } })
+
+          const worked = yield* commanded('works')
+          expect(worked.evidence?.commanded).toMatchObject({ status: 'exited', exitCode: 0 })
+          expect(worked.evidence?.pushed).toBe(yield* origin.git('rev-parse', 'works'))
+          expect(yield* origin.changed('works')).toEqual(threeChanged)
+
+          const failed = yield* commanded('fails')
+          expect(failed.evidence?.commanded).toMatchObject({ status: 'exited', exitCode: 3 })
+          expect(failed.evidence?.pushed).toBeUndefined()
+          expect(yield* origin.branches).not.toContain('fails')
+          expect(yield* left).toEqual([])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 300_000 }
+    )
+
+    it.effect(
+      'measures two revisions in one Environment, with the metrics srt gives',
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const { verify, left } = yield* verifications
+          const origin = yield* checkedOrigin({ main: {}, feature: {} })
+
+          const work = {
+            ...checkedWork(origin, []),
+            measure: {
+              base: 'origin/main',
+              plan: {
+                prepare: 'ls >files',
+                command: `echo "{\\"files\\": $(wc -l <files)}"`,
+                warmup: 1,
+                metrics: [{ name: 'wall_ms', direction: 'lower', role: 'primary' }]
+              },
+              samples: 2,
+              calibrate: true
+            }
+          } satisfies Parameters<typeof verify>[0]
+
+          const inVm = yield* verify(work)
+          const inSrt = yield* verify(work, { in: 'srt' })
+
+          // The image has no `time` program, so there is no peak memory, as on any Runner without one.
+          const side = (files: number) =>
+            Array.from({ length: 2 }, () => ({ files, wall_ms: expect.any(Number), cpu_ms: expect.any(Number) }))
+
+          expect(inVm.evidence).toEqual({
+            head: { revision: origin.feature, tree: expect.any(String), checks: [] },
+            measurement: { base: side(2), head: side(3), baseAgain: side(2) }
+          })
+          expect(inSrt.evidence).toMatchObject(inVm.evidence === undefined ? {} : { head: inVm.evidence.head })
+          expect(inSrt.evidence?.measurement).toMatchObject({ base: side(2), head: side(3), baseAgain: side(2) })
           expect(yield* left).toEqual([])
         }).pipe(Effect.provide(BunServices.layer)),
       { timeout: 300_000 }

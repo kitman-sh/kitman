@@ -33,6 +33,7 @@ export const kitmanErrorClasses = [
   'CapabilityUnsupported',
   'CatalogMeasureFixed',
   'CatalogMeasureRecorded',
+  'ChangeNotBroughtBack',
   'ChangeRequestClosed',
   'ChangesWanted',
   'CheckDockerUnavailable',

@@ -9,10 +9,17 @@ import * as Stream from 'effect/Stream'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { isKeepableCheckFile } from './check-files'
 import type { StallBound } from './check-stall'
-import { type Git, gitAlone, gitAt, gitIn, lfsObjectsOf, packCommits } from './checkout-git'
+import { applyPatch, type Git, gitAlone, gitAt, gitIn, lfsObjectsOf, packCommits } from './checkout-git'
 import { preparing } from './checks-under-way'
 import { CommandFailed, observeCommand, type OutputSink, type runProcess, timedOut } from './command'
-import { CommandEvent, type CommandSpec, type EngineValue, type EnvironmentImage, GiB } from './environment/engine'
+import {
+  CommandEvent,
+  type CommandSpec,
+  type EngineValue,
+  type EnvironmentImage,
+  type EnvironmentKind,
+  GiB
+} from './environment/engine'
 import type { EngineFiles } from './environment/engine-files'
 import { defaultEnvironmentImage } from './environment/environment-image'
 import { type HelperScript, helperScriptPath } from './helper-scripts'
@@ -21,10 +28,17 @@ import { verificationBudget, type VerificationBudget } from './resource-budget'
 import { workUnitVariable } from './step-processes'
 import { tempDirectoryScoped } from './temp-directory'
 
-/** The Environment a Verification's checks run in could not start, or ended before they did: its Runner's failure. */
+/** The Environment that work runs in could not start, or ended before the work did: its Runner's failure. */
 export class CheckEnvironmentLost extends Data.TaggedError('CheckEnvironmentLost')<{ readonly reason: string }> {
   override get message() {
-    return `The checks lost their Environment: ${this.reason}`
+    return `The work lost its Environment: ${this.reason}`
+  }
+}
+
+/** What a command changed in its Environment is not in the Runner's worktree, which is as it was. */
+export class ChangeNotBroughtBack extends Data.TaggedError('ChangeNotBroughtBack')<{ readonly reason: string }> {
+  override get message() {
+    return `What the command changed did not come back from its Environment: ${this.reason}`
   }
 }
 
@@ -32,15 +46,23 @@ const lost = Effect.mapError(
   ({ message }: { readonly message: string }) => new CheckEnvironmentLost({ reason: message })
 )
 
-/** Where the checks of one Verification are made an Environment, and what it may use. */
+/** What the Environments made here are for. */
+const kinds = ['check', 'measure', 'command', 'after_merge'] as const satisfies readonly EnvironmentKind[]
+
+/** Where one Work Unit's checks or commands are made an Environment, and what it may use. */
 export type CheckEnvironmentSpec = {
   readonly engine: EngineValue
   readonly runnerId: string
   /** By digest, or an archive in the Engine's `images` directory; Kitman's own image by default. */
   readonly image?: EnvironmentImage | undefined
   readonly files: EngineFiles
-  readonly work: { readonly id: string; readonly runId: string; readonly repoBindingId: string }
-  /** What the checks may connect to. */
+  readonly work: {
+    readonly kind: (typeof kinds)[number]
+    readonly id: string
+    readonly runId: string
+    readonly repoBindingId: string
+  }
+  /** What they may connect to. */
   readonly network: Parameters<typeof environmentNetworkHosts>[0]
   readonly budget?: VerificationBudget | undefined
   readonly repository: CheckRepository
@@ -55,7 +77,7 @@ export type CheckRepository = {
   readonly branches: readonly [string, ...string[]]
 }
 
-/** One script of a Verification, run in a checkout as the Runner's other sandboxes run it. */
+/** One script of a Work Unit, run in a checkout as the Runner's other sandboxes run it. */
 export type EnvironmentCall = {
   readonly command: string
   /** A directory of the Runner's worktree, which stands for the same one in the Environment's checkout. */
@@ -179,11 +201,16 @@ mkdir git
 for part in parts/*; do cat "$part"; rm -f "$part"; done | tar -x -C git
 rmdir parts`
 
+/** Puts the files git tracks back as the commit $revision has them. */
+const resetHard = `GIT_LFS_SKIP_SMUDGE=1 git reset --quiet --hard "$revision"
+if [ -d .git/lfs ]; then git lfs checkout >/dev/null; fi`
+
 /**
  * Makes the checkout $2 of the commit $3 with a repository of its own, whose objects are links to those of $1: git
  * replaces an object's file and never writes in it.
  */
 const checkOut = `set -e
+revision=$3
 mkdir -p "$2/.git"
 for entry in "$1"/*; do
   case "\${entry##*/}" in
@@ -192,9 +219,46 @@ for entry in "$1"/*; do
   esac
 done
 cd "$2"
-git update-ref --no-deref HEAD "$3"
-GIT_LFS_SKIP_SMUDGE=1 git reset --quiet --hard
-if [ -d .git/lfs ]; then git lfs checkout >/dev/null; fi`
+git update-ref --no-deref HEAD "$revision"
+${resetHard}`
+
+/** The most of a change that is brought back. */
+const largestPatch = 100 * 1024 * 1024
+
+/**
+ * Git over the files of the checkout $1 with the repository $3 and an index in $4, which nothing a command does to its
+ * own repository changes.
+ */
+const changeGit = `checkout=$1 revision=$2 repository=$3 change=$4
+cd "$checkout"
+change_git() { GIT_DIR=$repository GIT_WORK_TREE=$checkout GIT_INDEX_FILE=$change/index git "$@"; }
+untracked() { change_git ls-files -z --others --exclude-standard >"$change/untracked"; LC_ALL=C sort -z "$change/untracked"; }`
+
+/** Puts back what git tracks and notes what else is there. */
+const startChange = `set -e
+${changeGit}
+${resetHard}
+mkdir "$change"
+cp -p .git/index "$change/index"
+untracked >"$change/before"`
+
+/**
+ * Writes what changed since as a patch to $4/patch, and prints its size. Without what was there before, what git
+ * ignores, and repositories nested in the checkout, whose names end in a slash.
+ */
+const writeChange = `set -e
+${changeGit}
+untracked >"$change/after"
+{
+  printf '.\\0'
+  { LC_ALL=C comm -z -12 "$change/before" "$change/after"; LC_ALL=C grep -az '/$' "$change/after" || :; } |
+    LC_ALL=C sed -z 's|^|:(top,exclude,literal)|'
+} >"$change/paths"
+change_git add --all --pathspec-from-file="$change/paths" --pathspec-file-nul
+tree=$(change_git write-tree)
+change_git diff-tree -r -p --binary --full-index --no-renames --no-ext-diff --no-textconv --ignore-submodules=all \\
+  "$revision" "$tree" >"$change/patch"
+stat -c %s "$change/patch"`
 
 /** Runs the script $1 in $2, with directories of its own in $3; $4 is what to say when the checkout has no $2. */
 const runScript = `mkdir -p "$3/files" "$3/tmp" || exit 1
@@ -305,7 +369,7 @@ export const setupScript = (steps: readonly SetupStep[], directories: readonly s
   }
 }
 
-/** The Environment of a Verification's checks. */
+/** The Environment of one Work Unit's checks or commands. */
 export type CheckEnvironment = {
   /** Checks out anew, in the Environment, the commit a `worktree` of the Runner is at. */
   readonly checkOut: (worktree: string) => Effect.Effect<void, CheckEnvironmentLost | HostError, HostServices>
@@ -314,17 +378,29 @@ export type CheckEnvironment = {
     worktree: string,
     call: EnvironmentCall
   ) => Effect.Effect<Effect.Success<ReturnType<typeof runProcess>>, CheckEnvironmentLost | HostError, HostServices>
+  /**
+   * Puts the files git tracks in the checkout last made of `worktree` back as its commit has them. What is there now
+   * and git does not track is no part of the change `bringChange` brings.
+   */
+  readonly startChange: (worktree: string) => Change
+  /**
+   * Gives `worktree`, which has to be as its HEAD has it, what has changed in its checkout since `startChange`, without
+   * what git ignores.
+   */
+  readonly bringChange: (worktree: string) => Change
 }
+
+type Change = Effect.Effect<void, CheckEnvironmentLost | ChangeNotBroughtBack | HostError, HostServices>
 
 type HostError = Effect.Error<ReturnType<typeof gitAlone>>
 
 type HostServices = FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
 
-/** Deletes the Environments that checks of Runner `runnerId` left when it last ended without deleting them. */
+/** Deletes the Environments made here that Runner `runnerId` left when it last ended without deleting them. */
 export const removeLeftCheckEnvironments = (engine: EngineValue, runnerId: string) =>
   Effect.gen(function* () {
-    const left = yield* engine.list({ runnerId, kind: 'check' })
-    yield* Effect.forEach(left, ({ id }) => engine.remove(id), { concurrency: 'unbounded', discard: true })
+    const left = yield* Effect.forEach(kinds, kind => engine.list({ runnerId, kind }), { concurrency: 'unbounded' })
+    yield* Effect.forEach(left.flat(), ({ id }) => engine.remove(id), { concurrency: 'unbounded', discard: true })
   }).pipe(
     Effect.timeoutOrElse({
       duration: '10 seconds',
@@ -334,14 +410,14 @@ export const removeLeftCheckEnvironments = (engine: EngineValue, runnerId: strin
   )
 
 /**
- * An Environment for one Verification's checks, made once the first checkout is asked for and deleted with the scope.
+ * An Environment for one Work Unit's checks or commands, made once the first checkout is asked for and deleted with the scope.
  * Whatever ends it before that is a `CheckEnvironmentLost`.
  */
 export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
   Effect.gen(function* () {
     const { engine } = spec
     const scope = yield* Effect.scope
-    const checkouts = new Map<string, string>()
+    const checkouts = new Map<string, { readonly directory: `/${string}`; readonly revision: string }>()
     let made = 0
 
     /** Follows a command of the Environment to its end. */
@@ -367,16 +443,24 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         }).pipe(lost)
       )
 
-    /** What one of Kitman's own scripts prints; one that fails leaves the checks without an Environment they can use. */
-    const own = (environment: string, script: string, ...args: readonly string[]) =>
-      observed(environment, { command: ['sh', '-c', script, 'sh', ...args] }).pipe(
-        Effect.timeoutOrElse({ duration: transferTimeout, orElse: () => Effect.succeed(timedOut) }),
-        Effect.filterOrFail(
-          ({ exitCode }) => exitCode === 0,
-          ({ output }) => new CheckEnvironmentLost({ reason: output.trim().slice(-400) })
-        ),
-        Effect.map(({ output }) => output)
-      )
+    /** What one of Kitman's own scripts prints; `failed` says what it is when one fails. */
+    const ownOr =
+      <E>(failed: (reason: string) => E) =>
+      (environment: string, script: string, ...args: readonly string[]) =>
+        observed(environment, { command: ['sh', '-c', script, 'sh', ...args] }).pipe(
+          Effect.timeoutOrElse({ duration: transferTimeout, orElse: () => Effect.succeed(timedOut) }),
+          Effect.filterOrFail(
+            ({ exitCode }) => exitCode === 0,
+            ({ output }) => failed(output.trim().slice(-400))
+          ),
+          Effect.map(({ output }) => output)
+        )
+
+    /** One that fails leaves the work without an Environment it can use. */
+    const own = ownOr(reason => new CheckEnvironmentLost({ reason }))
+
+    /** One that fails may do so for what the command did to its checkout, as it would again. */
+    const ownOnChange = ownOr(reason => new ChangeNotBroughtBack({ reason }))
 
     const bringLinkProbe = (environment: string) =>
       Effect.gen(function* () {
@@ -431,7 +515,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         lost(
           engine.create({
             runnerId: spec.runnerId,
-            work: { kind: 'check', workUnitId, ...work },
+            work: { workUnitId, ...work },
             image,
             ...environmentSize(spec.budget),
             hosts: environmentNetworkHosts(spec.network)
@@ -485,24 +569,70 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         }
       })
 
+    const checkoutOf = (worktree: string) =>
+      Effect.suspend(() => {
+        const checkout = checkouts.get(worktree)
+
+        return checkout === undefined
+          ? Effect.die(`${worktree} has no checkout in the Environment`)
+          : Effect.succeed(checkout)
+      })
+
+    const onChange = (worktree: string, script: string) =>
+      Effect.gen(function* () {
+        const environment = yield* opened
+        const { directory, revision } = yield* checkoutOf(worktree)
+        const change = `${directory}.change` as const
+        const said = yield* ownOnChange(environment, script, directory, revision, `${root}/git`, change)
+
+        return { environment, patch: `${change}/patch` as const, said }
+      })
+
+    const refuseLarge = (patchBytes: number) =>
+      patchBytes > largestPatch
+        ? Effect.fail(
+            new ChangeNotBroughtBack({
+              reason: `its patch is ${Math.ceil(patchBytes / 1024 ** 2)} MiB, and Kitman takes at most 100 MiB`
+            })
+          )
+        : Effect.void
+
     const checks: CheckEnvironment = {
+      startChange: worktree => Effect.asVoid(onChange(worktree, startChange)).pipe(preparing),
+      bringChange: worktree =>
+        Effect.gen(function* () {
+          const { environment, patch, said } = yield* onChange(worktree, writeChange)
+          const size = Number(said.trim().split('\n').at(-1))
+
+          if (size === 0) return
+
+          yield* refuseLarge(size)
+          const bytes = yield* readIfThere(environment, patch)
+
+          if (bytes === undefined) return yield* new ChangeNotBroughtBack({ reason: 'its patch is gone' })
+          yield* refuseLarge(bytes.byteLength)
+
+          yield* applyPatch(worktree, bytes).pipe(
+            Effect.mapError(
+              ({ message }) => new ChangeNotBroughtBack({ reason: `its patch does not apply: ${message}` })
+            )
+          )
+        }).pipe(preparing),
       checkOut: worktree =>
         Effect.gen(function* () {
           const environment = yield* opened
           const revision = (yield* gitAt(worktree)('rev-parse', 'HEAD')).trim()
           made += 1
-          const checkout = `${root}/checkout-${made}`
+          const checkout = `${root}/checkout-${made}` as const
           yield* own(environment, checkOut, `${root}/git`, checkout, revision)
-          checkouts.set(worktree, checkout)
+          checkouts.set(worktree, { directory: checkout, revision })
         }).pipe(preparing),
       // `preparing`: a run has no process on this machine for the Runner to find.
       run: (worktree, call) =>
         Effect.gen(function* () {
           const path = yield* Path.Path
           const environment = yield* opened
-          const checkout = checkouts.get(worktree)
-
-          if (checkout === undefined) return yield* Effect.die(`${worktree} has no checkout in the Environment`)
+          const checkout = yield* checkoutOf(worktree)
           made += 1
           const scratch = `${root}/run-${made}` as const
           const directory = path.relative(worktree, call.cwd)
@@ -516,7 +646,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
                 runScript,
                 'sh',
                 call.command,
-                path.join(checkout, directory),
+                path.join(checkout.directory, directory),
                 scratch,
                 missingDirectoryOutput(directory)
               ],
