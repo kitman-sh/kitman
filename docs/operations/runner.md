@@ -413,6 +413,22 @@ low disk and an update hold them like every other claim. Kitman leaves them out 
 `ioConcurrency` and out of the queue throughput that ages other work. A Runner without that capability takes them in its `io`
 slots.
 
+A deploy to a Deploy Target that names its Runners holds none of these slots either. A Runner that reports the
+`deployBesideSlots` capability keeps one claim open per process as capacity slot `deploy-1`, with `deployOnly: true`:
+Kitman offers that claim only a deploy to a target that names the Runner, whoever started the Run and while the Runner
+still serves the repository, and offers such a deploy to no other claim. It runs beside `compute` and `exclusive` work,
+and CPU pressure does not hold it back; memory pressure, a low disk and an update do. A target, and a Runner across its
+replicas, runs one such deploy at a time. One whose Run was stopped, or whose Runner was lost, holds both until 30 seconds after its
+lease ended, since it may still be running, except against the slot that ran it. An older Runner without the capability is
+offered none, and the Run says so while it waits. A named Runner that is later removed, or no longer serves the
+repository, stays named but is offered none; with no other online, the deploy waits, and says so, until a Workspace owner
+or admin names another.
+
+A Runner registered with the role `deploy` keeps only that claim open. It reports no slots, starts neither Harnesses,
+herdr-core nor an Engine, checks no sandbox or KVM, and runs the deploy command on its host with its own environment.
+It deploys projects of every platform its machine has, macOS ones on a Mac included. Any other named Runner runs a
+`command` Step's `deploy` where its checks run, and a `runDeploy` script on its host.
+
 ### Priority and the Runner's slice
 
 Each Runner has its own systemd user slice, `kitman-runner-<runner-id>`, beside the user's `app.slice`. Its unit name is

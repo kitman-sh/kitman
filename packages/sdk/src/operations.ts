@@ -2044,7 +2044,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['deployTargets', 'get'],
     tags: ['deploys'],
     summary:
-      "A repository's Deploy Targets: `order`, its ordered list as set, and `targets`, those it lists in that order and then any other a Deploy named, each with `listed`, `running` (the `tag`, `revision` and `since` of its latest `deployed` or `rolled_back` Deploy; absent until one) and its `latest` Deploy. Not found for a repository you may not see."
+      "A repository's Deploy Targets: `order`, its ordered list as set, and `targets`, those it lists in that order and then any other with a Deploy or Runners, each with `listed`, `runners` (the `id` and `name` of the only Runners that deploy to it; absent when it names none), `running` (the `tag`, `revision` and `since` of its latest `deployed` or `rolled_back` Deploy; absent until one) and its `latest` Deploy. Not found for a repository you may not see."
   },
   {
     name: 'getDeployTargetsView',
@@ -2061,6 +2061,14 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['deploys'],
     summary:
       "Sets a repository's ordered list of Deploy Targets, such as `['staging', 'production']`, which views and promotion read; it gives back what `deployTargets.get` does. A Deploy may still name a target the list leaves out."
+  },
+  {
+    name: 'setDeployTargetRunners',
+    parameters: ['workspaceId', 'repoBindingId', 'target', 'runners'],
+    namespacePath: ['deployTargets', 'setRunners'],
+    tags: ['deploys'],
+    summary:
+      "Names, as a Workspace owner or admin, the only Runners that deploy to a Deploy Target, by id, whoever starts the Run; it gives back what `deployTargets.get` does. Each runs one such deploy at a time beside its other work, and a target one at a time; while none is online the deploy waits and the Workspace's owners and admins are told. With `[]`, the personal Runner of whoever started the Run deploys to it, as before. A Runner must be of the Workspace and serve the repository; a personal one is named only by its owner, unless its role is `deploy`."
   },
   {
     name: 'getChangeRequest',

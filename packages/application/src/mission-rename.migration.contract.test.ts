@@ -125,6 +125,8 @@ const workUnitHostCauseMigration = '20261225175131_work_unit_host_cause'
 
 const projectPlatformMigration = '20261225185848_repo_bindings_active_unique'
 
+const deployTargetRunnersMigration = '20261226104920_deploy_target_runners'
+
 /** Adds the repository columns an admission reads. */
 const repoTokensMigration = await Effect.runPromise(migrationNamed('repo_tokens'))
 
@@ -327,7 +329,7 @@ const releaseDue = (): Event => {
 contract('the Mission rename runbook', () => {
   const { runtime, run, apply } = controlPlane()
 
-  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes, idle reports, Run starters, Run retries, overdue Work Units, claim turns, resource classes, host causes and project platforms. */
+  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes, idle reports, Run starters, Run retries, overdue Work Units, claim turns, resource classes, host causes, project platforms and the Runners Deploy Targets name. */
   const later = [
     '20261208120000_event_sequence',
     '20261209113502_event_wait_kind',
@@ -341,7 +343,8 @@ contract('the Mission rename runbook', () => {
     resourceClassesMigration,
     workUnitHostCauseMigration,
     projectPlatformMigration,
-    repoTokensMigration
+    repoTokensMigration,
+    deployTargetRunnersMigration
   ]
 
   const check = run(missionCutoverCheck([]))

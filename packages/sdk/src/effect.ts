@@ -3163,6 +3163,20 @@ export class KitmanEffectClient {
     )
   }
 
+  /** Names the only Runners that deploy to a target, by id; with none, it deploys as one that never named any. */
+  setDeployTargetRunners(
+    workspaceId: string,
+    repoBindingId: string,
+    target: string,
+    runners: readonly string[]
+  ): Effect.Effect<DeployTargets, KitmanClientError> {
+    return this.request(
+      'setDeployTargetRunners',
+      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/deploy-target-runners`,
+      { method: 'PUT', headers: this.headers(true), body: JSON.stringify({ target, runners }) }
+    )
+  }
+
   getChangeRequest(changeRequestId: string): Effect.Effect<ChangeRequest, KitmanClientError> {
     return this.request('getChangeRequest', `/change-requests/${segment(changeRequestId)}`, { headers: this.headers() })
   }

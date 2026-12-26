@@ -518,7 +518,7 @@ What a Release contains is read from the repository, not claimed: the ChangeRequ
 
 ## Deploy Target
 
-A name in a repository for where its [Releases](#release) go, such as `production` or `staging`. Using one needs no setup. A repository may list its targets in order in its settings, which views and promotion read; a [Deploy](#deploy) to a target the list leaves out still works. A target may name the [Runners](#runner) that deploy to it; each such machine also records, itself, that it accepts the repository and target, and refuses any other deploy ([ADR-0126](docs/adr/0126-give-each-work-unit-its-own-access-and-deploy-where-the-app-lives.md)). What a target runs is the tag and revision of its latest Deploy that left it running one; until its first, it runs nothing Kitman knows. It is neither an [AgentEnvironment](#agentenvironment) nor a [DevelopmentEnvironment](#developmentenvironment), which are where an agent or a project runs.
+A name in a repository for where its [Releases](#release) go, such as `production` or `staging`. Using one needs no setup. A repository may list its targets in order in its settings, which views and promotion read; a [Deploy](#deploy) to a target the list leaves out still works. A target may name the [Runners](#runner) that deploy to it; it then goes only to them, whoever started the Run, one deploy at a time; one that names none deploys on the personal Runner of whoever started it. Each such machine also records, itself, that it accepts the repository and target, and refuses any other deploy ([ADR-0126](docs/adr/0126-give-each-work-unit-its-own-access-and-deploy-where-the-app-lives.md)). What a target runs is the tag and revision of its latest Deploy that left it running one; until its first, it runs nothing Kitman knows. It is neither an [AgentEnvironment](#agentenvironment) nor a [DevelopmentEnvironment](#developmentenvironment), which are where an agent or a project runs.
 
 ## Deploy
 
@@ -980,6 +980,11 @@ Ownership is control-plane state and is separate from Team access and from
 the bound private credential's authority. Work with no Team is reached only by
 a Runner with access to all Teams. Registration input that omits the
 scope registers a `personal` Runner of the person registering.
+
+A Runner may be registered with the role `deploy`. It then takes only deploys
+to a [Deploy Target](#deploy-target) that names it, runs them on its machine
+itself, and needs no Harness, KVM or sandbox. A Runner without a role takes
+any work, and deploys to a target that names it too, in a slot beside its others.
 
 Its owner may attach a `personal` Runner to other Workspaces they are a
 member of. It stays the same Runner, with its Workspace, identity and slots;

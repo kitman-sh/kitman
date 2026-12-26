@@ -95,6 +95,7 @@ import type {
   RunnerCapabilities,
   RunnerSettingsUpdate,
   RunnerProblem,
+  RunnerRole,
   RunnerReplicaCacheHint,
   RunnerReplicaPlacement,
   RunnerReplicaTelemetry,
@@ -273,6 +274,11 @@ export const repoBindings = pgTable(
     runnerPushTokenRefusedAt: timestamp('runner_push_token_refused_at'),
     /** Its Deploy Targets in order, for views and promotion; a Deploy may name any other. */
     deployTargetsJson: jsonb('deploy_targets_json').$type<readonly string[]>().default([]).notNull(),
+    /** The ids of the Runners each Deploy Target names, for those that name any; a removed Runner stays named. */
+    deployTargetRunnersJson: jsonb('deploy_target_runners_json')
+      .$type<Readonly<Record<string, readonly string[]>>>()
+      .default({})
+      .notNull(),
     /** The platform of the Repository Profile last read at the default target branch's head; null until one is. */
     projectPlatform: text('project_platform').$type<ProjectPlatform>(),
     ...timestamps
@@ -1489,6 +1495,8 @@ export const runners = pgTable(
     teamAccessMode: text('team_access_mode'),
     credentialHostId: text('credential_host_id').references(() => agentHosts.id, { onDelete: 'set null' }),
     name: text('name').notNull(),
+    /** What it was registered for; null takes any work. */
+    role: text('role').$type<RunnerRole>(),
     status: text('status').default('active').notNull(),
     problemsJson: jsonb('problems_json').$type<readonly RunnerProblem[]>().default([]).notNull(),
     capabilitiesJson: jsonb('capabilities_json').$type<RunnerCapabilities>().notNull(),
@@ -1525,6 +1533,7 @@ export const runners = pgTable(
         (${table.scopeKind} = 'personal' AND ${table.scopeTeamId} IS NULL AND ${table.ownerUserId} IS NOT NULL AND ${table.teamAccessMode} IS NOT NULL AND ${table.teamAccessMode} IN ('all', 'selected'))
       )`
     ),
+    check('runners_role_check', sql`${table.role} IN ('deploy')`),
     foreignKey({
       name: 'runners_scope_team_workspace_fkey',
       columns: [table.scopeTeamId, table.workspaceId],

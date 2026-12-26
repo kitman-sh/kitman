@@ -173,7 +173,7 @@ import {
   tasks,
   type ProgramStepLaunch
 } from '@kitman/db'
-import { and, asc, desc, eq, exists, gt, inArray, isNotNull, ne, not, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, ne, not, or, sql, type SQL } from 'drizzle-orm'
 import * as Cause from 'effect/Cause'
 import * as Context from 'effect/Context'
 import * as Deferred from 'effect/Deferred'
@@ -1178,6 +1178,7 @@ function toRunner(row: RunnerRow, teamGrantIds: readonly string[] = [], view: Ru
     teamGrantIds: [...teamGrantIds],
     ...(row.credentialHostId === null ? undefined : { credentialHostId: row.credentialHostId }),
     name: row.name,
+    ...(row.role === null ? undefined : { role: row.role }),
     status: row.status === 'disabled' ? 'disabled' : 'active',
     state: runnerState({ ...heartbeat, problems: row.problemsJson }, view.now),
     credentialStatus: view.credentialStatus,
@@ -3271,6 +3272,7 @@ export const RunnerServiceLive = Layer.effect(
               and(
                 eq(runners.scopeKind, 'personal'),
                 eq(runners.ownerUserId, ownerUserId),
+                isNull(runners.role),
                 or(eq(runners.workspaceId, team.workspaceId), attachedToWorkspace(db, team.workspaceId))
               )
             )
@@ -3325,6 +3327,7 @@ export const RunnerServiceLive = Layer.effect(
                   ...runnerScopeColumns(ownership),
                   credentialHostId: identity.hostId,
                   name: input.name,
+                  role: input.role ?? null,
                   status: 'active',
                   capabilitiesJson: capabilities,
                   labels: input.labels ?? [],
@@ -4858,6 +4861,7 @@ export const RunnerServiceLive = Layer.effect(
           } = yield* claimantOf(runnerRow, input.teamId)
 
           const resolveOnly = input.resolveOnly === true
+          const deployOnly = input.deployOnly === true
           const resolves = resolveOnly ? canResolve : slotsResolve
 
           if (programs !== undefined) {
@@ -4870,6 +4874,7 @@ export const RunnerServiceLive = Layer.effect(
               idempotencyKey: input.idempotencyKey,
               ...(heldOnly ? { heldOnly: true } : undefined),
               ...(resolveOnly ? { resolveOnly } : undefined),
+              ...(deployOnly ? { deployOnly } : undefined),
               ...(input.leaseDurationSeconds === undefined
                 ? undefined
                 : { leaseDurationSeconds: input.leaseDurationSeconds })
@@ -4980,7 +4985,7 @@ export const RunnerServiceLive = Layer.effect(
 
               if (heldMeanwhile !== undefined) return { workUnit: heldMeanwhile }
 
-              if (!resolveOnly && (yield* programs.replicaFull(input.runnerReplicaId, input.pool)))
+              if (!resolveOnly && !deployOnly && (yield* programs.replicaFull(input.runnerReplicaId, input.pool)))
                 return { replicaFull: true as const }
             }
           }

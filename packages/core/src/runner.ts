@@ -445,8 +445,13 @@ export const RunnerCapabilities = Schema.Struct({
   resolve: Schema.optionalKey(Schema.Boolean),
   /** It claims `resolveRevisions` Steps beside its slots, so its slots' claims are offered none. */
   resolveBesideSlots: Schema.optionalKey(Schema.Boolean),
-  /** It looks for a repository's `deploy` command for a tag, and runs it when it is the Run owner's personal Runner. */
+  /**
+   * It looks for a repository's `deploy` command for a tag, and runs it when the Deploy Target names it, or when it is the
+   * Run owner's personal Runner and the target names none.
+   */
   deploy: Schema.optionalKey(Schema.Boolean),
+  /** It claims deploys to targets that name it in a slot of their own; a Runner without it is offered none. */
+  deployBesideSlots: Schema.optionalKey(Schema.Boolean),
   /** It reads a repository's tags and their ancestry for a verification's versions; a Runner without it is offered none. */
   versions: Schema.optionalKey(Schema.Boolean),
   /** It reads two revisions' histories for a verification's compare; a Runner without it is offered none. */
@@ -780,6 +785,11 @@ export const RunnerUpdateDrain = Schema.Struct({
   othersWaitingFor: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)))
 })
 
+/** What a Runner is registered for, when not any work: `deploy` takes only deploys to targets that name it. */
+export const RunnerRole = Schema.Literals(['deploy'])
+
+export type RunnerRole = typeof RunnerRole.Type
+
 export const Runner = Schema.Struct({
   id: Id,
   workspaceId: Id,
@@ -788,6 +798,8 @@ export const Runner = Schema.Struct({
   teamGrantIds: Schema.Array(Id),
   credentialHostId: Schema.optionalKey(Id),
   name: Schema.String.check(Schema.isMinLength(1)),
+  /** Absent for a Runner that takes any work. */
+  role: Schema.optionalKey(RunnerRole),
   status: RunnerStatus,
   state: RunnerState,
   credentialStatus: RunnerCredentialStatus,
@@ -1107,6 +1119,7 @@ export const RunnerCreate = Schema.Struct({
   name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(160)),
   ownership: Schema.optionalKey(RunnerOwnership),
   teamId: Schema.optionalKey(Id),
+  role: Schema.optionalKey(RunnerRole),
   capabilities: Schema.optionalKey(RunnerCapabilities),
   labels: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMinLength(1))).check(Schema.isMaxLength(50)))
 })

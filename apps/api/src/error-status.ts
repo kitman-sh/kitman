@@ -186,7 +186,10 @@ const ApplicationBadRequestCodes = new Set([
   'loop_input_invalid',
   'loop_capability_missing',
   'when_clause_off',
-  'question_addressee_refused'
+  'question_addressee_refused',
+  'deploy_runner_unknown',
+  'deploy_runner_out_of_reach',
+  'deploy_runner_personal'
 ])
 
 const ApplicationNotFoundCodes = new Set([

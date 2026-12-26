@@ -290,9 +290,17 @@ Under **Settings → Delivery and releases**, list a repository's Deploy Targets
 
 From a terminal, `kitman deploy-target list <repository>` shows them with what each runs, `kitman deploy-target set <repository> <target>...` sets the list (`none` clears it), and `kitman deploy-target history [<repository> [<target>]]` lists the deploys newest first. Code Mode's `deployTargets.get`, `deployTargets.set` and `deploys.list` do the same. A repository you may not see is left out.
 
+A deploy runs on the personal Runner of whoever started its Run, unless its target names the Runners that deploy to it. A Workspace owner or admin names them with `kitman release targets <repository> <target> --runners <runner>,<runner>`, or `deployTargets.setRunners` in Code Mode, and `--runners none` clears them. Then:
+
+- The deploy goes only to those Runners, whoever started the Run. Each must be a Runner of the Workspace that serves the repository, and gets no more deploys once it stops serving it. Someone else's personal Runner can be named only if its role is `deploy`.
+- Each runs it in a slot of its own, so it does not wait for the Runner's other work. A target, and a Runner, runs one such deploy at a time.
+- While none of them is online, the deploy waits and the Workspace's owners and admins get a notification that names them. One who may not read the Run is told only the target and its Runners.
+
+A machine that should only deploy is registered with `kitman runner register <name> --backend herdr --role deploy`. It takes no agent Steps, checks or Loop programs, needs no coding agent or virtualization, and runs the deploy command on the machine itself, outside any sandbox.
+
 ### The Deploy Targets page
 
-A repository's Releases page links to its **Deploy Targets**, which shows each target in the repository's order, then any other a deploy named. Each says which Release it runs and since when. Below that are the Releases published since that one which have not reached it, newest first, each with its ChangeRequests and Tasks and what became of its latest deploy there, such as a failure. A target that runs nothing Kitman knows lists every Release. Only the newest 20 are shown, and the page says when there are more. Then come the target's deploys, newest first: each deploy, failure and rollback, with a link to the Run that recorded it.
+A repository's Releases page links to its **Deploy Targets**, which shows each target in the repository's order, then any other with a deploy or Runners. Each says which Release it runs and since when. Below that are the Releases published since that one which have not reached it, newest first, each with its ChangeRequests and Tasks and what became of its latest deploy there, such as a failure. A target that runs nothing Kitman knows lists every Release. Only the newest 20 are shown, and the page says when there are more. Then come the target's deploys, newest first: each deploy, failure and rollback, with a link to the Run that recorded it.
 
 **Deploy** on a waiting Release starts the Deploy Loop (`deploy`) for that tag and that target alone, never promoting through the targets before it, once you confirm, in the repository's Team, and is offered only where that Team has the Loop. The Loop's guard still asks before it takes away work the target runs that the tag lacks.
 

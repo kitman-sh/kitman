@@ -3326,6 +3326,154 @@ const fakeRootDocker = () => {
   }
 }
 
+describe('kitman runner start for a Runner with the role deploy', () => {
+  const deployRunner = () =>
+    fakeKitman(route =>
+      route === 'POST /v1/runners/runner-1/heartbeat'
+        ? Response.json({
+            ...personalRunner,
+            ownership: { kind: 'workspace', teamAccess: 'all' },
+            role: 'deploy',
+            settings: { ...defaultSettings, sandbox: 'vm' }
+          })
+        : undefined
+    )
+
+  it.effect('looks only for deploys, on a machine with no sandbox, Harness, KVM or herdr-core', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* storeRunnerCredential
+        const kitman = deployRunner()
+        const rpc = yield* fakeRunnerRpc(undefined)
+        const claims: Parameters<RunnerRpcClient['claim']>[0][] = []
+
+        const open: (typeof OpenRunnerRpc)['Service'] = () =>
+          Effect.map(rpc.open(), client => ({
+            ...client,
+            claim: input =>
+              Effect.as(
+                Effect.sync(() => claims.push(input)),
+                {}
+              )
+          }))
+
+        const untouched = (what: string) => Effect.die(new Error(`a deploy Runner used ${what}`))
+
+        const runner = yield* Effect.forkChild(
+          start(kitman.fetch, open, () => Effect.succeed(false)).pipe(
+            Effect.provideService(UpdateHerdrCore, () => untouched('herdr-core')),
+            Effect.provideService(OpenRunnerEngine, () => untouched('the Engine'))
+          )
+        )
+
+        for (let seconds = 0; seconds < 90; seconds += 1) {
+          yield* settle
+          yield* TestClock.adjust('1 second')
+        }
+
+        yield* Fiber.interrupt(runner)
+
+        expect(claims.length).toBeGreaterThan(0)
+        expect(claims.every(claim => claim.deployOnly === true && claim.capacitySlot === 'deploy-1')).toBe(true)
+        const beats = kitman.calls.filter(call => call.route === 'POST /v1/runners/runner-1/heartbeat').slice(1)
+        expect(beats.length).toBeGreaterThan(1)
+
+        for (const beat of beats)
+          expect(beat.body).toMatchObject({
+            problems: [],
+            capabilities: { harnesses: [], deploy: true, command: true, deployBesideSlots: true }
+          })
+      })
+    )
+  )
+
+  it.live('takes the deploys of macOS projects on a Mac with neither srt nor a Harness', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* storeRunnerCredential
+        const { platform } = process
+        const setPlatform = (value: string) => Effect.sync(() => Object.defineProperty(process, 'platform', { value }))
+        yield* Effect.acquireRelease(setPlatform('darwin'), () => setPlatform(platform))
+        const kitman = deployRunner()
+
+        yield* failureMessage(start(kitman.fetch, undefined, () => Effect.succeed(false)))
+
+        expect(
+          kitman.calls.filter(call => call.route === 'POST /v1/runners/runner-1/heartbeat')[1]?.body
+        ).toMatchObject({
+          capabilities: { harnesses: [], projectPlatforms: ['macos', 'linux'] }
+        })
+      })
+    )
+  )
+
+  it.live('runs the deploy on its host, though it is shared and has no sandbox', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* storeRunnerCredential
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+        const seed = `${home}/seed`
+        const origin = `${home}/origin.git`
+
+        const git = (...args: string[]) =>
+          spawner.string(
+            ChildProcess.make('git', ['-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', ...args])
+          )
+
+        yield* makeDir(seed)
+        yield* makeDir(`${seed}/.kitman`)
+        yield* writeText(`${seed}/.kitman/deploy`, `#!/bin/sh\necho "$1" > "${home}/deployed"\n`, { mode: 0o755 })
+        yield* writeText(
+          `${seed}/kitman.config.ts`,
+          "import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository({ commands: { deploy: '.kitman/deploy' } })\n"
+        )
+        yield* git('init', '-b', 'main', seed)
+        yield* git('-C', seed, 'add', '--all')
+        yield* git('-C', seed, 'commit', '-m', 'main')
+        yield* git('-C', seed, 'tag', 'v2')
+        yield* git('clone', '--bare', seed, origin)
+
+        const deploy: VerificationWorkUnit = {
+          ...verification('deploy', 'deploy-1'),
+          resourceClass: 'exclusive',
+          repoBinding: {
+            id: 'repo-1',
+            provider: 'github',
+            host: 'github.com',
+            owner: 'acme',
+            name: 'platform',
+            repositoryUrl: origin,
+            defaultTargetBranch: 'main'
+          },
+          revision: 'origin/main',
+          checks: [],
+          deploy: { tag: 'v2', runsScript: true }
+        }
+
+        const rpc = yield* fakeRunnerRpc(undefined)
+        let offered = false
+
+        const open: (typeof OpenRunnerRpc)['Service'] = () =>
+          Effect.map(rpc.open(), client => ({
+            ...client,
+            claim: () =>
+              Effect.suspend(() => {
+                if (offered) return Effect.never
+                offered = true
+
+                return Effect.succeed({ workUnit: deploy })
+              })
+          }))
+
+        yield* Effect.forkChild(start(deployRunner().fetch, open, () => Effect.succeed(false)))
+
+        expect((yield* rpc.completed).outcome).toMatchObject({ evidence: { deployed: { status: 'deployed' } } })
+        expect((yield* readText(`${home}/deployed`)).trim()).toBe('v2')
+      })
+    )
+  )
+})
+
 describe('kitman runner start under host CPU pressure', () => {
   it.effect('claims resolveRevisions Steps beside its slots while other processes contend for the host CPU', () =>
     cliTest(() =>
@@ -3361,6 +3509,7 @@ describe('kitman runner start under host CPU pressure', () => {
         expect(resolving()).toMatchObject([{ capacitySlot: 'resolve-1' }])
         expect(claims.flatMap(claim => (claim.resolveOnly === true ? [] : [claim.capacitySlot])).toSorted()).toEqual([
           'compute-1',
+          'deploy-1',
           'io-1'
         ])
       })

@@ -37,6 +37,7 @@ const row = (overrides: Partial<typeof repoBindings.$inferSelect> = {}): typeof 
   runnerFetchTokenRefusedAt: null,
   runnerPushTokenRefusedAt: null,
   deployTargetsJson: [],
+  deployTargetRunnersJson: {},
   projectPlatform: null,
   createdAt: toDate(0),
   updatedAt: toDate(0),

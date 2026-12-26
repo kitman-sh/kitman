@@ -116,6 +116,14 @@ export const recordOverdueWork = ProgramRunStore.use(programs => programs.record
   logDefect('overdue_record_failed')
 )
 
+/** The Workspace's admins hear within about this long that no Runner a waiting deploy's target names is online. */
+export const waitingDeployNoticeIntervalMs = 10_000
+
+export const noticeWaitingDeploys = ProgramRunStore.use(programs => programs.noticeWaitingDeploys()).pipe(
+  Effect.catch(error => Effect.logWarning('waiting_deploy_notice_failed', error.message)),
+  logDefect('waiting_deploy_notice_failed')
+)
+
 /** Merges waiting under a `drain` release trigger release within about this long of their line going quiet. */
 export const releaseDrainIntervalMs = 5_000
 
@@ -376,6 +384,9 @@ export function runWorker<Error>(
         Effect.forever(Effect.andThen(fireProgramClocks, Effect.sleep(programClockPollIntervalMs)))
       )
       yield* Effect.forkScoped(Effect.forever(Effect.andThen(recordOverdueWork, Effect.sleep(overdueRecordIntervalMs))))
+      yield* Effect.forkScoped(
+        Effect.forever(Effect.andThen(noticeWaitingDeploys, Effect.sleep(waitingDeployNoticeIntervalMs)))
+      )
       yield* Effect.forkScoped(
         Effect.forever(Effect.andThen(startDrainedReleases, Effect.sleep(releaseDrainIntervalMs)))
       )
