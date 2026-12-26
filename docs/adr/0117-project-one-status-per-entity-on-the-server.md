@@ -6,7 +6,7 @@
 
 ## Context
 
-ADR-0072 made the server compute one display state per Run, so the Inbox, lists and the Run page agree on it. Everything around it is still computed by each component. The 2026-12-19 UX audit found the results disagreeing: the Inbox said _mk-desktop needs attention_ while the Runners page and the sidebar said _Online_ and _All Runners online_; a _Running_ Run's subtitle said "#9 in the queue"; a _Succeeded_ Run showed "1 failed"; a red failure icon sat beside _Shepherd finished_. Each surface had its own words, its own reason and its own idea of what a person can do about it. The Decision Inbox will show the status of the work a decision holds, and must not become one more place that computes it.
+ADR-0072 made the server compute one display state per Run, so the Inbox, lists and the Run page agree on it. Everything around it is still computed by each component. The 2026-12-19 UX audit found the results disagreeing: the Inbox said _build-box needs attention_ while the Runners page and the sidebar said _Online_ and _All Runners online_; a _Running_ Run's subtitle said "#9 in the queue"; a _Succeeded_ Run showed "1 failed"; a red failure icon sat beside _Shepherd finished_. Each surface had its own words, its own reason and its own idea of what a person can do about it. The Decision Inbox will show the status of the work a decision holds, and must not become one more place that computes it.
 
 ## Decision
 

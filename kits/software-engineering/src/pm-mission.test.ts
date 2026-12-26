@@ -864,12 +864,12 @@ describe('pm-mission and the Events it only reads', () => {
     expect(workActionsOf(ran.journal.activities)).toEqual([])
   })
 
-  it('still journals an action it takes, with its reason', async () => {
+  it('still journals an action it takes, with the fact of it', async () => {
     const ran = await run({ recordedEvents: [buildFailed(), completed()] })
 
-    expect(
-      workActionsOf(ran.journal.activities).map(({ entry }) => ({ kind: entry.kind, reason: entry.reason }))
-    ).toEqual([{ kind: 'retried', reason: 'Retried once after AgentBackendRefusal in implement' }])
+    expect(workActionsOf(ran.journal.activities).map(({ entry }) => entry.fact)).toEqual([
+      { kind: 'retried', ...failedRun('build-1', 'implement', 'AgentBackendRefusal'), cause: { kind: 'failed' } }
+    ])
   })
 })
 
@@ -1135,30 +1135,40 @@ describe('pm-mission and a partial Build', () => {
   })
 
   describe('of a Review', () => {
-    const reviewPartial = () =>
-      buildPartial({ runId: 'review-1', loop: 'review', reason: 'Its Judge Steps failed on their harness' })
+    const summary = 'Its Judge Steps failed on their harness'
+
+    const reviewPartial = () => buildPartial({ runId: 'review-1', loop: 'review', reason: summary })
 
     it.each([
-      ['Done', 'task_done', 'its Task is Done'],
-      ['canceled', 'task_canceled', 'its Task is canceled']
-    ])('asks nothing and never moves its Task once that is %s, and records why', async (_state, why, words) => {
-      const ran = await run({
-        recordedEvents: [reviewPartial(), completed()],
-        hostSteps: { 'standing_partial:review-1:1': { needed: false, why } }
-      })
+      ['Done', 'task_done', 'task-done'],
+      ['canceled', 'task_canceled', 'task-canceled']
+    ] as const)(
+      'asks nothing and never moves its Task once that is %s, and records why',
+      async (_state, why, cause) => {
+        const ran = await run({
+          recordedEvents: [reviewPartial(), completed()],
+          hostSteps: { 'standing_partial:review-1:1': { needed: false, why } }
+        })
 
-      expect(Exit.isSuccess(ran.result)).toBe(true)
-      expect(ran.openedQuestions).toEqual([])
-      expect(pmActions(ran)).toEqual([])
-      expect(ran.hostRequests.filter(({ kind }) => kind === 'park_task')).toEqual([])
-      expect(actions(ran.journal.activities)).toEqual([
-        {
-          kind: 'not_needed',
-          subject: { type: 'run', id: 'review-1' },
-          reason: `Nothing to do: ${words}: Its Judge Steps failed on their harness`
-        }
-      ])
-    })
+        expect(Exit.isSuccess(ran.result)).toBe(true)
+        expect(ran.openedQuestions).toEqual([])
+        expect(pmActions(ran)).toEqual([])
+        expect(ran.hostRequests.filter(({ kind }) => kind === 'park_task')).toEqual([])
+        expect(actions(ran.journal.activities)).toEqual([
+          {
+            kind: 'not_needed',
+            subject: { type: 'run', id: 'review-1' },
+            fact: {
+              kind: 'not_needed',
+              runId: 'review-1',
+              taskId: 'task-1',
+              ended: { kind: 'partial', summary },
+              cause: { kind: cause }
+            }
+          }
+        ])
+      }
+    )
 
     it.each([
       [{ needed: true }],
@@ -2420,11 +2430,8 @@ describe("pm-mission and a person's answer to its own Question", () => {
 
       expect(retries(ran)).toEqual([])
       expect(ran.steps.filter(step => ['start_run', 'park_task'].includes(step.kind))).toEqual([])
-      expect(onTheAnswer(ran)).toEqual([
-        expect.objectContaining({
-          kind: 'finding',
-          reason: expect.stringContaining('Not carried out: its Task is Done, so it needs nothing')
-        })
+      expect(onTheAnswer(ran)).toMatchObject([
+        { kind: 'finding', fact: { outcome: 'not-carried-out', settled: { kind: 'task-done' } } }
       ])
       expect(ran.openedQuestions).toHaveLength(1)
     }

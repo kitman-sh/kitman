@@ -55,7 +55,7 @@ const seededWorkspace = Effect.gen(function* () {
         app.handle(
           new Request(`${baseUrl}/v1/events`, {
             method: 'POST',
-            headers: { 'content-type': 'application/json', 'idempotency-key': id, cookie },
+            headers: { 'content-type': 'application/json', 'idempotency-key': id, origin: baseUrl, cookie },
             body: encodeJsonStringSync({
               event: {
                 contractVersion: 'run.v1',

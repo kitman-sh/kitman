@@ -563,7 +563,7 @@ contract('Runner Problems on real PostgreSQL', () => {
       expect(yield* runnerProblemNotifications(laptop)).toEqual([
         {
           recipient: ada,
-          payload: { runnerName: 'mk-desktop', problem: sandboxMissing.message, fix: sandboxMissing.fix }
+          payload: { runnerName: 'build-box', problem: sandboxMissing.message, fix: sandboxMissing.fix }
         }
       ])
     })

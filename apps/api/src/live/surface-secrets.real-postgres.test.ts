@@ -13,6 +13,7 @@ import {
   stepSurfaces,
   type AgentStepRun
 } from '@kitman/agent-runtime'
+import { settleCheckout } from '@kitman/agent-runtime/checkout-git'
 import { readSurfaces } from '@kitman/agent-runtime/repository-profile'
 import { surfaceRepository } from '@kitman/agent-runtime/surface.test-support'
 import {
@@ -193,6 +194,7 @@ const forgeRepository = (secrets: readonly string[], prepare: string) =>
     const origin = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-secrets-origin-' })
 
     yield* git(seed, 'init', '--quiet', '--initial-branch', 'main')
+    yield* settleCheckout(seed)
     yield* surfaceRepository(seed, profile(secrets), { 'serve.ts': serve, 'shoot.ts': shoot, 'prepare.sh': prepare })
     yield* git(seed, 'add', '--all', '--force')
     yield* git(seed, 'commit', '--quiet', '-m', 'base')
