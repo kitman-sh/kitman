@@ -9,7 +9,13 @@ export function useAuthBoundary() {
   const resolvedContext = useResolvedKitmanContext()
   const identity = useState<AuthIdentity | null>('kitman:auth-identity', () => null)
   const cleared = useState('kitman:auth-boundary-cleared', () => false)
-  const workspaceCookie = useCookie<string | null>(workspaceCookieName, { default: () => null, sameSite: 'lax' })
+  const isHttps = useRequestURL().protocol === 'https:'
+
+  const workspaceCookie = useCookie<string | null>(workspaceCookieName, {
+    default: () => null,
+    sameSite: 'lax',
+    secure: isHttps
+  })
 
   function clear() {
     if (import.meta.client && !cleared.value) {

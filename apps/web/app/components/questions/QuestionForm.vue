@@ -1,9 +1,19 @@
 <script setup lang="ts">
+import { isWorkspaceAdmin } from '~~/shared/types/settings'
 import { keyAnswer, moveSelection, type QuestionView } from '~/utils/questionnaire'
 
 const props = defineProps<{ readonly view: QuestionView; readonly pending?: boolean; readonly autofocus?: boolean }>()
 
 const emit = defineEmits<{ answer: [value: string] }>()
+
+const deployed = props.view.deploy
+
+const session = deployed === undefined ? undefined : useAuthSessionQuery(computed(() => deployed.workspaceId))
+
+const mayAnswer = computed(() => session === undefined || isWorkspaceAdmin(session.data.value))
+
+/** The Question with only the answers this person may give. */
+const asked = computed((): QuestionView => (mayAnswer.value ? props.view : { ...props.view, options: [], freeText: false }))
 
 const selected = ref(props.view.preselected)
 
@@ -47,7 +57,7 @@ const onKey = (event: KeyboardEvent) => {
   if (target !== root.value && !(target instanceof HTMLElement && target.matches('[data-question-option]'))) return
 
   if (event.key === 'ArrowDown' || event.key === 'ArrowRight' || event.key === 'ArrowUp' || event.key === 'ArrowLeft') {
-    const next = moveSelection(props.view, selected.value, event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : -1)
+    const next = moveSelection(asked.value, selected.value, event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : -1)
 
     if (next === undefined) return
     event.preventDefault()
@@ -57,18 +67,18 @@ const onKey = (event: KeyboardEvent) => {
     return
   }
 
-  const value = keyAnswer(props.view, event.key, selected.value)
+  const value = keyAnswer(asked.value, event.key, selected.value)
 
   // Enter on a focused card with nothing picked does nothing, rather than clicking that card.
   if (event.key === 'Enter') event.preventDefault()
 
   if (value === undefined) return
   event.preventDefault()
-  selected.value = props.view.options.some(option => option.label === value) ? value : selected.value
+  selected.value = asked.value.options.some(option => option.label === value) ? value : selected.value
   answer(value)
 }
 
-const optionCount = computed(() => props.view.options.filter(option => option.key !== undefined).length)
+const optionCount = computed(() => asked.value.options.filter(option => option.key !== undefined).length)
 
 const hint = computed(() => {
   const keys = optionCount.value === 0 ? [] : [optionCount.value === 1 ? '1 answers' : `1–${optionCount.value} answer`]
@@ -79,18 +89,23 @@ const hint = computed(() => {
 
 <template>
   <div ref="root" class="kitman-question" @keydown="onKey">
-    <QuestionsPromptMarkdown :text="view.prompt" class="kitman-question-prompt" />
+    <QuestionsDeployApproval v-if="view.deploy" :deploy="view.deploy.files" />
+    <QuestionsPromptMarkdown v-else :text="view.prompt" class="kitman-question-prompt" />
     <QuestionsSplitProposal v-if="view.split" :split="view.split" />
     <p v-if="view.pm" data-question-pm class="text-sm text-muted">
       {{ view.pm.kind }}, asked by <NuxtLink :to="`/runs/${view.pm.askedByRunId}`" class="underline">its PM</NuxtLink>.
     </p>
-    <p v-if="view.humanOnly" data-question-human-only class="text-sm text-muted">
+    <p v-if="view.pmHandedToPerson" data-question-pm-handoff class="text-sm text-muted">
+      {{ view.pmHandedToPerson }}
+    </p>
+    <p v-if="!mayAnswer" data-question-read-only class="text-sm text-muted">Only an owner or admin of the Workspace may answer this.</p>
+    <p v-else-if="view.humanOnly" data-question-human-only class="text-sm text-muted">
       Only a person may answer this<template v-if="view.refusedOperation">: Kitman refused the agent {{ view.refusedOperation }}</template>.
     </p>
 
-    <div v-if="view.options.length" role="radiogroup" aria-label="Answers" class="kitman-question-options">
+    <div v-if="asked.options.length" role="radiogroup" aria-label="Answers" class="kitman-question-options">
       <CommonShortcutTip
-        v-for="(option, index) in view.options"
+        v-for="(option, index) in asked.options"
         :key="option.label"
         :text="option.key === undefined ? '' : 'Choose this answer'"
         :keys="option.key === undefined ? [] : [String(option.key)]"
@@ -109,7 +124,7 @@ const hint = computed(() => {
           <span class="kitman-question-option-copy">
             <span class="kitman-question-option-label">
               {{ option.label }}
-              <UBadge v-if="option.recommended" label="Recommended" color="primary" variant="subtle" size="sm" icon="i-lucide-sparkles" />
+              <span v-if="option.recommended" class="kitman-pick">Recommended</span>
             </span>
             <span v-if="option.description" class="kitman-question-option-description">{{ option.description }}</span>
             <span v-if="option.recommended && view.reason" class="kitman-question-option-reason">{{ view.reason }}</span>
@@ -127,7 +142,7 @@ const hint = computed(() => {
     </div>
     <p v-else-if="view.informationOnly && view.reason" class="text-sm text-muted">No recommendation: {{ view.reason }}</p>
 
-    <form v-if="view.freeText" class="kitman-question-words" @submit.prevent="answer(words)">
+    <form v-if="asked.freeText" class="kitman-question-words" @submit.prevent="answer(words)">
       <p v-if="view.accepts" :id="`question-accepts-${view.id}`" class="w-full text-sm text-muted">Answer in JSON: {{ view.accepts }}</p>
       <label :for="`question-words-${view.id}`" class="sr-only">{{ view.accepts ? 'Answer in JSON' : 'Answer in your own words' }}</label>
       <UTextarea
@@ -137,14 +152,14 @@ const hint = computed(() => {
         autoresize
         class="min-w-0 flex-1"
         :aria-describedby="view.accepts ? `question-accepts-${view.id}` : undefined"
-        :placeholder="view.accepts ? 'Your answer, in JSON' : view.options.length ? 'Or answer in your own words' : 'Your answer'"
+        :placeholder="view.accepts ? 'Your answer, in JSON' : asked.options.length ? 'Or answer in your own words' : 'Your answer'"
         @keydown.enter.ctrl.prevent="answer(words)"
         @keydown.enter.meta.prevent="answer(words)"
       />
-      <UButton type="submit" label="Answer" :variant="view.options.length ? 'soft' : variant" :loading="pending" :disabled="pending || !words.trim()" :title="!words.trim() ? 'Write your answer first' : undefined" />
+      <UButton type="submit" label="Answer" :variant="asked.options.length ? 'soft' : variant" :loading="pending" :disabled="pending || !words.trim()" :title="!words.trim() ? 'Write your answer first' : undefined" />
     </form>
 
-    <div v-if="view.options.length" class="kitman-question-submit">
+    <div v-if="asked.options.length" class="kitman-question-submit">
       <UButton
         :label="selected === undefined ? 'Pick an answer' : `Answer “${selected}”`"
         icon="i-lucide-check"

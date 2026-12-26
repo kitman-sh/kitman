@@ -1,7 +1,7 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
+import { Compression } from '@kitman/core/compression'
 import * as Effect from 'effect/Effect'
-import { gunzipSync, gzipSync } from 'node:zlib'
 import { fakeNpmRegistry } from './fake-npm-registry.test-support'
 
 const kit = {
@@ -26,14 +26,18 @@ const header = (size: string) => {
   return block
 }
 
-const withEntry = (tarball: Uint8Array, size: string) => {
-  const tar = gunzipSync(tarball)
-  let end = tar.length
+const withEntry = (tarball: Uint8Array, size: string) =>
+  Effect.gen(function* () {
+    const compression = yield* Compression
+    const tar = yield* compression.gzip.decompress(tarball)
+    let end = tar.length
 
-  while (end >= 512 && tar.subarray(end - 512, end).every(byte => byte === 0)) end -= 512
+    while (end >= 512 && tar.subarray(end - 512, end).every(byte => byte === 0)) end -= 512
 
-  return new Uint8Array(gzipSync(new Uint8Array([...tar.subarray(0, end), ...header(size), ...new Uint8Array(512)])))
-}
+    return yield* compression.gzip.compress(
+      new Uint8Array([...tar.subarray(0, end), ...header(size), ...new Uint8Array(512)])
+    )
+  }).pipe(Effect.provide(Compression.layer))
 
 describe('npm Kit tarballs', () => {
   it.live.each([
@@ -48,8 +52,8 @@ describe('npm Kit tarballs', () => {
         yield* npm.publish({ ...kit, name: '@fixture/valid' })
         const valid = yield* npm.tarball('@fixture/valid', '1.0.0')
 
-        yield* npm.publishTarball('@fixture/sound', '1.0.0', withEntry(valid, '1'))
-        yield* npm.publishTarball('@fixture/bad-tar', '1.0.0', withEntry(valid, size))
+        yield* npm.publishTarball('@fixture/sound', '1.0.0', yield* withEntry(valid, '1'))
+        yield* npm.publishTarball('@fixture/bad-tar', '1.0.0', yield* withEntry(valid, size))
 
         expect((yield* npm.registry.kit('@fixture/sound', '1.0.0')).version).toBe('1.0.0')
         expect(yield* Effect.flip(npm.registry.kit('@fixture/bad-tar', '1.0.0'))).toMatchObject({ kind: 'not_a_kit' })

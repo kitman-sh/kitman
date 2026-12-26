@@ -161,7 +161,7 @@ contract('mission Proposals on PostgreSQL', () => {
         const proposalService = yield* ProposalService
 
         const proposal = yield* proposalService.proposeMission(person(member), visionId, diff)
-        yield* proposalService.approve(person(owner), proposal.id)
+        yield* proposalService.approve(person(owner), proposal.id, { revisionId: yield* latestRevisionId(proposal.id) })
         const revisionId = yield* latestRevisionId(proposal.id)
         const applied = yield* proposalService.apply(person(owner), proposal.id, { revisionId })
 
@@ -210,7 +210,7 @@ contract('mission Proposals on PostgreSQL', () => {
           renderedDiff: { format: 'summary', title: diff.name, summary: diff.promise, sections: [], refs: [] },
           riskSummary: { level: 'medium', summary: 'Creates a Mission.', reasons: [] }
         })
-        yield* proposalService.approve(person(owner), proposal.id)
+        yield* proposalService.approve(person(owner), proposal.id, { revisionId: yield* latestRevisionId(proposal.id) })
 
         const applied = yield* proposalService.apply(person(owner), proposal.id, {
           revisionId: yield* latestRevisionId(proposal.id)
@@ -238,7 +238,7 @@ contract('mission Proposals on PostgreSQL', () => {
         const proposalService = yield* ProposalService
 
         const proposal = yield* proposalService.proposeMission(person(member), visionId, diff)
-        yield* proposalService.approve(person(admin), proposal.id)
+        yield* proposalService.approve(person(admin), proposal.id, { revisionId: yield* latestRevisionId(proposal.id) })
         const revisionId = yield* latestRevisionId(proposal.id)
 
         const [first, second] = yield* Effect.all(
@@ -267,7 +267,7 @@ contract('mission Proposals on PostgreSQL', () => {
         const proposalService = yield* ProposalService
 
         const proposal = yield* proposalService.proposeMission(person(member), visionId, diff)
-        yield* proposalService.approve(person(owner), proposal.id)
+        yield* proposalService.approve(person(owner), proposal.id, { revisionId: yield* latestRevisionId(proposal.id) })
         const revisionId = yield* latestRevisionId(proposal.id)
 
         yield* proposalService.applyMission(person(admin), proposal.id, { revisionId })
@@ -344,11 +344,13 @@ contract('mission Proposals on PostgreSQL', () => {
         const proposal = yield* proposalService.proposeMission(person(member), visionId, diff)
 
         for (const actor of [agent, delegated, person(member)])
-          expect((yield* Effect.flip(proposalService.approve(actor, proposal.id))).message).toMatch(
-            /Only a person|owner or a Workspace admin/
-          )
+          expect(
+            (yield* Effect.flip(
+              proposalService.approve(actor, proposal.id, { revisionId: yield* latestRevisionId(proposal.id) })
+            )).message
+          ).toMatch(/Only a person|owner or a Workspace admin/)
 
-        yield* proposalService.approve(person(owner), proposal.id)
+        yield* proposalService.approve(person(owner), proposal.id, { revisionId: yield* latestRevisionId(proposal.id) })
         const revisionId = yield* latestRevisionId(proposal.id)
 
         for (const actor of [delegated, person(member)])
@@ -384,7 +386,9 @@ contract('mission Proposals on PostgreSQL', () => {
 
         expect(proposal.status).toBe('proposed')
         expect(proposal.approvalPolicy.mode).toBe('require_workspace_owner_or_admin')
-        yield* Effect.flip(proposalService.approve(person(member), proposal.id))
+        yield* Effect.flip(
+          proposalService.approve(person(member), proposal.id, { revisionId: yield* latestRevisionId(proposal.id) })
+        )
         expect((yield* proposalService.get(proposal.id)).proposal.status).toBe('proposed')
         expect(yield* missionsOf(proposal.id)).toHaveLength(0)
       })
@@ -406,6 +410,75 @@ contract('mission Proposals on PostgreSQL', () => {
         expect((yield* proposalService.listForVision(person(owner), visionId)).items).toHaveLength(0)
       })
     )
+  )
+
+  it.live(
+    'revises an open mission Proposal for its Vision as its next revision, and finds none under another Vision',
+    () =>
+      run(
+        Effect.gen(function* () {
+          const { member, visionId, diff } = yield* workspace()
+          const other = yield* workspace()
+          const proposalService = yield* ProposalService
+
+          const proposal = yield* proposalService.proposeMission(person(member), visionId, diff)
+          const revised = { ...diff, promise: 'Every new bug is triaged within an hour.', rank: 2 }
+
+          const revision = yield* proposalService.reviseMission(person(member), visionId, proposal.id, revised)
+
+          expect(revision).toMatchObject({ proposalId: proposal.id, revisionNumber: 2 })
+          expect(revision.payload.mission).toEqual(revised)
+          expect((yield* proposalService.get(proposal.id)).proposal).toMatchObject({
+            status: 'in_review',
+            title: revised.name,
+            summary: revised.promise
+          })
+
+          const elsewhere = yield* Effect.flip(
+            proposalService.reviseMission(person(other.member), other.visionId, proposal.id, other.diff)
+          )
+
+          expect(elsewhere.message).toBe('Proposal not found')
+        })
+      )
+  )
+
+  it.live(
+    'decides a mission Proposal only on the revision its decider reviewed, refusing one a newer revision replaced',
+    () =>
+      run(
+        Effect.gen(function* () {
+          const { member, owner, visionId, diff } = yield* workspace()
+          const proposalService = yield* ProposalService
+
+          const proposal = yield* proposalService.proposeMission(person(member), visionId, diff)
+          const reviewed = yield* latestRevisionId(proposal.id)
+          yield* proposalService.reviseMission(person(member), visionId, proposal.id, { ...diff, name: 'Renamed' })
+
+          const unnamed = yield* Effect.flip(proposalService.approve(person(owner), proposal.id))
+
+          const staleApproval = yield* Effect.flip(
+            proposalService.approve(person(owner), proposal.id, { revisionId: reviewed })
+          )
+
+          const staleRejection = yield* Effect.flip(
+            proposalService.reject(person(owner), proposal.id, { revisionId: reviewed })
+          )
+
+          expect(unnamed.message).toBe('Name the revision of the mission Proposal you reviewed')
+          expect(staleApproval.message).toBe(
+            'A newer revision of this Proposal was recorded; review it before deciding'
+          )
+          expect(staleRejection.message).toBe(staleApproval.message)
+          expect((yield* proposalService.get(proposal.id)).proposal.status).toBe('in_review')
+
+          const approved = yield* proposalService.approve(person(owner), proposal.id, {
+            revisionId: yield* latestRevisionId(proposal.id)
+          })
+
+          expect(approved.status).toBe('approved')
+        })
+      )
   )
 
   it.live('lists open mission Proposals by rank to anyone who can see the Vision', () =>
@@ -440,9 +513,11 @@ contract('mission Proposals on PostgreSQL', () => {
           expect((yield* Effect.flip(proposalService.listForVision(person(member), visionId))).message).toBe(
             'Vision not found'
           )
-          expect((yield* Effect.flip(proposalService.approve(person(member), proposal.id))).message).toBe(
-            'Vision not found'
-          )
+          expect(
+            (yield* Effect.flip(
+              proposalService.approve(person(member), proposal.id, { revisionId: yield* latestRevisionId(proposal.id) })
+            )).message
+          ).toBe('Vision not found')
           expect(
             (yield* proposalService.list(teamId, { targetType: 'mission', readFor: person(member) })).items
           ).toHaveLength(0)
@@ -454,7 +529,9 @@ contract('mission Proposals on PostgreSQL', () => {
             (yield* Effect.flip(proposalService.requireMissionProposalVisible(person(member), detail.proposal))).message
           ).toBe('Vision not found')
 
-          yield* proposalService.approve(person(admin), proposal.id)
+          yield* proposalService.approve(person(admin), proposal.id, {
+            revisionId: yield* latestRevisionId(proposal.id)
+          })
 
           const applied = yield* proposalService.apply(person(admin), proposal.id, {
             revisionId: yield* latestRevisionId(proposal.id)

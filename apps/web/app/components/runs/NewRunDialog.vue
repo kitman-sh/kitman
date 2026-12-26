@@ -6,6 +6,7 @@ import { readValue, readView } from '~/utils/kitman-atoms'
 import { defaultRunTeam, loopOption, newRunPlaceholder, newRunStart } from '~/utils/new-run'
 import { launchFormFields, launchFormInput, type LaunchFormField } from '~/utils/run-launch-form'
 import { previewTaskRunAtom, startRunAtom, taskLoopsAtom } from '~/utils/task-atoms'
+import { reusedDescription } from '~/utils/task-runs'
 import { teamsAtom } from '~/utils/team-atoms'
 
 /** `loop`: the Loop it opens on. `teamId`: the Team its Task is filed in at first; the person can choose another. */
@@ -136,6 +137,32 @@ const startAnyway = async () => {
   anyway.value = false
 }
 
+/** Starts a second Run beside the one a start found already going, as asked. */
+async function startFresh(payload: Parameters<typeof startRun.run>[0]) {
+  if (!(await startRun.run(payload))) {
+    const blocked = startRun.failureTag.value === 'task_blocked'
+
+    toast.add({
+      title: 'The Run could not start',
+      description: startRun.failure.value,
+      color: blocked ? 'warning' : 'error',
+      icon: blocked ? 'i-lucide-hourglass' : 'i-lucide-circle-alert',
+      ...(blocked
+        ? { actions: [{ label: 'Start anyway', onClick: () => void startFresh({ ...payload, overrideBlockers: true }) }] }
+        : undefined)
+    })
+
+    return
+  }
+
+  const started = startRun.value.value
+
+  if (started === undefined) return
+
+  toast.add({ title: 'Run started', color: 'success', icon: 'i-lucide-play' })
+  await navigateTo(`/runs/${encodeURIComponent(started.run.id)}`)
+}
+
 async function start() {
   blocked.value = false
 
@@ -159,7 +186,9 @@ async function start() {
 
   const overrideBlockers = anyway.value ? { overrideBlockers: true } : undefined
 
-  if (!(await startRun.run({ ...made.start, input: input.input, ...constraints(), ...overrideBlockers }))) {
+  const payload = { ...made.start, input: input.input, ...constraints(), ...overrideBlockers }
+
+  if (!(await startRun.run(payload))) {
     failure.value = startRun.failure.value
     blocked.value = startRun.failureTag.value === 'task_blocked'
 
@@ -175,13 +204,23 @@ async function start() {
   if (team !== undefined) lastTeamId.value = team.id
 
   toast.add({
-    title: 'Run started',
-    description:
-      started.task === undefined || made.start.task !== undefined
-        ? undefined
-        : `${started.task.taskKey} was filed for it${team === undefined ? '' : ` in ${team.name}`}.`,
+    ...(started.reused === true
+      ? {
+          title: `${started.task?.taskKey ?? 'Its Task'} already has this Loop running`,
+          description: reusedDescription(started.run.id)
+        }
+      : {
+          title: 'Run started',
+          description:
+            started.task === undefined || made.start.task !== undefined
+              ? undefined
+              : `${started.task.taskKey} was filed for it${team === undefined ? '' : ` in ${team.name}`}.`
+        }),
     color: 'success',
-    icon: 'i-lucide-play'
+    icon: 'i-lucide-play',
+    ...(started.reused === true
+      ? { actions: [{ label: 'Start a fresh one', onClick: () => void startFresh({ ...payload, fresh: true }) }] }
+      : undefined)
   })
   open.value = false
   words.value = ''

@@ -47,6 +47,46 @@ describe('questionView', () => {
     expect(questionView(question())).not.toHaveProperty('pm')
   })
 
+  test('carries why the PM handed a Question to a person on hand-on, pass or lapse', () => {
+    const handedOn = questionView(
+      question({
+        pmTurn: 'ended',
+        pm: {
+          kind: 'irreversible',
+          recommendation: 'Stop',
+          reason: 'Deletes data.',
+          handedOnByRunId: 'pm-child-1'
+        }
+      })
+    )
+
+    expect(handedOn.pmHandedToPerson).toBe(
+      'Handed on by the PM (An irreversible step), recommending Stop: Deletes data.'
+    )
+
+    const passed = questionView(
+      question({
+        pmTurn: 'ended',
+        pmPassed: { reason: 'Passed: its answer Step failed: timeout' }
+      })
+    )
+
+    expect(passed.pmHandedToPerson).toBe('Handed to a person: Passed: its answer Step failed: timeout')
+
+    const lapsed = questionView(
+      question({
+        pmTurn: 'ended',
+        pmPassed: {
+          reason: 'The PM did not decide it within 15 minutes of reading it',
+          lapsedAt: '2026-11-01T00:15:00.000Z'
+        }
+      })
+    )
+
+    expect(lapsed.pmHandedToPerson).toBe('Handed to a person: The PM did not decide it within 15 minutes of reading it')
+    expect(questionView(question())).not.toHaveProperty('pmHandedToPerson')
+  })
+
   test('carries the split a Question records to the form', () => {
     const split = {
       taskId: 'task-1',

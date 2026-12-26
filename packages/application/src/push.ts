@@ -261,10 +261,31 @@ const claimLimit = 200
 /** Sent rows are kept only as long as batching reads them. */
 const sentRetentionMs = 24 * 60 * 60_000
 
+/** Deletes sent push outbox rows older than `sentRetentionMs` (24h); returns how many were deleted. */
+export const pruneSentPushes = Effect.gen(function* () {
+  const db = yield* KitmanDb
+  const now = yield* currentDate
+
+  const deleted = yield* db
+    .delete(pushOutbox)
+    .where(and(isNotNull(pushOutbox.sentAt), lt(pushOutbox.sentAt, toDate(now.getTime() - sentRetentionMs))))
+    .returning({ notificationId: pushOutbox.notificationId })
+
+  return deleted.length
+})
+
 export const dispatchPushes = Effect.gen(function* () {
   const db = yield* KitmanDb
   const sender = yield* PushSender
   const now = yield* currentDate
+
+  const [anyDue] = yield* db
+    .select({ notificationId: pushOutbox.notificationId })
+    .from(pushOutbox)
+    .where(and(isNull(pushOutbox.sentAt), lte(pushOutbox.dueAt, now)))
+    .limit(1)
+
+  if (anyDue === undefined) return
 
   const toSend = yield* db.transaction(tx =>
     Effect.gen(function* () {
@@ -342,10 +363,6 @@ export const dispatchPushes = Effect.gen(function* () {
       ),
     { discard: true, concurrency: 4 }
   )
-
-  yield* db
-    .delete(pushOutbox)
-    .where(and(isNotNull(pushOutbox.sentAt), lt(pushOutbox.sentAt, toDate(now.getTime() - sentRetentionMs))))
 
   function pushGroup(group: PushGroup, at: Date) {
     return Effect.gen(function* () {

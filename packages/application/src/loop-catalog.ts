@@ -6,6 +6,8 @@ import {
   LoopLayers,
   resolveAgent,
   resolveLayered,
+  RoutingRoles,
+  WorkDomains,
   type AgentFallback,
   type AgentListing,
   type LayerListings,
@@ -93,7 +95,7 @@ const currentVersions = (db: Reader, scope: LoopScope, part: 'loops' | 'agents' 
       deployedAt: kitVersions.deployedAt
     })
     .from(kits)
-    .innerJoin(kitVersions, and(eq(kitVersions.kitId, kits.id), eq(kitVersions.status, 'current')))
+    .innerJoin(kitVersions, and(eq(kitVersions.kitId, kits.id), sql`${kitVersions.status} = 'current'`))
     .where(
       and(
         eq(kits.workspaceId, scope.workspaceId),
@@ -171,6 +173,8 @@ const devAgents = (db: Reader, scope: LoopScope) =>
 const agentFields = (agent: { readonly [field: string]: JsonValue }) => ({
   ...(RuntimeType.isString(agent.extends) ? { extends: agent.extends } : undefined),
   ...(RuntimeType.isString(agent.instructions) ? { instructions: agent.instructions } : undefined),
+  ...agentRole(agent.role),
+  ...agentDomain(agent.domain),
   ...(RuntimeType.isString(agent.harness) ? { harness: agent.harness } : undefined),
   ...(RuntimeType.isString(agent.model) ? { model: agent.model } : undefined),
   ...agentEffort(agent.effort),
@@ -178,8 +182,21 @@ const agentFields = (agent: { readonly [field: string]: JsonValue }) => ({
   ...agentTools(agent.tools),
   ...agentSkills(agent.skills),
   ...agentNetwork(agent.network),
-  ...(agent.sandbox === 'docker' ? { sandbox: 'docker' as const } : undefined)
+  ...(agent.sandbox === 'docker' ? { sandbox: 'docker' as const } : undefined),
+  ...(agent.webSearch === 'blocked' ? { webSearch: 'blocked' as const } : undefined)
 })
+
+const agentRole = (role: JsonValue | undefined): Pick<AgentListing, 'role'> => {
+  const known = RoutingRoles.find(candidate => candidate === role)
+
+  return known === undefined ? {} : { role: known }
+}
+
+const agentDomain = (domain: JsonValue | undefined): Pick<AgentListing, 'domain'> => {
+  const known = WorkDomains.find(candidate => candidate === domain)
+
+  return known === undefined ? {} : { domain: known }
+}
 
 const agentEffort = (effort: JsonValue | undefined): Pick<AgentListing, 'effort'> => {
   const known = AgentEfforts.find(candidate => candidate === effort)
@@ -535,7 +552,7 @@ export const requireDeployedLoop = (db: Reader, input: { readonly workspaceId: s
     db
       .select({ id: kitVersions.id })
       .from(kits)
-      .innerJoin(kitVersions, and(eq(kitVersions.kitId, kits.id), eq(kitVersions.status, 'current')))
+      .innerJoin(kitVersions, and(eq(kitVersions.kitId, kits.id), sql`${kitVersions.status} = 'current'`))
       .where(
         and(
           eq(kits.workspaceId, input.workspaceId),

@@ -86,15 +86,21 @@ export const servedKitmanRelease = (apiUrl: string) =>
     )
   })
 
+export type RunnerReleaseManifestValue = typeof RunnerReleaseManifest.Type
+
 /**
  * Downloads the control plane's `kitman` for this machine into its versioned directory, checked against the
  * manifest's sha256, as the install script does. Undefined when the control plane serves no Runner binaries.
  */
-export const downloadManagedKitman = (apiUrl: string, platform: NodeJS.Platform) =>
+export const downloadManagedKitman = (
+  apiUrl: string,
+  platform: NodeJS.Platform,
+  preloadedManifest?: RunnerReleaseManifestValue
+) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
-    const manifest = yield* servedKitmanRelease(apiUrl)
+    const manifest = preloadedManifest ?? (yield* servedKitmanRelease(apiUrl))
 
     if (manifest === undefined) return undefined
 

@@ -27,7 +27,6 @@ import {
 } from '@kitman/core'
 import {
   agents,
-  approvedVerifications,
   changeRequestObservations,
   changeRequestReviewComments,
   changeRequestReviews,
@@ -43,7 +42,7 @@ import {
   tasks,
   workSessions
 } from '@kitman/db'
-import { and, asc, desc, eq, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNull, lt, lte, notInArray, or, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -59,6 +58,7 @@ import {
   latestReportedPipeline,
   mergedAfter,
   observedChangeRequest,
+  repositoryProfileChecksAt,
   settleApprovalQuestionsIn,
   teamDelivery,
   unannounced
@@ -398,6 +398,17 @@ const mergeRevisionLookupLimit = 3
 const mergeRevisionFailureLimit = 8
 
 const reconciliationIntervalSeconds = 15 * 60
+
+const ReconcileBackoffBaseMs = 2 * 60_000
+
+const ReconcileBackoffMaxMs = 6 * 60 * 60 * 1_000
+
+const MaxReconcileBackoffEntries = 5_000
+
+/** Exponential backoff for repeated ChangeRequest reconciliation failures (2 m -> 4 m -> ... -> 6 h). */
+export function reconcileBackoffDelayMs(failures: number) {
+  return Math.min(ReconcileBackoffBaseMs * 2 ** Math.max(failures - 1, 0), ReconcileBackoffMaxMs)
+}
 
 const commitShaPattern = /^[a-fA-F0-9]{7,64}$/u
 
@@ -1074,6 +1085,26 @@ export const ChangeRequestServiceLive = Layer.effect(
         if (recorded !== undefined) yield* forgetWalked(db, recorded)
       })
 
+    const reconcileBackoff = new Map<string, { readonly failures: number; readonly nextAttemptAt: number }>()
+
+    const recordReconcileFailure = (changeRequestId: string, nowMillis: number) => {
+      const failures = (reconcileBackoff.get(changeRequestId)?.failures ?? 0) + 1
+      const nextAttemptAt = nowMillis + reconcileBackoffDelayMs(failures)
+
+      if (!reconcileBackoff.has(changeRequestId) && reconcileBackoff.size >= MaxReconcileBackoffEntries) {
+        for (const [id, entry] of reconcileBackoff) if (entry.nextAttemptAt <= nowMillis) reconcileBackoff.delete(id)
+
+        for (const id of reconcileBackoff.keys()) {
+          if (reconcileBackoff.size < MaxReconcileBackoffEntries) break
+          reconcileBackoff.delete(id)
+        }
+      }
+
+      reconcileBackoff.set(changeRequestId, { failures, nextAttemptAt })
+
+      return { failures, nextAttemptAt }
+    }
+
     return ChangeRequestService.of({
       list: (actor, teamId, options = {}) =>
         Effect.gen(function* () {
@@ -1154,15 +1185,17 @@ export const ChangeRequestServiceLive = Layer.effect(
                   .from(tasks)
                   .where(inArray(tasks.id, taskIds))
 
-          const verificationRows = yield* db
-            .select({ command: approvedVerifications.command })
-            .from(approvedVerifications)
-            .where(
-              and(
-                eq(approvedVerifications.repoBindingId, changeRequest.repoBindingId),
-                eq(approvedVerifications.kind, 'check')
-              )
-            )
+          const targetHead = changeRequest.providerMetadataJson.baseCommitSha
+
+          // Only the profile at the target branch's current head names its checks; any other leaves them unknown.
+          const profileChecks =
+            targetHead === undefined
+              ? undefined
+              : yield* repositoryProfileChecksAt(db, {
+                  repoBindingId: changeRequest.repoBindingId,
+                  branch: changeRequest.targetBranch,
+                  revision: targetHead
+                })
 
           const reviewRows = yield* db
             .select()
@@ -1207,7 +1240,7 @@ export const ChangeRequestServiceLive = Layer.effect(
             changeRequest: toChangeRequest(changeRequest, taskIds),
             ...(delivery === undefined ? undefined : { delivery }),
             taskAcceptanceCriteria: delivered.map(task => task.acceptanceCriteriaJson),
-            verificationCommands: verificationRows.map(row => row.command),
+            verificationCommands: (profileChecks ?? []).map(check => check.command),
             reviews: reviewRows.map(review => ({
               outcome: review.outcome,
               ...(review.reviewerActorType === null ? undefined : { reviewerActorType: review.reviewerActorType }),
@@ -1237,13 +1270,21 @@ export const ChangeRequestServiceLive = Layer.effect(
         Effect.gen(function* () {
           const { changeRequest } = yield* loadChangeRequest(actor, changeRequestId)
           const updated = yield* refreshProviderSnapshot(changeRequest, true)
+          reconcileBackoff.delete(changeRequestId)
 
           return yield* shownOne(updated)
         }),
       reconcileDue: Effect.gen(function* () {
         const now = yield* currentDate
-        const cutoff = toDate(now.getTime() - reconciliationIntervalSeconds * 1_000)
+        const nowMillis = now.getTime()
+        const cutoff = toDate(nowMillis - reconciliationIntervalSeconds * 1_000)
         const reconciliationRequired = sql`${changeRequests.providerMetadataJson}->>'reconciliationState' = 'required'`
+
+        const backedOffIds: string[] = []
+
+        for (const [id, entry] of reconcileBackoff) {
+          if (entry.nextAttemptAt > nowMillis) backedOffIds.push(id)
+        }
 
         const candidates = yield* db
           .select()
@@ -1252,7 +1293,8 @@ export const ChangeRequestServiceLive = Layer.effect(
             and(
               inArray(changeRequests.provider, ['github', 'gitlab']),
               or(eq(changeRequests.status, 'open'), reconciliationRequired),
-              or(lte(changeRequests.lastObservedAt, cutoff), reconciliationRequired)
+              or(lte(changeRequests.lastObservedAt, cutoff), reconciliationRequired),
+              backedOffIds.length === 0 ? undefined : notInArray(changeRequests.id, backedOffIds)
             )
           )
           .orderBy(asc(changeRequests.lastObservedAt), asc(changeRequests.id))
@@ -1266,7 +1308,7 @@ export const ChangeRequestServiceLive = Layer.effect(
           .where(
             and(
               inArray(changeRequests.provider, ['github', 'gitlab']),
-              eq(changeRequests.status, 'merged'),
+              sql`${changeRequests.status} = 'merged'`,
               isNull(changeRequests.mergeRevision),
               lt(changeRequests.mergeRevisionLookups, mergeRevisionLookupLimit),
               lt(changeRequests.mergeRevisionFailures, mergeRevisionFailureLimit),
@@ -1284,12 +1326,47 @@ export const ChangeRequestServiceLive = Layer.effect(
           )
           .limit(25)
 
+        const candidateIds = new Set(candidates.map(candidate => candidate.id))
+
+        const reconcileOne = <A, E>(
+          changeRequest: ChangeRequestRow,
+          effect: Effect.Effect<A, E>,
+          trackBackoff: boolean
+        ) =>
+          effect.pipe(
+            Effect.matchEffect({
+              onSuccess: () =>
+                Effect.sync(() => {
+                  if (trackBackoff) reconcileBackoff.delete(changeRequest.id)
+
+                  return true
+                }),
+              onFailure: error => {
+                const backoff = trackBackoff ? recordReconcileFailure(changeRequest.id, nowMillis) : undefined
+
+                return Effect.logWarning('change_request.reconciliation_item_failed').pipe(
+                  Effect.annotateLogs({
+                    changeRequestId: changeRequest.id,
+                    provider: changeRequest.provider,
+                    ...(backoff === undefined
+                      ? undefined
+                      : { failures: backoff.failures, nextAttemptAt: toDate(backoff.nextAttemptAt).toISOString() }),
+                    error: error instanceof Error ? error.message : String(error)
+                  }),
+                  Effect.as(false)
+                )
+              }
+            })
+          )
+
         const results = yield* Effect.forEach(
           [
-            ...candidates.map(candidate => refreshProviderSnapshot(candidate)),
-            ...unrevised.filter(row => !candidates.some(candidate => candidate.id === row.id)).map(lookUpMergeRevision)
+            ...candidates.map(candidate => reconcileOne(candidate, refreshProviderSnapshot(candidate), true)),
+            ...unrevised
+              .filter(row => !candidateIds.has(row.id))
+              .map(row => reconcileOne(row, lookUpMergeRevision(row), false))
           ],
-          Effect.isSuccess,
+          effect => effect,
           { concurrency: 4 }
         )
 

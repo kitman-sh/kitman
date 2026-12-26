@@ -1045,13 +1045,12 @@ describe('LiveEventServiceLive', () => {
         yield* Effect.promise(() => vi.advanceTimersByTimeAsync(0))
         const baselineSelectCalls = totalSelectCalls
         const baselineMemberChecks = memberChecks.value
-        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(4_000))
+        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(29_000))
         expect(totalSelectCalls).toBe(baselineSelectCalls)
         yield* Effect.promise(() => vi.advanceTimersByTimeAsync(2_000))
-        // The pass reads the head once; a subscription already at it needs no scan and no cursor lookup.
+        // The pass reads the head once; a subscription already at it needs no scan, no cursor lookup, and no redundant access check.
         expect(totalSelectCalls).toBe(baselineSelectCalls + 1)
-        // Nothing new to deliver, so access is checked once rather than fenced on both sides of an empty scan.
-        expect(memberChecks.value).toBe(baselineMemberChecks + 1)
+        expect(memberChecks.value).toBe(baselineMemberChecks)
       }).pipe(
         Effect.ensuring(
           Effect.sync(() => {

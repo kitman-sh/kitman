@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, test } from 'vitest'
+import { runnerSandboxChoices } from '../../shared/types/runner-settings'
 
 const source = readFileSync(new URL('./RunnerSettings.vue', import.meta.url), 'utf8')
 
@@ -18,18 +19,10 @@ describe('Runner settings', () => {
       expect(source).toContain(`shownRunnerSetting(settings.${setting})`)
   })
 
-  test('take any whole number for concurrency, and auto or one for verification concurrency', () => {
-    expect(source).toContain('<UInput v-model="form.concurrency" inputmode="numeric"')
-    expect(source).toContain('v-model="verificationMode"')
-    expect(source).toContain('v-model="form.verificationConcurrency"')
+  test('take auto or any whole number for both pools, and show auto with the number the Runner applies', () => {
+    expect(source).toContain('<UInput v-model="form[setting]"')
+    expect(source).toContain('shownConcurrency(props.settings[setting], props.runner.appliedSettings?.[setting])')
     expect(source).not.toContain('UInputNumber')
-    expect(source).not.toContain('MaxRunnerConcurrency')
-  })
-
-  test('show auto as auto, with the number the Runner applies on its machine', () => {
-    expect(source).toContain(
-      'shownVerificationConcurrency(settings.verificationConcurrency, runner.appliedSettings?.verificationConcurrency)'
-    )
   })
 
   test('save only what changed, and show the server reason a change failed', () => {
@@ -40,9 +33,10 @@ describe('Runner settings', () => {
   })
 
   test('offer host only for a personal Runner, and say it takes the machine’s consent', () => {
-    expect(source).toContain(
-      "...(personal.value ? [{ label: `${sandboxName('host')}, no sandbox`, value: 'host' as const }] : [])"
-    )
+    const offered = (personal: boolean) => runnerSandboxChoices({ personal, unavailable: [] }).map(({ value }) => value)
+
+    expect(offered(true)).toEqual(['srt', 'docker', 'vm', 'host'])
+    expect(offered(false)).toEqual(['srt', 'docker', 'vm'])
     expect(source).toContain('KITMAN_RUNNER_ALLOW_FULL_ACCESS=1')
   })
 
@@ -50,5 +44,11 @@ describe('Runner settings', () => {
     expect(source).toContain('runnerSettingsNotApplied(props.settings, props.runner.appliedSettings, {')
     expect(source).toContain('runnerSettingChangeSentence(change, me)')
     expect(mutations).toContain('.listRunnerSettingsHistory(runnerId.value)')
+  })
+
+  test('let runner owners toggle detected harnesses on or off', () => {
+    expect(source).toContain('v-for="harness in runnerHarnesses"')
+    expect(source).toContain('isHarnessEnabled(harness)')
+    expect(source).toContain('setHarnessEnabled(harness, enabled)')
   })
 })

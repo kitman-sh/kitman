@@ -1,4 +1,5 @@
-import type { AgentSandboxPolicy, RunnerExecutionBackend, RunnerStepAttempt } from '@kitman/core'
+import type { ResourceClass } from '@kitman/core/resource-class'
+import type { AgentSandboxPolicy, ProjectPlatform, RunnerExecutionBackend, RunnerStepAttempt } from '@kitman/core'
 import * as Context from 'effect/Context'
 import * as Data from 'effect/Data'
 import type * as Effect from 'effect/Effect'
@@ -11,11 +12,17 @@ export type AgentBackendRequest = {
   readonly runnerId: string
   /** A Runner other people's work can run on: its agents never run on `host`. */
   readonly sharedRunner: boolean
+  /** The class the Step runs in, whose share of a contended CPU its processes get; `io` when left out. */
+  readonly resourceClass?: ResourceClass
   /** Leased to `runnerId`. */
   readonly attempt: RunnerStepAttempt
   readonly workspace: AgentWorkspace
   readonly launch: AgentStepLaunch
   readonly sandbox: { readonly backend: RunnerExecutionBackend; readonly policy: AgentSandboxPolicy }
+  /** The platform its project needs, as the base branch's Repository Profile states it. */
+  readonly projectPlatform?: ProjectPlatform
+  /** The hosts the checks its agent asks for may reach beyond the default: the git host, and those its Run is allowed. */
+  readonly checkHosts: readonly string[]
   readonly steering?: StepSteering
   /** Whether the control plane has recorded the StepAttempt's Output. */
   readonly settled: Effect.Effect<boolean, Error>

@@ -11,7 +11,7 @@ import {
   teams,
   workflowStates
 } from '@kitman/db'
-import { readableTeam } from '@kitman/db/team-reader'
+import { readableRun, readableTeam } from '@kitman/db/team-reader'
 import { and, eq, gte, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
@@ -77,6 +77,8 @@ export const readMyTeams = (
         input.teamless ? and(eq(workspaceId, input.workspaceId), isNull(teamId)) : sql`false`
       )
 
+    const readableByReader = readableRun({ person: input.userId })
+
     const finishedAfter = toDate(input.now.getTime() - (input.finishedWithinMillis ?? week))
 
     // A program's Questions are stored without their Task; it is the Run's.
@@ -89,6 +91,7 @@ export const readMyTeams = (
           .where(
             and(
               inScope(questions.workspaceId, questions.teamId),
+              readableByReader,
               eq(questions.status, 'open'),
               or(isNotNull(questions.deferredName), isNotNull(questions.stepAttemptId))
             )
@@ -148,7 +151,11 @@ export const readMyTeams = (
               isNotNull(proposals.taskId)
             )
           ),
-        escalated: escalatedRootRuns(db, input.workspaceId, inScope(runs.workspaceId, runs.teamId))
+        escalated: escalatedRootRuns(
+          db,
+          input.workspaceId,
+          and(inScope(runs.workspaceId, runs.teamId), readableByReader)
+        )
       },
       { concurrency: 'unbounded' }
     )
@@ -174,6 +181,7 @@ export const readMyTeams = (
       .where(
         and(
           isNull(runs.parentRunId),
+          readableByReader,
           or(
             inView(inArray(runs.teamId, teamIds)),
             input.teamless ? inView(and(eq(runs.workspaceId, input.workspaceId), isNull(runs.teamId))) : undefined,
@@ -204,6 +212,7 @@ export const readMyTeams = (
                 .where(
                   and(
                     isNull(runs.parentRunId),
+                    readableByReader,
                     or(inArray(runs.id, runIds), ...(taskIds.length === 0 ? [] : [inArray(runs.taskId, taskIds)]))
                   )
                 )

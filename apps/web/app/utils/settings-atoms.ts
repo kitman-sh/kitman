@@ -1,9 +1,19 @@
 import { Atom } from '@effect/atom-vue'
 import type { KitmanClientError } from '@kitman-sh/sdk/effect'
-import type { DeployBindingCreate, RepositoryCheck } from '@kitman/core'
+import type {
+  DeployBindingCreate,
+  NetworkHostEffect,
+  NetworkHostScope,
+  RepositoryReadiness,
+  RepoTokenPurpose,
+  RepoTokenSummary,
+  SecretDeployTarget
+} from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
 import { kitmanRuntime, withApi } from './kitman-atoms'
+import { releasesKey } from './releases'
+import { repositoryConfigLink } from './repository-config'
 
 const scopeOptions = (teamId: string | undefined) => (teamId ? { teamId } : {})
 
@@ -12,28 +22,13 @@ export const secretsKey = (workspaceId: string, teamId: string | undefined) =>
 
 const deployBindingsKey = (workspaceId: string) => `workspace:${workspaceId}:deploy-bindings`
 
-const verificationsKey = (repoBindingId: string) => `repo-binding:${repoBindingId}:verifications`
-
-const constraintsKey = (repoBindingId: string) => `repo-binding:${repoBindingId}:constraints`
-
 const deployTargetsKey = (repoBindingId: string) => `repo-binding:${repoBindingId}:deploy-targets`
 
 const storageKey = (workspaceId: string) => `workspace:${workspaceId}:storage`
 
-/** Where network hosts apply: a Team or a repository. */
-export type NetworkHostScope = { readonly teamId: string } | { readonly repoBindingId: string }
+const networkHostsKey = (workspaceId: string) => `workspace:${workspaceId}:network-hosts`
 
-const networkHostsKey = (scope: NetworkHostScope) =>
-  'teamId' in scope ? `team:${scope.teamId}:network-hosts` : `repo-binding:${scope.repoBindingId}:network-hosts`
-
-/** `team:<id>` or `repo-binding:<id>` as a scope; none for anything else, such as an empty repository. */
-const networkHostScopeOf = (key: string): NetworkHostScope | undefined => {
-  const [kind, id] = key.split(':')
-
-  if (!id) return undefined
-
-  return kind === 'team' ? { teamId: id } : kind === 'repo-binding' ? { repoBindingId: id } : undefined
-}
+type RepositoryScope = { readonly workspaceId: string; readonly repoBindingId: string }
 
 /** The Secrets listed for a Team, or for the Workspace when `teamId` is empty. */
 export const secretsAtom = Atom.family((workspaceId: string) =>
@@ -47,7 +42,7 @@ export const secretsAtom = Atom.family((workspaceId: string) =>
 type SecretChange =
   /** Without `hosts`, a replaced Secret keeps the hosts it had. */
   | { readonly kind: 'set'; readonly name: string; readonly value: string; readonly hosts?: readonly string[] }
-  | { readonly kind: 'delete'; readonly name: string }
+  | { readonly kind: 'delete'; readonly name: string; readonly deployTarget?: SecretDeployTarget }
 
 /** Sets or deletes a Secret at one scope; each scope has its own, so one scope's write never cancels another's. */
 export const secretChangeAtom = Atom.family((workspaceId: string) =>
@@ -60,7 +55,10 @@ export const secretChangeAtom = Atom.family((workspaceId: string) =>
               ...scopeOptions(teamId),
               ...(change.hosts === undefined ? undefined : { hosts: change.hosts })
             })
-          : api.deleteSecret(workspaceId, change.name, scopeOptions(teamId))
+          : api.deleteSecret(workspaceId, change.name, {
+              ...scopeOptions(teamId),
+              ...(change.deployTarget === undefined ? undefined : { deployTarget: change.deployTarget })
+            })
       ).pipe(Reactivity.mutation([secretsKey(workspaceId, teamId)]))
     )
   )
@@ -133,98 +131,126 @@ export const deployBindingChangeAtom = kitmanRuntime.fn(
     ).pipe(Reactivity.mutation([deployBindingsKey(change.workspaceId)]))
 )
 
-/** A repository's approved verifications; none for an empty repository. */
-export const approvedVerificationsAtom = Atom.family((workspaceId: string) =>
-  Atom.family((repoBindingId: string) =>
-    kitmanRuntime
-      .atom(
-        repoBindingId === ''
-          ? Effect.succeed({ items: [] })
-          : withApi(api => api.listApprovedVerifications(workspaceId, repoBindingId))
-      )
-      .pipe(Atom.withReactivity([verificationsKey(repoBindingId)]))
-  )
-)
-
 /** Whether a repository resolves checks, which says whether to offer the Task that makes it ready for agents. */
 export const repositoryReadinessAtom = Atom.family((workspaceId: string) =>
   Atom.family((repoBindingId: string) =>
-    kitmanRuntime
-      .atom(withApi(api => api.getRepositoryReadiness(workspaceId, repoBindingId)))
-      .pipe(Atom.withReactivity([verificationsKey(repoBindingId)]))
+    kitmanRuntime.atom(withApi(api => api.getRepositoryReadiness(workspaceId, repoBindingId)))
   )
 )
 
-type RepositoryScope = { readonly workspaceId: string; readonly repoBindingId: string }
+const configFile = 'kitman.config.ts'
 
-export const verificationChangeAtom = kitmanRuntime.fn(
-  (
-    change: RepositoryScope &
-      (
-        | {
-            readonly kind: 'approve'
-            readonly check: RepositoryCheck & { readonly kind?: 'check' | 'command' }
-          }
-        | { readonly kind: 'remove'; readonly name: string }
-      )
-  ) =>
-    withApi<unknown, KitmanClientError>(api =>
-      change.kind === 'approve'
-        ? api.approveVerification(change.workspaceId, change.repoBindingId, change.check)
-        : api.removeVerification(change.workspaceId, change.repoBindingId, change.name)
-    ).pipe(Reactivity.mutation([verificationsKey(change.repoBindingId)]))
+/**
+ * The active repositories that may name network hosts, each with a link to its kitman.config.ts; without those known to
+ * have none. Kitman does not know the hosts themselves: only a Runner evaluates the file.
+ */
+export const repositoryConfigsAtom = Atom.family((workspaceId: string) =>
+  kitmanRuntime.atom(
+    withApi(api =>
+      Effect.gen(function* () {
+        const { items } = yield* api.listRepoBindings(workspaceId)
+
+        const read = yield* Effect.forEach(
+          items.filter(binding => binding.status === 'active'),
+          binding =>
+            api.getRepositoryReadiness(workspaceId, binding.id).pipe(
+              Effect.orElseSucceed((): RepositoryReadiness => ({ checks: 'unknown', sources: [] })),
+              Effect.map(({ checks, sources }) => {
+                const file = sources.find(source => source === configFile || source.endsWith(`/${configFile}`))
+
+                return checks !== 'unknown' && file === undefined
+                  ? []
+                  : [
+                      {
+                        id: binding.id,
+                        teamId: binding.teamId,
+                        repository: `${binding.owner}/${binding.name}`,
+                        link: repositoryConfigLink(binding, file)
+                      }
+                    ]
+              })
+            ),
+          { concurrency: 8 }
+        )
+
+        return read.flat()
+      })
+    )
+  )
 )
 
-/** The hosts a Team's (`team:<id>`) or a repository's (`repo-binding:<id>`) agent Steps and checks may also reach. */
+/** The hosts the Workspace and its Teams allow and block, without those of Private Teams hidden from the viewer. */
 export const networkHostsAtom = Atom.family((workspaceId: string) =>
-  Atom.family((scopeKey: string) => {
-    const scope = networkHostScopeOf(scopeKey)
-
-    return kitmanRuntime
-      .atom(
-        scope === undefined ? Effect.succeed({ items: [] }) : withApi(api => api.listNetworkHosts(workspaceId, scope))
-      )
-      .pipe(Atom.withReactivity(scope === undefined ? [] : [networkHostsKey(scope)]))
-  })
+  kitmanRuntime
+    .atom(withApi(api => api.listNetworkHosts(workspaceId)))
+    .pipe(Atom.withReactivity([networkHostsKey(workspaceId)]))
 )
+
+/** A Run's hosts are added from the CLI or the API. */
+export type SettingsNetworkHostScope = Exclude<NetworkHostScope, { readonly runId: string }>
 
 export const networkHostChangeAtom = kitmanRuntime.fn(
   (change: {
     readonly kind: 'add' | 'remove'
     readonly workspaceId: string
-    readonly scope: NetworkHostScope
+    readonly scope: SettingsNetworkHostScope
+    readonly effect: NetworkHostEffect
     readonly host: string
-  }) =>
-    withApi<unknown, KitmanClientError>(api =>
+  }) => {
+    const at = { ...change.scope, effect: change.effect }
+
+    return withApi<unknown, KitmanClientError>(api =>
       change.kind === 'add'
-        ? api.addNetworkHost(change.workspaceId, change.host, change.scope)
-        : api.removeNetworkHost(change.workspaceId, change.host, change.scope)
-    ).pipe(Reactivity.mutation([networkHostsKey(change.scope)]))
+        ? api.addNetworkHost(change.workspaceId, change.host, at)
+        : api.removeNetworkHost(change.workspaceId, change.host, at)
+    ).pipe(Reactivity.mutation([networkHostsKey(change.workspaceId)]))
+  }
 )
 
-/** A repository's standing constraints; none for an empty repository. */
-export const standingConstraintsAtom = Atom.family((workspaceId: string) =>
-  Atom.family((repoBindingId: string) =>
+const repoTokensKey = (workspaceId: string) => `workspace:${workspaceId}:repo-tokens`
+
+/**
+ * The tokens entered for each of the repositories whose ids `repoBindingIds` joins with commas, never their values;
+ * undefined for one that could not be read.
+ */
+export const repoTokensAtom = Atom.family((workspaceId: string) =>
+  Atom.family((repoBindingIds: string) =>
     kitmanRuntime
       .atom(
-        repoBindingId === ''
-          ? Effect.succeed({ items: [] })
-          : withApi(api => api.listStandingConstraints(workspaceId, repoBindingId))
+        withApi(api =>
+          Effect.map(
+            Effect.forEach(
+              repoBindingIds.split(',').filter(id => id !== ''),
+              id =>
+                api.listRepoTokens(workspaceId, id).pipe(
+                  Effect.map(({ items }): readonly RepoTokenSummary[] | undefined => items),
+                  Effect.orElseSucceed(() => undefined),
+                  Effect.map(items => [id, items] as const)
+                ),
+              { concurrency: 8 }
+            ),
+            read => new Map(read)
+          )
+        )
       )
-      .pipe(Atom.withReactivity([constraintsKey(repoBindingId)]))
+      .pipe(Atom.withReactivity([repoTokensKey(workspaceId)]))
   )
 )
 
-export const standingConstraintChangeAtom = kitmanRuntime.fn(
-  (
-    change: RepositoryScope &
-      ({ readonly kind: 'add'; readonly text: string } | { readonly kind: 'remove'; readonly constraintId: string })
-  ) =>
+type RepoTokenChange = RepositoryScope & { readonly purpose: RepoTokenPurpose } & (
+    | { readonly kind: 'set'; readonly token: string }
+    | { readonly kind: 'remove' }
+  )
+
+/** Enters or removes a repository's token; each forge connection has its own, so one's write never cancels another's. */
+export const repoTokenChangeAtom = Atom.family((_connectionId: string) =>
+  kitmanRuntime.fn((change: RepoTokenChange) =>
     withApi<unknown, KitmanClientError>(api =>
-      change.kind === 'add'
-        ? api.addStandingConstraint(change.workspaceId, change.repoBindingId, change.text)
-        : api.removeStandingConstraint(change.workspaceId, change.repoBindingId, change.constraintId)
-    ).pipe(Reactivity.mutation([constraintsKey(change.repoBindingId)]))
+      change.kind === 'set'
+        ? api.setRepoToken(change.workspaceId, change.repoBindingId, change.purpose, { token: change.token })
+        : api.removeRepoToken(change.workspaceId, change.repoBindingId, change.purpose)
+    ).pipe(Reactivity.mutation([repoTokensKey(change.workspaceId)]))
+  )
 )
 
 /** A repository's Deploy Targets, in its order and with what each runs; none for an empty repository. */
@@ -241,6 +267,14 @@ export const deployTargetsChangeAtom = kitmanRuntime.fn(
     withApi(api => api.setDeployTargets(change.workspaceId, change.repoBindingId, change.targets)).pipe(
       Reactivity.mutation([deployTargetsKey(change.repoBindingId)])
     )
+)
+
+/** Names the only Runners that deploy to a target, by id; none puts it back on personal Runners. */
+export const deployTargetRunnersChangeAtom = kitmanRuntime.fn(
+  (change: RepositoryScope & { readonly target: string; readonly runners: readonly string[] }) =>
+    withApi(api =>
+      api.setDeployTargetRunners(change.workspaceId, change.repoBindingId, change.target, change.runners)
+    ).pipe(Reactivity.mutation([deployTargetsKey(change.repoBindingId), releasesKey(change.workspaceId)]))
 )
 
 export const workspaceStorageAtom = Atom.family((workspaceId: string) =>

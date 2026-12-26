@@ -1,5 +1,5 @@
 import { guard } from '@kitman/core/schema'
-import { decodeJsonStringOption, encodeJsonStringSync } from '@kitman/core/json'
+import { decodeJsonStringOption, encodeJsonStringSync, storableText } from '@kitman/core/json'
 import { compactVerify, decodeJwt, importJWK, type JWTPayload } from 'jose'
 import * as Clock from 'effect/Clock'
 import * as Config from 'effect/Config'
@@ -8,10 +8,11 @@ import { currentDate, toDate } from '@kitman/core/time'
 import { RunnerRpcProtocolVersion } from '@kitman/live/rpc/runner'
 import { kitSecretNames, SetupArchive } from '@kitman/core/kit-setup'
 import * as RuntimeType from '@kitman/core/runtime-type'
+import type { ClaimTurn } from '@kitman/core/run-queue'
+import type { LessonProposed } from '@kitman-sh/sdk/program'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import {
   claimCapabilities,
-  claimedKinds,
   RunnerCapabilitiesUpdate as RunnerCapabilitiesUpdateSchema,
   DefaultRunnerHeartbeatStaleAfterSeconds,
   mergeContainersOutsideSlice,
@@ -34,8 +35,13 @@ import {
   RunnerUpdate as RunnerUpdateSchema,
   RunnerSettingsUpdate as RunnerSettingsUpdateSchema,
   defaultRunnerSettings,
+  runnerBeforePreviousHarnesses,
+  runnerBeforeRoom,
+  runnerBeforeVm,
   runnerSettingChanges,
-  legacyRunnerSettings,
+  sameRunnerSetting,
+  withoutMeasuredRoom,
+  replicaSlots,
   runnerCapacitySlots,
   copyRunnerSetting,
   RunnerSettingNames,
@@ -44,6 +50,8 @@ import {
   type RunnerSettings,
   type RunnerSettingsUpdate,
   type RunnerSettingsHistory,
+  type RunnerSizes,
+  type ReportedSize,
   type RunnerSettingChange,
   RunnerCredentialProvisionInput as RunnerCredentialProvisionInputSchema,
   RunnerEnvironmentMatchInput as RunnerEnvironmentMatchInputSchema,
@@ -65,6 +73,11 @@ import {
   findForbiddenRunnerCapabilitiesPath,
   matchRunnerReplicaForWork,
   matchRunnerToAgentEnvironment,
+  redactCredentials,
+  redactDurableSurface,
+  type ForgeAccessPurpose,
+  type FurtherRepository,
+  type HeldRepository,
   type HeldConstraints,
   type ProfileChecks,
   type ProfileConstraints,
@@ -75,6 +88,8 @@ import {
   type RunnerTeamGrantCreate,
   type RunnerTeamGrantDeleteResult,
   type RunnerTeamGrantList,
+  type RunnerHarnessHoldClearResult,
+  type RunnerHarnessHoldList,
   RunnerWorkspaceAttachmentCreate as RunnerWorkspaceAttachmentCreateSchema,
   type RunnerWorkspaceAttachment,
   type RunnerWorkspaceAttachmentCreate,
@@ -111,6 +126,7 @@ import {
   type Question,
   type StepBrief,
   type StepCheckOutput,
+  type StepRunFile,
   type StepFailedCheck,
   type StepOutputSubmissionResult,
   mintProgramCredential,
@@ -129,12 +145,15 @@ import {
   LiveEventTypes,
   type LiveEvent,
   type LiveEventPayload,
+  projectPlatformsOf,
   runnerTakesAgentSteps,
-  defaultDeployCommand,
-  type RunnerUpdateDrain
+  deployCommandName,
+  type RunnerUpdateDrain,
+  withPolicyBlock
 } from '@kitman/core'
 import {
   auditEvents,
+  runnerHarnessHolds,
   runnerTeamGrants,
   runnerWorkspaceAttachments,
   repoBindings,
@@ -151,9 +170,10 @@ import {
   teams,
   runs as runRecords,
   runVerifications,
-  tasks
+  tasks,
+  type ProgramStepLaunch
 } from '@kitman/db'
-import { and, asc, desc, eq, exists, gt, inArray, isNotNull, ne, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, ne, not, or, sql, type SQL } from 'drizzle-orm'
 import * as Cause from 'effect/Cause'
 import * as Context from 'effect/Context'
 import * as Deferred from 'effect/Deferred'
@@ -168,6 +188,7 @@ import type { ActorContext } from '../auth/actor-context'
 import { errorStatus, isDeliberate } from '../error-status'
 import { BadRequestError, ConflictError, ForbiddenError, InternalError, NotFoundError, toApiError } from '../http-error'
 import { loggedFailure } from '../logged-failure'
+import { invalidateAgentSessionCache } from '../plugins/actor'
 import { Db } from '../infra/db'
 import { readableTeam, TeamReader } from '@kitman/db/team-reader'
 import {
@@ -182,7 +203,7 @@ import { strictLiveEvent } from './live-event-builder'
 import { recordAuditEvent } from './audit.service'
 import { RunService } from './run.service'
 import { ForgeContentAccess } from './forge-content-access.service'
-import { ForgeConnectionService } from './forge-connection.service'
+import { ForgeTokens, type ForgeTokenRequest } from './forge-tokens.service'
 import { bindingForgeConnection } from './repo-binding.service'
 import { MemoryService } from './memory.service'
 import { programProposals, type ProposeInput } from './program-proposals'
@@ -197,11 +218,16 @@ import {
   ProgramRunStore,
   SecretStore,
   NetworkHostStore,
+  type NetworkHostStoreValue,
+  PolicyStore,
   TranscriptStore,
+  recordSizes,
+  sizesOf,
   type SecretStoreValue,
   type HostEffect,
   type OpenedChangeRequest,
   type ProgramLease,
+  type LessonRequest,
   type ResumedCheckpoint,
   type StepCheckpoint,
   type ClaimedAgentStep,
@@ -211,8 +237,11 @@ import {
   type RunFileStoreValue,
   type StepQuestion,
   type WorkWaitingOnRunner,
+  type ClaimKind,
   ApplicationError,
+  claimInOrder,
   holdConfigConstraintsIn,
+  recordProjectPlatform,
   attachedToWorkspace,
   attachedWork,
   ObjectStorage,
@@ -220,7 +249,9 @@ import {
   stepAttemptFromRow,
   drainWaits,
   notifyRunnerPeople as notifyRunnerPeopleOf,
+  runsBesideSlots,
   runsHeldBy,
+  servedRepository,
   stepAttemptSummaryColumns,
   workspaceReleaseChannel
 } from '@kitman/application'
@@ -414,6 +445,8 @@ export interface RunnerServiceValue {
   ) => Effect.Effect<Runner, Error>
   /** Each change to a Runner's settings, newest first: for its operators or the Runner itself. */
   readonly settingsHistory?: (actor: ActorContext, runnerId: string) => Effect.Effect<RunnerSettingsHistory, Error>
+  /** What it learned that work needs, in the repositories the actor may read: for its operators or the Runner itself. */
+  readonly sizes?: (actor: ActorContext, runnerId: string) => Effect.Effect<RunnerSizes, Error>
   /** Sets the owner's default Harness: a personal Runner's owner, or a Workspace admin for any other. */
   readonly setDefaultHarness?: (
     actor: ActorContext,
@@ -431,6 +464,14 @@ export interface RunnerServiceValue {
     runnerId: string,
     teamId: string
   ) => Effect.Effect<RunnerTeamGrantDeleteResult, Error>
+  /** The Harnesses the Runner launches no Step on until their hold ends. */
+  readonly listHarnessHolds?: (actor: ActorContext, runnerId: string) => Effect.Effect<RunnerHarnessHoldList, Error>
+  /** Ends a Harness's holds on the Runner, for every model, such as once it is logged in again. */
+  readonly clearHarnessHold?: (
+    actor: ActorContext,
+    runnerId: string,
+    harness: string
+  ) => Effect.Effect<RunnerHarnessHoldClearResult, Error>
   /** Attaches a personal Runner to another Workspace its owner is a member of: its owner only. */
   readonly attachWorkspace?: (
     actor: ActorContext,
@@ -457,12 +498,21 @@ export interface RunnerServiceValue {
     workspaceId: string,
     input?: RunnerFlightDeckInput
   ) => Effect.Effect<RunnerFlightDeck, Error>
-  /** `protocolOutdated` keeps `update_required` open: the Runner heartbeats on a protocol Kitman refuses new work. */
+  /**
+   * `protocolOutdated` keeps `update_required` open: the Runner heartbeats on a protocol Kitman refuses new work.
+   * `beforeVm`: the Runner cannot read `vm`, so its answer leaves it out; `beforeRoom`: nor `memoryGib` and `cpuCores`;
+   * `beforePreviousHarnesses`: nor `previousHarnesses`.
+   */
   readonly heartbeat: (
     actor: ActorContext,
     runnerId: string,
     input: RunnerHeartbeatInput,
-    options?: { readonly protocolOutdated?: boolean }
+    options?: {
+      readonly protocolOutdated?: boolean
+      readonly beforeVm?: boolean
+      readonly beforeRoom?: boolean
+      readonly beforePreviousHarnesses?: boolean
+    }
   ) => Effect.Effect<Runner, Error>
   readonly updateCapabilities: (
     actor: ActorContext,
@@ -545,6 +595,12 @@ export interface RunnerServiceValue {
     runnerId: string,
     input: { readonly workUnitId: string; readonly entries: readonly TranscriptAppendEntry[] }
   ) => Effect.Effect<void, Error>
+  /** Stores what work on this Runner used, each size once. */
+  readonly reportSizes?: (
+    actor: ActorContext,
+    runnerId: string,
+    sizes: readonly ReportedSize[]
+  ) => Effect.Effect<void, Error>
   /** Replaces an agent Step's checkpoint under its lease; its session names the attempt's checkpoint file. */
   readonly saveCheckpoint?: (
     actor: ActorContext,
@@ -557,13 +613,43 @@ export interface RunnerServiceValue {
     runnerId: string,
     lease: ProgramLease
   ) => Effect.Effect<ResumedCheckpoint | undefined, Error>
-  /** A short-lived git credential for a RepoBinding the Runner serves, from its Workspace's ForgeConnection. */
+  /** A git credential for the repository of a Work Unit the Runner holds, for `purpose` alone; a refusal is audited. */
+  readonly forgeAccess?: (
+    actor: ActorContext,
+    runnerId: string,
+    request: { readonly lease: ProgramLease; readonly purpose: ForgeAccessPurpose; readonly repository?: string }
+  ) => Effect.Effect<{ readonly username: string; readonly password: string } | undefined, Error>
+  /** Records the further repositories the held command may use, from the Repository Profile its Runner read. */
+  readonly commandRepositories?: (
+    actor: ActorContext,
+    runnerId: string,
+    request: { readonly lease: ProgramLease; readonly repositories: readonly FurtherRepository[] }
+  ) => Effect.Effect<readonly HeldRepository[], Error>
+  /**
+   * A git credential that only reads a RepoBinding the Runner may serve, a removed one only while `settledCheckpoints`
+   * has one there for it; a refusal is audited.
+   */
+  readonly repositoryFetchAccess?: (
+    actor: ActorContext,
+    runnerId: string,
+    repoBindingId: string
+  ) => Effect.Effect<{ readonly username: string; readonly password: string } | undefined, Error>
+  /**
+   * A git credential to delete checkpoint refs from a RepoBinding the Runner may serve, while `settledCheckpoints` has
+   * one there for it; a refusal is audited.
+   */
+  readonly checkpointCleanupAccess?: (
+    actor: ActorContext,
+    runnerId: string,
+    repoBindingId: string
+  ) => Effect.Effect<{ readonly username: string; readonly password: string } | undefined, Error>
+  /** For older Runners: a git credential for a RepoBinding the Runner serves, as wide as its ForgeConnection. */
   readonly gitCredential?: (
     actor: ActorContext,
     runnerId: string,
     repoBindingId: string
   ) => Effect.Effect<{ readonly username: string; readonly password: string } | undefined, Error>
-  /** Checkpoints of settled Runs in the Runner's Teams that are still to be deleted. */
+  /** Checkpoints of the settled Team Runs the Runner serves that are still to be deleted. */
   readonly settledCheckpoints?: (
     actor: ActorContext,
     runnerId: string
@@ -661,6 +747,12 @@ export interface RunnerServiceValue {
     lease: ProgramLease,
     request: { readonly step: string; readonly proposal: ProposeInput }
   ) => ReturnType<ProgramRunStoreValue['propose']>
+  readonly proposeLesson?: (
+    caller: ProgramCaller,
+    runnerId: string,
+    lease: ProgramLease,
+    lesson: LessonRequest
+  ) => Effect.Effect<LessonProposed, Error>
   /** A Project's activity since its latest Update, read as the person the program's Run acts for. */
   readonly readProject?: (
     caller: ProgramCaller,
@@ -675,13 +767,22 @@ export interface RunnerServiceValue {
     lease: ProgramLease,
     request: {
       readonly projectId: string
-      /** The Step that drafts it, which keys its replay. */
+      /** The Step that drafts it, which keys its replay unless `draftKey` does. */
       readonly step: string
+      /** Keys it across the PM Runs of the Mission, which only its PM may. */
+      readonly draftKey?: string
       readonly health: 'on_track' | 'at_risk' | 'off_track'
       readonly note: string
       readonly writtenFrom: { readonly runs: number; readonly taskChanges: number; readonly since?: string }
     }
   ) => Effect.Effect<{ readonly id: string }, Error>
+  /** Sets the Mission's target date to the one its PM's deadline Question was answered with, as the Delivery Owner. */
+  readonly moveTargetDate?: (
+    caller: ProgramCaller,
+    runnerId: string,
+    lease: ProgramLease,
+    request: { readonly missionId: string; readonly questionId: string }
+  ) => ReturnType<ProgramRunStoreValue['moveTargetDate']>
   /**
    * Records a value of a Vision's measure as the Run's agent, once per Step, seeing the Vision as the person the Run acts
    * for sees it.
@@ -704,15 +805,23 @@ export interface RunnerServiceValue {
     runnerId: string,
     lease: ProgramLease
   ) => Effect.Effect<HostEffects['Service'], Error>
-  /** Checks the Runner holds a verification's lease and hands back the store it reports through. */
-  readonly authorizeVerificationLease?: (
+  /**
+   * What Kitman already holds of a verification's trees, for its Runner to run only the rest. Of the commits in
+   * `sameTree`, only one whose pipeline Kitman heard pass, and the forge still shows green, proves the head.
+   */
+  readonly knownVerificationEvidence?: (
     actor: ActorContext,
     runnerId: string,
-    lease: ProgramLease
-  ) => Effect.Effect<ProgramRunStoreValue, Error>
+    lease: ProgramLease,
+    at: {
+      readonly trees: readonly string[]
+      readonly targetHead?: string | undefined
+      readonly sameTree?: readonly string[] | undefined
+    }
+  ) => Effect.Effect<Effect.Success<ReturnType<ProgramRunStoreValue['knownEvidence']>>, Error>
   /**
    * The checks a verification's Runner runs, selected from the Repository Profile it read at the Run's base branch
-   * head or from the approved checks, with the values and hosts of the Secrets they name.
+   * head, with the values and hosts of the Secrets they name.
    */
   readonly resolveVerificationChecks?: (
     actor: ActorContext,
@@ -736,7 +845,15 @@ export interface RunnerServiceValue {
   readonly stepRunFiles?: (
     stepAttemptId: string,
     credential: string
-  ) => Effect.Effect<{ readonly store: RunFileStoreValue; readonly scope: RunFileScope; readonly step: string }, Error>
+  ) => Effect.Effect<
+    {
+      readonly store: RunFileStoreValue
+      readonly scope: RunFileScope
+      readonly step: string
+      readonly teamId?: string | null
+    },
+    Error
+  >
   readonly stepFailedChecks?: (
     stepAttemptId: string,
     credential: string
@@ -747,6 +864,12 @@ export interface RunnerServiceValue {
     credential: string,
     evidenceId: string
   ) => Effect.Effect<StepCheckOutput, Error>
+  /** A Run File under the same root Run as the StepAttempt's, as a presigned URL whose issue is audited. */
+  readonly stepRunFile?: (
+    stepAttemptId: string,
+    credential: string,
+    fileId: string
+  ) => Effect.Effect<StepRunFile, Error>
   readonly recordStepSessionUpdate?: (
     stepAttemptId: string,
     credential: string,
@@ -1028,17 +1151,16 @@ type RunnerViewContext = {
   readonly drainWaits: Pick<RunnerUpdateDrain, 'waitingFor' | 'othersWaitingFor'>
 }
 
-/** A Runner's applied settings; its replicas' container reports ended when it stopped heartbeating. */
+/** A Runner's applied settings; its replicas' container reports and measured room ended when it stopped heartbeating. */
 function appliedSettingsOf(
   applied: RunnerAppliedSettings,
   heartbeat: { readonly lastHeartbeatAt: string } | undefined,
   now: Date
 ): RunnerAppliedSettings {
-  const { containersOutsideSlice, ...rest } = applied
+  if (runnerState({ ...heartbeat, problems: [] }, now).kind !== 'offline') return applied
+  const { containersOutsideSlice: _, ...rest } = withoutMeasuredRoom(applied)
 
-  return containersOutsideSlice === undefined || runnerState({ ...heartbeat, problems: [] }, now).kind !== 'offline'
-    ? applied
-    : rest
+  return rest
 }
 
 function toRunner(row: RunnerRow, teamGrantIds: readonly string[] = [], view: RunnerViewContext): Runner {
@@ -1056,10 +1178,11 @@ function toRunner(row: RunnerRow, teamGrantIds: readonly string[] = [], view: Ru
     teamGrantIds: [...teamGrantIds],
     ...(row.credentialHostId === null ? undefined : { credentialHostId: row.credentialHostId }),
     name: row.name,
+    ...(row.role === null ? undefined : { role: row.role }),
     status: row.status === 'disabled' ? 'disabled' : 'active',
     state: runnerState({ ...heartbeat, problems: row.problemsJson }, view.now),
     credentialStatus: view.credentialStatus,
-    capabilities: claimCapabilities(row.capabilitiesJson, row.preferredHarness),
+    capabilities: claimCapabilities(row.capabilitiesJson, row.preferredHarness, row.settingsJson?.disabledHarnesses),
     ...(preferredHarness === undefined ? undefined : { preferredHarness }),
     labels: row.labels,
     ...(row.reportedVersion === null ? undefined : { version: row.reportedVersion }),
@@ -1244,25 +1367,57 @@ function updateRequiredProblem(
   }
 }
 
-/** The Problems a Runner reported, each keeping when it started if it was already open. */
+/** How long after its last heartbeat a RunnerReplica's own Problems stay open, as long as its leases stay live. */
+const ReplicaProblemsLiveFor = 120_000
+
+/** A Problem's identity: its code, and the RunnerReplica it is of when only that replica sees it. */
+const problemKey = (problem: Pick<RunnerProblemReport, 'code' | 'runnerReplicaId'>) =>
+  problem.runnerReplicaId === undefined ? problem.code : `${problem.code}:${problem.runnerReplicaId}`
+
+/**
+ * The Problems a Runner reported, each keeping when it started if it was already open. A report replaces the Runner's
+ * Problems and those of the replica that sent it; another replica's stay while that replica is live.
+ */
 function reportedProblems(
   open: readonly RunnerProblem[],
   reports: readonly RunnerProblemReport[],
-  now: Date
+  now: Date,
+  sender: { readonly runnerReplicaId?: string; readonly liveReplicaIds: ReadonlySet<string> } = {
+    liveReplicaIds: new Set()
+  }
 ): RunnerProblem[] {
-  const startedAt = new Map(open.map(problem => [problem.code, problem.startedAt]))
+  const startedAt = new Map(open.map(problem => [problemKey(problem), problem.startedAt]))
 
-  return [...new Map(reports.map(report => [report.code, report])).values()].map(report => ({
+  const othersOpen = open.filter(
+    ({ runnerReplicaId }) =>
+      runnerReplicaId !== undefined &&
+      runnerReplicaId !== sender.runnerReplicaId &&
+      sender.liveReplicaIds.has(runnerReplicaId)
+  )
+
+  const reported = [...new Map(reports.map(report => [problemKey(report), report])).values()].map(report => ({
     ...report,
-    startedAt: startedAt.get(report.code) ?? now.toISOString()
+    startedAt: startedAt.get(problemKey(report)) ?? now.toISOString()
   }))
+
+  return [
+    ...othersOpen.filter(problem => !reported.some(next => problemKey(next) === problemKey(problem))),
+    ...reported
+  ]
 }
 
 /** Whether a heartbeat's `next` value differs from the stored one; an absent value keeps it. */
 const differs = <Value>(next: Value | undefined, stored: Value) => next !== undefined && !Equal.equals(next, stored)
 
+/** Whether applied settings changed, leaving out the measured room, which moves at nearly every heartbeat. */
+const appliedSettingsDiffer = (next: RunnerAppliedSettings | undefined, stored: RunnerAppliedSettings | null) =>
+  next !== undefined && differs(withoutMeasuredRoom(next), stored === null ? null : withoutMeasuredRoom(stored))
+
+const isRunnerItself = (actor: ActorContext, runner: RunnerRow) =>
+  actor.actorType === 'agent' && actor.agentId === runner.agentIdentityId && actor.runnerId === runner.id
+
 function requireRunnerActor(actor: ActorContext, runner: RunnerRow) {
-  if (actor.actorType !== 'agent' || actor.agentId !== runner.agentIdentityId || actor.runnerId !== runner.id) {
+  if (!isRunnerItself(actor, runner)) {
     throw new ForbiddenError('Runner credential required')
   }
 }
@@ -1351,11 +1506,27 @@ export const RunnerServiceLive = Layer.effect(
     const secretStore = Option.getOrUndefined(yield* Effect.serviceOption(SecretStore))
     const transcripts = Option.getOrUndefined(yield* Effect.serviceOption(TranscriptStore))
     const networkHostStore = Option.getOrUndefined(yield* Effect.serviceOption(NetworkHostStore))
+    const policyStore = Option.getOrUndefined(yield* Effect.serviceOption(PolicyStore))
 
-    /** The hosts the Team and RepoBinding allow a Work Unit, as its `hosts`; nothing when they allow none. */
-    const allowedHosts = (input: { readonly teamId: string | null; readonly repoBindingId: string | null }) =>
-      (networkHostStore === undefined ? Effect.succeed([]) : networkHostStore.allowed(input)).pipe(
-        Effect.map(hosts => (hosts.length === 0 ? undefined : { hosts: [...hosts] })),
+    /** What the Workspace, the Team, the Run or the Step's own Agent blocks for it. */
+    const policiesOf = (runId: string, launch: Pick<ProgramStepLaunch, 'webSearch'>) =>
+      (policyStore === undefined ? Effect.succeed({}) : policyStore.blockedForRun(runId)).pipe(
+        Effect.map(blocked =>
+          launch.webSearch === undefined ? blocked : withPolicyBlock(blocked, 'webSearch', 'agent')
+        ),
+        Effect.mapError(error => new InternalError({ message: 'Policies could not be read', cause: error }))
+      )
+
+    /** What a Work Unit's Workspace, Team and Run allow, and its Workspace and Team block, as its `hosts` and `blockedHosts`. */
+    const networkHostsOf = (input: Parameters<NetworkHostStoreValue['allowed']>[0]) =>
+      (networkHostStore === undefined
+        ? Effect.succeed({ allowed: [], blocked: [] })
+        : networkHostStore.allowed(input)
+      ).pipe(
+        Effect.map(({ allowed, blocked }) => ({
+          ...(allowed.length === 0 ? undefined : { hosts: [...allowed] }),
+          ...(blocked.length === 0 ? undefined : { blockedHosts: [...blocked] })
+        })),
         Effect.mapError(error => new InternalError({ message: 'Network hosts could not be read', cause: error }))
       )
 
@@ -1373,6 +1544,14 @@ export const RunnerServiceLive = Layer.effect(
               )
             )
 
+    /** Every Secret set for the target of a named deploy, in the clear, for the Runner that was handed it. */
+    const deliverDeploySecrets = (input: Parameters<SecretStoreValue['deliverToDeploy']>[0]) =>
+      secretStore === undefined
+        ? Effect.fail(new BadRequestError('Secrets are not available'))
+        : Effect.map(secretStore.deliverToDeploy(input), opened =>
+            Object.fromEntries([...opened].map(([name, value]) => [name, Redacted.value(value)]))
+          )
+
     /** As `deliverSecrets`, with whose each is, its hosts and its version, from the rows the values came from. */
     const deliverStepSecrets = (input: Parameters<SecretStoreValue['deliverToStep']>[0]) =>
       secretStore === undefined
@@ -1388,7 +1567,7 @@ export const RunnerServiceLive = Layer.effect(
     const checkpoints = Option.getOrUndefined(yield* Effect.serviceOption(ObjectStorage))
     const runFileStore = Option.getOrUndefined(yield* Effect.serviceOption(RunFileStore))
     const forgeContent = Option.getOrUndefined(yield* Effect.serviceOption(ForgeContentAccess))
-    const forgeConnections = Option.getOrUndefined(yield* Effect.serviceOption(ForgeConnectionService))
+    const forgeTokens = Option.getOrUndefined(yield* Effect.serviceOption(ForgeTokens))
     const memoryService = Option.getOrUndefined(yield* Effect.serviceOption(MemoryService))
     const proposalService = Option.getOrUndefined(yield* Effect.serviceOption(ProposalService))
     const projectCommands = Option.getOrUndefined(yield* Effect.serviceOption(MissionCommands))
@@ -1428,7 +1607,7 @@ export const RunnerServiceLive = Layer.effect(
     const requireRunnerManager = (
       actor: ActorContext,
       runner: RunnerRow,
-      change: 'it' | 'its Team access' | 'its settings'
+      change: 'it' | 'its Team access' | 'its settings' | 'its Harness holds'
     ) =>
       Effect.gen(function* () {
         const { userId, snapshot } = yield* requireWorkspaceOperatorAccess(actor, runner.workspaceId)
@@ -1654,7 +1833,9 @@ export const RunnerServiceLive = Layer.effect(
       before: readonly RunnerProblem[]
     ) =>
       Effect.gen(function* () {
-        const opened = runner.problemsJson.filter(problem => !before.some(open => open.code === problem.code))
+        const opened = runner.problemsJson.filter(
+          problem => !before.some(open => problemKey(open) === problemKey(problem))
+        )
 
         for (const problem of opened) yield* notifyProblem(database, runner, problem)
       })
@@ -1817,13 +1998,21 @@ export const RunnerServiceLive = Layer.effect(
         return yield* runnerViews(db, rows, byRunner, workspaceId)
       })
 
-    /** Tells the Runner's replicas to update to `version`; `now` ends a drain for it without waiting for its work. */
-    const signalUpdate = (runner: Runner, version: string, now = false) => {
+    /**
+     * Tells the Runner's replicas to update to `version`; `now` switches at once, ending a drain or a wait for a quiet
+     * moment. `requested`: a person asked for it on a Runner without automatic updates, so it drains at once.
+     */
+    const signalUpdate = (
+      runner: Runner,
+      version: string,
+      options: { readonly now?: boolean; readonly requested?: boolean } = {}
+    ) => {
       const notification = {
         workspaceId: runner.workspaceId,
         runnerId: runner.id,
         updateVersion: version,
-        ...(now ? { updateNow: true } : undefined)
+        ...(options.now === true ? { updateNow: true } : undefined),
+        ...(options.requested === true ? { updateRequested: true } : undefined)
       }
 
       return db.execute(sql`SELECT pg_notify('kitman_work_signal_fanout', ${encodeJsonStringSync(notification)})`)
@@ -1875,8 +2064,7 @@ export const RunnerServiceLive = Layer.effect(
 
     const requireOperatorOrRunner = (actor: ActorContext, runner: RunnerRow) =>
       Effect.gen(function* () {
-        if (actor.actorType === 'agent' && actor.agentId === runner.agentIdentityId && actor.runnerId === runner.id)
-          return yield* requireRunnerCredential(actor, runner)
+        if (isRunnerItself(actor, runner)) return yield* requireRunnerCredential(actor, runner)
 
         const { userId, snapshot } = yield* requireWorkspaceOperatorAccess(actor, runner.workspaceId)
         const ownership = runnerOwnershipFromStorage(runner)
@@ -2003,6 +2191,10 @@ export const RunnerServiceLive = Layer.effect(
             .where(eq(runnerWorkspaceAttachments.runnerId, runner.id))
             .orderBy(asc(runnerWorkspaceAttachments.workspaceId))
             .pipe(Effect.map(rows => rows.map(row => row.workspaceId)))
+
+    /** The Workspaces the Runner works in: its own, and those its owner attached it to. */
+    const workspaceIdsOf = (runner: RunnerRow) =>
+      Effect.map(attachedWorkspaceIdsOf(runner), attached => [runner.workspaceId, ...attached])
 
     /** Whether the Runner works in Workspace `workspaceId`: its own, or one its owner attached it to. */
     const servesWorkspace = (runner: RunnerRow, workspaceId: string) =>
@@ -2323,15 +2515,24 @@ export const RunnerServiceLive = Layer.effect(
         if (delivered === null) return undefined
 
         const resumeNotes = stepResumeNotes(claimed)
-        const hosts = yield* allowedHosts({ teamId: attempt.teamId, repoBindingId: attempt.repoBindingId })
+
+        const hosts = yield* networkHostsOf({
+          workspaceId: claimed.run.workspaceId,
+          teamId: attempt.teamId,
+          runId: attempt.runId
+        })
+
+        const policies = yield* policiesOf(attempt.runId, claimed.launch)
 
         return {
           kind: 'agent_step',
           id: attempt.id,
+          workspaceId: attempt.workspaceId,
           ...(attempt.teamId === null ? undefined : { teamId: attempt.teamId }),
           runId: attempt.runId,
           stepKey: attempt.stepKey,
           attempt: attempt.attempt,
+          resourceClass: unit.resourceClass,
           ...(resumeNotes.length === 0 ? undefined : { resumeNotes }),
           ...(claimed.transcriptSequence === undefined
             ? undefined
@@ -2362,17 +2563,16 @@ export const RunnerServiceLive = Layer.effect(
           ...(claimed.baselineBranch === undefined || claimed.baselineBranch === null
             ? undefined
             : { baseline: `origin/${claimed.baselineBranch}` }),
+          ...(claimed.projectPlatform === undefined ? undefined : { projectPlatform: claimed.projectPlatform }),
           ...(claimed.launch.network === undefined ? undefined : { network: claimed.launch.network }),
           ...hosts,
+          ...(Object.keys(policies).length === 0 ? undefined : { policies }),
           ...(claimed.launch.sandbox === undefined ? undefined : { sandbox: claimed.launch.sandbox }),
           ...delivered,
           ...(claimed.runBaseRevision === undefined ? undefined : { runBaseRevision: claimed.runBaseRevision }),
           ...(claimed.launch.mergeTarget === undefined || attempt.checkout !== 'write'
             ? undefined
-            : {
-                mergeTarget: claimed.launch.mergeTarget,
-                ...(claimed.launch.afterMerge === undefined ? undefined : { afterMerge: claimed.launch.afterMerge })
-              }),
+            : { mergeTarget: claimed.launch.mergeTarget }),
           ...(claimed.launch.applyChange === undefined || attempt.checkout !== 'write'
             ? undefined
             : { applyChange: claimed.launch.applyChange })
@@ -2398,6 +2598,7 @@ export const RunnerServiceLive = Layer.effect(
       const workUnit = {
         kind: 'verification',
         id: verification.id,
+        workspaceId: verification.workspaceId,
         ...(verification.teamId === null ? undefined : { teamId: verification.teamId }),
         runId: verification.runId,
         stepKey: verification.step,
@@ -2412,6 +2613,7 @@ export const RunnerServiceLive = Layer.effect(
           lastHeartbeatAt: unit.lastHeartbeatAt.toISOString()
         },
         repoBinding: workUnitRepoBinding(claimed.repoBinding),
+        ...(claimed.projectPlatform === undefined ? undefined : { projectPlatform: claimed.projectPlatform }),
         revision: verification.revision,
         ...(claimed.baselineBranch === null ? undefined : { baseline: `origin/${claimed.baselineBranch}` }),
         checks: [...verification.checksJson],
@@ -2420,91 +2622,139 @@ export const RunnerServiceLive = Layer.effect(
         ...(verification.deployJson === null
           ? undefined
           : {
-              deploy: { ...verification.deployJson, ...(claimed.runsDeployScript ? { runsScript: true } : undefined) }
+              deploy: {
+                ...verification.deployJson,
+                ...(claimed.runsDeployScript ? { runsScript: true } : undefined),
+                ...(verification.releasedJson === null ? undefined : { released: verification.releasedJson })
+              }
             }),
         ...(verification.versionsJson === null ? undefined : { versions: verification.versionsJson }),
         ...(verification.compareJson === null ? undefined : { compare: verification.compareJson }),
-        ...(verification.requestJson?.isolated === true ? { isolated: true } : undefined)
+        ...(verification.trainJson === null ? undefined : { train: verification.trainJson }),
+        resourceClass: unit.resourceClass
       } satisfies VerificationWorkUnit
 
       return Effect.gen(function* () {
-        const hosts = yield* allowedHosts({ teamId: verification.teamId, repoBindingId: claimed.repoBinding.id })
+        const hosts = yield* networkHostsOf({
+          workspaceId: verification.workspaceId,
+          teamId: verification.teamId,
+          runId: verification.runId
+        })
+
         const { leaseExpiresAt: _expires, lastHeartbeatAt: _heartbeat, ...lease } = workUnit.lease
 
-        const command =
-          verification.commandJson === null
-            ? undefined
-            : yield* commandWork(claimed, { ...lease, workUnitId: verification.id })
+        const held = { ...lease, workUnitId: verification.id }
+
+        const deploySecrets =
+          verification.releasedJson === null || !claimed.runsDeployScript
+            ? {}
+            : yield* orFailVerification(
+                held,
+                deliverDeploySecrets({ verificationId: verification.id, runnerId: lease.leaseOwnerId })
+              )
+
+        if (deploySecrets === null) return undefined
+        const command = verification.commandJson === null ? undefined : yield* commandWork(claimed, held, deploySecrets)
 
         if (command === null) return undefined
+        const { deploy } = workUnit
 
-        return { ...workUnit, ...hosts, ...(command === undefined ? undefined : { command }) }
+        const checkFiles = yield* checkFileRoom(
+          { workspaceId: verification.workspaceId, runId: verification.runId },
+          verification.checksJson.length
+        )
+
+        return {
+          ...workUnit,
+          ...hosts,
+          ...(deploy === undefined || Object.keys(deploySecrets).length === 0
+            ? undefined
+            : { deploy: { ...deploy, deploySecrets } }),
+          ...(command === undefined ? undefined : { command }),
+          ...(checkFiles === undefined ? undefined : { checkFiles })
+        }
       })
     }
 
+    /** A log for each check at the head, at the baseline and once more on a fresh service. */
+    const logsPerCheck = 3
+
     /**
-     * A command as its Runner runs it: the approved command line launched with it, and its Secrets' values with the
-     * hosts each may go to. One whose Secrets cannot be delivered fails, and is null.
+     * The files a verification's checks may keep beyond their logs, so a check that leaves many cannot crowd out a later
+     * check's log; left out when the Run's room cannot be read, so its checks keep what they can. Checks a Repository
+     * Profile declares are counted once Kitman resolves them, so a claim without approved checks leaves it out.
      */
-    const commandWork = (claimed: VerificationClaim, lease: ProgramLease) =>
+    const checkFileRoom = (run: { readonly workspaceId: string; readonly runId: string }, checkCount: number) =>
+      runFileStore === undefined || checkCount === 0
+        ? Effect.undefined
+        : runFileStore.fileRoom(run).pipe(
+            Effect.map(room => Math.max(0, room - logsPerCheck * checkCount)),
+            Effect.orElseSucceed(() => undefined)
+          )
+
+    /** Fails the verification when its Secrets cannot be delivered, and is null then. */
+    const orFailVerification = <A>(lease: ProgramLease, delivery: Effect.Effect<A, Error>) =>
+      delivery.pipe(
+        Effect.catch(error =>
+          Effect.gen(function* () {
+            if (errorStatus(error) === 500)
+              yield* Effect.logError('command_secrets_failed', lease.workUnitId, loggedFailure(error))
+
+            if (programs !== undefined)
+              yield* programs
+                .completeVerification(lease, {
+                  status: 'failed',
+                  failureSummary: isDeliberate(error)
+                    ? error.message
+                    : 'Kitman could not deliver the Secrets of this command'
+                })
+                .pipe(Effect.ignore)
+
+            return null
+          })
+        )
+      )
+
+    /**
+     * A command as its Runner runs it, which reads its line from the base branch's Repository Profile, with its Secrets'
+     * values and the hosts each may go to, and the `deploySecrets` of the target it deploys to. One whose Secrets cannot
+     * be delivered fails, and is null.
+     */
+    const commandWork = (
+      claimed: VerificationClaim,
+      lease: ProgramLease,
+      deploySecrets: Readonly<Record<string, string>>
+    ) =>
       Effect.gen(function* () {
         const { verification } = claimed
         const spec = verification.commandJson
-        const [approved] = verification.checksJson
 
         if (spec === null) return yield* new InternalError({ message: 'Claimed command has no request' })
 
-        // None approved, its Runner looks for it in the base branch's Repository Profile.
-        const approvedCommand =
-          approved === undefined
-            ? {}
-            : {
-                command: approved.command,
-                ...(approved.workingDirectory === undefined
-                  ? undefined
-                  : { workingDirectory: approved.workingDirectory })
-              }
-
         // Only looks for the file, so it is given none of the command's Secrets.
-        if (spec.run === defaultDeployCommand.name && !claimed.runsDeployScript)
-          return { ...spec, ...approvedCommand, findsOnly: true as const }
+        if (spec.run === deployCommandName && !claimed.runsDeployScript) return { ...spec, findsOnly: true as const }
 
-        const names = spec.secrets ?? []
+        const names = (spec.secrets ?? []).filter(name => !(name in deploySecrets))
 
         const delivered =
           names.length === 0
             ? undefined
-            : yield* deliverStepSecrets({
-                runId: verification.runId,
-                names,
-                runnerId: lease.leaseOwnerId,
-                recipient: verification.step
-              }).pipe(
-                Effect.catch(error =>
-                  Effect.gen(function* () {
-                    if (errorStatus(error) === 500)
-                      yield* Effect.logError('command_secrets_failed', verification.id, loggedFailure(error))
-
-                    if (programs !== undefined)
-                      yield* programs
-                        .completeVerification(lease, {
-                          status: 'failed',
-                          failureSummary: isDeliberate(error)
-                            ? error.message
-                            : 'Kitman could not deliver the Secrets of this command'
-                        })
-                        .pipe(Effect.ignore)
-
-                    return null
-                  })
-                )
+            : yield* orFailVerification(
+                lease,
+                deliverStepSecrets({
+                  runId: verification.runId,
+                  names,
+                  runnerId: lease.leaseOwnerId,
+                  recipient: verification.step
+                })
               )
 
         if (delivered === null) return null
 
         return {
           ...spec,
-          ...approvedCommand,
+          ...(verification.releasedJson === null ? undefined : { released: verification.releasedJson }),
+          ...(Object.keys(deploySecrets).length === 0 ? undefined : { deploySecrets }),
           ...(delivered === undefined
             ? undefined
             : { secretValues: delivered.secrets, secretDestinations: delivered.secretDestinations })
@@ -2594,6 +2844,8 @@ export const RunnerServiceLive = Layer.effect(
             .update(agentHosts)
             .set({ status: 'revoked', updatedAt: now })
             .where(eq(agentHosts.id, runner.credentialHostId))
+
+        invalidateAgentSessionCache(runner.agentIdentityId)
       })
 
     /** A member registers their own personal Runner; a Workspace admin registers a shared one. */
@@ -2683,13 +2935,21 @@ export const RunnerServiceLive = Layer.effect(
             ...(runner.capabilities.defaultHarness === undefined
               ? undefined
               : { defaultHarness: runner.capabilities.defaultHarness }),
+            ...(runner.capabilities.harnessesInSrt === undefined
+              ? undefined
+              : { harnessesInSrt: runner.capabilities.harnessesInSrt }),
             sandboxBackends: runner.capabilities.sandboxBackends,
             appliesChanges: runner.capabilities.applyChange === true,
-            isolates: runner.capabilities.isolate === true
+            isolates: runner.capabilities.isolate === true,
+            projectPlatforms: projectPlatformsOf(runner.capabilities)
           },
           measures: runner.capabilities.measure === true,
           resolves: runner.capabilities.resolve === true,
+          /** Its slots' claims take a `resolveRevisions` Step; a Runner that resolves beside its slots claims it apart. */
+          slotsResolve: runner.capabilities.resolve === true && runner.capabilities.resolveBesideSlots !== true,
           deploys: runner.capabilities.deploy === true,
+          deploysToNamedTargets:
+            runner.capabilities.deployFromRelease === true && runner.capabilities.deploySecrets === true,
           readsVersions: runner.capabilities.versions === true,
           compares: runner.capabilities.compare === true,
           runsCommands: runner.capabilities.command === true,
@@ -2706,40 +2966,120 @@ export const RunnerServiceLive = Layer.effect(
         return { programs, runner }
       })
 
-    /** The Teams the owner of a personal Runner can read in the Workspaces they attached it to. */
-    const attachedTeamIds = (runner: RunnerRow) =>
+    /** The binding's git credential through its Workspace's ForgeConnection, as narrow as the forge can make it. */
+    const bindingCredential = (binding: typeof repoBindings.$inferSelect, request: ForgeTokenRequest) =>
       Effect.gen(function* () {
-        const workspaceIds = yield* attachedWorkspaceIdsOf(runner)
+        if (forgeTokens === undefined) return undefined
+        const connection = yield* bindingForgeConnection(db, binding)
 
-        if (workspaceIds.length === 0 || runner.ownerUserId === null) return []
+        if (connection === undefined) return undefined
 
-        const rows = yield* db
-          .select({ id: teams.id })
-          .from(teams)
-          .where(
-            and(
-              inArray(teams.organizationId, [...workspaceIds]),
-              readableTeam(teams.id, { person: runner.ownerUserId })
-            )
-          )
-
-        return rows.map(row => row.id)
+        // GitHub takes an installation token as the password of `x-access-token`, GitLab any of its tokens of `oauth2`.
+        return {
+          username: binding.provider === 'github' ? 'x-access-token' : 'oauth2',
+          password: yield* forgeTokens.forRunner(connection, binding, request)
+        }
       })
 
-    /** The Teams whose settled checkpoints the Runner may see. */
-    const checkpointTeamIds = (runner: RunnerRow) =>
-      Effect.gen(function* () {
-        const selected = servesSelectedTeams(runnerOwnershipFromStorage(runner))
+    const findRepoBinding = (repoBindingId: string) =>
+      Effect.map(db.select().from(repoBindings).where(eq(repoBindings.id, repoBindingId)), ([binding]) => binding)
 
-        const own = yield* runnerTeamIds(
-          yield* runnerView(
-            db,
-            runner,
-            selected ? yield* teamGrantIdsForRunner(runner.id, runner.workspaceId) : undefined
+    /** `servedRepository`; a Runner that may not serve the RepoBinding is told no more than that it isn't there. */
+    const requireServedRepository = (runner: RunnerRow, repoBindingId: string) =>
+      Effect.gen(function* () {
+        // PostgreSQL text holds no NUL, so no RepoBinding has such an id.
+        const served = repoBindingId.includes('\u0000')
+          ? undefined
+          : yield* servedRepository(db, runner.id, repoBindingId)
+
+        return served ?? (yield* new NotFoundError('RepoBinding not found'))
+      })
+
+    /** What a Runner names to ask for forge access. */
+    type ForgeAccessSubject =
+      | { readonly workUnitId: string; readonly leaseId: string }
+      | { readonly repoBindingId: string }
+
+    type ForgeAccessAsked = {
+      readonly subject: ForgeAccessSubject
+      readonly purpose: ForgeAccessPurpose
+      /** One of a command's further repositories, which only a token for it alone serves. */
+      readonly repository?: string | undefined
+    }
+
+    const subjectWorkspaceId = (subject: ForgeAccessSubject) =>
+      'workUnitId' in subject
+        ? Effect.map(workUnitOf(storableText(subject.workUnitId)), unit => unit?.runWorkspaceId)
+        : Effect.map(findRepoBinding(storableText(subject.repoBindingId)), binding => binding?.workspaceId)
+
+    /** The Runner's own text: what the audit log does not take would keep the refusal out of it. */
+    const auditableId = (id: string) =>
+      redactDurableSurface(storableText(redactCredentials(storableText(id)).slice(0, 240))).value
+
+    /**
+     * Audited in the subject's Workspace when the Runner works there, else in the Runner's own. A failure to audit is
+     * only logged: in the refusal's place it would read as an outage, and the Runner would use its own git auth.
+     */
+    const auditForgeRefusal = (
+      actor: ActorContext,
+      runner: RunnerRow,
+      refused: ForgeAccessAsked & { readonly refusal: Error }
+    ) =>
+      Effect.gen(function* () {
+        const workspaceId = yield* subjectWorkspaceId(refused.subject)
+        const served = workspaceId !== undefined && (yield* servesWorkspace(runner, workspaceId))
+
+        yield* recordAuditEvent(db, {
+          actor: auditActor(actor),
+          workspaceId: served ? workspaceId : runner.workspaceId,
+          action: 'forge_access_refused',
+          entityType: 'runner',
+          entityId: runner.id,
+          metadata: {
+            runnerId: runner.id,
+            ...('workUnitId' in refused.subject
+              ? { workUnitId: auditableId(refused.subject.workUnitId) }
+              : { repoBindingId: auditableId(refused.subject.repoBindingId) }),
+            purpose: refused.purpose,
+            ...(refused.repository === undefined ? undefined : { repository: auditableId(refused.repository) }),
+            reason:
+              'code' in refused.refusal && RuntimeType.isString(refused.refusal.code) ? refused.refusal.code : 'refused'
+          }
+        })
+      }).pipe(
+        Effect.catchCause(cause =>
+          Effect.logError('forge_refusal_audit_failed', runner.id, refused.purpose, loggedFailure(cause))
+        )
+      )
+
+    /** The credential for `purpose` in the RepoBinding `allowed` answers, auditing whatever refuses it. */
+    const auditedForgeAccess = (
+      actor: ActorContext,
+      runnerId: string,
+      asked: ForgeAccessAsked,
+      allowed: (runner: RunnerRow) => Effect.Effect<typeof repoBindings.$inferSelect, Error>
+    ) =>
+      Effect.gen(function* () {
+        const runner = yield* findRunner(runnerId)
+
+        return yield* requireRunnerCredential(actor, runner).pipe(
+          Effect.andThen(allowed(runner)),
+          Effect.flatMap(binding =>
+            bindingCredential(binding, {
+              runnerId: runner.id,
+              purpose: asked.purpose,
+              ...(asked.repository === undefined ? undefined : { narrowOnly: true })
+            })
+          ),
+          Effect.filterOrFail(
+            credential => credential !== undefined || asked.repository === undefined,
+            () =>
+              new ApplicationError('capability_denied', `No connection of this Workspace reaches ${asked.repository}`)
+          ),
+          Effect.tapError(refusal =>
+            errorStatus(refusal) >= 500 ? Effect.void : auditForgeRefusal(actor, runner, { ...asked, refusal })
           )
         )
-
-        return [...own, ...(yield* attachedTeamIds(runner))]
       })
 
     const authorizedProgramLease = (caller: ProgramCaller, runnerId: string, lease: ProgramLease) =>
@@ -2781,6 +3121,33 @@ export const RunnerServiceLive = Layer.effect(
 
     const authorizeProgramLease = (caller: ProgramCaller, runnerId: string, lease: ProgramLease) =>
       Effect.map(authorizedProgramLease(caller, runnerId, lease), authorized => authorized.programs)
+
+    /** Presigns a Run File for the StepAttempt's agent, and audits it as the agent of the Runner that holds its lease. */
+    const issueStepFileUrl = (
+      store: RunFileStoreValue,
+      stepAttemptId: string,
+      file: { readonly workspaceId: string; readonly runId: string; readonly fileId: string }
+    ) =>
+      Effect.gen(function* () {
+        const [presigned] = yield* store.urls({ workspaceId: file.workspaceId, runId: file.runId }, [file.fileId])
+
+        if (presigned === undefined) return undefined
+        const { lease } = yield* runs.getStepAttempt(stepAttemptId)
+
+        if (lease === undefined) return yield* new ApplicationError('stale_lease', 'StepAttempt is no longer running')
+        const runner = yield* findRunner(lease.ownerId)
+
+        yield* recordAuditEvent(db, {
+          actor: { actorType: 'agent', actorId: runner.agentIdentityId },
+          workspaceId: file.workspaceId,
+          action: 'run_file_urls_issued',
+          entityType: 'run',
+          entityId: file.runId,
+          metadata: { fileIds: [file.fileId], use: 'view', stepAttemptId, runnerId: runner.id }
+        })
+
+        return presigned
+      })
 
     return RunnerService.of({
       list: (actor, workspaceId, options = {}) =>
@@ -2872,7 +3239,14 @@ export const RunnerServiceLive = Layer.effect(
             .innerJoin(workUnits, eq(workUnits.id, runVerifications.id))
             .innerJoin(runRecords, eq(runRecords.id, runVerifications.runId))
             .leftJoin(tasks, eq(tasks.id, runRecords.taskId))
-            .where(and(leasedNow, eq(workUnits.kind, 'verification'), eq(runVerifications.status, 'waiting')))
+            .where(
+              and(
+                leasedNow,
+                eq(workUnits.kind, 'verification'),
+                eq(runVerifications.status, 'waiting'),
+                not(runsBesideSlots(workUnits.id, workUnits.leaseRunnerReplicaId))
+              )
+            )
             .orderBy(asc(runVerifications.createdAt), asc(runVerifications.id))
 
           const runnerOf = new Map(replicaRows.map(replica => [replica.id, replica.runnerId]))
@@ -2898,7 +3272,7 @@ export const RunnerServiceLive = Layer.effect(
               const capacitySlots = runnerCapacitySlots(
                 replicaRows
                   .filter(replica => replica.runnerId === runnerId && heartbeatLive(replica.lastHeartbeatAt, now))
-                  .map(replica => replica.capacity?.maxConcurrentRuns ?? 0)
+                  .map(replica => replicaSlots(replica.capacity))
               )
 
               return {
@@ -2938,6 +3312,7 @@ export const RunnerServiceLive = Layer.effect(
               and(
                 eq(runners.scopeKind, 'personal'),
                 eq(runners.ownerUserId, ownerUserId),
+                isNull(runners.role),
                 or(eq(runners.workspaceId, team.workspaceId), attachedToWorkspace(db, team.workspaceId))
               )
             )
@@ -2992,6 +3367,7 @@ export const RunnerServiceLive = Layer.effect(
                   ...runnerScopeColumns(ownership),
                   credentialHostId: identity.hostId,
                   name: input.name,
+                  role: input.role ?? null,
                   status: 'active',
                   capabilitiesJson: capabilities,
                   labels: input.labels ?? [],
@@ -3169,7 +3545,7 @@ export const RunnerServiceLive = Layer.effect(
           const runner = yield* runnerView(db, row)
 
           if (runner.updateDrain !== undefined && !runner.container) {
-            yield* signalUpdate(runner, runner.updateDrain.version, true)
+            yield* signalUpdate(runner, runner.updateDrain.version, { now: true })
 
             return { version: runner.updateDrain.version, switchingNow: true }
           }
@@ -3186,7 +3562,14 @@ export const RunnerServiceLive = Layer.effect(
               `${runner.name} runs in a container and does not update itself; run it from an image with kitman ${update.version}.`
             )
 
-          yield* signalUpdate(runner, update.version)
+          // It already waits for a moment when no Step runs, so asking again means switch now.
+          if (update.how === 'automatic') {
+            yield* signalUpdate(runner, update.version, { now: true })
+
+            return { version: update.version, switchingNow: true }
+          }
+
+          yield* signalUpdate(runner, update.version, { requested: true })
 
           return { version: update.version }
         }),
@@ -3304,9 +3687,9 @@ export const RunnerServiceLive = Layer.effect(
           const runner = yield* findRunner(runnerId)
           yield* requireRunnerManager(actor, runner, 'its settings')
 
-          if (input.sandbox === 'host' && runner.scopeKind !== 'personal')
+          if ((input.sandbox === 'host' || input.checkSandbox === 'host') && runner.scopeKind !== 'personal')
             return yield* new BadRequestError(
-              `${runner.name} is shared, and a shared Runner runs its agents only in srt or docker.`
+              `${runner.name} is shared, and a shared Runner runs its agents and checks only in srt, docker or vm.`
             )
 
           const updated = yield* liveEvents.withTransaction(({ db: transactionDb, append }) =>
@@ -3331,7 +3714,15 @@ export const RunnerServiceLive = Layer.effect(
                 setting => input[setting] === undefined || locked.settingsJson?.[setting] !== undefined
               )
 
-              if (changes.length === 0 && alreadySet) return locked
+              const optOutChanged =
+                (input.disabledHarnesses !== undefined &&
+                  (locked.settingsJson?.disabledHarnesses === undefined ||
+                    !sameRunnerSetting(locked.settingsJson.disabledHarnesses, input.disabledHarnesses))) ||
+                (input.disabledModels !== undefined &&
+                  (locked.settingsJson?.disabledModels === undefined ||
+                    !sameRunnerSetting(locked.settingsJson.disabledModels, input.disabledModels)))
+
+              if (changes.length === 0 && alreadySet && !optOutChanged) return locked
 
               const [row] = yield* transactionDb
                 .update(runners)
@@ -3380,6 +3771,27 @@ export const RunnerServiceLive = Layer.effect(
             .limit(200)
 
           return { items: rows.flatMap(toRunnerSettingChange) }
+        }),
+      sizes: (actor, runnerId) =>
+        Effect.gen(function* () {
+          const runner = yield* findRunner(runnerId)
+          yield* requireOperatorOrRunner(actor, runner)
+
+          const served = yield* workspaceIdsOf(runner)
+
+          const workspaceIds = isRunnerItself(actor, runner)
+            ? served
+            : yield* Effect.filter(served, workspaceId =>
+                workspaceAccess.requireWorkspaceMember(actor, workspaceId).pipe(
+                  Effect.as(true),
+                  Effect.catchIf(
+                    error => error instanceof ForbiddenError,
+                    () => Effect.succeed(false)
+                  )
+                )
+              )
+
+          return yield* sizesOf(db, { runnerId, workspaceIds })
         }),
       addTeamGrant: (actor, runnerId, candidate) =>
         Effect.gen(function* () {
@@ -3454,6 +3866,85 @@ export const RunnerServiceLive = Layer.effect(
           )
 
           return toRunnerTeamGrant(inserted)
+        }),
+      listHarnessHolds: (actor, runnerId) =>
+        Effect.gen(function* () {
+          const runner = yield* findRunner(runnerId)
+          yield* requireOperatorOrRunner(actor, runner)
+          const now = yield* currentDate
+
+          const rows = yield* db
+            .select()
+            .from(runnerHarnessHolds)
+            .where(
+              and(
+                eq(runnerHarnessHolds.runnerId, runnerId),
+                eq(runnerHarnessHolds.workspaceId, runner.workspaceId),
+                gt(runnerHarnessHolds.until, now)
+              )
+            )
+            .orderBy(asc(runnerHarnessHolds.harness), asc(runnerHarnessHolds.model))
+
+          return {
+            items: rows.map(row => ({
+              harness: row.harness,
+              model: row.model,
+              reason: row.reason,
+              until: row.until.toISOString(),
+              ...(row.quotaResetsAt === null ? undefined : { quotaResetsAt: row.quotaResetsAt.toISOString() }),
+              since: row.createdAt.toISOString()
+            }))
+          } satisfies RunnerHarnessHoldList
+        }),
+      clearHarnessHold: (actor, runnerId, harness) =>
+        Effect.gen(function* () {
+          const runner = yield* findRunner(runnerId)
+          yield* requireRunnerManager(actor, runner, 'its Harness holds')
+          const ownership = runnerOwnershipFromStorage(runner)
+          const now = yield* currentDate
+
+          return yield* liveEvents.withTransaction(({ db: transactionDb, append }) =>
+            Effect.gen(function* () {
+              const cleared = yield* transactionDb
+                .delete(runnerHarnessHolds)
+                .where(
+                  and(
+                    eq(runnerHarnessHolds.runnerId, runnerId),
+                    eq(runnerHarnessHolds.workspaceId, runner.workspaceId),
+                    eq(runnerHarnessHolds.harness, harness)
+                  )
+                )
+                .returning({ model: runnerHarnessHolds.model })
+
+              if (cleared.length > 0) {
+                yield* recordAuditEvent(transactionDb, {
+                  actor: auditActor(actor),
+                  workspaceId: runner.workspaceId,
+                  action: 'runner_harness_hold_cleared',
+                  entityType: 'runner',
+                  entityId: runnerId,
+                  metadata: { harness, models: cleared.map(hold => hold.model) }
+                })
+                yield* append(
+                  runnerLiveEvent({
+                    time: yield* currentDate,
+                    actor,
+                    type: LiveEventTypes.RunnerUpdated,
+                    workspaceId: runner.workspaceId,
+                    runnerId,
+                    ownership,
+                    entityVersion: now.toISOString()
+                  })
+                )
+                // A hold ending changes no Work Unit, so only this wakes idle slots to claim the Steps it held back.
+                yield* transactionDb.execute(
+                  sql`SELECT pg_notify('kitman_work_signal_fanout', ${encodeJsonStringSync({ workspaceId: runner.workspaceId })})`
+                )
+              }
+
+              return { cleared: cleared.length } satisfies RunnerHarnessHoldClearResult
+            })
+          )
         }),
       listTeamGrants: (actor, runnerId) =>
         Effect.gen(function* () {
@@ -4026,10 +4517,30 @@ export const RunnerServiceLive = Layer.effect(
                   ? lockedRunner.problemsJson.filter(({ code }) => code === 'update_required')
                   : []
 
+              const liveReplicaIds =
+                input.problems === undefined ||
+                !lockedRunner.problemsJson.some(open => open.runnerReplicaId !== undefined)
+                  ? new Set<string>()
+                  : new Set(
+                      (yield* transactionDb
+                        .select({ id: runnerReplicas.id })
+                        .from(runnerReplicas)
+                        .where(
+                          and(
+                            eq(runnerReplicas.runnerId, runnerId),
+                            inArray(runnerReplicas.status, ['active', 'draining']),
+                            gt(runnerReplicas.lastHeartbeatAt, toDate(now.getTime() - ReplicaProblemsLiveFor))
+                          )
+                        )).map(replica => replica.id)
+                    )
+
               const problems =
                 input.problems === undefined
                   ? lockedRunner.problemsJson
-                  : reportedProblems(lockedRunner.problemsJson, [...input.problems, ...kept], now)
+                  : reportedProblems(lockedRunner.problemsJson, [...input.problems, ...kept], now, {
+                      ...(input.runnerReplicaId === undefined ? undefined : { runnerReplicaId: input.runnerReplicaId }),
+                      liveReplicaIds
+                    })
 
               const adopted =
                 input.environmentSettings === undefined
@@ -4064,20 +4575,30 @@ export const RunnerServiceLive = Layer.effect(
               if (adopted !== undefined)
                 yield* recordSettingChanges(transactionDb, actor, updated, adopted.changes, 'environment')
 
-              const view = yield* runnerView(
+              const current = yield* runnerView(
                 transactionDb,
                 updated,
                 yield* teamGrantIdsForRunner(updated.id, updated.workspaceId)
               )
 
-              const result = {
-                ...view,
-                ...(view.settings === undefined
-                  ? undefined
+              const withHarnesses =
+                options?.beforePreviousHarnesses === true ? runnerBeforePreviousHarnesses(current) : current
+
+              const withRoom = options?.beforeRoom === true ? runnerBeforeRoom(withHarnesses) : withHarnesses
+              const view = options?.beforeVm === true ? runnerBeforeVm(withRoom) : withRoom
+
+              // A Runner on an older protocol cannot read these settings, and keeps those it runs with until it updates.
+              const { settings, explicitSettings, appliedSettings: applied, ...rest } = view
+
+              const result =
+                options?.protocolOutdated === true
+                  ? rest
                   : {
-                      settings: input.readsAutoSettings === true ? view.settings : legacyRunnerSettings(view.settings)
-                    })
-              }
+                      ...rest,
+                      ...(settings === undefined ? undefined : { settings }),
+                      ...(explicitSettings === undefined ? undefined : { explicitSettings }),
+                      ...(applied === undefined ? undefined : { appliedSettings: applied })
+                    }
 
               if (
                 heartbeatShows(
@@ -4085,7 +4606,7 @@ export const RunnerServiceLive = Layer.effect(
                     differs(input.version, lockedRunner.reportedVersion) ||
                     differs(input.capabilities, lockedRunner.capabilitiesJson) ||
                     differs(input.labels, lockedRunner.labels) ||
-                    differs(appliedSettings, lockedRunner.appliedSettingsJson) ||
+                    appliedSettingsDiffer(appliedSettings, lockedRunner.appliedSettingsJson) ||
                     differs(input.updateDrain ?? null, lockedRunner.updateDrainJson) ||
                     adopted !== undefined,
                   lockedRunner.lastHeartbeatAt,
@@ -4360,43 +4881,66 @@ export const RunnerServiceLive = Layer.effect(
           const runnerRow = yield* findRunner(runnerId)
           yield* requireRunnerCredential(actor, runnerRow)
           const replicaRow = yield* requireClaimableReplica(runnerRow, input.runnerReplicaId)
-          // A degraded replica is under host pressure: it takes light work, never a Verification.
-          const asked = replicaRow.healthStatus === 'degraded' ? { ...input, takesVerifications: false } : input
+
+          // A degraded replica is under host pressure: it takes io work, never compute.
+          const heldOnly =
+            input.heldOnly === true || (replicaRow.healthStatus === 'degraded' && input.pool === 'compute')
 
           const {
             runner,
             reach,
             capabilities,
             measures,
-            resolves,
+            resolves: canResolve,
+            slotsResolve,
             deploys,
+            deploysToNamedTargets,
             readsVersions,
             compares,
             runsCommands,
             readsProfiles
           } = yield* claimantOf(runnerRow, input.teamId)
 
+          const resolveOnly = input.resolveOnly === true
+          const deployOnly = input.deployOnly === true
+
+          // An older Runner would run the base branch's script, or run it without the target's Secrets.
+          if (deployOnly && !deploysToNamedTargets) return {}
+
+          const resolves = resolveOnly ? canResolve : slotsResolve
+
           if (programs !== undefined) {
             const claimant = {
               ...reach,
               runnerId: runnerRow.id,
               runnerReplicaId: input.runnerReplicaId,
+              pool: input.pool,
               capacitySlot: input.capacitySlot,
               idempotencyKey: input.idempotencyKey,
-              ...(input.heldOnly === true ? { heldOnly: true } : undefined),
+              ...(heldOnly ? { heldOnly: true } : undefined),
+              ...(resolveOnly ? { resolveOnly } : undefined),
+              ...(deployOnly ? { deployOnly } : undefined),
               ...(input.leaseDurationSeconds === undefined
                 ? undefined
                 : { leaseDurationSeconds: input.leaseDurationSeconds })
             }
 
-            const claimOrchestration = Effect.gen(function* () {
+            const claimOrchestration = Effect.fnUntraced(function* (turn: ClaimTurn | undefined) {
               const orchestration = yield* programs.claimOrchestration({
                 ...claimant,
+                turn,
                 sandboxBackends: capabilities.sandboxBackends
               })
 
               if (orchestration === undefined) return undefined
-              const { kitLoop, ...work } = orchestration
+              const { kitLoop, workspaceId, ...work } = orchestration
+
+              // A program declares its own hosts, so what is allowed adds none; what is blocked still holds it.
+              const { blockedHosts } = yield* networkHostsOf({
+                workspaceId,
+                teamId: work.teamId ?? null,
+                runId: work.runId
+              })
 
               const credential = mintProgramCredential(yield* stepCredentialSecret, {
                 workUnitId: work.id,
@@ -4404,25 +4948,36 @@ export const RunnerServiceLive = Layer.effect(
                 fencingToken: work.lease.fencingToken
               })
 
-              return { ...work, program: { loopId: kitLoop, credential } }
+              return {
+                ...work,
+                ...(blockedHosts === undefined ? undefined : { blockedHosts }),
+                program: { loopId: kitLoop, credential }
+              }
             })
 
-            const claimAgentStep = Effect.gen(function* () {
-              const step = yield* programs.claimAgentStep({ ...claimant, ...capabilities })
+            const claimAgentStep = Effect.fnUntraced(function* (turn: ClaimTurn | undefined) {
+              const step = yield* programs.claimAgentStep({ ...claimant, ...capabilities, readsProfiles, turn })
 
               return step === undefined ? undefined : yield* agentStepWorkUnit(programs, step)
             })
 
-            const claimFinishedJudgement = Effect.gen(function* () {
-              const step = yield* programs.claimAgentStep({ ...claimant, ...capabilities, finishedJudgement: true })
+            const claimFinishedJudgement = Effect.fnUntraced(function* () {
+              const step = yield* programs.claimAgentStep({
+                ...claimant,
+                ...capabilities,
+                readsProfiles,
+                finishedJudgement: true
+              })
 
               return step === undefined ? undefined : yield* agentStepWorkUnit(programs, step)
             })
 
-            const claimVerification = Effect.gen(function* () {
+            const claimVerification = Effect.fnUntraced(function* (turn: ClaimTurn | undefined) {
               const verification = yield* programs.claimVerification({
                 ...claimant,
+                turn,
                 isolates: capabilities.isolates,
+                projectPlatforms: capabilities.projectPlatforms,
                 measures,
                 resolves,
                 deploys,
@@ -4442,7 +4997,7 @@ export const RunnerServiceLive = Layer.effect(
               verification: claimVerification
             }
 
-            const order = yield* programs.claimOrder({
+            const asking = {
               ...claimant,
               ...capabilities,
               measures,
@@ -4452,15 +5007,33 @@ export const RunnerServiceLive = Layer.effect(
               compares,
               runsCommands,
               readsProfiles
-            })
+            }
 
-            // A kind whose head another slot took a moment ago falls through to the next.
-            for (const kind of claimedKinds(order, asked)) {
-              if (kind !== 'orchestration' && kind !== 'verification' && !runnerTakesAgentSteps(runner.capabilities))
-                continue
-              const workUnit = yield* claims[kind]
+            const claimKind = (
+              kind: ClaimKind,
+              turn: ClaimTurn | undefined
+            ): Effect.Effect<WorkUnitClaimResult['workUnit'], Error> =>
+              kind === 'orchestration' || kind === 'verification' || runnerTakesAgentSteps(runner.capabilities)
+                ? claims[kind](turn)
+                : Effect.undefined
 
-              if (workUnit !== undefined) return { workUnit }
+            if (deployOnly && !heldOnly) yield* programs.readDeployFiles({ runnerId: runnerRow.id })
+
+            const { kinds, work } = yield* claimInOrder(programs.claimOrder(asking), claimKind)
+
+            if (work !== undefined) return { workUnit: work }
+
+            if (kinds.length > 0 && !heldOnly) {
+              // An overlapping request of this claim may have leased work of a kind this one had already passed.
+              const { work: heldMeanwhile } = yield* claimInOrder(
+                programs.claimOrder({ ...asking, heldOnly: true }),
+                claimKind
+              )
+
+              if (heldMeanwhile !== undefined) return { workUnit: heldMeanwhile }
+
+              if (!resolveOnly && !deployOnly && (yield* programs.replicaFull(input.runnerReplicaId, input.pool)))
+                return { replicaFull: true as const }
             }
           }
 
@@ -4492,7 +5065,7 @@ export const RunnerServiceLive = Layer.effect(
                   reach,
                   capabilities,
                   measures,
-                  resolves,
+                  slotsResolve,
                   deploys,
                   readsVersions,
                   compares,
@@ -4502,7 +5075,7 @@ export const RunnerServiceLive = Layer.effect(
                   ...reach,
                   ...capabilities,
                   measures,
-                  resolves,
+                  resolves: slotsResolve,
                   deploys,
                   readsVersions,
                   compares,
@@ -4512,7 +5085,7 @@ export const RunnerServiceLive = Layer.effect(
                 })
               )
 
-              if (yield* programs.yieldFinishedJudgement(lease, claimant, input))
+              if (yield* programs.yieldFinishedJudgement(lease, claimant))
                 return { settled: true, outputSubmitted: false, outputMerged: false, questionOpen: false }
 
               const state = yield* programs.heartbeatAgentStep(
@@ -4625,7 +5198,10 @@ export const RunnerServiceLive = Layer.effect(
                 status: input.outcome.status === 'canceled' ? 'canceled' : 'failed',
                 failureSummary: input.outcome.failureSummary ?? `Program ${input.outcome.status}`,
                 // A canceled program ended; one that failed here stopped without ending, as a crash does.
-                ...(input.outcome.status === 'failed' ? { died: true as const } : undefined)
+                ...(input.outcome.status === 'failed' ? { died: true as const } : undefined),
+                ...(input.outcome.status === 'failed' && input.outcome.hostCause !== undefined
+                  ? { hostCause: input.outcome.hostCause }
+                  : undefined)
               })
             case 'agent_step':
               return yield* programs.completeAgentStep(
@@ -4654,11 +5230,17 @@ export const RunnerServiceLive = Layer.effect(
                       ...(input.outcome.status === 'failed' && input.outcome.harnessHold !== undefined
                         ? { harnessHold: input.outcome.harnessHold }
                         : undefined),
+                      ...(input.outcome.status === 'failed' && input.outcome.failureClass !== undefined
+                        ? { failureClass: input.outcome.failureClass }
+                        : undefined),
                       ...(input.outcome.status === 'failed' && input.outcome.harnessStarted === false
                         ? { harnessStarted: false as const }
                         : undefined),
                       ...(input.outcome.status === 'failed' && input.outcome.restart !== undefined
                         ? { restart: input.outcome.restart }
+                        : undefined),
+                      ...(input.outcome.status === 'failed' && input.outcome.hostCause !== undefined
+                        ? { hostCause: input.outcome.hostCause }
                         : undefined)
                     }
               )
@@ -4672,7 +5254,13 @@ export const RunnerServiceLive = Layer.effect(
                   ? { status: 'completed', evidence: input.outcome.evidence }
                   : {
                       status: input.outcome.status === 'canceled' ? 'canceled' : 'failed',
-                      failureSummary: input.outcome.failureSummary ?? `Verification ${input.outcome.status}`
+                      failureSummary: input.outcome.failureSummary ?? `Verification ${input.outcome.status}`,
+                      ...(input.outcome.status === 'failed' && input.outcome.hostCause !== undefined
+                        ? { hostCause: input.outcome.hostCause }
+                        : undefined),
+                      ...(input.outcome.status === 'failed' && input.outcome.failureClass !== undefined
+                        ? { failureClass: input.outcome.failureClass }
+                        : undefined)
                     }
               )
           }
@@ -4693,13 +5281,28 @@ export const RunnerServiceLive = Layer.effect(
           yield* requireRunnerRunOf(runner, unit)
           const lease = { ...input.lease, workUnitId: input.workUnitId, leaseOwnerId: runner.id }
 
+          const staleIgnored = (release: Effect.Effect<void, Error>) =>
+            release.pipe(
+              Effect.catchIf(
+                error => error instanceof ApplicationError && error.code === 'stale_lease',
+                () => Effect.void
+              )
+            )
+
+          if (input.unstarted === true) return yield* programs.releaseUnstarted(lease, unit.kind).pipe(staleIgnored)
+
           if (unit.kind === 'orchestration') {
             if (unit.status !== 'active') return
             const { failureSummary } = yield* programs.release(lease, input.crashed)
 
             // Kitman refused its program, or it crashed every time it ran: the Run fails, and its Delivery Owner is told.
             if (failureSummary !== undefined)
-              yield* programs.finish(lease, { status: 'failed', failureSummary, died: true })
+              yield* programs.finish(lease, {
+                status: 'failed',
+                failureSummary,
+                died: true,
+                ...(input.crashed?.hostCause === undefined ? undefined : { hostCause: input.crashed.hostCause })
+              })
 
             return
           }
@@ -4707,13 +5310,8 @@ export const RunnerServiceLive = Layer.effect(
           return yield* (
             unit.kind === 'agent_step'
               ? programs.releaseAgentStep(lease, input.tokens, input.ranModel)
-              : programs.releaseVerification(lease)
-          ).pipe(
-            Effect.catchIf(
-              error => error instanceof ApplicationError && error.code === 'stale_lease',
-              () => Effect.void
-            )
-          )
+              : programs.releaseVerification(lease, input.crashed)
+          ).pipe(staleIgnored)
         }),
       pendingSteers: (actor, runnerId, workUnitId) =>
         Effect.gen(function* () {
@@ -4734,6 +5332,12 @@ export const RunnerServiceLive = Layer.effect(
 
           if (transcripts !== undefined)
             yield* transcripts.append({ stepAttemptId: input.workUnitId, entries: input.entries })
+        }),
+      reportSizes: (actor, runnerId, sizes) =>
+        Effect.gen(function* () {
+          const runner = yield* findRunner(runnerId)
+          yield* requireRunnerCredential(actor, runner)
+          yield* recordSizes(db, { runnerId, workspaceIds: yield* workspaceIdsOf(runner), sizes })
         }),
       saveCheckpoint: (actor, runnerId, { lease, checkpoint }) =>
         Effect.gen(function* () {
@@ -4771,34 +5375,71 @@ export const RunnerServiceLive = Layer.effect(
         }),
       gitCredential: (actor, runnerId, repoBindingId) =>
         Effect.gen(function* () {
-          if (forgeConnections === undefined) return undefined
           const runner = yield* findRunner(runnerId)
           yield* requireRunnerCredential(actor, runner)
 
-          const [binding] = yield* db.select().from(repoBindings).where(eq(repoBindings.id, repoBindingId))
+          const { repoBinding } = yield* requireServedRepository(runner, repoBindingId)
 
-          // A Team's repository is the Team's: a Runner outside it is told no more than that it isn't there.
-          if (
-            binding === undefined ||
-            !(yield* servesWorkspace(runner, binding.workspaceId)) ||
-            (binding.teamId !== null && !(yield* checkpointTeamIds(runner)).includes(binding.teamId))
+          return yield* bindingCredential(repoBinding, { runnerId: runner.id })
+        }),
+      repositoryFetchAccess: (actor, runnerId, repoBindingId) =>
+        auditedForgeAccess(actor, runnerId, { subject: { repoBindingId }, purpose: 'fetch' }, runner =>
+          Effect.gen(function* () {
+            const { repoBinding, hasSettledCheckpointRef } = yield* requireServedRepository(runner, repoBindingId)
+
+            // A Runner deletes checkpoint refs from a clone, so it may still read a removed repository that has some.
+            if (repoBinding.status !== 'active' && !hasSettledCheckpointRef)
+              return yield* new NotFoundError('RepoBinding not found')
+
+            return repoBinding
+          })
+        ),
+      checkpointCleanupAccess: (actor, runnerId, repoBindingId) =>
+        auditedForgeAccess(actor, runnerId, { subject: { repoBindingId }, purpose: 'push' }, runner =>
+          Effect.gen(function* () {
+            const { repoBinding, hasSettledCheckpointRef } = yield* requireServedRepository(runner, repoBindingId)
+
+            if (!hasSettledCheckpointRef)
+              return yield* new ApplicationError(
+                'capability_denied',
+                'This repository has no settled checkpoint for the Runner to delete'
+              )
+
+            return repoBinding
+          })
+        ),
+      forgeAccess: (actor, runnerId, { lease, purpose, repository }) =>
+        Effect.gen(function* () {
+          if (programs === undefined) return yield* new BadRequestError('Program Runs are not available')
+
+          return yield* auditedForgeAccess(
+            actor,
+            runnerId,
+            { subject: { workUnitId: lease.workUnitId, leaseId: lease.leaseId }, purpose, repository },
+            runner =>
+              Effect.gen(function* () {
+                // PostgreSQL text holds no NUL, so such a lease is held by no Runner.
+                if (Object.values(lease).some(value => RuntimeType.isString(value) && value.includes('\u0000')))
+                  return yield* new ApplicationError('stale_lease', 'The Runner does not hold this Work Unit')
+                yield* requireLiveReplicaForLease(runner, lease.runnerReplicaId)
+
+                return yield* programs.leasedRepository({ ...lease, leaseOwnerId: runner.id }, purpose, repository)
+              })
           )
-            return yield* new NotFoundError('RepoBinding not found')
+        }),
+      commandRepositories: (actor, runnerId, { lease, repositories }) =>
+        Effect.gen(function* () {
+          const { programs, runner } = yield* authorizedVerificationLease(actor, runnerId, lease)
 
-          const connection = yield* bindingForgeConnection(db, binding)
-
-          if (connection === undefined) return undefined
-          const access = yield* forgeConnections.access(connection)
-
-          // GitHub takes an installation token as the password of `x-access-token`, GitLab an OAuth token of `oauth2`.
-          return { username: binding.provider === 'github' ? 'x-access-token' : 'oauth2', password: access.token }
+          return yield* programs.commandRepositories({ ...lease, leaseOwnerId: runner.id }, repositories, binding =>
+            Effect.map(bindingForgeConnection(db, binding), connection => connection !== undefined)
+          )
         }),
       settledCheckpoints: (actor, runnerId) =>
         Effect.gen(function* () {
           const { programs, runner } = yield* checkpointRunner(actor, runnerId)
-          const teamIds = yield* checkpointTeamIds(runner)
 
-          return (yield* programs.settledCheckpoints(teamIds)).map(row => ({
+          return (yield* programs.settledCheckpoints(runner.id)).map(row => ({
             stepAttemptId: row.stepAttemptId,
             ...(row.ref === null ? undefined : { ref: row.ref }),
             ...(row.repoBinding === null ? undefined : { repoBinding: workUnitRepoBinding(row.repoBinding) })
@@ -4807,9 +5448,8 @@ export const RunnerServiceLive = Layer.effect(
       forgetCheckpoints: (actor, runnerId, stepAttemptIds) =>
         Effect.gen(function* () {
           const { programs, runner } = yield* checkpointRunner(actor, runnerId)
-          const teamIds = yield* checkpointTeamIds(runner)
 
-          yield* programs.forgetCheckpoints(teamIds, stepAttemptIds)
+          yield* programs.forgetCheckpoints(runner.id, stepAttemptIds)
         }),
       settledRuns: (actor, runnerId, runIds) =>
         Effect.gen(function* () {
@@ -4935,6 +5575,13 @@ export const RunnerServiceLive = Layer.effect(
             proposing.readableAs
           )
         }),
+      proposeLesson: (caller, runnerId, lease, lesson) =>
+        Effect.gen(function* () {
+          if (proposing === undefined) return yield* new BadRequestError('Lessons are not available')
+          const programs = yield* authorizeProgramLease(caller, runnerId, lease)
+
+          return yield* programs.proposeLesson(lease, lesson, proposing.proposeLesson)
+        }),
       readProject: (caller, runnerId, lease, projectId) =>
         Effect.gen(function* () {
           if (proposing === undefined) return yield* new BadRequestError('Project reads are not available')
@@ -4950,7 +5597,10 @@ export const RunnerServiceLive = Layer.effect(
 
           if (note === '') return yield* new BadRequestError('A draft Update needs a note')
 
-          return yield* programs.draftUpdate(lease, run =>
+          const { step, draftKey } = request
+          const keyed = { missionId: request.projectId, step, ...(draftKey === undefined ? undefined : { draftKey }) }
+
+          return yield* programs.draftUpdate(lease, keyed, run =>
             Effect.map(
               projectCommands.draftUpdate({
                 workspaceId: run.workspaceId,
@@ -4958,7 +5608,7 @@ export const RunnerServiceLive = Layer.effect(
                 actor: { type: 'agent', id: `run:${run.id}` },
                 agent: run.loopId,
                 deliveryOwnerId: UserId.make(run.actsFor),
-                draftKey: `run:${run.id}:${request.step}`,
+                draftKey: run.draftKey,
                 health: request.health,
                 note,
                 writtenFrom: request.writtenFrom,
@@ -4966,6 +5616,28 @@ export const RunnerServiceLive = Layer.effect(
               }),
               draft => ({ id: draft.id })
             )
+          )
+        }),
+      moveTargetDate: (caller, runnerId, lease, request) =>
+        Effect.gen(function* () {
+          if (projectCommands === undefined) return yield* new BadRequestError('Mission changes are not available')
+          const programs = yield* authorizeProgramLease(caller, runnerId, lease)
+
+          return yield* programs.moveTargetDate(lease, request, change =>
+            projectCommands
+              .update({
+                workspaceId: change.workspaceId,
+                projectId: MissionId.make(change.missionId),
+                targetDate: change.targetDate,
+                targetDateAsked: change.targetDateAsked,
+                actor: { type: 'agent', id: `run:${change.runId}`, onBehalfOf: change.actsFor }
+              })
+              .pipe(
+                Effect.retry({ while: Predicate.isTagged('ProjectChanged'), times: 3 }),
+                Effect.as(undefined),
+                Effect.catch(refused => Effect.succeed(refused.message)),
+                Effect.provideService(TeamReader, { person: change.actsFor })
+              )
           )
         }),
       recordMeasure: (caller, runnerId, lease, request) =>
@@ -4997,8 +5669,20 @@ export const RunnerServiceLive = Layer.effect(
 
           return hostEffects
         }),
-      authorizeVerificationLease: (actor, runnerId, lease) =>
-        Effect.map(authorizedVerificationLease(actor, runnerId, lease), authorized => authorized.programs),
+      knownVerificationEvidence: (actor, runnerId, lease, { trees, targetHead, sameTree = [] }) =>
+        Effect.gen(function* () {
+          const { programs } = yield* authorizedVerificationLease(actor, runnerId, lease)
+          const heard = sameTree.length === 0 ? [] : yield* programs.greenCommits(lease)
+
+          const green = yield* (
+            hostEffects?.greenRevision(
+              lease,
+              heard.filter(commit => sameTree.includes(commit))
+            ) ?? Effect.undefined
+          )
+
+          return yield* programs.knownEvidence(lease, trees, { targetHead, green })
+        }),
       resolveVerificationChecks: (actor, runnerId, lease, profile) =>
         Effect.gen(function* () {
           const authorized = yield* authorizedVerificationLease(actor, runnerId, lease)
@@ -5006,9 +5690,22 @@ export const RunnerServiceLive = Layer.effect(
 
           if ('refused' in selected) return selected
 
+          const checkFiles = yield* checkFileRoom(
+            { workspaceId: authorized.workspaceId, runId: authorized.runId },
+            selected.checks.length
+          )
+
+          const greenCommits = yield* authorized.programs.greenCommits(lease)
+
+          const resolved = {
+            checks: selected.checks,
+            ...(greenCommits.length === 0 ? undefined : { greenCommits }),
+            ...(checkFiles === undefined ? undefined : { checkFiles })
+          }
+
           const names = [...new Set(selected.checks.flatMap(check => check.secrets ?? []))]
 
-          if (names.length === 0) return { checks: selected.checks }
+          if (names.length === 0) return resolved
 
           const [verification] = yield* db
             .select({ step: runVerifications.step })
@@ -5040,7 +5737,7 @@ export const RunnerServiceLive = Layer.effect(
           if ('refused' in delivered) return delivered
 
           return {
-            checks: selected.checks,
+            ...resolved,
             secretValues: delivered.secrets,
             secretDestinations: delivered.secretDestinations
           }
@@ -5058,6 +5755,22 @@ export const RunnerServiceLive = Layer.effect(
           if (lease.leaseOwnerId !== runner.id || unit.leaseId !== lease.leaseId)
             return yield* new ForbiddenError('The lease belongs to another Runner')
           yield* requireRunnerRunOf(runner, unit)
+
+          const held = unit.kind === 'agent_step' ? stepAttempts : runVerifications
+
+          const [work] = yield* db
+            .select({ repoBindingId: held.repoBindingId })
+            .from(held)
+            .where(eq(held.id, lease.workUnitId))
+            .limit(1)
+
+          if (work !== undefined && work.repoBindingId !== null)
+            yield* recordProjectPlatform(db, {
+              runId: unit.runId,
+              repoBindingId: work.repoBindingId,
+              platform: profile.platform,
+              branch: profile.branch
+            })
 
           if (profile.constraints.length === 0) return { added: [] }
 
@@ -5142,13 +5855,13 @@ export const RunnerServiceLive = Layer.effect(
           if (runFileStore === undefined || runs.stepFileScope === undefined)
             return yield* new InternalError({ message: 'Run Files are not available' })
 
-          const { step, ...scope } = yield* runs.stepFileScope({
+          const { step, teamId, ...scope } = yield* runs.stepFileScope({
             attemptId: stepAttemptId,
             credential,
             secret: yield* stepCredentialSecret
           })
 
-          return { store: runFileStore, scope, step }
+          return { store: runFileStore, scope, step, ...(teamId === undefined ? undefined : { teamId }) }
         }),
       stepFailedChecks: (stepAttemptId, credential) =>
         Effect.gen(function* () {
@@ -5175,28 +5888,42 @@ export const RunnerServiceLive = Layer.effect(
 
           if (log === undefined) return output
 
-          const [presigned] = yield* runFileStore.urls({ workspaceId, runId: log.runId }, [log.id])
-
-          if (presigned === undefined) return output
-
-          const { lease } = yield* runs.getStepAttempt(stepAttemptId)
-
-          if (lease === undefined) return yield* new ApplicationError('stale_lease', 'StepAttempt is no longer running')
-          const runner = yield* findRunner(lease.ownerId)
-
-          yield* recordAuditEvent(db, {
-            actor: { actorType: 'agent', actorId: runner.agentIdentityId },
+          const presigned = yield* issueStepFileUrl(runFileStore, stepAttemptId, {
             workspaceId,
-            action: 'run_file_urls_issued',
-            entityType: 'run',
-            entityId: log.runId,
-            metadata: { fileIds: [log.id], use: 'view', stepAttemptId, runnerId: runner.id }
+            runId: log.runId,
+            fileId: log.id
           })
+
+          if (presigned === undefined) return { ...output, logMissing: 'Its log was removed.' }
 
           return {
             ...output,
             log: { url: presigned.url, byteSize: log.byteSize, expiresAt: presigned.expiresAt.toISOString() }
           }
+        }),
+      stepRunFile: (stepAttemptId, credential, fileId) =>
+        Effect.gen(function* () {
+          if (runFileStore === undefined || runs.stepFileScope === undefined)
+            return yield* new InternalError({ message: 'Run Files are not available' })
+
+          const scope = yield* runs.stepFileScope({
+            attemptId: stepAttemptId,
+            credential,
+            secret: yield* stepCredentialSecret
+          })
+
+          yield* runFileStore.requireLive(scope)
+          const file = yield* runFileStore.underRoot(scope, fileId)
+
+          const presigned = yield* issueStepFileUrl(runFileStore, stepAttemptId, {
+            workspaceId: scope.workspaceId,
+            runId: file.runId,
+            fileId: file.id
+          })
+
+          if (presigned === undefined) return yield* new NotFoundError('Run File not found')
+
+          return { file, url: presigned.url, expiresAt: presigned.expiresAt.toISOString() }
         }),
       stepBrief: (stepAttemptId, credential) =>
         Effect.gen(function* () {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from '@effect/vitest'
+import { Compression } from '@kitman/core/compression'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import * as Effect from 'effect/Effect'
-import { gunzipSync } from 'node:zlib'
 import { afterEach, vi } from 'vitest'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -10,7 +10,7 @@ type RenderResponse = { body: string | Uint8Array; headers?: Record<string, stri
 
 type RenderEvent = { acceptEncoding?: string; context?: { nuxt?: { '~rendering-error'?: boolean } } }
 
-type RenderHook = (response: RenderResponse, context: { event: RenderEvent }) => void
+type RenderHook = (response: RenderResponse, context: { event: RenderEvent }) => void | Promise<void>
 
 const page = `<!DOCTYPE html><html><body>${'<p>Inbox</p>'.repeat(200)}</body></html>`
 
@@ -37,14 +37,14 @@ describe('server-rendered page compression', () => {
       const hook = yield* renderHook
       const response: RenderResponse = { body: page, headers: { 'content-type': 'text/html', vary: 'origin' } }
 
-      hook(response, { event: { acceptEncoding: 'gzip, br' } })
+      yield* Effect.promise(() => Promise.resolve(hook(response, { event: { acceptEncoding: 'gzip, br' } })))
 
       expect(response.headers).toEqual({
         'content-type': 'text/html',
         'content-encoding': 'gzip',
         vary: 'origin, accept-encoding'
       })
-      expect(gunzipText(response.body)).toBe(page)
+      expect(yield* gunzipText(response.body)).toBe(page)
     })
   )
 
@@ -59,7 +59,9 @@ describe('server-rendered page compression', () => {
       ] as const) {
         const response: RenderResponse = { body, headers: { 'content-type': 'text/html' } }
 
-        hook(response, { event: acceptEncoding === undefined ? {} : { acceptEncoding } })
+        yield* Effect.promise(() =>
+          Promise.resolve(hook(response, { event: acceptEncoding === undefined ? {} : { acceptEncoding } }))
+        )
 
         expect(response).toEqual({ body, headers: { 'content-type': 'text/html' } })
       }
@@ -72,7 +74,11 @@ describe('server-rendered page compression', () => {
       const response: RenderResponse = { body: page, headers: { 'content-type': 'text/html' } }
 
       // Nuxt's error handler renders the page through localFetch, forwarding the client's headers.
-      hook(response, { event: { acceptEncoding: 'gzip, br', context: { nuxt: { '~rendering-error': true } } } })
+      yield* Effect.promise(() =>
+        Promise.resolve(
+          hook(response, { event: { acceptEncoding: 'gzip, br', context: { nuxt: { '~rendering-error': true } } } })
+        )
+      )
 
       const html = RuntimeType.isString(response.body) ? response.body : new TextDecoder().decode(response.body)
 
@@ -82,5 +88,9 @@ describe('server-rendered page compression', () => {
 })
 
 function gunzipText(body: string | Uint8Array) {
-  return new TextDecoder().decode(gunzipSync(body))
+  return Effect.gen(function* () {
+    const bytes = RuntimeType.isString(body) ? new TextEncoder().encode(body) : body
+
+    return new TextDecoder().decode(yield* (yield* Compression).gzip.decompress(bytes))
+  }).pipe(Effect.provide(Compression.layer))
 }

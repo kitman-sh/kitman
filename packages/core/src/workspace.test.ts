@@ -1,5 +1,14 @@
+import * as Schema from 'effect/Schema'
 import { describe, expect, it } from 'vitest'
-import { agentMaySendBug, resolveAgentFeedback, type Workspace } from './workspace'
+import {
+  agentMaySendBug,
+  resolveAgentFeedback,
+  Workspace as WorkspaceSchema,
+  WorkspaceModelRouting,
+  WorkspaceModelRoutingQuery,
+  WorkspaceUpdate,
+  type Workspace
+} from './workspace'
 
 const workspace = (policy: Pick<Workspace, 'hosting' | 'agentFeedbackBugs'>): Workspace => ({
   id: 'workspace-1',
@@ -49,5 +58,49 @@ describe('resolveAgentFeedback', () => {
       stored: 'off',
       agentFeedbackBugs: 'off'
     })
+  })
+})
+
+describe('Workspace modelRouting schemas', () => {
+  it('accepts valid modelRouting policy on Workspace and WorkspaceUpdate and rejects invalid postures', () => {
+    const isWorkspace = Schema.is(WorkspaceSchema)
+    const isWorkspaceUpdate = Schema.is(WorkspaceUpdate)
+    const isRoutingQuery = Schema.is(WorkspaceModelRoutingQuery)
+    const isRoutingResponse = Schema.is(WorkspaceModelRouting)
+
+    expect(
+      isWorkspace(
+        workspace({
+          hosting: 'cloud'
+        })
+      )
+    ).toBe(true)
+
+    expect(
+      isWorkspace({
+        ...workspace({ hosting: 'cloud' }),
+        modelRouting: {
+          posture: 'balanced',
+          disabledHarnesses: ['opencode'],
+          disabledModels: ['claude/haiku'],
+          crossVendorReview: true
+        }
+      })
+    ).toBe(true)
+
+    expect(
+      isWorkspaceUpdate({
+        modelRouting: {
+          posture: 'budget',
+          overrides: { 'reviewer:backend': [{ harness: 'codex', model: 'gpt-6.3-astra', effort: 'high' }] }
+        }
+      })
+    ).toBe(true)
+
+    expect(isWorkspaceUpdate({ modelRouting: { posture: 'ultra' } })).toBe(false)
+    expect(isRoutingQuery({})).toBe(true)
+    expect(isRoutingQuery({ domain: 'backend' })).toBe(true)
+    expect(isRoutingQuery({ domain: 'invalid' })).toBe(false)
+    expect(isRoutingResponse({})).toBe(false)
   })
 })

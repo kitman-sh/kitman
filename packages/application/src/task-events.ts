@@ -1,9 +1,10 @@
 import type { Event } from '@kitman/core'
 import { labels, missions } from '@kitman/db'
-import { gatherBeforeCommit, type Gathering } from '@kitman/db/pg'
+import { afterCommit, gatherBeforeCommit, type Gathering } from '@kitman/db/pg'
 import { Notifications, TaskEventAdmission, type RecordedTaskEvent } from '@kitman/tasks/application'
-import type { Task } from '@kitman/tasks/domain'
+import type { Task, TaskEvent } from '@kitman/tasks/domain'
 import { inArray } from 'drizzle-orm'
+import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Match from 'effect/Match'
@@ -18,6 +19,8 @@ import { milestoneClosedIn, type MilestoneClosing } from './milestone-events'
 import type { Transaction } from './program-journal'
 import { Intents } from '@kitman/oversight'
 import { intentsOn } from './oversight'
+import { stopClosedTaskBuildsIn } from './task-closes-builds'
+import { blockedByIn, pauseBlockedBuildsIn, resumeUnblockedBuildsIn } from './task-blocked-builds'
 
 type Occurrence = {
   readonly id: string
@@ -35,6 +38,17 @@ const enteredTriage = (id: string, task: Task): readonly Occurrence[] =>
         }
       ]
     : []
+
+/** Whether the event moved its Task into a completed state, which finishes it as a blocker, or out of one. */
+const completionChange = (event: TaskEvent) => {
+  if (!Predicate.isTagged(event, 'TaskStateChanged') && !Predicate.isTagged(event, 'TaskMovedTeam')) return undefined
+
+  const completed = event.task.stateCategory === 'completed'
+
+  if (completed === (event.fromCategory === 'completed')) return undefined
+
+  return completed ? 'finished' : 'reopened'
+}
 
 /**
  * The Kitman Events a Task's event becomes: `task.labeled` once per added Label, a move to another Team as a state
@@ -170,6 +184,62 @@ export const TaskEventAdmissionLive = Layer.effect(
         }).pipe(Effect.provideService(Notifications, notifications), Effect.orDie)
     }
 
+    // After commit, in a transaction of its own: it locks Run rows, which come before the Task row this one holds.
+    const inOwnTransaction = (
+      what: string,
+      taskId: string,
+      work: (tx: Transaction) => Effect.Effect<void, Error, Notifications>
+    ) =>
+      afterCommit(
+        db.transaction(work).pipe(
+          Effect.provideService(Notifications, notifications),
+          Effect.catchCause(cause => Effect.logWarning(what, { taskId }, Cause.pretty(cause)))
+        )
+      )
+
+    // A Build pauses for a blocker its Task gets or sees reopen, and resumes once nothing blocks the Task.
+    const followBlockers = (recorded: readonly RecordedTaskEvent[]) =>
+      Effect.forEach(
+        recorded,
+        ({ event }) => {
+          if (Predicate.isTagged(event, 'TaskRelated') && event.kind === 'blocks' && event.inverse)
+            return inOwnTransaction('blocked_task_builds_not_paused', event.task.id, tx =>
+              pauseBlockedBuildsIn(
+                tx,
+                [{ taskId: event.task.id, taskKey: event.task.key, teamId: event.task.teamId }],
+                event.otherTask.id
+              )
+            )
+
+          if (Predicate.isTagged(event, 'TaskUnrelated') && event.kind === 'blocks' && event.inverse)
+            return inOwnTransaction('unblocked_task_builds_not_resumed', event.task.id, tx =>
+              resumeUnblockedBuildsIn(tx, [event.task.id])
+            )
+
+          const completion = completionChange(event)
+
+          if (completion === 'finished')
+            return inOwnTransaction('unblocked_task_builds_not_resumed', event.task.id, tx =>
+              Effect.flatMap(blockedByIn(tx, event.task.id), dependants =>
+                resumeUnblockedBuildsIn(
+                  tx,
+                  dependants.map(dependant => dependant.taskId)
+                )
+              )
+            )
+
+          if (completion === 'reopened')
+            return inOwnTransaction('blocked_task_builds_not_paused', event.task.id, tx =>
+              Effect.flatMap(blockedByIn(tx, event.task.id), dependants =>
+                pauseBlockedBuildsIn(tx, dependants, event.task.id)
+              )
+            )
+
+          return Effect.void
+        },
+        { discard: true }
+      )
+
     // A Run that takes its Intent from the Task follows its criteria, in the transaction that edits them.
     const followCriteria = (recorded: readonly RecordedTaskEvent[]) =>
       Effect.forEach(
@@ -207,6 +277,24 @@ export const TaskEventAdmissionLive = Layer.effect(
                 )
 
               if (Predicate.isTagged(entry.event, 'TaskStateChanged')) {
+                const { task, fromCategory, cause, actor } = entry.event
+
+                const category = task.stateCategory
+
+                if (
+                  (category === 'completed' || category === 'canceled') &&
+                  fromCategory !== 'completed' &&
+                  fromCategory !== 'canceled'
+                )
+                  yield* inOwnTransaction('closed_task_builds_not_stopped', task.id, tx =>
+                    stopClosedTaskBuildsIn(tx, {
+                      taskId: task.id,
+                      category,
+                      cause,
+                      byUserId: actor.type === 'human' ? actor.id : undefined
+                    })
+                  )
+
                 const byRelease = entry.event.cause.kind === 'release'
 
                 if (byRelease && entry.event.fromCategory === 'completed') continue
@@ -224,6 +312,9 @@ export const TaskEventAdmissionLive = Layer.effect(
           }).pipe(Effect.provideService(Notifications, notifications), Effect.orDie)
 
     // Last: it takes Intent locks, after every Run and Task row the intake locks.
-    return { admit: recorded => Effect.andThen(intake(recorded), followCriteria(recorded)) }
+    return {
+      admit: recorded =>
+        intake(recorded).pipe(Effect.andThen(followBlockers(recorded)), Effect.andThen(followCriteria(recorded)))
+    }
   })
 )

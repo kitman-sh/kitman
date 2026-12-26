@@ -49,6 +49,7 @@ import {
   tasks,
   workSessions
 } from '@kitman/db'
+import { beforeCommit } from '@kitman/db/pg'
 import { and, asc, desc, eq, gt, inArray, isNull, lte, or, type SQL, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Deferred from 'effect/Deferred'
@@ -70,7 +71,12 @@ import {
   type LiveEventFanoutPresenceNotification
 } from './live-event-fanout.service'
 import { createDbTaskAccessModule } from './task-access'
-import { requireTeamContentAccessForActor, WorkspaceAccessService, teamContent } from './workspace-access.service'
+import {
+  requireTeamContentAccessForActor,
+  WorkspaceAccessService,
+  type WorkspaceAccessSnapshot,
+  teamContent
+} from './workspace-access.service'
 
 const LiveEventValidator = guard(LiveEventSchema)
 
@@ -118,9 +124,9 @@ const DefaultLiveEventServiceLimits: LiveEventServiceLimits = {
   maxWebPending: 500,
   maxWebQueuedFrames: 1_000,
   maxWebEmittedPairs: 1_000,
-  // Keep periodic catchup off of the 1-second hot path so stable websocket
-  // clients don't convert into unconditional second-by-second replay polls.
-  fanoutCatchupIntervalMs: 5_000,
+  // Keep periodic catchup infrequent while LISTEN is connected so idle websocket
+  // clients do not drive unnecessary database polling.
+  fanoutCatchupIntervalMs: 30_000,
   maxLegacyInitialVisibleEvents: 5_000,
   maxLegacyInitialScannedRows: 10_000,
   maxLegacyInitialPages: 10
@@ -361,12 +367,11 @@ function acquireLiveCommitLock(database: Partial<CommitPositionDatabase>) {
 
   if (execute === undefined) return Effect.void
 
-  // Bound idle transactions well below the seven-day cursor retention window.
-  // This is transaction-local and prevents an abandoned transaction from
-  // committing a row after its cursor history has already expired. One statement sets it and takes the lock.
+  // Bound idle transactions tightly so an abandoned transaction cannot hold the global commit lock
+  // or commit a row after its cursor history has expired. One statement sets it and takes the lock.
   return Effect.asVoid(
     execute(
-      sql`select set_config('idle_in_transaction_session_timeout', '3600000', true), pg_advisory_xact_lock(hashtextextended(${liveEventsCommitLock}, 0))`
+      sql`select set_config('idle_in_transaction_session_timeout', '60000', true), pg_advisory_xact_lock(hashtextextended(${liveEventsCommitLock}, 0))`
     )
   )
 }
@@ -667,18 +672,8 @@ function appendWithDb(database: LiveAppendDatabase, candidate: LiveEvent) {
   })
 }
 
-function appendManyWithDb(database: LiveAppendDatabase, candidates: readonly LiveEvent[]) {
-  if (candidates.length === 0) return Effect.succeed<readonly LiveEvent[]>([])
-
+function insertValidatedEventsWithDb(database: LiveAppendDatabase, events: readonly LiveEvent[]) {
   return Effect.gen(function* () {
-    const events = yield* Effect.forEach(candidates, candidate =>
-      Effect.try({
-        try: () => validateEvent(candidate),
-        catch: toApiError
-      })
-    )
-
-    yield* validateStoredEventScopes(database, events)
     yield* acquireLiveCommitLock(database)
 
     const inserted: LiveEventRow[] = []
@@ -701,6 +696,23 @@ function appendManyWithDb(database: LiveAppendDatabase, candidates: readonly Liv
 
       return toLiveEvent(row)
     })
+  })
+}
+
+function validateManyForAppend(database: LiveAppendDatabase, candidates: readonly LiveEvent[]) {
+  if (candidates.length === 0) return Effect.succeed<LiveEvent[]>([])
+
+  return Effect.gen(function* () {
+    const events = yield* Effect.forEach(candidates, candidate =>
+      Effect.try({
+        try: () => validateEvent(candidate),
+        catch: toApiError
+      })
+    )
+
+    yield* validateStoredEventScopes(database, events)
+
+    return events
   })
 }
 
@@ -979,10 +991,29 @@ export const LiveEventServiceLive = Layer.effect(
     const aboutSubject = (memory: { readonly scopeType: string }) =>
       memory.scopeType === 'vision' || memory.scopeType === 'mission'
 
-    // ponytail: a private-Team check per event and connection; cache per connection if fan-out grows.
-    const canViewEvent = (actor: ActorContext, row: LiveEventRow) =>
+    const cachedWorkspaceAccess = (actor: ActorContext) => {
+      const snapshots = new Map<string, WorkspaceAccessSnapshot>()
+
+      return (workspaceId: string) =>
+        Effect.suspend(() => {
+          const existing = snapshots.get(workspaceId)
+
+          if (existing !== undefined) return Effect.succeed(existing)
+
+          return requireWorkspaceAccess(actor, workspaceId).pipe(
+            Effect.tap(snapshot => Effect.sync(() => void snapshots.set(workspaceId, snapshot)))
+          )
+        })
+    }
+
+    const canViewEvent = (
+      actor: ActorContext,
+      row: LiveEventRow,
+      resolveAccess: (workspaceId: string) => Effect.Effect<WorkspaceAccessSnapshot, Error> = workspaceId =>
+        requireWorkspaceAccess(actor, workspaceId)
+    ) =>
       Effect.gen(function* () {
-        if (row.teamId !== null && (yield* requireWorkspaceAccess(actor, row.workspaceId)).hiddenTeamIds?.has(row.teamId))
+        if (row.teamId !== null && (yield* resolveAccess(row.workspaceId)).hiddenTeamIds?.has(row.teamId))
           return false
 
         if (row.memoryId === null) return true
@@ -994,7 +1025,7 @@ export const LiveEventServiceLive = Layer.effect(
 
         if (memory.status === 'accepted') return true
 
-        const snapshot = yield* requireWorkspaceAccess(actor, row.workspaceId)
+        const snapshot = yield* resolveAccess(row.workspaceId)
 
         return snapshot.workspaceRole === 'owner' || snapshot.workspaceRole === 'admin'
       }).pipe(Effect.orElseSucceed(() => false))
@@ -1211,9 +1242,10 @@ export const LiveEventServiceLive = Layer.effect(
           .limit(Math.min(Math.max(input.limit ?? 100, 1), 1000))
 
         const visibleRows: LiveEventRow[] = []
+        const pageAccess = cachedWorkspaceAccess(actor)
 
         for (const row of rows) {
-          if (yield* canViewEvent(actor, row)) visibleRows.push(row)
+          if (yield* canViewEvent(actor, row, pageAccess)) visibleRows.push(row)
         }
 
         liveTelemetry.log('live.replay.completed', {
@@ -1338,11 +1370,13 @@ export const LiveEventServiceLive = Layer.effect(
             )
 
           const scopedRowsById = new Map(scopedRows.map(row => [row.id, row]))
+          const pageAccess = cachedWorkspaceAccess(actor)
 
           for (const row of pageRows) {
             const scopedRow = scopedRowsById.get(row.id)
 
-            if (scopedRow !== undefined && (yield* canViewEvent(actor, scopedRow))) visibleRows.push(scopedRow)
+            if (scopedRow !== undefined && (yield* canViewEvent(actor, scopedRow, pageAccess)))
+              visibleRows.push(scopedRow)
           }
 
           yield* replayAccessCondition(actor, input.scope)
@@ -1444,11 +1478,12 @@ export const LiveEventServiceLive = Layer.effect(
 
         const authorizedById = new Map(authorizedRows.map(row => [row.id, row]))
         const visible: LiveEvent[] = []
+        const pageAccess = cachedWorkspaceAccess(actor)
 
         for (const row of rows) {
           const authorizedRow = authorizedById.get(row.id)
 
-          if (authorizedRow !== undefined && (yield* canViewEvent(actor, authorizedRow)))
+          if (authorizedRow !== undefined && (yield* canViewEvent(actor, authorizedRow, pageAccess)))
             visible.push(toLiveEvent(authorizedRow))
         }
 
@@ -1836,13 +1871,11 @@ export const LiveEventServiceLive = Layer.effect(
       Effect.tryPromise({ try: () => Promise.resolve(sink.deliverPresence(message)), catch: toApiError })
 
     /**
-     * What a drain does for a subscription whose acknowledged cursor is the head: check access and confirm the
-     * head once, without reading the head again or scanning past it.
+     * What a drain does for a subscription whose acknowledged cursor is already at the head: confirm the
+     * head watermark if needed without issuing a redundant access query (the session watchdog handles periodic reauth).
      */
     const confirmWebSubscriptionAtHead = (record: WebSubscriptionRecord, head: LiveCursor) =>
       Effect.gen(function* () {
-        yield* replayAccessCondition(record.actor, record.scope)
-
         if (!record.disposed && record.lastScheduledWatermarkCursor !== head)
           yield* enqueueWebFrames(record, [liveWatermarkFrame(record, head)])
       })
@@ -1913,11 +1946,9 @@ export const LiveEventServiceLive = Layer.effect(
               )
             )
 
-          // A subscription at the head has nothing to scan; it still checks access as a scan would.
+          // A subscription at the head has nothing to scan; periodic auth rechecks belong to the session watchdog.
           return (
-            subscription.lastScannedCommitPosition === head
-              ? replayAccessCondition(subscription.actor, subscription.scope)
-              : recover(subscription.lastScannedCommitPosition)
+            subscription.lastScannedCommitPosition === head ? Effect.void : recover(subscription.lastScannedCommitPosition)
           ).pipe(
             Effect.catch(error =>
               Effect.gen(function* () {
@@ -2910,9 +2941,23 @@ export const LiveEventServiceLive = Layer.effect(
                   })
               }).pipe(
                 Effect.tap(() =>
-                  Effect.map(appendManyWithDb(tx, candidates), events => {
-                    pendingEvents = events
-                  })
+                  candidates.length === 0
+                    ? Effect.void
+                    : validateManyForAppend(tx, candidates).pipe(
+                        Effect.flatMap(validated =>
+                          beforeCommit(
+                            insertValidatedEventsWithDb(tx, validated).pipe(
+                              Effect.tap(events =>
+                                Effect.sync(() => {
+                                  pendingEvents = events
+                                })
+                              ),
+                              Effect.asVoid,
+                              Effect.orDie
+                            )
+                          )
+                        )
+                      )
                 )
               )
             })

@@ -1,7 +1,16 @@
+import { AtomRegistry } from '@effect/atom-vue'
 import { KitmanClientError } from '@kitman-sh/sdk/effect'
 import * as Cause from 'effect/Cause'
-import { describe, expect, test } from 'vitest'
-import { failureMessage, queryReadView } from './kitman-atoms'
+import { afterEach, describe, expect, test, vi } from 'vitest'
+import {
+  failureMessage,
+  kitmanRuntime,
+  kitmanRuntimeLayer,
+  kitmanServerApiLayer,
+  queryReadView,
+  readView,
+  withApi
+} from './kitman-atoms'
 
 const clientError = (fields: { status?: number; responseMessage?: string }) =>
   Cause.fail(new KitmanClientError({ operation: 'getTask', message: 'Request failed', ...fields }))
@@ -54,5 +63,38 @@ describe('queryReadView', () => {
       value: [],
       refreshing: true
     })
+  })
+})
+
+describe('kitmanServerApiLayer', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  test('keeps atom reads in loading without firing unauthenticated fetches and disposes cleanly', async () => {
+    const fetchSpy = vi.fn<typeof fetch>()
+    vi.stubGlobal('fetch', fetchSpy)
+
+    const sampleAtom = kitmanRuntime.atom(withApi(api => api.listTeams('ws-1')))
+
+    const registry = AtomRegistry.make({
+      initialValues: [[kitmanRuntime.layer, kitmanRuntimeLayer(kitmanServerApiLayer)]]
+    })
+
+    const observed: ReturnType<typeof readView>[] = []
+
+    const unsubscribe = registry.subscribe(
+      sampleAtom,
+      result => {
+        observed.push(readView(result))
+      },
+      { immediate: true }
+    )
+
+    await Promise.resolve()
+
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(observed).toEqual([{ state: 'loading' }])
+
+    unsubscribe()
+    registry.dispose()
   })
 })

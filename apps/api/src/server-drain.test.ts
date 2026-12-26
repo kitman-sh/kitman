@@ -56,4 +56,30 @@ describe('drainServer', () => {
       expect(stops).toEqual([undefined, true])
     })
   )
+
+  it.effect('closes active WebSockets cleanly before forcing server shutdown', () =>
+    Effect.gen(function* () {
+      const events: string[] = []
+
+      const server = {
+        pendingRequests: 0,
+        stop: (force?: boolean) => {
+          events.push(force === true ? 'stop:force' : 'stop:graceful')
+
+          return Promise.resolve()
+        }
+      }
+
+      const drain = yield* Effect.forkChild(
+        drainServer(server, '5 seconds', () => {
+          events.push('ws:close:1001')
+        })
+      )
+
+      yield* TestClock.adjust('20 millis')
+      yield* Fiber.join(drain)
+
+      expect(events).toEqual(['stop:graceful', 'ws:close:1001', 'stop:force'])
+    })
+  )
 })

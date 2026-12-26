@@ -4,10 +4,12 @@ import { WorkUnit, WorkUnitClaimResult, WorkUnitCompletion, WorkUnitHeartbeatInp
 
 const workUnit = {
   kind: 'verification',
+  workspaceId: 'workspace-1',
   id: 'verification-1',
   teamId: 'team-1',
   runId: 'run-1',
   stepKey: 'verify',
+  resourceClass: 'compute',
   lease: {
     leaseOwnerId: 'runner-1',
     runnerReplicaId: 'replica-1',

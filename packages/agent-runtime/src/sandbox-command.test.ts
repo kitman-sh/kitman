@@ -1,9 +1,11 @@
 import type { AgentStepWorkUnit } from '@kitman/core'
+import { Compression } from '@kitman/core/compression'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
+import * as Layer from 'effect/Layer'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
 import * as HttpClient from 'effect/http/HttpClient'
@@ -19,6 +21,8 @@ import { renewOpenCodeLogin } from './opencode-login'
 
 const work = (runId: string): AgentStepWorkUnit => ({
   kind: 'agent_step',
+  resourceClass: 'io',
+  workspaceId: 'workspace-1',
   id: `attempt-${runId}`,
   runId,
   stepKey: 'draft',
@@ -319,7 +323,7 @@ describe('runSandboxCommand in srt', () => {
           main
         ])
         expect(yield* git(origin, 'show', `${pushed}:notes.txt`)).toBe('build and target\n')
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+      }).pipe(Effect.scoped, Effect.provide(Layer.merge(Compression.layer, BunServices.layer))),
     120_000
   )
 })

@@ -1,21 +1,30 @@
-import { AfterMergeCommand, CheckName, ProfileChecks, RepositoryCheck, type AgentStepWorkUnit } from '@kitman/core'
-import { checkRules, checkServicesFile, type CheckRule } from '@kitman/core/check-scripts'
+import {
+  AfterMergeCommand,
+  CheckName,
+  ProfileChecks,
+  RepositoryCheck,
+  withPolicyBlock,
+  type AgentStepWorkUnit,
+  type BlockedPolicies,
+  type ProfileConstraints
+} from '@kitman/core'
 import type { RepositoryProfile } from '@kitman-sh/sdk/repository'
 import {
   evaluateRepositoryConfig,
   findRepositoryConfig,
+  repositoryConfigFile,
   RepositoryConfigInvalid,
   resolveRepositoryConfig
 } from '@kitman-sh/sdk/repository/evaluate'
+import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
-import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
 import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import type { RunCheckouts } from './agent-step-executor'
-import { runCommand } from './command'
+import { gitAt, gitIn } from './checkout-git'
 import { readConventions, type Conventions } from './repository-conventions'
 
 /** The Repository Profile a checkout's `kitman.config.ts` gives, and the directory, from the checkout's root, it runs in. */
@@ -33,7 +42,7 @@ export type ReadConventions = {
 
 export type ReadRepository = ReadProfile | ReadConventions
 
-/** Whether a repository gave its conventional tasks, so what they lack falls back to what Kitman approved. */
+/** Whether a repository gave its conventional tasks rather than a `kitman.config.ts`. */
 export const isConventions = (read: ReadRepository): read is ReadConventions => 'conventions' in read
 
 /**
@@ -134,6 +143,8 @@ export const profileChecks = (read: ReadRepository) =>
             ...(workingDirectory === undefined ? undefined : { workingDirectory }),
             ...(check.pipeline === true ? { pipeline: true } : undefined),
             ...(check.readsTarget === true ? { readsTarget: true } : undefined),
+            ...(check.tier === undefined ? undefined : { tier: check.tier }),
+            ...(check.affected === undefined ? undefined : { affected: check.affected }),
             ...(check.secrets === undefined || check.secrets.length === 0 ? undefined : { secrets: [...check.secrets] })
           })
         )
@@ -144,34 +155,70 @@ export const profileChecks = (read: ReadRepository) =>
   })
 
 /** Where a Run's Repository Profile is read: the head of its base branch, `baseline`, or the default branch's. */
-type ProfileSource = {
+export type ProfileSource = {
   readonly runId: string
   readonly id: string
   readonly baseline?: string | undefined
   readonly repoBinding: NonNullable<AgentStepWorkUnit['repoBinding']>
 }
 
-/**
- * The Repository Profile at the Run's base branch head, the default branch's when its branch is gone; without a
- * `kitman.config.ts` its conventional tasks, or none. A file that does not evaluate fails with its error.
- */
-export const profileAtBase = (source: ProfileSource, checkouts: RunCheckouts) =>
-  Effect.gen(function* () {
-    const at = (baseRevision?: string) =>
+/** Where a Repository Profile was read: the head of `branch`, at `revision` when git could name it. */
+export type ReadAt = { readonly branch: string; readonly revision?: string }
+
+export const remoteBranch = (revision: string) =>
+  revision.startsWith('origin/') ? revision.slice('origin/'.length) : revision
+
+/** The Repository Profile at `baseRevision`, the head of `branch`, read in a clean checkout of its own. */
+export const profileAtHeadOf = (
+  source: ProfileSource,
+  checkouts: RunCheckouts,
+  branch: string,
+  baseRevision: string | undefined
+) =>
+  Effect.scoped(
+    Effect.flatMap(
       checkouts.checkout(
         {
           runId: source.runId,
           id: `${source.id}-profile`,
           ...(baseRevision === undefined ? undefined : { baseRevision })
         },
-        source.repoBinding
-      )
+        source.repoBinding,
+        undefined,
+        { seed: false, removeOnClose: true }
+      ),
+      worktree =>
+        Effect.all({
+          read: readRepositoryProfile(worktree, source.repoBinding.pathPrefix),
+          at: gitAt(worktree)('rev-parse', 'HEAD').pipe(
+            Effect.map((revision): ReadAt => ({ branch, revision: revision.trim() })),
+            Effect.orElseSucceed((): ReadAt => ({ branch }))
+          )
+        })
+    )
+  )
 
-    const atBase = yield* Effect.exit(at(source.baseline))
+/**
+ * The Repository Profile at the Run's base branch head, the default branch's when its branch is gone, with where it was
+ * read; without a `kitman.config.ts` its conventional tasks, or none. A file that does not evaluate fails with its error.
+ */
+export const profileAtBaseWhere = (source: ProfileSource, checkouts: RunCheckouts) =>
+  Effect.gen(function* () {
+    const defaultBranch = source.repoBinding.defaultTargetBranch
 
-    if (Exit.isSuccess(atBase)) return yield* readRepositoryProfile(atBase.value, source.repoBinding.pathPrefix)
+    const readAt = (branch: string, baseRevision?: string) => profileAtHeadOf(source, checkouts, branch, baseRevision)
+
+    const atBase = yield* Effect.exit(
+      readAt(source.baseline === undefined ? defaultBranch : remoteBranch(source.baseline), source.baseline)
+    )
+
+    if (Exit.isSuccess(atBase)) return atBase.value
 
     const { baseline } = source
+
+    // An outage says nothing about whether the base still exists.
+    if (Option.exists(Cause.findErrorOption(atBase.cause), Predicate.isTagged('ForgeUnreachable')))
+      return yield* Effect.failCause(atBase.cause)
 
     // The fetch prunes a deleted branch, so a base the clone still holds failed for another reason.
     const gone =
@@ -179,51 +226,25 @@ export const profileAtBase = (source: ProfileSource, checkouts: RunCheckouts) =>
       Exit.isFailure(
         yield* Effect.exit(
           Effect.flatMap(checkouts.clone(source.repoBinding), repository =>
-            runCommand('git', ['-C', repository, 'rev-parse', '--verify', '--quiet', `${baseline}^{commit}`])
+            gitIn(repository)('rev-parse', '--verify', '--quiet', `${baseline}^{commit}`)
           )
         )
       )
 
     if (!gone) return yield* Effect.failCause(atBase.cause)
 
-    return yield* readRepositoryProfile(yield* at(), source.repoBinding.pathPrefix)
+    return yield* readAt(defaultBranch)
   })
+
+/**
+ * The Repository Profile at the Run's base branch head, the default branch's when its branch is gone; without a
+ * `kitman.config.ts` its conventional tasks, or none. A file that does not evaluate fails with its error.
+ */
+export const profileAtBase = (source: ProfileSource, checkouts: RunCheckouts) =>
+  Effect.map(profileAtBaseWhere(source, checkouts), ({ read }) => read)
 
 /** A check with the file it comes from. */
 export type LocalCheck = RepositoryCheck & { readonly source: string }
-
-const emptyRules: Readonly<Record<string, CheckRule>> = {}
-
-/** Reads per-check changed-mode rules from `.kitman/checks.json`, if present. */
-const readCheckRules = (checkout: string) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-    const path = yield* Path.Path
-    const file = path.join(checkout, checkServicesFile)
-
-    if (!(yield* fs.exists(file).pipe(Effect.orElseSucceed(() => false)))) return emptyRules
-
-    const text = yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => undefined))
-
-    return checkRules(text)
-  })
-
-/** Applies `.kitman/checks.json` rules to a resolved check without overriding explicit `kitman.config.ts` fields. */
-const withCheckRule = (check: LocalCheck, rule: CheckRule | undefined, fromConfig: boolean): LocalCheck => {
-  if (rule === undefined) return check
-
-  const changedCommand = fromConfig
-    ? (check.changedCommand ?? rule.changedCommand)
-    : (rule.changedCommand ?? check.changedCommand)
-
-  const paths = fromConfig ? (check.paths ?? rule.paths) : (rule.paths ?? check.paths)
-
-  return {
-    ...check,
-    ...(changedCommand === undefined ? undefined : { changedCommand }),
-    ...(paths === undefined || paths.length === 0 ? undefined : { paths: [...paths] })
-  }
-}
 
 /**
  * The checks the working tree at `checkout` resolves at `pathPrefix`, as a verification runs them, each with where it
@@ -235,7 +256,6 @@ export const readLocalChecks = (checkout: string, pathPrefix: string) =>
   Effect.gen(function* () {
     const path = yield* Path.Path
     const found = yield* findRepositoryConfig(checkout, pathPrefix)
-    const rules = yield* readCheckRules(checkout)
 
     if (Option.isNone(found)) {
       const directory = path.normalize(pathPrefix === '' ? '.' : pathPrefix)
@@ -251,22 +271,17 @@ export const readLocalChecks = (checkout: string, pathPrefix: string) =>
           : { directory: '', conventions: yield* readConventions(checkout, '.') }
 
       return {
-        checks: read.conventions.checks.map(({ name, command, changedCommand, source }): LocalCheck =>
-          withCheckRule(
-            {
-              name,
-              command,
-              ...(changedCommand === undefined ? undefined : { changedCommand }),
-              ...inDirectory(read.directory),
-              source
-            },
-            rules[name],
-            false
-          )
-        ),
+        checks: read.conventions.checks.map(({ name, command, changedCommand, source }): LocalCheck => ({
+          name,
+          command,
+          ...(changedCommand === undefined ? undefined : { changedCommand }),
+          ...inDirectory(read.directory),
+          source
+        })),
         setup: yield* profileCommand(read, 'setup'),
         network: [],
-        postgresChecks: undefined
+        postgresChecks: undefined,
+        platform: 'linux' as const
       }
     }
 
@@ -282,19 +297,14 @@ export const readLocalChecks = (checkout: string, pathPrefix: string) =>
     const checks = yield* profileChecks(read)
 
     return {
-      checks: checks.map((check): LocalCheck =>
-        withCheckRule(
-          {
-            ...check,
-            source: resolved.sources.checks[check.name] ?? read.file
-          },
-          rules[check.name],
-          true
-        )
-      ),
+      checks: checks.map((check): LocalCheck => ({
+        ...check,
+        source: resolved.sources.checks[check.name] ?? read.file
+      })),
       setup: yield* profileCommand(read, 'setup'),
       network: profileNetwork(read.profile),
-      postgresChecks: postgresChecks(read.profile)
+      postgresChecks: postgresChecks(read.profile),
+      platform: profilePlatform(read.profile)
     }
   })
 
@@ -307,16 +317,47 @@ export const profileNetwork = (profile: RepositoryProfile) => [
   ...new Set((profile.network ?? []).map(host => host.toLowerCase()))
 ]
 
+/** The further repositories a `kitman.config.ts` lists for the command `name`; conventional tasks list none. */
+export const profileRepositories = (read: Option.Option<ReadRepository>, name: string) =>
+  (configProfile(read)?.profile.repositories ?? []).filter(entry => entry.command === name)
+
 /** The work with `network` added to the hosts Kitman allowed it. */
 export const withHosts = <W extends { readonly hosts?: readonly string[] | undefined }>(
   work: W,
   network: readonly string[]
 ): W => (network.length === 0 ? work : { ...work, hosts: [...new Set([...(work.hosts ?? []), ...network])] })
 
+/** The work with what the Profile's repository blocks added to what Kitman blocked for it. */
+export const withProfilePolicies = <W extends { readonly policies?: BlockedPolicies | undefined }>(
+  work: W,
+  profile: RepositoryProfile
+): W =>
+  profile.sandbox?.webSearch === 'blocked'
+    ? { ...work, policies: withPolicyBlock(work.policies, 'webSearch', 'repository') }
+    : work
+
 /** A Profile's standing constraints as Kitman holds a Run to them: trimmed, each once. */
 export const profileConstraints = (profile: RepositoryProfile) => [
   ...new Set((profile.constraints ?? []).map(constraint => constraint.trim()).filter(constraint => constraint !== ''))
 ]
+
+/** What the Run takes of what was read at its base branch head; without a `kitman.config.ts` it is a Linux project. */
+export const profileAtHead = (read: Option.Option<ReadRepository>, branch: string): ProfileConstraints => {
+  const config = configProfile(read)
+
+  return {
+    file: config?.file ?? repositoryConfigFile,
+    constraints: config === undefined ? [] : profileConstraints(config.profile),
+    platform: config === undefined ? 'linux' : profilePlatform(config.profile),
+    branch
+  }
+}
+
+/** The platform a Profile's project needs. */
+const profilePlatform = (profile: RepositoryProfile) => profile.sandbox?.platform ?? 'linux'
+
+/** Whether Kitman signs off the commits it makes in the repository; only a repository that asks gets the line. */
+export const profileSignsOff = (profile: RepositoryProfile) => profile.signOff === true
 
 /** The checks a Profile's `sandbox.services` give a Postgres. */
 export const postgresChecks = (profile: RepositoryProfile) => [
@@ -351,17 +392,16 @@ export const profileCommand = (read: ReadRepository, name: string) =>
   })
 
 /**
- * The command of this name a repository gives: its `kitman.config.ts`'s, or without one the one Kitman approved, else
- * its conventional task. A config that lacks it gives none.
+ * The command of this name a repository gives: its `kitman.config.ts`'s, or without one its conventional task. A
+ * config that lacks it gives none.
  */
-export const repositoryCommand = <A>(read: Option.Option<ReadRepository>, name: string, approved: A | undefined) =>
+export const repositoryCommand = (read: Option.Option<ReadRepository>, name: string) =>
   Effect.gen(function* () {
-    if (Option.isNone(read)) return approved
-
-    if (isConventions(read.value)) return approved ?? (yield* profileCommand(read.value, name))
-
-    return yield* profileCommand(read.value, name)
+    return Option.isNone(read) ? undefined : yield* profileCommand(read.value, name)
   })
+
+/** A Repository Command's command line, and the directory from the checkout's root it runs in. */
+export type RepositoryCommandLine = NonNullable<Effect.Success<ReturnType<typeof repositoryCommand>>>
 
 /** The repository's `setup` command, which prepares any checkout in its place; none leaves each checkout to its own. */
 export const setupCommand = (read: Option.Option<ReadRepository>) =>

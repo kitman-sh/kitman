@@ -1,14 +1,23 @@
-import { redactedOutputTail, type DeployOutcome, type DeployWork, type VerificationWorkUnit } from '@kitman/core'
+import {
+  deployCommandName,
+  redactedOutputTail,
+  type DeployOutcome,
+  type DeployWork,
+  type FurtherRepository,
+  type ReleasedDeploy,
+  type VerificationWorkUnit
+} from '@kitman/core'
 import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
-import * as Exit from 'effect/Exit'
-import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
-import { runCommand, runProcess, shellOutputTailChars } from './command'
+import { gitAt } from './checkout-git'
+import { runProcess, shellOutputTailChars } from './command'
 import type { runCheckouts } from './agent-step-executor'
-import { isConventions, readRepositoryProfile, repositoryCommand } from './repository-profile'
+import { approvedCommand, requireMerged } from './command-repositories'
+import { refusedToStart, releasedDeployCommand, setupFailed, type NotStarted } from './released-deploy'
+import { profileRepositories, readRepositoryProfile, repositoryCommand } from './repository-profile'
 
-const deployScript = '.kitman/deploy'
+const deployCommandRan = 'The deploy command'
 
 /** As long as a deploy may take, backups and rollback included. */
 export const deployTimeout: Duration.Input = '3 hours'
@@ -44,27 +53,22 @@ const statusOfExit = (exitCode: number | undefined, output: string): DeployOutco
   }
 }
 
-const executableAt = (checkout: string, revision: string) =>
-  Effect.map(runCommand('git', ['-C', checkout, 'ls-tree', '--end-of-options', revision, '--', deployScript]), listed =>
-    listed.startsWith('100755 ')
-  )
+/** What a deploy command is given in its environment, and how what is secret of it leaves its output. */
+type Reached = {
+  readonly env: Readonly<Record<string, string>>
+  readonly redact: (output: string) => string
+}
 
-const tagCommit = (checkout: string, tagRef: string) =>
-  Effect.exit(
-    runCommand('git', ['-C', checkout, 'rev-parse', '--verify', '--quiet', '--end-of-options', `${tagRef}^{commit}`])
-  )
+const unreached: Reached = { env: {}, redact: output => output }
 
 const headOf = (checkout: string) =>
   Effect.map(
-    Effect.all([
-      runCommand('git', ['-C', checkout, 'rev-parse', 'HEAD']),
-      runCommand('git', ['-C', checkout, 'rev-parse', 'HEAD^{tree}'])
-    ]),
+    Effect.all([gitAt(checkout)('rev-parse', 'HEAD'), gitAt(checkout)('rev-parse', 'HEAD^{tree}')]),
     ([revision, tree]) => ({ revision: revision.trim(), tree: tree.trim(), checks: [] })
   )
 
 /** The detail of the script's `kitman-deploy: <status> <detail>` line, or how it ended and its output's end. */
-export const deployDetail = (output: string, exitCode: number | undefined, ran = deployScript) => {
+export const deployDetail = (output: string, exitCode: number | undefined, ran = deployCommandRan) => {
   const last = output.trimEnd().split('\n').at(-1)?.trim() ?? ''
   const report = reportedStatus.test(last) ? last : reportLine(output) || last
   const reported = /^kitman-deploy: \S+ (.+)$/u.exec(report)?.[1]?.trim()
@@ -76,98 +80,105 @@ export const deployDetail = (output: string, exitCode: number | undefined, ran =
   return `${ended}: ${redactedOutputTail(output, detailLimit - ended.length - 2)}`
 }
 
+/** The deploy command the base branch's Repository Profile gives, read in `checkout`, a checkout of that branch's head. */
+const commandInCheckout = (work: VerificationWorkUnit, checkout: string) =>
+  Effect.gen(function* () {
+    const read = yield* readRepositoryProfile(checkout, work.repoBinding.pathPrefix)
+
+    return {
+      line: yield* repositoryCommand(read, deployCommandName),
+      listed: profileRepositories(read, deployCommandName),
+      approved: undefined
+    }
+  }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed<NotStarted>({ failed: error.message })))
+
+/** The deploy command the released tag that supplies the script gives. */
+const commandAtRelease = (
+  work: VerificationWorkUnit,
+  released: ReleasedDeploy,
+  checkouts: ReturnType<typeof runCheckouts>
+) =>
+  releasedDeployCommand(work, released, checkouts).pipe(
+    Effect.map(({ line, approved }) => ({ line, listed: approved?.listed ?? [], approved })),
+    Effect.catchTag('DeployRefused', refusedToStart)
+  )
+
 /**
- * Runs the base branch's Repository Profile's `deploy` command with the tag and previous tag as its arguments, or
- * without one `.kitman/deploy <tag> [previousTag]`, with the Runner's own environment and `env`: from the base branch
- * head when it has an executable one, so a rerun of an older tag gets the script's later fixes, else from the tag's
- * own. A conventional `deploy` task runs only when neither has such a script. A Runner that may not run it
- * (`mayRun` false) answers none for a repository without one, and hands the deploy back when it finds one.
+ * Runs the base branch's Repository Profile's `deploy` command, or for a `released` deploy the one of the tag that
+ * supplies its script, with the tag and previous tag as its arguments, with the Runner's own environment and what is `given`. A
+ * Runner that may not run it (`mayRun` false) hands the deploy back when it finds one; a repository without one deploys
+ * none. One whose Profile lists further repositories for it runs in a clean checkout, and only for a revision and tags
+ * merged to the default branch, whose command it runs unless `released`. `reach` gives it the repositories; the deploy
+ * fails before the script starts when it cannot.
  */
-export const deployTag = (
+export const deployTag = <E extends { readonly message: string }, R>(
   work: VerificationWorkUnit,
   deploy: DeployWork,
   checkouts: ReturnType<typeof runCheckouts>,
   mayRun: boolean,
-  env: Readonly<Record<string, string>>,
+  given: Reached,
+  reach: (listed: readonly FurtherRepository[]) => Effect.Effect<Reached, E, R>,
   timeout: Duration.Input = deployTimeout
 ) =>
   Effect.gen(function* () {
-    const checkout = yield* checkouts.checkout(
-      { runId: work.runId, id: work.id, baseRevision: work.revision },
-      work.repoBinding
-    )
+    const { released } = deploy
+    const revision = released?.script.revision ?? work.revision
+    const checkoutWork = { runId: work.runId, id: work.id, baseRevision: revision }
+
+    const checkoutAs = (options?: { readonly seed: false }) =>
+      checkouts.checkout(checkoutWork, work.repoBinding, undefined, options)
 
     const path = yield* Path.Path
     const tags = [deploy.tag, ...(deploy.previousTag === undefined ? [] : [deploy.previousTag])]
 
-    const tagRef = `refs/tags/${deploy.tag}`
-    const scriptAtHead = yield* executableAt(checkout, 'HEAD')
+    const atRelease = released === undefined ? undefined : yield* commandAtRelease(work, released, checkouts)
 
-    // A fetch follows only tags on the branches it fetches.
-    const fetchTag = Effect.gen(function* () {
-      if (Exit.isSuccess(yield* tagCommit(checkout, tagRef))) return true
+    if (atRelease !== undefined && 'failed' in atRelease) return atRelease
 
-      yield* Effect.ignore(
-        runCommand('git', ['-C', checkout, 'fetch', '--quiet', 'origin', `+${tagRef}:${tagRef}`], {
-          env: yield* checkouts.transferEnv(work.repoBinding),
-          timeout: '5 minutes'
-        })
-      )
+    // A warm base holds what unmerged code installed, so a released script starts without one.
+    const checkout = yield* checkoutAs(released === undefined ? undefined : { seed: false })
+    const found = atRelease ?? (yield* commandInCheckout(work, checkout))
 
-      return Exit.isSuccess(yield* tagCommit(checkout, tagRef))
-    })
+    if ('failed' in found) return found
 
-    // An executable `.kitman/deploy` at the base branch head or the tag keeps deploying until the cutover, ahead of a
-    // conventional `deploy` task.
-    const scriptDeploys = Effect.gen(function* () {
-      return scriptAtHead || ((yield* fetchTag) && (yield* executableAt(checkout, tagRef)))
-    })
-
-    const fromProfile = yield* readRepositoryProfile(checkout, work.repoBinding.pathPrefix).pipe(
-      Effect.flatMap(read =>
-        Effect.flatMap(
-          Option.isSome(read) && isConventions(read.value) ? scriptDeploys : Effect.succeed(false),
-          deploysByScript => (deploysByScript ? Effect.undefined : repositoryCommand(read, 'deploy', undefined))
-        )
-      ),
-      Effect.map(command => ({ command })),
-      Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message }))
-    )
-
-    if ('failed' in fromProfile) return { failed: fromProfile.failed } as const
-
-    if (fromProfile.command !== undefined) {
-      if (!mayRun) return { ranAt: yield* headOf(checkout), found: true } as const
-
-      return yield* runDeploy(
-        ['sh', '-c', `${fromProfile.command.command} "$@"`, 'sh', ...tags],
-        path.join(checkout, fromProfile.command.workingDirectory ?? '.'),
-        checkout,
-        env,
-        timeout,
-        'The deploy command'
-      )
-    }
-
-    if (!scriptAtHead) {
-      if (!(yield* fetchTag))
-        return { failed: `The tag ${deploy.tag} is not in ${work.repoBinding.id}'s clone` } as const
-
-      if (!(yield* executableAt(checkout, tagRef))) {
-        const none: DeployOutcome = {
-          status: 'none',
-          detail: `Neither ${work.revision} nor ${deploy.tag} has an executable ${deployScript}`
-        }
-
-        return { ranAt: yield* headOf(checkout), deployed: none } as const
+    if (found.line === undefined) {
+      const none: DeployOutcome = {
+        status: 'none',
+        detail: `${released?.script.tag ?? work.revision} has no deploy command in its kitman.config.ts or conventional tasks`
       }
 
-      yield* runCommand('git', ['-C', checkout, 'checkout', '--quiet', '--detach', tagRef])
+      return { ranAt: yield* headOf(checkout), deployed: none } as const
     }
 
     if (!mayRun) return { ranAt: yield* headOf(checkout), found: true } as const
 
-    return yield* runDeploy([`${checkout}/${deployScript}`, ...tags], checkout, checkout, env, timeout, deployScript)
+    const { line, listed } = found
+
+    const prepared =
+      listed.length === 0
+        ? { command: line, reached: unreached }
+        : yield* Effect.gen(function* () {
+            const approved = found.approved ?? (yield* approvedCommand(work, deployCommandName, listed, checkouts))
+
+            // The checkout above may be seeded from a warm base.
+            if (released === undefined) yield* checkoutAs({ seed: false })
+            yield* requireMerged(approved, checkout, tags)
+
+            return { command: approved.line, reached: yield* reach(approved.listed) }
+          }).pipe(Effect.catch(error => Effect.succeed(setupFailed('deploy did not start', error, released))))
+
+    if ('failed' in prepared) return prepared
+
+    const { command, reached } = prepared
+
+    return yield* runDeploy(
+      ['sh', '-c', `${command.command} "$@"`, 'sh', ...tags],
+      path.join(checkout, command.workingDirectory ?? '.'),
+      checkout,
+      { env: { ...given.env, ...reached.env }, redact: output => reached.redact(given.redact(output)) },
+      timeout,
+      deployCommandRan
+    )
   })
 
 /** Runs a deploy's `argv` in `cwd`, and reads what it came to from its exit code and its report line. */
@@ -175,7 +186,7 @@ const runDeploy = (
   argv: readonly [string, ...string[]],
   cwd: string,
   checkout: string,
-  env: Readonly<Record<string, string>>,
+  { env, redact }: Reached,
   timeout: Duration.Input,
   ran: string
 ) =>
@@ -193,7 +204,7 @@ const runDeploy = (
         })
     })
 
-    const output = result.exitCode === undefined ? printed : result.output
+    const output = redact(result.exitCode === undefined ? printed : result.output)
 
     const deployed: DeployOutcome = {
       status: statusOfExit(result.exitCode, output),

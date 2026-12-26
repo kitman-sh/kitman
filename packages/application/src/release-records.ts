@@ -95,6 +95,11 @@ export type ReleaseFacts = {
   readonly notes: string
   readonly url?: string | undefined
   readonly runId?: string | undefined
+  /**
+   * When false, a Release a forge webhook already recorded stands and only missing facts are filled; defaults to true
+   * when `runId` is given so a Run's own publish takes over a racing webhook record.
+   */
+  readonly takeOver?: boolean | undefined
   readonly publishedAt: Date
 }
 
@@ -298,7 +303,7 @@ export const recordReleaseIn = (tx: Transaction, facts: ReleaseFacts) =>
         .for('update')
 
       if (existing === undefined) return undefined
-      const takesOver = fromRun && existing.runId === null
+      const takesOver = fromRun && facts.takeOver !== false && existing.runId === null
       const becomes = takesOver && facts.prerelease !== undefined ? facts.prerelease : existing.prerelease
       const previous = existing.previousKnown ? undefined : yield* previousFrom(tx, facts, becomes)
 
@@ -340,7 +345,7 @@ export const recordReleaseIn = (tx: Transaction, facts: ReleaseFacts) =>
     return release
   })
 
-const repositoryOf = (binding: typeof repoBindings.$inferSelect): ChangeRequestRepository | undefined =>
+export const repositoryOf = (binding: typeof repoBindings.$inferSelect): ChangeRequestRepository | undefined =>
   binding.provider === 'generic_git'
     ? undefined
     : {
@@ -431,7 +436,7 @@ const readReleases = (which: (now: Date) => SQL | undefined) =>
       .select({ release: releases, binding: repoBindings })
       .from(releases)
       .innerJoin(repoBindings, eq(repoBindings.id, releases.repoBindingId))
-      .where(and(eq(releases.state, 'pending'), which(now)))
+      .where(and(sql`${releases.state} = 'pending'`, which(now)))
       .orderBy(sql`${releases.readAskedAt} asc nulls first`, asc(releases.id))
       .limit(25)
 
@@ -1016,7 +1021,7 @@ export const releaseDetail = (db: Transaction, reader: ReleaseReader, releaseId:
 const targetViewLimit = 20
 
 /**
- * A repository's Deploy Targets, if the reader may see it, in its order and then any other a Deploy named: each with
+ * A repository's Deploy Targets, if the reader may see it, in its order and then any other with a Deploy or Runners: each with
  * the Release it runs and since when, the Releases published after that one which have not reached it with their
  * ChangeRequests and Tasks, and its Deploys newest first.
  */
@@ -1101,6 +1106,9 @@ export const deployTargetsView = (db: Transaction, reader: ReleaseReader, repoBi
     const targets = listed.map(({ target, runningRelease, waiting, history }): DeployTargetView => ({
       target: target.target,
       listed: target.listed,
+      ...(target.runners === undefined ? undefined : { runners: target.runners }),
+      ...(target.consent === undefined ? undefined : { consent: target.consent }),
+      ...(target.approval === undefined ? undefined : { approval: target.approval }),
       ...(target.running === undefined ? undefined : { running: target.running }),
       ...(runningRelease === undefined ? undefined : { runningRelease: shownRelease(runningRelease, binding) }),
       waiting: waiting.slice(0, targetViewLimit).map(row => {
@@ -1410,6 +1418,8 @@ export const repoBindingFor = (
           sql`lower(${repoBindings.name}) = lower(${repository.name})`
         )
       )
+      // A removed binding may stand beside the active one.
+      .orderBy(desc(sql`${repoBindings.status} = 'active'`))
       .limit(1),
     ([binding]) => binding
   )
@@ -1469,8 +1479,21 @@ export const ReleaseRecordsLive = Layer.effect(
         })
       )
 
+    const milestoneCatchupIntervalMs = 15 * 60_000
+    let lastMilestoneScanMs = (yield* currentDate).getTime()
+
     return ReleaseRecords.of({
-      readPending: provided(Effect.tap(readPendingReleases, () => applyReleasedMilestones)),
+      readPending: provided(
+        Effect.tap(readPendingReleases, result =>
+          Effect.gen(function* () {
+            const nowMs = (yield* currentDate).getTime()
+
+            if (result.read === 0 && nowMs - lastMilestoneScanMs < milestoneCatchupIntervalMs) return
+            yield* applyReleasedMilestones
+            lastMilestoneScanMs = nowMs
+          })
+        )
+      ),
       record,
       recordPublished: (repository, facts) =>
         Effect.flatMap(repoBindingFor(db, repository), binding =>

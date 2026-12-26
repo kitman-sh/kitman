@@ -12,6 +12,7 @@ import {
   runnerReplicas,
   runners,
   runs,
+  taskRelations,
   tasks,
   teamDeliverySettings,
   teams,
@@ -21,7 +22,7 @@ import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { seedTask, seedTeam } from '@kitman/db/test-tasks'
 import { TasksLive } from '@kitman/tasks/infrastructure'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as Layer from 'effect/Layer'
@@ -32,6 +33,7 @@ import { ApplicationError } from './errors'
 import { KitStore, KitStoreLive } from './kit.store'
 import { ProgramRunStore, ProgramRunStoreLive, type ClaimedOrchestration } from './program-run.store'
 import { RunService, RunServiceLive } from './run.service'
+import { taskSplitOf } from './task-split'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
@@ -56,6 +58,10 @@ const privateTaskId = `${id}-private-task`
 const paddedTaskId = `${id}-padded-task`
 
 const raceTaskId = `${id}-race-task`
+
+const answeredTaskId = `${id}-answered-task`
+
+const ungrantedTaskId = `${id}-ungranted-task`
 
 const longCriterion = `${'c'.repeat(4_000)}.`
 
@@ -105,6 +111,22 @@ const seed = Effect.gen(function* () {
     key: 'SPL',
     number: 3,
     acceptanceCriteria: ['Race one.', 'Race two.']
+  })
+  yield* seedTask(db, {
+    id: answeredTaskId,
+    workspaceId,
+    teamId,
+    key: 'SPL',
+    number: 4,
+    acceptanceCriteria: criteria
+  })
+  yield* seedTask(db, {
+    id: ungrantedTaskId,
+    workspaceId,
+    teamId,
+    key: 'SPL',
+    number: 5,
+    acceptanceCriteria: criteria
   })
   yield* db.insert(agentHosts).values({ id: `${id}-host`, createdAt: now, updatedAt: now })
   yield* db.insert(agents).values({
@@ -214,7 +236,7 @@ contract('An agent Question with a split, against Postgres', () => {
             checkout: 'none',
             when: [],
             offers: [],
-            capabilities: ['agent_work'],
+            capabilities: ['agent_work', 'create_tasks'],
             secrets: []
           }
         ],
@@ -237,7 +259,12 @@ contract('An agent Question with a split, against Postgres', () => {
     capacitySlot: claimed.lease.capacitySlot
   })
 
-  const agentStep = (options: { readonly task?: string; readonly runTeam?: string; readonly unattended?: boolean }) =>
+  const agentStep = (options: {
+    readonly task?: string
+    readonly runTeam?: string
+    readonly unattended?: boolean
+    readonly capabilities?: readonly string[]
+  }) =>
     Effect.gen(function* () {
       const runTeam = options.runTeam ?? teamId
 
@@ -254,6 +281,18 @@ contract('An agent Question with a split, against Postgres', () => {
           })
         )
       )
+
+      const { capabilities } = options
+
+      if (capabilities !== undefined)
+        yield* run(
+          KitmanDb.use(db =>
+            db
+              .update(runs)
+              .set({ grantedCapabilities: [...capabilities] })
+              .where(eq(runs.id, admitted.id))
+          )
+        )
 
       if (options.unattended === true)
         yield* run(
@@ -308,6 +347,7 @@ contract('An agent Question with a split, against Postgres', () => {
         ProgramRunStore.use(store =>
           store.claimAgentStep({
             workspaceId,
+            pool: 'io',
             teamIds: [teamId, privateTeamId],
             runnerId,
             runnerReplicaId: `${runnerId}-replica`,
@@ -331,6 +371,7 @@ contract('An agent Question with a split, against Postgres', () => {
 
       return {
         runId: admitted.id,
+        lease,
         ask: (question: ReturnType<typeof splitQuestion>) =>
           RunService.use(service =>
             service.askFromStep === undefined
@@ -342,6 +383,31 @@ contract('An agent Question with a split, against Postgres', () => {
 
   const questionsOf = (runId: string) =>
     run(KitmanDb.use(db => db.select().from(questions).where(eq(questions.runId, runId))))
+
+  const answer = (questionId: string, value: string, idempotencyKey = createId()) =>
+    run(
+      ProgramRunStore.use(store =>
+        store.answerQuestion({ questionId, value, answeredByUserId: ownerId, idempotencyKey })
+      )
+    )
+
+  /** The Tasks split off `source`, with what blocks each. */
+  const splitOffsOf = (source: string) =>
+    run(
+      KitmanDb.use(db =>
+        db
+          .select({
+            id: tasks.id,
+            title: tasks.title,
+            acceptanceCriteria: tasks.acceptanceCriteriaJson,
+            blockedBy: taskRelations.taskId,
+            relation: taskRelations.kind
+          })
+          .from(tasks)
+          .leftJoin(taskRelations, eq(taskRelations.relatedTaskId, tasks.id))
+          .where(sql`${tasks.originJson} ->> 'sourceTaskId' = ${source}`)
+      )
+    )
 
   beforeAll(() =>
     runtime.runPromise(
@@ -572,6 +638,87 @@ contract('An agent Question with a split, against Postgres', () => {
 
       expect(answered.answer).toMatchObject({ value: splitAnswer, answeredByUserId: ownerId })
       expect(answered.split).toEqual(asked.split)
+    })
+  )
+  it.live('files the split-off Task when a person answers Split, once, and a later splitOff finds it', () =>
+    Effect.gen(function* () {
+      const whole = yield* agentStep({ task: answeredTaskId })
+      yield* answer((yield* run(whole.ask(splitQuestion()))).id, buildWholeAnswer)
+
+      expect(yield* splitOffsOf(answeredTaskId)).toEqual([])
+
+      const step = yield* agentStep({ task: answeredTaskId })
+      const asked = yield* run(step.ask(splitQuestion()))
+      const idempotencyKey = createId()
+
+      yield* answer(asked.id, splitAnswer, idempotencyKey)
+      yield* answer(asked.id, splitAnswer, idempotencyKey)
+
+      const filed = yield* splitOffsOf(answeredTaskId)
+
+      expect(filed).toEqual([
+        {
+          id: expect.any(String),
+          title: 'Refuse a split that names no criterion',
+          acceptanceCriteria: ['Kitman refuses a split that names no criterion of the Task.'],
+          blockedBy: answeredTaskId,
+          relation: 'blocks'
+        }
+      ])
+
+      const descriptionOf = (taskId: string | undefined) =>
+        Effect.map(
+          run(
+            KitmanDb.use(db =>
+              db
+                .select({ description: tasks.description })
+                .from(tasks)
+                .where(eq(tasks.id, taskId ?? ''))
+            )
+          ),
+          ([task]) => task?.description
+        )
+
+      expect(yield* descriptionOf(filed[0]?.id)).toBe(
+        `A person approved splitting this off its Task in Run ${step.runId}.`
+      )
+
+      const found = yield* run(
+        ProgramRunStore.use(store =>
+          store.splitOff(step.lease, {
+            step: 'split-filed[1]/file',
+            criteria: ['Kitman refuses a split that names no criterion of the Task.'],
+            body: 'Moved off the Task.'
+          })
+        )
+      )
+
+      expect(found).toMatchObject({ taskId: filed[0]?.id, created: false })
+      expect(yield* splitOffsOf(answeredTaskId)).toHaveLength(1)
+
+      expect(yield* descriptionOf(filed[0]?.id)).toBe('Moved off the Task.')
+
+      // The Build reads what the answer filed, so it counts the criterion split whichever Step asked.
+      expect(yield* run(ProgramRunStore.use(store => store.taskSplit(step.lease)))).toEqual({
+        taskSplit: [{ taskId: filed[0]?.id, taskKey: expect.any(String), criteria: [criteria[1]] }],
+        taskSplitAsked: []
+      })
+
+      // A Review admitted from now on is told the criterion moved, so it never flags it for another Question.
+      expect(yield* run(KitmanDb.use(db => taskSplitOf(db, workspaceId, { id: answeredTaskId, criteria })))).toEqual({
+        taskSplit: [{ taskId: filed[0]?.id, taskKey: expect.any(String), criteria: [criteria[1]] }],
+        taskSplitAsked: []
+      })
+    })
+  )
+
+  it.live('files nothing on a Split answer in a Run not granted create_tasks', () =>
+    Effect.gen(function* () {
+      const step = yield* agentStep({ task: ungrantedTaskId, capabilities: ['agent_work'] })
+
+      yield* answer((yield* run(step.ask(splitQuestion()))).id, splitAnswer)
+
+      expect(yield* splitOffsOf(ungrantedTaskId)).toEqual([])
     })
   )
 })

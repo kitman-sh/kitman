@@ -30,7 +30,9 @@ export const StepCheckOutput = Schema.Struct({
   check: StepFailedCheck,
   outputTail: Schema.String,
   /** Where the whole redacted output is; left out when the Run no longer keeps it. */
-  log: Schema.optionalKey(Schema.Struct({ url: Schema.String, byteSize: Schema.Int, expiresAt: Timestamp }))
+  log: Schema.optionalKey(Schema.Struct({ url: Schema.String, byteSize: Schema.Int, expiresAt: Timestamp })),
+  /** Why the whole output is not there to read, when `log` is left out. */
+  logMissing: Schema.optionalKey(Schema.String)
 })
 
 export type StepCheckOutput = typeof StepCheckOutput.Type

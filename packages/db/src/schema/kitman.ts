@@ -1,6 +1,8 @@
 import type { JsonValue } from '@kitman/core/runtime-type'
 import type { RunKitPin } from '@kitman/core/kit-setup'
 import type { LoopRole } from '@kitman/core/kit-declarations'
+import type { ResourceClass } from '@kitman/core/resource-class'
+import type { ClaimTurn } from '@kitman/core/run-queue'
 import type { AnswerSchema } from '@kitman/core/question-answer'
 import { sql } from 'drizzle-orm'
 import {
@@ -45,6 +47,7 @@ import type {
   ContextRelevanceFeedbackKind,
   DecisionScopeType,
   DecisionStatus,
+  DeployFiles,
   EffectEvidenceGrade,
   EffectIntentKind,
   EffectIntentPublicationStatus,
@@ -57,7 +60,10 @@ import type {
   ExternalEffectLookupIdentity,
   ExternalEffectOutcome,
   ExternalEffectProviderTargetIdentity,
+  ForgeAccessPurpose,
   LoopStepOutput,
+  PolicyValue,
+  ProjectPlatform,
   ProposalApplicationAction,
   ProposalApprovalPolicy,
   ProposalCheckKind,
@@ -76,6 +82,7 @@ import type {
   RepoBindingProvider,
   NotificationKind,
   NotificationPayload,
+  PairingProgress,
   PairingTarget,
   Run,
   RunContext,
@@ -89,23 +96,27 @@ import type {
   RunnerCapabilities,
   RunnerSettingsUpdate,
   RunnerProblem,
+  RunnerRole,
   RunnerReplicaCacheHint,
   RunnerReplicaPlacement,
   RunnerReplicaTelemetry,
+  SizedWork,
   StepAttempt,
   StepBrief,
   StepAttemptInputManifest,
   StepAttemptStatus,
   TaskMemberCapability,
   TaskMemberRole,
-  ApprovedCheck,
   QuestionSplit,
+  DeployFilesQuestion,
   AgentSandboxNetwork,
   LoopLayer,
   SkippedChoice,
   HarnessHoldReason,
   PassOverReason,
-  TaskOutcome
+  StepRoutingProvenance,
+  TaskOutcome,
+  WorkDomain
 } from '@kitman/core'
 import { agentHosts, agents as betterAuthAgents, organizations, teams, users } from './better-auth'
 import { kitBundles } from './kit'
@@ -135,12 +146,16 @@ export type ProgramStepLaunch = {
   readonly role: string
   /** The Step may ask nobody: each Question it asks is refused with NeedsDecision before it is stored. */
   readonly questions?: 'refuse'
+  /** The class of each attempt's Work Unit; `io` on a Step launched before resource classes. */
+  readonly resourceClass?: ResourceClass
   readonly agentId: string
   /** What the attempt launched once claimed; until then its first choice. */
   readonly harness?: string
   readonly model?: string
   readonly network?: AgentSandboxNetwork
   readonly sandbox?: 'docker'
+  /** The Agent switches its own web search off. */
+  readonly webSearch?: PolicyValue
   /** The Agent's tool capabilities beyond the base tools. */
   readonly tools?: readonly AgentCapability[]
   /** The skills the Agent lists. */
@@ -185,6 +200,8 @@ export type ProgramStepLaunch = {
   readonly loginRestarts?: number
   /** How often earlier attempts of this Step started again because their Harness stopped at a setup prompt. */
   readonly setupPromptRestarts?: number
+  /** How often earlier attempts of this Step started again because their Runner could not fetch from the forge. */
+  readonly forgeRestarts?: number
   /**
    * The choices whose Harness stopped in its error state in an earlier attempt, so they had their one fresh start;
    * `model` is `''` for the Harness's own.
@@ -202,10 +219,16 @@ export type ProgramStepLaunch = {
   readonly mergeTarget?: string
   /** The merged ChangeRequest's change the Runner applies to the checkout, or reverts, before any agent starts. */
   readonly applyChange?: { readonly revision: string; readonly head?: string; readonly revert?: boolean }
-  /** The repository's approved `after-merge` command as the Step launched, which the Runner runs after a clean merge. */
-  readonly afterMerge?: { readonly command: string; readonly workingDirectory?: string }
+  /** The Step is handed no steers: they wait for the Run's next agent Step that takes them. */
+  readonly steers?: 'leave'
   /** A Judgement's evidence: the brief puts it last, after the Output schema, as untrusted. */
   readonly untrustedEvidence?: string
+  /** Dynamic model routing provenance recorded when the Step launched. */
+  readonly routing?: StepRoutingProvenance
+  /** Resolved work domain for this Step. */
+  readonly domain?: WorkDomain
+  /** Paths changed by this attempt's boundary, persisted on completion for downstream domain inference. */
+  readonly changedPaths?: readonly string[]
 }
 
 const timestamps = {
@@ -248,20 +271,26 @@ export const repoBindings = pgTable(
     status: text('status').default('active').notNull(),
     webhookJson: jsonb('webhook_json').$type<RepoBindingWebhook>(),
     encryptedWebhookSecretJson: jsonb('encrypted_webhook_secret_json').$type<EncryptedCredentialPayload>(),
+    /** When its GitLab last refused to make a Runner's token of each purpose for it; null once it made one. */
+    runnerFetchTokenRefusedAt: timestamp('runner_fetch_token_refused_at'),
+    runnerPushTokenRefusedAt: timestamp('runner_push_token_refused_at'),
     /** Its Deploy Targets in order, for views and promotion; a Deploy may name any other. */
     deployTargetsJson: jsonb('deploy_targets_json').$type<readonly string[]>().default([]).notNull(),
+    /** The ids of the Runners each Deploy Target names, for those that name any; a removed Runner stays named. */
+    deployTargetRunnersJson: jsonb('deploy_target_runners_json')
+      .$type<Readonly<Record<string, readonly string[]>>>()
+      .default({})
+      .notNull(),
+    /** The platform of the Repository Profile last read at the default target branch's head; null until one is. */
+    projectPlatform: text('project_platform').$type<ProjectPlatform>(),
     ...timestamps
   },
   table => [
     index('repo_bindings_workspace_id_idx').on(table.workspaceId),
     index('repo_bindings_team_idx').on(table.teamId),
-    uniqueIndex('repo_bindings_workspace_provider_host_owner_name_uidx').on(
-      table.workspaceId,
-      table.provider,
-      table.host,
-      table.owner,
-      table.name
-    )
+    uniqueIndex('repo_bindings_workspace_provider_host_owner_name_uidx')
+      .on(table.workspaceId, table.provider, table.host, table.owner, table.name)
+      .where(sql`${table.status} = 'active'`)
   ]
 )
 
@@ -282,6 +311,8 @@ export const teamDeliverySettings = pgTable(
     agentsStateScope: boolean('agents_state_scope').default(false).notNull(),
     /** When Release runs for the Team; null inherits the Workspace's. */
     releaseTrigger: text('release_trigger').$type<ReleaseTriggerColumn>(),
+    /** How long a merge waits at most under this row's `drain`; null waits the default. */
+    drainMaxWaitMinutes: integer('drain_max_wait_minutes'),
     /** Where the Team's delivery lands; null inherits the Workspace's. */
     deliveryTarget: text('delivery_target').$type<DeliveryTargetColumn>(),
     revision: integer('revision').default(1).notNull(),
@@ -299,9 +330,10 @@ export const teamDeliverySettings = pgTable(
       'team_delivery_settings_hours_per_priority_level_check',
       sql`${table.hoursPerPriorityLevel} BETWEEN 1 AND 168`
     ),
+    check('team_delivery_settings_drain_max_wait_check', sql`${table.drainMaxWaitMinutes} BETWEEN 1 AND 10080`),
     check(
       'team_delivery_settings_release_trigger_check',
-      sql`${table.releaseTrigger} IN ('merge', 'milestone', 'mission', 'manual')`
+      sql`${table.releaseTrigger} IN ('merge', 'milestone', 'mission', 'drain', 'manual')`
     ),
     check(
       'team_delivery_settings_delivery_target_check',
@@ -330,7 +362,7 @@ export const workspaceDeliverySettings = pgTable(
   ]
 )
 
-export type ReleaseTriggerColumn = 'merge' | 'milestone' | 'mission' | 'manual'
+export type ReleaseTriggerColumn = 'merge' | 'milestone' | 'mission' | 'drain' | 'manual'
 
 /** When Release runs in a Workspace whose Teams and Projects set no trigger of their own; on each merge without a row. */
 export const workspaceReleaseSettings = pgTable(
@@ -340,12 +372,15 @@ export const workspaceReleaseSettings = pgTable(
       .primaryKey()
       .references(() => organizations.id, { onDelete: 'cascade' }),
     releaseTrigger: text('release_trigger').$type<ReleaseTriggerColumn>().notNull(),
+    /** How long a merge waits at most under this row's `drain`; null waits the default. */
+    drainMaxWaitMinutes: integer('drain_max_wait_minutes'),
     ...timestamps
   },
   table => [
+    check('workspace_release_settings_drain_max_wait_check', sql`${table.drainMaxWaitMinutes} BETWEEN 1 AND 10080`),
     check(
       'workspace_release_settings_release_trigger_check',
-      sql`${table.releaseTrigger} IN ('merge', 'milestone', 'mission', 'manual')`
+      sql`${table.releaseTrigger} IN ('merge', 'milestone', 'mission', 'drain', 'manual')`
     )
   ]
 )
@@ -375,11 +410,18 @@ export const feedbackDrafts = pgTable(
     workspaceId: text('workspace_id')
       .notNull()
       .references(() => organizations.id, { onDelete: 'cascade' }),
+    /** An agent drafts ideas; it prepares bugs, which only a person sends through their Question. */
+    kind: text('kind').$type<'idea' | 'bug'>().default('idea').notNull(),
+    /** Empty for a bug: an agent never writes a bug's text. */
     text: text('text').notNull(),
+    /** A prepared bug's exact payload, as a person's send of it carries it. */
+    payload: jsonb('payload').$type<JsonValue>(),
     runId: text('run_id')
       .notNull()
       .references(() => runs.id, { onDelete: 'cascade' }),
     sentFeedbackId: text('sent_feedback_id'),
+    /** A person answered Don't send to its Question. */
+    declinedAt: timestamp('declined_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
   },
   table => [
@@ -512,6 +554,8 @@ export const tasks = pgTable(
     acceptanceCriteriaJson: jsonb('acceptance_criteria_json').$type<readonly string[]>().default([]).notNull(),
     promise: text('promise'),
     outOfScopeJson: jsonb('out_of_scope_json').$type<readonly string[]>().default([]).notNull(),
+    /** Primary work domain for dynamic model selection. */
+    domain: text('domain').$type<WorkDomain>(),
     typeId: text('type_id')
       .notNull()
       .references(() => taskTypes.id),
@@ -585,6 +629,10 @@ export const tasks = pgTable(
     check(
       'tasks_triage_reason_check',
       sql`${table.triageReason} IN ('non_member', 'event', 'unattended_run', 'from_triage')`
+    ),
+    check(
+      'tasks_domain_check',
+      sql`${table.domain} IN ('frontend', 'design', 'backend', 'devops', 'performance', 'general')`
     ),
     foreignKey({
       name: 'tasks_state_team_fkey',
@@ -682,6 +730,8 @@ export const missions = pgTable(
     visibility: text('visibility').$type<'workspace' | 'private'>().default('workspace').notNull(),
     /** When Release runs for the Project's Tasks; null inherits the Team's. */
     releaseTrigger: text('release_trigger').$type<ReleaseTriggerColumn>(),
+    /** How long a merge waits at most under this row's `drain`; null waits the default. */
+    drainMaxWaitMinutes: integer('drain_max_wait_minutes'),
     /** Where the Project's Tasks deliver; null inherits the Team's. */
     deliveryTarget: text('delivery_target').$type<DeliveryTargetColumn>(),
     /** The branch the Project's work merges into, in each repository; null merges into the default branch. */
@@ -722,9 +772,10 @@ export const missions = pgTable(
       .where(sql`${table.proposalId} IS NOT NULL`),
     check('missions_name_check', sql`char_length(${table.name}) BETWEEN 1 AND 120`),
     check('missions_status_check', sql`${table.status} IN ('planned', 'active', 'paused', 'completed', 'canceled')`),
+    check('missions_drain_max_wait_check', sql`${table.drainMaxWaitMinutes} BETWEEN 1 AND 10080`),
     check(
       'missions_release_trigger_check',
-      sql`${table.releaseTrigger} IN ('merge', 'milestone', 'mission', 'manual')`
+      sql`${table.releaseTrigger} IN ('merge', 'milestone', 'mission', 'drain', 'manual')`
     ),
     check('missions_delivery_target_check', sql`${table.deliveryTarget} IN ('default_branch', 'epic_branch')`)
   ]
@@ -1210,10 +1261,48 @@ export const integrations = pgTable(
     settingsJson: jsonb('settings_json').$type<PersistedJsonObject>().default({}).notNull(),
     connectedAt: timestamp('connected_at'),
     disconnectedAt: timestamp('disconnected_at'),
+    /** Whether Kitman makes a GitLab connection's Runners their tokens, by the version last read; null until then. */
+    makesRunnerTokens: boolean('makes_runner_tokens'),
+    /** The people are still to be told that its Runners stop getting the connection's own token. */
+    runnerTokenNoticeDue: boolean('runner_token_notice_due').default(false).notNull(),
+    /** Until when Runners may still get the connection's own token; null when they never may. */
+    runnerTokenGraceEndsAt: timestamp('runner_token_grace_ends_at'),
     ...timestamps
   },
   table => [
     uniqueIndex('integrations_workspace_provider_key_uidx').on(table.workspaceId, table.provider, table.connectionKey)
+  ]
+)
+
+/** Each fine-grained token Kitman made at a forge for a Runner, until it expired or the forge has revoked it. */
+export const forgeTokens = pgTable(
+  'forge_tokens',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    connectionId: text('connection_id')
+      .notNull()
+      .references(() => integrations.id, { onDelete: 'cascade' }),
+    repoBindingId: text('repo_binding_id').notNull(),
+    runnerId: text('runner_id').notNull(),
+    // Only on tokens made before Kitman shared them between a Runner's Work Units; nothing writes these two now.
+    workUnitId: text('work_unit_id'),
+    leaseId: text('lease_id'),
+    /** `any` covers each purpose, for a Runner that does not say which. */
+    purpose: text('purpose').$type<ForgeAccessPurpose | 'any'>().notNull(),
+    /** The forge's id for it, which it is revoked by. */
+    externalId: text('external_id').notNull(),
+    encryptedTokenJson: jsonb('encrypted_token_json').$type<EncryptedCredentialPayload>().notNull(),
+    expiresAt: timestamp('expires_at').notNull(),
+    /** When the forge refused to check it or Kitman last failed to revoke it; once set, it is never given out again. */
+    revokeTriedAt: timestamp('revoke_tried_at'),
+    createdAt: timestamp('created_at').notNull()
+  },
+  table => [
+    index('forge_tokens_work_unit_idx').on(table.workUnitId),
+    index('forge_tokens_runner_idx').on(table.runnerId, table.repoBindingId)
   ]
 )
 
@@ -1247,7 +1336,17 @@ export const notifications = pgTable(
     workspaceId: text('workspace_id').notNull(),
     kind: text('kind').$type<NotificationKind>().notNull(),
     subjectKind: text('subject_kind')
-      .$type<'task' | 'run' | 'proposal' | 'memory' | 'mcp_approval' | 'mission_update' | 'runner' | 'mission'>()
+      .$type<
+        | 'task'
+        | 'run'
+        | 'proposal'
+        | 'memory'
+        | 'mcp_approval'
+        | 'mission_update'
+        | 'runner'
+        | 'mission'
+        | 'forge_connection'
+      >()
       .notNull(),
     subjectId: text('subject_id').notNull(),
     actorId: text('actor_id'),
@@ -1369,20 +1468,15 @@ export const liveEvents = pgTable(
   },
   table => [
     uniqueIndex('live_events_commit_position_uidx').on(table.commitPosition),
+    index('live_events_workspace_commit_position_idx').on(table.workspaceId, table.commitPosition),
     index('live_events_workspace_created_idx').on(table.workspaceId, table.createdAt, table.id),
     // Scope lookups are by equality, so an event without the column has no entry to keep up on every append.
     index('live_events_team_created_idx')
       .on(table.teamId, table.createdAt, table.id)
       .where(sql`${table.teamId} IS NOT NULL`),
-    index('live_events_task_created_idx')
-      .on(table.taskId, table.createdAt, table.id)
-      .where(sql`${table.taskId} IS NOT NULL`),
     index('live_events_session_created_idx')
       .on(table.sessionId, table.createdAt, table.id)
       .where(sql`${table.sessionId} IS NOT NULL`),
-    index('live_events_step_attempt_created_idx')
-      .on(table.stepAttemptId, table.createdAt, table.id)
-      .where(sql`${table.stepAttemptId} IS NOT NULL`),
     index('live_events_recipient_created_idx')
       .on(table.recipientUserId, table.createdAt, table.id)
       .where(sql`${table.recipientUserId} IS NOT NULL`)
@@ -1403,6 +1497,8 @@ export const runners = pgTable(
     teamAccessMode: text('team_access_mode'),
     credentialHostId: text('credential_host_id').references(() => agentHosts.id, { onDelete: 'set null' }),
     name: text('name').notNull(),
+    /** What it was registered for; null takes any work. */
+    role: text('role').$type<RunnerRole>(),
     status: text('status').default('active').notNull(),
     problemsJson: jsonb('problems_json').$type<readonly RunnerProblem[]>().default([]).notNull(),
     capabilitiesJson: jsonb('capabilities_json').$type<RunnerCapabilities>().notNull(),
@@ -1439,6 +1535,7 @@ export const runners = pgTable(
         (${table.scopeKind} = 'personal' AND ${table.scopeTeamId} IS NULL AND ${table.ownerUserId} IS NOT NULL AND ${table.teamAccessMode} IS NOT NULL AND ${table.teamAccessMode} IN ('all', 'selected'))
       )`
     ),
+    check('runners_role_check', sql`${table.role} IN ('deploy')`),
     foreignKey({
       name: 'runners_scope_team_workspace_fkey',
       columns: [table.scopeTeamId, table.workspaceId],
@@ -1463,6 +1560,7 @@ export const pairingCodes = pgTable(
     target: jsonb('target').$type<PairingTarget>(),
     expiresAt: timestamp('expires_at').notNull(),
     redeemedAt: timestamp('redeemed_at'),
+    progressJson: jsonb('progress_json').$type<PairingProgress>(),
     createdAt: timestamp('created_at').defaultNow().notNull()
   },
   table => [
@@ -1561,6 +1659,10 @@ export const runnerReplicas = pgTable(
     cacheHintsJson: jsonb('cache_hints_json').$type<readonly RunnerReplicaCacheHint[]>().default([]).notNull(),
     placementJson: jsonb('placement_json').$type<RunnerReplicaPlacement | null>().default(null),
     telemetryJson: jsonb('telemetry_json').$type<RunnerReplicaTelemetry>().default({}).notNull(),
+    /** What the next claim of one of its io slots takes first, after shipping work. */
+    claimTurn: text('claim_turn').$type<ClaimTurn>().default('overdue').notNull(),
+    /** As `claimTurn`, for its compute slots: each pool's claims take turns of their own. */
+    computeClaimTurn: text('compute_claim_turn').$type<ClaimTurn>().default('overdue').notNull(),
     lastHeartbeatAt: timestamp('last_heartbeat_at'),
     ...timestamps
   },
@@ -1621,6 +1723,44 @@ export const runnerLosses = pgTable(
   table => [
     index('runner_losses_runner_idx').on(table.runnerId, table.lostAt),
     index('runner_losses_step_idx').on(table.runId, table.deferredName)
+  ]
+)
+
+/** What each piece of work used in an Environment, by the id its Runner gave the size. */
+export const runnerSizes = pgTable(
+  'runner_sizes',
+  {
+    runnerId: text('runner_id')
+      .notNull()
+      .references(() => runners.id, { onDelete: 'cascade' }),
+    id: text('id').notNull(),
+    /** Null for work without a repository. */
+    repoBindingId: text('repo_binding_id').references(() => repoBindings.id, { onDelete: 'cascade' }),
+    /** No reference: a size outlives its Work Unit. */
+    workUnitId: text('work_unit_id'),
+    environment: text('environment').notNull(),
+    kind: text('kind').$type<SizedWork['kind']>().notNull(),
+    /** The check's name, for a check alone. */
+    checkName: text('check_name'),
+    peakMemoryMib: doublePrecision('peak_memory_mib').notNull(),
+    cpuMillis: doublePrecision('cpu_millis').notNull(),
+    durationMillis: doublePrecision('duration_millis').notNull(),
+    partial: boolean('partial').notNull(),
+    endedAt: timestamp('ended_at').notNull()
+  },
+  table => [
+    primaryKey({ columns: [table.runnerId, table.id] }),
+    index('runner_sizes_key_idx').on(
+      table.runnerId,
+      table.repoBindingId,
+      table.kind,
+      table.checkName,
+      table.endedAt,
+      table.id
+    ),
+    index('runner_sizes_repo_binding_idx').on(table.repoBindingId),
+    index('runner_sizes_ended_idx').on(table.endedAt),
+    check('runner_sizes_check_name', sql`(${table.kind} = 'check') = (${table.checkName} IS NOT NULL)`)
   ]
 )
 
@@ -2253,6 +2393,8 @@ export const runs = pgTable(
     baseBranch: text('base_branch'),
     /** Which layer `baseBranch` came from; null for a Run admitted before Kitman recorded it. */
     baseBranchLayer: text('base_branch_layer').$type<BaseBranchLayer>(),
+    /** Its repository's `projectPlatform` when the Run started, then what its Runners read at its base; null while unknown. */
+    projectPlatform: text('project_platform').$type<ProjectPlatform>(),
     /** The latest revision a Step pushed to the branch; the next Step starts from it. */
     headRevision: text('head_revision'),
     /** The earlier Run that opened the ChangeRequest this Run continues on its branch. */
@@ -2271,6 +2413,9 @@ export const runs = pgTable(
     // A Team's top-level Runs newest first, the run list without a status; the index above reads every one to sort them.
     index('runs_team_created_idx')
       .on(table.teamId, table.createdAt, table.id)
+      .where(sql`${table.parentRunId} IS NULL`),
+    index('runs_workspace_created_idx')
+      .on(table.workspaceId, table.createdAt, table.id)
       .where(sql`${table.parentRunId} IS NULL`),
     // My Teams' Runs in no Team; the workspace index above would read every Team's Runs to find them.
     index('runs_teamless_status_updated_idx')
@@ -2313,6 +2458,33 @@ export const runs = pgTable(
       'runs_claimable_requires_closure_check',
       sql`NOT ${table.claimable} OR (${table.snapshotId} IS NOT NULL AND ${table.snapshotDigest} IS NOT NULL AND ${table.closureId} IS NOT NULL AND ${table.closureDigest} IS NOT NULL AND ${table.admittedAt} IS NOT NULL)`
     )
+  ]
+)
+
+/**
+ * The integration branch a Run made on a repository for its Child Runs to merge into, as a Plan does, and the base it
+ * was made from. A Run builds only on its own, never on one another Run made under the same name.
+ */
+export const runIntegrationBranches = pgTable(
+  'run_integration_branches',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    repoBindingId: text('repo_binding_id')
+      .notNull()
+      .references(() => repoBindings.id, { onDelete: 'cascade' }),
+    branch: text('branch').notNull(),
+    baseBranch: text('base_branch').notNull(),
+    /** The base's head the branch was made from; null when the Run kept a branch it made before Kitman recorded it. */
+    baseRevision: text('base_revision'),
+    ...timestamps
+  },
+  table => [
+    uniqueIndex('run_integration_branches_run_repo_uidx').on(table.runId, table.repoBindingId),
+    index('run_integration_branches_repo_branch_idx').on(table.repoBindingId, table.branch)
   ]
 )
 
@@ -2404,13 +2576,6 @@ export const stepAttempts = pgTable(
       .where(sql`${table.deadlineAt} IS NOT NULL AND ${table.status} = 'waiting'`),
     index('step_attempts_run_step_status_idx').on(table.runId, table.stepKey, table.status, table.attempt),
     uniqueIndex('step_attempts_run_step_attempt_uidx').on(table.runId, table.stepKey, table.attempt),
-    index('step_attempts_program_claim_idx')
-      .on(table.teamId, table.createdAt, table.id)
-      .where(sql`${table.deferredName} IS NOT NULL AND ${table.status} = 'waiting'`),
-    // A Runner of every Team claims by Workspace; without it that claim reads every Workspace's waiting Steps.
-    index('step_attempts_program_workspace_claim_idx')
-      .on(table.workspaceId, table.createdAt, table.id)
-      .where(sql`${table.deferredName} IS NOT NULL AND ${table.status} = 'waiting'`),
     uniqueIndex('step_attempts_id_team_id_uidx').on(table.id, table.teamId),
     uniqueIndex('step_attempts_id_task_id_uidx').on(table.id, table.taskId),
     foreignKey({
@@ -2497,8 +2662,6 @@ export const questions = pgTable(
     /** An agent's `ask` from its StepAttempt, which reads the answer back. */
     stepAttemptId: text('step_attempt_id').references(() => stepAttempts.id, { onDelete: 'cascade' }),
     options: text('options').array(),
-    /** Approving this Question approves the verification an agent suggested. */
-    suggestedVerificationJson: jsonb('suggested_verification_json').$type<ApprovedCheck>(),
     /** Answering `Split` approves this split of the Task it was checked against. */
     splitJson: jsonb('split_json').$type<QuestionSplit>(),
     freeText: boolean('free_text').default(false).notNull(),
@@ -2518,7 +2681,7 @@ export const questions = pgTable(
     responderPolicyJson: jsonb('responder_policy_json').$type<Question['responderPolicy']>().notNull(),
     /** `openQuestion`'s: settling it records `question.settled` rather than resuming the Run. */
     settlesAsEvent: boolean('settles_as_event').default(false).notNull(),
-    /** A PM's Question: its kind, recommendation and reason, and the PM Run that asked it. */
+    /** A PM's Question: its kind, recommendation and reason, the PM Run that asked it and the Mission it names. */
     pmKind: text('pm_kind').$type<NonNullable<Question['pm']>['kind']>(),
     pmRecommendation: text('pm_recommendation'),
     pmReason: text('pm_reason'),
@@ -2527,14 +2690,31 @@ export const questions = pgTable(
     pmTurn: text('pm_turn').$type<NonNullable<Question['pmTurn']>>(),
     /** The pm-mission Child Run whose turn it is or was. */
     pmTurnRunId: text('pm_turn_run_id'),
+    /** When the PM first read its `run.question_asked`, which starts its turn's limit. */
+    pmTurnReadAt: timestamp('pm_turn_read_at'),
+    /** When the PM's turn passed its limit unanswered, ending it. */
+    pmTurnLapsedAt: timestamp('pm_turn_lapsed_at'),
     /** The PM Run that answered it. */
     answeredByRunId: text('answered_by_run_id'),
     /** The PM Run that handed it on to a person. */
     handedOnByRunId: text('handed_on_by_run_id'),
+    /** Its addressee's rating of a PM's Question: whether it was theirs to decide. */
+    pmRatedMine: boolean('pm_rated_mine'),
     /** Answering it approves, or requests changes on, this ChangeRequest as the person who answers. */
     approvesChangeRequestId: text('approves_change_request_id'),
     /** The head answering `Approve` approves; refused once the ChangeRequest has moved past it. */
     approvesHeadCommitSha: text('approves_head_commit_sha'),
+    /** Answering `Send` sends this prepared bug draft, with exactly this payload, as the answering person's Feedback. */
+    confirmsFeedbackDraftId: text('confirms_feedback_draft_id'),
+    confirmsFeedbackPayload: jsonb('confirms_feedback_payload').$type<JsonValue>(),
+    /** Answering `Approve` approves these deploy files for the target of this deploy, a verification; `Refuse` ends it. */
+    approvesDeployId: text('approves_deploy_id'),
+    approvesDeployFilesJson: jsonb('approves_deploy_files_json').$type<DeployFiles>(),
+    /** What it shows of them, with the versions last approved, which its answer replaces; null for one asked before it was kept. */
+    deployFilesQuestionJson: jsonb('deploy_files_question_json').$type<DeployFilesQuestion>(),
+    pmMissionId: text('pm_mission_id'),
+    /** The target date of `pmMissionId` a PM's deadline Question is about; with `freeText` a later date answers it too. */
+    pmTargetDate: date('pm_target_date', { mode: 'string' }),
     status: text('status').$type<Question['status']>().default('open').notNull(),
     answerJson: jsonb('answer_json').$type<NonNullable<Question['answer']>>(),
     resolutionOutcome: text('resolution_outcome'),
@@ -2555,10 +2735,16 @@ export const questions = pgTable(
     index('questions_open_pm_turn_idx')
       .on(table.pmTurnRunId)
       .where(sql`${table.pmTurn} = 'open'`),
+    index('questions_pm_target_date_idx')
+      .on(table.pmMissionId, table.pmTargetDate)
+      .where(sql`${table.pmTargetDate} IS NOT NULL`),
     uniqueIndex('questions_wait_uidx').on(table.waitId),
     index('questions_open_approvals_idx')
       .on(table.approvesChangeRequestId)
       .where(sql`${table.status} = 'open' AND ${table.approvesChangeRequestId} IS NOT NULL`),
+    uniqueIndex('questions_open_deploy_approval_uidx')
+      .on(table.approvesDeployId)
+      .where(sql`${table.status} = 'open' AND ${table.approvesDeployId} IS NOT NULL`),
     uniqueIndex('questions_run_deferred_uidx')
       .on(table.runId, table.deferredName)
       .where(sql`${table.deferredName} IS NOT NULL`),
@@ -2664,6 +2850,12 @@ export const changeRequests = pgTable(
     index('change_requests_merged_unrevised_idx')
       .on(table.mergeRevisionAskedAt.asc().nullsFirst(), table.lastObservedAt, table.id)
       .where(sql`${table.status} = 'merged' AND ${table.mergeRevision} IS NULL`),
+    index('change_requests_open_observed_idx')
+      .on(table.lastObservedAt, table.id)
+      .where(sql`${table.status} = 'open'`),
+    index('change_requests_reconciliation_required_idx')
+      .on(table.lastObservedAt, table.id)
+      .where(sql`(${table.providerMetadataJson}->>'reconciliationState') = 'required'`),
     // A Release's ChangeRequests, whose merge revision is one of its commits, and a repository's approved revisions a branch's head is walked through.
     index('change_requests_repo_merge_revision_idx')
       .on(table.repoBindingId, table.mergeRevision)
@@ -2814,6 +3006,8 @@ export const deploys = pgTable(
     target: text('target').notNull(),
     tag: text('tag').notNull(),
     revision: text('revision'),
+    /** The released tag that supplied the deploy script, on a target that names Runners. */
+    scriptTag: text('script_tag'),
     status: text('status').$type<'deployed' | 'failed' | 'rolled_back' | 'rollback_failed'>().notNull(),
     detail: text('detail'),
     source: text('source').$type<'run' | 'event'>().notNull(),
@@ -2831,6 +3025,26 @@ export const deploys = pgTable(
     check('deploys_source_check', sql`${table.source} IN ('run', 'event')`),
     check('deploys_status_check', sql`${table.status} IN ('deployed', 'failed', 'rolled_back', 'rollback_failed')`)
   ]
+)
+
+/**
+ * A merge into its repository's default branch that waits for a Release under the `drain` trigger. All of a
+ * repository's go at once: when nothing lands there any more, or when the first of them is due.
+ */
+export const releaseDrainMerges = pgTable(
+  'release_drain_merges',
+  {
+    changeRequestId: text('change_request_id')
+      .primaryKey()
+      .references(() => changeRequests.id, { onDelete: 'cascade' }),
+    repoBindingId: text('repo_binding_id')
+      .notNull()
+      .references(() => repoBindings.id, { onDelete: 'cascade' }),
+    /** When it has waited its longest, as the trigger said when it merged. */
+    dueAt: timestamp('due_at').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [index('release_drain_merges_repository_idx').on(table.repoBindingId, table.dueAt)]
 )
 
 /** A commit a Release has that its previous full version lacks, as the forge listed them. */

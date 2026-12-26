@@ -1,8 +1,8 @@
 import type { Event } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
-import { eventDispatches, events } from '@kitman/db'
+import { admissionHolds, eventDispatches, events } from '@kitman/db'
 import { Notifications, tellBlocked } from '@kitman/tasks/application'
-import { eq, sql } from 'drizzle-orm'
+import { and, eq, notExists, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -53,47 +53,59 @@ export const HeldEventsLive = Layer.effect(
     const noticed = Effect.provideService(Notifications, yield* Notifications)
     const tell = yield* tellBlocked
 
-    const dispatchNext = db
-      .transaction(tx =>
-        Effect.gen(function* () {
-          // A Schedule fire's binding lock comes before the gate's, as a tick takes them.
-          const [peeked] = yield* tx
-            .select({ event: events })
-            .from(eventDispatches)
-            .innerJoin(events, eq(events.id, eventDispatches.eventId))
-            .where(sql`${eventDispatches.queuedAt} IS NOT NULL AND ${eventDispatches.dispatchedAt} IS NULL`)
-            .orderBy(eventDispatches.position)
-            .limit(1)
+    const dueHeldEventWhere = sql`${eventDispatches.queuedAt} IS NOT NULL AND ${eventDispatches.dispatchedAt} IS NULL`
 
-          const binding = peeked === undefined ? undefined : scheduleBindingOf(occurrenceFromRow(peeked.event))
+    const dispatchNext = Effect.gen(function* () {
+      const [queued] = yield* db
+        .select({ eventId: eventDispatches.eventId })
+        .from(eventDispatches)
+        .where(and(dueHeldEventWhere, notExists(db.select({ scope: admissionHolds.scope }).from(admissionHolds))))
+        .limit(1)
 
-          if (binding !== undefined)
-            yield* tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${binding}, 0))`)
+      if (queued === undefined) return false
 
-          if ((yield* admissionHoldIn(tx)) !== undefined) return false
+      return yield* db
+        .transaction(tx =>
+          Effect.gen(function* () {
+            // A Schedule fire's binding lock comes before the gate's, as a tick takes them.
+            const [peeked] = yield* tx
+              .select({ event: events })
+              .from(eventDispatches)
+              .innerJoin(events, eq(events.id, eventDispatches.eventId))
+              .where(dueHeldEventWhere)
+              .orderBy(eventDispatches.position)
+              .limit(1)
 
-          const head = yield* queueHeadIn(tx)
+            const binding = peeked === undefined ? undefined : scheduleBindingOf(occurrenceFromRow(peeked.event))
 
-          if (head === undefined) return false
+            if (binding !== undefined)
+              yield* tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${binding}, 0))`)
 
-          // Another pass took the peeked Event; this one starts over with the head it would lock now.
-          if (head.eventId !== peeked?.event.id) return true
+            if ((yield* admissionHoldIn(tx)) !== undefined) return false
 
-          const event = occurrenceFromRow(peeked.event)
+            const head = yield* queueHeadIn(tx)
 
-          if (head.pickupJson === null) yield* dispatchQueuedEventIn(tx, event, head.createdAt)
-          else {
-            const refused = yield* pickUpQueuedIn(db, tx, event, head.position, head.pickupJson)
+            if (head === undefined) return false
 
-            if (refused !== undefined) yield* tell(refused.task, refused.refused, `pickup:${event.id}`)
-          }
+            // Another pass took the peeked Event; this one starts over with the head it would lock now.
+            if (head.eventId !== peeked?.event.id) return true
 
-          yield* markDispatchedIn(tx, event.id)
+            const event = occurrenceFromRow(peeked.event)
 
-          return true
-        }).pipe(Effect.provideService(DispatchingQueued, true))
-      )
-      .pipe(noticed)
+            if (head.pickupJson === null) yield* dispatchQueuedEventIn(tx, event, head.createdAt)
+            else {
+              const refused = yield* pickUpQueuedIn(db, tx, event, head.position, head.pickupJson)
+
+              if (refused !== undefined) yield* tell(refused.task, refused.refused, `pickup:${event.id}`)
+            }
+
+            yield* markDispatchedIn(tx, event.id)
+
+            return true
+          }).pipe(Effect.provideService(DispatchingQueued, true))
+        )
+        .pipe(noticed)
+    })
 
     const dispatch = (limit: number) =>
       Effect.gen(function* () {

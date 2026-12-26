@@ -1,0 +1,23 @@
+{
+  "name": "@kitman/brand",
+  "private": true,
+  "description": "Kitman's look, for the site and the app: its colours and typefaces, and Kitman itself, a golden mountain dog.",
+  "type": "module",
+  "exports": {
+    "./colors.css": "./src/colors.css",
+    "./dog.css": "./src/dog.css",
+    "./dog": "./src/dog.ts",
+    "./logo": "./src/logo.ts",
+    "./components/*": "./components/*"
+  },
+  "scripts": {
+    "generate:logos": "bun scripts/generate-logos.ts"
+  },
+  "dependencies": {
+    "vue": "^3.5.45"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "typescript": "^6.0.3"
+  }
+}

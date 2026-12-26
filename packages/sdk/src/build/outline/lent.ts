@@ -21,9 +21,10 @@ export const lentSteps = new Map<string, LentStep>(
     converse: { name: 0, agent: 1 },
     ask: named,
     action: named,
-    suggestVerification: named,
     waitFor: named,
     nextEvents: named,
+    childRetried: named,
+    childRetryDropped: named,
     verify: named,
     ...Object.fromEntries(hostStepFunctions.map(id => [id, named])),
     pipelineMoved: named,
@@ -34,7 +35,8 @@ export const lentSteps = new Map<string, LentStep>(
     resolveRevisions: named,
     versions: named,
     command: named,
-    compare: named
+    compare: named,
+    buildTrain: named
   })
 )
 

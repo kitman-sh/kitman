@@ -6,6 +6,7 @@ import {
   recommendationProblem,
   splitQuestionOptions
 } from '@kitman/core/question-recommendation'
+import { isDate } from '@kitman/core/schema'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -20,7 +21,12 @@ const PmQuestionRequest = Schema.Struct({
   recommendation: Schema.String,
   reason: Schema.String,
   /** The Mission it is about, whose lead it goes to first; the asking Run's Mission when left out. */
-  missionId: Schema.optionalKey(Schema.String)
+  missionId: Schema.optionalKey(Schema.String),
+  /**
+   * The target date of that Mission it is about, as YYYY-MM-DD; with `mayMove` a later date answers it too, besides
+   * its options, and only a person may answer it.
+   */
+  deadline: Schema.optionalKey(Schema.Struct({ targetDate: Schema.String.check(isDate), mayMove: Schema.Boolean }))
 })
 
 export const OpenQuestionRequest = Schema.Struct({
@@ -53,7 +59,9 @@ export const QuestionSettled = Schema.Union([
     name: Schema.String,
     status: Schema.Literals(['answered', 'defaulted']),
     answer: Schema.String,
-    by: Schema.Literals(['person', 'default', 'auto', 'pm'])
+    by: Schema.Literals(['person', 'default', 'auto', 'pm']),
+    /** The Kitman Feedback a person's `Send` to a `feedback_confirm` Question sent. */
+    feedbackId: Schema.optionalKey(Schema.String)
   }),
   Schema.Struct({
     questionId: Schema.String,
@@ -80,7 +88,10 @@ const recordSettled = (test: TestRunEvents, question: OpenedInTest, settled: Rec
     id: `${questionSettledEvent}:${testParentRunId}:${question.questionId}`,
     type: questionSettledEvent,
     occurredAt: '1970-01-01T00:00:00.000Z',
-    correlation: { runId: testParentRunId },
+    correlation: {
+      runId: testParentRunId,
+      ...(question.request.pm?.missionId === undefined ? undefined : { missionId: question.request.pm.missionId })
+    },
     data: { questionId: question.questionId, runId: testParentRunId, name: question.step, ...settled }
   })
 }

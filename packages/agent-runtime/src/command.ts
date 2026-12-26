@@ -1,10 +1,16 @@
+import type * as Cause from 'effect/Cause'
+import * as Clock from 'effect/Clock'
 import * as Context from 'effect/Context'
 import * as Data from 'effect/Data'
-import type * as Duration from 'effect/Duration'
+import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
+import * as Option from 'effect/Option'
 import type { PlatformError } from 'effect/PlatformError'
+import * as Queue from 'effect/Queue'
 import * as Stream from 'effect/Stream'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
+import { claudeSubscriptionVariable } from './env'
 
 /** A local command exited unsuccessfully or did not finish in time. */
 export class CommandFailed extends Data.TaggedError('CommandFailed')<{
@@ -24,6 +30,8 @@ export const runCommand = (
     readonly cwd?: string
     readonly timeout?: Duration.Input
     readonly env?: Readonly<Record<string, string>>
+    /** What its stdin gets, one character a byte; its stdout then comes back the same way, whatever it holds. */
+    readonly bytes?: string
   } = {}
 ) =>
   Effect.gen(function* () {
@@ -31,7 +39,7 @@ export const runCommand = (
 
     const handle = yield* spawner.spawn(
       ChildProcess.make(command, args, {
-        stdin: 'ignore',
+        stdin: options.bytes === undefined ? 'ignore' : Stream.make(Buffer.from(options.bytes, 'latin1')),
         ...(options.cwd === undefined ? undefined : { cwd: options.cwd }),
         ...(options.env === undefined ? undefined : { extendEnv: true, env: options.env })
       })
@@ -39,7 +47,9 @@ export const runCommand = (
 
     const [stdout, stderr, exitCode] = yield* Effect.all(
       [
-        Stream.mkString(Stream.decodeText(handle.stdout)),
+        options.bytes === undefined
+          ? Stream.mkString(Stream.decodeText(handle.stdout))
+          : Effect.map(Stream.runCollect(handle.stdout), chunks => Buffer.concat([...chunks]).toString('latin1')),
         Stream.mkString(Stream.decodeText(handle.stderr)),
         handle.exitCode
       ],
@@ -61,10 +71,11 @@ export const runCommand = (
     })
   )
 
-const preloadVariables = new Set(['LD_PRELOAD', 'DYLD_INSERT_LIBRARIES'])
+const withheldVariables = new Set(['LD_PRELOAD', 'DYLD_INSERT_LIBRARIES', claudeSubscriptionVariable])
 
-export const withoutPreloads = () =>
-  Object.fromEntries(Object.entries(process.env).filter(([name]) => !preloadVariables.has(name)))
+/** What a check or command gets of this process's environment. */
+export const commandEnvironment = () =>
+  Object.fromEntries(Object.entries(process.env).filter(([name]) => !withheldVariables.has(name)))
 
 /** Takes every byte of a command's output, as it arrives. */
 export type OutputSink = (chunk: Uint8Array) => Effect.Effect<void, PlatformError>
@@ -72,10 +83,203 @@ export type OutputSink = (chunk: Uint8Array) => Effect.Effect<void, PlatformErro
 /** How much of a shell command's output is kept: its end, which is what a failing check prints last. */
 export const shellOutputTailChars = 64 * 1024
 
+/** The bytes of output an `OutputSink` may fall behind by before what arrives next is discarded. */
+const outputBacklogBytes = 32 * 1024 * 1024
+
+/** How long an `OutputSink` may take to catch up once its process has exited. */
+const outputFlushGrace = Duration.seconds(5)
+
+/** How long a stopped process's group has after SIGTERM before SIGKILL. */
+const processStopGrace = Duration.seconds(10)
+
+/** The CPU time some processes have used so far, in any unit that only grows; `undefined` when it cannot be read. */
+export type CpuTime = Effect.Effect<number | undefined>
+
+/** The CPU time of several readings together, `undefined` unless each can be read. */
+export const totalCpuTime = (readings: readonly CpuTime[]): CpuTime =>
+  Effect.map(Effect.all(readings), used =>
+    used.some(each => each === undefined) ? undefined : used.reduce<number>((total, each) => total + (each ?? 0), 0)
+  )
+
+/**
+ * Ends a process that makes no progress: neither output nor CPU time for `after`. `cpuTime` reads the CPU time the
+ * process and its descendants have used; a process whose CPU time it cannot read is never ended.
+ */
+export type StallWatch = {
+  readonly after: Duration.Input
+  readonly cpuTime: (pid: number) => CpuTime
+  /** How often progress is read; a quarter of `after`, at most 30 seconds, by default. */
+  readonly every?: Duration.Input
+}
+
+/** A `StallWatch` of one command, whose CPU time `cpuTime` reads. */
+export type ProgressWatch = Omit<StallWatch, 'cpuTime'> & { readonly cpuTime: CpuTime }
+
+/** `chunks` as one, so a sink writes all that is waiting at once. */
+const joined = (chunks: readonly Uint8Array[]) => {
+  if (chunks.length === 1 && chunks[0] !== undefined) return chunks[0]
+
+  const whole = new Uint8Array(chunks.reduce((bytes, chunk) => bytes + chunk.byteLength, 0))
+  let at = 0
+
+  for (const chunk of chunks) {
+    whole.set(chunk, at)
+    at += chunk.byteLength
+  }
+
+  return whole
+}
+
+/**
+ * Feeds `sink` from a backlog, so a sink that stalls or fails never holds up reading the process's output: once it
+ * falls `outputBacklogBytes` behind, what arrives is discarded, and a failed sink is given nothing more.
+ */
+const outputLog = (sink: OutputSink, command: string) =>
+  Effect.gen(function* () {
+    const backlog = yield* Queue.unbounded<Uint8Array, Cause.Done>()
+    let backlogBytes = 0
+    let discardedBytes = 0
+
+    const writer = yield* Effect.acquireRelease(
+      Stream.fromQueue(backlog).pipe(
+        Stream.runForEachArray(chunks => {
+          const whole = joined(chunks)
+          backlogBytes -= whole.byteLength
+
+          return sink(whole)
+        }),
+        Effect.catch(error => Effect.logWarning('command_output_not_kept', `${command}: ${error.message}`)),
+        Effect.ensuring(Queue.shutdown(backlog)),
+        Effect.forkDetach({ startImmediately: true })
+      ),
+      // A sink stuck in a write that cannot be interrupted must not hold up the process's end.
+      fiber => Effect.asVoid(Effect.forkDetach(Fiber.interrupt(fiber)))
+    )
+
+    return {
+      offer: (chunk: Uint8Array) => {
+        if (backlogBytes + chunk.byteLength <= outputBacklogBytes && Queue.offerUnsafe(backlog, chunk))
+          backlogBytes += chunk.byteLength
+        else discardedBytes += chunk.byteLength
+      },
+      /** Waits a while for the sink to take what is left. */
+      flush: Effect.gen(function* () {
+        yield* Queue.end(backlog)
+        const flushed = yield* Fiber.await(writer).pipe(Effect.timeoutOption(outputFlushGrace))
+
+        if (Option.isNone(flushed))
+          yield* Effect.logWarning('command_output_not_kept', `${command}: its output log stopped taking output`)
+
+        if (discardedBytes > 0)
+          yield* Effect.logWarning(
+            'command_output_not_kept',
+            `${command}: ${discardedBytes} bytes of output its log could not take were discarded`
+          )
+      })
+    }
+  })
+
+/** The end of a process's output, stdout and stderr interleaved as they arrive. */
+const outputTail = () => {
+  let kept = ''
+
+  return {
+    add: (text: string) => {
+      kept =
+        kept.length + text.length <= shellOutputTailChars ? kept + text : (kept + text).slice(-shellOutputTailChars)
+    },
+    text: () => kept
+  }
+}
+
+/** Waits until a process has neither printed nor used CPU time for `watch.after`, and succeeds with that bound. */
+const stalled = (watch: ProgressWatch, lastOutputAt: () => number) =>
+  Effect.gen(function* () {
+    const after = Duration.fromInputUnsafe(watch.after)
+    const afterMillis = Duration.toMillis(after)
+
+    const every = Duration.fromInputUnsafe(
+      watch.every ?? Duration.millis(Math.min(Math.max(afterMillis / 4, 1), 30_000))
+    )
+
+    let cpu = yield* watch.cpuTime
+    let cpuMovedAt = yield* Clock.currentTimeMillis
+
+    while (true) {
+      yield* Effect.sleep(every)
+      const now = yield* Clock.currentTimeMillis
+      const used = yield* watch.cpuTime
+
+      if (used === undefined || used !== cpu) {
+        cpu = used
+        cpuMovedAt = now
+      }
+
+      if (now - Math.max(cpuMovedAt, lastOutputAt()) >= afterMillis) return after
+    }
+  })
+
+/** The note a stalled process's output ends with. */
+export const stalledNote = (after: Duration.Duration) =>
+  `No output and no CPU time for ${Duration.format(after)}: the Runner ended it as an infrastructure failure.`
+
+/** How a command that ran out of time reads. */
+export const timedOut = { exitCode: undefined, output: 'Timed out' }
+
+/**
+ * Reports how the command that `run` follows exited, with the last `shellOutputTailChars` of the output it drains.
+ * With `stall`, a command that makes no progress is left, and its result says `stalled`.
+ */
+export const observeCommand = <E, R>(
+  command: string,
+  options: { readonly onOutput?: OutputSink | undefined; readonly stall?: ProgressWatch | undefined },
+  run: (
+    drain: <E, R>(output: Stream.Stream<Uint8Array, E, R>) => Effect.Effect<void, E, R>
+  ) => Effect.Effect<number, E, R>
+) =>
+  Effect.gen(function* () {
+    const tail = outputTail()
+    const log = options.onOutput === undefined ? undefined : yield* outputLog(options.onOutput, command)
+    let lastOutputAt = yield* Clock.currentTimeMillis
+
+    const drain = <E, R>(output: Stream.Stream<Uint8Array, E, R>) => {
+      const decoder = new TextDecoder()
+
+      return Stream.runForEach(output, chunk =>
+        Effect.map(Clock.currentTimeMillis, now => {
+          lastOutputAt = now
+          tail.add(decoder.decode(chunk, { stream: true }))
+          log?.offer(chunk)
+        })
+      ).pipe(Effect.andThen(Effect.sync(() => tail.add(decoder.decode()))))
+    }
+
+    const exited = Effect.map(run(drain), exitCode => ({ exitCode }))
+    const { stall } = options
+
+    const outcome: { readonly exitCode: number | undefined; readonly stalled?: Duration.Duration } = yield* stall ===
+    undefined
+      ? exited
+      : Effect.raceFirst(
+          exited,
+          Effect.map(
+            stalled(stall, () => lastOutputAt),
+            after => ({ exitCode: undefined, stalled: after })
+          )
+        )
+
+    if (log !== undefined) yield* log.flush
+
+    return outcome.stalled === undefined
+      ? { exitCode: outcome.exitCode, output: tail.text() }
+      : { exitCode: undefined, output: `${tail.text()}\n${stalledNote(outcome.stalled)}\n`, stalled: outcome.stalled }
+  }).pipe(Effect.scoped)
+
 /**
  * Runs `argv` and reports how it exited, with the last `shellOutputTailChars` of stdout and stderr interleaved as one
- * output. `env` adds to this process's environment, without the libraries this process preloads, or with
- * `extendEnv: false` is the whole environment.
+ * output. Both are read to their end whatever `onOutput` does, so the process never blocks on a full pipe. `env` adds
+ * to `commandEnvironment`, or with `extendEnv: false` is the whole
+ * environment. With `stall`, a process that makes no progress is ended, and its result says `stalled`.
  */
 export const runProcess = (
   argv: readonly [string, ...string[]],
@@ -86,6 +290,7 @@ export const runProcess = (
     readonly stdin?: string
     readonly timeout: Duration.Input
     readonly onOutput?: OutputSink
+    readonly stall?: StallWatch
   }
 ) =>
   Effect.gen(function* () {
@@ -96,28 +301,30 @@ export const runProcess = (
       ChildProcess.make(command, args, {
         stdin: options.stdin === undefined ? 'ignore' : Stream.make(new TextEncoder().encode(options.stdin)),
         ...(options.cwd === undefined ? undefined : { cwd: options.cwd }),
-        env: options.extendEnv === false ? { ...options.env } : { ...withoutPreloads(), ...options.env }
+        env: options.extendEnv === false ? { ...options.env } : { ...commandEnvironment(), ...options.env },
+        forceKillAfter: processStopGrace
       })
     )
 
-    const decoded = (stream: typeof handle.stdout) =>
-      Stream.decodeText(options.onOutput === undefined ? stream : Stream.tap(stream, options.onOutput))
+    const { stall } = options
 
-    const tail = Stream.runFold(
-      Stream.merge(decoded(handle.stdout), decoded(handle.stderr)),
-      () => '',
-      (kept, text) =>
-        kept.length + text.length <= shellOutputTailChars ? kept + text : (kept + text).slice(-shellOutputTailChars)
+    return yield* observeCommand(
+      command,
+      {
+        onOutput: options.onOutput,
+        stall: stall === undefined ? undefined : { ...stall, cpuTime: stall.cpuTime(handle.pid) }
+      },
+      drain =>
+        Effect.map(
+          Effect.all([drain(handle.stdout), drain(handle.stderr), handle.exitCode], { concurrency: 'unbounded' }),
+          ([, , exitCode]) => Number(exitCode)
+        )
     )
-
-    const [output, exitCode] = yield* Effect.all([tail, handle.exitCode], { concurrency: 2 })
-
-    return { exitCode: Number(exitCode), output }
   }).pipe(
     Effect.scoped,
     Effect.timeoutOrElse({
       duration: options.timeout,
-      orElse: () => Effect.succeed({ exitCode: undefined, output: 'Timed out' })
+      orElse: () => Effect.succeed(timedOut)
     })
   )
 
@@ -143,5 +350,6 @@ export const runShell = (
     readonly extendEnv?: boolean
     readonly timeout: Duration.Input
     readonly onOutput?: OutputSink
+    readonly stall?: StallWatch
   }
 ) => runProcess(['sh', '-c', command], options)

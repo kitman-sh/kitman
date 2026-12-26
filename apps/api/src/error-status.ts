@@ -33,6 +33,7 @@ import {
   type MissionNotDone,
   type MissionNotActive,
   type LeadTransferNotAllowed,
+  type TargetDateMoveRefused,
   type VisionDeleteNotAllowed,
   type MissionLinkNotAllowed,
   type MissionHasOwnPm,
@@ -89,6 +90,8 @@ const ApplicationConflictCodes = new Set([
   'run_not_running',
   'run_closed',
   'child_run_settled',
+  'mission_not_planned',
+  'mission_has_no_gate',
   'run_child_not_closable',
   'action_not_offered',
   'kit_deploy_overtaken',
@@ -99,7 +102,11 @@ const ApplicationConflictCodes = new Set([
   'deploy_binding_exists',
   'owner_taken',
   'release_plan_changed',
-  'release_repository_moved'
+  'run_file_unavailable',
+  'release_repository_moved',
+  'feedback_confirm_refused',
+  'feedback_confirm_pending',
+  'feedback_evidence_private'
 ])
 
 const ApplicationBadRequestCodes = new Set([
@@ -108,6 +115,8 @@ const ApplicationBadRequestCodes = new Set([
   'release_plan_unconfirmed',
   'invalid_cursor',
   'run_file_not_text',
+  'run_file_page_too_large',
+  'run_file_page_too_complex',
   'invalid_idempotency_key',
   'invalid_step_key',
   'run_step_required',
@@ -119,6 +128,8 @@ const ApplicationBadRequestCodes = new Set([
   'pm_turn_not_open',
   'pm_reason_required',
   'pm_recommendation_required',
+  'question_not_pm_interruption',
+  'question_not_answered',
   'question_declaration_invalid',
   'question_needs_recommendation',
   'question_split_invalid',
@@ -130,14 +141,22 @@ const ApplicationBadRequestCodes = new Set([
   'loop_not_deployed',
   'not_a_program_run',
   'step_refused',
+  'no_harness_for_step',
   'gate_not_ready',
   'gate_start_not_allowed',
   'no_pickup_state',
+  'no_backlog_state',
+  'task_closed',
   'follow_up_needs_task',
   'follow_up_no_parked_state',
   'follow_up_kind_reserved',
   'follow_up_kind_invalid',
   'follow_up_step_name_invalid',
+  'narrow_criteria_mismatch',
+  'narrow_takes_all',
+  'narrow_not_approved',
+  'mission_without_vision',
+  'vision_seen_more_widely',
   'split_not_approved',
   'split_not_eligible',
   'split_criteria_unknown',
@@ -154,6 +173,11 @@ const ApplicationBadRequestCodes = new Set([
   'kit_declarations_invalid',
   'kit_bundle_missing',
   'secret_missing',
+  'secret_hosts_refused',
+  'deploy_not_approved',
+  'project_platform_unsupported',
+  'registry_refused',
+  'registry_unreachable',
   'personal_runner_missing',
   'repo_binding_unreachable',
   'validation_failed',
@@ -165,13 +189,18 @@ const ApplicationBadRequestCodes = new Set([
   'when_clause_required',
   'loop_input_invalid',
   'loop_capability_missing',
-  'when_clause_off'
+  'when_clause_off',
+  'question_addressee_refused',
+  'deploy_runner_unknown',
+  'deploy_runner_out_of_reach',
+  'deploy_runner_personal'
 ])
 
 const ApplicationNotFoundCodes = new Set([
   'not_found',
   'loop_not_published',
   'repo_binding_not_found',
+  'run_file_not_found',
   'task_not_found',
   'team_not_found'
 ])
@@ -181,7 +210,6 @@ const OversightStatuses = new Map([
   ['ConstraintNotFound', 400],
   ['NotDeliveryOwner', 403],
   ['RunNotFound', 404],
-  ['StandingConstraintNotFound', 404],
   ['DriftReportNotFound', 404],
   ['DriftReportNotOpen', 409],
   ['IntentNotAmendable', 409],
@@ -206,6 +234,8 @@ function applicationErrorStatus(error: ApplicationError) {
     error.code === 'forbidden' ||
     error.code === 'capability_denied' ||
     error.code === 'not_the_pm' ||
+    error.code === 'question_rating_not_addressee' ||
+    error.code === 'question_responder_refused' ||
     error.code === 'HumanOnly'
   )
     return 403
@@ -214,6 +244,7 @@ function applicationErrorStatus(error: ApplicationError) {
     error.code === 'run_control_unavailable' ||
     error.code === 'asset_storage_unavailable' ||
     error.code === 'npm_unreachable' ||
+    error.code === 'feedback_sending_off' ||
     error.code === 'effect_unconfirmed'
   )
     return 503
@@ -246,6 +277,7 @@ const domainErrorStatuses: Record<
     | MissionNotDone
     | MissionNotActive
     | LeadTransferNotAllowed
+    | TargetDateMoveRefused
     | VisionDeleteNotAllowed
     | MissionLinkNotAllowed
     | MissionHasOwnPm
@@ -324,6 +356,7 @@ const domainErrorStatuses: Record<
   TaskChanged: 409,
   LabelNameTaken: 409,
   ProjectChanged: 409,
+  TargetDateMoveRefused: 409,
   MissionNotDone: 409,
   MissionNotActive: 409,
   GateNotReady: 409,

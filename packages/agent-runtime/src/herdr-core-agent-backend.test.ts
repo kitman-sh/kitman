@@ -14,7 +14,10 @@ import { tmpdir } from 'node:os'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { afterAll, describe, expect, it } from '@effect/vitest'
+import * as Clock from 'effect/Clock'
 import * as Deferred from 'effect/Deferred'
+import * as Duration from 'effect/Duration'
+import * as Exit from 'effect/Exit'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
@@ -25,6 +28,7 @@ import * as Logger from 'effect/Logger'
 import * as Predicate from 'effect/Predicate'
 import * as Ref from 'effect/Ref'
 import * as Result from 'effect/Result'
+import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import { SetupArchive } from '@kitman/core/kit-setup'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -32,7 +36,7 @@ import { TestClock } from 'effect/testing'
 import { AgentBackend, type AgentBackendRequest } from './agent-backend'
 import type { ContainerLabel, ContainerRun, ContainerRunner } from './docker-sandbox'
 import { harnessAdapter } from './harness-adapters'
-import { herdrCoreAgentBackendLayer, promptAsked, withMiseTrust } from './herdr-core-agent-backend'
+import { herdrCoreAgentBackendLayer, paneSettleMs, promptAsked, withMiseTrust } from './herdr-core-agent-backend'
 import { StepProcesses, stepProcessesLayer } from './step-processes'
 import {
   verifyQueueProxiedVariable,
@@ -127,6 +131,7 @@ const request = (overrides: Partial<AgentBackendRequest> = {}): AgentBackendRequ
     preflight: () => Effect.void
   },
   sandbox: { backend: 'host', policy: { ...runnerAgentSandboxPolicy(), environment: { GIT_AUTHOR_NAME: 'Kitman' } } },
+  checkHosts: ['github.com'],
   settled: acceptedAtTurnEnd,
   executionTimeoutMs: 60_000,
   ...overrides
@@ -175,6 +180,7 @@ const fakeContainers = (options: { readonly secretProxyReached?: boolean } = {})
   const calls: ContainerCall[] = []
 
   const containers: ContainerRunner = {
+    cpuTime: () => Effect.undefined,
     createInternalNetwork: input => Effect.sync(() => void calls.push({ kind: 'network', name: input.name })),
     run: run => Effect.sync(() => void calls.push({ kind: 'run', run })),
     exec: input =>
@@ -253,6 +259,16 @@ const execute = (
     )
   ).pipe(Effect.map(Result.merge), Effect.provide(backendLayer(core, containers, fileSystem, stepProcesses)))
 
+const executeWith = (
+  core: FakeCore,
+  input: AgentBackendRequest,
+  overrides: Partial<Parameters<typeof herdrCoreAgentBackendLayer>[0]>
+) =>
+  AgentBackend.use(backend => Effect.result(backend.execute(input))).pipe(
+    Effect.map(Result.merge),
+    Effect.provide(backendLayer(core, undefined, undefined, undefined, overrides))
+  )
+
 const fakeCore = (program?: FakeProgram) => makeFakeHerdrCore(program)
 
 const callsTo = (core: FakeCore, method: string) =>
@@ -260,10 +276,17 @@ const callsTo = (core: FakeCore, method: string) =>
 
 const launched = (core: FakeCore) => callsTo(core, 'terminal.run')[0] ?? {}
 
-const launchedArgv = (core: FakeCore) => {
+const terminalArgv = (core: FakeCore) => {
   const argv = launched(core).argv
 
   return Array.isArray(argv) ? argv.map(String) : []
+}
+
+/** The launched argv, inside the wrapper that gives the Step a herdr-core of its own. */
+const launchedArgv = (core: FakeCore) => {
+  const argv = terminalArgv(core)
+
+  return argv[0] === 'env' && argv[1]?.startsWith('HC_SESSION=') === true ? argv.slice(3) : argv
 }
 
 const environmentWrapped = (argv: readonly string[]) =>
@@ -300,13 +323,56 @@ const runnerEnv = (name: string) => process.env[name]
 
 /** This process's whole environment, as the Runner reads it. */
 const runnerEnvironment = (): Record<string, string> =>
-  // oxlint-disable-next-line effecttsgo/process-env -- as above
   Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined))
 
 /** The variables a host can be signed in to Claude by, as Claude Code's login secrets name them. */
 const claudeLoginNames = harnessAdapter('claude')?.loginSecrets ?? []
 
 const sentTexts = (core: FakeCore) => callsTo(core, 'terminal.send').map(params => params.text)
+
+/**
+ * The test's TestClock, telling when the next sleep of a given length starts and how it ends, so a test adjusts the
+ * clock only once the backend waits on it.
+ */
+const sleepWatchingClock = TestClock.testClockWith(testClock =>
+  Effect.sync(() => {
+    const watches: { readonly millis: number; readonly sleep: SleepWatch }[] = []
+
+    const clock: Clock.Clock = {
+      ...testClock,
+      sleep: duration =>
+        Effect.suspend(() => {
+          const watch = watches.find(candidate => candidate.millis === Duration.toMillis(duration))
+
+          if (watch === undefined) return testClock.sleep(duration)
+
+          watches.splice(watches.indexOf(watch), 1)
+
+          const { sleep } = watch
+
+          return Effect.andThen(Deferred.succeed(sleep.started, undefined), testClock.sleep(duration)).pipe(
+            Effect.onExit(exit => Effect.sync(() => (sleep.outcome = Exit.isSuccess(exit) ? 'elapsed' : 'cut_short')))
+          )
+        })
+    }
+
+    return {
+      clock,
+      next: (millis: number) => {
+        const sleep: SleepWatch = { started: Deferred.makeUnsafe<void>(), outcome: undefined }
+
+        watches.push({ millis, sleep })
+
+        return sleep
+      }
+    }
+  })
+)
+
+type SleepWatch = {
+  readonly started: Deferred.Deferred<void>
+  outcome: 'elapsed' | 'cut_short' | undefined
+}
 
 const stops = (core: FakeCore) =>
   core.calls.flatMap(call =>
@@ -1136,6 +1202,22 @@ describe('herdr-core Agent Backend', () => {
     })
   )
 
+  it.live('launches the harness without web search when a policy blocks it for the Step, and with it otherwise', () =>
+    Effect.gen(function* () {
+      const argvWith = (launch: Partial<AgentBackendRequest['launch']>) =>
+        Effect.gen(function* () {
+          const core = fakeCore()
+          yield* execute(core, withLaunch({ brief: { ...brief, harness: 'codex' }, ...launch }))
+
+          return argvOf(core)
+        })
+
+      expect(yield* argvWith({ policies: { webSearch: { level: 'team' } } })).toContain('web_search="disabled"')
+      expect(yield* argvWith({ policies: {} })).not.toContain('web_search="disabled"')
+      expect(yield* argvWith({})).not.toContain('web_search="disabled"')
+    })
+  )
+
   it.live(
     "launches the harness row's permissions, model, effort and Kitman MCP, and resumes a restored claude session",
     () =>
@@ -1470,12 +1552,12 @@ describe('herdr-core Agent Backend', () => {
 
       yield* core.answered('terminal.send')
 
-      const [, , settings, , , , harness] = argvOf(core)
-      const written = decodeJsonStringSync(yield* fs.readFileString(settings ?? ''))
+      const argv = argvOf(core)
+      const written = decodeJsonStringSync(yield* fs.readFileString(argv[2] ?? ''))
       const sessions = `${harnessHome}/.claude/projects/-runner-worktree-task-1`
 
       // The binary the Runner found starts in srt, not the first `claude` on PATH.
-      expect(harness).toBe('/opt/claude/bin/claude')
+      expect(argv[argv.indexOf('--') + 1]).toBe('/opt/claude/bin/claude')
       expect(written).toMatchObject({
         filesystem: { allowWrite: expect.arrayContaining([sessions]), allowRead: expect.arrayContaining([sessions]) }
       })
@@ -1962,27 +2044,175 @@ describe('herdr-core Agent Backend', () => {
     })
   )
 
-  it.live('sends the brief to an agent that is blocked only while it starts', () =>
-    Effect.gen(function* () {
-      const core = fakeCore({ silent: true })
+  it.effect(
+    'sends the brief to an agent that is blocked only while it starts, on a host too loaded to look in time',
+    () =>
+      Effect.gen(function* () {
+        const core = fakeCore({ silent: true })
+        const clock = yield* sleepWatchingClock
+        // The startup grace is the backend's blocked grace, as that is the shorter.
+        const blockedGrace = clock.next(50)
 
-      // A grace far longer than the block, so a loaded machine can't stretch the block past it.
+        const attempt = yield* Effect.forkChild(
+          execute(core, request()).pipe(Effect.provideService(Clock.Clock, clock.clock))
+        )
+
+        yield* core.answered('events.subscribe')
+        yield* core.report('t1', 'blocked')
+        yield* Deferred.await(blockedGrace.started)
+        yield* TestClock.adjust('20 millis')
+
+        expect(blockedGrace.outcome).toBeUndefined()
+        expect(callsTo(core, 'terminal.send')).toEqual([])
+
+        yield* core.report('t1', 'idle')
+
+        expect(yield* Fiber.join(attempt)).toEqual({ status: 'settled' })
+        expect(sentTexts(core)).toEqual([start])
+        expect(blockedGrace.outcome).toBe('cut_short')
+      })
+  )
+
+  it.live('waits for a terminal still starting to settle, then gives it its brief and runs the Step', () =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+
+      // herdr-core refuses a send this way while the terminal's output has not settled.
+      yield* core.refuse('terminal.send', 'unavailable')
+
+      const attempt = yield* Effect.forkChild(execute(core, request()))
+
+      yield* core.answered('terminal.send')
+      yield* Effect.sleep('50 millis')
+      yield* core.allow('terminal.send')
+
+      expect(yield* Fiber.join(attempt)).toEqual({ status: 'settled' })
+      expect(sentTexts(core).at(-1)).toBe(start)
+      expect(callsTo(core, 'terminal.run')).toHaveLength(1)
+    })
+  )
+
+  it.live('starts the Harness once more in a fresh pane when its first never settles', () =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+
+      yield* core.refuse('terminal.send', 'unavailable')
+
+      const attempt = yield* Effect.forkChild(executeWith(core, request(), { paneSettleMs: 100 }))
+
+      yield* core.answered('terminal.run', 2)
+      yield* core.allow('terminal.send')
+
+      expect(yield* Fiber.join(attempt)).toEqual({ status: 'settled' })
+      expect(sentTexts(core).at(-1)).toBe(start)
+    })
+  )
+
+  it.live("fails as the Runner's infrastructure when neither pane settles", () =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+
+      yield* core.refuse('terminal.send', 'unavailable')
+
+      const outcome = yield* executeWith(core, request(), { paneSettleMs: 100 })
+
+      expect(outcome).toMatchObject({ status: 'failed', reason: 'terminal_unsettled' })
+      expect('summary' in outcome ? outcome.summary : '').toContain("failure of the Runner's infrastructure")
+      expect(callsTo(core, 'terminal.run')).toHaveLength(2)
+    })
+  )
+
+  it.live.each(['host', 'srt', 'docker'] as const)(
+    'sets the Step’s own herdr-core session in its command on %s, as the core sets its own in the terminal',
+    backend =>
+      Effect.gen(function* () {
+        const core = fakeCore()
+        const { containers } = fakeContainers()
+
+        yield* execute(
+          core,
+          withLaunch(
+            { brief: { ...brief, harness: 'claude' } },
+            { sandbox: { backend, policy: srtPolicy({ hosts: ['kitman.test'] }) } }
+          ),
+          containers
+        )
+
+        const [command, session, socket] = terminalArgv(core)
+
+        expect(command).toBe('env')
+        expect(session).toMatch(/^HC_SESSION=kitman-step-[0-9a-f]{8}-[0-9a-f]{12}$/u)
+        expect(socket).toBe('HC_SOCKET=')
+
+        if (backend === 'srt') expect(keptNames(core)).toEqual(expect.arrayContaining(['HC_SESSION', 'HC_SOCKET']))
+
+        if (backend === 'docker')
+          expect(launchedArgv(core)).toEqual(expect.arrayContaining(['HC_SESSION', 'HC_SOCKET']))
+      })
+  )
+
+  it.live('starts the fresh pane in a scope of its own', () =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+      let scopes = 0
+
+      const stepProcesses = Layer.succeed(
+        StepProcesses,
+        StepProcesses.of({
+          scoped: true,
+          contain: (_runnerId, _attemptId, argv) => Effect.sync(() => [`scope-${(scopes += 1)}`, ...argv]),
+          dockerEnvironment: () => Effect.succeed({}),
+          reapAttempt: () => Effect.succeed([]),
+          reapRunner: () => Effect.succeed([]),
+          attemptRunning: () => Effect.succeed(false),
+          problems: Effect.succeed([])
+        })
+      )
+
+      yield* core.refuse('terminal.send', 'unavailable')
+
       const attempt = yield* Effect.forkChild(
-        AgentBackend.use(backend => Effect.result(backend.execute(request({ settled: Effect.succeed(false) })))).pipe(
-          Effect.provide(backendLayer(core, undefined, undefined, undefined, { blockedGraceMs: 60_000 }))
+        AgentBackend.use(backend => Effect.result(backend.execute(request()))).pipe(
+          Effect.map(Result.merge),
+          Effect.provide(backendLayer(core, undefined, undefined, stepProcesses, { paneSettleMs: 100 }))
         )
       )
 
-      yield* core.answered('terminal.run')
-      yield* core.report('t1', 'blocked')
-      yield* Effect.sleep('20 millis')
-      yield* core.report('t1', 'idle')
-      yield* core.answered('terminal.send')
+      yield* core.answered('terminal.run', 2)
+      yield* core.allow('terminal.send')
 
-      expect(Option.isNone(yield* Fiber.join(attempt).pipe(Effect.timeoutOption('100 millis')))).toBe(true)
-      yield* Fiber.interrupt(attempt)
+      expect(yield* Fiber.join(attempt)).toEqual({ status: 'settled' })
+      expect(callsTo(core, 'terminal.run').map(({ argv }) => (Array.isArray(argv) ? argv[0] : undefined))).toEqual([
+        'scope-1',
+        'scope-2'
+      ])
     })
   )
+
+  it.live("fails as the Runner's infrastructure when herdr-core refuses the fresh pane, stopping the first once", () =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+
+      yield* core.refuse('terminal.send', 'unavailable')
+
+      const attempt = yield* Effect.forkChild(executeWith(core, request(), { paneSettleMs: 100 }))
+
+      yield* core.answered('terminal.run')
+      yield* core.refuse('terminal.run', 'failed')
+
+      const outcome = yield* Fiber.join(attempt)
+
+      expect(outcome).toMatchObject({ status: 'failed', reason: 'terminal_unsettled' })
+      expect('summary' in outcome ? outcome.summary : '').toContain("failure of the Runner's infrastructure")
+      expect(callsTo(core, 'terminal.rm')).toHaveLength(1)
+    })
+  )
+
+  it('gives a starting pane longer to settle the more loaded its host', () => {
+    expect(paneSettleMs(0, 16)).toBe(120_000)
+    expect(paneSettleMs(32, 16)).toBe(240_000)
+    expect(paneSettleMs(400, 16)).toBe(360_000)
+  })
 
   it.live('reports blocked when the agent is blocked before its brief can go in', () =>
     Effect.gen(function* () {
@@ -2031,7 +2261,12 @@ describe('herdr-core Agent Backend', () => {
         yield* core.report('t1', 'done')
 
         expect(yield* Fiber.join(attempt)).toEqual({ status: 'settled' })
-        expect(processAlive(grandchild)).toBe(false)
+
+        const stillAlive = yield* Effect.sync(() => processAlive(grandchild)).pipe(
+          Effect.repeat({ until: alive => !alive, schedule: Schedule.spaced('10 millis'), times: 200 })
+        )
+
+        expect(stillAlive).toBe(false)
       })
     )
   })
@@ -2051,6 +2286,7 @@ describe('herdr-core Agent Backend', () => {
             dockerEnvironment: (runnerId, attemptId) =>
               Effect.succeed({ DOCKER_HOST: `unix:///runs/${runnerId}/${attemptId}/docker.sock` }),
             reapAttempt: (runnerId, attemptId) => Effect.sync(() => (reaped.push(`${runnerId} ${attemptId}`), [])),
+            attemptRunning: () => Effect.succeed(false),
             reapRunner: () => Effect.succeed([]),
             problems: Effect.succeed([])
           })
@@ -2339,7 +2575,9 @@ describe('herdr-core Agent Backend in docker', () => {
         [verifyQueueUrlVariable]: 'http://127.0.0.1:43123',
         [verifyQueueTokenVariable]: 'attempt-token-1'
       })
-      expect(queue.grants).toEqual([{ attemptId: 'attempt-1', workspace: '/runner/worktree/task-1', sandboxed: false }])
+      expect(queue.grants).toEqual([
+        { attemptId: 'attempt-1', workspace: '/runner/worktree/task-1', sandboxed: false, blockedHosts: [] }
+      ])
       expect(queue.revoked()).toEqual(['attempt-token-1'])
     })
   )
@@ -2355,7 +2593,11 @@ describe('herdr-core Agent Backend in docker', () => {
         const attempt = yield* Effect.forkChild(
           AgentBackend.use(agents =>
             agents.execute(
-              request({ sharedRunner: true, sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) } })
+              request({
+                sharedRunner: true,
+                projectPlatform: 'macos',
+                sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) }
+              })
             )
           ).pipe(
             Effect.provide(
@@ -2383,7 +2625,14 @@ describe('herdr-core Agent Backend in docker', () => {
 
         expect(settings).toMatchObject({ network: { allowedDomains: expect.arrayContaining(['127.0.0.1:43123']) } })
         expect(queue.grants).toEqual([
-          { attemptId: 'attempt-1', workspace: '/runner/worktree/task-1', sandboxed: true }
+          {
+            attemptId: 'attempt-1',
+            workspace: '/runner/worktree/task-1',
+            sandboxed: true,
+            hosts: ['github.com'],
+            blockedHosts: [],
+            projectPlatform: 'macos'
+          }
         ])
 
         yield* core.report('t1', 'done')
@@ -2433,7 +2682,15 @@ describe('herdr-core Agent Backend in docker', () => {
         source: socket?.slice(0, -'/queue.sock'.length),
         target: '/kitman/verify'
       })
-      expect(queue.grants).toEqual([{ attemptId: 'attempt-1', workspace: '/runner/worktree/task-1', sandboxed: true }])
+      expect(queue.grants).toEqual([
+        {
+          attemptId: 'attempt-1',
+          workspace: '/runner/worktree/task-1',
+          sandboxed: true,
+          hosts: ['github.com'],
+          blockedHosts: []
+        }
+      ])
       expect(queue.revoked()).toEqual(['attempt-token-1'])
     })
   )
@@ -2655,15 +2912,52 @@ describe('herdr-core Agent Backend in docker', () => {
     })
   )
 
-  it.live('gives an Agent with an open network normal egress', () =>
+  it.live("sends an Agent with an open network through the proxy, which keeps it off the Runner's machine", () =>
     Effect.gen(function* () {
       const docker = fakeContainers()
 
-      yield* execute(fakeCore(), dockerRequest('open'), docker.containers)
+      yield* execute(
+        fakeCore(),
+        request({
+          sharedRunner: true,
+          sandbox: { backend: 'docker', policy: { ...srtPolicy('open'), runnerHosts: ['kitman.test:443'] } }
+        }),
+        docker.containers
+      )
 
-      expect(runs(docker.calls)).toHaveLength(1)
-      expect(runs(docker.calls)[0]?.network).toBeUndefined()
-      expect(runs(docker.calls)[0]?.env).not.toHaveProperty('HTTPS_PROXY')
+      const [proxy, agent] = runs(docker.calls)
+
+      expect(proxy?.command.slice(2)).toEqual(['*', '', expect.stringContaining('127.0.0.1'), 'kitman.test:443'])
+      expect(agent).toMatchObject({
+        network: 'kitman-agent-net-attempt-1',
+        env: { HTTPS_PROXY: 'http://kitman-egress:3128' }
+      })
+    })
+  )
+
+  it.live('sends an Agent with an open network through a proxy that refuses what is blocked', () =>
+    Effect.gen(function* () {
+      const docker = fakeContainers()
+
+      yield* execute(
+        fakeCore(),
+        request({
+          sharedRunner: true,
+          sandbox: {
+            backend: 'docker',
+            policy: { ...srtPolicy('open'), blockedHosts: ['evil.example', '*.wide.example'] }
+          }
+        }),
+        docker.containers
+      )
+
+      const [proxy, agent] = runs(docker.calls)
+
+      expect(proxy?.command.slice(2, 4)).toEqual(['*', 'evil.example,*.wide.example'])
+      expect(agent).toMatchObject({
+        network: 'kitman-agent-net-attempt-1',
+        env: { HTTPS_PROXY: 'http://kitman-egress:3128' }
+      })
     })
   )
 
@@ -2862,70 +3156,228 @@ describe("a Step's Secrets", () => {
     }).pipe(Effect.provide(BunServices.layer))
   )
 
+  it.live("gives Claude Code in srt the Runner's CLAUDE_CODE_OAUTH_TOKEN unchanged, and no copy of a login", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const home = yield* testHome
+      const token = 'sk-ant-oat01-setup-token-planted'
+      const copied = 'sk-ant-oat01-operator-access-token-planted'
+      const core = fakeCore({ holdsTurn: true })
+
+      yield* fs.makeDirectory(`${harnessHome}/.claude`, { recursive: true })
+      yield* fs.writeFileString(
+        `${harnessHome}/.claude/.credentials.json`,
+        encodeUnknownJsonStringSync({
+          claudeAiOauth: { accessToken: copied, refreshToken: 'operator-refresh', expiresAt: 4102444800000 }
+        })
+      )
+
+      const attempt = yield* Effect.forkChild(
+        runInHome(
+          home,
+          withLaunch(
+            { brief: { ...brief, harness: 'claude' } },
+            { sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) } }
+          ),
+          core
+        ).pipe(
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            ConfigProvider.fromEnv({ env: { PATH: '/usr/bin', CLAUDE_CODE_OAUTH_TOKEN: token } })
+          )
+        )
+      )
+
+      yield* core.answered('terminal.send')
+
+      const argv = argvOf(core)
+      const secrets = argv.indexOf('--secrets')
+      const registry = secrets === -1 ? {} : (readSecretRegistry(argv[secrets + 1] ?? '') ?? {})
+      const files = Object.values(yield* homeFiles(home)).map(content => new TextDecoder().decode(content))
+
+      expect(launched(core).env).toMatchObject({ CLAUDE_CODE_OAUTH_TOKEN: token })
+      expect(keptNames(core)).toContain('CLAUDE_CODE_OAUTH_TOKEN')
+      expect(Object.values(registry).map(entry => entry.value)).not.toEqual(
+        expect.arrayContaining([expect.stringContaining('sk-ant-oat01')])
+      )
+      expect(files.join('\n')).not.toMatch(/claudeAiOauth|sk-ant-oat01|operator-refresh/)
+
+      yield* core.report('t1', 'done')
+      yield* Fiber.join(attempt)
+    }).pipe(
+      Effect.ensuring(
+        Effect.flatMap(FileSystem.FileSystem, fs =>
+          Effect.ignore(fs.remove(`${harnessHome}/.claude/.credentials.json`))
+        )
+      ),
+      Effect.scoped,
+      Effect.provide(BunServices.layer)
+    )
+  )
+
+  const subscriptionToken = 'sk-ant-oat01-setup-token-planted'
+
+  /** The launch, registry and config files of a Step of `harness` in srt, on a Runner whose environment adds `env`. */
+  const srtStep = (
+    harness: 'claude' | 'pi',
+    env: Readonly<Record<string, string>>,
+    launch: Parameters<typeof withLaunch>[0] = {}
+  ) =>
+    Effect.gen(function* () {
+      const home = yield* testHome
+      const core = fakeCore({ holdsTurn: true })
+
+      const attempt = yield* Effect.forkChild(
+        runInHome(
+          home,
+          withLaunch(
+            { ...launch, brief: { ...brief, harness } },
+            { sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) } }
+          ),
+          core
+        ).pipe(
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            ConfigProvider.fromEnv({ env: { PATH: '/usr/bin', ...env } })
+          )
+        )
+      )
+
+      yield* core.answered('terminal.send')
+
+      const argv = argvOf(core)
+      const at = argv.indexOf('--unopened')
+
+      const step = {
+        env: terminalEnv(core),
+        kept: keptNames(core),
+        launch: encodeUnknownJsonStringSync(launched(core)),
+        registry: readSecretRegistry(argv[4] ?? '') ?? {},
+        unopened: at === -1 ? [] : (argv[at + 1] ?? '').split(','),
+        files: Object.values(yield* homeFiles(home)).map(content => new TextDecoder().decode(content))
+      }
+
+      yield* core.report('t1', 'done')
+      yield* Fiber.join(attempt)
+
+      return step
+    })
+
   it.live(
-    "holds Claude Code's copied login in srt by reference, its token only in the registry for Anthropic's hosts",
+    "leaves Anthropic's TLS unopened for Claude Code in srt with a subscription, and gives it no other login",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
-        const home = yield* testHome
-        const token = 'sk-ant-oat01-operator-access-token-planted'
-        const operator = `${harnessHome}/.claude`
-        const core = fakeCore({ holdsTurn: true })
 
-        yield* fs.makeDirectory(operator, { recursive: true })
-        yield* fs.writeFileString(
-          `${operator}/.credentials.json`,
-          `{"claudeAiOauth":{"accessToken":"${token}","refreshToken":"operator-refresh","expiresAt":4102444800000}}`
-        )
+        yield* fs.makeDirectory(harnessHome, { recursive: true })
+        yield* fs.writeFileString(`${harnessHome}/.claude.json`, '{"primaryApiKey":"sk-ant-api03-planted"}')
 
-        const attempt = yield* Effect.forkChild(
-          runInHome(
-            home,
-            withLaunch(
-              { brief: { ...brief, harness: 'claude' } },
-              { sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) } }
-            ),
-            core
-          )
-        )
+        const step = yield* srtStep('claude', { CLAUDE_CODE_OAUTH_TOKEN: subscriptionToken })
 
-        yield* core.answered('terminal.send')
-        const registryFile = argvOf(core)[4] ?? ''
-
-        expect(decodeJsonStringSync(yield* fs.readFileString(registryFile))).toEqual({
-          'secret://runner/claude-code-login': {
-            value: token,
-            hosts: ['api.anthropic.com', 'console.anthropic.com', 'claude.ai']
-          }
-        })
-
-        const files = yield* homeFiles(home)
-        const text = Object.values(files).map(content => new TextDecoder().decode(content))
-
-        expect(text.join('\n')).not.toMatch(/sk-ant-oat01-operator|operator-refresh/)
-        expect(text.join('\n')).toContain('secret://runner/claude-code-login')
-        expect(encodeUnknownJsonStringSync(launched(core))).not.toContain(token)
-
-        yield* core.report('t1', 'done')
-        yield* Fiber.join(attempt)
+        expect(step.unopened).toEqual(expect.arrayContaining(['*.anthropic.com', 'claude.ai']))
+        // A stored key's placeholder could not be swapped in TLS the proxy does not open.
+        expect(step.registry).toEqual({})
+        expect(step.files.join('\n')).not.toContain('primaryApiKey')
       }).pipe(
         Effect.ensuring(
-          Effect.flatMap(FileSystem.FileSystem, fs =>
-            Effect.ignore(fs.remove(`${harnessHome}/.claude/.credentials.json`))
-          )
+          Effect.flatMap(FileSystem.FileSystem, fs => Effect.ignore(fs.remove(`${harnessHome}/.claude.json`)))
         ),
         Effect.scoped,
-        // A Runner host signed in to Claude by environment (`claude setup-token`) would hand on that login as well.
-        Effect.provideService(
-          ConfigProvider.ConfigProvider,
-          ConfigProvider.fromEnv({
-            env: Object.fromEntries(
-              Object.entries(runnerEnvironment()).filter(([name]) => !claudeLoginNames.includes(name))
-            )
-          })
-        ),
         Effect.provide(BunServices.layer)
       )
+  )
+
+  it.live.each([
+    ['alone', {}],
+    ['beside a subscription', { CLAUDE_CODE_OAUTH_TOKEN: subscriptionToken }]
+  ] as const)('gives Claude Code in srt only the reference of an API key set %s, for its proxy to swap', ([, env]) =>
+    Effect.gen(function* () {
+      const step = yield* srtStep('claude', { ANTHROPIC_API_KEY: 'sk-ant-api03-planted', ...env })
+
+      expect(step.env).toMatchObject({ ANTHROPIC_API_KEY: 'secret://runner/ANTHROPIC_API_KEY' })
+      expect(step.kept).not.toContain('CLAUDE_CODE_OAUTH_TOKEN')
+      expect(step.launch).not.toMatch(/sk-ant-oat01|sk-ant-api03/)
+      expect(step.registry).toEqual({
+        'secret://runner/ANTHROPIC_API_KEY': { value: 'sk-ant-api03-planted', hosts: ['api.anthropic.com'] }
+      })
+      expect(step.unopened).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live("takes a Step's own API key Secret over the Runner's subscription", () =>
+    Effect.gen(function* () {
+      const step = yield* srtStep(
+        'claude',
+        { CLAUDE_CODE_OAUTH_TOKEN: subscriptionToken },
+        {
+          secrets: { ANTHROPIC_API_KEY: 'sk-ant-api03-planted' },
+          secretDestinations: { ANTHROPIC_API_KEY: { scope: 'team', hosts: ['api.anthropic.com'], version: 'v1' } }
+        }
+      )
+
+      expect(step.env).toMatchObject({ ANTHROPIC_API_KEY: 'secret://team/ANTHROPIC_API_KEY' })
+      expect(step.launch).not.toContain('sk-ant-oat01')
+      expect(step.unopened).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('gives a Pi Step in srt nothing of a Claude subscription', () =>
+    Effect.gen(function* () {
+      const step = yield* srtStep('pi', { CLAUDE_CODE_OAUTH_TOKEN: subscriptionToken })
+
+      expect(step.kept).not.toContain('CLAUDE_CODE_OAUTH_TOKEN')
+      expect([step.launch, ...step.files].join('\n')).not.toContain('sk-ant-oat01')
+      expect(step.registry).toEqual({})
+      expect(step.unopened).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  // herdr-core's own environment may hold the token, so a Step that may not have it gets it blank.
+  it.live.each([
+    ['claude', {}, { CLAUDE_CODE_OAUTH_TOKEN: subscriptionToken }],
+    ['claude', { ANTHROPIC_API_KEY: 'k' }, { ANTHROPIC_API_KEY: 'k', CLAUDE_CODE_OAUTH_TOKEN: '' }],
+    ['pi', {}, { CLAUDE_CODE_OAUTH_TOKEN: '' }],
+    ['codex', {}, { CLAUDE_CODE_OAUTH_TOKEN: '' }]
+  ] as const)('gives a host Step of %s with %o in the Runner a subscription only as %o', ([harness, env, expected]) =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+
+      yield* execute(core, withLaunch({ brief: { ...brief, harness } })).pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({
+              env: { PATH: '/usr/bin', CLAUDE_CODE_OAUTH_TOKEN: subscriptionToken, ...env }
+            })
+          )
+        )
+      )
+
+      expect(terminalEnv(core)).toMatchObject(expected)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('refuse a Claude subscription as a Secret on the host and in srt, before anything starts', () =>
+    Effect.gen(function* () {
+      for (const backend of ['host', 'srt'] as const) {
+        const core = fakeCore()
+
+        const outcome = yield* execute(
+          core,
+          withLaunch(
+            {
+              secrets: { CLAUDE_CODE_OAUTH_TOKEN: subscriptionToken },
+              secretDestinations: {
+                CLAUDE_CODE_OAUTH_TOKEN: { scope: 'team', hosts: ['api.anthropic.com'], version: 'v1' }
+              }
+            },
+            { sandbox: { backend, policy: srtPolicy({ hosts: [] }) } }
+          )
+        )
+
+        expect(outcome).toMatchObject({ status: 'failed', reason: 'secret_name_reserved' })
+        expect(callsTo(core, 'terminal.run')).toEqual([])
+      }
+    })
   )
 
   /** Each Harness's operator logins, holding planted tokens, and the files its agent reads them from in srt. */
@@ -2954,7 +3406,7 @@ describe("a Step's Secrets", () => {
           projects: { '/work': { mcpServers: { local: { command: 'srv', env: { TOKEN: 'PLANTED-p' } } } } }
         }
       },
-      read: ['login/.credentials.json', 'global-config/.claude.json'],
+      read: ['global-config/.claude.json'],
       reaches: []
     },
     pi: {
@@ -3047,6 +3499,15 @@ describe("a Step's Secrets", () => {
           )
         ),
         Effect.scoped,
+        // A Runner host signed in to Claude by environment would hand on that login instead.
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnv({
+            env: Object.fromEntries(
+              Object.entries(runnerEnvironment()).filter(([name]) => !claudeLoginNames.includes(name))
+            )
+          })
+        ),
         Effect.provide(BunServices.layer)
       )
   )

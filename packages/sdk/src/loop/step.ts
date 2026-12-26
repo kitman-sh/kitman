@@ -1,4 +1,5 @@
 import type { StepManifest } from '@kitman/core/kit-declarations'
+import type { ResourceClass } from '@kitman/core/resource-class'
 import { journalEntryBytes, journalEntryMaxBytes, journalSuccess } from '@kitman/core/run-journal'
 import { runTicketResult, runTicketsPayload } from '@kitman/core/run-tickets'
 import * as Cause from 'effect/Cause'
@@ -19,6 +20,7 @@ import {
   ChangeRequestClosed,
   ChildFailed,
   DuplicateStep,
+  inResourceClass,
   LoopRun,
   namedActivity,
   noteInBranches,
@@ -270,6 +272,8 @@ export const step = <
     readonly success?: Success
     readonly error?: Error
     readonly key?: (payload: PayloadOf<Payload>['Type']) => string
+    /** The `resourceClass` of each agent, verify, command, measure or deploy Step in `run` that declares none. */
+    readonly resourceClass?: ResourceClass
     readonly run: StepRun<PayloadOf<Payload>['Type'], Success['Type'], Error['Type']>
   }
 ): DefinedStep<Name, PayloadOf<Payload>, Success, Error> => {
@@ -355,6 +359,7 @@ export const step = <
           scripted === undefined
             ? Effect.flatMap(Effect.service(reference), take => take(payload)).pipe(
                 Effect.provideService(StepScope, visit),
+                inResourceClass(options.resourceClass),
                 scopeActivities
               )
             : (yield* ScriptedToLose)

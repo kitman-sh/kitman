@@ -75,7 +75,7 @@ export const pauseIn = (tx: Transaction, runId: string, actor: RunActorRef, reas
       .returning()
 
     yield* recordControlEvent(tx, run, 'run.paused', actor, now, reason)
-    yield* endPmTurnsHeldByIn(tx, run.id)
+    yield* endPmTurnsHeldByIn(tx, run.id, 'The PM was paused')
 
     return paused ?? run
   })

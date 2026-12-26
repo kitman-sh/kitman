@@ -12,6 +12,7 @@ import {
   splitOff,
   step,
   taskCriteria,
+  taskSplit,
   testsNotRunReasons,
   writeBack
 } from '@kitman-sh/sdk/loop'
@@ -38,6 +39,7 @@ import {
   unsettledItems
 } from './change-request-body'
 import { currentCriteria, reanswered, sameCriteria } from './current-criteria'
+import { deliverable } from './deliverable'
 import { epicOf, ownDeliveryTarget } from './delivery'
 import { implemented, proofsOf, type Implemented } from './implemented'
 import { landed } from './landed'
@@ -47,7 +49,7 @@ import { rallied, type Unchanged } from './rallied'
 import { reproduced } from './reproduced'
 import review from './review'
 import type { ReviewedScope } from './reviewed-scope'
-import shepherd from './shepherd'
+import conductor from './conductor'
 import { BuildBlocked, standing } from './standing'
 import { SuggestedCheck } from './suggested-check'
 import { movedCriteria, splitOffTo, splitRefusals, TaskSplitEntry } from './task-split'
@@ -58,7 +60,7 @@ export class BuildTargetMissing extends Schema.TaggedError<BuildTargetMissing>()
   message: Schema.String
 }) {}
 
-/** Build cannot prove a gain: Hillclimb commits a benchmark first and measures each change against it. */
+/** Another Loop does this work: Hillclimb measures a gain, and Research answers a question that asks for no change. */
 export class BuildOutcomeRefused extends Schema.TaggedError<BuildOutcomeRefused>()('BuildOutcomeRefused', {
   message: Schema.String
 }) {}
@@ -223,6 +225,17 @@ const splitFiled = step('split-filed', {
     )
 })
 
+/** What Kitman filed for the Task since `known`, as a person approved a split at any Step: only criteria not yet moved. */
+const laterSplits = (known: readonly TaskSplitEntry[], now: readonly TaskSplitEntry[]) => {
+  const moved = movedCriteria(known)
+
+  return now.flatMap(entry => {
+    const criteria = entry.criteria.filter(criterion => !moved.has(criterion.trim()))
+
+    return criteria.length === 0 ? [] : [{ ...entry, criteria }]
+  })
+}
+
 /** Files each entry of the approved split. */
 const filedSplits = (
   entries: readonly { readonly criteria: readonly string[]; readonly body: string }[],
@@ -381,7 +394,8 @@ const gated = ({
     ...(scope === undefined ? undefined : { review: scope }),
     ...(before._tag === 'Reproduced' ? { reproducing: before.check.name } : undefined),
     ...(change.documented === undefined ? undefined : { documented: change.documented.map(check => check.name) }),
-    ...(change.rollback === undefined ? undefined : { rollback: change.rollback.name })
+    ...(change.rollback === undefined ? undefined : { rollback: change.rollback.name }),
+    ...(last.conclusion === undefined ? undefined : { conclusion: last.conclusion })
   })
 
   const stopped = stoppedAs[last._tag]
@@ -416,6 +430,8 @@ const gated = ({
   const unsettled = [
     ...new Set([
       ...reasons,
+      // The investigation gate settles on the conclusion alone, but this one ships with a change.
+      ...notRun,
       ...brokenChecks(last.head).map(check => failsOn('head', check, last.head.tree)),
       ...scopeItems,
       ...last.conflicts,
@@ -435,6 +451,7 @@ const gated = ({
 
   const body = changeRequestBody({
     summary: change.summary,
+    ...(last.conclusion === undefined ? undefined : { conclusion: last.conclusion }),
     head: last.head,
     claims,
     unsettled,
@@ -453,8 +470,8 @@ const gated = ({
 
   return {
     body,
-    // The last round's Review passed on the head that ships, so it is the independent approval Shepherd waits for.
-    // Without one, Shepherd waits for a person's.
+    // The last round's Review passed on the head that ships, so it is the independent approval Conductor waits for.
+    // Without one, Conductor waits for a person's.
     approves:
       unsettled.length === 0
         ? {
@@ -472,6 +489,7 @@ const gated = ({
       stopped,
       criteria,
       ...(afterMerge.length === 0 ? undefined : { afterMerge }),
+      ...(last.conclusion === undefined ? undefined : { conclusion: last.conclusion }),
       ...(notRun.length === 0 ? undefined : { notRun }),
       ...(findings.length === 0 ? undefined : { findings }),
       ...(last.outOfScope.length === 0 ? undefined : { outOfScopeFindings: last.outOfScope }),
@@ -563,12 +581,12 @@ const outputOf = (
 /**
  * Implements a Task or words, reviews and fixes until the rally stops, gates on the evidence for the head, and opens the
  * Run's ChangeRequest with the evidence, the claims and whatever it could not settle (ADR-0051). Nothing unsettled
- * reaches Shepherd. It writes the Run's milestones to its Task: started, ChangeRequest opened, and failed, or blocked
+ * reaches Conductor. It writes the Run's milestones to its Task: started, ChangeRequest opened, and failed, or blocked
  * instead of failed when it ends as `BuildBlocked`.
  */
 const build = defineLoop({
   id: 'build',
-  version: '4.4.0',
+  version: '4.9.0',
   title: 'Build',
   intent: 'task',
   reviewsScope: true,
@@ -578,7 +596,7 @@ const build = defineLoop({
   agents: { implementer: 'implementer', 'planned-implementer': 'planned-implementer' },
   checkout: 'write',
   offers: [
-    { id: 'shepherd', title: 'Shepherd it to merge', loop: 'shepherd', from: 'next' },
+    { id: 'conductor', title: 'Conductor it to merge', loop: 'conductor', from: 'next' },
     { id: 'review', title: 'Review again', loop: 'review', from: 'next' },
     { id: 'tidy', title: 'Tidy', loop: 'tidy' },
     { id: 'retry', title: 'Retry with a steer', loop: 'build' }
@@ -591,9 +609,10 @@ const build = defineLoop({
     'post_comment',
     'approve_change_request',
     'create_tasks',
-    'call'
+    'call',
+    'ask'
   ],
-  calls: (): readonly CalledLoop[] => [review, shepherd, build],
+  calls: (): readonly CalledLoop[] => [review, conductor, build],
   run: input =>
     Effect.gen(function* () {
       if (input.words === undefined && input.taskId === undefined)
@@ -605,21 +624,35 @@ const build = defineLoop({
             'Build cannot prove a performance gain; start Hillclimb, which commits a benchmark and keeps only the changes Kitman measures faster'
         })
 
+      // An open ChangeRequest already shows that the Task asks for a change.
+      if (input.outcome === 'investigation' && (yield* runContext).continuing === undefined) {
+        const asked = yield* deliverable({ words: input.words, domain: input.domain })
+
+        if (asked.deliverable === 'answer')
+          return yield* new BuildOutcomeRefused({
+            message: `Build lands a change to the repository, and this investigation asks only for an answer (${asked.reason}); start Research, which answers it in a reviewed report`
+          })
+      }
+
       yield* writeBack('write-back:started', { milestone: 'started' })
 
-      const { words, taskId, outcome } = input
+      const { words, taskId, outcome, domain } = input
       const answeredOn = (yield* taskCriteria('criteria:start')).acceptanceCriteria
 
       const { continuing, target } = yield* startingFrom(input)
       const cases = listedCases(input.taskOutOfScope)
-      const before = yield* reproduced({ words, outcome, continuing })
 
-      const offersSplit =
-        taskId !== undefined &&
-        continuing === undefined &&
-        before._tag !== 'Reproduced' &&
-        input.taskSplit?.length === 0 &&
-        (yield* toldOfSplits(taskId))
+      const before = yield* reproduced({
+        words,
+        outcome,
+        continuing,
+        ...(domain === undefined ? undefined : { domain })
+      })
+
+      // Kitman files a split when a person approves it, whichever Step asked; splitOff here finds what it filed.
+      const readsSplit = taskId !== undefined && input.taskSplit?.length === 0 && (yield* toldOfSplits(taskId))
+      const offersSplit = readsSplit && continuing === undefined
+      const filesSplits = taskId !== undefined && input.taskSplit !== undefined
 
       const earlierSplits = input.taskSplit ?? []
 
@@ -629,16 +662,21 @@ const build = defineLoop({
         words,
         taskId,
         outcome,
+        ...(domain === undefined ? undefined : { domain }),
         continuing,
         ...(cases.length === 0 ? undefined : { cases }),
         ...(before._tag === 'Reproduced' ? { reproducing: before.check } : undefined),
         ...(input.planReviewed === true ? { planReviewed: true } : undefined)
       })
 
-      const splits = [...earlierSplits, ...(offersSplit ? yield* filedSplits(change.split ?? [], outcome) : [])]
-      const moved = movedCriteria(splits)
+      let splits = [...earlierSplits, ...(readsSplit ? yield* filedSplits(change.split ?? [], outcome) : [])]
       const unsplit = new Set<string>()
-      const split: Split = { moved, unsplit, asked: new Set((input.taskSplitAsked ?? []).map(item => item.trim())) }
+
+      let split: Split = {
+        moved: movedCriteria(splits),
+        unsplit,
+        asked: new Set((input.taskSplitAsked ?? []).map(item => item.trim()))
+      }
 
       // Every criterion answered or named split that no Task took is answered not met, and only Review settles it.
       const splitAs = (given: readonly CriterionAnswer[]) => {
@@ -647,15 +685,17 @@ const build = defineLoop({
           ...given.flatMap(answer => (answer.status === 'split' ? [answer.criterion] : []))
         ]
 
-        for (const criterion of named) if (!moved.has(criterion.trim())) unsplit.add(criterion.trim())
+        for (const criterion of named) if (!split.moved.has(criterion.trim())) unsplit.add(criterion.trim())
 
         return splitAnswers(given, split)
       }
 
-      const splitOutput = splits.length === 0 ? undefined : { split: splits }
+      const splitOutput = () => (splits.length === 0 ? undefined : { split: splits })
       const firstAnswers = splitAs(change.criteria)
 
-      const proven = [...(before._tag === 'Reproduced' ? [before.check] : []), ...proofsOf(outcome, change)]
+      // The implementer re-binds the reproducing check when it renamed or moved the test.
+      const reproducing = before._tag === 'Reproduced' ? (change.reproducing ?? before.check) : undefined
+      const proven = [...(reproducing === undefined ? [] : [reproducing]), ...proofsOf(outcome, change)]
 
       const rallying = {
         fixer: 'implementer',
@@ -663,8 +703,22 @@ const build = defineLoop({
         outcome,
         suggested: change.checks ?? [],
         extra: proven.length === 0 ? undefined : proven,
+        ...(reproducing === undefined ? undefined : { reproducing }),
+        ...(change.conclusion === undefined ? undefined : { conclusion: change.conclusion }),
         deliveredBy: input.changeRequestId
       }
+
+      // A later rally runs the reproducing check, and has the conclusion reviewed, as the last one left them.
+      const rallyingFrom = ({ reproducing: bound, conclusion }: Rallied) => ({
+        ...rallying,
+        ...(conclusion === undefined ? undefined : { conclusion }),
+        ...(bound === undefined
+          ? undefined
+          : {
+              reproducing: bound,
+              extra: rallying.extra?.map(check => (check.name === bound.name ? bound : check))
+            })
+      })
 
       const judging = (answers: readonly CriterionAnswer[], on: readonly string[] | undefined) => ({
         unmetCriteria: answeredAs(answers, cases, 'not_met', split),
@@ -681,7 +735,8 @@ const build = defineLoop({
           summary: change.summary,
           claims: change.claims,
           criteria: firstAnswers,
-          ...splitOutput,
+          ...(change.conclusion === undefined ? undefined : { conclusion: change.conclusion }),
+          ...splitOutput(),
           revision: head.revision,
           tree: head.tree,
           ...(reverted ? { reverted: true } : undefined)
@@ -735,7 +790,7 @@ const build = defineLoop({
         if (reviewedNow) continue
 
         const again = yield* rallied({
-          ...rallying,
+          ...rallyingFrom(last),
           maxRounds: 1,
           claims,
           reviewed: last.head.revision,
@@ -750,6 +805,20 @@ const build = defineLoop({
         last = again
         rounds += again.round
         claims = again.claims
+      }
+
+      // A split a person approved after implement, at a fix Step say, moves its criteria too.
+      const later = filesSplits ? laterSplits(splits, (yield* taskSplit('split:filed')).taskSplit ?? []) : []
+
+      if (later.length > 0) {
+        const stated = answerClaims(answers, cases)
+
+        splits = [...splits, ...later]
+        split = { ...split, moved: movedCriteria(splits) }
+
+        for (const criterion of split.moved.keys()) unsplit.delete(criterion)
+        answers = splitAnswers(answers, split)
+        claims = [...claims.filter(claim => !stated.includes(claim)), ...answerClaims(answers, cases)]
       }
 
       const minors = minorsOf(last.settled, last.outOfScope)
@@ -787,7 +856,7 @@ const build = defineLoop({
 
       let built: Built = {
         ...gate.found,
-        ...splitOutput,
+        ...splitOutput(),
         ...(filed.followUp === undefined ? undefined : { followUp: filed.followUp }),
         ...(approval === undefined ? undefined : { approval })
       }
@@ -827,7 +896,7 @@ const build = defineLoop({
         }
       }
 
-      const shepherded = yield* landed({
+      const conducted = yield* landed({
         changeRequestId: changeRequest.id,
         notRun: built.notRun,
         taskId,
@@ -836,15 +905,15 @@ const build = defineLoop({
       })
 
       const showTasks =
-        shepherded.status === 'merged' && taskId !== undefined
-          ? yield* shown(changeRequest.url, built, shepherded.revision)
+        conducted.status === 'merged' && taskId !== undefined
+          ? yield* shown(changeRequest.url, built, conducted.revision)
           : []
 
       return {
         status: 'landed',
         output: {
           ...outputOf(input, changeRequest, built),
-          landed: shepherded,
+          landed: conducted,
           ...(showTasks.length === 0 ? undefined : { showTasks })
         }
       }

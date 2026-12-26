@@ -77,8 +77,8 @@
 }
 
 .kitman-triage-row.is-open {
+  border-radius: var(--kitman-radius-control);
   background: var(--kitman-primary-soft);
-  box-shadow: inset 2px 0 0 var(--kitman-primary);
 }
 
 .kitman-triage-row-link {
@@ -112,7 +112,6 @@
   flex-direction: column;
   gap: 0.5rem;
   padding: 0.75rem;
-  border: 1px solid var(--kitman-border);
   border-radius: var(--kitman-radius-surface);
   background: var(--kitman-muted);
 }
@@ -179,9 +178,8 @@
   gap: 0.625rem;
   align-items: flex-start;
   padding: 0.875rem;
-  border: 1px solid var(--kitman-border);
   border-radius: var(--kitman-radius-surface);
-  background: var(--kitman-surface);
+  background: var(--kitman-card);
 }
 
 .kitman-view-tile:hover {
@@ -194,9 +192,9 @@
   place-items: center;
   width: 2rem;
   height: 2rem;
-  border-radius: 0.5rem;
-  background: var(--kitman-primary-soft);
-  color: var(--kitman-primary);
+  border-radius: var(--kitman-radius-control);
+  background: var(--mint);
+  color: var(--ink);
 }
 
 .kitman-view-tile-link {
@@ -235,14 +233,16 @@
 
 .kitman-task-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1.125rem;
   align-content: start;
   min-width: 0;
 }
 
 .kitman-task-heading {
-  font-size: 1.375rem;
-  font-weight: 700;
+  font-family: var(--font-display);
+  font-size: 1.625rem;
+  font-weight: 800;
   letter-spacing: -0.015em;
   line-height: 1.25;
 }
@@ -261,18 +261,20 @@
 
 .kitman-task-run-current {
   padding: 0.75rem 0.875rem;
-  border: 1px solid color-mix(in oklch, var(--kitman-live) 35%, var(--kitman-border));
   border-radius: var(--kitman-radius-surface);
-  background: color-mix(in oklch, var(--kitman-live-soft) 55%, var(--kitman-surface));
+  background: color-mix(in oklab, var(--kitman-live-soft) 55%, var(--kitman-surface));
+}
+
+.kitman-task-run-current:has(> :first-child .kitman-status-needs-you) {
+  background: var(--kitman-attention-soft);
 }
 
 .kitman-task-side {
   display: grid;
   gap: 1rem;
   align-content: start;
-  border: 1px solid var(--kitman-border);
-  border-radius: 0.625rem;
-  background: var(--kitman-surface);
+  border-radius: var(--kitman-radius-surface);
+  background: var(--kitman-card);
 }
 
 .kitman-task-side > summary {
@@ -418,9 +420,8 @@
 
 .kitman-comment {
   display: grid;
-  border: 1px solid var(--kitman-border);
   border-radius: var(--kitman-radius-surface);
-  background: var(--kitman-surface);
+  background: var(--kitman-card);
 }
 
 .kitman-comment-head {
@@ -453,7 +454,7 @@
   padding: 0.5rem 0.75rem 0.5rem 1.5rem;
   border-top: 1px solid var(--kitman-border);
   border-radius: 0 0 var(--kitman-radius-surface) var(--kitman-radius-surface);
-  background: color-mix(in oklch, var(--kitman-muted) 50%, var(--kitman-surface));
+  background: color-mix(in oklab, var(--kitman-muted) 50%, var(--kitman-surface));
 }
 
 .kitman-replies > ol {
@@ -526,7 +527,7 @@
 
 .kitman-composer:focus-within {
   border-color: var(--kitman-primary);
-  box-shadow: 0 0 0 3px color-mix(in oklch, var(--kitman-primary) 18%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--kitman-primary) 18%, transparent);
 }
 
 .kitman-composer-bar {

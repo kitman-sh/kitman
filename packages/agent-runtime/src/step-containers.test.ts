@@ -523,4 +523,19 @@ describe.skipIf(!unixSocketsAllowed)('serveStepDocker', () => {
     // Non-container creates do not receive HostConfig.
     expect(run('/networks/create', { Name: 'net-1' })).toEqual({ Name: 'net-1', Labels: labels })
   })
+
+  it('caps buffered create bodies and answers 413 instead of buffering unboundedly or bypassing labels', () => {
+    const replies: Buffer[] = []
+
+    const labeller = labelDockerRequests({ 'kitman.step-attempt.a': '' }, reply => replies.push(reply), {
+      maxBufferedBytes: 128
+    })
+
+    const huge = JSON.stringify({ Image: 'alpine', Cmd: ['x'.repeat(256)] })
+    const request = `POST /containers/create HTTP/1.1\r\nHost: docker\r\nContent-Length: ${huge.length}\r\n\r\n${huge}`
+    const forwarded = labeller.push(Buffer.from(request))
+
+    expect(forwarded).toEqual([])
+    expect(Buffer.concat(replies).toString()).toContain('413 Payload Too Large')
+  })
 })

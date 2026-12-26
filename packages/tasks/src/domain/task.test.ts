@@ -576,3 +576,27 @@ describe('setting a parent', () => {
     )
   })
 })
+
+describe('task domain', () => {
+  test('sets domain on create, updates it on edit, and clears it with null', () => {
+    const [createdEvent] = Result.getOrThrow(decideTask(undefined, create({ domain: 'frontend' }), facts))
+    const task = created(createdEvent === undefined ? [] : [createdEvent])
+
+    expect(task.domain).toBe('frontend')
+
+    // No-op when setting same domain
+    expect(Result.getOrThrow(decideTask(task, new EditTask({ ...change, domain: 'frontend' }), facts))).toEqual([])
+
+    // Update domain
+    const [updatedEvent] = Result.getOrThrow(decideTask(task, new EditTask({ ...change, domain: 'backend' }), facts))
+
+    expect(updatedEvent).toMatchObject({ _tag: 'TaskEdited', domain: 'backend', task: { domain: 'backend' } })
+    const updated = created(updatedEvent === undefined ? [] : [updatedEvent])
+
+    // Clear domain with null
+    const [clearedEvent] = Result.getOrThrow(decideTask(updated, new EditTask({ ...change, domain: null }), facts))
+
+    expect(clearedEvent).toMatchObject({ _tag: 'TaskEdited', domain: null })
+    expect(clearedEvent?.task).not.toHaveProperty('domain')
+  })
+})

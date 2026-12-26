@@ -1,7 +1,6 @@
 import {
   ApplicationError,
   defaultRunFileLimits,
-  defaultStorageQuotaBytes,
   makeLocalObjectStorage,
   makeS3ObjectStorage,
   makeWorkspaceStorage,
@@ -69,7 +68,7 @@ function isLocalBaseUrl(value: string) {
   return URL.canParse(value) && ['localhost', '127.0.0.1', '[::1]', '::1'].includes(new URL(value).hostname)
 }
 
-/** The configured bucket; without one, a local directory when the API runs on localhost. */
+/** The configured bucket; without one, the configured directory, or one of its own when the API runs on localhost. */
 export const ObjectStorageLive = Layer.effect(
   ObjectStorage,
   Effect.gen(function* () {
@@ -86,7 +85,7 @@ export const ObjectStorageLive = Layer.effect(
         http: yield* HttpClient.HttpClient
       })
 
-    if (!isLocalBaseUrl(config.betterAuthUrl)) return unconfiguredObjectStorage
+    if (config.assetLocalDir === undefined && !isLocalBaseUrl(config.betterAuthUrl)) return unconfiguredObjectStorage
 
     return makeLocalObjectStorage(yield* FileSystem.FileSystem, yield* Path.Path, {
       baseUrl: config.betterAuthUrl,
@@ -98,14 +97,16 @@ export const ObjectStorageLive = Layer.effect(
 
 export const WorkspaceStorageLive = Layer.effect(
   WorkspaceStorage,
-  Effect.map(AppConfig, config => makeWorkspaceStorage(config.storageQuotaBytes ?? defaultStorageQuotaBytes))
+  Effect.map(AppConfig, config => makeWorkspaceStorage(config.storageQuotaBytes ?? null))
 )
 
 export const RunFileStoreAppLive = Layer.unwrap(
   Effect.map(AppConfig, config =>
     runFileStoreLayer({
       maxFileBytes: config.runFileMaxBytes ?? defaultRunFileLimits.maxFileBytes,
-      maxFilesPerRun: config.runFileMaxPerRun ?? defaultRunFileLimits.maxFilesPerRun
+      maxFilesPerRun: config.runFileMaxPerRun ?? defaultRunFileLimits.maxFilesPerRun,
+      ...(config.runFileSearch === undefined ? undefined : { search: config.runFileSearch }),
+      ...(config.runFileTestFailures === undefined ? undefined : { testFailures: config.runFileTestFailures })
     })
   )
 )

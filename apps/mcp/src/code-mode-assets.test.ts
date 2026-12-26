@@ -1,6 +1,7 @@
 import { describe, expect, it } from '@effect/vitest'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
@@ -90,7 +91,25 @@ describe('Code Mode asset resolution', () => {
       expect(first.commandsDir.startsWith(path.join(cacheHome, 'kitman'))).toBe(true)
       expect(yield* fs.readDirectory(first.commandsDir)).toEqual(['sh'])
       expect(yield* fs.exists(path.join(first.commandsDir, 'sh'))).toBe(true)
+      // Copied as a regular file, not a symlink into an ephemeral worktree.
+      expect(Exit.isFailure(yield* Effect.exit(fs.readLink(path.join(first.commandsDir, 'sh'))))).toBe(true)
       expect(second).toEqual(first)
+    }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
+  )
+
+  it.effect('sweeps dangling secure-exec-commands-* directories on resolution', () =>
+    Effect.gen(function* () {
+      const { fs, path, cacheHome } = yield* withCache()
+      const dangling = path.join(cacheHome, 'kitman', 'secure-exec-commands-deadbeef00000000')
+      yield* fs.makeDirectory(dangling, { recursive: true })
+      yield* fs.symlink('/nonexistent/worktree/sh', path.join(dangling, 'sh'))
+
+      const resolved = yield* resolveCodeModeAssets({ embeddedFiles: [], resolveFrom: import.meta.url }).pipe(
+        Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ XDG_CACHE_HOME: cacheHome })))
+      )
+
+      expect(yield* fs.exists(dangling)).toBe(false)
+      expect(yield* fs.exists(path.join(resolved.commandsDir, 'sh'))).toBe(true)
     }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
   )
 

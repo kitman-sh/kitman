@@ -1,14 +1,16 @@
+import { decodeJsonString } from '@kitman/core/json'
 import { jsonSchema } from '@kitman/core/schema'
 import { currentDate } from '@kitman/core/time'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
+import { webAddress, webOrigin } from '@kitman/core/web-address'
 import { agentAuth } from '@better-auth/agent-auth'
 import { oauthProvider, type OAuthOptions, type Scope } from '@better-auth/oauth-provider'
 import { createId, DisplayName, ImageUrl, KitmanAgentCapabilities, TimeZone } from '@kitman/core'
 import * as dbSchema from '@kitman/db'
 import { drizzleAdapter } from '@better-auth/drizzle-adapter/relations-v2'
 import { APIError, createAuthMiddleware, getSessionFromCtx, isAPIError } from 'better-auth/api'
-import { symmetricEncrypt } from 'better-auth/crypto'
+import { symmetricDecrypt, symmetricEncrypt } from 'better-auth/crypto'
 import { betterAuth } from 'better-auth/minimal'
 import { jwt, openAPI, organization } from 'better-auth/plugins'
 import { drizzle } from 'drizzle-orm/node-postgres'
@@ -19,9 +21,10 @@ import * as Layer from 'effect/Layer'
 import * as Redacted from 'effect/Redacted'
 import * as Schema from 'effect/Schema'
 import { Pool } from 'pg'
-import { AppConfig } from '../infra/config'
+import { AppConfig, ownOrigins } from '../infra/config'
 import { isUniqueConstraintError } from '../infra/db'
 import { isHttpError, toApiError } from '../http-error'
+import { onlyServedRoutes } from './auth-routes'
 
 type BetterAuthJsonSchema = {
   readonly [field: string]: JsonValue
@@ -79,10 +82,22 @@ const authRelations = defineRelations(
 )
 
 export function createBetterAuthDb(postgresUrl: string) {
-  const pool = new Pool({ connectionString: postgresUrl, application_name: 'kitman-api' })
+  const pool = new Pool({
+    connectionString: postgresUrl,
+    application_name: 'kitman-api',
+    max: 10,
+    options: '-c jit=off'
+  })
+
   // pg-pool drops an idle client whose connection dies (a Postgres restart or failover) and the next
   // query opens a fresh one; without a listener that 'error' event would crash the API process.
-  pool.on('error', () => {})
+  pool.on('error', error => {
+    Effect.runSync(
+      Effect.logError('auth.pg_pool_error').pipe(
+        Effect.annotateLogs({ error_type: error.name, error_message: error.message })
+      )
+    )
+  })
 
   return drizzle({ client: pool, relations: authRelations })
 }
@@ -105,6 +120,8 @@ type CreateAuthConfig = {
   readonly webAppUrl?: string
   /** Shares the session with the web's server rendering on a sibling host, e.g. `kitman.sh` for `api.kitman.sh`. */
   readonly cookieDomain?: string
+  /** Lets anyone make an account with an email address nobody checks; off when absent. */
+  readonly passwordSignUp?: boolean
   readonly onboarding?: SignInOnboardingSlot['Service']
   readonly erasure?: PersonErasureSlot['Service']
   readonly departure?: MemberDepartureSlot['Service']
@@ -210,7 +227,10 @@ export function createAgentAuthOnExecute(getExecutor: AgentToolExecutorGetter = 
   return (input: AgentAuthExecuteInput) => executeAgentAuthCapability(input, getExecutor())
 }
 
-const cliOAuthScopes = ['openid', 'profile', 'email', 'offline_access', 'kitman:cli']
+/** The scope that makes a token its person's login. */
+const cliOAuthLoginScope = 'kitman:cli'
+
+const cliOAuthScopes = ['openid', 'profile', 'email', 'offline_access', cliOAuthLoginScope]
 
 export function createCliOAuthClientValues(config: Pick<CliOAuthProviderConfig, 'cliOauthClientId'>) {
   return {
@@ -268,19 +288,34 @@ function ensureCliOAuthClient(db: BetterAuthDb, config: Pick<CliOAuthProviderCon
 // replays inside it. A replay after it still revokes the login.
 const refreshTokenReuseIntervalSeconds = 60
 
+const cliOAuthAccessTokenExpiresInSeconds = 28_800
+
 export function createCliOAuthProviderOptions(config: CliOAuthProviderConfig): OAuthOptions<Scope[]> {
+  const { clientId } = createCliOAuthClientValues(config)
+
   return {
-    loginPage: new URL('/login', config.webAppUrl ?? config.baseURL).toString(),
+    loginPage: webAddress(config.webAppUrl ?? config.baseURL, '/login'),
     consentPage: '/oauth/consent',
     scopes: cliOAuthScopes,
-    cachedTrustedClients: new Set([config.cliOauthClientId ?? 'kitman-cli']),
+    accessTokenExpiresIn: cliOAuthAccessTokenExpiresInSeconds,
+    cachedTrustedClients: new Set([clientId]),
+    // The CLI is the only client, and each boot writes it; nobody registers, reads or changes one.
+    clientPrivileges: () => false,
     refreshTokenReuseInterval: refreshTokenReuseIntervalSeconds,
-    customUserInfoClaims: ({ jwt, user }) => ({
-      kitman_client_id: jwt['client_id'] ?? jwt['azp'],
-      ...(RuntimeType.isString(user['timezone']) && user['timezone'].length > 0
-        ? { zoneinfo: user['timezone'] }
-        : undefined)
-    })
+    customUserInfoClaims: ({ jwt, scopes, user }) => {
+      const issuedTo = jwt['client_id'] ?? jwt['azp']
+
+      // Whoever user info names is signed in to all of Kitman, so it answers for a login of the CLI alone.
+      if (issuedTo !== clientId || !scopes.includes(cliOAuthLoginScope))
+        throw APIError.fromStatus('FORBIDDEN', { message: 'This token is not a Kitman CLI login' })
+
+      return {
+        kitman_client_id: issuedTo,
+        ...(RuntimeType.isString(user['timezone']) && user['timezone'].length > 0
+          ? { zoneinfo: user['timezone'] }
+          : undefined)
+      }
+    }
   }
 }
 
@@ -320,6 +355,9 @@ export function socialProvidersForConfig(config: CreateAuthConfig) {
   return github || gitlab ? { ...github, ...gitlab } : undefined
 }
 
+/** The API sets this on every request to Better Auth, over what the client sent, so its rate limits count each client apart. */
+export const ClientAddressHeader = 'x-kitman-client-address'
+
 export function createAuthOptions(config: CreateAuthConfig) {
   const socialProviders = socialProvidersForConfig(config)
 
@@ -337,6 +375,7 @@ export function createAuthOptions(config: CreateAuthConfig) {
         generateId: () => createId(),
         joins: true
       },
+      ipAddress: { ipAddressHeaders: [ClientAddressHeader] },
       ...(config.cookieDomain ? { crossSubDomainCookies: { enabled: true, domain: config.cookieDomain } } : undefined)
     },
     database: drizzleAdapter(config.db, {
@@ -344,8 +383,16 @@ export function createAuthOptions(config: CreateAuthConfig) {
       usePlural: true,
       schema: dbSchema
     }),
+    // An account that has a password can still sign in with it.
     emailAndPassword: {
       enabled: true
+    },
+    disabledPaths: config.passwordSignUp === true ? [] : ['/sign-up/email'],
+    session: {
+      cookieCache: {
+        enabled: true,
+        maxAge: 300
+      }
     },
     account: { encryptOAuthTokens: true },
     user: {
@@ -367,11 +414,13 @@ export function createAuthOptions(config: CreateAuthConfig) {
       }
     },
     hooks: {
-      before: createAuthMiddleware(ctx =>
-        Promise.resolve(
-          ctx.path === '/update-user' || ctx.path === '/sign-up/email' ? refuseInvalidProfile(ctx.body) : undefined
-        )
-      ),
+      before: createAuthMiddleware(ctx => {
+        if (ctx.path === '/update-user' || ctx.path === '/sign-up/email') refuseInvalidProfile(ctx.body)
+
+        if (ctx.path === '/organization/invite-member') refuseTeamInvitation(ctx.body)
+
+        return Promise.resolve()
+      }),
       after: createAuthMiddleware(ctx => {
         const removed = ctx.path === '/organization/leave' || ctx.path === '/organization/remove-member'
 
@@ -429,6 +478,12 @@ function refuseInvalidProfile<BodyType>(body: BodyType) {
 
   if (image !== undefined && image !== null && !(RuntimeType.isString(image) && isImageUrl(image)))
     throw APIError.fromStatus('BAD_REQUEST', { message: 'An avatar is the http or https address of an image' })
+}
+
+/** Kitman's own routes decide who joins a Team; a private one takes nobody its members did not invite. */
+function refuseTeamInvitation<BodyType>(body: BodyType) {
+  if (RuntimeType.isObject(body) && body !== null && RuntimeType.jsonProperty(body, 'teamId') !== undefined)
+    throw APIError.fromStatus('BAD_REQUEST', { message: 'An invitation is to a Workspace, not to a Team' })
 }
 
 type RemovedMember = { readonly userId: string; readonly organizationId: string }
@@ -559,13 +614,51 @@ function encryptStoredOAuthTokens(db: BetterAuthDb, auth: ReturnType<typeof crea
   })
 }
 
+/**
+ * Deletes the signing keys another secret encrypted. Better Auth signs with the newest key and fails on one it cannot
+ * open, so after `BETTER_AUTH_SECRET` changed no live token could be issued; without one it makes a new key.
+ */
+function dropUnreadableSigningKeys(db: BetterAuthDb, auth: ReturnType<typeof createAuth>) {
+  return Effect.gen(function* () {
+    const { secretConfig } = yield* Effect.promise(() => auth.$context)
+
+    const keys = yield* Effect.tryPromise({
+      try: () => db.select({ id: dbSchema.jwkss.id, privateKey: dbSchema.jwkss.privateKey }).from(dbSchema.jwkss),
+      catch: toApiError
+    })
+
+    const unreadable = yield* Effect.filter(keys, ({ privateKey }) =>
+      decodeJsonString(privateKey).pipe(
+        Effect.flatMap(data =>
+          Effect.tryPromise(() => symmetricDecrypt({ key: secretConfig, data: RuntimeType.isString(data) ? data : '' }))
+        ),
+        Effect.as(false),
+        Effect.orElseSucceed(() => true)
+      )
+    )
+
+    if (unreadable.length === 0) return
+
+    yield* Effect.tryPromise({
+      try: () =>
+        db.delete(dbSchema.jwkss).where(
+          inArray(
+            dbSchema.jwkss.id,
+            unreadable.map(key => key.id)
+          )
+        ),
+      catch: toApiError
+    })
+  })
+}
+
 function trustedOriginsForConfig(config: CreateAuthConfig) {
   const origins = new Set<string>()
 
   for (const origin of config.trustedOrigins ?? []) {
-    const trimmed = origin.trim()
+    const trusted = webOrigin(origin.trim())
 
-    if (trimmed.length > 0 && trimmed !== config.baseURL) origins.add(trimmed)
+    if (trusted.length > 0 && trusted !== webOrigin(config.baseURL)) origins.add(trusted)
   }
 
   return [...origins]
@@ -576,6 +669,7 @@ export function createAuth(config: CreateAuthConfig) {
     ...createAuthOptions(config),
     // Keep plugins inline so Better Auth infers plugin API and session extensions.
     plugins: [
+      onlyServedRoutes,
       organization({
         creatorRole: 'owner',
         // Its delete drops only the organization row; Kitman's own deletion erases the Workspace's data with it.
@@ -593,12 +687,6 @@ export function createAuth(config: CreateAuthConfig) {
     ]
   })
 }
-
-export const auth = createAuth({
-  db: createBetterAuthDb('postgres://kitman:kitman@localhost:5432/kitman'),
-  secret: 'kitman-cli-only-secret-not-for-runtime',
-  baseURL: 'http://localhost:3000'
-})
 
 export class BetterAuthService extends Context.Service<
   BetterAuthService,
@@ -624,7 +712,7 @@ const BetterAuthServiceLive = Layer.effect(
       db,
       secret: Redacted.value(config.betterAuthSecret),
       baseURL: config.betterAuthUrl,
-      trustedOrigins: [config.webAppUrl ?? config.betterAuthUrl, ...config.corsOrigins],
+      trustedOrigins: [...ownOrigins(config)],
       ...(config.githubClientId ? { githubClientId: config.githubClientId } : undefined),
       ...(config.githubClientSecret ? { githubClientSecret: Redacted.value(config.githubClientSecret) } : undefined),
       ...(config.gitlabClientId ? { gitlabClientId: config.gitlabClientId } : undefined),
@@ -633,12 +721,14 @@ const BetterAuthServiceLive = Layer.effect(
       ...(config.webAppUrl ? { webAppUrl: config.webAppUrl } : undefined),
       cliOauthClientId: config.cliOauthClientId,
       ...(config.authCookieDomain ? { cookieDomain: config.authCookieDomain } : undefined),
+      ...(config.passwordSignUp === undefined ? undefined : { passwordSignUp: config.passwordSignUp }),
       onboarding,
       erasure,
       departure
     })
 
     yield* encryptStoredOAuthTokens(db, auth)
+    yield* dropUnreadableSigningKeys(db, auth)
 
     return { auth }
   })

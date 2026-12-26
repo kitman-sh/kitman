@@ -12,35 +12,27 @@ const logTailBytes = 256 * 1024
 
 const loggedErrorsKept = 8
 
-/** A glog line, as `E1129 18:12:01.123456   74 server.go:282] …`, its level, local time and the message it records. */
-const glogLine = /^([IWEF])(\d{4} \d{2}:\d{2}:\d{2}\.\d+)\s+\d+ [^\]]+\] (.+)$/
+/** A glog line, as `E1129 18:12:01.123456   74 server.go:282] …`, and the level and message it records. */
+const glogLine = /^([IWEF])\d{4} \d{2}:\d{2}:\d{2}\.\d+\s+\d+ [^\]]+\] (.+)$/
 
-/** An error a Harness's log recorded, and when, as its `MMDD hh:mm:ss.ffffff` local time. */
-export interface LoggedError {
-  readonly said: string
-  readonly written: string
-}
+/** Benign startup/housekeeping log lines that do not explain why the Harness stopped. */
+const benignLogError = /skipping empty or temp file:|Failed to read conversations directory/i
 
 /** The distinct errors a glog-style log recorded, latest last, with any line naming an error ID. */
-export const loggedErrorEntries = (log: string): LoggedError[] => {
+export const loggedErrors = (log: string) => {
   const errors = log.split('\n').flatMap(line => {
-    const [, level, written, said] = glogLine.exec(line.trim()) ?? []
+    const [, level, said] = glogLine.exec(line.trim()) ?? []
 
-    return said !== undefined && written !== undefined && (level === 'E' || level === 'F' || /error ID:/i.test(said))
-      ? [{ said: said.trim(), written }]
+    if (said === undefined) return []
+    const trimmed = said.trim()
+
+    return (level === 'E' || level === 'F' || /error ID:/i.test(trimmed)) && !benignLogError.test(trimmed)
+      ? [trimmed]
       : []
   })
 
-  const latest = new Map(errors.map(error => [error.said, error]))
-
-  return errors
-    .toReversed()
-    .filter(error => latest.get(error.said) === error)
-    .slice(0, loggedErrorsKept)
-    .toReversed()
+  return [...new Set(errors.toReversed())].slice(0, loggedErrorsKept).toReversed()
 }
-
-export const loggedErrors = (log: string) => loggedErrorEntries(log).map(error => error.said)
 
 const pieceChars = 2_000
 
@@ -78,7 +70,7 @@ export const harnessLogErrors = (harness: string, home: string) =>
   Effect.gen(function* () {
     const directory = harnessLogs.get(harness)
 
-    if (directory === undefined) return Array.of<LoggedError>()
+    if (directory === undefined) return []
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
     const logs = path.join(home, directory)
@@ -97,9 +89,7 @@ export const harnessLogErrors = (harness: string, home: string) =>
     const from = Math.max(0, size - logTailBytes)
     const text = new TextDecoder().decode(yield* readSessionRange(place, from, logTailBytes))
 
-    return loggedErrorEntries(from === 0 ? text : text.slice(text.indexOf('\n') + 1))
+    return loggedErrors(from === 0 ? text : text.slice(text.indexOf('\n') + 1))
   }).pipe(
-    Effect.catch(error =>
-      Effect.as(Effect.logWarning('runner_harness_log_unread', error.message), Array.of<LoggedError>())
-    )
+    Effect.catch(error => Effect.as(Effect.logWarning('runner_harness_log_unread', error.message), Array.of<string>()))
   )

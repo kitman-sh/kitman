@@ -9,7 +9,7 @@ import {
 } from '@kitman/core'
 import { agentRoundName, agentRoundOf } from '@kitman/core/agent-round'
 import type { JsonValue } from '@kitman/core/runtime-type'
-import { questions, runJournalDeferreds, runs, stepAttempts, workUnits } from '@kitman/db'
+import { questions, runJournalDeferreds, runs, stepAttempts, workUnits, type ProgramStepLaunch } from '@kitman/db'
 import { and, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
@@ -70,6 +70,7 @@ export const insertAgentStepUnit = (
     readonly workspaceId: string
     readonly teamId: string | null
     readonly runId: string
+    readonly launchJson: Pick<ProgramStepLaunch, 'resourceClass'> | null
     readonly createdAt: Date
   },
   { fencingToken = null, wakeAt }: { readonly fencingToken?: string | null; readonly wakeAt?: Date | undefined } = {}
@@ -82,6 +83,7 @@ export const insertAgentStepUnit = (
       teamId: attempt.teamId,
       runId: attempt.runId,
       kind: 'agent_step',
+      resourceClass: attempt.launchJson?.resourceClass ?? 'io',
       fencingToken,
       ...(wakeAt === undefined ? undefined : { wakeAt }),
       rootRunCreatedAt: rootRunCreatedAt(attempt.runId),
@@ -110,7 +112,9 @@ export const offerResume = (tx: Transaction, runId: string, now: Date) =>
     const [active] = yield* tx
       .select()
       .from(workUnits)
-      .where(and(eq(workUnits.runId, runId), eq(workUnits.kind, 'orchestration'), eq(workUnits.status, 'active')))
+      .where(
+        and(eq(workUnits.runId, runId), sql`${workUnits.kind} = 'orchestration'`, sql`${workUnits.status} = 'active'`)
+      )
       .for('update')
       .limit(1)
 
@@ -168,7 +172,12 @@ export type AgentStepResult =
       /** What the Runner found the Run's write checkout changed. */
       readonly boundary?: BoundaryChange
     }
-  | { readonly status: 'failed' | 'canceled'; readonly reason: string }
+  | {
+      readonly status: 'failed' | 'canceled'
+      readonly reason: string
+      /** The error class the Runner failed the Step with, which tells why it failed without reading its reason. */
+      readonly code?: string
+    }
 
 /** The Run graph node a Step's journal name belongs to: each round of an agent Step's is its first's. */
 export const stepNode = (name: string) => {
@@ -236,7 +245,13 @@ export const settleAgentStep = (
       attempt.deferredName,
       result.status === 'completed'
         ? journalSuccess(result.output)
-        : journalFailure(JournalStepFailed.make({ step: attempt.stepKey, reason: result.reason })),
+        : journalFailure(
+            JournalStepFailed.make({
+              step: attempt.stepKey,
+              reason: result.reason,
+              ...(result.code === undefined ? undefined : { code: result.code })
+            })
+          ),
       now
     )
   })
@@ -275,7 +290,8 @@ export const settleChild = (tx: Transaction, child: typeof runs.$inferSelect, no
         JournalChildFailed.make({
           step: child.parentDeferredName.replace(/^call\//, ''),
           loop: child.loopId,
-          reason: child.failureSummary ?? `Child Run ${child.status}`
+          reason: child.failureSummary ?? `Child Run ${child.status}`,
+          runId: child.id
         })
       ),
       now

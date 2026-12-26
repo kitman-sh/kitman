@@ -3,11 +3,14 @@ import { guard, jsonSchema } from './schema'
 import type { JsonValue } from './runtime-type'
 import { describe, expect, test } from 'vitest'
 import {
+  findForbiddenRunnerCapabilitiesPath,
   mergeContainersOutsideSlice,
   runnerCapacitySlots,
   RunnerActivityList,
   runnerTakesAgentSteps,
   runnerUpdate,
+  servesRepository,
+  servesTeam,
   Runner,
   RunnerOwnership,
   RunnerTeamGrant,
@@ -68,7 +71,7 @@ function capabilities(overrides: Partial<RunnerCapabilitiesValue> = {}): RunnerC
     deliveryTools: [{ kind: 'gh', available: true, providerHosts: ['github.com'], authenticated: true }],
     bun: { available: true, version: '1.2.0' },
     secretProviderTypes: ['env', 'file'],
-    resourceLimits: { maxConcurrentRuns: 2, maxMemoryMb: 4096 },
+    resourceLimits: { ioConcurrency: 2, computeConcurrency: 1, maxMemoryMb: 4096 },
     ...overrides
   }
 }
@@ -291,7 +294,7 @@ describe('Runner core contracts', () => {
         status: 'active',
         healthStatus: 'healthy',
         drainState: 'accepting',
-        capacity: { maxConcurrentRuns: 1 },
+        capacity: { ioConcurrency: 1 },
         cacheHints: [],
         telemetry: { activeWorkUnits: 1 },
         lastHeartbeatAt: now.toISOString(),
@@ -318,7 +321,7 @@ describe('Runner core contracts', () => {
           status: 'active',
           healthStatus: 'degraded',
           drainState,
-          capacity: { maxConcurrentRuns: 1 },
+          capacity: { ioConcurrency: 1 },
           cacheHints: [],
           telemetry: { activeWorkUnits: 1 },
           lastHeartbeatAt: now.toISOString(),
@@ -389,6 +392,7 @@ describe('Runner core contracts', () => {
       'name',
       'ownership',
       'teamId',
+      'role',
       'capabilities',
       'labels'
     ])
@@ -398,8 +402,8 @@ describe('Runner core contracts', () => {
     expect(Object.keys(schemaProperties(RunnerHeartbeatInput))).toEqual([
       'version',
       'container',
-      'readsAutoSettings',
       'problems',
+      'runnerReplicaId',
       'capabilities',
       'labels',
       'environmentSettings',
@@ -827,7 +831,7 @@ describe('Runner core contracts', () => {
         status: 'active' as const,
         healthStatus: 'healthy' as const,
         drainState: 'accepting' as const,
-        capacity: { maxConcurrentRuns: 2 },
+        capacity: { ioConcurrency: 2 },
         cacheHints: [{ key: 'repo-binding:repo-1', sharing: 'replica' as const, warmed: true }],
         placement: { kind: 'kubernetes', label: 'kitman-runner-0', zone: 'eu-1' },
         telemetry: { activeWorkUnits: 1, cacheHitRate: 0.75 },
@@ -843,7 +847,7 @@ describe('Runner core contracts', () => {
         status: 'stopped' as const,
         healthStatus: 'degraded' as const,
         drainState: 'draining' as const,
-        capacity: { maxConcurrentRuns: 1 },
+        capacity: { ioConcurrency: 1 },
         cacheHints: [],
         telemetry: { activeWorkUnits: 1 },
         lastHeartbeatAt: '2026-06-01T11:55:00.000Z',
@@ -1004,6 +1008,35 @@ describe('Runner core contracts', () => {
       currentBlocker: 'work_unit_blocked',
       blockers: ['work_unit_blocked']
     })
+  })
+})
+
+describe('servesTeam', () => {
+  test.each<[string, RunnerValue['ownership'], readonly string[], boolean]>([
+    ['its own Team', { kind: 'team', teamId: 'team-1' }, [], true],
+    ['not another Team', { kind: 'team', teamId: 'team-2' }, [], false],
+    ['every Team of its Workspace', { kind: 'workspace', teamAccess: 'all' }, [], true],
+    ['a Team granted to it', { kind: 'workspace', teamAccess: 'selected' }, ['team-1'], true],
+    ['not a Team it was never granted', { kind: 'personal', ownerUserId: 'user-1', teamAccess: 'selected' }, [], false]
+  ])('a Runner serves %s', (_name, ownership, teamGrantIds, serves) => {
+    expect(servesTeam({ ownership, teamGrantIds }, 'team-1')).toBe(serves)
+  })
+})
+
+describe('servesRepository', () => {
+  const shared = { kind: 'workspace', teamAccess: 'selected' } as const
+  const personal = { kind: 'personal', ownerUserId: 'user-1', teamAccess: 'selected' } as const
+
+  test.each<[string, RunnerValue['ownership'], readonly string[], string | undefined, boolean]>([
+    ["its Team's", { kind: 'team', teamId: 'team-1' }, [], 'team-1', true],
+    ["not another Team's", shared, ['team-2'], 'team-1', false],
+    ["the Workspace's own, as a Team's Runner", { kind: 'team', teamId: 'team-1' }, [], undefined, true],
+    ["the Workspace's own, for every Team", { kind: 'workspace', teamAccess: 'all' }, [], undefined, true],
+    ["the Workspace's own, for a Team granted to it", shared, ['team-1'], undefined, true],
+    ["not the Workspace's own while it serves no Team", shared, [], undefined, false],
+    ["the Workspace's own, for its owner's Runs in no Team", personal, [], undefined, true]
+  ])('a Runner works in %s', (_name, ownership, teamGrantIds, teamId, serves) => {
+    expect(servesRepository({ ownership, teamGrantIds }, teamId)).toBe(serves)
   })
 })
 
@@ -1185,4 +1218,16 @@ describe('mergeContainersOutsideSlice', () => {
     expect(merged).toHaveLength(70)
     expect(merged[0]?.replicaId).toBe('r0')
   })
+})
+
+test('a Runner may report the deploys its machine accepts, and still no local path elsewhere', () => {
+  const capabilities = {
+    ...defaultRunnerCapabilities(),
+    acceptedDeploys: [{ host: 'github.com', path: 'acme/task-scheduler', target: 'production' }]
+  }
+
+  expect(findForbiddenRunnerCapabilitiesPath(capabilities)).toBeUndefined()
+  expect(findForbiddenRunnerCapabilitiesPath({ ...capabilities, harnesses: ['/home/someone/.codex'] })).toBe(
+    'harnesses.0'
+  )
 })

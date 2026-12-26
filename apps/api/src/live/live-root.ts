@@ -169,7 +169,7 @@ const SessionEndInputValidator = guard(SessionEndSchema)
 // keeping this access in one bounded adapter makes upgrades fail closed instead of spreading it across live RPCs.
 const BetterAuthPrivateSessionAdapterVersion = '1.7.18'
 
-const LiveSubscriptionWatchdogIntervalMs = 5_000
+export const LiveSubscriptionWatchdogIntervalMs = 30_000
 
 export class KitmanLiveSession {
   readonly clientInstanceId?: string

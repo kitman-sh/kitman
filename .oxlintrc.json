@@ -71,6 +71,105 @@
           "it.live.each"
         ]
       }
+    ],
+    "no-restricted-imports": [
+      "error",
+      {
+        "paths": [
+          {
+            "name": "node:zlib",
+            "message": "Compress through the Compression service in @kitman/core/compression."
+          },
+          {
+            "name": "zlib",
+            "message": "Compress through the Compression service in @kitman/core/compression."
+          }
+        ]
+      }
+    ],
+    "no-restricted-globals": [
+      "error",
+      {
+        "name": "CompressionStream",
+        "message": "Compress through the Compression service in @kitman/core/compression."
+      },
+      {
+        "name": "DecompressionStream",
+        "message": "Compress through the Compression service in @kitman/core/compression."
+      }
+    ],
+    "no-restricted-properties": [
+      "error",
+      {
+        "object": "Bun",
+        "property": "gzipSync",
+        "message": "Compress through the Compression service in @kitman/core/compression."
+      },
+      {
+        "object": "Bun",
+        "property": "gunzipSync",
+        "message": "Compress through the Compression service in @kitman/core/compression."
+      },
+      {
+        "object": "Bun",
+        "property": "deflateSync",
+        "message": "Compress through the Compression service in @kitman/core/compression."
+      },
+      {
+        "object": "Bun",
+        "property": "inflateSync",
+        "message": "Compress through the Compression service in @kitman/core/compression."
+      },
+      {
+        "object": "Bun",
+        "property": "zstdCompress",
+        "message": "Compress through the Compression service in @kitman/core/compression."
+      },
+      {
+        "object": "Bun",
+        "property": "zstdCompressSync",
+        "message": "Compress through the Compression service in @kitman/core/compression."
+      },
+      {
+        "object": "Bun",
+        "property": "zstdDecompress",
+        "message": "Compress through the Compression service in @kitman/core/compression."
+      },
+      {
+        "object": "Bun",
+        "property": "zstdDecompressSync",
+        "message": "Compress through the Compression service in @kitman/core/compression."
+      },
+      {
+        "object": "globalThis",
+        "property": "CompressionStream",
+        "message": "Compress through the Compression service in @kitman/core/compression."
+      },
+      {
+        "object": "globalThis",
+        "property": "DecompressionStream",
+        "message": "Compress through the Compression service in @kitman/core/compression."
+      },
+      {
+        "object": "self",
+        "property": "CompressionStream",
+        "message": "Compress through the Compression service in @kitman/core/compression."
+      },
+      {
+        "object": "self",
+        "property": "DecompressionStream",
+        "message": "Compress through the Compression service in @kitman/core/compression."
+      },
+      {
+        "object": "window",
+        "property": "CompressionStream",
+        "message": "Compress through the Compression service in @kitman/core/compression."
+      },
+      {
+        "object": "window",
+        "property": "DecompressionStream",
+        "message": "Compress through the Compression service in @kitman/core/compression."
+      }
     ]
   },
   "ignorePatterns": [
@@ -159,6 +258,16 @@
                 ],
                 "message": "The control plane never imports or evaluates a Loop module; it reads manifests only (ADR-0050)."
               }
+            ],
+            "paths": [
+              {
+                "name": "node:zlib",
+                "message": "Compress through the Compression service in @kitman/core/compression."
+              },
+              {
+                "name": "zlib",
+                "message": "Compress through the Compression service in @kitman/core/compression."
+              }
             ]
           }
         ]
@@ -168,6 +277,14 @@
       "files": ["packages/sdk/src/program/engine.ts", "packages/sdk/fixtures/packages/**"],
       "rules": {
         "effecttsgo/any-unknown-in-error-context": "off"
+      }
+    },
+    {
+      "files": ["packages/core/src/compression.ts"],
+      "rules": {
+        "no-restricted-imports": "off",
+        "no-restricted-globals": "off",
+        "no-restricted-properties": "off"
       }
     }
   ]

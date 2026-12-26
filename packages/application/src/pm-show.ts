@@ -1,10 +1,11 @@
 import { tokenTotal, type TokenTotal } from '@kitman/core'
 import { decodeJsonStringSync } from '@kitman/core/json'
+import * as RuntimeType from '@kitman/core/runtime-type'
 import {
   deploys,
-  events,
   missions,
   pmRuns,
+  questions,
   releases,
   repoBindings,
   runJournalActivities,
@@ -23,12 +24,16 @@ import {
   type TeamReaderValue
 } from '@kitman/db/team-reader'
 import { ActionEntry } from '@kitman-sh/sdk/loop'
-import { and, desc, eq, inArray, isNotNull, isNull, like, or, sql, type SQL } from 'drizzle-orm'
+import { and, desc, eq, getTableName, inArray, isNotNull, isNull, like, notLike, or, sql, type SQL } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
+import { missionOfRun } from './mission-of-run'
 import type { Transaction } from './program-journal'
 import type { PmSubject } from './pm'
+import { latestLoopOf, moveHeldBackIn, onDevVersion } from './program-run/pm-loop-upgrade'
+import { unsettledStatuses } from './program-run/shared'
 
 /** The Loop each PM Child Run runs. */
 const pmMissionLoop = 'pm-mission'
@@ -47,11 +52,47 @@ export type PmSpend = {
   readonly perTask: (TokenTotal & { readonly incomplete: boolean }) | 'none yet'
 }
 
+/** Questions the subject's PM Runs asked or handed on to a person, and how their addressees rated them. */
+export type PmInterruptions = {
+  readonly asked: number
+  readonly rated: number
+  /** Rated as the addressee's to decide. */
+  readonly mine: number
+}
+
+/** A Run of the PM on now, with the Loop version it runs. */
+export type PmRunVersion = {
+  readonly runId: string
+  readonly loop: string
+  /** The Mission a Child Run drives. */
+  readonly missionId?: string
+  readonly version?: string
+  /** The version its Loop resolves to now. */
+  readonly latestVersion?: string
+  /** It runs another version than its Loop resolves to now; it moves to it at its next turn unless `heldBack`. */
+  readonly behind: boolean
+  /** Why a Run behind does not move at its next turn. */
+  readonly heldBack?: string
+}
+
+/** A Question whose PM turn passed its limit unanswered, went to people; its age is how long the turn waited. */
+export type PmLapsedTurn = {
+  readonly questionId: string
+  readonly runId: string
+  readonly askedAt: string
+  readonly lapsedAt: string
+  readonly ageSeconds: number
+}
+
 export type PmShow = {
   readonly state: PmState
   readonly runId: string | null
+  /** The PM Run and its Child Runs driving Missions the reader can see, while a PM is on. */
+  readonly runs: readonly PmRunVersion[]
   readonly actions: { readonly items: readonly PmAction[]; readonly nextCursor?: string }
+  readonly lapsedTurns: readonly PmLapsedTurn[]
   readonly spend: PmSpend
+  readonly interruptions: PmInterruptions
 }
 
 export type PmShowRequest = {
@@ -62,6 +103,8 @@ export type PmShowRequest = {
 }
 
 const defaultLimit = 50
+
+const lapsedTurnLimit = 50
 
 const zero: TokenTotal = { input: '0', output: '0', cached: '0' }
 
@@ -98,6 +141,10 @@ const hiddenRecordOf = (alias: string, reader: TeamReaderValue) =>
  */
 const namesHiddenWork = (ids: SQL, reader: TeamReaderValue) =>
   sql`(EXISTS (SELECT 1 FROM ${tasks} AS hidden_task WHERE hidden_task.id = ANY(${ids}) AND (${readableTeam(sql.raw('hidden_task.team_id'), reader)}) IS NOT TRUE) OR EXISTS (SELECT 1 FROM ${releases} AS hidden_release WHERE hidden_release.id = ANY(${ids}) AND ${hiddenRecordOf('hidden_release', reader)}) OR EXISTS (SELECT 1 FROM ${deploys} AS hidden_deploy WHERE hidden_deploy.id = ANY(${ids}) AND ${hiddenRecordOf('hidden_deploy', reader)}) OR EXISTS (WITH RECURSIVE covered(id) AS (SELECT named_run.id FROM ${runs} AS named_run WHERE named_run.id = ANY(${ids}) UNION SELECT named_release.run_id FROM ${releases} AS named_release WHERE named_release.id = ANY(${ids}) AND named_release.run_id IS NOT NULL UNION SELECT named_deploy.run_id FROM ${deploys} AS named_deploy WHERE named_deploy.id = ANY(${ids}) AND named_deploy.run_id IS NOT NULL UNION SELECT started.id FROM ${runs} AS started JOIN ${runs} AS starter ON starter.id = started.parent_run_id JOIN covered ON covered.id = starter.id WHERE starter.role = 'release' OR starter.loop_id IN ('release', 'release-set')) SELECT 1 FROM covered JOIN ${runs} AS hidden_run ON hidden_run.id = covered.id WHERE (${readableRunAs('hidden_run', reader)}) IS NOT TRUE OR EXISTS (SELECT 1 FROM ${repoBindings} AS run_repository WHERE run_repository.id IN (SELECT jsonb_path_query(hidden_run.input_json, 'lax $.repoBindingId') #>> '{}' UNION SELECT jsonb_path_query(hidden_run.input_json, 'lax $.repositories[*].repoBindingId') #>> '{}' UNION SELECT jsonb_path_query(hidden_run.context_json, 'lax $.repository.repoBinding.id') #>> '{}') AND ${unreadableRepository('run_repository', reader)}) OR EXISTS (SELECT 1 FROM ${releases} AS run_release WHERE run_release.run_id = hidden_run.id AND ${hiddenRecordOf('run_release', reader)}) OR EXISTS (SELECT 1 FROM ${deploys} AS run_deploy WHERE run_deploy.run_id = hidden_run.id AND ${hiddenRecordOf('run_deploy', reader)})))`
+
+/** Holds when any of `ids` is a repository the reader may not see. */
+const namesHiddenRepository = (ids: SQL, reader: TeamReaderValue) =>
+  sql`EXISTS (SELECT 1 FROM ${repoBindings} AS hidden_repository WHERE hidden_repository.id = ANY(${ids}) AND ${unreadableRepository('hidden_repository', reader)})`
 
 const isJournaledAction = Schema.is(Schema.TaggedStruct('Success', { value: ActionEntry }))
 
@@ -140,6 +187,76 @@ const subjectOf = (tx: Transaction, workspaceId: string, subject: PmSubject) =>
           ? eq(pmRuns.missionId, subject.id)
           : or(eq(pmRuns.missionId, subject.id), eq(pmRuns.visionId, mission.visionId))
     }
+  })
+
+const interruptionRun = alias(runs, 'interrupting_run')
+
+/**
+ * The PM interruptions the subject's own PM Runs and their Child Runs asked or handed on, and, for a Mission, those of
+ * the pm-mission Child Runs that drove it. Attributed by the Run that made each, so a restarted PM or a Mission that
+ * moved on keeps them where they were made. Counted only in Runs the reader can read, about Missions they can see.
+ */
+const interruptionsIn = (
+  tx: Transaction,
+  input: {
+    readonly workspaceId: string
+    readonly subject: PmSubject
+    readonly own: readonly string[]
+    readonly drivers: readonly string[]
+  }
+) =>
+  Effect.gen(function* () {
+    const reader = yield* TeamReader
+    const { workspaceId, subject, own, drivers } = input
+
+    const children =
+      own.length === 0 && drivers.length === 0
+        ? []
+        : yield* tx
+            .select({ id: runs.id })
+            .from(runs)
+            .where(
+              or(
+                own.length === 0 ? undefined : inArray(runs.parentRunId, [...own]),
+                subject.kind === 'mission' && drivers.length > 0
+                  ? and(
+                      inArray(runs.parentRunId, [...drivers]),
+                      eq(runs.loopId, pmMissionLoop),
+                      sql`${runs.inputJson}->>'missionId' = ${subject.id}`
+                    )
+                  : undefined
+              )
+            )
+
+    const attributed = [...own, ...children.map(row => row.id)]
+
+    if (attributed.length === 0) return { asked: 0, rated: 0, mine: 0 } satisfies PmInterruptions
+
+    const aboutMission = sql`coalesce(${questions.pmMissionId}, ${interruptionRun.inputJson}->>'missionId', ${missionOfRun(questions.runId)})`
+
+    const [counts] = yield* tx
+      .select({
+        asked: sql<number>`count(*)::int`,
+        rated: sql<number>`count(${questions.pmRatedMine})::int`,
+        mine: sql<number>`(count(*) FILTER (WHERE ${questions.pmRatedMine}))::int`
+      })
+      .from(questions)
+      .innerJoin(runs, eq(runs.id, questions.runId))
+      .leftJoin(
+        interruptionRun,
+        eq(interruptionRun.id, sql`coalesce(${questions.handedOnByRunId}, ${questions.askedByRunId})`)
+      )
+      .where(
+        and(
+          eq(questions.workspaceId, workspaceId),
+          isNotNull(questions.pmKind),
+          or(inArray(questions.askedByRunId, attributed), inArray(questions.handedOnByRunId, attributed)),
+          readableRunAs(getTableName(runs), reader),
+          readableMission(aboutMission, reader)
+        )
+      )
+
+    return { asked: counts?.asked ?? 0, rated: counts?.rated ?? 0, mine: counts?.mine ?? 0 } satisfies PmInterruptions
   })
 
 /**
@@ -255,13 +372,15 @@ export const showPmIn = (tx: Transaction, request: PmShowRequest) =>
     const subjectId = sql`${entry}->'subject'->>'id'`
     // A reason names a Run, Task or Release by its id, as one of its words, whatever punctuation surrounds it.
     const subjectAndNamed = sql`array_append(regexp_split_to_array(${entry}->>'reason', '[^[:alnum:]_-]+'), ${subjectId})`
-    const observedSequence = sql`CASE WHEN ${runJournalActivities.name} ~ '^action/event:[0-9]+$' THEN substring(${runJournalActivities.name} from 14)::bigint END`
+
+    // A Land that was not started names its repository only in its Step's name.
+    const actionNamed = sql`(${subjectAndNamed} || regexp_split_to_array(${runJournalActivities.name}, '[^[:alnum:]_-]+'))`
 
     // A Child Run reads as its Delivery Owner, so it journals about work of private Teams this reader may not be in.
     const aboutReadableWork =
       reader === undefined
         ? undefined
-        : sql`NOT ${namesHiddenWork(subjectAndNamed, reader)} AND NOT (${entry}->>'kind' = 'gate_not_started' AND ${subjectType} = 'mission' AND EXISTS (SELECT 1 FROM ${missions} AS gated JOIN ${tasks} AS gate_task ON gate_task.id = gated.gate_task_id WHERE gated.id = ${subjectId} AND (${readableTeam(sql.raw('gate_task.team_id'), reader)}) IS NOT TRUE)) AND NOT EXISTS (SELECT 1 FROM ${events} AS observed WHERE observed.workspace_id = ${workspaceId} AND observed.sequence = ${observedSequence} AND ((${readableTeam(sql.raw('observed.team_id'), reader)}) IS NOT TRUE OR ${namesHiddenWork(sql`ARRAY(SELECT carried #>> '{}' FROM jsonb_path_query(observed.payload_json, 'lax $.**') AS carried WHERE jsonb_typeof(carried) = 'string')`, reader)}))`
+        : sql`NOT ${namesHiddenWork(subjectAndNamed, reader)} AND NOT ${namesHiddenRepository(actionNamed, reader)} AND NOT (${entry}->>'kind' = 'gate_not_started' AND ${subjectType} = 'mission' AND EXISTS (SELECT 1 FROM ${missions} AS gated JOIN ${tasks} AS gate_task ON gate_task.id = gated.gate_task_id WHERE gated.id = ${subjectId} AND (${readableTeam(sql.raw('gate_task.team_id'), reader)}) IS NOT TRUE))`
 
     const journaled =
       counted.length === 0
@@ -279,6 +398,8 @@ export const showPmIn = (tx: Transaction, request: PmShowRequest) =>
               and(
                 inArray(runJournalActivities.runId, counted),
                 like(runJournalActivities.name, 'action/%'),
+                // Older pm-mission bundles journaled each Event they read as `action/event:<sequence>`; no PM action.
+                notLike(runJournalActivities.name, 'action/event:%'),
                 // Entries of a version this reader does not know are skipped.
                 sql`${runJournalActivities.exitJson}->>'_tag' = 'Success'`,
                 sql`${entry}->>'v' = '1'`,
@@ -302,6 +423,13 @@ export const showPmIn = (tx: Transaction, request: PmShowRequest) =>
 
     const actions = page.flatMap(row => (isJournaledAction(row.exit) ? [{ ...row.exit.value, runId: row.runId }] : []))
 
+    const interruptions = yield* interruptionsIn(tx, {
+      workspaceId,
+      subject,
+      own: recorded.filter(row => row.own).map(row => row.runId),
+      drivers: driverIds
+    })
+
     const [current] =
       found.pmRunId === null
         ? []
@@ -309,13 +437,109 @@ export const showPmIn = (tx: Transaction, request: PmShowRequest) =>
 
     const state: PmState = found.pmRunId === null ? 'off' : current?.pausedAt != null ? 'paused' : 'running'
 
+    const live =
+      found.pmRunId === null
+        ? []
+        : yield* tx
+            .select()
+            .from(runs)
+            .where(
+              or(
+                eq(runs.id, found.pmRunId),
+                missionIds.length === 0
+                  ? sql`false`
+                  : and(
+                      eq(runs.parentRunId, found.pmRunId),
+                      eq(runs.loopId, pmMissionLoop),
+                      inArray(runs.status, [...unsettledStatuses]),
+                      inArray(sql<string>`${runs.inputJson}->>'missionId'`, missionIds)
+                    )
+              )
+            )
+            .orderBy(runs.createdAt, runs.id)
+
+    const versions = yield* Effect.forEach(
+      live.toSorted((left, right) => Number(right.id === found.pmRunId) - Number(left.id === found.pmRunId)),
+      run =>
+        Effect.gen(function* () {
+          const latest = yield* latestLoopOf(tx, run)
+
+          const latestVersion =
+            latest !== undefined && RuntimeType.isJsonObject(latest.entry.manifest)
+              ? latest.entry.manifest.version
+              : undefined
+
+          const missionId =
+            run.id !== found.pmRunId && RuntimeType.isJsonObject(run.inputJson) ? run.inputJson.missionId : undefined
+
+          const behind =
+            latest !== undefined &&
+            latest.entry.digest !== run.kitBundleDigest &&
+            !(yield* onDevVersion(tx, run.kitVersionId))
+
+          const heldBack = behind && latest !== undefined ? yield* moveHeldBackIn(tx, run, latest.entry) : undefined
+
+          const shown: PmRunVersion = {
+            runId: run.id,
+            loop: run.loopId,
+            ...(RuntimeType.isString(missionId) ? { missionId } : undefined),
+            ...(run.loopVersion === null ? undefined : { version: run.loopVersion }),
+            ...(RuntimeType.isString(latestVersion) ? { latestVersion } : undefined),
+            behind,
+            ...(heldBack === undefined ? undefined : { heldBack })
+          }
+
+          return shown
+        })
+    )
+
+    const lapsed =
+      children.length === 0
+        ? []
+        : yield* tx
+            .select({
+              questionId: questions.id,
+              runId: questions.runId,
+              askedAt: questions.createdAt,
+              lapsedAt: questions.pmTurnLapsedAt
+            })
+            .from(questions)
+            .innerJoin(runs, eq(runs.id, questions.runId))
+            .where(
+              and(
+                inArray(
+                  questions.pmTurnRunId,
+                  children.map(row => row.id)
+                ),
+                isNotNull(questions.pmTurnLapsedAt),
+                reader === undefined ? undefined : readableRunAs('runs', reader)
+              )
+            )
+            .orderBy(desc(questions.pmTurnLapsedAt), desc(questions.id))
+            .limit(lapsedTurnLimit)
+
+    const lapsedTurns = lapsed.flatMap(({ lapsedAt, askedAt, ...turn }) =>
+      lapsedAt === null
+        ? []
+        : [
+            {
+              ...turn,
+              askedAt: askedAt.toISOString(),
+              lapsedAt: lapsedAt.toISOString(),
+              ageSeconds: Math.round((lapsedAt.getTime() - askedAt.getTime()) / 1000)
+            }
+          ]
+    )
+
     return {
       state,
       runId: found.pmRunId,
+      runs: versions,
       actions: {
         items: actions,
         ...(last === undefined ? undefined : { nextCursor: encodeCursor(last) })
       },
+      lapsedTurns,
       spend: {
         tokens,
         unreportedAttempts,
@@ -329,6 +553,7 @@ export const showPmIn = (tx: Transaction, request: PmShowRequest) =>
                 cached: (BigInt(tokens.cached) / BigInt(releasedTasks)).toString(),
                 incomplete: unreportedAttempts > 0
               }
-      }
+      },
+      interruptions
     } satisfies PmShow
   })

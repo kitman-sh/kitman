@@ -1,0 +1,2 @@
+ALTER TABLE "work_units" ADD COLUMN "overdue_since" timestamp;--> statement-breakpoint
+CREATE INDEX "work_units_overdue_idx" ON "work_units" ("workspace_id","overdue_since") WHERE "status" = 'active' AND "overdue_since" IS NOT NULL;

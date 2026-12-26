@@ -1,4 +1,4 @@
-import type { RunDisplayState, RunGraphNode, SkippedChoice } from '@kitman/core'
+import type { RunDisplayState, RunGraphNode, SkippedChoice, StepRoutingProvenance } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { skippedReasonWords } from '@kitman/core/step-fallback'
 import { formatKitmanDate } from '~~/shared/types/date-format'
@@ -67,6 +67,50 @@ export const skippedChoiceLines = (
   )
 }
 
+export type StepAttemptRoutingCandidate = {
+  readonly id: string
+  readonly routing?: StepRoutingProvenance | undefined
+  readonly launchJson?: { readonly routing?: StepRoutingProvenance | undefined } | null | undefined
+}
+
+/** The routing provenance recorded for the attempt when dynamic routing chose its launch. */
+export const routingProvenanceView = (
+  attempts: ReadView<{ readonly items: readonly StepAttemptRoutingCandidate[] }>,
+  attemptId: string | undefined
+): StepRoutingProvenance | undefined => {
+  if (attempts.state === 'loading' || attempts.state === 'failed') return undefined
+
+  const found = attempts.value.items.find(candidate => candidate.id === attemptId)
+
+  return found?.routing ?? found?.launchJson?.routing
+}
+
+export type RoutingProvenanceBadge = {
+  readonly label: string
+  readonly color: 'neutral' | 'info'
+  readonly title?: string
+}
+
+/** Subtle provenance badges for a StepAttempt that carries routing metadata. */
+export const routingProvenanceBadges = (provenance: StepRoutingProvenance): readonly RoutingProvenanceBadge[] => [
+  { label: `Role: ${provenance.role}`, color: 'neutral' },
+  {
+    label: `Domain: ${provenance.domain}`,
+    color: 'neutral',
+    title: `Domain source: ${provenance.domainSource}`
+  },
+  { label: `Posture: ${provenance.posture}`, color: 'neutral' },
+  { label: `Source: ${provenance.source}`, color: 'neutral' },
+  ...(provenance.crossVendorAvoided === undefined
+    ? []
+    : [
+        {
+          label: `Cross-vendor (avoided ${provenance.crossVendorAvoided})`,
+          color: 'info' as const
+        }
+      ])
+]
+
 /** The attempt the Step view opens on: the failed one when the Run failed, else the newest. */
 export const firstAttempt = (attempts: readonly StepAttemptSummary[], runState: RunDisplayState) =>
   (runState === 'failed' ? attempts.findLast(attempt => attempt.status === 'failed') : undefined) ?? attempts.at(-1)
@@ -80,7 +124,7 @@ export const liveStep = (columns: readonly (readonly RunGraphNode[])[]) => {
 
 const kindLines: Record<RunGraphNode['kind'], string> = {
   agent: 'Agent Step',
-  check: 'Check: runs the repository’s approved verifications',
+  check: 'Check: runs the repository’s checks',
   question: 'Question for a person',
   child: 'Child Run',
   wait: 'Wait for a time or an event',

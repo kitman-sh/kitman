@@ -9,7 +9,11 @@ type GrantableWrite = {
   readonly operation: string
   readonly method: string
   readonly route: RegExp
-  readonly subject: (path: RegExpExecArray, body: RequestBody) => ConversationGrantSubject | undefined
+  readonly subject: (
+    path: RegExpExecArray,
+    body: RequestBody,
+    memorySubject: ConversationGrantSubject | undefined
+  ) => ConversationGrantSubject | undefined
 }
 
 /** A request's JSON body, or none. */
@@ -33,6 +37,17 @@ const memorySubject = (_path: RegExpExecArray, body: RequestBody): ConversationG
 
 const pathId = (path: RegExpExecArray) => decodeURIComponent(path[1] ?? '')
 
+const memoryRoutes = { edit: /^\/v1\/memories\/([^/]+)$/u, deprecate: /^\/v1\/memories\/([^/]+)\/deprecate$/u }
+
+/** The Memory a write to one Memory names, whose subject the grant check must look up. */
+export const memoryOfWrite = (method: string, pathname: string) => {
+  const route = { PATCH: memoryRoutes.edit, POST: memoryRoutes.deprecate }[method.toUpperCase()]
+
+  const path = route?.exec(pathname)
+
+  return path === null || path === undefined ? undefined : pathId(path)
+}
+
 const grantableWrites: readonly GrantableWrite[] = [
   {
     operation: 'memories.create',
@@ -47,9 +62,33 @@ const grantableWrites: readonly GrantableWrite[] = [
     subject: memorySubject
   },
   {
+    operation: 'memories.edit',
+    method: 'PATCH',
+    route: memoryRoutes.edit,
+    subject: (_path, _body, memorySubject) => memorySubject
+  },
+  {
+    operation: 'memories.deprecate',
+    method: 'POST',
+    route: memoryRoutes.deprecate,
+    subject: (_path, _body, memorySubject) => memorySubject
+  },
+  {
+    operation: 'visions.pm.shape',
+    method: 'POST',
+    route: /^\/v1\/workspaces\/[^/]+\/visions\/([^/]+)\/pm\/shape$/u,
+    subject: path => ({ vision: pathId(path) })
+  },
+  {
     operation: 'proposals.proposeMission',
     method: 'POST',
     route: /^\/v1\/visions\/([^/]+)\/mission-proposals$/u,
+    subject: path => ({ vision: pathId(path) })
+  },
+  {
+    operation: 'proposals.reviseMission',
+    method: 'POST',
+    route: /^\/v1\/visions\/([^/]+)\/mission-proposals\/[^/]+\/revisions$/u,
     subject: path => ({ vision: pathId(path) })
   },
   {
@@ -78,7 +117,14 @@ const codeModeRouteOf = (method: string, route: string) =>
  */
 export function converseRefusal(
   scope: ConverseScope,
-  request: { readonly method: string; readonly pathname: string; readonly route: string; readonly body: RequestBody }
+  request: {
+    readonly method: string
+    readonly pathname: string
+    readonly route: string
+    readonly body: RequestBody
+    /** What the Memory a write to one Memory names is about, as `memoryOfWrite` found it; none when it is about neither. */
+    readonly memorySubject?: ConversationGrantSubject | undefined
+  }
 ): string | undefined {
   const method = request.method.toUpperCase()
 
@@ -96,7 +142,11 @@ export function converseRefusal(
     const path = write.method === method ? write.route.exec(request.pathname) : null
 
     if (path !== null)
-      return conversationGrantAllows(scope.grants, write.operation, write.subject(path, request.body))
+      return conversationGrantAllows(
+        scope.grants,
+        write.operation,
+        write.subject(path, request.body, request.memorySubject)
+      )
         ? undefined
         : write.operation
   }

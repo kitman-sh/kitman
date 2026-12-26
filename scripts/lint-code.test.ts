@@ -57,6 +57,24 @@ test(
 )
 
 test(
+  'refuses node:zlib and the compression streams outside the Compression module',
+  () =>
+    lintFixture(
+      "import { gzip } from 'node:zlib'\n\nconst stream = new DecompressionStream('gzip')\n\nconst packed = Bun.zstdCompressSync('text')\n\nexport { gzip, packed, stream }\n"
+    ).then(({ file, exitCode, lines }) => {
+      expect(exitCode).toBe(1)
+      expect(lines).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining(`${file}:1:1: error eslint(no-restricted-imports)`),
+          expect.stringContaining(`${file}:3:20: error eslint(no-restricted-globals)`),
+          expect.stringContaining(`${file}:5:16: error eslint(no-restricted-properties)`)
+        ])
+      )
+    }),
+  60_000
+)
+
+test(
   'passes a clean run',
   () =>
     lintFixture('const a = 1\n\nexport { a }\n').then(({ exitCode, lines }) => {

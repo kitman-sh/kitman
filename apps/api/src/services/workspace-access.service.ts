@@ -6,7 +6,7 @@ import { BetterAuthService } from '../auth/auth'
 import { organizationCall } from '../auth/organization'
 import { teams } from '@kitman/db'
 import { readableTeam } from '@kitman/db/team-reader'
-import { and, eq, not, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { teamReaderOf, type ActorContext } from '../auth/actor-context'
 import { ForbiddenError, NotFoundError, toApiError } from '../http-error'
 import { Db } from '../infra/db'
@@ -99,15 +99,11 @@ export const WorkspaceAccessServiceLive = Layer.effect(
     const db = yield* Db
 
     const hiddenTeams = (actor: ActorContext, workspaceId: string) => {
-      const reader = teamReaderOf(actor)
-
-      return reader === undefined
-        ? Effect.succeed(new Set<string>())
-        : db
-            .select({ id: teams.id })
-            .from(teams)
-            .where(and(eq(teams.organizationId, workspaceId), not(readableTeam(teams.id, reader) ?? sql`true`)))
-            .pipe(Effect.map(rows => new Set(rows.map(row => row.id))))
+      return db
+        .select({ id: teams.id })
+        .from(teams)
+        .where(and(eq(teams.organizationId, workspaceId), sql`NOT ${readableTeam(teams.id, teamReaderOf(actor))}`))
+        .pipe(Effect.map(rows => new Set(rows.map(row => row.id))))
     }
 
     const requireWorkspaceMember: WorkspaceAccessServiceValue['requireWorkspaceMember'] = (actor, workspaceId) =>

@@ -25,11 +25,14 @@ import {
 } from '@kitman/core'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
+import { TeamReader } from '@kitman/db/team-reader'
 import { describe, expect, it } from '@effect/vitest'
 import { createApp } from '../app'
 import { TeamService } from '../services/team-context.service'
 import { WorkspaceAccessService } from '../services/workspace-access.service'
 import { RunService, type RunServiceValue } from '../services/run.service'
+import { requireRunAccess } from './loops'
 
 const team: TeamReference = { id: 'team-1', workspaceId: 'workspace-1', name: 'Team One', key: 'ONE' }
 
@@ -1198,6 +1201,52 @@ describe('Task Run routes', () => {
 
       expect(listed).toEqual({ status: 200, body: latest })
       expect(asked).toEqual({ workspaceId: 'workspace-1', loops: ['build', 'plan'], teamId: 'team-1' })
+    })
+  )
+})
+
+describe('requireRunAccess', () => {
+  const pmRun: Run = {
+    id: 'run-pm',
+    workspaceId: 'workspace-1',
+    loopId: 'pm',
+    resourceVersion: 1,
+    status: 'running',
+    trigger: { event: 'manual.requested', eventId: 'event-pm', occurredAt: ingress.event.occurredAt, metadata: {} },
+    state: { stepStates: [], resultMetadata: {} },
+    createdAt: '2026-08-23T00:00:00.000Z',
+    updatedAt: '2026-08-23T00:00:00.000Z'
+  }
+
+  const outsider = { actorType: 'human', actorId: 'user-outside', userId: 'user-outside' } as const
+
+  // Only an outsider of the Run's private Mission is refused the Run.
+  // SAFETY: test double; only the members this test exercises are provided.
+  const missionReader = RunService.of({
+    get: () =>
+      Effect.flatMap(TeamReader, reader =>
+        reader?.person === outsider.userId
+          ? Effect.fail(new ApplicationNotFoundError('Run not found'))
+          : Effect.succeed(pmRun)
+      )
+  } as never)
+
+  const access = (run: Run) =>
+    requireRunAccess(outsider, run).pipe(
+      Effect.provide(baseContext().pipe(Context.add(RunService, missionReader))),
+      Effect.exit
+    )
+
+  it.effect('reads a Run with no Task as the actor, whomever the caller reads for', () =>
+    Effect.gen(function* () {
+      expect(Exit.isFailure(yield* access(pmRun))).toBe(true)
+      expect(Exit.isFailure(yield* access(pmRun).pipe(Effect.provideService(TeamReader, undefined)))).toBe(true)
+    })
+  )
+
+  it.effect('lets a Run with a Task through on its Team alone', () =>
+    Effect.gen(function* () {
+      expect(Exit.isSuccess(yield* access({ ...pmRun, taskId: 'task-1' }))).toBe(true)
     })
   )
 })

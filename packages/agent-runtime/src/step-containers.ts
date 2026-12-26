@@ -34,6 +34,14 @@ const headEnd = Buffer.from('\r\n\r\n')
 
 const maxHead = 1024 * 1024
 
+/** Upper bound on buffered Docker create/exec JSON request bodies to prevent unbounded memory growth / OOM. */
+const defaultMaxBufferedBody = 16 * 1024 * 1024
+
+const payloadTooLargeResponse = Buffer.from(
+  'HTTP/1.1 413 Payload Too Large\r\nConnection: close\r\nContent-Length: 0\r\n\r\n',
+  'latin1'
+)
+
 type Head = { readonly method: string; readonly path: string; readonly lines: readonly string[] }
 
 const parseHead = (head: string): Head => {
@@ -109,6 +117,7 @@ const HostConfigLimits = Schema.Struct({
   CpuQuota: Schema.optionalKey(NumberField),
   CpuPeriod: Schema.optionalKey(NumberField),
   NanoCpus: Schema.optionalKey(NumberField),
+  CpuShares: Schema.optionalKey(NumberField),
   Memory: Schema.optionalKey(NumberField)
 })
 
@@ -124,6 +133,8 @@ const nanoCpusPerCore = 1_000_000_000
 export type ContainerResourceLimits = {
   /** CPU limit in nanocpus (1 CPU = 1e9). */
   readonly nanoCpus?: number | undefined
+  /** Share of a contended CPU, over a higher one or none; applied beside a limit. */
+  readonly cpuShares?: number | undefined
   /** Memory limit in bytes. */
   readonly memoryBytes?: number | undefined
 }
@@ -137,6 +148,7 @@ type HostConfigPatch = {
   CgroupParent?: string
   CpuQuota?: number
   NanoCpus?: number
+  CpuShares?: number
   Memory?: number
 }
 
@@ -176,6 +188,19 @@ const boundedHostConfig = (
     ) {
       patches.NanoCpus = budgetNanoCpus
     }
+  }
+
+  if (resourceLimits?.cpuShares !== undefined) {
+    const existingShares = limits.value.CpuShares
+
+    // Docker reads 0 as its default.
+    if (
+      existingShares === undefined ||
+      existingShares === null ||
+      existingShares <= 0 ||
+      existingShares > resourceLimits.cpuShares
+    )
+      patches.CpuShares = resourceLimits.cpuShares
   }
 
   if (resourceLimits?.memoryBytes !== undefined && resourceLimits.memoryBytes > 0) {
@@ -220,6 +245,7 @@ const labelledAndPlaced = (
         (hasResourceLimits(resourceLimits) &&
           (!Schema.is(NumberField)(hostConfig.value?.['NanoCpus']) ||
             !Schema.is(NumberField)(hostConfig.value?.['Memory']) ||
+            !Schema.is(NumberField)(hostConfig.value?.['CpuShares']) ||
             !Schema.is(NumberField)(hostConfig.value?.['CpuQuota']) ||
             !Schema.is(NumberField)(hostConfig.value?.['CpuPeriod'])))))
 
@@ -278,6 +304,7 @@ type State =
       readonly length: number | 'chunked'
     }
   | { readonly kind: 'raw' }
+  | { readonly kind: 'rejected' }
 
 /**
  * Reads the Docker API requests a client sends on one connection and returns, read by read, what to send the daemon:
@@ -289,10 +316,23 @@ type State =
 export const labelDockerRequests = (
   labels: Readonly<Record<string, string>>,
   answer: (reply: Buffer) => void = () => undefined,
-  options: { readonly cgroupParent?: string; readonly resourceLimits?: ContainerResourceLimits } = {}
+  options: {
+    readonly cgroupParent?: string
+    readonly resourceLimits?: ContainerResourceLimits
+    readonly maxBufferedBytes?: number
+  } = {}
 ) => {
+  const maxBufferedBytes = options.maxBufferedBytes ?? defaultMaxBufferedBody
   let pending: Buffer = Buffer.alloc(0)
   let state: State = { kind: 'head' }
+
+  const rejectOverflow = () => {
+    pending = Buffer.alloc(0)
+    state = { kind: 'rejected' }
+    answer(payloadTooLargeResponse)
+
+    return false
+  }
 
   const take = (count: number) => {
     const taken = pending.subarray(0, count)
@@ -304,6 +344,12 @@ export const labelDockerRequests = (
 
   const step = (out: Buffer[]): boolean => {
     switch (state.kind) {
+      case 'rejected': {
+        pending = Buffer.alloc(0)
+
+        return false
+      }
+
       case 'raw': {
         if (pending.length === 0) return false
         out.push(take(pending.length))
@@ -345,6 +391,8 @@ export const labelDockerRequests = (
           out.push(raw)
           state = { kind: 'raw' }
         } else if (held !== undefined) {
+          if (!chunked && length > maxBufferedBytes) return rejectOverflow()
+
           const continues = /100-continue/i.test(header(head, 'expect') ?? '')
 
           if (continues) answer(Buffer.from('HTTP/1.1 100 Continue\r\n\r\n', 'latin1'))
@@ -382,7 +430,16 @@ export const labelDockerRequests = (
       case 'trailer': {
         const end = pending.indexOf(crlf)
 
-        if (end < 0) return false
+        if (end < 0) {
+          if (pending.length > maxHead) {
+            state = { kind: 'raw' }
+
+            return true
+          }
+
+          return false
+        }
+
         const line = take(end + 2)
 
         out.push(line)
@@ -402,6 +459,8 @@ export const labelDockerRequests = (
       case 'container-create':
       case 'exec': {
         const { kind, head, length } = state
+
+        if (pending.length > maxBufferedBytes) return rejectOverflow()
 
         const decoded =
           length === 'chunked'
@@ -437,7 +496,17 @@ export const labelDockerRequests = (
 
   return {
     push: (chunk: Uint8Array): Buffer[] => {
-      pending = Buffer.concat([pending, chunk])
+      if (state.kind === 'rejected') return []
+
+      const isBufferingHeld = state.kind === 'create' || state.kind === 'container-create' || state.kind === 'exec'
+
+      if (isBufferingHeld && pending.length + chunk.byteLength > maxBufferedBytes) {
+        rejectOverflow()
+
+        return []
+      }
+
+      pending = pending.length === 0 ? Buffer.from(chunk) : Buffer.concat([pending, chunk])
       const out: Buffer[] = []
 
       while (step(out));

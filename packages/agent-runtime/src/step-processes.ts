@@ -1,14 +1,20 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- reads /proc synchronously in a single pass without per-PID Effect fibers
+import { readdirSync, readFileSync } from 'node:fs'
 import type { RunnerExecutionBackend, RunnerProblemReport } from '@kitman/core'
+import type { ResourcePool } from '@kitman/core/resource-class'
 import * as Clock from 'effect/Clock'
 import * as Context from 'effect/Context'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Predicate from 'effect/Predicate'
 import type * as Scope from 'effect/Scope'
 import { ChildProcessSpawner } from 'effect/process'
 import { runCommand } from './command'
+import { optionalEnv } from './env'
+import { cpuWeight } from './resource-budget'
 import { runnerSliceName } from './runner-slice'
 import {
   dockerStepContainers,
@@ -17,6 +23,7 @@ import {
   type StepContainers
 } from './step-containers'
 import { inheritedEnvironment } from './srt-sandbox'
+import { stepHerdrCoreEnvironment, stepHerdrCores, type StepHerdrCores } from './step-herdr-core'
 
 /**
  * Lists, `:`-separated and innermost last, the StepAttempts that started a process. Every process an agent starts
@@ -29,8 +36,8 @@ export const stepAttemptVariable = 'KITMAN_STEP_ATTEMPT'
 export const stepRunnerVariable = 'KITMAN_STEP_RUNNER'
 
 /**
- * Lists, as `KITMAN_STEP_ATTEMPT` does, the Work Units whose checks started a process, so a Work Unit's end finds
- * them. Not `KITMAN_STEP_ATTEMPT`, which tells `kitman verify` it runs inside an agent Step.
+ * Lists, as `KITMAN_STEP_ATTEMPT` does, the Work Units and the checks that started a process, so the end of either finds
+ * it. Not `KITMAN_STEP_ATTEMPT`, which tells `kitman verify` it runs inside an agent Step.
  */
 export const workUnitVariable = 'KITMAN_WORK_UNIT'
 
@@ -42,21 +49,29 @@ const listing = (outer: string | undefined, id: string) => {
   return [...ids, id].join(listSeparator)
 }
 
-/** What a StepAttempt's terminal is given so its processes can be found once it ends. */
+/** What a StepAttempt's terminal is given so its processes can be found, and its herdr-core stopped, once it ends. */
 export const stepProcessEnvironment = (
   runnerId: string,
   attemptId: string,
   outer: Readonly<Record<string, string | undefined>> = process.env
 ) => ({
   [stepRunnerVariable]: listing(outer[stepRunnerVariable], runnerId),
-  [stepAttemptVariable]: listing(outer[stepAttemptVariable], attemptId)
+  [stepAttemptVariable]: listing(outer[stepAttemptVariable], attemptId),
+  ...stepHerdrCoreEnvironment(runnerId, attemptId)
 })
 
-/** What a Work Unit's check is given so its processes can be found once the Work Unit ends. */
+/**
+ * What a Work Unit's command is given so its processes can be found, and its herdr-core stopped, once the Work Unit, or
+ * its check, ends.
+ */
 export const workUnitProcessEnvironment = (
+  runnerId: string,
   workUnitId: string,
   outer: Readonly<Record<string, string | undefined>> = process.env
-) => ({ [workUnitVariable]: listing(outer[workUnitVariable], workUnitId) })
+) => ({
+  [workUnitVariable]: listing(outer[workUnitVariable], workUnitId),
+  ...stepHerdrCoreEnvironment(runnerId, workUnitId)
+})
 
 const lists = (value: string, id: string) => value.split(listSeparator).includes(id)
 
@@ -69,6 +84,8 @@ type Marker = { readonly name: string; readonly value: string }
 export type ProcessTable = {
   /** The processes whose environment variable `name` lists `value`. */
   readonly marked: (marker: Marker) => Effect.Effect<readonly StepProcess[]>
+  /** The processes whose environment matches any of `markers`, inspected in a single pass when supported. */
+  readonly markedAny?: (markers: readonly Marker[]) => Effect.Effect<readonly StepProcess[]>
   /** Sends `signal`; a process that is gone or not ours is no error. */
   readonly signal: (pid: number, signal: 'SIGTERM' | 'SIGKILL') => Effect.Effect<void>
   /** Whether `pid` still runs; a zombie holds nothing and does not. */
@@ -78,8 +95,8 @@ export type ProcessTable = {
 const signalProcess = (pid: number, signal: 'SIGTERM' | 'SIGKILL') =>
   Effect.ignore(Effect.try(() => process.kill(pid, signal)))
 
-// EPERM means it runs, as someone else's.
-const signalled = (pid: number) =>
+/** Whether `pid` can be signalled, a zombie too. EPERM means it runs, as someone else's. */
+export const signalled = (pid: number) =>
   Effect.try(() => process.kill(pid, 0)).pipe(
     Effect.as(true),
     Effect.catch(error => Effect.succeed(Predicate.hasProperty(error.cause, 'code') && error.cause.code === 'EPERM'))
@@ -88,34 +105,135 @@ const signalled = (pid: number) =>
 const procCommand = (fs: FileSystem.FileSystem, pid: number) =>
   Effect.map(fs.readFile(`/proc/${pid}/cmdline`).pipe(Effect.orElseSucceed(() => new Uint8Array())), commandLine)
 
+const procChunkSize = 128
+
+const readProcFileSync = (path: string): Buffer | undefined => {
+  try {
+    return readFileSync(path)
+  } catch {
+    return undefined
+  }
+}
+
+const readProcEntriesSync = (): readonly string[] => {
+  try {
+    return readdirSync('/proc')
+  } catch {
+    return []
+  }
+}
+
+/** How the search reads `/proc`: its entries, and a file's bytes unless it is gone or not this user's to read. */
+export type ProcFiles = {
+  readonly entries: () => readonly string[]
+  readonly read: (path: string) => Uint8Array | undefined
+}
+
+const hostProcFiles: ProcFiles = { entries: readProcEntriesSync, read: readProcFileSync }
+
+/** The looks at a process that is still starting, and the wait before each. */
+const startingLooks = 10
+
+const startingWaitMs = 10
+
+const startingWait = Effect.callback<void>(resume => {
+  // oxlint-disable-next-line effecttsgo/global-timers-in-effect -- the process starts in real time, whatever clock the Effect runs on
+  const timer = setTimeout(() => resume(Effect.void), startingWaitMs)
+
+  return Effect.sync(() => clearTimeout(timer))
+})
+
+/** `PF_KTHREAD`, in the flags `/proc/<pid>/stat` gives. */
+const kernelThreadFlag = 0x00200000
+
+/** The processes of `files` whose environment matches any of `markers`. */
+export const scanProcMarked = (files: ProcFiles, markers: readonly Marker[]): Effect.Effect<readonly StepProcess[]> =>
+  Effect.gen(function* () {
+    if (markers.length === 0) return []
+
+    const compiled = markers.map(marker => {
+      const prefix = `${marker.name}=`
+
+      return { prefix, prefixBytes: Buffer.from(prefix), value: marker.value }
+    })
+
+    const found: StepProcess[] = []
+
+    /** The fields of its `stat` after its command, which is in parentheses and may hold any character. */
+    const statOf = (pid: string) => {
+      const stat = files.read(`/proc/${pid}/stat`)
+
+      if (stat === undefined) return undefined
+      const text = new TextDecoder().decode(stat)
+
+      return text.slice(text.lastIndexOf(')') + 2).split(' ')
+    }
+
+    const ended = (stat: readonly string[] | undefined) => stat !== undefined && /^[ZX]/.test(stat[0] ?? '')
+
+    /**
+     * Whether its `exec` is under way: Linux sets `start_code` only after the environment, and the command line before it.
+     * Zombies and kernel threads show none either.
+     */
+    const isStarting = (pid: string) => {
+      const stat = statOf(pid)
+
+      return stat !== undefined && stat[23] === '0' && !ended(stat) && (Number(stat[6]) & kernelThreadFlag) === 0
+    }
+
+    /** Adds the process if a marker matches; whether it is still starting, so its environment cannot be read yet. */
+    const inspect = (pid: string) => {
+      let environ = files.read(`/proc/${pid}/environ`)
+
+      // Linux shows an empty environment during an `exec`, and for a moment refuses it.
+      if (environ === undefined || environ.length === 0) {
+        if (isStarting(pid)) return true
+
+        // It may have finished starting between the two reads.
+        environ = files.read(`/proc/${pid}/environ`)
+      }
+
+      if (environ === undefined) return false
+
+      const bytes = Buffer.from(environ.buffer, environ.byteOffset, environ.byteLength)
+
+      if (!compiled.some(({ prefixBytes }) => bytes.includes(prefixBytes))) return false
+
+      const decoded = environEntries(environ)
+
+      const matched = compiled.some(({ prefix, value }) =>
+        decoded.some(entry => entry.startsWith(prefix) && lists(entry.slice(prefix.length), value))
+      )
+
+      if (!matched || ended(statOf(pid))) return false
+
+      const cmdline = files.read(`/proc/${pid}/cmdline`)
+
+      found.push({ pid: Number(pid), command: cmdline === undefined ? '' : commandLine(cmdline) })
+
+      return false
+    }
+
+    const pids = files.entries().filter(entry => /^\d+$/.test(entry))
+    let starting: string[] = []
+
+    for (let index = 0; index < pids.length; index += procChunkSize) {
+      if (index > 0) yield* Effect.yieldNow
+      starting.push(...pids.slice(index, index + procChunkSize).filter(inspect))
+    }
+
+    for (let look = 0; look < startingLooks && starting.length > 0; look += 1) {
+      yield* startingWait
+      starting = starting.filter(inspect)
+    }
+
+    return found
+  })
+
 /** Reads `/proc`; a process whose environment this user may not read is not one of its Steps'. */
 export const procProcessTable = Effect.map(FileSystem.FileSystem, (fs): ProcessTable => ({
-  marked: ({ name, value }) =>
-    Effect.gen(function* () {
-      const prefix = `${name}=`
-
-      const pids = (yield* fs.readDirectory('/proc').pipe(Effect.orElseSucceed(() => []))).filter(pid =>
-        /^\d+$/.test(pid)
-      )
-
-      const found = yield* Effect.forEach(
-        pids,
-        pid =>
-          fs.readFile(`/proc/${pid}/environ`).pipe(
-            Effect.flatMap(environ =>
-              environEntries(environ).some(
-                entry => entry.startsWith(prefix) && lists(entry.slice(prefix.length), value)
-              )
-                ? Effect.map(procCommand(fs, Number(pid)), command => [{ pid: Number(pid), command }])
-                : Effect.succeed([])
-            ),
-            Effect.orElseSucceed(() => [])
-          ),
-        { concurrency: 16 }
-      )
-
-      return found.flat()
-    }),
+  marked: marker => scanProcMarked(hostProcFiles, [marker]),
+  markedAny: markers => scanProcMarked(hostProcFiles, markers),
   signal: signalProcess,
   // The state follows the command name, which is in parentheses and may hold any character.
   alive: pid =>
@@ -189,7 +307,12 @@ export const systemProcessTable: Effect.Effect<
 /** A cgroup per StepAttempt, which holds every process its agent starts whatever it does to its environment. */
 export type StepScopes = {
   /** Runs `argv` in a new scope of the attempt's. */
-  readonly contain: (runnerId: string, attemptId: string, argv: readonly string[]) => Effect.Effect<readonly string[]>
+  readonly contain: (
+    runnerId: string,
+    attemptId: string,
+    argv: readonly string[],
+    pool: ResourcePool
+  ) => Effect.Effect<readonly string[]>
   /** The processes in the attempt's scopes, or in every scope of the Runner's attempts. */
   readonly processes: (runnerId: string, attemptId?: string) => Effect.Effect<readonly StepProcess[]>
 }
@@ -205,6 +328,10 @@ const unitSuffix = SecureRandom.SecureRandom.pipe(
   Effect.map(uuid => uuid.slice(0, 8)),
   Effect.provide(SecureRandom.layerWebCrypto)
 )
+
+/** A new systemd scope for the StepAttempt, Work Unit or check `id`, by a name its end finds. */
+export const stepScopeUnit = (runnerId: string, id: string) =>
+  Effect.map(unitSuffix, suffix => `${unitPrefix(runnerId, id)}${suffix}.scope`)
 
 const busVariables = ['XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'] as const
 
@@ -252,10 +379,8 @@ export const systemdScopes: Effect.Effect<
     })
 
   return {
-    contain: (runnerId, attemptId, argv) =>
-      Effect.map(unitSuffix, suffix => {
-        const unit = `${unitPrefix(runnerId, attemptId)}${suffix}.scope`
-
+    contain: (runnerId, attemptId, argv, pool) =>
+      Effect.map(stepScopeUnit(runnerId, attemptId), unit => {
         const scoped = [
           'systemd-run',
           '--user',
@@ -264,6 +389,7 @@ export const systemdScopes: Effect.Effect<
           '--collect',
           `--unit=${unit}`,
           `--slice=${runnerSliceName(runnerId)}`,
+          `--property=CPUWeight=${cpuWeight[pool]}`,
           `--description=Kitman StepAttempt ${attemptId}`,
           '--',
           ...argv
@@ -308,18 +434,28 @@ export type StepProcessesValue = {
   /** Whether each attempt runs in a scope that holds every process it starts. */
   readonly scoped: boolean
   /** Runs an attempt's terminal `argv` so that every process it starts can be found once the attempt ends. */
-  readonly contain: (runnerId: string, attemptId: string, argv: readonly string[]) => Effect.Effect<readonly string[]>
+  readonly contain: (
+    runnerId: string,
+    attemptId: string,
+    argv: readonly string[],
+    pool: ResourcePool
+  ) => Effect.Effect<readonly string[]>
   /** The environment that labels what the attempt's agent creates through Docker, so its end removes it. */
   readonly dockerEnvironment: (
     runnerId: string,
     attemptId: string
   ) => Effect.Effect<Readonly<Record<string, string>>, never, Scope.Scope>
   /**
-   * Stops every process the attempt, or the Work Unit of that id, started and removes what it created through Docker;
-   * the processes left.
+   * Stops the herdr-core and every process the attempt, or the Work Unit or check of that id, started and removes what
+   * it created through Docker; the processes left.
    */
   readonly reapAttempt: (runnerId: string, attemptId: string) => Effect.Effect<readonly StepProcess[]>
-  /** Stops every process any attempt of `runnerId` started, and removes what they created through Docker, as after a crash. */
+  /** Whether a process the attempt, or the Work Unit of that id, started still runs. */
+  readonly attemptRunning: (runnerId: string, attemptId: string) => Effect.Effect<boolean>
+  /**
+   * Stops the herdr-cores and every process any attempt, Work Unit or check of `runnerId` started, and removes what they
+   * created through Docker, as after a crash.
+   */
   readonly reapRunner: (runnerId: string) => Effect.Effect<readonly StepProcess[]>
   /**
    * The Runner Problem for the processes still running that could not be stopped, killing them again first. Starts
@@ -333,29 +469,42 @@ export const makeStepProcesses = (
   options: {
     readonly scopes?: StepScopes | undefined
     readonly containers?: StepContainers | undefined
+    /** Ends the programs in an attempt's herdr-core whose own environment and scope name no attempt. */
+    readonly herdrCores?: StepHerdrCores
     readonly termGraceMs?: number
     readonly killGraceMs?: number
     readonly pollMs?: number
   } = {}
 ): StepProcessesValue => {
-  const { scopes, containers } = options
+  const { scopes, containers, herdrCores } = options
   /** The Docker labels whose removal failed, tried again with each report. */
   const unremoved = new Set<string>()
   let removingAgain = false
-  /** The attempts given a Docker environment, so only their end removes anything from Docker. */
-  const labelling = new Set<string>()
+  /** The attempts given a Docker environment, with their Runner, so only their end removes anything from Docker. */
+  const labelling = new Map<string, string>()
   /** Each finder of what an ended attempt left, by what it finds, with what it last found. */
   const unreaped = new Map<string, { readonly find: Effect.Effect<readonly StepProcess[]>; left: StepProcess[] }>()
   const pollMs = options.pollMs ?? 50
 
   const finding = (markers: readonly Marker[], scoped: Effect.Effect<readonly StepProcess[]>) =>
-    Effect.map(Effect.all([Effect.forEach(markers, marker => table.marked(marker)), scoped]), ([marked, inScopes]) => {
-      const found = new Map([...marked.flat(), ...inScopes].map(candidate => [candidate.pid, candidate]))
+    Effect.map(
+      Effect.all([
+        table.markedAny !== undefined
+          ? table.markedAny(markers)
+          : Effect.map(
+              Effect.forEach(markers, marker => table.marked(marker)),
+              groups => groups.flat()
+            ),
+        scoped
+      ]),
+      ([marked, inScopes]) => {
+        const found = new Map([...marked, ...inScopes].map(candidate => [candidate.pid, candidate]))
 
-      found.delete(process.pid)
+        found.delete(process.pid)
 
-      return [...found.values()]
-    })
+        return [...found.values()]
+      }
+    )
 
   const running = (processes: readonly StepProcess[]) => Effect.filter(processes, ({ pid }) => table.alive(pid))
 
@@ -392,7 +541,7 @@ export const makeStepProcesses = (
       for (let round = 0; round < reapRounds; round += 1) {
         const found = (yield* find).filter(candidate => !seen.has(candidate.pid))
 
-        if (found.length === 0) continue
+        if (found.length === 0) break
 
         for (const candidate of found) seen.add(candidate.pid)
 
@@ -402,7 +551,7 @@ export const makeStepProcesses = (
       }
 
       // Found again, so a pid another process took since is not counted.
-      const left = yield* running(yield* find)
+      const left = seen.size === 0 ? [] : yield* running(yield* find)
 
       if (seen.size > 0) yield* Effect.logInfo('step_processes_reaped', { of: key, stopped, left: left.length })
 
@@ -426,16 +575,43 @@ export const makeStepProcesses = (
           else unremoved.add(label)
         })
 
+  /** The fiber removing each label a report is trying again. */
+  const removing = new Map<string, Fiber.Fiber<unknown, unknown>>()
+
+  // What a running attempt creates carries its Runner's label too, so that label waits until none runs.
+  const removableNow = (label: string) =>
+    ![...labelling.values()].some(runnerId => stepRunnerDockerLabel(runnerId) === label)
+
+  // Checked and registered with no yield between, so an attempt that starts either stops this removal or is seen here.
+  const removeUnlessUsed = (label: string) =>
+    Effect.withFiber(fiber => {
+      if (!removableNow(label)) return Effect.void
+      removing.set(label, fiber)
+
+      return Effect.ensuring(
+        removeLabelled(label),
+        Effect.sync(() => removing.delete(label))
+      )
+    })
+
+  const stopRemoving = (label: string) =>
+    Effect.suspend(() => {
+      const fiber = removing.get(label)
+
+      return fiber === undefined ? Effect.void : Fiber.interrupt(fiber)
+    })
+
   // A slow or stopped Docker must not hold up the heartbeat that reports problems.
   const removeAgain = Effect.suspend(() => {
-    if (removingAgain || unremoved.size === 0) return Effect.void
+    if (removingAgain || ![...unremoved].some(removableNow)) return Effect.void
     removingAgain = true
 
-    return Effect.forEach([...unremoved], removeLabelled, { discard: true }).pipe(
-      Effect.ensuring(Effect.sync(() => (removingAgain = false))),
-      Effect.forkDetach,
-      Effect.asVoid
-    )
+    // Each in a fiber of its own, so stopping one leaves the rest to go on.
+    return Effect.forEach(
+      [...unremoved],
+      label => Effect.flatMap(Effect.forkChild(removeUnlessUsed(label)), Fiber.await),
+      { discard: true }
+    ).pipe(Effect.ensuring(Effect.sync(() => (removingAgain = false))), Effect.forkDetach, Effect.asVoid)
   })
 
   const problems = Effect.gen(function* () {
@@ -473,44 +649,82 @@ export const makeStepProcesses = (
 
   const none = Effect.succeed<readonly StepProcess[]>([])
 
+  const attemptProcesses = (runnerId: string, attemptId: string) =>
+    finding(
+      [
+        { name: stepAttemptVariable, value: attemptId },
+        { name: workUnitVariable, value: attemptId }
+      ],
+      scopes === undefined ? none : scopes.processes(runnerId, attemptId)
+    )
+
+  /** `reaping` between the two: a process it stops can start a server again. */
+  const withoutHerdrCores = <A>(reaping: Effect.Effect<A>, runnerId: string, id?: string) =>
+    herdrCores === undefined
+      ? reaping
+      : Effect.andThen(
+          herdrCores.stop(runnerId, id),
+          Effect.tap(reaping, () => herdrCores.remove(runnerId, id))
+        )
+
   return {
     scoped: scopes !== undefined,
-    contain: (runnerId, attemptId, argv) =>
-      scopes === undefined ? Effect.succeed(argv) : scopes.contain(runnerId, attemptId, argv),
+    contain: (runnerId, attemptId, argv, pool) =>
+      scopes === undefined ? Effect.succeed(argv) : scopes.contain(runnerId, attemptId, argv, pool),
     dockerEnvironment: (runnerId, attemptId) =>
       containers === undefined
         ? Effect.succeed({})
-        : Effect.tap(containers.environment(runnerId, attemptId), environment =>
-            Effect.sync(() => {
-              if (Object.keys(environment).length > 0) labelling.add(attemptId)
-            })
-          ),
+        : Effect.gen(function* () {
+            // Before the environment is given, so no removal lists what the attempt creates.
+            labelling.set(attemptId, runnerId)
+            yield* stopRemoving(stepRunnerDockerLabel(runnerId))
+
+            const environment = yield* containers.environment(runnerId, attemptId)
+
+            if (Object.keys(environment).length === 0) labelling.delete(attemptId)
+
+            return environment
+          }),
     reapAttempt: (runnerId, attemptId) =>
-      reap(
-        `attempt ${attemptId}`,
-        finding(
-          [
-            { name: stepAttemptVariable, value: attemptId },
-            { name: workUnitVariable, value: attemptId }
-          ],
-          scopes === undefined ? none : scopes.processes(runnerId, attemptId)
-        )
-      ).pipe(
+      withoutHerdrCores(reap(`attempt ${attemptId}`, attemptProcesses(runnerId, attemptId)), runnerId, attemptId).pipe(
         Effect.tap(() =>
           labelling.delete(attemptId) ? removeLabelled(stepAttemptDockerLabel(attemptId)) : Effect.void
         )
       ),
+    attemptRunning: (runnerId, attemptId) =>
+      Effect.map(Effect.flatMap(attemptProcesses(runnerId, attemptId), running), alive => alive.length > 0),
     reapRunner: runnerId =>
-      reap(
-        `runner ${runnerId}`,
-        finding(
-          [{ name: stepRunnerVariable, value: runnerId }],
-          scopes === undefined ? none : scopes.processes(runnerId)
-        )
+      withoutHerdrCores(
+        reap(
+          `runner ${runnerId}`,
+          finding(
+            [{ name: stepRunnerVariable, value: runnerId }],
+            scopes === undefined ? none : scopes.processes(runnerId)
+          )
+        ),
+        runnerId
       ).pipe(Effect.tap(() => removeLabelled(stepRunnerDockerLabel(runnerId)))),
     problems
   }
 }
+
+/** How what Work Units and checks start is named for a Runner, and stopped by that name. */
+export type WorkProcesses = {
+  readonly runnerId: string
+  /** Stops every process the Work Unit or check of an id started, including one reparented away from it. */
+  readonly reap: (id: string) => Effect.Effect<void>
+}
+
+/**
+ * Finds the processes by their environment alone, as where no Runner gives the systemd scopes it runs them in. Inside a
+ * Step they are its Runner's, which stops their herdr-cores if this process is killed.
+ */
+export const workProcessesByEnvironment = Effect.gen(function* () {
+  const processes = makeStepProcesses(yield* systemProcessTable, { herdrCores: yield* stepHerdrCores })
+  const runnerId = (yield* optionalEnv(stepRunnerVariable))?.split(listSeparator).at(-1) ?? ''
+
+  return { runnerId, reap: id => Effect.asVoid(processes.reapAttempt(runnerId, id)) } satisfies WorkProcesses
+})
 
 /**
  * The Runner Problem for a Runner whose agents can start a process its Steps' end cannot find: one that leaves its
@@ -540,7 +754,9 @@ export class StepProcesses extends Context.Service<StepProcesses, StepProcessesV
 /** Stops what Steps left in this host's process table, finding them by their environment alone. */
 export const stepProcessesLayer = Layer.effect(
   StepProcesses,
-  Effect.map(systemProcessTable, table => makeStepProcesses(table))
+  Effect.gen(function* () {
+    return makeStepProcesses(yield* systemProcessTable, { herdrCores: yield* stepHerdrCores })
+  })
 )
 
 /** Stops what Steps left, running each attempt in a systemd scope where the host has one. */
@@ -549,6 +765,10 @@ export const systemStepProcessesLayer = Layer.effect(
   Effect.gen(function* () {
     const table = yield* systemProcessTable
 
-    return makeStepProcesses(table, { scopes: yield* systemdScopes, containers: yield* dockerStepContainers() })
+    return makeStepProcesses(table, {
+      scopes: yield* systemdScopes,
+      containers: yield* dockerStepContainers(),
+      herdrCores: yield* stepHerdrCores
+    })
   })
 )

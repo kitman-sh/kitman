@@ -68,8 +68,8 @@ export const ReleaseRoleInput = Schema.Struct({
 })
 
 /**
- * How a release-role Run ended. A Project's delivery counts `deployed`, `published` and `nothing_to_release` as
- * released and every other status as failed; a Loop may narrow the list.
+ * How a release-role Run ended. A Project's delivery counts `deployed`, `published`, `already_released` and
+ * `nothing_to_release` as released and every other status as failed; a Loop may narrow the list.
  */
 export const ReleaseRoleStatus = Schema.Literals([
   /** With `stopAfter: notes`: gated, cut and drafted, and nothing asked, landed or tagged. */
@@ -81,6 +81,11 @@ export const ReleaseRoleStatus = Schema.Literals([
   'deployed',
   /** A release candidate the deploy script published and did not deploy. */
   'published',
+  /**
+   * A tag made outside this Run, as by hand, already holds the revision: it recorded that tag as the Release, and
+   * published and deployed nothing.
+   */
+  'already_released',
   'rolled_back',
   'deploy_failed',
   /** The deploy failed after production changed, and so did the rollback: production may be broken. */

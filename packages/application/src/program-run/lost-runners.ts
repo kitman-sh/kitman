@@ -28,8 +28,11 @@ export type RunnerLoss = {
   readonly workUnitId: string
 }
 
-/** Records that a Runner stopped responding in a Step, and why the Step should end, when its losses say so. */
-export const recordLoss = (tx: Transaction, loss: RunnerLoss, now: Date) =>
+/**
+ * Records that a Runner stopped responding in a Step, or gave it back unrun, and why the Step should end, when its
+ * losses say so: `lead` says how it was lost.
+ */
+export const recordLoss = (tx: Transaction, loss: RunnerLoss, now: Date, lead = failedRunner) =>
   Effect.gen(function* () {
     yield* tx.insert(runnerLosses).values({ id: createId(), ...loss, lostAt: now })
 
@@ -44,9 +47,9 @@ export const recordLoss = (tx: Transaction, loss: RunnerLoss, now: Date) =>
     const runnersLost = lost?.runners ?? 0
 
     if (runnersLost >= lostRunnersLimit)
-      return `${failedRunner}, on ${runnersLost} different Runners, so the Step may be what stops them`
+      return `${lead}, on ${runnersLost} different Runners, so the Step may be what stops them`
 
-    return times >= lossesLimit ? `${failedRunner}, ${times} times, so the Step may be what stops it` : undefined
+    return times >= lossesLimit ? `${lead}, ${times} times, so the Step may be what stops it` : undefined
   })
 
 /** Tells the Runner's people, once a day, that it keeps losing Steps. */

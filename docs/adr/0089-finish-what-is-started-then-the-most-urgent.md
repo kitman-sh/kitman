@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-11-08
 - Amends: [ADR-0085](0085-finish-the-oldest-run-first.md) (the claim order, and its "not doing" of priorities)
-- Amended by: [ADR-0098](0098-age-queued-work-so-no-run-starves.md) (queued work gains priority as it waits), [ADR-0106](0106-ship-merged-work-before-builds.md) (Runs shipping merged work go first)
+- Amended by: [ADR-0098](0098-age-queued-work-so-no-run-starves.md) (queued work gains priority as it waits), [ADR-0106](0106-ship-merged-work-before-builds.md) (Runs shipping merged work go first), [ADR-0124](0124-claim-overdue-runs-ahead-of-runs-in-progress-every-other-claim.md) (overdue Runs go ahead of Runs in progress at every other claim)
 
 ## Context
 

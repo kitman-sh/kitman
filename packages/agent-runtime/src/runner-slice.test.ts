@@ -1,7 +1,9 @@
 import { describe, expect, it } from '@effect/vitest'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import type { RunnerPriority } from '@kitman/core'
+import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { runCommand } from './command'
 import {
@@ -11,11 +13,14 @@ import {
   dockerEndpointOf,
   type DockerProbe,
   makeRunnerContainers,
+  reachedRootDockerSocket,
   type RunnerContainerOptions,
   runnerContainerPlacement,
   runnerServiceOutsideSlice,
+  runnerSliceCgroup,
   runnerSliceName,
-  runnerSlicePlacement
+  runnerSlicePlacement,
+  runnerSystemSliceName
 } from './runner-slice'
 
 const systemdScopesRun =
@@ -50,6 +55,17 @@ describe("A Runner's slice", () => {
     expect(runnerSlicePlacement(`${user}/app.slice/vte-spawn-1.scope\n`, runnerId)).toBe('outside_service')
     expect(runnerSlicePlacement(`${user}/app.slice/kitman-runner-other.service\n`, runnerId)).toBe('outside_service')
     expect(runnerSlicePlacement(undefined, runnerId)).toBeUndefined()
+  })
+
+  it('finds its cgroup from its service in it, or beside the user manager it runs under, and none outside both', () => {
+    const service = `kitman-runner-${runnerId}.service`
+    const user = 'user.slice/user-1000.slice/user@1000.service'
+
+    expect(runnerSliceCgroup(`0::/${user}/${slice}/${service}\n`)).toBe(`${user}/${slice}`)
+    expect(runnerSliceCgroup(`0::/${user}/app.slice/vte-spawn-1.scope\n`, runnerId)).toBe(`${user}/${slice}`)
+    expect(runnerSliceCgroup(`0::/${user}/app.slice/vte-spawn-1.scope\n`)).toBeUndefined()
+    expect(runnerSliceCgroup('0::/system.slice/kitman.service\n', runnerId)).toBeUndefined()
+    expect(runnerSliceCgroup(undefined, runnerId)).toBeUndefined()
   })
 
   it('names kitman runner install as the fix for a service outside its slice', () => {
@@ -92,7 +108,7 @@ describe("A Runner's slice", () => {
     }).pipe(Effect.provide(BunServices.layer), Effect.runPromise))
 
   describe.skipIf(!systemdScopesRun)('with a systemd user manager', () => {
-    const testRunner = `runner-priority-${process.pid}`
+    const testRunner = 'runner-priority-test'
     const testSlice = runnerSliceName(testRunner)
 
     const cpuWeight = runCommand('systemctl', ['--user', 'show', '--property=CPUWeight', '--value', testSlice]).pipe(
@@ -102,7 +118,9 @@ describe("A Runner's slice", () => {
     it.live('runs background on idle CPU weight, covering a Step already running, and normal resets it', () =>
       Effect.gen(function* () {
         yield* Effect.addFinalizer(() =>
-          Effect.ignore(runCommand('systemctl', ['--user', 'set-property', '--runtime', testSlice, 'CPUWeight=']))
+          Effect.ignore(runCommand('systemctl', ['--user', 'stop', testSlice])).pipe(
+            Effect.andThen(Effect.ignore(runCommand('systemctl', ['--user', 'revert', testSlice])))
+          )
         )
 
         // A Step already running in the slice.
@@ -190,9 +208,10 @@ describe("A Runner's Docker containers", () => {
 
     const reason = (text: string) => ({ kind: 'outside', reason: expect.stringContaining(text) })
 
-    expect(outside({ ...ownDaemon, daemon: { ...rootless, rootless: false } })).toEqual(
-      reason('system.slice/docker.service')
-    )
+    expect(outside({ ...ownDaemon, daemon: { ...rootless, rootless: false } })).toEqual({
+      ...reason('system.slice/docker.service'),
+      cgroupParent: runnerSystemSliceName(runnerId)
+    })
     expect(outside({ ...ownDaemon, socketOwner: 1001 })).toEqual(reason('another user'))
     expect(outside(ownDaemon, { uid: undefined })).toEqual(reason('another user'))
     expect(outside({ ...ownDaemon, daemon: { ...rootless, cgroupDriver: 'cgroupfs' } })).toEqual(reason('cgroupfs'))
@@ -203,6 +222,25 @@ describe("A Runner's Docker containers", () => {
     expect(outside(ownDaemon, { platform: 'darwin' })).toEqual(reason('darwin'))
     expect(outside({ ...ownDaemon, daemon: { ...rootless, name: 'build-host' } })).toEqual(reason('build-host'))
     expect(outside(ownDaemon, { hostname: undefined })).toEqual(reason('another machine'))
+  })
+
+  it("go in the Runner's slice of the system's systemd under a root daemon on its machine with systemd's driver on cgroup v2", () => {
+    const parentUnder = (daemon: Partial<typeof rootless>, options: Partial<RunnerContainerOptions> = {}) => {
+      const placement = runnerContainerPlacement(
+        'runner-1',
+        { ...ownDaemon, socketOwner: 0, daemon: { ...rootless, rootless: false, ...daemon } },
+        { ...onLinux, ...options }
+      )
+
+      return placement.kind === 'outside' ? placement.cgroupParent : placement.kind
+    }
+
+    expect(parentUnder({})).toBe('system-kitman\\x2drunner\\x2drunner\\x2d1.slice')
+    expect(parentUnder({}, { scoped: false })).toBe(parentUnder({}))
+    expect(parentUnder({ name: 'build-host' })).toBeUndefined()
+    expect(parentUnder({}, { hostname: undefined })).toBeUndefined()
+    expect(parentUnder({ cgroupDriver: 'cgroupfs' })).toBeUndefined()
+    expect(parentUnder({ cgroupVersion: '1' })).toBeUndefined()
   })
 
   it('cannot tell where they go while Docker does not answer, and have nothing to place without Docker', () => {
@@ -271,7 +309,7 @@ describe("A Runner's Docker containers", () => {
       })
   )
 
-  it.effect('moves its containers out of its slice, and says so, once a refresh finds a root daemon', () =>
+  it.effect('moves its containers to its system slice, and says so once, once a refresh finds a root daemon', () =>
     Effect.gen(function* () {
       let found: DockerProbe = ownDaemon
 
@@ -285,7 +323,8 @@ describe("A Runner's Docker containers", () => {
       found = { ...ownDaemon, daemon: { ...rootless, rootless: false } }
       yield* containers.refresh
 
-      expect(yield* containers.cgroupParent).toBeUndefined()
+      expect(yield* containers.cgroupParent).toBe(runnerSystemSliceName(runnerId))
+      yield* containers.noteOutside({ containers: 'Those of a Step without its proxy', reason: 'its proxy failed' })
       expect(containers.outsideSlice()).toEqual([
         { containers: 'The Docker containers its Steps and checks start', reason: expect.stringContaining('root') }
       ])
@@ -304,7 +343,10 @@ describe("A Runner's Docker containers", () => {
           onLinux
         )
 
-        expect(yield* containers.target).toEqual({ socket: '/run/docker.sock', cgroupParent: undefined })
+        expect(yield* containers.target).toEqual({
+          socket: '/run/docker.sock',
+          cgroupParent: runnerSystemSliceName(runnerId)
+        })
         found = ownDaemon
         yield* containers.refresh
 
@@ -314,5 +356,33 @@ describe("A Runner's Docker containers", () => {
 
         expect(yield* containers.target).toEqual({ socket: undefined, cgroupParent: undefined })
       })
+  )
+})
+
+describe('The Docker socket that makes a user root', () => {
+  it.live('is one this user may write to, and none it may not or that is missing', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const directory = yield* fs.makeTempDirectoryScoped()
+      const socket = `${directory}/docker.sock`
+      const missing = `${directory}/missing.sock`
+      const noConfiguredDocker = ConfigProvider.fromEnvRecord({ HOME: directory, DOCKER_HOST: `unix://${missing}` })
+
+      const reached = (usual: readonly string[], platform: NodeJS.Platform = 'linux') =>
+        reachedRootDockerSocket(usual, platform).pipe(
+          Effect.provideService(ConfigProvider.ConfigProvider, noConfiguredDocker)
+        )
+
+      yield* fs.writeFileString(socket, '')
+
+      expect(yield* reached([missing, socket])).toBe(socket)
+      expect(yield* reached([missing])).toBeUndefined()
+
+      if (process.getuid?.() === 0) return
+
+      expect(yield* reached([socket], 'darwin')).toBeUndefined()
+      yield* fs.chmod(socket, 0o400)
+      expect(yield* reached([socket])).toBeUndefined()
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

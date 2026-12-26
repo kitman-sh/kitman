@@ -1,0 +1,183 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "93faa3fe-ba75-452f-9349-89edc71bce3e",
+  "prevIds": [
+    "6f3b7ffa-fc1b-4bc2-8f93-42f82db08b9d"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "feedback_drafts",
+        "kind"
+      ],
+      "writes": [
+        "s|col|public.feedback_drafts.kind",
+        "n|col|public.feedback_drafts.kind",
+        "e|col|public.feedback_drafts.kind"
+      ],
+      "reads": [
+        "n|tbl|public.feedback_drafts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "feedback_drafts",
+        "payload"
+      ],
+      "writes": [
+        "s|col|public.feedback_drafts.payload",
+        "n|col|public.feedback_drafts.payload",
+        "e|col|public.feedback_drafts.payload"
+      ],
+      "reads": [
+        "n|tbl|public.feedback_drafts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "feedback_drafts",
+        "declined_at"
+      ],
+      "writes": [
+        "s|col|public.feedback_drafts.declined_at",
+        "n|col|public.feedback_drafts.declined_at",
+        "e|col|public.feedback_drafts.declined_at"
+      ],
+      "reads": [
+        "n|tbl|public.feedback_drafts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "questions",
+        "confirms_feedback_draft_id"
+      ],
+      "writes": [
+        "s|col|public.questions.confirms_feedback_draft_id",
+        "n|col|public.questions.confirms_feedback_draft_id",
+        "e|col|public.questions.confirms_feedback_draft_id"
+      ],
+      "reads": [
+        "n|tbl|public.questions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "questions",
+        "confirms_feedback_payload"
+      ],
+      "writes": [
+        "s|col|public.questions.confirms_feedback_payload",
+        "n|col|public.questions.confirms_feedback_payload",
+        "e|col|public.questions.confirms_feedback_payload"
+      ],
+      "reads": [
+        "n|tbl|public.questions",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_drafts",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'idea'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_drafts",
+        "name": "payload",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_drafts",
+        "name": "declined_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "questions",
+        "name": "confirms_feedback_draft_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "questions",
+        "name": "confirms_feedback_payload",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

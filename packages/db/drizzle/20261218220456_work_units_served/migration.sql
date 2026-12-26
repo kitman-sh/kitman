@@ -1,0 +1,1 @@
+CREATE INDEX "work_units_served_idx" ON "work_units" ("workspace_id","settled_at") WHERE "status" IN ('completed', 'failed');

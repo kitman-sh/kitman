@@ -9,10 +9,15 @@ import { clientFor, sessionForApiWithRefresh } from './commands'
 import { CliError } from './errors'
 import { createHerdrRunnerClient, storedHerdrRunnerCredential } from './herdr-runner-credential'
 import {
+  foreignRunnerServiceFile,
+  foreignRunnerServiceNote,
   managedRunnerService,
   removeRunnerService,
   restartRunnerService,
   runnerService,
+  runnerServiceChangedElsewhere,
+  runnerServiceCommandInDropIn,
+  runnerServiceDefinition,
   runnerServiceFile,
   runnerServiceIntoSlice,
   runnerServiceName,
@@ -21,28 +26,17 @@ import {
   showRunnerServiceLog
 } from './init'
 import { installedKitmanVersion, managedKitmanPath } from './managed-install'
+import { type EngineAction, engineInstalled, runnerEngineCommand } from './runner-engine'
+import { type RunnerStart, serviceRunnerStart } from './runner-service-command'
 import { runnerSliceName, runnerSliceTitle } from '@kitman/agent-runtime/runner-slice'
-
-type MachineRunnerService = { readonly runnerId: string; readonly command: readonly string[] }
 
 const serviceFilePattern = (platform: NodeJS.Platform) =>
   platform === 'darwin' ? /^dev\.kitman\.kitman-runner-(.+)\.plist$/u : /^kitman-runner-(.+)\.service$/u
 
-const unescapeXml = (text: string) => text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
-
-const serviceCommand = (platform: NodeJS.Platform, definition: string) => {
-  if (platform === 'darwin') {
-    const programArguments = /<key>ProgramArguments<\/key>\s*<array>(.*?)<\/array>/su.exec(definition)?.[1] ?? ''
-
-    return Array.from(programArguments.matchAll(/<string>(.*?)<\/string>/gsu), ([, word = '']) => unescapeXml(word))
-  }
-
-  const execStart = /^ExecStart=(.*)$/mu.exec(definition)?.[1] ?? ''
-
-  return Array.from(execStart.matchAll(/"([^"]*)"|(\S+)/gu), ([, quoted, word]) => quoted ?? word ?? '')
-}
-
-/** This user's Kitman Runner services: a systemd unit or launchd plist per Runner. */
+/**
+ * This user's Kitman Runner services: a systemd unit or launchd plist per Runner. One that is only named like them, and
+ * does not start the Runner its name gives, or whose name another loaded service holds, is not among them.
+ */
 const machineRunnerServices = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
@@ -51,25 +45,27 @@ const machineRunnerServices = Effect.gen(function* () {
   const pattern = serviceFilePattern(platform)
   const files = yield* fs.readDirectory(directory).pipe(Effect.orElseSucceed((): string[] => []))
 
-  return yield* Effect.forEach(
+  const started = yield* Effect.forEach(
     files.flatMap(file => {
       const runnerId = pattern.exec(file)?.[1]
 
       return runnerId === undefined ? [] : [{ runnerId, file: path.join(directory, file) }]
     }),
     ({ runnerId, file }) =>
-      Effect.map(fs.readFileString(file), (definition): MachineRunnerService => ({
-        runnerId,
-        command: serviceCommand(platform, definition)
-      }))
+      Effect.gen(function* () {
+        const definition = yield* runnerServiceDefinition(file).pipe(Effect.orElseSucceed(() => undefined))
+        const start = definition === undefined ? undefined : serviceRunnerStart(platform, definition)
+
+        if (start?.runnerId !== runnerId || (yield* foreignRunnerServiceFile(runnerId)) !== undefined) return []
+
+        return [{ ...start, apiUrlUnread: start.apiUrlUnread || (yield* runnerServiceChangedElsewhere(start, file)) }]
+      })
   )
+
+  return started.flat()
 })
 
-const serviceApiUrl = (service: MachineRunnerService, fallback: string) => {
-  const index = service.command.indexOf('--api-url')
-
-  return normalizeApiUrl((index < 0 ? undefined : service.command[index + 1]) ?? fallback)
-}
+const serviceApiUrl = (service: RunnerStart, fallback: string) => normalizeApiUrl(service.apiUrl ?? fallback)
 
 /** The owner's Runners in each of their Workspaces, or undefined unless every list could be read. */
 const ownersRunners = (apiUrl: string) =>
@@ -130,15 +126,26 @@ const removeAsItself = (apiUrl: string, runnerId: string) =>
     )
   })
 
+/** Says how to remove the Engine a removed Runner leaves, which is a service of its own. */
+const noteEngineLeft = (runnerId: string) =>
+  Effect.gen(function* () {
+    if ((yield* ServiceManager).platform === 'linux' && (yield* engineInstalled(runnerId)))
+      yield* Console.log(
+        `Its Engine still runs here; remove it with \`kitman runner engine remove --runner ${runnerId}\``
+      )
+  })
+
 /**
  * Moves this user's Runner services onto the managed `kitman`, and removes the service and stored credential of each
  * Runner Kitman no longer has. A service is removed only when the Runners of every control plane a service names
- * could be listed. Returns the owner's Runners on `apiUrl`, when they could be listed.
+ * could be listed, and one whose control plane is unread is left as it is. One whose command a drop-in sets is not
+ * moved. Returns the owner's Runners on `apiUrl`, when they could be listed.
  */
 export const adoptRunnerServices = (apiUrl: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
-    const services = yield* machineRunnerServices
+    const { platform } = yield* ServiceManager
+    const services = (yield* machineRunnerServices).filter(service => !service.apiUrlUnread)
     const managed = yield* managedKitmanPath
     const installed = yield* fs.exists(managed)
     const known = new Map<string, Map<string, Runner> | undefined>()
@@ -160,13 +167,20 @@ export const adoptRunnerServices = (apiUrl: string) =>
         yield* removeRunnerService(name)
         yield* removeAgentCredential(url, `herdr-runner:${service.runnerId}`)
         yield* Console.log(`Runner service: removed ${name} (Kitman no longer has Runner ${service.runnerId})`)
+        yield* noteEngineLeft(service.runnerId)
       } else if (
         installed &&
-        service.command[0] !== managed &&
+        service.program !== managed &&
+        !(yield* runnerServiceCommandInDropIn(yield* runnerServiceFile(platform, name))) &&
         (yield* storedHerdrRunnerCredential(url, service.runnerId)) !== undefined
       ) {
-        yield* runnerService(yield* managedRunnerService(service.runnerId, url))
-        yield* Console.log(`Runner service: moved ${name} onto ${managed}`)
+        const moved = yield* runnerService(yield* managedRunnerService(service.runnerId, url))
+
+        yield* Console.log(
+          moved.state === 'foreign'
+            ? `Runner service: ${foreignRunnerServiceNote(moved.file, service.runnerId)}`
+            : `Runner service: moved ${name} onto ${managed}`
+        )
       }
     }
 
@@ -180,7 +194,7 @@ const stateText = (state: Runner['state']) => {
 }
 
 /** The service of Runner `runnerId`, else this machine's only Runner service. */
-const chosenService = (services: readonly MachineRunnerService[], runnerId: string | undefined) => {
+const chosenService = (services: readonly RunnerStart[], runnerId: string | undefined) => {
   if (runnerId !== undefined) return Effect.succeed(services.find(service => service.runnerId === runnerId))
 
   const [only, ...others] = services
@@ -197,9 +211,31 @@ const chosenService = (services: readonly MachineRunnerService[], runnerId: stri
   return Effect.succeed(only)
 }
 
-const serviceFor = (runnerId: string | undefined) =>
+/** The service of the Runner whose name, as `kitman runner status` shows it, is `name`. */
+const serviceNamed = (services: readonly RunnerStart[], apiUrl: string, name: string) =>
   Effect.gen(function* () {
-    const service = yield* chosenService(yield* machineRunnerServices, runnerId)
+    const listed = new Map<string, Map<string, Runner> | undefined>()
+
+    for (const service of services) {
+      const url = serviceApiUrl(service, apiUrl)
+
+      if (!listed.has(url)) listed.set(url, yield* ownersRunners(url))
+
+      const shown = listed.get(url)?.get(service.runnerId) ?? (yield* runnerAsItself(url, service.runnerId))
+
+      if (shown !== undefined && shown !== 'gone' && shown.name === name) return service
+    }
+
+    return undefined
+  })
+
+const serviceFor = (runnerId: string | undefined, apiUrl: string) =>
+  Effect.gen(function* () {
+    const services = yield* machineRunnerServices
+
+    const service =
+      (yield* chosenService(services, runnerId)) ??
+      (runnerId === undefined ? undefined : yield* serviceNamed(services, apiUrl, runnerId))
 
     if (service === undefined)
       return yield* new CliError({ message: `No service for Runner ${runnerId} runs on this machine` })
@@ -211,9 +247,9 @@ const serviceFor = (runnerId: string | undefined) =>
  * Moves the service of this machine's Runner `runnerId` into the Runner's slice, keeping everything else in it, and
  * restarts it unless it already runs there.
  */
-const reinstallRunnerService = (runnerId: string | undefined) =>
+const reinstallRunnerService = (runnerId: string | undefined, apiUrl: string) =>
   Effect.gen(function* () {
-    const service = yield* serviceFor(runnerId)
+    const service = yield* serviceFor(runnerId, apiUrl)
     const slice = runnerSliceTitle(service.runnerId)
 
     if ((yield* ServiceManager).platform !== 'linux')
@@ -221,11 +257,7 @@ const reinstallRunnerService = (runnerId: string | undefined) =>
         `Runner ${service.runnerId}: only a systemd service on Linux runs in a slice, so its service is left as it is`
       )
 
-    const outcome = yield* runnerServiceIntoSlice(
-      runnerServiceName(service.runnerId),
-      runnerSliceName(service.runnerId),
-      { enable: true }
-    )
+    const outcome = yield* runnerServiceIntoSlice(service.runnerId, runnerSliceName(service.runnerId), { enable: true })
 
     const said = {
       running: `its service already runs in its slice ${slice}`,
@@ -239,6 +271,25 @@ const reinstallRunnerService = (runnerId: string | undefined) =>
     return yield* Console.log(`Runner ${service.runnerId}: ${said[outcome]}`)
   })
 
+const engineActions: readonly string[] = ['install', 'status', 'remove'] satisfies EngineAction[]
+
+const isEngineAction = (action: string | undefined): action is EngineAction =>
+  action !== undefined && engineActions.includes(action)
+
+/** `kitman runner engine <action>`: the Engine of a Runner this machine runs, or, but for install, of one it ran. */
+export const machineEngineCommand = (action: string | undefined, apiUrl: string, runnerId: string | undefined) =>
+  Effect.gen(function* () {
+    if (!isEngineAction(action))
+      return yield* new CliError({ message: 'runner engine requires install, status or remove' })
+
+    const outlivedRunner = action !== 'install' && runnerId !== undefined && (yield* engineInstalled(runnerId))
+
+    return yield* runnerEngineCommand(
+      action,
+      outlivedRunner ? runnerId : (yield* serviceFor(runnerId, apiUrl)).runnerId
+    )
+  })
+
 /** `kitman runner status | logs | restart | remove | install`: the Runners this machine runs as services. */
 export const machineRunnerCommand = (
   action: 'status' | 'logs' | 'restart' | 'remove' | 'install',
@@ -248,14 +299,14 @@ export const machineRunnerCommand = (
   Effect.gen(function* () {
     if (action === 'logs')
       return yield* showRunnerServiceLog(
-        runnerServiceName((yield* serviceFor(options.runnerId)).runnerId),
+        runnerServiceName((yield* serviceFor(options.runnerId, apiUrl)).runnerId),
         options.follow
       )
 
-    if (action === 'install') return yield* reinstallRunnerService(options.runnerId)
+    if (action === 'install') return yield* reinstallRunnerService(options.runnerId, apiUrl)
 
     if (action === 'restart') {
-      const { runnerId } = yield* serviceFor(options.runnerId)
+      const { runnerId } = yield* serviceFor(options.runnerId, apiUrl)
       yield* restartRunnerService(runnerServiceName(runnerId))
 
       return yield* Console.log(`Restarted Runner ${runnerId}`)
@@ -267,6 +318,9 @@ export const machineRunnerCommand = (
 
       if (runnerId === undefined) return yield* new CliError({ message: 'runner remove requires --runner <runner-id>' })
       const url = service === undefined ? normalizeApiUrl(apiUrl) : serviceApiUrl(service, apiUrl)
+      const foreign = yield* foreignRunnerServiceFile(runnerId)
+
+      if (foreign !== undefined) yield* Console.log(foreignRunnerServiceNote(foreign, runnerId))
       const session = yield* sessionForApiWithRefresh(url)
 
       const removal =
@@ -287,13 +341,19 @@ export const machineRunnerCommand = (
 
       if (service !== undefined) yield* removeRunnerService(runnerServiceName(runnerId))
       yield* removeAgentCredential(url, `herdr-runner:${runnerId}`)
+      yield* noteEngineLeft(runnerId)
+
+      const here =
+        foreign === undefined
+          ? 'this machine'
+          : `this machine's stored credentials, while ${foreign} is still installed`
 
       if (removal === 'refused')
         return yield* Console.log(
-          `Removed Runner ${runnerId} from this machine. Kitman refused this machine's credential for it, so it may still exist: if the Runners page lists it, remove it there.`
+          `Removed Runner ${runnerId} from ${here}. Kitman refused this machine's credential for it, so it may still exist: if the Runners page lists it, remove it there.`
         )
 
-      return yield* Console.log(`Removed Runner ${runnerId} from Kitman and this machine`)
+      return yield* Console.log(`Removed Runner ${runnerId} from Kitman and ${here}`)
     }
 
     const runners = yield* adoptRunnerServices(apiUrl)

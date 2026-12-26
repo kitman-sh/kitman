@@ -1,0 +1,111 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "75a06689-b1a8-4ba5-ae5e-e22b8ac8a0e3",
+  "prevIds": [
+    "88a9fd7a-42e8-45bf-826e-a03ff498b877"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_files",
+        "encoding"
+      ],
+      "writes": [
+        "s|col|public.run_files.encoding",
+        "n|col|public.run_files.encoding",
+        "e|col|public.run_files.encoding"
+      ],
+      "reads": [
+        "n|tbl|public.run_files",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_files",
+        "content_bytes"
+      ],
+      "writes": [
+        "s|col|public.run_files.content_bytes",
+        "n|col|public.run_files.content_bytes",
+        "e|col|public.run_files.content_bytes"
+      ],
+      "reads": [
+        "n|tbl|public.run_files",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "run_files"
+      ],
+      "writes": [
+        "s|ck|public.run_files.run_files_encoding_check",
+        "n|ck|public.run_files.run_files_encoding_check",
+        "e|ck|public.run_files.run_files_encoding_check",
+        "n|con|public.run_files.run_files_encoding_check"
+      ],
+      "reads": [
+        "n|tbl|public.run_files",
+        "n|sch|public",
+        "n|col|public.run_files.encoding",
+        "n|col|public.run_files.content_bytes"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_files",
+        "name": "encoding",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_files",
+        "name": "content_bytes",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_files",
+        "name": "run_files_encoding_check",
+        "value": "(\"encoding\" IS NULL AND \"content_bytes\" IS NULL) OR (\"encoding\" = 'zstd' AND \"content_bytes\" >= 0)",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

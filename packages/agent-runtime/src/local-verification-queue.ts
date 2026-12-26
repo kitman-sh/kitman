@@ -1,3 +1,4 @@
+import type { ProjectPlatform } from '@kitman/core'
 import { decodeJsonStringOption } from '@kitman/core/json'
 import * as Clock from 'effect/Clock'
 import * as Data from 'effect/Data'
@@ -15,6 +16,7 @@ import type * as Path from 'effect/Path'
 import * as Result from 'effect/Result'
 import * as Schema from 'effect/Schema'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
+import * as Semaphore from 'effect/Semaphore'
 import type * as Scope from 'effect/Scope'
 import type { ChildProcessSpawner } from 'effect/process'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- a socket handed to a container, and paths resolved in a request handler
@@ -22,11 +24,12 @@ import { chmodSync, realpathSync } from 'node:fs'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Bun's fetch skips a proxy for a loopback host srt lists in NO_PROXY
 import { request as httpRequest } from 'node:http'
 import { changedFilesInCheckout, selectChangedChecks } from './changed-checks'
-import { dockerCheckPostgres } from './check-postgres'
-import { runCommand } from './command'
+import type { StartCheckPostgres } from './check-postgres'
+import { gitAt } from './checkout-git'
 import { readLocalChecks } from './repository-profile'
 import type { VerificationBudget, VerificationSystemdOptions } from './resource-budget'
-import type { VerificationPermits } from './runner-replica'
+import type { ComputePermits } from './runner-replica'
+import type { WorkProcesses } from './step-processes'
 import { runLocalChecks, type HostDocker, type VerificationSandbox } from './verification-executor'
 
 /** Runner-provided environment variable pointing Step-invoked `kitman verify` at the Runner's local queue. */
@@ -45,14 +48,27 @@ export const verifyQueueProxiedVariable = 'KITMAN_VERIFY_QUEUE_PROXIED'
 export type VerificationQueueGrant = {
   readonly attemptId: string
   readonly workspace: string
-  /** The attempt's agent ran in a sandbox, so its checks run in the Runner's check sandbox. */
-  readonly sandboxed: boolean
-}
+  /** The platform its project needs, read at the base branch: the agent can edit what its workspace says. */
+  readonly projectPlatform?: ProjectPlatform
+  /** The hosts the attempt's Workspace and Team block, which its checks' sandbox refuses too. */
+  readonly blockedHosts: readonly string[]
+} & (
+  | { readonly sandboxed: false }
+  | {
+      /** The attempt's agent ran in a sandbox, so its checks run in the Runner's check sandbox. */
+      readonly sandboxed: true
+      /** The hosts its Run may reach, and so its checks: the agent can edit what its workspace says. */
+      readonly hosts: readonly string[]
+    }
+)
 
 /** Default bounded wait window (8 minutes) so agent shells never hit a 10-minute timeout and kill checks mid-flight. */
 export const defaultVerifyWaitTimeoutMs = 480_000
 
 const maxBufferedOutputChars = 512 * 1024
+
+/** Maximum accepted size for a `POST /jobs` JSON body (256 KiB). */
+export const maxSubmitBodyBytes = 256 * 1024
 
 const defaultMaxRetainedJobs = 100
 
@@ -63,12 +79,16 @@ export type LocalVerificationJobStatus = typeof LocalVerificationJobStatus.Type
 export const LocalVerificationCheckResult = Schema.Struct({
   name: Schema.String,
   command: Schema.String,
-  status: Schema.Literals(['passed', 'failed']),
+  status: Schema.Literals(['passed', 'failed', 'skipped']),
   exitCode: Schema.optionalKey(Schema.Finite),
   durationMs: Schema.Finite,
   outputTail: Schema.String,
   source: Schema.optionalKey(Schema.String),
-  failedTests: Schema.optionalKey(Schema.Array(Schema.String))
+  failedTests: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** How many tests its reports skipped. */
+  skippedTestCount: Schema.optionalKey(Schema.Finite),
+  /** The first `maxListedSkippedTests` of them, as `file > suite > name`. */
+  skippedTests: Schema.optionalKey(Schema.Array(Schema.String))
 })
 
 export type LocalVerificationCheckResult = typeof LocalVerificationCheckResult.Type
@@ -84,6 +104,10 @@ export const LocalVerificationSubmitInput = Schema.Struct({
 })
 
 export type LocalVerificationSubmitInput = typeof LocalVerificationSubmitInput.Type
+
+/** A submission as the queue takes it, with the platform and hosts its grant gives; no request can name them. */
+export type LocalVerificationSubmission = LocalVerificationSubmitInput &
+  Pick<VerificationQueueGrant, 'projectPlatform'> & { readonly hosts?: readonly string[] }
 
 export const LocalVerificationJobSnapshot = Schema.Struct({
   jobId: Schema.String,
@@ -118,13 +142,18 @@ export type LocalVerificationRunOutcome = {
 }
 
 export type LocalVerificationRunRequest = {
-  readonly input: LocalVerificationSubmitInput
+  readonly input: LocalVerificationSubmission
+  readonly blockedHosts: readonly string[]
   readonly onCheck: (name: string, command: string) => Effect.Effect<void>
   readonly onOutput: (text: string) => Effect.Effect<void>
 }
 
 export type LocalVerificationQueue = {
-  readonly submit: (input: LocalVerificationSubmitInput, owner?: string) => Effect.Effect<LocalVerificationJobSnapshot>
+  readonly submit: (
+    input: LocalVerificationSubmission,
+    owner?: string,
+    blockedHosts?: readonly string[]
+  ) => Effect.Effect<LocalVerificationJobSnapshot>
   readonly ownerOf: (jobId: string) => string | undefined
   readonly cancelOwnedBy: (owner: string) => Effect.Effect<void>
   readonly status: (jobId: string, offset?: number) => Effect.Effect<LocalVerificationJobSnapshot | undefined>
@@ -134,6 +163,17 @@ export type LocalVerificationQueue = {
   ) => Effect.Effect<LocalVerificationJobSnapshot | undefined>
   readonly cancel: (jobId: string) => Effect.Effect<LocalVerificationJobSnapshot | undefined>
 }
+
+export const maxListedSkippedTests = 50
+
+/** A check that exited 0 having run none of the tests its reports name, only skipped them, did not pass. */
+export const localCheckStatus = (evidence: {
+  readonly status: 'passed' | 'failed'
+  readonly tests: { readonly passed: number; readonly failed: number; readonly skipped: number }
+}): LocalVerificationCheckResult['status'] =>
+  evidence.status === 'passed' && evidence.tests.skipped > 0 && evidence.tests.passed + evidence.tests.failed === 0
+    ? 'skipped'
+    : evidence.status
 
 const isTerminal = (status: LocalVerificationJobStatus) =>
   status === 'passed' || status === 'failed' || status === 'canceled'
@@ -179,22 +219,37 @@ const sliceOutput = (job: JobRecord, offset: number | undefined) => {
 }
 
 /**
- * Local verification scheduler backed by the Runner's shared `VerificationPermits`.
+ * Local verification scheduler backed by the Runner's shared `ComputePermits`.
  * Jobs run inside the Runner's scope so agent shell timeouts never kill a verification mid-flight.
  */
 export const makeLocalVerificationQueue = (options: {
-  readonly permits: VerificationPermits
+  readonly permits: ComputePermits
   readonly scope: Scope.Scope
   readonly execute: (
     request: LocalVerificationRunRequest
   ) => Effect.Effect<LocalVerificationRunOutcome, { readonly message: string }>
   readonly maxRetainedJobs?: number
+  /** Whether StepAttempt `attemptId` runs in a compute slot: its jobs run in that slot, one at a time, with no permit. */
+  readonly holdsComputeSlot?: (attemptId: string) => boolean
   /** Returns a human-readable reason when the Runner has paused starting queued jobs due to host pressure. */
   readonly pausedReason?: () => string | undefined
 }): LocalVerificationQueue => {
   const jobs = new Map<string, JobRecord>()
   const queuedOrder: string[] = []
   const maxRetained = options.maxRetainedJobs ?? defaultMaxRetainedJobs
+  const slotTurns = new Map<string, Semaphore.Semaphore>()
+
+  /** Waiting for a permit of its own, a job of a compute Step could wait for the very slot that Step holds. */
+  const permitted = (input: LocalVerificationSubmitInput, owner: string | undefined) => {
+    if (owner === undefined || input.attemptId === undefined || options.holdsComputeSlot?.(input.attemptId) !== true)
+      return <A, E, R>(effect: Effect.Effect<A, E, R>) => options.permits.withPermit(effect)
+
+    const turn = slotTurns.get(owner) ?? Semaphore.makeUnsafe(1)
+
+    slotTurns.set(owner, turn)
+
+    return <A, E, R>(effect: Effect.Effect<A, E, R>) => turn.withPermit(effect)
+  }
 
   const removeFromQueueOrder = (jobId: string) => {
     const index = queuedOrder.indexOf(jobId)
@@ -236,7 +291,7 @@ export const makeLocalVerificationQueue = (options: {
     }
   }
 
-  const submit: LocalVerificationQueue['submit'] = (input, owner) =>
+  const submit: LocalVerificationQueue['submit'] = (input, owner, blockedHosts = []) =>
     Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis
       const jobId = `vq-${SecureRandom.uuidV4Unsafe().slice(0, 12)}`
@@ -259,62 +314,64 @@ export const makeLocalVerificationQueue = (options: {
       queuedOrder.push(jobId)
       pruneFinished()
 
-      const runJob = options.permits
-        .withPermit(
-          Effect.gen(function* () {
-            if (job.status === 'canceled') return
+      const runJob = permitted(
+        input,
+        owner
+      )(
+        Effect.gen(function* () {
+          if (job.status === 'canceled') return
 
-            removeFromQueueOrder(jobId)
-            job.status = 'running'
-            job.startedAt = yield* Clock.currentTimeMillis
+          removeFromQueueOrder(jobId)
+          job.status = 'running'
+          job.startedAt = yield* Clock.currentTimeMillis
 
-            const outcome = yield* Effect.result(
-              options.execute({
-                input,
-                onCheck: (name, command) =>
-                  Effect.sync(() => {
-                    job.currentCheck = name
-                    appendOutput(job, `Running ${name}: ${command}\n`)
-                  }),
-                onOutput: text =>
-                  Effect.sync(() => {
-                    appendOutput(job, text)
-                  })
-              })
-            )
+          const outcome = yield* Effect.result(
+            options.execute({
+              input,
+              blockedHosts,
+              onCheck: (name, command) =>
+                Effect.sync(() => {
+                  job.currentCheck = name
+                  appendOutput(job, `Running ${name}: ${command}\n`)
+                }),
+              onOutput: text =>
+                Effect.sync(() => {
+                  appendOutput(job, text)
+                })
+            })
+          )
 
-            job.finishedAt = yield* Clock.currentTimeMillis
-            job.currentCheck = undefined
+          job.finishedAt = yield* Clock.currentTimeMillis
+          job.currentCheck = undefined
 
-            if (Result.isFailure(outcome)) {
+          if (Result.isFailure(outcome)) {
+            job.status = 'failed'
+            job.error = outcome.failure.message
+          } else {
+            job.results = outcome.success.results
+            job.skipped = outcome.success.skipped
+            const failed = outcome.success.results.filter(result => result.status === 'failed')
+
+            if (failed.length > 0) {
               job.status = 'failed'
-              job.error = outcome.failure.message
-            } else {
-              job.results = outcome.success.results
-              job.skipped = outcome.success.skipped
-              const failed = outcome.success.results.filter(result => result.status === 'failed')
+              job.error = `${failed.length} of ${outcome.success.results.length} checks failed: ${failed.map(result => result.name).join(', ')}`
+            } else job.status = 'passed'
+          }
+        })
+      ).pipe(
+        Effect.onInterrupt(() =>
+          Effect.gen(function* () {
+            removeFromQueueOrder(jobId)
 
-              if (failed.length > 0) {
-                job.status = 'failed'
-                job.error = `${failed.length} of ${outcome.success.results.length} checks failed: ${failed.map(result => result.name).join(', ')}`
-              } else job.status = 'passed'
+            if (!isTerminal(job.status)) {
+              job.status = 'canceled'
+              job.currentCheck = undefined
+              job.finishedAt = yield* Clock.currentTimeMillis
             }
           })
-        )
-        .pipe(
-          Effect.onInterrupt(() =>
-            Effect.gen(function* () {
-              removeFromQueueOrder(jobId)
-
-              if (!isTerminal(job.status)) {
-                job.status = 'canceled'
-                job.currentCheck = undefined
-                job.finishedAt = yield* Clock.currentTimeMillis
-              }
-            })
-          ),
-          Effect.ensuring(Effect.sync(() => void Deferred.doneUnsafe(job.done, Exit.void)))
-        )
+        ),
+        Effect.ensuring(Effect.sync(() => void Deferred.doneUnsafe(job.done, Exit.void)))
+      )
 
       job.fiber = yield* Effect.forkIn(runJob, options.scope)
 
@@ -370,7 +427,7 @@ export const makeLocalVerificationQueue = (options: {
       [...jobs.values()].filter(job => job.owner === owner),
       job => cancel(job.jobId),
       { discard: true }
-    )
+    ).pipe(Effect.ensuring(Effect.sync(() => void slotTurns.delete(owner))))
 
   return { submit, ownerOf, cancelOwnedBy, status, wait, cancel }
 }
@@ -397,10 +454,14 @@ export const defaultLocalVerificationExecutor =
         FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
       >
     ) => Effect.Effect<LocalVerificationRunOutcome, { readonly message: string }>
-    readonly sandbox?: () => VerificationSandbox | undefined
+    /** Starts the checks' Postgres, in the Runner's slice where it has one: `hostDocker` does not place it. */
+    readonly postgres: StartCheckPostgres
+    /** Where a sandboxed agent's checks run, by the platform its grant gives. */
+    readonly sandbox?: (projectPlatform: ProjectPlatform | undefined) => VerificationSandbox | undefined
     readonly budget?: () => VerificationBudget | undefined
     readonly systemdScope?: VerificationSystemdOptions | undefined
     readonly hostDocker?: HostDocker | undefined
+    readonly processes?: WorkProcesses | undefined
   }) =>
   (request: LocalVerificationRunRequest): Effect.Effect<LocalVerificationRunOutcome, { readonly message: string }> =>
     options.platform(
@@ -420,18 +481,33 @@ export const defaultLocalVerificationExecutor =
 
         if (selected.length === 0) return yield* Effect.fail({ message: 'This repository resolves no checks' })
 
+        const changedFiles = input.changed === true ? yield* changedFilesInCheckout(input.checkout) : undefined
+
         const { run: checks, skipped } =
-          input.changed === true
-            ? selectChangedChecks(selected, yield* changedFilesInCheckout(input.checkout))
-            : { run: selected, skipped: [] }
+          changedFiles === undefined ? { run: selected, skipped: [] } : selectChangedChecks(selected, changedFiles)
 
         if (checks.length === 0) return { results: [], skipped: skipped.map(check => check.name) }
 
-        const origin = yield* runCommand('git', ['-C', input.checkout, 'remote', 'get-url', 'origin']).pipe(
-          Effect.orElseSucceed(() => '')
-        )
+        const activeSandbox = input.sandbox === true ? options.sandbox?.(input.projectPlatform) : undefined
 
-        const activeSandbox = input.sandbox === true ? options.sandbox?.() : undefined
+        if (activeSandbox !== undefined && activeSandbox.backend === undefined)
+          return yield* Effect.fail({
+            message:
+              'This Runner cannot run checks for an agent in the sandbox its settings give them; Kitman runs them once the Step ends'
+          })
+
+        const { hosts } = input
+
+        const reached =
+          hosts === undefined
+            ? {
+                network: resolved.network,
+                repositoryHost: remoteHost(
+                  yield* gitAt(input.checkout)('remote', 'get-url', 'origin').pipe(Effect.orElseSucceed(() => ''))
+                )
+              }
+            : { network: hosts, repositoryHost: undefined }
+
         const activeBudget = options.budget?.()
 
         const ran = yield* runLocalChecks({
@@ -439,14 +515,15 @@ export const defaultLocalVerificationExecutor =
           checks,
           setup: resolved.setup,
           postgresChecks: resolved.postgresChecks,
-          network: resolved.network,
+          ...reached,
+          blockedHosts: request.blockedHosts,
           secrets: input.secrets ?? {},
-          repositoryHost: remoteHost(origin),
-          postgres: dockerCheckPostgres('kitman-verify-run', SecureRandom.uuidV4Unsafe()),
+          postgres: options.postgres,
           ...(activeSandbox === undefined ? undefined : { sandbox: activeSandbox }),
           ...(activeBudget === undefined ? undefined : { budget: activeBudget }),
           ...(options.systemdScope === undefined ? undefined : { systemdScope: options.systemdScope }),
           ...(options.hostDocker === undefined ? undefined : { hostDocker: options.hostDocker }),
+          ...(options.processes === undefined ? undefined : { processes: options.processes }),
           onCheck: check => request.onCheck(check.name, check.command),
           onOutput: request.onOutput
         })
@@ -457,14 +534,20 @@ export const defaultLocalVerificationExecutor =
           return {
             name: evidence.name,
             command: evidence.command,
-            status: evidence.status,
+            status: localCheckStatus(evidence),
             ...(evidence.exitCode === undefined ? undefined : { exitCode: evidence.exitCode }),
             durationMs: evidence.durationMs,
             outputTail: evidence.outputTail,
             ...(source === undefined ? undefined : { source }),
             ...(evidence.tests.failedTests === undefined || evidence.tests.failedTests.length === 0
               ? undefined
-              : { failedTests: [...evidence.tests.failedTests] })
+              : { failedTests: [...evidence.tests.failedTests] }),
+            ...(evidence.tests.skipped === 0
+              ? undefined
+              : {
+                  skippedTestCount: evidence.tests.skipped,
+                  skippedTests: evidence.tests.skippedTests.slice(0, maxListedSkippedTests)
+                })
           }
         })
 
@@ -509,11 +592,58 @@ const grantedSubmission = (grant: VerificationQueueGrant, input: LocalVerificati
 
     return {
       ...input,
-      checkout: checkout.value,
+      // By the name the Runner gave its own checkout, which is how it knows where that one's repository is.
+      checkout: checkout.value === workspace.value ? grant.workspace : checkout.value,
       ...(prefix === undefined ? undefined : { pathPrefix: prefix.value.slice(checkout.value.length + 1) }),
       attemptId: grant.attemptId,
-      ...(grant.sandboxed ? { sandbox: true } : undefined)
+      ...(grant.sandboxed ? { sandbox: true, hosts: grant.hosts } : undefined),
+      ...(grant.projectPlatform === undefined ? undefined : { projectPlatform: grant.projectPlatform })
     }
+  })
+
+type BoundedBodyResult = { readonly ok: true; readonly text: string } | { readonly ok: false }
+
+const readBoundedText = (request: Request, maxBytes: number): Effect.Effect<BoundedBodyResult> =>
+  Effect.gen(function* () {
+    const declared = request.headers.get('content-length')
+
+    if (declared !== null) {
+      const parsed = Number(declared)
+
+      if (Number.isFinite(parsed) && parsed > maxBytes) return { ok: false } as const
+    }
+
+    const body = request.body
+
+    if (body === null) return { ok: true, text: '' } as const
+
+    const reader = body.getReader()
+    const chunks: Uint8Array[] = []
+    let total = 0
+
+    return yield* Effect.gen(function* () {
+      for (;;) {
+        const next = yield* Effect.tryPromise(() => reader.read())
+
+        if (next.done) break
+
+        if (next.value === undefined) continue
+        total += next.value.byteLength
+
+        if (total > maxBytes) {
+          yield* Effect.ignore(Effect.tryPromise(() => reader.cancel()))
+
+          return { ok: false } as const
+        }
+
+        chunks.push(next.value)
+      }
+
+      return { ok: true, text: new TextDecoder().decode(Buffer.concat(chunks)) } as const
+    }).pipe(
+      Effect.ensuring(Effect.sync(() => reader.releaseLock())),
+      Effect.orElseSucceed((): BoundedBodyResult => ({ ok: true, text: '' }))
+    )
   })
 
 const jobNotFound = (jobId: string) => jsonResponse(404, { error: `Verification job ${jobId} not found` })
@@ -534,8 +664,11 @@ const routeRequest = (
     const { pathname } = parsedUrl
 
     if (request.method === 'POST' && pathname === '/jobs') {
-      const raw = yield* Effect.tryPromise(() => request.text()).pipe(Effect.orElseSucceed(() => ''))
-      const parsed = Option.flatMap(decodeJsonStringOption(raw), decodeSubmitInput)
+      const raw = yield* readBoundedText(request, maxSubmitBodyBytes)
+
+      if (!raw.ok) return jsonResponse(413, { error: 'Verification job request body too large' })
+
+      const parsed = Option.flatMap(decodeJsonStringOption(raw.text), decodeSubmitInput)
 
       if (Option.isNone(parsed)) return jsonResponse(400, { error: 'Invalid verification job request' })
 
@@ -546,7 +679,7 @@ const routeRequest = (
       if (submission === undefined)
         return jsonResponse(403, { error: 'A Step may verify only a checkout in its own workspace' })
 
-      return jsonResponse(201, yield* queue.submit(submission, caller.owner))
+      return jsonResponse(201, yield* queue.submit(submission, caller.owner, caller.grant.blockedHosts))
     }
 
     const waitMatch = /^\/jobs\/([^/]+)\/wait$/u.exec(pathname)
@@ -619,12 +752,13 @@ const startFailure = (error: Error | string) => queueUnavailable(error instanceo
  * every job; each StepAttempt gets a token of its own from `grant`.
  */
 export const startLocalVerificationQueueServer = (options: {
-  readonly permits: VerificationPermits
+  readonly permits: ComputePermits
   readonly scope: Scope.Scope
   readonly execute: (
     request: LocalVerificationRunRequest
   ) => Effect.Effect<LocalVerificationRunOutcome, { readonly message: string }>
   readonly maxRetainedJobs?: number
+  readonly holdsComputeSlot?: (attemptId: string) => boolean
   readonly pausedReason?: () => string | undefined
 }): Effect.Effect<LocalVerificationQueueServer, LocalVerificationQueueError, Scope.Scope> =>
   Effect.gen(function* () {
@@ -684,8 +818,8 @@ export const startLocalVerificationQueueServer = (options: {
               try: () => {
                 const served = Bun.serve({ unix: path, fetch })
 
-                // A container's user may not be the Runner's, and connecting needs write permission.
-                chmodSync(path, 0o666)
+                // Restrict to owner read/write so other local users cannot connect to the Runner's queue socket.
+                chmodSync(path, 0o600)
 
                 return served
               },

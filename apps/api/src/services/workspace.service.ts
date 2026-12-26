@@ -4,11 +4,15 @@ import { currentDate, toIso, wallClockDate } from '@kitman/core/time'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import {
+  buildRoutingPreview,
   createId,
+  CuratedModelCatalogue,
   DefaultKitmanHosting,
   ImageUrl,
   type AgentFeedbackBugs,
   type KitmanHosting,
+  type RunnerHarnessHold,
+  type RunnerHarnessHoldEntry,
   resolveAgentFeedback,
   type Workspace,
   type WorkspaceAgentFeedback,
@@ -18,18 +22,23 @@ import {
   type WorkspaceDelete,
   type WorkspaceDeleteResult,
   type WorkspaceList,
+  type WorkspaceModelRouting,
+  type WorkspaceModelRoutingFleetRunner,
+  type WorkspaceModelRoutingQuery,
   type WorkspaceUpdate
 } from '@kitman/core'
 import {
   eraseWorkspace,
   KitStore,
+  onlineRunnersOf,
+  workspaceModelRouting,
   workspaceNotificationPreferences,
   workspaceReleaseChannel
 } from '@kitman/application'
-import { organizations, workspaceFeedbackSettings } from '@kitman/db'
+import { organizations, runnerHarnessHolds, workspaceFeedbackSettings } from '@kitman/db'
 import { TeamCommands } from '@kitman/tasks/application'
 import { UserId } from '@kitman/tasks/domain'
-import { eq, inArray } from 'drizzle-orm'
+import { and, eq, gt, inArray } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -51,6 +60,11 @@ interface WorkspaceServiceValue {
   readonly list: (actor: ActorContext) => Effect.Effect<WorkspaceList, Error>
   readonly create: (actor: ActorContext, input: WorkspaceCreate, headers: Headers) => Effect.Effect<Workspace, Error>
   readonly get: (actor: ActorContext, workspaceIdOrSlug: string) => Effect.Effect<Workspace, Error>
+  readonly modelRouting?: (
+    actor: ActorContext,
+    workspaceIdOrSlug: string,
+    query?: WorkspaceModelRoutingQuery
+  ) => Effect.Effect<WorkspaceModelRouting, Error>
   readonly update: (
     actor: ActorContext,
     workspaceIdOrSlug: string,
@@ -177,6 +191,7 @@ function organizationToWorkspace(organization: OrganizationRecord): Workspace {
     plan,
     notificationPreferences: workspaceNotificationPreferences(organization.metadata),
     releaseChannel: workspaceReleaseChannel(organization.metadata),
+    modelRouting: workspaceModelRouting(organization.metadata),
     createdAt: toIsoTimestamp(organization.createdAt, wallClockDate()),
     updatedAt: toIsoTimestamp(organization.updatedAt, organization.createdAt)
   }
@@ -303,12 +318,13 @@ export function updateWorkspaceForActor(
       ...(input.notificationPreferences === undefined
         ? undefined
         : { notificationPreferences: input.notificationPreferences }),
-      ...(input.releaseChannel === undefined ? undefined : { releaseChannel: input.releaseChannel })
+      ...(input.releaseChannel === undefined ? undefined : { releaseChannel: input.releaseChannel }),
+      ...(input.modelRouting === undefined ? undefined : { modelRouting: input.modelRouting })
     }
 
     if (!name && !slug && input.logo === undefined && Object.keys(settings).length === 0)
       return yield* new BadRequestError(
-        'Workspace update requires details, a logo, notification preferences or a release channel'
+        'Workspace update requires details, a logo, notification preferences, a release channel or a model routing policy'
       )
 
     if (slug !== undefined && slug.length === 0) return yield* new BadRequestError('Workspace slug cannot be empty')
@@ -322,6 +338,75 @@ export function updateWorkspaceForActor(
     })
 
     return organizationToWorkspace(updated)
+  })
+}
+
+type ModelRoutingDeps = WorkspaceLookupDeps & {
+  readonly fleet: (workspaceId: string) => Effect.Effect<readonly WorkspaceModelRoutingFleetRunner[], Error>
+}
+
+const effectiveFleetHolds = (runners: readonly WorkspaceModelRoutingFleetRunner[]): readonly RunnerHarnessHold[] => {
+  const seen = new Set<string>()
+  const fleetHolds: RunnerHarnessHold[] = []
+
+  for (const runner of runners) {
+    for (const hold of runner.holds) {
+      const key = `${hold.harness}\0${hold.model}`
+
+      if (seen.has(key)) continue
+      seen.add(key)
+
+      const capable = runners.filter(candidate => candidate.harnesses.includes(hold.harness))
+
+      if (
+        capable.length > 0 &&
+        capable.every(candidate =>
+          candidate.holds.some(
+            candidateHold =>
+              candidateHold.harness === hold.harness &&
+              (candidateHold.model === hold.model || candidateHold.model === '')
+          )
+        )
+      ) {
+        fleetHolds.push({ harness: hold.harness, model: hold.model, reason: hold.reason })
+      }
+    }
+  }
+
+  return fleetHolds
+}
+
+/** Resolves a Workspace's model routing policy, curated catalogue, live fleet supply, and routing preview matrix. */
+export function modelRoutingForActor(
+  deps: ModelRoutingDeps,
+  actor: ActorContext,
+  workspaceIdOrSlug: string,
+  query?: WorkspaceModelRoutingQuery
+): Effect.Effect<WorkspaceModelRouting, Error> {
+  return Effect.gen(function* () {
+    const organization = yield* findWorkspaceForActor(deps, actor, workspaceIdOrSlug)
+    const policy = workspaceModelRouting(organization.metadata)
+    const fleetRunners = yield* deps.fleet(organization.id)
+    const fleetHarnesses = [...new Set(fleetRunners.flatMap(runner => runner.harnesses))].toSorted()
+    const fleetHolds = effectiveFleetHolds(fleetRunners)
+
+    const preview = buildRoutingPreview({
+      policy,
+      fleetHarnesses,
+      fleetHolds,
+      ...(query?.domain === undefined ? undefined : { domain: query.domain })
+    })
+
+    return {
+      policy,
+      catalogue: [...CuratedModelCatalogue],
+      fleet: {
+        onlineRunnerCount: fleetRunners.length,
+        harnesses: fleetHarnesses,
+        runners: [...fleetRunners]
+      },
+      preview
+    }
   })
 }
 
@@ -550,6 +635,65 @@ export const WorkspaceServiceLive = Layer.effect(
         findWorkspaceForActor(workspaceLookup, actor, workspaceIdOrSlug).pipe(
           Effect.map(organizationToWorkspace),
           Effect.flatMap(withFeedbackPolicyOf)
+        ),
+      modelRouting: (actor, workspaceIdOrSlug, query) =>
+        modelRoutingForActor(
+          {
+            ...workspaceLookup,
+            fleet: workspaceId =>
+              Effect.gen(function* () {
+                const now = yield* currentDate
+                const online = yield* onlineRunnersOf(db, { workspaceId, teamIds: [], now })
+                const runnerIds = online.map(runner => runner.id)
+
+                const holdRows =
+                  runnerIds.length === 0
+                    ? []
+                    : yield* db
+                        .select({
+                          runnerId: runnerHarnessHolds.runnerId,
+                          harness: runnerHarnessHolds.harness,
+                          model: runnerHarnessHolds.model,
+                          reason: runnerHarnessHolds.reason,
+                          until: runnerHarnessHolds.until,
+                          quotaResetsAt: runnerHarnessHolds.quotaResetsAt,
+                          createdAt: runnerHarnessHolds.createdAt
+                        })
+                        .from(runnerHarnessHolds)
+                        .where(and(inArray(runnerHarnessHolds.runnerId, runnerIds), gt(runnerHarnessHolds.until, now)))
+                        .pipe(Effect.mapError(toError))
+
+                const holdsByRunner = new Map<string, RunnerHarnessHoldEntry[]>()
+
+                for (const row of holdRows) {
+                  const entry: RunnerHarnessHoldEntry = {
+                    harness: row.harness,
+                    model: row.model,
+                    reason: row.reason,
+                    until: row.until.toISOString(),
+                    ...(row.quotaResetsAt === null ? undefined : { quotaResetsAt: row.quotaResetsAt.toISOString() }),
+                    since: row.createdAt.toISOString()
+                  }
+
+                  const existing = holdsByRunner.get(row.runnerId)
+
+                  if (existing === undefined) holdsByRunner.set(row.runnerId, [entry])
+                  else existing.push(entry)
+                }
+
+                return online.map(runner => ({
+                  id: runner.id,
+                  name: runner.name,
+                  harnesses: [...runner.capabilities.harnesses],
+                  disabledHarnesses: [...(runner.disabledHarnesses ?? [])],
+                  disabledModels: [...(runner.disabledModels ?? [])],
+                  holds: holdsByRunner.get(runner.id) ?? []
+                }))
+              })
+          },
+          actor,
+          workspaceIdOrSlug,
+          query
         ),
       update: (actor, workspaceIdOrSlug, input) =>
         updateWorkspaceForActor(

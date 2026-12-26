@@ -17,7 +17,7 @@ import {
   users
 } from '@kitman/db'
 import { admissionsCommand } from '@kitman/db/admissions'
-import { databaseBefore, Migrations } from '@kitman/db/migration-test-support'
+import { databaseBefore, migrationNamed, Migrations } from '@kitman/db/migration-test-support'
 import { missionCutoverCheck } from '@kitman/db/mission-cutover'
 import {
   preCutoverWorkspace,
@@ -110,6 +110,26 @@ const runStartedByMigration = '20261210082141_run_started_by'
 
 const runRetriesMigration = '20261210212116_run_retries'
 
+/** Adds the integration branches the Mission's delivery reads. */
+const runIntegrationBranchesMigration = '20261219123023_run_integration_branches'
+
+const workUnitsOverdueSinceMigration = '20261220093444_work_units_overdue_since'
+
+const runnerReplicaClaimTurnMigration = '20261223130909_runner_replica_claim_turn'
+
+const verifyRequestMigration = '20261209164702_verify_request'
+
+const resourceClassesMigration = '20261224093630_resource_classes'
+
+const workUnitHostCauseMigration = '20261225175131_work_unit_host_cause'
+
+const projectPlatformMigration = '20261225185848_repo_bindings_active_unique'
+
+const deployTargetRunnersMigration = '20261226104920_deploy_target_runners'
+
+/** Adds the repository columns an admission reads. */
+const repoTokensMigration = await Effect.runPromise(migrationNamed('repo_tokens'))
+
 const failureText = <A, E>(exit: Exit.Exit<A, E>) => (Exit.isFailure(exit) ? Cause.pretty(exit.cause) : '')
 
 contract('the Mission rename migration', () => {
@@ -176,6 +196,8 @@ contract('the Mission rename migration', () => {
 
   it.live("finds the published Release in the Mission's delivery, its release.due and Schedule in Mission names", () =>
     Effect.gen(function* () {
+      yield* run(Effect.flatMap(Migrations, migrations => migrations.apply(runIntegrationBranchesMigration)))
+
       const delivery = yield* run(
         Effect.flatMap(MissionReleases, releases =>
           releases.delivery({ workspaceId: preCutoverWorkspace, hiddenTeamIds: new Set() }, 'cutover-launch')
@@ -228,7 +250,13 @@ contract('the Mission rename migration', () => {
       yield* run(
         Effect.flatMap(Migrations, migrations =>
           Effect.forEach(
-            [runPurposeMigration, idleReportedMigration, runStartedByMigration, runRetriesMigration],
+            [
+              runPurposeMigration,
+              idleReportedMigration,
+              runStartedByMigration,
+              runRetriesMigration,
+              projectPlatformMigration
+            ],
             name => migrations.apply(name)
           )
         )
@@ -301,14 +329,22 @@ const releaseDue = (): Event => {
 contract('the Mission rename runbook', () => {
   const { runtime, run, apply } = controlPlane()
 
-  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes, idle reports, Run starters and Run retries. */
+  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes, idle reports, Run starters, Run retries, overdue Work Units, claim turns, resource classes, host causes, project platforms and the Runners Deploy Targets name. */
   const later = [
     '20261208120000_event_sequence',
     '20261209113502_event_wait_kind',
     runPurposeMigration,
     idleReportedMigration,
     runStartedByMigration,
-    runRetriesMigration
+    runRetriesMigration,
+    workUnitsOverdueSinceMigration,
+    runnerReplicaClaimTurnMigration,
+    verifyRequestMigration,
+    resourceClassesMigration,
+    workUnitHostCauseMigration,
+    projectPlatformMigration,
+    repoTokensMigration,
+    deployTargetRunnersMigration
   ]
 
   const check = run(missionCutoverCheck([]))

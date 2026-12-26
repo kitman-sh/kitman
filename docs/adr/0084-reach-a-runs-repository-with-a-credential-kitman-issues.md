@@ -1,6 +1,7 @@
 # Reach a Run's repository with a credential Kitman issues
 
 - Status: Accepted
+- Amended by: [ADR-0126](0126-give-each-work-unit-its-own-access-and-deploy-where-the-app-lives.md) (the credential is asked for by Work Unit and purpose)
 - Date: 2026-11-03
 - Amends: [ADR-0077](0077-split-the-runner-rpc-into-replica-journal-and-capability-groups.md) (the replica group gains `GitCredential`, additively)
 

@@ -37,7 +37,8 @@ const decided = (input: Decision) =>
 export const acceptMissionProposalAtom = kitmanRuntime.fn((input: Decision) =>
   withApi(api =>
     Effect.gen(function* () {
-      if (input.item.proposal.status !== 'approved') yield* api.approveProposal(input.item.proposal.id)
+      if (input.item.proposal.status !== 'approved')
+        yield* api.approveProposal(input.item.proposal.id, { revisionId: input.item.revision.id })
 
       return yield* api.applyProposal(input.item.proposal.id, { revisionId: input.item.revision.id })
     })

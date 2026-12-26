@@ -14,9 +14,17 @@ Read this before you create a Task or write a plan's ticket.
 - A Promise is open-ended when it covers cases nobody can list, such as every path, any input or all source code. Reviews of it keep finding one more case. Split it into a first Task with a bounded case, whose cases you list, and later Tasks that each widen it.
 - Size a Task to fit one agent session under 200k tokens of context, from reading the code to a verified change. Split one that does not fit.
 
+## One Domain per Task
+
+- Keep each Task within one primary domain: `frontend`, `design`, `backend`, `devops`, or `performance`.
+- Agents produce far higher quality, long-term architecture when working within a small, single-domain scope than when bundling full-stack changes into one Task. A bounded domain lets Kitman route the strongest model for that domain from Step 1 and lets the implementer invest in clean abstractions, edge cases, and tests instead of rushing across layers.
+- Split cross-domain work along clean contract seams (for example, an API or schema contract in a `backend` Task, followed by a `frontend` Task consuming it) and connect them with `blockedBy`.
+- Set `domain` on every ticket and Task whose work belongs to a clear primary domain.
+
 ## What to write
 
 - **Decisions:** make every design decision yourself, or ask the person. Leave none to the implementer.
+- **Domain:** set `domain` (`frontend`, `design`, `backend`, `devops`, or `performance`) so the right model and skills are chosen from the start.
 - **Interfaces:** name the operations, types, settings or pages the Task adds or changes, and how each behaves.
 - **Cases:** list the cases it handles, with the failures, and what happens in each.
 - **Tests:** name what a test must show, and where the tests go. Make each Acceptance Criterion something a reviewer can check against the change.
@@ -42,6 +50,7 @@ await kitman.runs.start({
         title: '…',
         body: '…',
         promise: '…',
+        domain: 'backend',
         outOfScope: ['…'],
         acceptanceCriteria: ['…'],
         blockedBy: []
@@ -51,6 +60,7 @@ await kitman.runs.start({
         title: '…',
         body: '…',
         promise: '…',
+        domain: 'frontend',
         outOfScope: ['…'],
         acceptanceCriteria: ['…'],
         blockedBy: ['first']

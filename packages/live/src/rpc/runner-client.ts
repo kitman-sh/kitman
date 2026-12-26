@@ -20,12 +20,19 @@ const proxiedWebSocket = (proxy: string) =>
     return Reflect.construct(globalThis.WebSocket, [target, options])
   })
 
+/** Keepalive cadence below Cloudflare Tunnel's 100 s idle timeout while avoiding noisy 5 s ping storms. */
+export const RunnerWebSocketPingInterval = '25 seconds'
+
 /** The Runner RPC over a WebSocket; `proxy` is the HTTP proxy it connects through, as a sandbox's egress proxy. */
 export const runnerWebSocketProtocol = (
   url: string,
   options: { readonly proxy?: string } = {}
 ): Layer.Layer<RpcClient.Protocol> =>
-  RpcClient.layerProtocolSocket({ retryTransientErrors: true }).pipe(
+  RpcClient.layerProtocolSocket({
+    retryTransientErrors: true,
+    pingInterval: RunnerWebSocketPingInterval,
+    pingTimeout: RunnerWebSocketPingInterval
+  }).pipe(
     Layer.provide(Socket.layerWebSocket(url)),
     Layer.provide(
       options.proxy === undefined ? Socket.layerWebSocketConstructorGlobal : proxiedWebSocket(options.proxy)
@@ -89,6 +96,7 @@ export const makeRunnerRpcClient = (options: ConnectionOptions) =>
       reportSteer: (input: Parameters<typeof client.ReportSteer>[0]) => authorized(client.ReportSteer(input)),
       appendTranscript: (input: Parameters<typeof client.AppendTranscript>[0]) =>
         authorized(client.AppendTranscript(input)),
+      reportSizes: (input: Parameters<typeof client.ReportSizes>[0]) => authorized(client.ReportSizes(input)),
       createCheckpointFile: (input: Parameters<typeof client.CreateCheckpointFile>[0]) =>
         authorized(client.CreateCheckpointFile(input)),
       checkpointFileParts: (input: Parameters<typeof client.CheckpointFileParts>[0]) =>
@@ -101,7 +109,11 @@ export const makeRunnerRpcClient = (options: ConnectionOptions) =>
       settledCheckpoints: authorized(client.SettledCheckpoints()),
       forgetCheckpoints: (stepAttemptIds: readonly string[]) =>
         authorized(client.ForgetCheckpoints({ stepAttemptIds })),
-      gitCredential: (repoBindingId: string) => authorized(client.GitCredential({ repoBindingId })),
+      commandRepositories: (input: Parameters<typeof client.CommandRepositories>[0]) =>
+        authorized(client.CommandRepositories(input)),
+      forgeAccess: (input: Parameters<typeof client.ForgeAccess>[0]) => authorized(client.ForgeAccess(input)),
+      repositoryFetchAccess: (repoBindingId: string) => authorized(client.RepositoryFetchAccess({ repoBindingId })),
+      checkpointCleanupAccess: (repoBindingId: string) => authorized(client.CheckpointCleanupAccess({ repoBindingId })),
       /** Delivers the replica's signals until the stream ends or fails. */
       listen: (runnerReplicaId: string, onSignal: (signal: RunnerSignal) => Effect.Effect<void>) =>
         authorized(Stream.runForEach(client.Signals({ runnerReplicaId }), onSignal))

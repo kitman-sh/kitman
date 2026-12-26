@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "40c7e92c-7e3e-48ec-b406-293d9f6c3290",
+  "prevIds": [
+    "3523dc1f-c569-4ed6-9557-e29c2b661d98"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "questions",
+        "pm_turn_read_at"
+      ],
+      "writes": [
+        "s|col|public.questions.pm_turn_read_at",
+        "n|col|public.questions.pm_turn_read_at",
+        "e|col|public.questions.pm_turn_read_at"
+      ],
+      "reads": [
+        "n|tbl|public.questions",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "questions",
+        "name": "pm_turn_read_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

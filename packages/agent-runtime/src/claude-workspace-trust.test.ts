@@ -6,7 +6,7 @@ import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
-import { trustClaudeWorkspace } from './claude-workspace-trust'
+import { sweepStaleClaudeTrustDirs, trustClaudeWorkspace } from './claude-workspace-trust'
 
 const readConfig = (home: string) =>
   Effect.gen(function* () {
@@ -204,6 +204,31 @@ describe('trustClaudeWorkspace', () => {
 
       expect(error._tag).toBe('ClaudeTrustNotRecorded')
       expect(yield* fs.readFileString(`${home}/.claude.json`)).toBe('[]')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('sweeps stale empty .claude.json.kitman-* directories while keeping non-empty or fresh ones', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const home = yield* fs.makeTempDirectoryScoped()
+      const staleEmpty = `${home}/.claude.json.kitman-stale`
+      const staleNonEmpty = `${home}/.claude.json.kitman-nonempty`
+      const freshEmpty = `${home}/.claude.json.kitman-fresh`
+
+      yield* fs.makeDirectory(staleEmpty)
+      yield* fs.makeDirectory(staleNonEmpty)
+      yield* fs.writeFileString(`${staleNonEmpty}/.claude.json`, '{}')
+      yield* fs.makeDirectory(freshEmpty)
+
+      const oldSeconds = Math.floor((yield* Clock.currentTimeMillis) / 1000) - 300
+      yield* fs.utimes(staleEmpty, oldSeconds, oldSeconds)
+      yield* fs.utimes(staleNonEmpty, oldSeconds, oldSeconds)
+
+      yield* sweepStaleClaudeTrustDirs(home)
+
+      expect(yield* fs.exists(staleEmpty)).toBe(false)
+      expect(yield* fs.exists(staleNonEmpty)).toBe(true)
+      expect(yield* fs.exists(freshEmpty)).toBe(true)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

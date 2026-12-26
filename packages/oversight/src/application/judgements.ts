@@ -8,6 +8,7 @@ import { deriveAlignment, type FinalJudgement } from '../domain/alignment'
 import { settleRuleReports, type OutputEvidence } from '../domain/drift'
 import type { Intent } from '../domain/intent'
 import { Corrections, type Known } from './corrections'
+import { JudgeUnlaunchable } from './errors'
 import {
   judgeBrief,
   JudgeOutput,
@@ -126,8 +127,13 @@ const makeJudgements = Effect.gen(function* () {
     if (judgement.final) yield* align(judgement.runId, { kind: 'skipped', reason }, reads)
   })
 
-  /** Launches a Judgement on the Run's newest evidence. */
-  const start = Effect.fn('Judgements.start')(function* (judgement: JudgementRecord, reads: Reads) {
+  /** Launches a Judgement on the Run's newest evidence, or skips it, saying why, when no Harness can run it. */
+  const start = (judgement: JudgementRecord, reads: Reads) =>
+    launch(judgement, reads).pipe(
+      Effect.catchIf(Schema.is(JudgeUnlaunchable), unlaunchable => skip(judgement, unlaunchable.message, reads))
+    )
+
+  const launch = Effect.fn('Judgements.launch')(function* (judgement: JudgementRecord, reads: Reads) {
     const intent = yield* reads.intent
     const boundary = (yield* reads.boundaries).findLast(entry => entry.evidence !== undefined)
     const run = yield* reads.run
@@ -136,9 +142,10 @@ const makeJudgements = Effect.gen(function* () {
     if (intent === undefined || (boundary?.evidence === undefined && runParts.runOutput === undefined))
       return yield* skip(judgement, 'There was no evidence to judge', reads)
 
+    const route = yield* launcher.route(judgement.runId)
+
     // The Run has settled, so nothing later would skip a final Judgement no Runner can take.
-    if (judgement.final && !(yield* launcher.eligibleRunnerOnline(judgement.runId)))
-      return yield* skip(judgement, untakeable, reads)
+    if (judgement.final && !(yield* route.eligibleRunnerOnline)) return yield* skip(judgement, untakeable, reads)
 
     const brief = judgeBrief({
       intent,
@@ -148,8 +155,7 @@ const makeJudgements = Effect.gen(function* () {
       scopeReviewed: scopeReviewedOf(run, intent, judgement.final)
     })
 
-    const { stepAttemptId } = yield* launcher.launch({
-      runId: judgement.runId,
+    const { stepAttemptId } = yield* route.launch({
       judgementId: judgement.id,
       instruction: brief.instruction,
       untrustedEvidence: brief.evidence,

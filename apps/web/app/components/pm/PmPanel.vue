@@ -2,7 +2,14 @@
 import type { PmAction } from '@kitman-sh/sdk/effect'
 import { useAtomValue } from '@effect/atom-vue'
 import { readValue } from '~/utils/kitman-atoms'
-import { pmActionsPageAtom, pmShowAtom, pmShowKey, pmSpendLines, type PmSubjectRef } from '~/utils/pm'
+import {
+  pmActionsPageAtom,
+  pmInterruptionsWords,
+  pmShowAtom,
+  pmShowKey,
+  pmSpendLines,
+  type PmSubjectRef
+} from '~/utils/pm'
 
 const props = defineProps<PmSubjectRef>()
 
@@ -54,6 +61,10 @@ async function showOlder() {
         <dd class="tabular-nums">{{ spend.released }}</dd>
         <dt class="text-muted">Per released Task</dt>
         <dd class="tabular-nums">{{ spend.perTask }}</dd>
+        <template v-if="pm.interruptions">
+          <dt class="text-muted">PM interruptions</dt>
+          <dd class="tabular-nums">{{ pmInterruptionsWords(pm.interruptions) }}</dd>
+        </template>
       </dl>
       <p v-if="actions.length === 0" class="text-sm text-muted">No actions yet</p>
       <ol v-else class="space-y-1 text-sm" aria-label="PM actions, newest first">
@@ -62,6 +73,15 @@ async function showOlder() {
           <span class="font-medium"> {{ action.kind }}</span>
           <span class="text-muted"> {{ action.subject.type }} {{ action.subject.id }}</span>:
           {{ action.reason }}
+          <p v-if="action.failure?.runId || action.failure?.summary" class="ps-4 text-muted">
+            Original failure:
+            <NuxtLink
+              v-if="action.failure.runId"
+              class="text-link hover:underline"
+              :to="`/runs/${action.failure.runId}`"
+              >Child Run {{ action.failure.runId }}</NuxtLink
+            ><template v-if="action.failure.runId && action.failure.summary">: </template>{{ action.failure.summary }}
+          </p>
         </li>
       </ol>
       <UButton

@@ -453,7 +453,8 @@ export const oauthAccessTokens = pgTable(
     index('oauthAccessTokens_authorizationCodeId_idx').on(table.authorizationCodeId),
     index('oauthAccessTokens_sessionId_idx').on(table.sessionId),
     index('oauthAccessTokens_userId_idx').on(table.userId),
-    index('oauthAccessTokens_refreshId_idx').on(table.refreshId)
+    index('oauthAccessTokens_refreshId_idx').on(table.refreshId),
+    index('oauthAccessTokens_expiresAt_idx').on(table.expiresAt)
   ]
 )
 

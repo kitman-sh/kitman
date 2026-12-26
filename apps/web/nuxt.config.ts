@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url'
 import { useNuxt } from 'nuxt/kit'
 import { verifyBrowserImportBoundary } from './browser-import-boundary'
 
@@ -10,19 +11,41 @@ const smokeMode = process.env.KITMAN_WEB_SMOKE === '1'
 const localhostProxyMode = process.env.KITMAN_WEB_URL?.startsWith('http://localhost:') === true
 
 export default defineNuxtConfig({
-  modules: ['@nuxt/ui', '@vueuse/nuxt', '@peterbud/nuxt-query', '@vue-dnd-kit/nuxt', '@nuxt/eslint'],
+  modules: ['@nuxt/ui', '@vueuse/nuxt', '@peterbud/nuxt-query', '@vue-dnd-kit/nuxt'],
 
   devtools: {
     enabled: false
   },
 
+  // The brand's components go by their own names, wherever they are.
+  components: [
+    '~/components',
+    { path: fileURLToPath(new URL('../../packages/brand/components', import.meta.url)), pathPrefix: false }
+  ],
+
   fonts: {
-    defaults: {
-      weights: [400, 500, 600, 700, 800]
-    }
+    families: [
+      { name: 'Gabarito', weights: ['400 900'], styles: ['normal'], subsets: ['latin', 'latin-ext'], global: true },
+      {
+        name: 'Public Sans',
+        weights: ['400 800'],
+        styles: ['normal', 'italic'],
+        subsets: ['latin', 'latin-ext'],
+        global: true
+      },
+      {
+        name: 'JetBrains Mono',
+        weights: ['400 700'],
+        styles: ['normal'],
+        subsets: ['latin', 'latin-ext'],
+        global: true
+      }
+    ]
   },
 
   css: [
+    '@kitman/brand/colors.css',
+    '@kitman/brand/dog.css',
     '~/assets/css/main.css',
     '~/assets/css/routes/resources.css',
     '~/assets/css/routes/records.css',
@@ -52,8 +75,6 @@ export default defineNuxtConfig({
     kitmanApiProxyTarget: process.env.NUXT_KITMAN_API_PROXY_TARGET || process.env.KITMAN_API_PROXY_TARGET || '',
     public: {
       kitmanApiBaseUrl: process.env.NUXT_PUBLIC_KITMAN_API_BASE_URL || 'http://localhost:3000',
-      kitmanWebBaseUrl:
-        process.env.NUXT_PUBLIC_KITMAN_WEB_BASE_URL || process.env.KITMAN_WEB_URL || 'http://localhost:3010',
       kitmanDefaultWorkspaceId: process.env.NUXT_PUBLIC_KITMAN_DEFAULT_WORKSPACE_ID || '',
       kitmanLiveEnabled: process.env.NUXT_PUBLIC_KITMAN_LIVE_ENABLED !== 'false',
       kitmanLiveWebProjectionEnabled:
@@ -64,7 +85,15 @@ export default defineNuxtConfig({
   },
 
   routeRules: {
-    '/decisions': { redirect: '/knowledge?tab=decisions' }
+    '/**': {
+      headers: {
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY',
+        'Referrer-Policy': 'strict-origin-when-cross-origin',
+        'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+        'Strict-Transport-Security': 'max-age=31536000; includeSubDomains'
+      }
+    }
   },
 
   compatibilityDate: '2024-07-11',
@@ -82,7 +111,9 @@ export default defineNuxtConfig({
 
   // Precompressed gzip and brotli copies of the client assets, served by Accept-Encoding; nothing in front compresses them.
   nitro: {
-    compressPublicAssets: true
+    compressPublicAssets: true,
+    // The server runs on Bun, and Kitman's Compression module uses its zstd.
+    typescript: { tsConfig: { compilerOptions: { types: ['bun-types'] } } }
   },
   vite: {
     server:

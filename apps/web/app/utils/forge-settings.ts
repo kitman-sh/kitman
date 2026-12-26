@@ -1,5 +1,5 @@
 import type { ForgeCapability, ForgeConnection, ForgeKind } from '@kitman/core'
-import { ForgeLabels } from '@kitman/core/browser'
+import { ForgeLabels, githubTokenPageUrl, gitlabTokenPageUrl } from '@kitman/core/browser'
 
 export interface ForgeSettingsRow {
   readonly id: string
@@ -20,14 +20,39 @@ export const forgeTokenChoices: readonly {
   readonly label: string
   readonly example: string
 }[] = [
-  { value: 'gitlab', label: 'GitLab self-managed', example: 'https://gitlab.example.com' },
-  { value: 'github', label: 'GitHub Enterprise Server', example: 'https://github.example.com' },
+  { value: 'github', label: 'GitHub', example: 'https://github.com' },
+  { value: 'gitlab', label: 'GitLab', example: 'https://gitlab.com' },
   { value: 'forgejo', label: 'Forgejo', example: 'https://codeberg.org' },
   { value: 'gitea', label: 'Gitea', example: 'https://gitea.com' },
   { value: 'bitbucket', label: 'Bitbucket', example: 'https://bitbucket.org' },
   { value: 'azure-devops', label: 'Azure DevOps', example: 'https://dev.azure.com/your-organization' },
   { value: 'gitee', label: 'Gitee', example: 'https://gitee.com' }
 ]
+
+/** Where a person makes the token for the forge at `address`, for the forges whose page takes its name and scopes. */
+export function forgeTokenPage(provider: ForgeKind | undefined, address: string) {
+  const host = URL.parse(address.trim())?.hostname
+
+  if (!host || (provider !== 'github' && provider !== 'gitlab')) return undefined
+
+  try {
+    return {
+      label: `Create the token on ${ForgeLabels[provider]}`,
+      url: provider === 'github' ? githubTokenPageUrl(host) : gitlabTokenPageUrl(host)
+    }
+  } catch {
+    return undefined
+  }
+}
+
+/** The address to show once `provider` is chosen: GitHub's or GitLab's own until the person has typed another. */
+export function forgeAddressFor(provider: ForgeKind | undefined, address: string) {
+  const own = (['github', 'gitlab'] as const).map(forge => `https://${oneClickHosts[forge]}`)
+
+  if (address.trim() !== '' && !own.includes(address)) return address
+
+  return provider === 'github' || provider === 'gitlab' ? `https://${oneClickHosts[provider]}` : ''
+}
 
 const capabilityLabels: Readonly<Record<ForgeCapability, string>> = {
   repository_read: 'read repositories',
@@ -67,8 +92,11 @@ function webhookWarning(connection: ForgeConnection): ForgeSettingsRow['webhookW
 
   return connection.bindingWebhooks === 'missing'
     ? {
-        message:
-          'Webhooks not verified. Kitman could not make a webhook on the repositories bound from this forge, so Tasks will not move on its events. Each repository you can see in the list below says why.',
+        message: `Webhooks not verified. Kitman could not make a webhook on the repositories bound from this forge, so ${
+          connection.provider === 'gitlab'
+            ? 'it looks at their open ChangeRequests every 15 minutes instead, and no Loop starts on an event from there'
+            : 'Tasks will not move on its events'
+        }. Each repository you can see in the list below says why.`,
         fix: 'see-repositories'
       }
     : {
@@ -112,7 +140,7 @@ function connectionRow(connection: ForgeConnection): ForgeSettingsRow {
     connection.eventIngress === 'off'
       ? `${label} makes no webhooks Kitman can use, so it is connected for reading and delivery only. Task automation from its events is unavailable.`
       : connection.provider === 'github' && !connection.webhookActive
-        ? "Kitman makes webhooks only through its GitHub App, so Task automation from this server's events is unavailable."
+        ? 'Kitman makes webhooks only through a GitHub App. Here it looks at open ChangeRequests every 15 minutes, so their Tasks move a little later, and no Loop starts on an event from GitHub.'
         : connection.provider === 'github' || connection.provider === 'gitlab'
           ? undefined
           : `Tasks move when a ChangeRequest opens, updates, merges or closes. Automation from CI state, review state and labels is unavailable on ${label}.`
@@ -150,8 +178,8 @@ export function forgeSettingsRows(
     })),
     {
       id: 'connect-token',
-      title: 'Another forge',
-      detail: 'Forgejo, Gitea, Bitbucket, Azure DevOps, Gitee. Connect with an address and an access token.',
+      title: 'With an access token',
+      detail: 'GitHub, GitLab, Forgejo, Gitea, Bitbucket, Azure DevOps or Gitee, on their own site or your server.',
       action: 'token'
     }
   ]

@@ -336,6 +336,21 @@ describe('the state a file is in', () => {
       why: 'Removed with the Workspace’s retention for Run files.'
     })
   })
+
+  test('a file expired to make room says so, while expiring and once expired', () => {
+    const pruned = file({
+      name: 'test.log',
+      status: 'removing',
+      reason: 'pruned',
+      removedAt: new Date(2026, 9, 24, 9).toISOString()
+    })
+
+    const why =
+      'Removed to make room for a newer file once the Workspace’s storage was full. The oldest files of settled Runs go first.'
+
+    expect(fileState(pruned, {})).toEqual({ tone: 'gone', line: 'Expiring', why })
+    expect(fileState({ ...pruned, status: 'expired' }, {})).toMatchObject({ line: 'Expired Oct 24', why })
+  })
 })
 
 describe('what a live update announces', () => {

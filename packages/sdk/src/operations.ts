@@ -217,6 +217,9 @@ const authorityResources = new Set([
   'PairingCode',
   'Secret',
   'NetworkHost',
+  'Policy',
+  'RegistryConnection',
+  'RepoToken',
   'GithubConnection',
   'GitlabConnection',
   'ForgeWithToken'
@@ -228,6 +231,8 @@ const authorityVerbs = new Set([
   'join',
   'add',
   'remove',
+  'block',
+  'unblock',
   'mint',
   'redeem',
   'set',
@@ -332,6 +337,22 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['workspaces'],
     summary:
       "An agent's idea for Kitman, from its Run input.runId, kept as a draft in this Workspace: nothing leaves. Only agents draft; a person who may read that Run reads it and may send it as their own Feedback."
+  },
+  {
+    name: 'prepareFeedbackBug',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['feedback', 'prepareBug'],
+    tags: ['workspaces'],
+    summary:
+      "An agent's Kitman bug from the evidence of input.runIds, prepared from its Run input.runId as a draft in this Workspace holding exactly the payload a person's send carries: nothing leaves. Ask a person to send it with feedback.confirmQuestion."
+  },
+  {
+    name: 'confirmFeedbackQuestion',
+    parameters: ['workspaceId', 'draftId', 'input'],
+    namespacePath: ['feedback', 'confirmQuestion'],
+    tags: ['workspaces'],
+    summary:
+      "Asks input.to, one person who can see the preparing Run, a human-only feedback_confirm Question on that Run showing the prepared bug's exact payload, with Send and Don't send. Only their Send makes Kitman send it, once, as their own Feedback; its question.settled carries the Feedback id."
   },
   {
     name: 'listFeedbackDrafts',
@@ -548,11 +569,19 @@ const operationSpecs: readonly OperationSpec[] = [
     summary: "Set the Mission's delivery target to `default_branch` or `epic_branch`, or `null` to inherit its Team's."
   },
   {
+    name: 'getWorkspaceModelRouting',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['workspaces', 'modelRouting'],
+    tags: ['workspaces'],
+    summary:
+      "The Workspace's model routing policy, curated catalogue, live fleet supply, and role × domain routing preview matrix (optionally filtered by `options.domain`)."
+  },
+  {
     name: 'getWorkspaceSetup',
     parameters: ['workspaceId'],
     namespacePath: ['workspaces', 'setup'],
     tags: ['workspaces'],
-    summary: 'What the Workspace has set up: forge, repository, your machine, verifications, teammates and a first Run.'
+    summary: 'What the Workspace has set up: forge, repository, your machine, teammates and a first Run.'
   },
   {
     name: 'markOnboardingSeen',
@@ -590,7 +619,8 @@ const operationSpecs: readonly OperationSpec[] = [
     parameters: ['workspaceId', 'pairingId'],
     namespacePath: ['workspaces', 'pairingCodes', 'status'],
     tags: ['workspaces'],
-    summary: 'Whether a Pairing Code you minted is still waiting for its machine, was redeemed, or expired.'
+    summary:
+      'Whether a Pairing Code you minted is still waiting for its machine, was redeemed, or expired, and how far the machine says it is.'
   },
   {
     name: 'redeemPairingCode',
@@ -599,6 +629,14 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['workspaces'],
     summary:
       "Redeem a Pairing Code once: for the credentials kitman login stores, or for a targeted code, the Runner the machine's public key now holds."
+  },
+  {
+    name: 'reportPairingProgress',
+    parameters: ['input'],
+    namespacePath: ['pairingCodes', 'report'],
+    tags: ['workspaces'],
+    summary:
+      'Report the step a joining machine has reached, or why it stopped, with its Pairing Code: while the code is unexpired, and for 30 minutes after it was redeemed.'
   },
   {
     name: 'startGithubConnection',
@@ -1607,14 +1645,15 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['secrets', 'set'],
     tags: ['secrets'],
     summary:
-      "Sets or replaces a Secret's value for a Team (input.teamId) or the Workspace. Any member may set a Team's; the Workspace's take an owner or admin. Audited without the value."
+      "Sets or replaces a Secret's value for a Team (input.teamId) or the Workspace. Any member may set a Team's; the Workspace's take an owner or admin. With input.deployTarget it is one Deploy Target's alone: it takes an owner or admin, and reaches only the target's own deploys, once a person approved their deploy files. Audited without the value."
   },
   {
     name: 'deleteSecret',
     parameters: ['workspaceId', 'name', ['options', false]],
     namespacePath: ['secrets', 'delete'],
     tags: ['secrets'],
-    summary: "Deletes a Team's Secret (options.teamId) or the Workspace's. Audited."
+    summary:
+      "Deletes a Team's Secret (options.teamId) or the Workspace's; the one set for a Deploy Target with options.deployTarget. Audited."
   },
   {
     name: 'listNetworkHosts',
@@ -1622,7 +1661,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['networkHosts', 'list'],
     tags: ['network-hosts'],
     summary:
-      "The hosts the Workspace's Teams and repositories let their agent Steps and checks reach besides Kitman's defaults, or only options.teamId's or options.repoBindingId's."
+      "The hosts the Workspace and its Teams let their agent Steps and checks reach besides Kitman's defaults (effect allow), and those they block (effect block); or only those of the Workspace itself (options.level 'workspace') or options.teamId, and of options.effect. A Run's (options.runId) are listed only by its id, and stay listed once it settles. A repository names its own in its kitman.config.ts."
   },
   {
     name: 'addNetworkHost',
@@ -1630,14 +1669,62 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['networkHosts', 'add'],
     tags: ['network-hosts'],
     summary:
-      "Lets a Team's (scope.teamId) or a repository's (scope.repoBindingId) agent Steps and checks reach a host: `example.com`, `example.com:8443` or `*.example.com`. Never opens the network. A Workspace-owned repository takes an owner or admin. Audited."
+      "Lets the Workspace's (scope.level 'workspace'), a Team's (scope.teamId) or one Run's (scope.runId) agent Steps and checks reach a host: `example.com`, `example.com:8443` or `*.example.com`. With scope.effect 'block' it blocks the host for them instead, and nothing below can open it; a Run cannot block. A Run's host reaches its Child Runs too and ends when it settles, until it is resumed. Never opens the network. Only a person may, never an agent; the Workspace's takes an owner or admin, and a Run's a person who may answer its Questions. Audited."
   },
   {
     name: 'removeNetworkHost',
     parameters: ['workspaceId', 'host', 'scope'],
     namespacePath: ['networkHosts', 'remove'],
     tags: ['network-hosts'],
-    summary: 'Takes a host away from a Team (scope.teamId) or a repository (scope.repoBindingId). Audited.'
+    summary:
+      "Takes an allowed host away from the Workspace (scope.level 'workspace'), a Team (scope.teamId) or a Run (scope.runId), or with scope.effect 'block' lifts its block. Only a person may, never an agent. Audited."
+  },
+  {
+    name: 'listPolicies',
+    parameters: ['workspaceId', 'scope'],
+    namespacePath: ['policies', 'list'],
+    tags: ['policies'],
+    summary:
+      "Each level that blocks a policy, such as `webSearch`, for the Workspace (scope.level 'workspace'), a Team (scope.teamId) or a Run (scope.runId): its own block and those above it, highest first. A policy no level blocks is allowed. A repository blocks its own in its kitman.config.ts, which this does not list."
+  },
+  {
+    name: 'blockPolicy',
+    parameters: ['workspaceId', 'policy', 'scope'],
+    namespacePath: ['policies', 'block'],
+    tags: ['policies'],
+    summary:
+      "Blocks a policy, such as `webSearch`, for the Runs of the Workspace (scope.level 'workspace'), a Team (scope.teamId) or a Run (scope.runId), from each one's next Step on. No level below can lift it. Only a person may, never an agent; the Workspace's takes an owner or admin, a Run's who may answer its Questions. Audited."
+  },
+  {
+    name: 'unblockPolicy',
+    parameters: ['workspaceId', 'policy', 'scope'],
+    namespacePath: ['policies', 'unblock'],
+    tags: ['policies'],
+    summary:
+      "Lifts the block the Workspace (scope.level 'workspace'), a Team (scope.teamId) or a Run (scope.runId) set itself, and no other level's. Only a person may, never an agent. Audited."
+  },
+  {
+    name: 'listRegistryConnections',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['registryConnections', 'list'],
+    tags: ['registry-connections'],
+    summary:
+      "The Workspace's Registry Connections, or one Team's with options.teamId: name, host, path prefix, user name, who set each and when. Credentials are never returned."
+  },
+  {
+    name: 'addRegistryConnection',
+    parameters: ['workspaceId', 'name', 'input'],
+    namespacePath: ['registryConnections', 'add'],
+    tags: ['registry-connections'],
+    summary:
+      "Adds or replaces a push credential for one container registry, for a Team (input.teamId) or the Workspace, once the registry lets it push to input.repository, or else to input.pathPrefix. A Team's takes a member of the Team or an owner or admin; the Workspace's an owner or admin. Audited without the credential."
+  },
+  {
+    name: 'removeRegistryConnection',
+    parameters: ['workspaceId', 'name', ['options', false]],
+    namespacePath: ['registryConnections', 'remove'],
+    tags: ['registry-connections'],
+    summary: "Removes a Team's Registry Connection (options.teamId) or the Workspace's. Audited."
   },
   {
     name: 'listClaims',
@@ -1661,7 +1748,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['claims', 'hold'],
     tags: ['claims'],
     summary:
-      'Holds a resource by hand with input.reason, which is audited: no Run gets it until claims.release lets it go. Holding `merge:<RepoBinding id>:<branch>` stops Shepherd merging into that branch; changeRequests.mergeThrough lets one ChangeRequest through.'
+      'Holds a resource by hand with input.reason, which is audited: no Run gets it until claims.release lets it go. Holding `merge:<RepoBinding id>:<branch>` stops Conductor merging into that branch; changeRequests.mergeThrough lets one ChangeRequest through.'
   },
   {
     name: 'uploadKitBundle',
@@ -1807,51 +1894,6 @@ const operationSpecs: readonly OperationSpec[] = [
     summary: 'Removes a Deploy Binding; its pipeline can no longer deploy. Workspace owners and admins only.'
   },
   {
-    name: 'listApprovedVerifications',
-    parameters: ['workspaceId', 'repoBindingId'],
-    namespacePath: ['verifications', 'list'],
-    tags: ['verifications'],
-    summary: "The checks a repository's Runs may run as evidence. Kitman holds them; no branch changes them."
-  },
-  {
-    name: 'approveVerification',
-    parameters: ['workspaceId', 'repoBindingId', 'check'],
-    namespacePath: ['verifications', 'approve'],
-    tags: ['verifications'],
-    summary:
-      'Approves a check (name, command, optional working directory) for a repository, replacing one of that name; with kind command, a command only a `command` Step runs by name. People only; audited.'
-  },
-  {
-    name: 'removeVerification',
-    parameters: ['workspaceId', 'repoBindingId', 'name'],
-    namespacePath: ['verifications', 'remove'],
-    tags: ['verifications'],
-    summary: "Removes a check from a repository's approved verifications. People only; audited."
-  },
-  {
-    name: 'listStandingConstraints',
-    parameters: ['workspaceId', 'repoBindingId'],
-    namespacePath: ['constraints', 'list'],
-    tags: ['constraints'],
-    summary:
-      "A repository's standing constraints: every Run on it starts with them in its Intent, with source repository."
-  },
-  {
-    name: 'addStandingConstraint',
-    parameters: ['workspaceId', 'repoBindingId', 'text'],
-    namespacePath: ['constraints', 'add'],
-    tags: ['constraints'],
-    summary:
-      'Adds a standing constraint to a repository; `rule:protected_paths:<glob>[,<glob>…]` spells a rule, any other text is semantic. Later Runs start with it; Runs already admitted are unchanged. People only, with the authority approving a verification needs.'
-  },
-  {
-    name: 'removeStandingConstraint',
-    parameters: ['workspaceId', 'repoBindingId', 'constraintId'],
-    namespacePath: ['constraints', 'remove'],
-    tags: ['constraints'],
-    summary: 'Removes a standing constraint from a repository. People only.'
-  },
-  {
     name: 'listRepoBindings',
     parameters: ['workspaceId'],
     namespacePath: ['repoBindings', 'list'],
@@ -1869,7 +1911,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['repoBindings', 'readiness'],
     tags: ['repo-bindings'],
     summary:
-      'Whether a repository resolves checks at its default target branch: none when it has no kitman.config.ts, conventional task or approved check, so Kitman offers to file a Task that makes it ready for agents.'
+      'Whether a repository resolves checks at its default target branch: none when it has neither a kitman.config.ts nor a conventional task, so Kitman offers to file a Task that makes it ready for agents.'
   },
   {
     name: 'removeRepoBinding',
@@ -1877,6 +1919,29 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['repoBindings', 'remove'],
     tags: ['repo-bindings'],
     summary: 'Unbind a repository from the Workspace, deleting the webhook Kitman made for it.'
+  },
+  {
+    name: 'listRepoTokens',
+    parameters: ['workspaceId', 'repoBindingId'],
+    namespacePath: ['repoBindings', 'tokens', 'list'],
+    tags: ['repo-bindings'],
+    summary:
+      "The tokens entered for a GitLab repository's Runners where Kitman cannot make them: each one's purpose, who entered it, when, and when it ends. Tokens are never returned. Only a person may, never an agent."
+  },
+  {
+    name: 'setRepoToken',
+    parameters: ['workspaceId', 'repoBindingId', 'purpose', 'input'],
+    namespacePath: ['repoBindings', 'tokens', 'set'],
+    tags: ['repo-bindings'],
+    summary:
+      "Enters a GitLab repository's token (input.token) for one purpose, fetch, push or agent, or replaces it, once GitLab says that it has not ended, reaches that project only and holds what the purpose needs. Only a person may, never an agent. Audited without the token."
+  },
+  {
+    name: 'removeRepoToken',
+    parameters: ['workspaceId', 'repoBindingId', 'purpose'],
+    namespacePath: ['repoBindings', 'tokens', 'remove'],
+    tags: ['repo-bindings'],
+    summary: "Forgets a GitLab repository's token for one purpose. Only a person may, never an agent. Audited."
   },
   {
     name: 'moveRepoBinding',
@@ -1908,7 +1973,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['secrets', 'move'],
     tags: ['secrets'],
     summary:
-      "Moves a Team's Secret (options.teamId) or the Workspace's to a Team (input.team) or the Workspace (null), resealed. Into or out of the Workspace takes an owner or admin. Audited."
+      "Moves a Team's Secret (options.teamId) or the Workspace's to a Team (input.team) or the Workspace (null), resealed; the one set for a Deploy Target with options.deployTarget. Into or out of the Workspace, or a Deploy Target's, takes an owner or admin. Audited."
   },
   {
     name: 'getTeamDeliverySettings',
@@ -1980,7 +2045,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['deployTargets', 'get'],
     tags: ['deploys'],
     summary:
-      "A repository's Deploy Targets: `order`, its ordered list as set, and `targets`, those it lists in that order and then any other a Deploy named, each with `listed`, `running` (the `tag`, `revision` and `since` of its latest `deployed` or `rolled_back` Deploy; absent until one) and its `latest` Deploy. Not found for a repository you may not see."
+      "A repository's Deploy Targets: `order`, its ordered list as set, and `targets`, those it lists in that order and then any other with a Deploy or Runners, each with `listed`, `runners` (the only Runners that deploy to it, each with its `id`, `name` and `role`, `accepts`, the variables its machine accepts the target's deploys with, absent until it accepts them, and `outOfReach` when it gets none; absent when it names none), `consent` (the `repository` and `variables` each machine must accept with `kitman runner deploys accept <repository> <target> --allow <variables>`), `approval` (the deploy files last approved for it, at which `tag`, by whom and when), `running` (the `tag`, `revision` and `since` of its latest `deployed` or `rolled_back` Deploy; absent until one) and its `latest` Deploy. Not found for a repository you may not see."
   },
   {
     name: 'getDeployTargetsView',
@@ -1988,7 +2053,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['deployTargets', 'view'],
     tags: ['deploys'],
     summary:
-      "A repository's Deploy Targets in its order, then any other a Deploy named, each with `running` and `runningRelease`, the Release it runs and since when; `waiting`, the Releases published after that one, or all while it runs none, newest first and at most 20 (`waitingTruncated` when more wait), each with its `changeRequests` and their Tasks and its `latestDeploy` to the target; and `history`, its Deploys newest first, at most 20 (`historyTruncated`), each with its `status` and `runId`. Start the `deploy` Loop with `{ tag, target, repoBindingId }` to deploy a waiting Release. Not found for a repository you may not see."
+      "A repository's Deploy Targets in its order, then any other a Deploy named, each with `running` and `runningRelease`, the Release it runs and since when; `waiting`, the Releases published after that one, or all while it runs none, newest first and at most 20 (`waitingTruncated` when more wait), each with its `changeRequests` and their Tasks and its `latestDeploy` to the target; and `history`, its Deploys newest first, at most 20 (`historyTruncated`), each with its `status` and `runId`. `runners`, `consent` and `approval` are as `deployTargets.get` gives them. Start the `deploy` Loop with `{ tag, target, repoBindingId }` to deploy a waiting Release. Not found for a repository you may not see."
   },
   {
     name: 'setDeployTargets',
@@ -1997,6 +2062,14 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['deploys'],
     summary:
       "Sets a repository's ordered list of Deploy Targets, such as `['staging', 'production']`, which views and promotion read; it gives back what `deployTargets.get` does. A Deploy may still name a target the list leaves out."
+  },
+  {
+    name: 'setDeployTargetRunners',
+    parameters: ['workspaceId', 'repoBindingId', 'target', 'runners'],
+    namespacePath: ['deployTargets', 'setRunners'],
+    tags: ['deploys'],
+    summary:
+      "Names, as a Workspace owner or admin, the only Runners that deploy to a Deploy Target, by id, whoever starts the Run; it gives back what `deployTargets.get` does. Each runs one such deploy at a time beside its other work, and a target one at a time; while none is online the deploy waits and the Workspace's owners and admins are told. With `[]`, the personal Runner of whoever started the Run deploys to it, as before. A Runner must be of the Workspace and serve the repository; a personal one is named only by its owner, unless its role is `deploy`."
   },
   {
     name: 'getChangeRequest',
@@ -2028,7 +2101,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['changeRequests', 'mergeThrough'],
     tags: ['change-requests'],
     summary:
-      "Lets one ChangeRequest merge while a person holds its target branch's merge turn: its Shepherd gets the turn, which stays held for every other Run. Audited. Not found when nobody holds the turn."
+      "Lets one ChangeRequest merge while a person holds its target branch's merge turn: its Conductor gets the turn, which stays held for every other Run. Audited. Not found when nobody holds the turn."
   },
   {
     name: 'recordChangeRequestReview',
@@ -2036,7 +2109,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['changeRequests', 'recordReview'],
     tags: ['change-requests'],
     summary:
-      'Review or approve a ChangeRequest. Only a person signed in as themselves can approve, naming the head they read in `headCommitSha`, and not a ChangeRequest they opened; that approval is the independent Kitman approval readiness needs, and Loops waiting on `change_request.approval`, such as Shepherd, resume on it. An agent, or a tool acting for a person such as Code Mode, is refused an approval because it may be working in the Run that wrote the change; it can still comment or request changes.'
+      'Review or approve a ChangeRequest. Only a person signed in as themselves can approve, naming the head they read in `headCommitSha`, and not a ChangeRequest they opened; that approval is the independent Kitman approval readiness needs, and Loops waiting on `change_request.approval`, such as Conductor, resume on it. An agent, or a tool acting for a person such as Code Mode, is refused an approval because it may be working in the Run that wrote the change; it can still comment or request changes.'
   },
   {
     name: 'submitChangeRequestReview',
@@ -2119,7 +2192,20 @@ const operationSpecs: readonly OperationSpec[] = [
     summary:
       "Propose a Mission for a Vision: its name, Promise, scope in and out, rationale naming the Vision's measures it serves, rank, Team and optional target date. Only the Vision's owner or a Workspace admin accepts it."
   },
-  { name: 'approveProposal', parameters: ['proposalId'], namespacePath: ['proposals', 'approve'], tags: ['proposals'] },
+  {
+    name: 'reviseMissionProposal',
+    parameters: ['visionId', 'proposalId', 'input'],
+    namespacePath: ['proposals', 'reviseMission'],
+    tags: ['proposals'],
+    summary:
+      "Revise an open mission Proposal for a Vision: the whole Mission as it should now read, in proposeMission's shape, recorded as its next revision for review."
+  },
+  {
+    name: 'approveProposal',
+    parameters: ['proposalId', ['input', false]],
+    namespacePath: ['proposals', 'approve'],
+    tags: ['proposals']
+  },
   {
     name: 'rejectProposal',
     parameters: ['proposalId', 'input'],
@@ -2151,7 +2237,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['runs', 'start'],
     tags: ['runs'],
     summary:
-      'Start a Run of a Loop from words and the caller’s checkout (remote, branch, Team), or for the Task `task` names by id or key; Kitman infers the Loop Input, Task and Outcome and names any required input it could not fill.',
+      'Start a Run of a Loop from words and the caller’s checkout (remote, branch, Team), or for the Task `task` names by id or key; Kitman infers the Loop Input, Task and Outcome and names any required input it could not fill. A Build on a Task with an unsettled Build returns that Build with `reused`. With `fresh`, a Build that writes the Task’s branch is refused with `task_run_unsettled` while another Build on that Task has not settled; the error names that Run when you can read it.',
     examples: [
       "await kitman.runs.start({ workspaceId: 'ws-1', loop: 'plan', words: 'add SSO to admin', context: { teamId: 'team-1' } })",
       "await kitman.runs.start({ workspaceId: 'ws-1', loop: 'research', task: 'KIT-42' })"
@@ -2195,7 +2281,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['loops', 'setWhen'],
     tags: ['loops'],
     summary:
-      "Turns the Loop's When Clause on an Event type on or off for the Team. An opt-in clause, such as Shepherd on a linked ChangeRequest's failed pipeline, starts no Run until a Team turns it on."
+      "Turns the Loop's When Clause on an Event type on or off for the Team. An opt-in clause, such as Conductor on a linked ChangeRequest's failed pipeline, starts no Run until a Team turns it on."
   },
   {
     name: 'getLoopInputDefaults',
@@ -2372,7 +2458,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['teamTasks', 'assignLoop'],
     tags: ['tasks'],
     summary:
-      'Hand a Task to a Loop: start a Run of `loop` on the Task, owned by the caller, leaving its assignee as it is. Refused with `task_agent_active`, naming the Run, while the Task already has an unsettled Run; stop that Run with `runs.stop` first.',
+      'Hand a Task to a Loop: start a Run of `loop` on the Task, owned by the caller, leaving its assignee as it is. Handing it to Build while the Task has an unsettled Build returns that Build with `reused` instead of a second; any other unsettled Run refuses it with `task_agent_active`, naming that Run when the caller can read it, so stop that Run with `runs.stop` first.',
     examples: ["await kitman.teamTasks.assignLoop('ws-1', 'KIT-42', { loop: 'build' })"]
   },
   {
@@ -2426,6 +2512,14 @@ const operationSpecs: readonly OperationSpec[] = [
       'Answer the Run’s only open Question, or the one `question` names when several are open. An answer outside the offered options is refused and changes nothing.'
   },
   {
+    name: 'rateQuestion',
+    parameters: ['questionId', 'input'],
+    namespacePath: ['questions', 'rate'],
+    tags: ['runs'],
+    summary:
+      'Rate an answered PM interruption, a Question a PM asked or handed on, as yours to decide (`mine: true`) or not; only its addressee may, and may change it.'
+  },
+  {
     name: 'listRunActions',
     parameters: ['runId'],
     namespacePath: ['runs', 'actions'],
@@ -2447,7 +2541,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['runs', 'action'],
     tags: ['runs'],
     summary:
-      'Take one of the Run’s actions by id; an offer starts its Loop with the Run’s Input and Task. A Task with open blockers refuses an offer with `task_blocked` unless `overrideBlockers` is set.'
+      'Take one of the Run’s actions by id; an offer starts its Loop with the Run’s Input and Task. An offered Build on a Task with an unsettled Build returns that Build with `reused` unless `fresh` is set. A Task with open blockers refuses an offer with `task_blocked` unless `overrideBlockers` is set.'
   },
   {
     name: 'pauseRun',
@@ -2571,7 +2665,8 @@ const operationSpecs: readonly OperationSpec[] = [
     parameters: ['runId', 'request'],
     namespacePath: ['runs', 'fileUrls'],
     tags: ['runs'],
-    summary: 'Short-lived download links to available Run Files, by id, valid for 15 minutes. Each call is audited.'
+    summary:
+      'Short-lived download links to available Run Files, by id, valid for 15 minutes. A link with `encoding: "zstd"` downloads the file as stored, framed zstd; read a text file’s content with `readFile`. Each call is audited.'
   },
   {
     name: 'readRunFile',
@@ -2588,6 +2683,22 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['runs'],
     summary:
       'Remove an available Run File for everyone, with an optional `note` saying why; the Run keeps who removed it and when, and Kitman deletes its bytes. Audited.'
+  },
+  {
+    name: 'searchRunFiles',
+    parameters: ['workspaceId', 'search'],
+    namespacePath: ['runs', 'searchFiles'],
+    tags: ['runs'],
+    summary:
+      'Search available text Run Files across Runs in the Workspace by text or regex, filtered by Task, Run, Loop, check name, status and time; returns file, line, byte offset and web link. A page holds `limit` matches (the deployment’s page size, 50 by default, without one) and stops early, with `stoppedBy`, once it has read as much as one request may; pass `nextCursor` as `cursor` to go on. Each call is audited.'
+  },
+  {
+    name: 'listCheckTestFailures',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['runs', 'testFailures'],
+    tags: ['runs'],
+    summary:
+      'Query failed tests across Runs from JUnit reports and check output: which tests failed, how often, since when, and links to recent Run Files.'
   },
   {
     name: 'listRunners',
@@ -2641,7 +2752,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['runners', 'requestUpdate'],
     tags: ['runners'],
     summary:
-      "Tell a Runner to update to the version this control plane serves, after its work in flight: a personal Runner's owner, or a Workspace admin."
+      "Tell a Runner to update to the version this control plane serves: a personal Runner's owner, or a Workspace admin. One without automatic updates stops taking work and drains first; one with them, or already draining, switches at once, and its running work goes back to the queue."
   },
   {
     name: 'removeRunner',
@@ -2663,7 +2774,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['runners', 'updateSettings'],
     tags: ['runners'],
     summary:
-      "Change a Runner's concurrency (1 or more), verification concurrency (auto or 1 or more), priority (normal or background), sandbox (srt, docker or host), Docker image, check hosts or check images; each change is recorded. A personal Runner's owner, or a Workspace admin. `host` takes the machine's own consent.",
+      "Change a Runner's concurrency (1 or more), verification concurrency (auto or 1 or more), priority (normal or background), sandbox (srt, docker, vm or host), a sandbox for checks alone (checkSandbox; null follows sandbox), Docker image, check hosts, check images, or how much of its machine it may use: memoryGib and cpuCores (each auto or a number from 1; they change nothing about what it starts yet), or previousHarnesses (the Harnesses whose previous pinned version its Environments get); each change is recorded. A personal Runner's owner, or a Workspace admin. `host` takes the machine's own consent.",
     approvalPolicy: {
       mode: 'pause',
       category: 'authority',
@@ -2676,6 +2787,14 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['runners', 'settingsHistory'],
     tags: ['runners'],
     summary: "Each change to a Runner's settings, newest first: who made it, when, and the old and new value."
+  },
+  {
+    name: 'listRunnerSizes',
+    parameters: ['runnerId'],
+    namespacePath: ['runners', 'sizes'],
+    tags: ['runners'],
+    summary:
+      'What a Runner expects work to need, by repository and kind of work or check: how many sizes it learned from, the expected memory, cores and duration, and the highest seen. Only repositories you may read.'
   },
   {
     name: 'setRunnerDefaultHarness',
@@ -2712,6 +2831,18 @@ const operationSpecs: readonly OperationSpec[] = [
       category: 'authority',
       reason: 'This operation removes an Runner selected-Team grant.'
     }
+  },
+  {
+    name: 'listRunnerHarnessHolds',
+    parameters: ['runnerId'],
+    namespacePath: ['runners', 'listHarnessHolds'],
+    tags: ['runners']
+  },
+  {
+    name: 'clearRunnerHarnessHold',
+    parameters: ['runnerId', 'harness'],
+    namespacePath: ['runners', 'clearHarnessHold'],
+    tags: ['runners']
   },
   {
     name: 'attachRunnerWorkspace',
@@ -2978,7 +3109,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['memories', 'create'],
     tags: ['memories'],
     summary:
-      'Write Memory about a scope, or a Vision or Mission by `visionId` or `missionId`: accepted at once for its reviewers, otherwise proposed.'
+      'Write Memory about a scope, or a Vision or Mission by `visionId` or `missionId`: accepted at once for its reviewers, otherwise proposed, or `already_proposed` with nothing stored when an open proposal about that Vision or Mission says the same.'
   },
   {
     name: 'proposeMemory',

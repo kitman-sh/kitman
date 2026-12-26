@@ -102,6 +102,7 @@ const claim = inApp(
       : service.claimWorkUnit(runnerActor, laptop, {
           runnerReplicaId: replica,
           capacitySlot: createId(),
+          pool: 'io',
           idempotencyKey: createId()
         })
   )
@@ -313,7 +314,7 @@ const seed = write(db =>
       status: 'active',
       healthStatus: 'healthy',
       drainState: 'accepting',
-      capacityJson: { maxConcurrentRuns: 10 },
+      capacityJson: { ioConcurrency: 10, computeConcurrency: 10 },
       lastHeartbeatAt: at,
       createdAt: at,
       updatedAt: at
@@ -371,6 +372,47 @@ contract('The brief a Runner gives an agent Step of a Run with no Task, on real 
 
       expect(brief).toContain(measures)
       expect(brief).toContain('## Standing orders for Calm delivery\n- Ship small.')
+    })
+  )
+
+  it.live(
+    "carries a pm-mission answer Step's prompt, with the Mission's Promise, beside the Mission's standing orders",
+    () =>
+      Effect.gen(function* () {
+        const mission = '## Mission\n\nIts Promise: Clients never break on an upgrade'
+
+        const pm = yield* runWithStep('answer-pm', { teamId, context: context({ mission: { id: missionId } }) })
+
+        const answering = yield* runWithStep('answering', {
+          teamId,
+          parentRunId: pm,
+          prompt: `A Run of the Mission Stable API asks a Question.\n\n${mission}\n\n## Decide\n\nFollow the standing orders in your brief.`
+        })
+
+        const brief = (yield* briefsOf([pm, answering])).get(answering) ?? ''
+
+        expect(brief).toContain(mission)
+        expect(brief).toContain('## Standing orders for Stable API\n- Keep the API stable.')
+      })
+  )
+
+  it.live("carries the Mission's standing orders to a Vision PM's pm-mission Child Run, beside the Vision's", () =>
+    Effect.gen(function* () {
+      const visionPm = yield* runWithStep('vision-pm', { teamId, context: context({ vision: { id: visionId } }) })
+
+      const pmMission = yield* runWithStep('pm-mission', {
+        teamId,
+        parentRunId: visionPm,
+        prompt: 'A Run of the Mission Stable API asks a Question.\n\nFollow the standing orders in your brief.'
+      })
+
+      yield* write(db => db.update(missions).set({ pmChildRunId: pmMission }).where(eq(missions.id, missionId)))
+
+      const brief = (yield* briefsOf([visionPm, pmMission])).get(pmMission) ?? ''
+
+      expect(brief).toContain(
+        '## Standing orders for Stable API\n- Keep the API stable.\n\n## Standing orders for Calm delivery\n- Ship small.'
+      )
     })
   )
 

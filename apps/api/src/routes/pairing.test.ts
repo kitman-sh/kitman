@@ -1,4 +1,5 @@
 import { encodeJsonStringSync } from '@kitman/core/json'
+import type { PairingReport } from '@kitman/core'
 import { TestFailure } from '@kitman/core/test-failure'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -6,6 +7,7 @@ import { describe, expect, it } from '@effect/vitest'
 import { createApp } from '../app'
 import type { AppConfigValue } from '../infra/config'
 import { HttpError } from '../http-error'
+import { fixedWindowLimit } from '../infra/fixed-window-limit'
 import { PairingService, type PairingServiceValue } from '../services/pairing.service'
 
 const testConfig: AppConfigValue = {
@@ -44,6 +46,7 @@ function pairingService(overrides: Partial<PairingServiceValue>) {
   return PairingService.of({
     mint: () => Effect.fail(new TestFailure({ message: 'not used' })),
     redeem: () => Effect.fail(new TestFailure({ message: 'not used' })),
+    report: () => Effect.fail(new TestFailure({ message: 'not used' })),
     status: () => Effect.fail(new TestFailure({ message: 'not used' })),
     ...overrides
   })
@@ -221,6 +224,56 @@ describe('Pairing routes', () => {
     })
   )
 
+  it.effect('takes a problem with a failed step alone, and limits reports as it does redeeming, apart from it', () =>
+    Effect.gen(function* () {
+      const reported: PairingReport[] = []
+
+      const app = yield* testApp(
+        pairingService({
+          redeem: () => Effect.succeed(credentials),
+          report: input => {
+            reported.push(input)
+
+            return Effect.succeed({ step: 'ready', at: '2026-10-18T12:00:00.000Z' })
+          }
+        })
+      )
+
+      const problem = { code: 'first_check_failed', message: 'The first check failed', fix: 'Run kitman runner doctor' }
+
+      const status = (body: { readonly code: string; readonly step: string; readonly problem?: typeof problem }) =>
+        Effect.promise(() =>
+          app
+            .handle(
+              new Request('http://localhost/v1/pairing-codes/report', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', 'x-forwarded-for': '198.51.100.20' },
+                body: encodeJsonStringSync(body)
+              })
+            )
+            .then(response => response.status)
+        )
+
+      expect(yield* status({ code: 'kp_1', step: 'failed', problem })).toBe(200)
+      expect(yield* status({ code: 'kp_1', step: 'failed' })).toBe(400)
+      expect(yield* status({ code: 'kp_1', step: 'failed', problem: { ...problem, code: 'unheard_of' } })).toBe(400)
+      expect(yield* status({ code: 'kp_1', step: 'rebooting' })).toBe(400)
+      expect(reported).toEqual([{ code: 'kp_1', step: 'failed', problem }])
+
+      const statuses: number[] = []
+
+      while (!statuses.includes(429) && statuses.length < 20)
+        statuses.push(yield* status({ code: 'kp_1', step: 'ready' }))
+
+      expect(reported).toHaveLength(10)
+      expect(statuses.at(-1)).toBe(429)
+
+      const redeemed = yield* Effect.promise(() => app.handle(redeem('kp_1', '198.51.100.20')))
+
+      expect(redeemed.status).toBe(200)
+    })
+  )
+
   it.effect('serves the install script for this deployment', () =>
     Effect.gen(function* () {
       const app = yield* testApp(pairingService({}))
@@ -231,6 +284,20 @@ describe('Pairing routes', () => {
       expect(response.headers.get('content-type')).toContain('text/x-shellscript')
       expect(script.startsWith('#!/bin/sh')).toBe(true)
       expect(script).toContain("KITMAN_API_URL='https://api.kitman.test'")
+    })
+  )
+
+  it.effect('strictly bounds fixedWindowLimit entries', () =>
+    Effect.sync(() => {
+      // Bounded cap evicts oldest clients under spoofed IP floods instead of growing unboundedly.
+      const limit = fixedWindowLimit(60_000, 3)
+      expect(limit('ip-1', 1_000, 1)).toBe(true)
+      expect(limit('ip-1', 1_000, 1)).toBe(false)
+      expect(limit('ip-2', 1_000, 1)).toBe(true)
+      expect(limit('ip-3', 1_000, 1)).toBe(true)
+      // Adding ip-4 evicts oldest (ip-1), proving the map never exceeds maxEntries=3.
+      expect(limit('ip-4', 1_000, 1)).toBe(true)
+      expect(limit('ip-1', 1_000, 1)).toBe(true)
     })
   )
 })

@@ -112,19 +112,31 @@ const stepOf = (outline: LoopOutline, { name, source }: FailedJournalEntry) => {
 
 const isErrorClass = Schema.is(Schema.Literals(kitmanErrorClasses))
 
+/** An error class the catalog no longer names, as stored or sent by an older Kitman, reads as unknown. */
+export const cataloguedErrorClass = (errorClass: string): BugFailure['errorClass'] =>
+  isErrorClass(errorClass) ? errorClass : 'unknown'
+
 const isHarnessKind = Schema.is(Schema.Literals(BugHarnessKinds))
 
 const isRunId = Schema.is(BugRunId)
 
-/** Only the `_tag` of a failed journal Exit's error is decoded into evidence. */
-const FailedReason = Schema.TaggedStruct('Fail', { error: Schema.Struct({ _tag: Schema.String }) })
+/** Only the `_tag` of a failed journal Exit's error, and the error class a failed Step names, is decoded into evidence. */
+const FailedReason = Schema.TaggedStruct('Fail', {
+  error: Schema.Struct({ _tag: Schema.String, code: Schema.optionalKey(Schema.Unknown) })
+})
 
 const FailedExit = Schema.TaggedStruct('Failure', { cause: Schema.Array(Schema.Json) })
 
 const failedTag = (exit: Schema.Json): string | undefined =>
   Option.match(Schema.decodeUnknownOption(FailedExit)(exit), {
     onNone: () => undefined,
-    onSome: ({ cause }) => cause.flatMap(reason => (Schema.is(FailedReason)(reason) ? [reason.error._tag] : []))[0]
+    onSome: ({ cause }) =>
+      cause.flatMap(reason => {
+        if (!Schema.is(FailedReason)(reason)) return []
+        const { _tag, code } = reason.error
+
+        return [_tag === 'StepFailed' && isErrorClass(code) ? code : _tag]
+      })[0]
   })
 
 const failedStepOf = ({ outline = [], failedEntries }: RunFailureRecord) =>
@@ -141,6 +153,9 @@ const errorClassOf = (failed: ReturnType<typeof failedStepOf>, failureCode: stri
 
   return isErrorClass(chosen) ? chosen : 'unknown'
 }
+
+/** The journal name of the Step that failed the Run, if one did. */
+export const failedDeferredName = (record: RunFailureRecord) => failedStepOf(record)?.deferredName
 
 /** The Step that failed the Run, by its name in the Loop, with its kind and error class; no step when none did. */
 export const runFailureStep = (record: RunFailureRecord) => {
@@ -197,14 +212,11 @@ export type RunFailureReader<R = never, E = never> = {
   readonly canSee: (run: RunFailureRecord['run']) => Effect.Effect<boolean, E, R>
 }
 
-export const buildBugEvidence = <R, E>(
-  input: {
-    readonly kitmanVersion: typeof KitmanVersion.Type
-    readonly workspaceId: string
-    readonly runIds: readonly string[]
-  },
+/** Each Run's failure, the earliest first. */
+export const bugFailures = <R, E>(
+  input: { readonly workspaceId: string; readonly runIds: readonly string[] },
   reader: RunFailureReader<R, E>
-): Effect.Effect<BugEvidence, BugEvidenceRefused | E, R> =>
+): Effect.Effect<readonly BugFailure[], BugEvidenceRefused | E, R> =>
   Effect.gen(function* () {
     if (input.runIds.length === 0) return yield* new BugEvidenceRefused({ reason: 'no_runs' })
     const failures: { readonly failure: BugFailure; readonly failedAt: number }[] = []
@@ -225,10 +237,17 @@ export const buildBugEvidence = <R, E>(
     }
 
     // A stable sort: Runs failed at one time keep the order of runIds.
-    return {
-      kitmanVersion: input.kitmanVersion,
-      failures: failures
-        .toSorted((a, b) => (a.failedAt === b.failedAt ? 0 : a.failedAt - b.failedAt))
-        .map(({ failure }) => failure)
-    }
+    return failures
+      .toSorted((a, b) => (a.failedAt === b.failedAt ? 0 : a.failedAt - b.failedAt))
+      .map(({ failure }) => failure)
   })
+
+export const buildBugEvidence = <R, E>(
+  input: {
+    readonly kitmanVersion: typeof KitmanVersion.Type
+    readonly workspaceId: string
+    readonly runIds: readonly string[]
+  },
+  reader: RunFailureReader<R, E>
+): Effect.Effect<BugEvidence, BugEvidenceRefused | E, R> =>
+  Effect.map(bugFailures(input, reader), failures => ({ kitmanVersion: input.kitmanVersion, failures }))

@@ -181,8 +181,8 @@ describe('runDisplay', () => {
     const waiting = (entry: RunWaiting) =>
       runDisplay(input(run('running'), { claimed: false, waiting: [entry] })).summary
 
-    expect(waiting({ ...turn, holder: { runId: 'run-7', loopId: 'shepherd' } })).toBe(
-      'Waiting for its turn on merge:repo-1:main, held by Run run-7 of shepherd'
+    expect(waiting({ ...turn, holder: { runId: 'run-7', loopId: 'conductor' } })).toBe(
+      'Waiting for its turn on merge:repo-1:main, held by Run run-7 of conductor'
     )
     expect(waiting(turn)).toBe('Waiting for its turn on merge:repo-1:main, held by a Run of a private Team')
     expect(
@@ -193,7 +193,7 @@ describe('runDisplay', () => {
     ).toBe('Waiting for its turn on merge:repo-1:main, held by Ada since 2026-11-22T09:00:00.000Z: 0.14.0-rc.1 is cut')
   })
 
-  test('names the merge turn of a RepoBinding branch as Shepherd claims it', () => {
+  test('names the merge turn of a RepoBinding branch as Conductor claims it', () => {
     expect(mergeTurnResource('Repo_1', 'release/0.14.0')).toBe('merge:repo_1:release-0.14.0')
     expect(mergeTurnResource(undefined, 'main')).toBe('merge:main')
   })
@@ -220,6 +220,106 @@ describe('runDisplay', () => {
       state: 'running',
       retried: false,
       summary: 'In review; #1 in the queue, next in line for a free Runner slot'
+    })
+  })
+
+  describe('a running Run waiting on a Child Run', () => {
+    const place = (position: number): Extract<RunWaiting, { readonly kind: 'queue' }> => ({
+      kind: 'queue',
+      name: 'pin',
+      workUnitId: `pin-${position}`,
+      rank: 'in_progress',
+      position,
+      reason: 'behind 1 Run already in progress'
+    })
+
+    const waitsOn = (...names: readonly string[]): RunWaiting[] =>
+      names.map(name => ({ kind: 'child', name, runId: `child-${name}` }))
+
+    test("is queued, with the Child Run's place, when the Child Run waits for a Runner slot", () => {
+      expect(
+        runDisplay(
+          input(run('running'), {
+            children: [child('review', 'running')],
+            waiting: waitsOn('review'),
+            queuedChildren: new Map([['child-review', [place(10)]]])
+          })
+        )
+      ).toEqual({
+        state: 'queued',
+        retried: false,
+        summary: '#10 in the queue, behind 1 Run already in progress; In review'
+      })
+    })
+
+    test('names the first place of its queued Child Runs and its own', () => {
+      expect(
+        runDisplay(
+          input(run('running'), {
+            steps: [step('pin', 'waiting')],
+            waiting: [...waitsOn('review', 'judge'), { kind: 'step', name: 'pin', stepAttemptId: 'pin-12' }, place(12)],
+            queuedChildren: new Map([
+              ['child-review', [place(10)]],
+              ['child-judge', [place(4)]]
+            ])
+          })
+        )
+      ).toMatchObject({
+        state: 'queued',
+        summary: '#4 in the queue, behind 1 Run already in progress; In review, judge, pin'
+      })
+    })
+
+    test('is running, and still names the place, while another Child Run it waits on is not queued', () => {
+      expect(
+        runDisplay(
+          input(run('running'), {
+            waiting: waitsOn('review', 'judge'),
+            queuedChildren: new Map([['child-review', [place(10)]]])
+          })
+        )
+      ).toEqual({
+        state: 'running',
+        retried: false,
+        summary: 'In review, judge; #10 in the queue, behind 1 Run already in progress'
+      })
+    })
+
+    test('says its own next Step waits for a slot when one Child Run woke it and another still runs', () => {
+      expect(
+        runDisplay(input(run('running'), { waiting: [...waitsOn('judge'), { ...place(3), name: 'program' }] }))
+      ).toEqual({
+        state: 'running',
+        retried: false,
+        summary: 'In judge; #3 in the queue, behind 1 Run already in progress'
+      })
+    })
+
+    test('is running, and still names the place, while its own work moves or it waits on more than a slot', () => {
+      const queuedChildren = new Map([['child-review', [place(10)]]])
+      const placed = expect.stringMatching(/^In .*review.*; #10 in the queue, behind 1 Run already in progress$/)
+
+      expect(
+        runDisplay(input(run('running'), { waiting: waitsOn('review'), queuedChildren, working: true }))
+      ).toMatchObject({ state: 'running', summary: placed })
+
+      expect(
+        runDisplay(
+          input(run('running'), { steps: [step('fix', 'running')], waiting: waitsOn('review'), queuedChildren })
+        )
+      ).toMatchObject({ state: 'running', summary: placed })
+
+      expect(
+        runDisplay(
+          input(run('running'), {
+            waiting: [
+              ...waitsOn('review'),
+              { kind: 'event', name: 'ci', event: 'pipeline.finished', timesOutAt: '2026-10-09T12:00:00.000Z' }
+            ],
+            queuedChildren
+          })
+        )
+      ).toMatchObject({ state: 'running', summary: placed })
     })
   })
 
@@ -379,6 +479,27 @@ describe('runDisplay', () => {
     })
   })
 
+  test("a judge that failed without ever running its agent did none of the Run's work, so it leaves the display alone", () => {
+    const settled = run('completed', { completedAt: '2026-10-09T11:00:00.000Z' })
+    const judge = step('judge:2', 'failed')
+    const unstartedJudges = ['judge:2']
+
+    expect(runDisplay(input(settled, { steps: [step('review'), judge], unstartedJudges }))).toEqual({
+      state: 'succeeded',
+      retried: false
+    })
+    expect(runDisplay(input(settled, { steps: [step('fix', 'failed'), judge], unstartedJudges }))).toEqual({
+      state: 'partial',
+      retried: false,
+      summary: 'fix failed'
+    })
+    expect(runDisplay(input(settled, { steps: [step('review'), judge] }))).toEqual({
+      state: 'partial',
+      retried: false,
+      summary: 'judge:2 failed'
+    })
+  })
+
   test('a completed Run whose output reports unsettled items is partial, naming them, whatever its Loop', () => {
     expect(
       runDisplay(
@@ -395,6 +516,94 @@ describe('runDisplay', () => {
       retried: false,
       summary: 'f1: the relay can OOM the Runner; Criterion not met: x; review failed'
     })
+  })
+
+  test('a completed Release whose check gate failed published nothing, so it does not succeed and says why', () => {
+    const reason = 'The checks fail at ea7494743, and again in a fresh checkout that did not run alone: test'
+
+    const shown = runDisplay(
+      input(run('completed', { loopId: 'release', output: { status: 'gate_failed', reason, revision: 'ea7494743' } }))
+    )
+
+    expect(shown.state).not.toBe('succeeded')
+    expect(shown.summary).toContain(reason)
+  })
+
+  test.each([
+    ['release', { status: 'published', tag: '1.0.0' }],
+    ['release', { status: 'deployed', tag: '1.0.0' }],
+    ['release-set', { status: 'released', repositories: [{ name: 'acme/web', tag: '1.0.0' }] }],
+    ['build', { status: 'gate_failed', reason: 'Not a Release' }],
+    ['build', { status: 'published' }]
+  ])('a completed %s Run with output %j succeeds', (loopId, output) => {
+    expect(runDisplay(input(run('completed', { loopId, output }))).state).toBe('succeeded')
+  })
+
+  test.each([
+    [{ status: 'nothing_to_release', reason: 'Nothing merged' }, 'nothing_to_release: Nothing merged'],
+    [{ status: 'not_due' }, 'not_due'],
+    [{ status: 'drafted', reason: 'Stopped after notes' }, 'drafted: Stopped after notes'],
+    [{ status: 'rejected', reason: 'Declined' }, 'rejected: Declined']
+  ])('a completed Release with output %j published no tag and failed nothing, so it is partial', (output, summary) => {
+    expect(runDisplay(input(run('completed', { loopId: 'release', output })))).toEqual({
+      state: 'partial',
+      retried: false,
+      summary
+    })
+  })
+
+  test.each([
+    [{ status: 'published' }, 'published, but it published no tag'],
+    [{ status: 'deployed', tag: 7 }, 'deployed, but it published no tag'],
+    [{ status: 123 }, 'It published no tag'],
+    [{ reason: 'Crashed' }, 'It published no tag: Crashed'],
+    [undefined, 'It published no tag']
+  ])('a completed Release with output %j published no tag, so it fails', (output, summary) => {
+    const release = run('completed', { loopId: 'release' })
+
+    if (output !== undefined) Object.assign(release, { output })
+
+    expect(runDisplay(input(release))).toEqual({ state: 'failed', retried: false, summary })
+  })
+
+  test('a released Release Set none of whose repositories has a tag fails', () => {
+    expect(
+      runDisplay(input(run('completed', { loopId: 'release-set', output: { status: 'released', repositories: [{}] } })))
+        .state
+    ).toBe('failed')
+  })
+
+  test('a completed Run of another Loop that declares the release role reads as a Release', () => {
+    expect(
+      runDisplay(
+        input(
+          run('completed', { loopId: 'ship-it', role: 'release', output: { status: 'gate_failed', reason: 'test' } })
+        )
+      )
+    ).toEqual({ state: 'failed', retried: false, summary: 'gate_failed: test' })
+  })
+
+  test('a Release with nothing to release and failed Steps lists both', () => {
+    expect(
+      runDisplay(
+        input(run('completed', { loopId: 'release', output: { status: 'not_due' } }), {
+          steps: [step('notes', 'failed')]
+        })
+      ).summary
+    ).toBe('not_due; notes failed')
+  })
+
+  test('a completed Release Set that tagged nothing fails, with its reason', () => {
+    expect(
+      runDisplay(
+        input(
+          run('completed', {
+            loopId: 'release-set',
+            output: { status: 'not_drafted', reason: 'acme/web ended rejected' }
+          })
+        )
+      )
+    ).toEqual({ state: 'failed', retried: false, summary: 'not_drafted: acme/web ended rejected' })
   })
 
   test.each([
@@ -464,6 +673,12 @@ describe('runDisplay', () => {
     expect(
       runDisplay(input(run('failed', { failureSummary: 'boom' }), { steps: [step('fix', 'failed', 'failed')] }))
     ).toEqual({ state: 'failed', retried: true, summary: 'boom' })
+  })
+
+  test('a Run another Run retried into its current attempt is marked retried', () => {
+    expect(
+      runDisplay(input(run('running', { attempt: 2, retriedBy: { runId: 'pm-1', reason: 'Retried once' } })))
+    ).toEqual({ state: 'running', retried: true })
   })
 })
 

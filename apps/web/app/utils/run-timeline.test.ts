@@ -110,6 +110,16 @@ describe('runTimeline', () => {
     ])
   })
 
+  test('says why Kitman could not carry an answer out, and nothing of any other outcome', () => {
+    const outcome = (resolutionOutcome: string) =>
+      runTimeline({ ...shown, questions: [{ ...question, resolutionOutcome }] }).find(
+        entry => entry.kind === 'question'
+      )
+
+    expect(outcome('Not applied: Bob leads the Mission now')).toMatchObject({ notApplied: 'Bob leads the Mission now' })
+    expect(outcome('answered_elsewhere')).not.toHaveProperty('notApplied')
+  })
+
   test('says the PM answered a Question with its reason, or handed it on with its recommendation and reason', () => {
     const answered = {
       ...question,
@@ -138,6 +148,38 @@ describe('runTimeline', () => {
       pm: 'Handed on by the PM, recommending Keep: It deletes data.'
     })
     expect(runTimeline(shown).find(entry => entry.key === 'question-1')).not.toHaveProperty('pm')
+  })
+
+  test('says a Question was handed to a person with why when the PM passed, lapsed or stopped', () => {
+    const passed = {
+      ...question,
+      id: 'question-passed',
+      status: 'open' as const,
+      answer: undefined,
+      pmTurn: 'ended' as const,
+      pmPassed: { reason: 'Passed: its answer Step failed: timeout' }
+    }
+
+    const lapsed = {
+      ...question,
+      id: 'question-lapsed',
+      status: 'open' as const,
+      answer: undefined,
+      pmTurn: 'ended' as const,
+      pmPassed: {
+        reason: 'The PM did not decide it within 15 minutes of reading it',
+        lapsedAt: at(15)
+      }
+    }
+
+    const entries = runTimeline({ ...shown, questions: [passed, lapsed] })
+
+    expect(entries.find(entry => entry.key === 'question-passed')).toMatchObject({
+      pm: 'Handed to a person: Passed: its answer Step failed: timeout'
+    })
+    expect(entries.find(entry => entry.key === 'question-lapsed')).toMatchObject({
+      pm: 'Handed to a person: The PM did not decide it within 15 minutes of reading it'
+    })
   })
 
   test('shows a Child Run’s open Question under the Child Run’s name', () => {
@@ -259,14 +301,14 @@ describe('runWaitingReasons', () => {
       position: 5,
       reason: 'behind 4 Runs already in progress',
       updating:
-        'Runner "mk-desktop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or until 2026-11-28 15:43 UTC'
+        'Runner "build-box" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or, for agent Steps, until 2026-11-28 15:43 UTC'
     } as const
 
     expect(runWaitingReasons({ ...shown, waiting: [waiting] })).toEqual([
-      'A Runner to update for program: Runner "mk-desktop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or until 2026-11-28 15:43 UTC'
+      'A Runner to update for program: Runner "build-box" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or, for agent Steps, until 2026-11-28 15:43 UTC'
     ])
     expect(runWaitingLine(waiting)).toBe(
-      'waiting: Runner "mk-desktop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or until 2026-11-28 15:43 UTC'
+      'waiting: Runner "build-box" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or, for agent Steps, until 2026-11-28 15:43 UTC'
     )
   })
 
@@ -278,13 +320,13 @@ describe('runWaitingReasons', () => {
       rank: 'in_progress',
       position: 2,
       reason: 'behind 1 Run queued earlier',
-      diskLow: 'Runner "mk-desktop" paused claiming work because its disk is low'
+      diskLow: 'Runner "build-box" paused claiming work because its disk is low'
     } as const
 
     expect(runWaitingReasons({ ...shown, waiting: [waiting] })).toEqual([
-      'Free disk space on a Runner for program: Runner "mk-desktop" paused claiming work because its disk is low'
+      'Free disk space on a Runner for program: Runner "build-box" paused claiming work because its disk is low'
     ])
-    expect(runWaitingLine(waiting)).toBe('waiting: Runner "mk-desktop" paused claiming work because its disk is low')
+    expect(runWaitingLine(waiting)).toBe('waiting: Runner "build-box" paused claiming work because its disk is low')
   })
 })
 

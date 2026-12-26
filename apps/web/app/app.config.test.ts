@@ -18,7 +18,7 @@ describe('dashboard panel layout', () => {
   })
 
   test('binds semantic colors and shared shell defaults through Nuxt UI', () => {
-    for (const color of ["primary: 'cobalt'", "secondary: 'aqua'", "neutral: 'graphite'"]) {
+    for (const color of ["primary: 'coat'", "secondary: 'mint'", "neutral: 'slate'"]) {
       expect(source).toContain(color)
     }
 

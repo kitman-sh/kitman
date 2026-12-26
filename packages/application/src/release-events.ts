@@ -1,4 +1,14 @@
-import { defaultDeployTarget, releaseDueEvent, type Event } from '@kitman/core'
+import {
+  defaultDeployTarget,
+  isReleaseRun as isReleaseOrReleaseSetRun,
+  releaseDueEvent,
+  releaseLoop,
+  releaseSetLoop,
+  releaseSucceededStatuses,
+  releaseTags,
+  releaseUnreleasedStatuses,
+  type Event
+} from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import {
@@ -20,7 +30,6 @@ import { pmEventKeys } from './mission-event-names'
 import { missionCorrelation, pmEvent } from './pm-event-envelope'
 import { intakeIn } from './program-events'
 import type { Transaction } from './program-journal'
-import { releaseSetLoop } from './release-trigger'
 
 export const releaseFinishedEvent = 'release.finished'
 
@@ -28,8 +37,6 @@ export const releaseFinishedEvent = 'release.finished'
 export const missionDeployFinishedEvent = 'mission.deploy_finished'
 
 type RunRow = typeof runs.$inferSelect
-
-const releaseLoop = 'release'
 
 const deployLoop = 'deploy'
 
@@ -39,6 +46,7 @@ const settled = ['completed', 'failed', 'canceled', 'expired']
 const publishedStatuses = new Set([
   'deployed',
   'published',
+  'already_released',
   'rolled_back',
   'deploy_failed',
   'rollback_failed',
@@ -49,11 +57,9 @@ const publishedStatuses = new Set([
   'partly_released'
 ])
 
-/** The ends that are no failure. */
-const succeededStatuses = new Set(['deployed', 'published', 'released'])
+const succeededStatuses = new Set(releaseSucceededStatuses)
 
-/** A Release's and a Release Set's ends that published nothing and are no failure. */
-const unreleasedStatuses = new Set(['nothing_to_release', 'not_due', 'drafted', 'rejected'])
+const unreleasedStatuses = new Set(releaseUnreleasedStatuses)
 
 const objectOf = (value: JsonValue | null | undefined): JsonObject => (RuntimeType.isJsonObject(value) ? value : {})
 
@@ -274,10 +280,7 @@ const outcomeOf = (run: RunRow) => {
   const output = objectOf(run.outputJson)
   const status = run.status === 'completed' ? stringOf(output.status) : undefined
 
-  const tags = [
-    stringOf(output.tag),
-    ...listOf(output.repositories).map(repository => stringOf(objectOf(repository).tag))
-  ].filter(tag => tag !== undefined)
+  const tags = releaseTags(output)
 
   const published = status !== undefined && publishedStatuses.has(status) && tags.length > 0
   const unreleased = !published && status !== undefined && unreleasedStatuses.has(status)
@@ -302,7 +305,7 @@ export const releaseFinishedIn = (tx: Transaction, run: RunRow) =>
   Effect.gen(function* () {
     if (run.completedAt === null || !settled.includes(run.status)) return
 
-    if (!isReleaseRun(run) && !isReleaseSetRun(run)) return
+    if (!isReleaseOrReleaseSetRun(run)) return
 
     if (run.parentRunId !== null) {
       const [parent] = yield* tx.select({ loopId: runs.loopId }).from(runs).where(eq(runs.id, run.parentRunId))

@@ -3,6 +3,7 @@ import * as Cause from 'effect/Cause'
 import { repoBindings, type integrations } from '@kitman/db'
 import { decodeJsonStringSync } from '@kitman/core/json'
 import { isString, type JsonValue } from '@kitman/core/runtime-type'
+import { sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -33,7 +34,11 @@ const row = (overrides: Partial<typeof repoBindings.$inferSelect> = {}): typeof 
   status: 'active',
   webhookJson: null,
   encryptedWebhookSecretJson: null,
+  runnerFetchTokenRefusedAt: null,
+  runnerPushTokenRefusedAt: null,
   deployTargetsJson: [],
+  deployTargetRunnersJson: {},
+  projectPlatform: null,
   createdAt: toDate(0),
   updatedAt: toDate(0),
   ...overrides
@@ -74,24 +79,29 @@ const gitlabConnection = {
   workspaceId: 'ws_1',
   provider: 'gitlab',
   status: 'connected',
-  settingsJson: { host: 'gitlab.com', authKind: 'gitlab_oauth' }
+  settingsJson: { host: 'gitlab.com', authKind: 'gitlab_oauth' },
+  makesRunnerTokens: null
 }
 
 type Table = typeof repoBindings | typeof integrations
+
+const listed = <A>(items: readonly A[]) => {
+  const limit = () => Effect.succeed(items)
+
+  return Object.assign(Effect.succeed(items), { limit, orderBy: () => Object.assign(Effect.succeed(items), { limit }) })
+}
 
 /** The repo_bindings table and the Workspace's GitLab connection, in memory. */
 function gitlabDb() {
   const bindings: (typeof repoBindings.$inferSelect)[] = []
   const rows = (table: Table): readonly unknown[] => (table === repoBindings ? bindings : [gitlabConnection])
 
-  const listed = <A>(items: readonly A[]) =>
-    Object.assign(Effect.succeed(items), { limit: () => Effect.succeed(items) })
-
-  return {
+  const tables = {
     bindings,
+    delete: () => ({ where: () => Effect.void }),
     insert: () => ({
-      values: (values: typeof repoBindings.$inferInsert) => ({
-        returning: () =>
+      values: (values: typeof repoBindings.$inferInsert) => {
+        const returning = () =>
           Effect.sync(() => {
             const { id, workspaceId, teamId, provider, host, owner, name } = values
             const inserted = row({ id, workspaceId, teamId: teamId ?? null, provider, host, owner, name })
@@ -99,7 +109,9 @@ function gitlabDb() {
 
             return [inserted]
           })
-      })
+
+        return { onConflictDoUpdate: () => ({ returning }) }
+      }
     }),
     select: () => ({ from: (table: Table) => ({ where: () => listed(rows(table)) }) }),
     update: () => ({
@@ -116,6 +128,19 @@ function gitlabDb() {
       })
     })
   }
+
+  return {
+    ...tables,
+    transaction: <A, E>(body: (tx: typeof tables) => Effect.Effect<A, E>) => body(tables)
+  }
+}
+
+/** What a bind reads of a repository that was never bound. */
+const neverBound = {
+  select: () => ({
+    from: () => ({ where: () => ({ limit: () => Effect.succeed([]), orderBy: () => ({ limit: () => sql`` }) }) })
+  }),
+  update: () => ({ set: () => ({ where: () => ({ returning: () => Effect.succeed([]) }) }) })
 }
 
 const gitlabProject = {
@@ -177,6 +202,7 @@ describe('RepoBindingServiceLive', () => {
       let insertedValues: RepoBindingInsertValues | undefined
 
       const db = {
+        ...neverBound,
         insert: <TableType>(table: TableType) => {
           expect(table).toBe(repoBindings)
 
@@ -184,32 +210,32 @@ describe('RepoBindingServiceLive', () => {
             values: (values: RepoBindingInsertValues) => {
               insertedValues = values
 
-              return {
-                returning: () =>
-                  Effect.succeed([
-                    row({
-                      id: values.id,
-                      workspaceId: values.workspaceId,
-                      teamId: values.teamId ?? null,
-                      provider: values.provider,
-                      host: values.host,
-                      owner: values.owner,
-                      name: values.name,
+              const returning = () =>
+                Effect.succeed([
+                  row({
+                    id: values.id,
+                    workspaceId: values.workspaceId,
+                    teamId: values.teamId ?? null,
+                    provider: values.provider,
+                    host: values.host,
+                    owner: values.owner,
+                    name: values.name,
+                    // SAFETY: test double; only the members this test exercises are provided.
+                    repositoryUrl: values.repositoryUrl as string,
+                    // SAFETY: test double; only the members this test exercises are provided.
+                    pathPrefix: values.pathPrefix as string,
+                    defaultTargetBranch: values.defaultTargetBranch,
+                    credentialRefsJson:
                       // SAFETY: test double; only the members this test exercises are provided.
-                      repositoryUrl: values.repositoryUrl as string,
-                      // SAFETY: test double; only the members this test exercises are provided.
-                      pathPrefix: values.pathPrefix as string,
-                      defaultTargetBranch: values.defaultTargetBranch,
-                      credentialRefsJson:
-                        // SAFETY: test double; only the members this test exercises are provided.
-                        values.credentialRefsJson as typeof repoBindings.$inferSelect.credentialRefsJson,
-                      // SAFETY: test double; only the members this test exercises are provided.
-                      createdAt: values.createdAt as Date,
-                      // SAFETY: test double; only the members this test exercises are provided.
-                      updatedAt: values.updatedAt as Date
-                    })
-                  ])
-              }
+                      values.credentialRefsJson as typeof repoBindings.$inferSelect.credentialRefsJson,
+                    // SAFETY: test double; only the members this test exercises are provided.
+                    createdAt: values.createdAt as Date,
+                    // SAFETY: test double; only the members this test exercises are provided.
+                    updatedAt: values.updatedAt as Date
+                  })
+                ])
+
+              return { onConflictDoUpdate: () => ({ returning }) }
             }
           }
         }
@@ -217,15 +243,19 @@ describe('RepoBindingServiceLive', () => {
 
       const service = yield* Effect.promise(() => createService(db))
 
-      const result = yield* service.create('ws_1', {
-        provider: 'github',
-        host: 'github.com',
-        owner: 'acme',
-        name: 'acme',
-        repositoryUrl: 'https://github.com/acme/acme.git',
-        pathPrefix: 'platform',
-        defaultTargetBranch: 'main'
-      })
+      const result = yield* service.create(
+        'ws_1',
+        {
+          provider: 'github',
+          host: 'github.com',
+          owner: 'acme',
+          name: 'acme',
+          repositoryUrl: 'https://github.com/acme/acme.git',
+          pathPrefix: 'platform',
+          defaultTargetBranch: 'main'
+        },
+        { changeSettings: true }
+      )
 
       expect(insertedValues).toMatchObject({ pathPrefix: 'platform', credentialRefsJson: [{ kind: 'none' }] })
       expect(result).toMatchObject({ workspaceId: 'ws_1', pathPrefix: 'platform', credentialRefs: [{ kind: 'none' }] })
@@ -247,14 +277,18 @@ describe('RepoBindingServiceLive', () => {
         Cause.squash(
           yield* Effect.flip(
             Effect.sandbox(
-              service.create('ws_1', {
-                provider: 'github',
-                host: 'github.com',
-                owner: 'acme',
-                name: 'acme',
-                repositoryUrl: 'https://user:ghp_secret@github.com/acme/acme.git',
-                defaultTargetBranch: 'main'
-              })
+              service.create(
+                'ws_1',
+                {
+                  provider: 'github',
+                  host: 'github.com',
+                  owner: 'acme',
+                  name: 'acme',
+                  repositoryUrl: 'https://user:ghp_secret@github.com/acme/acme.git',
+                  defaultTargetBranch: 'main'
+                },
+                { changeSettings: true }
+              )
             )
           )
         )
@@ -291,7 +325,11 @@ describe('RepoBindingServiceLive', () => {
         'platform '
       ]) {
         expect(
-          Cause.squash(yield* Effect.flip(Effect.sandbox(service.create('ws_1', { ...input, pathPrefix }))))
+          Cause.squash(
+            yield* Effect.flip(
+              Effect.sandbox(service.create('ws_1', { ...input, pathPrefix }, { changeSettings: true }))
+            )
+          )
         ).toMatchObject({
           message: expect.stringContaining('RepoBinding pathPrefix must be a repository-relative path')
         })
@@ -312,7 +350,7 @@ describe('RepoBindingServiceLive GitLab webhooks', () => {
       )
 
       const service = yield* Effect.promise(() => createService(db))
-      const bound = yield* service.create('ws_1', gitlabProject).pipe(gitlab.provide)
+      const bound = yield* service.create('ws_1', gitlabProject, { changeSettings: true }).pipe(gitlab.provide)
       const [created] = gitlab.calls
 
       const sent = created?.init?.body
@@ -398,7 +436,7 @@ describe('RepoBindingServiceLive GitLab webhooks', () => {
       const db = gitlabDb()
       const gitlab = withFakeFetch(() => Response.json({ message: '403 Forbidden' }, { status: 403 }))
       const service = yield* Effect.promise(() => createService(db))
-      const bound = yield* service.create('ws_1', gitlabProject).pipe(gitlab.provide)
+      const bound = yield* service.create('ws_1', gitlabProject, { changeSettings: true }).pipe(gitlab.provide)
 
       expect(bound).toMatchObject({
         status: 'active',
@@ -432,13 +470,10 @@ describe('RepoBindingServiceLive on a forge that makes no webhooks', () => {
       const bindings: (typeof repoBindings.$inferSelect)[] = []
       const inserted: Table[] = []
 
-      const listed = <A>(items: readonly A[]) =>
-        Object.assign(Effect.succeed(items), { limit: () => Effect.succeed(items) })
-
       const db = {
         insert: (table: Table) => ({
-          values: (values: typeof repoBindings.$inferInsert) => ({
-            returning: () =>
+          values: (values: typeof repoBindings.$inferInsert) => {
+            const returning = () =>
               Effect.sync(() => {
                 inserted.push(table)
                 const { id, workspaceId, teamId, provider, host, owner, name } = values
@@ -447,7 +482,9 @@ describe('RepoBindingServiceLive on a forge that makes no webhooks', () => {
 
                 return [created]
               })
-          })
+
+            return { onConflictDoUpdate: () => ({ returning }) }
+          }
         }),
         select: () => ({
           from: (table: Table) => ({
@@ -472,13 +509,17 @@ describe('RepoBindingServiceLive on a forge that makes no webhooks', () => {
       const service = yield* Effect.promise(() => createService(db))
 
       const bound = yield* service
-        .create('ws_1', {
-          provider: 'azure-devops',
-          host: 'dev.azure.com',
-          owner: 'acme/platform',
-          name: 'web',
-          defaultTargetBranch: 'main'
-        })
+        .create(
+          'ws_1',
+          {
+            provider: 'azure-devops',
+            host: 'dev.azure.com',
+            owner: 'acme/platform',
+            name: 'web',
+            defaultTargetBranch: 'main'
+          },
+          { changeSettings: true }
+        )
         .pipe(azure.provide)
 
       expect(azure.calls).toEqual([])

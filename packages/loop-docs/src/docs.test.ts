@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { regions, typescriptBlocks } from './regions'
+import { loopPages, loopPagesDirectory } from './loop-pages'
 import { generated, repositoryRoot, shippedSteps } from './shipped-steps'
 import { forkSteps, stepsPage } from './steps-page'
 
@@ -21,7 +22,8 @@ const examples = readdirSync(path.join(packageRoot, 'examples'), { recursive: tr
 /** The pages whose TypeScript examples must be regions of the typechecked examples. */
 const pages = [
   'docs/loops/authoring.md',
-  ...readdirSync(path.join(repositoryRoot, 'apps/web/content/docs'))
+  'packages/sdk/README.md',
+  ...readdirSync(path.join(repositoryRoot, 'apps/web/content/docs'), { recursive: true, encoding: 'utf8' })
     .filter(file => file.endsWith('.md'))
     .map(file => `apps/web/content/docs/${file}`)
 ]
@@ -51,5 +53,15 @@ describe('the shipped Steps page', () => {
 
     expect(read(generated.page)).toBe(stepsPage(steps))
     expect(read(generated.fork)).toBe(forkSteps(byLoop))
+  })
+})
+
+describe('the Loop pages', () => {
+  test('say what each shipped Loop declares; run generate:loops when it fails', async () => {
+    const pages = await Effect.runPromise(loopPages)
+
+    expect(readdirSync(path.join(repositoryRoot, loopPagesDirectory)).toSorted()).toEqual([...pages.keys()].toSorted())
+
+    for (const [file, page] of pages) expect(read(path.join(loopPagesDirectory, file))).toBe(page)
   })
 })

@@ -1,17 +1,25 @@
 import {
+  choicesThatCanRun,
+  harnessesThatCanRun,
   firstHoldToEnd,
+  JudgementNeeds,
+  type LoopCheckout,
   launchChoices,
   offeredChoice,
   type AgentChoice,
   type RunnerHarnessHold,
-  type SkippedChoice
+  type SkippedChoice,
+  projectNeeds,
+  type ProjectPlatform,
+  type StepNeeds
 } from '@kitman/core'
 import { toDate } from '@kitman/core/time'
 import { kitVersions, runnerHarnessHolds, runs, type ProgramStepLaunch } from '@kitman/db'
 import { and, eq, gt, inArray } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from '../program-journal'
-import { claimantsOf, onlineRunnersOf } from '../runner-fit'
+import { runPlatform, worksInProject } from '../project-platform'
+import { agentStepCapabilities, claimantsOf, onlineRunnersOf } from '../runner-fit'
 import { runRequester } from './shared'
 
 export type StepChoices = AgentChoice & Pick<ProgramStepLaunch, 'choices' | 'failedToStart' | 'cannotServe'>
@@ -51,6 +59,15 @@ export const placedStepChoices = (
           .map(({ harness }) => ({ choice: { ...choice, harness }, place }))
   })
 }
+
+/** What a launch needs of its Harness: a Judgement's runs with no tools but Kitman's. */
+export const stepNeeds = (
+  launch: Pick<ProgramStepLaunch, 'untrustedEvidence'>,
+  projectPlatform: ProjectPlatform | null
+): StepNeeds => ({
+  ...(launch.untrustedEvidence === undefined ? undefined : JudgementNeeds),
+  ...projectNeeds(projectPlatform)
+})
 
 export const stepChoices = (launch: StepChoices): readonly AgentChoice[] =>
   placedStepChoices(launch).map(({ choice }) => choice)
@@ -145,17 +162,19 @@ export const liveHolds = (tx: Pick<Transaction, 'select'>, runnerIds: readonly s
  */
 export const launchableAt = (
   tx: Transaction,
-  step: { readonly runId: string; readonly launch: StepChoices & Pick<ProgramStepLaunch, 'sandbox'> },
+  step: {
+    readonly runId: string
+    readonly repoBindingId: string | null
+    readonly checkout: LoopCheckout | null
+    readonly launch: StepChoices & Pick<ProgramStepLaunch, 'sandbox' | 'untrustedEvidence' | 'applyChange'>
+  },
   reportedBy: string,
   now: Date
 ) =>
   Effect.gen(function* () {
-    const choices = openChoices(step.launch)
-
-    if (choices.length === 0) return undefined
-
     const [run] = yield* tx
       .select({
+        projectPlatform: runPlatform,
         workspaceId: runs.workspaceId,
         teamId: runs.teamId,
         requestedByUserId: runRequester,
@@ -168,6 +187,12 @@ export const launchableAt = (
       .limit(1)
 
     if (run === undefined) return undefined
+
+    const projectPlatform = worksInProject(step) ? run.projectPlatform : null
+    const needs = stepNeeds(step.launch, projectPlatform)
+    const choices = choicesThatCanRun(openChoices(step.launch), needs)
+
+    if (choices.length === 0) return undefined
 
     const online = yield* onlineRunnersOf(tx, {
       workspaceId: run.workspaceId,
@@ -188,14 +213,21 @@ export const launchableAt = (
       const offering = claimantsOf(counted, run, {
         kind: 'agent_step',
         harnesses: [choice.harness ?? null],
-        sandbox: step.launch.sandbox ?? null
+        sandbox: step.launch.sandbox ?? null,
+        projectPlatform,
+        capabilities: agentStepCapabilities({
+          appliesChange: step.launch.applyChange !== undefined,
+          inRepository: step.repoBindingId !== null
+        })
       })
 
-      const ends = offering.flatMap(({ id, capabilities }) => {
+      const ends = offering.flatMap(({ id, capabilities, disabledModels }) => {
         const held = [...holds.filter(hold => hold.runnerId === id), ...passed]
 
-        if (offeredChoice(capabilities, [choice], held) !== undefined) return [now]
-        const end = firstHoldToEnd(capabilities, [choice], held)
+        const runnable = harnessesThatCanRun(capabilities, needs)
+
+        if (offeredChoice(runnable, [choice], held, disabledModels) !== undefined) return [now]
+        const end = firstHoldToEnd(runnable, [choice], held, disabledModels)
 
         return end === undefined ? [] : [toDate(end.until)]
       })

@@ -123,8 +123,7 @@ import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { standardSchemaV1 } from '@kitman/core/schema'
 import { Elysia } from 'elysia'
-import { TeamReader } from '@kitman/db/team-reader'
-import { taskActor, taskViewer, teamReaderOf, type ActorContext } from '../auth/actor-context'
+import { taskActor, taskViewer, type ActorContext } from '../auth/actor-context'
 import { ForbiddenError } from '../http-error'
 import type { RunEffect } from '../plugins/effect'
 import { TaskThreadService } from '../services/task-thread.service'
@@ -258,13 +257,6 @@ const asMember = <A, E, HandlerContext extends object>(
   )
 }
 
-/**
- * Reads a Vision's measures for the actor's person; an agent bound to a Runner acts for none, so sees no private Vision
- * though Kitman's own reads would.
- */
-const seenByPerson = <A, E, R>(actor: ActorContext, effect: Effect.Effect<A, E, R>) =>
-  Effect.provideService(effect, TeamReader, teamReaderOf(actor) ?? { person: undefined })
-
 /** A person's change, or one a delegated tool makes for its person; any other agent's is the system's. */
 const taskCause = (actor: ActorContext): TaskChangeCause => {
   switch (actor.actorType) {
@@ -345,6 +337,17 @@ const PmTokens = Schema.Struct({ input: Schema.String, output: Schema.String, ca
 const PmShowView = Schema.Struct({
   state: Schema.Literals(['off', 'running', 'paused']),
   runId: Schema.NullOr(Schema.String),
+  runs: Schema.Array(
+    Schema.Struct({
+      runId: Schema.String,
+      loop: Schema.String,
+      missionId: Schema.optionalKey(Schema.String),
+      version: Schema.optionalKey(Schema.String),
+      latestVersion: Schema.optionalKey(Schema.String),
+      behind: Schema.Boolean,
+      heldBack: Schema.optionalKey(Schema.String)
+    })
+  ),
   actions: Schema.Struct({
     items: Schema.Array(
       Schema.Struct({
@@ -353,11 +356,23 @@ const PmShowView = Schema.Struct({
         kind: Schema.String,
         subject: Schema.Struct({ type: Schema.String, id: Schema.String }),
         reason: Schema.String,
+        failure: Schema.optionalKey(
+          Schema.Struct({ runId: Schema.optionalKey(Schema.String), summary: Schema.optionalKey(Schema.String) })
+        ),
         runId: Schema.String
       })
     ),
     nextCursor: Schema.optionalKey(Schema.String)
   }),
+  lapsedTurns: Schema.Array(
+    Schema.Struct({
+      questionId: Schema.String,
+      runId: Schema.String,
+      askedAt: Schema.String,
+      lapsedAt: Schema.String,
+      ageSeconds: Schema.Int
+    })
+  ),
   spend: Schema.Struct({
     tokens: PmTokens,
     unreportedAttempts: Schema.Int,
@@ -366,7 +381,8 @@ const PmShowView = Schema.Struct({
       Schema.Struct({ ...PmTokens.fields, incomplete: Schema.Boolean }),
       Schema.Literal('none yet')
     ])
-  })
+  }),
+  interruptions: Schema.Struct({ asked: Schema.Int, rated: Schema.Int, mine: Schema.Int })
 })
 
 const showPm = (
@@ -1334,12 +1350,7 @@ export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
   .get(
     '/workspaces/:workspaceId/visions/:visionId/measures',
     ({ params, ...context }) =>
-      asMember(context, params.workspaceId, actor =>
-        seenByPerson(
-          actor,
-          Effect.flatMap(VisionMeasures, measures => measures.list(params))
-        )
-      ),
+      asMember(context, params.workspaceId, () => Effect.flatMap(VisionMeasures, measures => measures.list(params))),
     {
       params: VisionParams,
       response: { 200: standard(MeasureList) },
@@ -1353,10 +1364,7 @@ export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
     '/workspaces/:workspaceId/visions/:visionId/measures',
     ({ params, body, ...context }) =>
       asMember(context, params.workspaceId, actor =>
-        seenByPerson(
-          actor,
-          Effect.flatMap(VisionMeasures, measures => measures.add({ ...body, ...params, actor: taskActor(actor) }))
-        )
+        Effect.flatMap(VisionMeasures, measures => measures.add({ ...body, ...params, actor: taskActor(actor) }))
       ),
     {
       params: VisionParams,
@@ -1369,10 +1377,7 @@ export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
     '/workspaces/:workspaceId/visions/:visionId/measures/:measureId',
     ({ params, body, ...context }) =>
       asMember(context, params.workspaceId, actor =>
-        seenByPerson(
-          actor,
-          Effect.flatMap(VisionMeasures, measures => measures.update({ ...body, ...params, actor: taskActor(actor) }))
-        )
+        Effect.flatMap(VisionMeasures, measures => measures.update({ ...body, ...params, actor: taskActor(actor) }))
       ),
     {
       params: MeasureParams,
@@ -1388,16 +1393,13 @@ export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
     '/workspaces/:workspaceId/visions/:visionId/measures/:measureId',
     ({ params, ...context }) =>
       asMember(context, params.workspaceId, actor =>
-        seenByPerson(
-          actor,
-          Effect.gen(function* () {
-            const measures = yield* VisionMeasures
+        Effect.gen(function* () {
+          const measures = yield* VisionMeasures
 
-            yield* measures.remove({ ...params, actor: taskActor(actor) })
+          yield* measures.remove({ ...params, actor: taskActor(actor) })
 
-            return yield* measures.list(params)
-          })
-        )
+          return yield* measures.list(params)
+        })
       ),
     {
       params: MeasureParams,
@@ -1411,10 +1413,7 @@ export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
     '/workspaces/:workspaceId/visions/:visionId/measures/:measureId/values',
     ({ params, body, ...context }) =>
       asMember(context, params.workspaceId, actor =>
-        seenByPerson(
-          actor,
-          Effect.flatMap(VisionMeasures, measures => measures.record({ ...body, ...params, actor: taskActor(actor) }))
-        )
+        Effect.flatMap(VisionMeasures, measures => measures.record({ ...body, ...params, actor: taskActor(actor) }))
       ),
     {
       params: MeasureParams,
@@ -1429,8 +1428,8 @@ export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
   .get(
     '/workspaces/:workspaceId/visions/:visionId/pm',
     ({ params, query, ...context }) =>
-      asMember(context, params.workspaceId, actor =>
-        seenByPerson(actor, showPm(params.workspaceId, { kind: 'vision', id: params.visionId }, query))
+      asMember(context, params.workspaceId, () =>
+        showPm(params.workspaceId, { kind: 'vision', id: params.visionId }, query)
       ),
     {
       params: VisionParams,
@@ -1445,8 +1444,8 @@ export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
   .get(
     '/workspaces/:workspaceId/missions/:missionId/pm',
     ({ params, query, ...context }) =>
-      asMember(context, params.workspaceId, actor =>
-        seenByPerson(actor, showPm(params.workspaceId, { kind: 'mission', id: params.projectId }, query))
+      asMember(context, params.workspaceId, () =>
+        showPm(params.workspaceId, { kind: 'mission', id: params.projectId }, query)
       ),
     {
       params: ProjectParams,

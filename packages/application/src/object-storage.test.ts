@@ -9,7 +9,7 @@ import * as HttpClientRequest from 'effect/http/HttpClientRequest'
 import * as Path from 'effect/Path'
 import * as TestClock from 'effect/testing/TestClock'
 import { fakeS3Credentials, makeFakeS3 } from './fake-s3.test-support'
-import { makeLocalObjectStorage, makeS3ObjectStorage } from './object-storage'
+import { attachment, makeLocalObjectStorage, makeS3ObjectStorage } from './object-storage'
 
 const helloWorldSha256 = 'b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9'
 
@@ -101,7 +101,9 @@ describe('S3 object storage', () => {
 
       const query = new URL(get.url).searchParams
 
-      expect(query.get('response-content-disposition')).toBe('attachment; filename="clip.webm"')
+      expect(query.get('response-content-disposition')).toBe(
+        `attachment; filename="clip.webm"; filename*=UTF-8''clip.webm`
+      )
       expect(query.get('response-content-type')).toBe('video/webm')
       expect(yield* send(fake, get.url, 'GET')).toMatchObject({ status: 200, text: 'frames' })
     })
@@ -353,4 +355,24 @@ describe('local object storage', () => {
       expect(yield* storage.digest('workspaces/b/x')).toMatchObject({ byteSize: 1 })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
+})
+
+describe('Content-Disposition attachment', () => {
+  it('strips control characters, quotes, backslashes, and semicolons and adds RFC 5987 UTF-8 encoding', () => {
+    expect(attachment(undefined)).toBe('attachment')
+    expect(attachment('report.txt')).toBe(`attachment; filename="report.txt"; filename*=UTF-8''report.txt`)
+    expect(attachment('evil"\r\nX-Injected: 1;a\\b\u0000\u007f.txt')).toBe(
+      `attachment; filename="evilX-Injected: 1ab.txt"; filename*=UTF-8''evilX-Injected%3A%201ab.txt`
+    )
+    expect(attachment('résumé (1).pdf')).toBe(
+      `attachment; filename="r_sum_ (1).pdf"; filename*=UTF-8''r%C3%A9sum%C3%A9%20%281%29.pdf`
+    )
+    expect(attachment('"\r\n;')).toBe(`attachment; filename="download"; filename*=UTF-8''download`)
+  })
+
+  it('makes a header value a response can carry for a name past Latin-1', () => {
+    const value = attachment('テスト結果 🧪.log')
+
+    expect(new Headers({ 'content-disposition': value }).get('content-disposition')).toBe(value)
+  })
 })

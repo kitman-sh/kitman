@@ -36,7 +36,7 @@ const renamed = {
 const untouched = { loops: [loop('review', ['agent_work'], [])], agents: {} }
 
 contract('renaming read_project in stored Kit versions', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect("renames it in every Loop's capabilities and own capabilities, and changes nothing once done", () =>
       Effect.gen(function* () {
         const sql = yield* PgClient.PgClient

@@ -79,7 +79,10 @@ export const kitBundles = pgTable(
     /** When a version last stopped, or started, referencing it; data lifecycle deletes it a week after. */
     referencedAt: timestamp('referenced_at').defaultNow().notNull()
   },
-  table => [check('kit_bundles_digest_check', sql`${table.digest} ~ '^[a-f0-9]{64}$'`)]
+  table => [
+    index('kit_bundles_referenced_at_idx').on(table.referencedAt),
+    check('kit_bundles_digest_check', sql`${table.digest} ~ '^[a-f0-9]{64}$'`)
+  ]
 )
 
 /** A Kit's deployed version, or a dev version in no layer that only its author runs, in one Workspace. */

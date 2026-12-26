@@ -37,7 +37,7 @@ export const PgClientLive = Layer.unwrap(
   Effect.gen(function* () {
     const url = yield* Config.Redacted('POSTGRES_URL')
 
-    return kitmanPgClientLayer({ url, applicationName: 'kitman-worker' })
+    return kitmanPgClientLayer({ url, applicationName: 'kitman-worker', maxConnections: 10 })
   })
 )
 

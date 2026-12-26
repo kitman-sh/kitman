@@ -24,6 +24,7 @@ const replicaRefusedBy = (refusal: Error) =>
       heartbeatReplica: () => Effect.fail(refusal),
       heartbeatWork: () => Effect.void,
       complete: () => Effect.void,
+      releaseUnstarted: () => Effect.void,
       release: () => Effect.void
     }),
     executor: { execute: () => Effect.never }

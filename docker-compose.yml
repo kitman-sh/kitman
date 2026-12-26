@@ -1,11 +1,13 @@
+# For developing Kitman. To run it, use docker/self-host/compose.yml: https://kitman.sh/docs/start/first-fetch
+# The passwords and keys below are public. A .env file beside this one can set others.
 services:
   postgres:
-    image: pgvector/pgvector:0.8.7-pg16@sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a
+    image: pgvector/pgvector:0.8.7-pg18@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
     ports:
-      - "5432:5432"
+      - 127.0.0.1:5432:5432
     environment:
       POSTGRES_USER: kitman
-      POSTGRES_PASSWORD: kitman
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-kitman}
       POSTGRES_DB: kitman
       # CloudNativePG's initdb defaults to the C locale; so does this, so text sorts the same here as deployed, and
       # faster than en_US.utf8. It applies when the volume is first created.
@@ -17,7 +19,8 @@ services:
       interval: 2s
       retries: 30
     volumes:
-      - kitman-postgres:/var/lib/postgresql/data
+      # pg18 keeps its data in a versioned directory below this one.
+      - kitman-postgres:/var/lib/postgresql
 
   # Migrates once on every `up`, before the API starts.
   migrate:
@@ -27,7 +30,7 @@ services:
       target: dev
     entrypoint: [bun, packages/db/src/migrate.main.ts]
     environment:
-      POSTGRES_URL: postgres://kitman:kitman@postgres:5432/kitman
+      POSTGRES_URL: postgres://kitman:${POSTGRES_PASSWORD:-kitman}@postgres:5432/kitman
     depends_on:
       postgres:
         condition: service_healthy
@@ -38,16 +41,22 @@ services:
       dockerfile: apps/api/Dockerfile
       target: dev
     ports:
-      - "3002:3000"
+      - 127.0.0.1:3002:3000
     environment:
-      POSTGRES_URL: postgres://kitman:kitman@postgres:5432/kitman
-      BETTER_AUTH_SECRET: local-dev-secret-change-me-in-production-32-characters
+      POSTGRES_URL: postgres://kitman:${POSTGRES_PASSWORD:-kitman}@postgres:5432/kitman
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-local-dev-secret-change-me-in-production-32-characters}
       BETTER_AUTH_URL: http://localhost:3002
       KITMAN_WEB_URL: http://localhost:3010
-      KITMAN_CREDENTIAL_ENCRYPTION_KEY: local-dev-credential-encryption-key-change-me
-      KITMAN_SECRET_KEYRING: local-dev:a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s=
+      KITMAN_CREDENTIAL_ENCRYPTION_KEY: ${KITMAN_CREDENTIAL_ENCRYPTION_KEY:-local-dev-credential-encryption-key-change-me}
+      KITMAN_SECRET_KEYRING: ${KITMAN_SECRET_KEYRING:-local-dev:a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s=}
       CORS_ORIGINS: http://localhost:3010,http://localhost:8080
       KITMAN_API_PORT: "3000"
+      # Sign-in, from the shell or a .env file. Callback: http://localhost:3002/v1/auth/callback/github (or /gitlab).
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      GITLAB_CLIENT_ID: ${GITLAB_CLIENT_ID:-}
+      GITLAB_CLIENT_SECRET: ${GITLAB_CLIENT_SECRET:-}
+      GITLAB_BASE_URL: ${GITLAB_BASE_URL:-}
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -58,15 +67,24 @@ services:
       dockerfile: apps/web/Dockerfile
       target: dev-web
     ports:
-      - "3010:3000"
+      - 127.0.0.1:3010:3000
     environment:
       KITMAN_WEB_URL: http://localhost:3010
       NUXT_PUBLIC_KITMAN_API_BASE_URL: http://localhost:3010
       NUXT_KITMAN_API_PROXY_TARGET: http://api:3000
-      NUXT_PUBLIC_KITMAN_WEB_BASE_URL: http://localhost:3010
       NUXT_PUBLIC_KITMAN_LIVE_ENABLED: "false"
     depends_on:
       - api
+
+  # The public site, as it is released: `docker compose --profile site up site`.
+  site:
+    profiles: [site]
+    build:
+      context: .
+      dockerfile: apps/site/Dockerfile
+      target: runtime
+    ports:
+      - 127.0.0.1:3020:3000
 
 volumes:
   kitman-postgres:

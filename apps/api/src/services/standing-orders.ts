@@ -14,8 +14,8 @@ type Subject = { readonly scope: 'mission' | 'vision'; readonly id: string }
 const MemoryLimit = 100
 
 /**
- * The accepted Memory of the Mission and Vision a Run works for, Mission first: its Task's Mission, else its Run
- * Context's mission, else its Run Context's vision, else its nearest ancestor's Run Context mission and vision. A
+ * The accepted Memory of the Mission and Vision a Run works for, Mission first: its Task's Mission, else the Mission
+ * whose pm-mission Child Run it is, else its Run Context's mission, else its Run Context's vision, else its nearest ancestor's Run Context mission and vision. A
  * Mission's Vision is the one it serves now. A private subject counts only when everyone who may read the Run, or a
  * Run its Output rises to, is a member of it, judged in the same statement that reads its Memory.
  */
@@ -65,6 +65,14 @@ export function createStandingOrdersModule(db: StandingOrdersDb) {
 
         if (task?.missionId != null) return yield* ofMission(run.workspaceId, task.missionId)
       }
+
+      const [pmOf] = yield* db
+        .select({ id: missions.id })
+        .from(missions)
+        .where(and(eq(missions.pmChildRunId, run.id), eq(missions.workspaceId, run.workspaceId)))
+        .limit(1)
+
+      if (pmOf !== undefined) return yield* ofMission(run.workspaceId, pmOf.id)
 
       const own = yield* ofContext(run.workspaceId, run.context)
 

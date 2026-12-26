@@ -9,19 +9,28 @@ import {
   measurePackageCacheBytes,
   packageCacheMaxBytesFromEnv,
   prunePackageCache,
-  runnerPackageCacheEnvironment
+  runnerPackageCacheEnvironment,
+  workspacePackageCache
 } from './package-cache'
 
 describe('runnerPackageCacheEnvironment', () => {
-  it('points bun, npm, pnpm, yarn, uv, and pip caches inside the runner cache directory', () => {
-    expect(runnerPackageCacheEnvironment('/home/me/.kitman/runner/data/cache/')).toEqual({
-      BUN_INSTALL_CACHE_DIR: '/home/me/.kitman/runner/data/cache/bun',
-      npm_config_cache: '/home/me/.kitman/runner/data/cache/npm',
-      PNPM_STORE_DIR: '/home/me/.kitman/runner/data/cache/pnpm',
-      YARN_CACHE_FOLDER: '/home/me/.kitman/runner/data/cache/yarn',
-      UV_CACHE_DIR: '/home/me/.kitman/runner/data/cache/uv',
-      PIP_CACHE_DIR: '/home/me/.kitman/runner/data/cache/pip'
+  it('points bun, npm, pnpm, yarn, uv, and pip caches inside the directory it is given, and has Bun copy', () => {
+    expect(runnerPackageCacheEnvironment('/home/me/.kitman/runner/data/cache/acme/')).toEqual({
+      BUN_INSTALL_CACHE_DIR: '/home/me/.kitman/runner/data/cache/acme/bun',
+      BUN_OPTIONS: '--backend=copyfile',
+      npm_config_cache: '/home/me/.kitman/runner/data/cache/acme/npm',
+      PNPM_STORE_DIR: '/home/me/.kitman/runner/data/cache/acme/pnpm',
+      YARN_CACHE_FOLDER: '/home/me/.kitman/runner/data/cache/acme/yarn',
+      UV_CACHE_DIR: '/home/me/.kitman/runner/data/cache/acme/uv',
+      PIP_CACHE_DIR: '/home/me/.kitman/runner/data/cache/acme/pip'
     })
+  })
+})
+
+describe('workspacePackageCache', () => {
+  it('gives each Workspace a directory of its own', () => {
+    expect(workspacePackageCache('/data/cache/', 'acme')).toBe('/data/cache/acme')
+    expect(workspacePackageCache('/data/cache', 'globex')).toBe('/data/cache/globex')
   })
 })
 
@@ -46,8 +55,8 @@ describe('prunePackageCache', () => {
         const fs = yield* FileSystem.FileSystem
         const cacheDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-pkgcache-busy-' })
 
-        yield* fs.makeDirectory(`${cacheDir}/bun`, { recursive: true })
-        yield* fs.writeFileString(`${cacheDir}/bun/pkg-a`, 'x'.repeat(1_000))
+        yield* fs.makeDirectory(`${cacheDir}/acme/bun`, { recursive: true })
+        yield* fs.writeFileString(`${cacheDir}/acme/bun/pkg-a`, 'x'.repeat(1_000))
 
         const result = yield* prunePackageCache({
           cacheDir,
@@ -62,7 +71,7 @@ describe('prunePackageCache', () => {
           freedBytes: 0,
           remainingBytes: 0
         })
-        expect(yield* fs.exists(`${cacheDir}/bun/pkg-a`)).toBe(true)
+        expect(yield* fs.exists(`${cacheDir}/acme/bun/pkg-a`)).toBe(true)
       })
     ).pipe(Effect.provide(BunServices.layer))
   )
@@ -73,8 +82,8 @@ describe('prunePackageCache', () => {
         const fs = yield* FileSystem.FileSystem
         const cacheDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-pkgcache-ok-' })
 
-        yield* fs.makeDirectory(`${cacheDir}/bun`, { recursive: true })
-        yield* fs.writeFileString(`${cacheDir}/bun/pkg-a`, 'x'.repeat(200))
+        yield* fs.makeDirectory(`${cacheDir}/acme/bun`, { recursive: true })
+        yield* fs.writeFileString(`${cacheDir}/acme/bun/pkg-a`, 'x'.repeat(200))
 
         const result = yield* prunePackageCache({
           cacheDir,
@@ -95,21 +104,21 @@ describe('prunePackageCache', () => {
         const fs = yield* FileSystem.FileSystem
         const cacheDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-pkgcache-lru-' })
 
-        yield* fs.makeDirectory(`${cacheDir}/bun/pkg-old`, { recursive: true })
-        yield* fs.makeDirectory(`${cacheDir}/npm/pkg-mid`, { recursive: true })
-        yield* fs.makeDirectory(`${cacheDir}/pnpm/pkg-new`, { recursive: true })
+        yield* fs.makeDirectory(`${cacheDir}/acme/bun/pkg-old`, { recursive: true })
+        yield* fs.makeDirectory(`${cacheDir}/acme/npm/pkg-mid`, { recursive: true })
+        yield* fs.makeDirectory(`${cacheDir}/globex/pnpm/pkg-new`, { recursive: true })
 
-        yield* fs.writeFileString(`${cacheDir}/bun/pkg-old/data.bin`, 'a'.repeat(400))
-        yield* fs.writeFileString(`${cacheDir}/npm/pkg-mid/data.bin`, 'b'.repeat(400))
-        yield* fs.writeFileString(`${cacheDir}/pnpm/pkg-new/data.bin`, 'c'.repeat(400))
+        yield* fs.writeFileString(`${cacheDir}/acme/bun/pkg-old/data.bin`, 'a'.repeat(400))
+        yield* fs.writeFileString(`${cacheDir}/acme/npm/pkg-mid/data.bin`, 'b'.repeat(400))
+        yield* fs.writeFileString(`${cacheDir}/globex/pnpm/pkg-new/data.bin`, 'c'.repeat(400))
 
         // Set explicit mtimes so ordering is deterministic: old < mid < new.
-        yield* fs.utimes(`${cacheDir}/bun/pkg-old/data.bin`, 1_000, 1_000)
-        yield* fs.utimes(`${cacheDir}/bun/pkg-old`, 1_000, 1_000)
-        yield* fs.utimes(`${cacheDir}/npm/pkg-mid/data.bin`, 2_000, 2_000)
-        yield* fs.utimes(`${cacheDir}/npm/pkg-mid`, 2_000, 2_000)
-        yield* fs.utimes(`${cacheDir}/pnpm/pkg-new/data.bin`, 3_000, 3_000)
-        yield* fs.utimes(`${cacheDir}/pnpm/pkg-new`, 3_000, 3_000)
+        yield* fs.utimes(`${cacheDir}/acme/bun/pkg-old/data.bin`, 1_000, 1_000)
+        yield* fs.utimes(`${cacheDir}/acme/bun/pkg-old`, 1_000, 1_000)
+        yield* fs.utimes(`${cacheDir}/acme/npm/pkg-mid/data.bin`, 2_000, 2_000)
+        yield* fs.utimes(`${cacheDir}/acme/npm/pkg-mid`, 2_000, 2_000)
+        yield* fs.utimes(`${cacheDir}/globex/pnpm/pkg-new/data.bin`, 3_000, 3_000)
+        yield* fs.utimes(`${cacheDir}/globex/pnpm/pkg-new`, 3_000, 3_000)
 
         expect(yield* measurePackageCacheBytes(cacheDir)).toBe(1_200)
 
@@ -127,10 +136,29 @@ describe('prunePackageCache', () => {
           freedBytes: 800,
           remainingBytes: 400
         })
-        expect(yield* fs.exists(`${cacheDir}/bun/pkg-old`)).toBe(false)
-        expect(yield* fs.exists(`${cacheDir}/npm/pkg-mid`)).toBe(false)
-        expect(yield* fs.exists(`${cacheDir}/pnpm/pkg-new`)).toBe(true)
+        expect(yield* fs.exists(`${cacheDir}/acme/bun/pkg-old`)).toBe(false)
+        expect(yield* fs.exists(`${cacheDir}/acme/npm/pkg-mid`)).toBe(false)
+        expect(yield* fs.exists(`${cacheDir}/globex/pnpm/pkg-new`)).toBe(true)
       })
     ).pipe(Effect.provide(Layer.merge(BunServices.layer, Layer.empty)))
+  )
+
+  it.effect('removes a cache from before each Workspace had its own as one entry', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const cacheDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-pkgcache-old-' })
+
+      yield* fs.makeDirectory(`${cacheDir}/bun/pkg`, { recursive: true })
+      yield* fs.writeFileString(`${cacheDir}/bun/pkg/data.bin`, 'a'.repeat(400))
+      yield* fs.utimes(`${cacheDir}/bun/pkg/data.bin`, 1_000, 1_000)
+      yield* fs.utimes(`${cacheDir}/bun/pkg`, 1_000, 1_000)
+      yield* fs.utimes(`${cacheDir}/bun`, 1_000, 1_000)
+      yield* fs.makeDirectory(`${cacheDir}/acme/bun/pkg`, { recursive: true })
+      yield* fs.writeFileString(`${cacheDir}/acme/bun/pkg/data.bin`, 'b'.repeat(400))
+
+      expect(yield* prunePackageCache({ cacheDir, maxBytes: 500 })).toMatchObject({ pruned: true, removedCount: 1 })
+      expect(yield* fs.readDirectory(cacheDir)).toEqual(['acme'])
+      expect(yield* fs.exists(`${cacheDir}/acme/bun/pkg/data.bin`)).toBe(true)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

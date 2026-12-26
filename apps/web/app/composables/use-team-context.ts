@@ -38,9 +38,12 @@ export function useTeamContextSwitcher() {
   const api = useKitmanQueryApi()
   const switchGeneration = useState('kitman:context-switch-generation', () => 0)
 
+  const isHttps = useRequestURL().protocol === 'https:'
+
   const workspaceCookie = useCookie<string | null>(workspaceCookieName, {
     default: () => null,
-    sameSite: 'lax'
+    sameSite: 'lax',
+    secure: isHttps
   })
 
   const switching = ref(false)

@@ -2,6 +2,7 @@ import { redactResponseSurface } from '@kitman/core/redaction'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import * as Console from 'effect/Console'
+import { terminalText } from './terminal-text'
 
 /** Prints a value as indented JSON with secrets and credentials removed: the caller may read the rest. */
 export function printJson<ValueType>(value: ValueType) {
@@ -24,7 +25,7 @@ export function table(rows: readonly Record<string, string | number | boolean | 
 
     if (value === undefined || value === null) return ''
 
-    return RuntimeType.isObject(value) ? '[redacted]' : String(value)
+    return RuntimeType.isObject(value) ? '[redacted]' : terminalText(String(value))
   }
 
   const widths = headers.map(header => Math.max(header.length, ...safeRows.map(row => cell(row, header).length)))

@@ -44,7 +44,7 @@ const storage = (sql: PgClient.PgClient, names: readonly string[]) =>
       readonly name: string
       readonly definition: string
     }>`SELECT conrelid::regclass::text || '.' || conname AS name, pg_get_constraintdef(oid) AS definition
-      FROM pg_constraint WHERE conrelid::regclass::text IN ${sql.in(names)} ORDER BY 1`,
+      FROM pg_constraint WHERE conrelid::regclass::text IN ${sql.in(names)} AND contype <> 'n' ORDER BY 1`,
     indexes: sql<{
       readonly name: string
       readonly definition: string
@@ -64,7 +64,7 @@ const renamed = (text: string) =>
     .join(releaseTriggerValue)
 
 contract('Project storage to Mission migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect(
       'moves every Project row and link into the Mission tables and columns, keeping their ids, and rolls back',
       () =>

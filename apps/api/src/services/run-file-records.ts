@@ -1,5 +1,5 @@
 import type { PresignedUrl, RunFile, RunFileUpload } from '@kitman/application'
-import { RunFileRefused, type RunFileRecord } from '@kitman/core'
+import { RunFileRefused, type RunFileRecord, type RunFileSearchResult } from '@kitman/core'
 import * as Schema from 'effect/Schema'
 
 export const runFileRecord = (file: RunFile): RunFileRecord => ({
@@ -31,3 +31,24 @@ export const uploadRecord = (upload: RunFileUpload) =>
       }
 
 export const isRefused = Schema.is(RunFileRefused)
+
+/** A search's audit entry: the files whose lines it returned, as reading part of each. */
+export const searchAudit = (workspaceId: string, result: RunFileSearchResult) => ({
+  action: 'run_file_read' as const,
+  entityType: 'workspace',
+  entityId: workspaceId,
+  metadata: {
+    search: true,
+    fileIds: [...new Set(result.matches.map(match => match.file.id))],
+    runIds: [...new Set(result.matches.map(match => match.run.id))],
+    filesScanned: result.filesScanned
+  }
+})
+
+/** A test failure query's audit entry: the kept JUnit reports it read. */
+export const testFailuresAudit = (workspaceId: string, fileIds: readonly string[]) => ({
+  action: 'run_file_read' as const,
+  entityType: 'workspace',
+  entityId: workspaceId,
+  metadata: { testFailures: true, fileIds: [...fileIds] }
+})

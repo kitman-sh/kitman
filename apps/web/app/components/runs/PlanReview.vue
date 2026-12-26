@@ -11,6 +11,7 @@ import * as RuntimeType from '@kitman/core/runtime-type'
 import security from 'comark/plugins/security'
 import taskList from 'comark/plugins/task-list'
 import * as Schema from 'effect/Schema'
+import MarkdownLink from '~/components/MarkdownLink.vue'
 import { browserFetchJson } from '~/utils/browser-request'
 import { commentStatuses, planApprovalAnswer, planReviewState, planRevisions, reviewFits } from '~/utils/plan-review'
 import { sourceLines } from '~/utils/plan-source-lines'
@@ -31,6 +32,8 @@ const config = useRuntimeConfig()
 const markdownOptions = { registerDefaultPlugins: false } as const
 
 const markdownPlugins = [taskList(), security(), sourceLines()]
+
+const markdownComponents = { a: MarkdownLink }
 
 const revisions = computed(() => planRevisions(props.artifacts))
 
@@ -300,7 +303,7 @@ const commentCount = (count: number) => `${count} comment${count === 1 ? '' : 's
             @mouseup="captureSelection"
             @keyup.shift="captureSelection"
           >
-            <Markdown :key="shown.revision" :value="shown.text" :options="markdownOptions" :plugins="markdownPlugins" />
+            <Markdown :key="shown.revision" :value="shown.text" :options="markdownOptions" :plugins="markdownPlugins" :components="markdownComponents" />
           </article>
           <form
             v-if="selected"

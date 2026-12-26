@@ -5,7 +5,9 @@ import type {
   TeamDeliverySettingsUpdate,
   RepoBinding,
   RepoBindingCreate,
+  WorkDomain,
   Workspace,
+  WorkspaceModelRouting,
   WorkspaceUpdate
 } from '@kitman/core'
 import type { Ref } from 'vue'
@@ -108,6 +110,25 @@ export function useWorkspaceSettingsQuery(workspaceId: Ref<string>) {
   })
 }
 
+export function useWorkspaceModelRoutingQuery(workspaceId: Ref<string>, domain?: Ref<WorkDomain | undefined>) {
+  const config = useRuntimeConfig()
+
+  return useQuery<WorkspaceModelRouting>({
+    queryKey: computed(() => ['kitman', 'settings', 'model-routing', workspaceId.value, domain?.value ?? 'all']),
+    enabled: useHydratedQueryEnabled(() => workspaceId.value.length > 0),
+    queryFn: ({ signal }) =>
+      kitmanRequest(
+        'getWorkspaceModelRouting',
+        createKitmanClient(config.public.kitmanApiBaseUrl).getWorkspaceModelRouting(
+          workspaceId.value,
+          domain?.value === undefined ? undefined : { domain: domain.value }
+        ),
+        signal
+      ),
+    retry: false
+  })
+}
+
 export function useTeamDeliverySettingsQuery(teamId: Ref<string>) {
   const config = useRuntimeConfig()
 
@@ -162,6 +183,7 @@ export function useWorkspaceUpdateMutation(workspaceId: Ref<string>) {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['kitman', 'scope-directory', 'workspaces'] }),
         queryClient.invalidateQueries({ queryKey: ['kitman', 'settings', 'workspace', workspaceId.value] }),
+        queryClient.invalidateQueries({ queryKey: ['kitman', 'settings', 'model-routing', workspaceId.value] }),
         // Each Runner shows the release channel it follows.
         queryClient.invalidateQueries({ queryKey: ['kitman', 'runners', 'operations', workspaceId.value] })
       ])
@@ -172,6 +194,15 @@ export function useWorkspaceUpdateMutation(workspaceId: Ref<string>) {
 export function useSettingsMutations(context: { readonly workspaceId: Ref<string> }) {
   const config = useRuntimeConfig()
   const queryClient = useQueryClient()
+
+  /** A repository's `runnerAccess` follows its forge's connection. */
+  const forgeConnectionsChanged = async () => {
+    await Promise.all(
+      ['forge-connections', 'repo-bindings'].map(read =>
+        queryClient.invalidateQueries({ queryKey: ['kitman', 'settings', read, context.workspaceId.value] })
+      )
+    )
+  }
 
   return {
     forgeConnect: useMutation<ForgeConnection, Error, ForgeTokenConnect>({
@@ -186,10 +217,7 @@ export function useSettingsMutations(context: { readonly workspaceId: Ref<string
             body: JSON.stringify(input)
           }
         ),
-      onSuccess: async () =>
-        await queryClient.invalidateQueries({
-          queryKey: ['kitman', 'settings', 'forge-connections', context.workspaceId.value]
-        })
+      onSuccess: forgeConnectionsChanged
     }),
     forgeTest: useMutation<ForgeConnection, Error, string>({
       mutationFn: async connectionId =>
@@ -198,10 +226,7 @@ export function useSettingsMutations(context: { readonly workspaceId: Ref<string
           `${config.public.kitmanApiBaseUrl}/v1/workspaces/${context.workspaceId.value}/forge-connections/${connectionId}/test`,
           { method: 'POST', credentials: 'include' }
         ),
-      onSuccess: async () =>
-        await queryClient.invalidateQueries({
-          queryKey: ['kitman', 'settings', 'forge-connections', context.workspaceId.value]
-        })
+      onSuccess: forgeConnectionsChanged
     }),
     forgeDisconnect: useMutation<ForgeConnection, Error, string>({
       mutationFn: async connectionId =>
@@ -210,10 +235,7 @@ export function useSettingsMutations(context: { readonly workspaceId: Ref<string
           `${config.public.kitmanApiBaseUrl}/v1/workspaces/${context.workspaceId.value}/forge-connections/${connectionId}`,
           { method: 'DELETE', credentials: 'include' }
         ),
-      onSuccess: async () =>
-        await queryClient.invalidateQueries({
-          queryKey: ['kitman', 'settings', 'forge-connections', context.workspaceId.value]
-        })
+      onSuccess: forgeConnectionsChanged
     }),
     workspace: useWorkspaceUpdateMutation(context.workspaceId),
     inviteMember: useMutation<unknown, Error, SettingsMemberInvite>({

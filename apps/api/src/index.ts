@@ -9,6 +9,7 @@ import * as Effect from 'effect/Effect'
 import { FetchHttpClient, HttpClient } from 'effect/http'
 import * as Layer from 'effect/Layer'
 import * as Logger from 'effect/Logger'
+import type * as LogLevel from 'effect/LogLevel'
 import * as Option from 'effect/Option'
 import * as References from 'effect/References'
 import * as Schedule from 'effect/Schedule'
@@ -26,7 +27,9 @@ import type { AgentToolService } from './services/agent-tool.service'
 import type { ApprovalQueueService } from './services/approval-queue.service'
 import type { ContextPackService } from './services/context-pack.service'
 import { ChangeRequestService } from './services/change-request.service'
+import { ForgeTokens } from './services/forge-tokens.service'
 import { RepoBindingService } from './services/repo-binding.service'
+import { RepoTokens } from './services/repo-tokens.service'
 import type { CredentialEncryptionService } from './services/credential-encryption.service'
 import type { DataLifecycleService } from './services/data-lifecycle.service'
 import type { LiveEventService } from './services/live-event.service'
@@ -77,6 +80,8 @@ type ApiRuntimeServices =
   | ScheduleHost
   | ReleaseRecords
   | RepoBindingService
+  | ForgeTokens
+  | RepoTokens
 
 /** Telemetry is logs-only in development and opt-out there via KITMAN_API_TELEMETRY. */
 const apiTelemetryEnabled = Effect.gen(function* () {
@@ -115,8 +120,16 @@ const serve = Effect.gen(function* () {
 
   // Drained on shutdown, before the layers close the pool the requests in flight use.
   yield* Effect.acquireRelease(
-    Effect.sync(() => app.listen({ port: config.port, maxRequestBodySize: maxRequestBodySize(storage) }).server),
-    server => (server === null ? Effect.void : drainServer(server, drainTimeout))
+    Effect.sync(
+      () => app.listen({ port: config.port, maxRequestBodySize: maxRequestBodySize(storage), idleTimeout: 120 }).server
+    ),
+    server =>
+      server === null
+        ? Effect.void
+        : Effect.logInfo('api.shutting_down').pipe(
+            Effect.andThen(drainServer(server, drainTimeout)),
+            Effect.andThen(Effect.logInfo('api.stopped'))
+          )
   )
   yield* Effect.logInfo('api.listening').pipe(Effect.annotateLogs({ port: config.port }))
 
@@ -158,25 +171,78 @@ const serve = Effect.gen(function* () {
     Effect.forkScoped
   )
 
+  yield* (yield* ForgeTokens).announceDue.pipe(
+    Effect.catchCause(cause =>
+      Effect.logError('forge_token.notice_failed').pipe(Effect.annotateLogs({ error_type: errorType(cause) }))
+    ),
+    Effect.repeat(Schedule.spaced('5 minutes')),
+    Effect.forkScoped
+  )
+
+  yield* (yield* RepoTokens).forgetUnused.pipe(
+    Effect.catchCause(cause =>
+      Effect.logError('repo_token.forget_failed').pipe(Effect.annotateLogs({ error_type: errorType(cause) }))
+    ),
+    Effect.repeat(Schedule.spaced('5 minutes')),
+    Effect.forkScoped
+  )
+
+  yield* (yield* ForgeTokens).revokeEnded.pipe(
+    Effect.catchCause(cause =>
+      Effect.logError('forge_token.sweep_failed').pipe(Effect.annotateLogs({ error_type: errorType(cause) }))
+    ),
+    Effect.repeat(Schedule.spaced('1 minute')),
+    Effect.forkScoped
+  )
+
   return yield* Effect.never
 }).pipe(Effect.scoped)
 
-/** Production: errors only, as JSON lines. */
-const errorsOnly = Layer.mergeAll(
-  Logger.layer([Logger.consoleJson]),
-  Layer.succeed(References.MinimumLogLevel)('Error')
-)
+export function parseLogLevel(raw: string): LogLevel.LogLevel {
+  switch (raw.trim().toLowerCase()) {
+    case 'all':
+      return 'All'
+    case 'fatal':
+      return 'Fatal'
+    case 'error':
+      return 'Error'
+    case 'warn':
+    case 'warning':
+      return 'Warn'
+    case 'info':
+      return 'Info'
+    case 'debug':
+      return 'Debug'
+    case 'trace':
+      return 'Trace'
+    case 'none':
+      return 'None'
+    default:
+      return 'Info'
+  }
+}
+
+const configuredLogLevel = Config.String('KITMAN_LOG_LEVEL').pipe(Config.withDefault('Info'), Config.map(parseLogLevel))
+
+/** Production: structured JSON lines at the configured minimum log level (defaults to Info). */
+const productionLogger = (level: LogLevel.LogLevel) =>
+  Layer.mergeAll(Logger.layer([Logger.consoleJson]), Layer.succeed(References.MinimumLogLevel)(level))
 
 const program = Effect.gen(function* () {
   const telemetryEnabled = yield* apiTelemetryEnabled
+  const logLevel = yield* configuredLogLevel
   configureApiTelemetry(telemetryEnabled)
+
+  const loggingLayer = telemetryEnabled
+    ? Layer.mergeAll(layerProcessTelemetryExport('kitman-api'), Layer.succeed(References.MinimumLogLevel)(logLevel))
+    : productionLogger(logLevel)
 
   return yield* serve.pipe(
     Effect.tapCause(cause =>
       Effect.logError('api.startup_failed').pipe(Effect.annotateLogs({ error_type: errorType(cause) }))
     ),
     Effect.annotateLogs({ service: 'kitman-api' }),
-    Effect.provide(telemetryEnabled ? layerProcessTelemetryExport('kitman-api') : errorsOnly)
+    Effect.provide(loggingLayer)
   )
 })
 

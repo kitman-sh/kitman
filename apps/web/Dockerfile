@@ -12,6 +12,7 @@ COPY apps/web/package.json apps/web/package.json
 COPY apps/worker/package.json apps/worker/package.json
 COPY packages/agent-runtime/package.json packages/agent-runtime/package.json
 COPY packages/application/package.json packages/application/package.json
+COPY packages/brand/package.json packages/brand/package.json
 COPY packages/context/package.json packages/context/package.json
 COPY packages/core/package.json packages/core/package.json
 COPY packages/db/package.json packages/db/package.json
@@ -26,8 +27,18 @@ ENV BUN_CONFIG_NO_UPDATE_NOTIFIER=1 BUN_INSTALL_CACHE_DIR=/tmp/bun-cache CI=1
 COPY --from=manifests /app ./
 RUN --mount=type=cache,target=/tmp/bun-cache bun install --frozen-lockfile --ignore-scripts
 
+FROM scratch AS source
+WORKDIR /app
+COPY apps/api apps/api
+COPY apps/web apps/web
+COPY packages/brand packages/brand
+COPY packages/core packages/core
+COPY packages/live packages/live
+COPY packages/sdk packages/sdk
+COPY packages/tasks packages/tasks
+
 FROM deps AS dev-web
-COPY --chown=1000:1000 . .
+COPY --from=source --chown=1000:1000 /app ./
 RUN mkdir -p /app/apps/web/node_modules/.cache && chown -R 1000:1000 /app/apps/web/node_modules/.cache
 ENV NODE_ENV=development
 EXPOSE 3000
@@ -45,7 +56,7 @@ WORKDIR /app
 ENV BUN_CONFIG_NO_UPDATE_NOTIFIER=1 BUN_INSTALL_CACHE_DIR=/tmp/bun-cache CI=1
 COPY --from=manifests /app ./
 RUN --mount=type=cache,target=/tmp/bun-cache bun install --frozen-lockfile --ignore-scripts
-COPY . .
+COPY --from=source /app ./
 ENV NODE_ENV=production
 RUN bun --filter @kitman/web build
 

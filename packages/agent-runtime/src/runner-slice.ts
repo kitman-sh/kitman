@@ -30,6 +30,14 @@ export const runnerSliceTitle = (runnerId: string) => `kitman-runner-${runnerId}
 export const runnerSliceName = (runnerId: string) => `${systemdEscape(runnerSliceTitle(runnerId))}.slice`
 
 /**
+ * The slice of the system's systemd for the containers a root Docker daemon starts for Runner `runnerId`, which cannot
+ * join its user slice. Its `system-` prefix nests it in `system.slice`, where that daemon puts containers anyway.
+ */
+export const runnerSystemSliceName = (runnerId: string) => `system-${runnerSliceName(runnerId)}`
+
+export const runnerSystemSliceCgroup = (runnerId: string) => `system.slice/${runnerSystemSliceName(runnerId)}`
+
+/**
  * Where this Runner process runs, from its `/proc/self/cgroup`: in its slice, as its service outside it, or outside
  * its service, as from a terminal. None without a cgroup v2 path.
  */
@@ -48,6 +56,35 @@ export const runnerSlicePlacement = (procCgroup: string | undefined, runnerId: s
 }
 
 export type RunnerSlicePlacement = ReturnType<typeof runnerSlicePlacement>
+
+/**
+ * The cgroup v2 path, below the cgroup root, of the Runner's slice, from this process's `/proc/self/cgroup`: its
+ * service's parent when it runs there, else, given `runnerId`, beside the systemd user manager it runs under. None
+ * outside both, as on a machine without a systemd user manager.
+ */
+export const runnerSliceCgroup = (procCgroup: string | undefined, runnerId?: string) => {
+  const path = procCgroup
+    ?.split('\n')
+    .find(line => line.startsWith('0::/'))
+    ?.slice('0::/'.length)
+
+  if (path === undefined) return undefined
+  const parts = path.split('/')
+  const service = /^kitman-runner-(.+)\.service$/u.exec(parts.at(-1) ?? '')?.[1]
+
+  if (
+    service !== undefined &&
+    (runnerId === undefined || runnerId === service) &&
+    parts.at(-2) === runnerSliceName(service)
+  )
+    return parts.slice(0, -1).join('/')
+
+  const manager = parts.findIndex(part => /^user@\d+\.service$/u.test(part))
+
+  return runnerId === undefined || manager === -1
+    ? undefined
+    : [...parts.slice(0, manager + 1), runnerSliceName(runnerId)].join('/')
+}
 
 /**
  * The Runner Problem for a Runner whose service runs outside its slice: installed before it had one, or, when
@@ -164,6 +201,35 @@ export const dockerEndpoint: Effect.Effect<DockerEndpoint | undefined, never, Ch
     )
   })
 
+/** Where a Docker daemon that runs as root listens; a rootless one listens in its user's own directory. */
+const rootDockerSockets = ['/var/run/docker.sock', '/run/docker.sock']
+
+/**
+ * The socket through which this user reaches a Docker daemon that runs as root, which makes it root on the machine: one
+ * of `usual`, or the one its `docker` uses when root owns it. On macOS only a socket root owns: Docker's daemon runs
+ * in a VM there.
+ */
+export const reachedRootDockerSocket = (
+  usual: readonly string[] = rootDockerSockets,
+  platform: NodeJS.Platform = process.platform
+) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const endpoint = yield* dockerEndpoint
+    const configured = endpoint?.kind === 'unix' && !usual.includes(endpoint.path) ? [endpoint.path] : []
+
+    return yield* Effect.findFirst([...usual, ...configured], socket =>
+      Effect.gen(function* () {
+        const { uid } = yield* fs.stat(socket)
+
+        if (!(platform === 'linux' && usual.includes(socket)) && Option.getOrUndefined(uid) !== 0) return false
+        yield* fs.access(socket, { readable: true, writable: true })
+
+        return true
+      }).pipe(Effect.orElseSucceed(() => false))
+    ).pipe(Effect.map(Option.getOrUndefined))
+  })
+
 /** What asking this Runner's Docker found: none there, a daemon that did not answer, or the daemon and its endpoint. */
 export type DockerProbe =
   | { readonly kind: 'none' }
@@ -229,13 +295,19 @@ export type RunnerContainerOptions = {
 export type RunnerContainerPlacement =
   | { readonly kind: 'none' }
   | { readonly kind: 'in_slice'; readonly cgroupParent: string }
-  | { readonly kind: 'outside'; readonly reason: string }
+  | {
+      readonly kind: 'outside'
+      readonly reason: string
+      /** The slice of the system's systemd that tells their CPU time from other processes'; none where Docker has none. */
+      readonly cgroupParent?: string
+    }
   | { readonly kind: 'unknown'; readonly reason: string }
 
 /**
  * Puts Runner `runnerId`'s containers in its slice where Docker can: a rootless daemon run by the Runner's own user, on
  * a Unix socket on its machine, naming that machine as its own, with systemd's cgroup driver on cgroup v2, starts them under that user's systemd
- * manager, which holds the slice. A root daemon puts a container only in its own systemd's slices.
+ * manager, which holds the slice. A root daemon puts a container only in its own systemd's slices, so on the Runner's
+ * machine they go in the Runner's slice there.
  */
 export const runnerContainerPlacement = (
   runnerId: string,
@@ -248,9 +320,6 @@ export const runnerContainerPlacement = (
 
   if (platform !== 'linux')
     return { kind: 'outside', reason: `a Runner has a slice only on Linux, and this one runs on ${platform}` }
-
-  if (!options.scoped)
-    return { kind: 'outside', reason: 'its machine has no systemd user manager it can reach to hold its slice' }
 
   if (probe.kind === 'unanswered')
     return {
@@ -265,13 +334,20 @@ export const runnerContainerPlacement = (
     }
 
   const { daemon } = probe
+  // A socket forwarded from another machine looks local; the daemon's machine name tells them apart.
+  const onThisMachine = options.hostname !== undefined && daemon.name === options.hostname
+  const placesInSlices = daemon.cgroupDriver === 'systemd' && daemon.cgroupVersion === '2'
 
   if (!daemon.rootless)
     return {
       kind: 'outside',
       reason:
-        "its Docker daemon runs as root, under system.slice/docker.service, and puts a container only in a slice of the system's systemd, never in a user's; a rootless Docker of the Runner's user would put them in its slice"
+        "its Docker daemon runs as root, under system.slice/docker.service, and puts a container only in a slice of the system's systemd, never in a user's; a rootless Docker of the Runner's user would put them in its slice",
+      ...(onThisMachine && placesInSlices ? { cgroupParent: runnerSystemSliceName(runnerId) } : undefined)
     }
+
+  if (!options.scoped)
+    return { kind: 'outside', reason: 'its machine has no systemd user manager it can reach to hold its slice' }
 
   if (options.uid === undefined || probe.socketOwner !== options.uid)
     return {
@@ -279,14 +355,13 @@ export const runnerContainerPlacement = (
       reason: "its rootless Docker daemon runs as another user, whose systemd manager does not hold the Runner's slice"
     }
 
-  // A socket forwarded from another machine looks local; the daemon's machine name tells them apart.
-  if (options.hostname === undefined || daemon.name !== options.hostname)
+  if (!onThisMachine)
     return {
       kind: 'outside',
       reason: `its Docker daemon names its machine ${daemon.name === '' ? 'nothing' : `"${daemon.name}"`}, not this one's${options.hostname === undefined ? '' : ` ("${options.hostname}")`}, so it may run on another machine, whose systemd does not hold the Runner's slice`
     }
 
-  if (daemon.cgroupDriver !== 'systemd' || daemon.cgroupVersion !== '2')
+  if (!placesInSlices)
     return {
       kind: 'outside',
       reason: `its rootless Docker daemon uses the ${daemon.cgroupDriver} cgroup driver on cgroup v${daemon.cgroupVersion}, and puts a container in the Runner's slice only with the systemd driver on cgroup v2`
@@ -333,7 +408,7 @@ export const containersOutsideSlice = (placement: RunnerContainerPlacement): Run
   }
 }
 
-/** The cgroup parent a container started now goes in; none outside the slice. */
+/** The cgroup parent a container started now goes in; none where Docker cannot put it in a slice of the Runner's. */
 export type CgroupParent = Effect.Effect<string | undefined>
 
 /** The Unix socket of the Docker daemon the Runner last found, and the parent that daemon puts its containers in. */
@@ -344,7 +419,7 @@ export type RunnerContainers = {
   /** The daemon a container started now goes to, and its parent there; asks Docker again first unless Docker last answered. */
   readonly target: Effect.Effect<DockerTarget>
   readonly cgroupParent: CgroupParent
-  /** Keeps `outside` in its report for as long as it runs. */
+  /** Keeps `outside` in its report for as long as it runs, unless the report already names every container as outside. */
   readonly noteOutside: (outside: RunnerContainersOutsideSlice) => Effect.Effect<void>
   readonly refresh: Effect.Effect<void>
   /** Which containers its slice does not limit now, and why. */
@@ -371,6 +446,8 @@ export const makeRunnerContainers = (
 
     const noteOutside = ({ containers, reason, uncertain }: RunnerContainersOutsideSlice) =>
       Effect.sync(() => {
+        if (placement.kind === 'outside') return
+
         noted.set(containers, {
           containers: bounded(containers, containersMax),
           reason: bounded(reason, reasonMax),
@@ -390,7 +467,7 @@ export const makeRunnerContainers = (
 
       return {
         socket: found.kind === 'daemon' || found.kind === 'unanswered' ? found.socket : undefined,
-        cgroupParent: placement.kind === 'in_slice' ? placement.cgroupParent : undefined
+        cgroupParent: placement.kind === 'in_slice' || placement.kind === 'outside' ? placement.cgroupParent : undefined
       } satisfies DockerTarget
     })
 

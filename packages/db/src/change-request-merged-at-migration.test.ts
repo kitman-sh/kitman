@@ -9,7 +9,7 @@ const contract = testPostgresUrl === undefined ? describe.skip : describe
 const migration = '20261130084116_release_squashed'
 
 contract('When a ChangeRequest merged', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect('is when Kitman first received that it had, not the time of a check that says nothing of it', () =>
       Effect.gen(function* () {
         const sql = yield* PgClient.PgClient

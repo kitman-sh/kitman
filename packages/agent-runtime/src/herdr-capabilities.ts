@@ -1,7 +1,14 @@
-import { runnerDefaultHarness, type RepoBinding, type RunnerCapabilities } from '@kitman/core'
+import {
+  type AcceptedDeploy,
+  runnerDefaultHarness,
+  type ProjectPlatform,
+  type RepoBinding,
+  type RunnerCapabilities,
+  type RunnerExecutionBackend
+} from '@kitman/core'
 import type { HarnessDetection } from './harness-detection'
 import { herdrNativeExtensionIds } from './native-extensions'
-import type { SandboxHost } from './sandbox-host'
+import { deployProjectPlatforms, hostProjectPlatforms, type SandboxHost } from './sandbox-host'
 import { harnessesUnsupportedInDocker, harnessesUnsupportedInSrt } from './srt-sandbox'
 
 /** A RepoBinding this Runner probed, and whether it reached the repository the way its clone would. */
@@ -19,10 +26,16 @@ type HerdrRunnerProfile = {
   readonly sandbox?: SandboxHost
   /** A shared Runner takes agent Steps only where it can sandbox them. */
   readonly shared?: boolean
-  readonly agentSandbox?: 'host' | 'srt' | 'docker'
+  readonly agentSandbox?: RunnerExecutionBackend
+  /** The platforms whose projects it runs; what its host runs by default. */
+  readonly projectPlatforms?: readonly ProjectPlatform[]
+  /** The Harnesses that start in srt, which it reports when it runs macOS projects. */
+  readonly harnessesInSrt?: readonly string[]
+  /** The deploys its machine accepts. */
+  readonly acceptedDeploys?: readonly AcceptedDeploy[]
 }
 
-const unsupportedIn = { host: [], srt: harnessesUnsupportedInSrt, docker: harnessesUnsupportedInDocker }
+const unsupportedIn = { host: [], srt: harnessesUnsupportedInSrt, docker: harnessesUnsupportedInDocker, vm: [] }
 
 /** The detected Harnesses this Runner can launch, and why the others are unavailable. */
 const launchableHarnesses = (input: HerdrRunnerProfile) => {
@@ -108,6 +121,7 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
   const unavailable = input.sandbox?.unavailable ?? []
   const { harnesses, unavailable: harnessUnavailable } = launchableHarnesses(input)
   const defaultHarness = runnerDefaultHarness(harnesses, undefined)
+  const projectPlatforms = input.projectPlatforms ?? hostProjectPlatforms(sandboxBackends)
 
   return {
     harnesses: [...harnesses],
@@ -125,6 +139,10 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
     executionBackends: ['host'],
     sandboxBackends,
     ...(unavailable.length === 0 ? undefined : { sandboxUnavailable: [...unavailable] }),
+    projectPlatforms,
+    ...(input.harnessesInSrt === undefined || !projectPlatforms.includes('macos')
+      ? undefined
+      : { harnessesInSrt: [...input.harnessesInSrt] }),
     nativeExtensions: herdrNativeExtensionIds,
     deliveryTools: [],
     bun: { available: bunVersion !== undefined, ...(bunVersion === undefined ? undefined : { version: bunVersion }) },
@@ -148,19 +166,30 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
     ...(input.reached === undefined || input.reached.length === 0
       ? undefined
       : { repoBindings: input.reached.map(reportedRepoBinding) }),
-    resourceLimits: { maxConcurrentRuns: 1, maxRunSeconds: 86400 },
+    resourceLimits: { maxRunSeconds: 86400 },
     measure: true,
     resolve: true,
+    resolveBesideSlots: true,
     deploy: true,
+    deployBesideSlots: true,
+    deployFromRelease: true,
+    deploySecrets: true,
+    ...(input.acceptedDeploys === undefined ? undefined : { acceptedDeploys: input.acceptedDeploys }),
     versions: true,
     compare: true,
     command: true,
     profile: true,
     isolate: true,
-    applyChange: true,
-    readsAutoSettings: true
+    applyChange: true
   }
 }
+
+/** What a Runner registers with that runs only deploys, on its machine itself. */
+export const deployRunnerCapabilities = () =>
+  herdrRunnerCapabilities({
+    harnesses: { harnesses: [], unavailable: [] },
+    projectPlatforms: deployProjectPlatforms()
+  })
 
 export function assertHerdrRunnerCapability(capabilities: RunnerCapabilities): void {
   if (capabilities.runs?.supported !== true) throw new Error('herdr_runner_capability_mismatch')

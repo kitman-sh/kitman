@@ -8,6 +8,7 @@ import * as Schema from 'effect/Schema'
 import * as FetchHttpClient from 'effect/http/FetchHttpClient'
 import * as HttpClient from 'effect/http/HttpClient'
 import * as HttpClientResponse from 'effect/http/HttpClientResponse'
+import { Compression } from './compression'
 import { digestSha256, digestSha512, digestWith } from './crypto'
 import { KitDigest } from './kit'
 import { newerKitmanVersion, type ReleaseChannel } from './release-channel'
@@ -83,10 +84,11 @@ const decodeManifest = Schema.decodeUnknownOption(KitManifest)
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 
+/** npm tarballs are gzip by format. */
 const gunzip = (bytes: Uint8Array) =>
-  Effect.tryPromise(() =>
-    new Response(new Blob([new Uint8Array(bytes)]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
-  ).pipe(Effect.map(buffer => new Uint8Array(buffer)))
+  Effect.gen(function* () {
+    return yield* (yield* Compression).gzip.decompress(bytes)
+  }).pipe(Effect.provide(Compression.layer))
 
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes).replace(/\0.*$/su, '')
 

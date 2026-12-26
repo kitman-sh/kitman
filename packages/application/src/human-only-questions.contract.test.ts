@@ -16,7 +16,7 @@ import {
   teams,
   users
 } from '@kitman/db'
-import { kitmanPgClientLayer } from '@kitman/db/pg'
+import { scratchDatabase } from '@kitman/db/migration-test-support'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { seedTask, seedTeam } from '@kitman/db/test-tasks'
 import { TasksLive } from '@kitman/tasks/infrastructure'
@@ -24,7 +24,6 @@ import { eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
-import * as Redacted from 'effect/Redacted'
 import { KitmanDb, KitmanDbLive } from './db'
 import { ApplicationError } from './errors'
 import { KitStore, KitStoreLive } from './kit.store'
@@ -152,7 +151,7 @@ const seed = Effect.gen(function* () {
 })
 
 contract('Human-only Questions, against Postgres', () => {
-  const client = kitmanPgClientLayer({ url: Redacted.make(testPostgresUrl ?? 'postgres://unused') })
+  const client = scratchDatabase('human-only-questions')
   const database = Layer.merge(KitmanDbLive, TasksLive).pipe(Layer.provide(client))
 
   const runtime = ManagedRuntime.make(
@@ -290,6 +289,7 @@ contract('Human-only Questions, against Postgres', () => {
         ProgramRunStore.use(store =>
           store.claimAgentStep({
             workspaceId,
+            pool: 'io',
             teamIds: [teamId, privateTeamId],
             runnerId,
             runnerReplicaId: `${runnerId}-replica`,
@@ -402,26 +402,6 @@ contract('Human-only Questions, against Postgres', () => {
 
       expect(yield* humanOnlyOf(asked.id)).toEqual({ humanOnly: true, refusedOperation: null })
       expect(asked.humanOnly).toBe(true)
-      expect((yield* agentAnswer(asked.id)).code).toBe('HumanOnly')
-    })
-  )
-
-  it.live('persists human_only for a verification approval not declared human-only, and refuses an agent answer', () =>
-    Effect.gen(function* () {
-      const step = yield* agentStep({ task: taskId })
-
-      const asked = yield* run(
-        ProgramRunStore.use(store =>
-          store.putQuestion(step.lease, {
-            step: 'approve-check',
-            ...approval,
-            verification: { name: 'lint', command: 'bun run lint' },
-            deferredName: 'ask/approve-check'
-          })
-        )
-      )
-
-      expect(yield* humanOnlyOf(asked.id)).toEqual({ humanOnly: true, refusedOperation: null })
       expect((yield* agentAnswer(asked.id)).code).toBe('HumanOnly')
     })
   )

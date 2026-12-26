@@ -34,6 +34,7 @@ export const toTask = (row: TaskRow, state: { readonly name: string }, labels: r
       acceptanceCriteria: row.acceptanceCriteriaJson,
       ...(row.promise === null ? undefined : { promise: row.promise }),
       ...(row.outOfScopeJson.length === 0 ? undefined : { outOfScope: row.outOfScopeJson }),
+      ...(row.domain === null ? undefined : { domain: row.domain }),
       state: { id: row.stateId, name: state.name, category: row.stateCategory },
       priority: priorityFromValue(row.priority),
       ...(row.assigneeId === null ? undefined : { assigneeId: row.assigneeId }),

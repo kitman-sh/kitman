@@ -3,7 +3,7 @@ import { ProposalSafeString } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import type { ActorContext } from '../auth/actor-context'
-import { BadRequestError } from '../http-error'
+import { BadRequestError, ConflictError } from '../http-error'
 import type { ForgeContentAccessValue } from './forge-content-access.service'
 import type { MemoryService } from './memory.service'
 import type { ProposalService } from './proposal.service'
@@ -27,6 +27,8 @@ export type ProposeInput =
     }
 
 type Make = Parameters<ProgramRunStoreValue['propose']>[2]
+
+type MakeLesson = Parameters<ProgramRunStoreValue['proposeLesson']>[2]
 
 const human = (userId: string): ActorContext => ({ actorType: 'human', actorId: userId, userId })
 
@@ -56,6 +58,21 @@ export const programProposals = (services: {
     (userId: string, workspaceId: string): Readable =>
     scope =>
       services.forgeContent.readable(human(userId), { workspaceId, ...scope }),
+  proposeLesson: (({ runId, workspaceId, actsFor, subject, text }, record) =>
+    services.memories
+      .propose(
+        loopActor({ id: runId, actsFor }),
+        workspaceId,
+        { ...subject, content: text, sourceType: 'run', sourceId: runId },
+        (tx, memory) => record(tx, { kind: 'memory', id: memory.id })
+      )
+      .pipe(
+        Effect.map(memory =>
+          memory.status === 'already_proposed'
+            ? { status: memory.status }
+            : { status: 'proposed' as const, memoryId: memory.id }
+        )
+      )) satisfies MakeLesson,
   make:
     (proposal: ProposeInput): Make =>
     (run, cite) =>
@@ -75,6 +92,9 @@ export const programProposals = (services: {
             },
             (tx, memory) => cite(tx, { kind: 'memory', id: memory.id })
           )
+
+          if (memory.status === 'already_proposed')
+            return yield* new ConflictError('The same Memory is already proposed')
 
           return { kind: 'memory', id: memory.id } satisfies CitedSubject
         }

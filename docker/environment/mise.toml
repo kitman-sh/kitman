@@ -1,0 +1,29 @@
+[settings]
+# The Environment is the boundary, so whatever a checkout names may be fetched and run in it.
+trusted_config_paths = ["/"]
+disable_update_warning = true
+idiomatic_version_file_enable_tools = [
+  "bazel",
+  "bun",
+  "crystal",
+  "deno",
+  "dotnet",
+  "elixir",
+  "go",
+  "java",
+  "nim",
+  "node",
+  "npm",
+  "opentofu",
+  "packer",
+  "perl",
+  "pnpm",
+  "python",
+  "ruby",
+  "rust",
+  "swift",
+  "terraform",
+  "terragrunt",
+  "yarn",
+  "zig",
+]

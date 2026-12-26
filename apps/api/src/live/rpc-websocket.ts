@@ -1,18 +1,26 @@
 import * as RuntimeType from '@kitman/core/runtime-type'
+import * as Cause from 'effect/Cause'
+import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
+import * as Fiber from 'effect/Fiber'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Predicate from 'effect/Predicate'
 import * as Queue from 'effect/Queue'
 import type * as Schema from 'effect/Schema'
-import type * as Scope from 'effect/Scope'
+import * as Scope from 'effect/Scope'
 import { RpcSerialization, RpcServer } from 'effect/rpc'
 import type { FromClientEncoded, FromServerEncoded, RequestEncoded } from 'effect/rpc/RpcMessage'
+
+/** Periodic WebSocket control-frame ping interval, well below Cloudflare Tunnel's 100 s idle timeout. */
+export const DefaultWebSocketPingIntervalMs = 25_000
 
 type RawWebSocket = {
   /** Bun's: 0 when the message was dropped, as it is once the client has stopped reading 16 MB ago. */
   readonly send: (message: string) => number
   readonly close: (code?: number, reason?: string) => void
+  readonly ping?: (data?: string | Uint8Array) => number
 }
 
 type ElysiaWebSocket = {
@@ -25,6 +33,22 @@ type Client = {
   readonly socket: RawWebSocket
   readonly parser: ReturnType<RpcSerialization.RpcSerialization['Service']['makeUnsafe']>
   readonly headers: ReadonlyArray<[string, string]>
+}
+
+const activeWebSockets = new Set<RawWebSocket>()
+
+/** Sends a clean close frame (`1001 Going Away` by default) to every active RPC WebSocket before shutdown. */
+export function closeActiveWebSockets(code = 1001, reason = 'Going Away') {
+  const open = [...activeWebSockets]
+  activeWebSockets.clear()
+
+  for (const socket of open) {
+    try {
+      socket.close(code, reason)
+    } catch {
+      // Best-effort close during shutdown.
+    }
+  }
 }
 
 /**
@@ -83,6 +107,7 @@ export const makeWebSocketRpcProtocol = (options: {
 
         clients.set(client.id, client)
         sockets.set(ws.raw, client)
+        activeWebSockets.add(ws.raw)
       })
 
     const message = <Data>(ws: ElysiaWebSocket, data: Data) =>
@@ -114,6 +139,7 @@ export const makeWebSocketRpcProtocol = (options: {
 
     const close = (ws: ElysiaWebSocket) =>
       Effect.suspend(() => {
+        activeWebSockets.delete(ws.raw)
         const client = sockets.get(ws.raw)
 
         if (client === undefined) return Effect.void
@@ -125,7 +151,17 @@ export const makeWebSocketRpcProtocol = (options: {
         )
       })
 
-    return { protocol, open, message, close }
+    const pingAll = Effect.sync(() => {
+      for (const client of clients.values()) {
+        try {
+          client.socket.ping?.()
+        } catch {
+          // A socket that is already closing will emit its close event.
+        }
+      }
+    })
+
+    return { protocol, open, message, close, pingAll }
   })
 
 function rawMessage<Data>(data: Data): string | Uint8Array {
@@ -139,24 +175,82 @@ function rawMessage<Data>(data: Data): string | Uint8Array {
   return JSON.stringify(data)
 }
 
-/** Elysia WebSocket handlers for an RPC server, which starts on the first connection and runs for the process's lifetime. */
+/** Elysia WebSocket handlers for an RPC server, supervised within the caller's scope when provided. */
 export function createRpcWebSocketHandlers<E, R>(input: {
   readonly server: (protocol: Layer.Layer<RpcServer.Protocol>) => Effect.Effect<never, E, R | Scope.Scope>
   readonly run: <A>(effect: Effect.Effect<A, E, R>) => Promise<A>
   readonly onDisconnect?: (clientId: number) => Effect.Effect<void>
   readonly refuse?: (request: RequestEncoded) => Effect.Effect<Option.Option<Schema.Json>>
+  readonly scope?: Scope.Scope
+  readonly pingIntervalMs?: number
 }) {
   const bridge = Effect.runSync(makeWebSocketRpcProtocol(input))
 
   let started = false
+  let stopServer: (() => Effect.Effect<void>) | undefined
+
+  if (input.scope !== undefined) {
+    Effect.runSync(
+      Scope.addFinalizer(
+        input.scope,
+        Effect.suspend(() => stopServer?.() ?? Effect.void)
+      )
+    )
+  }
 
   const start = () => {
     if (started) return
     started = true
-    void input.run(Effect.scoped(input.server(Layer.succeed(RpcServer.Protocol)(bridge.protocol))))
+    const pingIntervalMs = input.pingIntervalMs ?? DefaultWebSocketPingIntervalMs
+
+    const supervised = Effect.gen(function* () {
+      const stopSignal = yield* Deferred.make<void>()
+
+      stopServer = () => Deferred.succeed(stopSignal, undefined).pipe(Effect.asVoid)
+
+      if (pingIntervalMs > 0)
+        yield* Effect.sleep(pingIntervalMs).pipe(Effect.andThen(bridge.pingAll), Effect.forever, Effect.forkScoped)
+
+      const serverFiber = yield* input
+        .server(Layer.succeed(RpcServer.Protocol)(bridge.protocol))
+        .pipe(Effect.forkScoped)
+
+      yield* Effect.raceFirst(
+        Deferred.await(stopSignal).pipe(Effect.andThen(Fiber.interrupt(serverFiber))),
+        Fiber.await(serverFiber).pipe(
+          Effect.flatMap(exit =>
+            Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)
+              ? Effect.logError('rpc_websocket.server_exited').pipe(
+                  Effect.annotateLogs({ cause: Cause.pretty(exit.cause) })
+                )
+              : Effect.void
+          )
+        )
+      )
+    }).pipe(
+      Effect.scoped,
+      Effect.tapCause(cause =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.void
+          : Effect.logError('rpc_websocket.server_failed').pipe(Effect.annotateLogs({ cause: Cause.pretty(cause) }))
+      ),
+      Effect.ensuring(
+        Effect.sync(() => {
+          started = false
+          stopServer = undefined
+        })
+      )
+    )
+
+    void input.run(supervised).catch(() => {
+      started = false
+      stopServer = undefined
+    })
   }
 
   return {
+    sendPings: true,
+    idleTimeout: 120,
     open(ws: ElysiaWebSocket) {
       start()
       Effect.runSync(bridge.open(ws))

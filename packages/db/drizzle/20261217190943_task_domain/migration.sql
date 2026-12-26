@@ -1,0 +1,2 @@
+ALTER TABLE "tasks" ADD COLUMN "domain" text;--> statement-breakpoint
+ALTER TABLE "tasks" ADD CONSTRAINT "tasks_domain_check" CHECK ("domain" IN ('frontend', 'design', 'backend', 'devops', 'performance', 'general'));

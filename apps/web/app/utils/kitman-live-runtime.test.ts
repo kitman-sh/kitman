@@ -973,4 +973,207 @@ describe('kitman live runtime', () => {
     expect(runtime.state.value).toBe('disconnected')
     expect(runtime.isConnected.value).toBe(false)
   })
+
+  test('multiplexes concurrent and repeated same-scope subscriptions onto one server subscription', async () => {
+    const subscribeInputs: unknown[] = []
+    const disposed: string[] = []
+    const deliveredA: LiveEvent[] = []
+    const deliveredB: LiveEvent[] = []
+    let activeSink: { deliver: (event: LiveEvent) => Promise<void> } | undefined
+
+    const event: LiveEvent = {
+      id: 'event-shared-1',
+      specversion: '1.0',
+      type: LiveEventTypes.RunnerStatusChanged,
+      source: '/runners/runner-1',
+      time: '2026-05-31T12:00:00.000Z',
+      datacontenttype: 'application/json',
+      workspaceid: 'ws_1',
+      data: { runnerId: 'runner-1' }
+    }
+
+    const sharedSession: KitmanLiveSession = {
+      ...session({ disposed }),
+      subscribe: async (subscribeInput, sink) => {
+        subscribeInputs.push(subscribeInput)
+        activeSink = sink
+
+        return {
+          subscriptionId: 'sub-shared',
+          events: [],
+          dispose: async () => {
+            disposed.push('sub-shared')
+          }
+        }
+      }
+    }
+
+    const runtime = createKitmanLiveRuntime({
+      createClient: createClientWithDelayedDisconnect,
+      apiBaseUrl: 'http://localhost:3000',
+      fetchToken: async () => liveToken(),
+      createRoot: rootFactory({ sessions: [sharedSession] })
+    })
+
+    const scope = { kind: 'workspace' as const, workspaceId: 'ws_1' }
+    await runtime.connect({ workspaceId: 'ws_1' })
+
+    const [first, second] = await Promise.all([
+      runtime.subscribe(
+        { scope },
+        {
+          deliver: async item => void deliveredA.push(item),
+          deliverBatch: async items => void deliveredA.push(...items),
+          ping: async () => undefined
+        }
+      ),
+      runtime.subscribe(
+        { scope },
+        {
+          deliver: async item => void deliveredB.push(item),
+          deliverBatch: async items => void deliveredB.push(...items),
+          ping: async () => undefined
+        }
+      )
+    ])
+
+    expect(subscribeInputs).toHaveLength(1)
+
+    await activeSink?.deliver(event)
+    expect(deliveredA).toEqual([event])
+    expect(deliveredB).toEqual([event])
+
+    await first.close()
+    expect(disposed).toEqual([])
+
+    const secondEvent: LiveEvent = { ...event, id: 'event-shared-2' }
+    await activeSink?.deliver(secondEvent)
+    expect(deliveredA).toEqual([event])
+    expect(deliveredB).toEqual([event, secondEvent])
+
+    await second.close()
+    expect(disposed).toEqual(['sub-shared'])
+  })
+
+  test('stops retrying on terminal 401 and 403 authentication errors', async () => {
+    vi.useFakeTimers()
+
+    for (const statusCode of [401, 403] as const) {
+      let tokenCalls = 0
+
+      const runtime = createKitmanLiveRuntime({
+        createClient: createClientWithDelayedDisconnect,
+        apiBaseUrl: 'http://localhost:3000',
+        fetchToken: async () => {
+          tokenCalls += 1
+          throw Object.assign(new Error(`HTTP ${statusCode}`), { statusCode })
+        },
+        createRoot: rootFactory({ sessions: [session()] })
+      })
+
+      await expect(runtime.connect({ workspaceId: 'ws_1' })).rejects.toThrow(`HTTP ${statusCode}`)
+      expect(runtime.state.value).toBe('degraded')
+
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(tokenCalls).toBe(1)
+      await runtime.disconnect()
+    }
+
+    vi.useRealTimers()
+  })
+
+  test('applies jitter to retry backoff delays', async () => {
+    vi.useFakeTimers()
+
+    const createFailingRuntime = (randomValue: number) => {
+      let attempts = 0
+
+      const runtime = createKitmanLiveRuntime({
+        createClient: createClientWithDelayedDisconnect,
+        apiBaseUrl: 'http://localhost:3000',
+        random: () => randomValue,
+        fetchToken: async () => {
+          attempts += 1
+          throw new Error('temporary outage')
+        },
+        createRoot: rootFactory({ sessions: [session()] })
+      })
+
+      return { runtime, attempts: () => attempts }
+    }
+
+    const low = createFailingRuntime(0)
+    const high = createFailingRuntime(1)
+
+    await expect(low.runtime.connect({ workspaceId: 'ws_1' })).rejects.toThrow('temporary outage')
+    await expect(high.runtime.connect({ workspaceId: 'ws_1' })).rejects.toThrow('temporary outage')
+
+    // At 150ms, random=0 (125ms) has retried while random=1 (250ms) has not yet retried.
+    await vi.advanceTimersByTimeAsync(150)
+    expect(low.attempts()).toBe(2)
+    expect(high.attempts()).toBe(1)
+
+    await vi.advanceTimersByTimeAsync(150)
+    expect(high.attempts()).toBe(2)
+
+    await low.runtime.disconnect()
+    await high.runtime.disconnect()
+    vi.useRealTimers()
+  })
+
+  test('defers retries while document is hidden and resumes on visibilitychange', async () => {
+    vi.useFakeTimers()
+    let hidden = true
+    const listeners = new Set<() => void>()
+
+    vi.stubGlobal('document', {
+      get hidden() {
+        return hidden
+      },
+      addEventListener: (event: string, listener: () => void) => {
+        if (event === 'visibilitychange') listeners.add(listener)
+      },
+      removeEventListener: (event: string, listener: () => void) => {
+        if (event === 'visibilitychange') listeners.delete(listener)
+      }
+    })
+
+    try {
+      let tokenCalls = 0
+
+      const runtime = createKitmanLiveRuntime({
+        createClient: createClientWithDelayedDisconnect,
+        apiBaseUrl: 'http://localhost:3000',
+        random: () => 0,
+        fetchToken: async () => {
+          tokenCalls += 1
+
+          if (tokenCalls === 1) throw new Error('offline')
+
+          return liveToken()
+        },
+        createRoot: rootFactory({ sessions: [session()] })
+      })
+
+      await expect(runtime.connect({ workspaceId: 'ws_1' })).rejects.toThrow('offline')
+      expect(listeners.size).toBe(1)
+
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(tokenCalls).toBe(1)
+
+      hidden = false
+
+      for (const listener of Array.from(listeners)) listener()
+      expect(listeners.size).toBe(0)
+
+      await vi.advanceTimersByTimeAsync(200)
+      expect(tokenCalls).toBe(2)
+      expect(runtime.isTransportReady.value).toBe(true)
+
+      await runtime.disconnect()
+    } finally {
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
 })

@@ -43,6 +43,7 @@ export type KitmanLiveRuntimeOptions = {
   readonly fetchToken: (input: KitmanLiveTokenRequest) => Promise<LiveTokenCreateResult>
   readonly createRoot: (url: string) => DisposableKitmanLiveRoot
   readonly createClient?: typeof createKitmanLiveClient
+  readonly random?: () => number
   readonly onSnapshotRequired?: (
     scope: LiveScope,
     intentId: string,
@@ -82,8 +83,12 @@ type ActiveConnection = {
 
 type SubscriptionIntent = {
   readonly input: LiveAnySubscribeInput
-  readonly sink: LiveEventSink
+  readonly scopeKey: string
+  readonly shareable: boolean
+  readonly sinks: Set<LiveEventSink>
+  readonly dispatchSink: LiveEventSink
   readonly intentId: string
+  pending: Promise<void> | undefined
   active: ManagedLiveSubscription | undefined
   resumeCursor: LiveCursor | undefined
   resetCursor: boolean
@@ -110,12 +115,45 @@ export function createKitmanLiveRuntime(options: KitmanLiveRuntimeOptions): Kitm
   let refreshTimer: ReturnType<typeof setTimeout> | undefined
   let retryTimer: ReturnType<typeof setTimeout> | undefined
   let retryAttempt = 0
+  let deferredRetry: { readonly input: KitmanLiveTokenRequest; readonly expectedGeneration: number } | undefined
+  let visibilityHandler: (() => void) | undefined
   let nextIntentId = 0
   let subscriptionIntents: SubscriptionIntent[] = []
   const pendingResumeCursors = new Map<string, LiveCursor>()
   /** Scopes whose cursor expired; their next subscription starts from the head and is told so. */
   const pendingResets = new Set<string>()
   let pendingConnect: { readonly id: symbol; readonly workspaceId: string; readonly promise: Promise<void> } | undefined
+
+  function clearDeferredRetry() {
+    deferredRetry = undefined
+
+    if (visibilityHandler !== undefined && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', visibilityHandler)
+    }
+
+    visibilityHandler = undefined
+  }
+
+  function deferRetryUntilVisible(input: KitmanLiveTokenRequest, expectedGeneration: number) {
+    if (expectedGeneration !== generation) return
+
+    deferredRetry = { input, expectedGeneration }
+
+    if (visibilityHandler !== undefined || typeof document === 'undefined') return
+
+    visibilityHandler = () => {
+      if (isDocumentHidden()) return
+
+      const pending = deferredRetry
+      clearDeferredRetry()
+
+      if (pending !== undefined && pending.expectedGeneration === generation) {
+        scheduleRetry(pending.input, pending.expectedGeneration)
+      }
+    }
+
+    document.addEventListener('visibilitychange', visibilityHandler)
+  }
 
   async function disconnect() {
     generation += 1
@@ -126,6 +164,7 @@ export function createKitmanLiveRuntime(options: KitmanLiveRuntimeOptions): Kitm
     refreshTimer = undefined
     retryTimer = undefined
     retryAttempt = 0
+    clearDeferredRetry()
     await closeActive()
     subscriptionIntents = []
     pendingResumeCursors.clear()
@@ -145,46 +184,8 @@ export function createKitmanLiveRuntime(options: KitmanLiveRuntimeOptions): Kitm
     await active.client.clearPresence(scope)
   }
 
-  async function subscribe(input: LiveSubscribeInput, sink: LiveEventSink) {
-    if (active === undefined) throw new Error('Live connection is unavailable')
-    const scopeKey = scopeIdentity(input.scope)
-    const pendingResumeCursor = pendingResumeCursors.get(scopeKey)
-
-    const subscribeInput =
-      pendingResumeCursor === undefined || ('afterCursor' in input && input.afterCursor !== undefined)
-        ? input
-        : { ...input, afterCursor: pendingResumeCursor }
-
-    const intent: SubscriptionIntent = {
-      intentId: `intent-${++nextIntentId}`,
-      input: subscribeInput,
-      sink,
-      active: undefined,
-      resumeCursor: undefined,
-      resetCursor: false,
-      closed: false
-    }
-
-    subscriptionIntents.push(intent)
-
-    try {
-      intent.active = await active.client.subscribe(subscribeInput, sink, intent.intentId)
-      pendingResumeCursors.delete(scopeKey)
-
-      if (pendingResets.delete(scopeKey)) await sink.reset?.()
-    } catch (error) {
-      if (intent.resetCursor) {
-        pendingResumeCursors.delete(scopeKey)
-        pendingResets.add(scopeKey)
-      } else if (intent.resumeCursor !== undefined) pendingResumeCursors.set(scopeKey, intent.resumeCursor)
-      intent.closed = true
-      subscriptionIntents = subscriptionIntents.filter(item => item !== intent)
-      scheduleRetry(
-        { workspaceId: input.scope.workspaceId, clientInstanceId: clientInstanceId.value || undefined },
-        generation
-      )
-      throw error
-    }
+  function createHandle(intent: SubscriptionIntent, sink: LiveEventSink): ManagedLiveSubscription {
+    let handleClosed = false
 
     return {
       get subscriptionId() {
@@ -194,17 +195,129 @@ export function createKitmanLiveRuntime(options: KitmanLiveRuntimeOptions): Kitm
         return intent.active?.lastAcknowledgedCursor
       },
       intentId: intent.intentId,
-      scope: input.scope,
+      scope: intent.input.scope,
       close: async () => {
-        if (intent.closed) return
+        if (handleClosed) return
+        handleClosed = true
+        intent.sinks.delete(sink)
+
+        if (intent.sinks.size > 0 || intent.closed) return
+
         const acknowledgedCursor = intent.active?.lastAcknowledgedCursor
 
-        if (acknowledgedCursor !== undefined) pendingResumeCursors.set(scopeKey, acknowledgedCursor)
+        if (acknowledgedCursor !== undefined) pendingResumeCursors.set(intent.scopeKey, acknowledgedCursor)
         intent.closed = true
         subscriptionIntents = subscriptionIntents.filter(item => item !== intent)
         await intent.active?.close()
       }
     }
+  }
+
+  async function subscribe(input: LiveSubscribeInput, sink: LiveEventSink) {
+    const activeConnection = active
+
+    if (activeConnection === undefined) throw new Error('Live connection is unavailable')
+    const scopeKey = scopeIdentity(input.scope)
+    const shareable = isShareableSubscribeInput(input)
+
+    if (shareable) {
+      const existing = subscriptionIntents.find(item => !item.closed && item.shareable && item.scopeKey === scopeKey)
+
+      if (existing !== undefined) {
+        existing.sinks.add(sink)
+
+        if (existing.pending !== undefined) {
+          try {
+            await existing.pending
+          } catch (error) {
+            existing.sinks.delete(sink)
+            throw error
+          }
+        }
+
+        return createHandle(existing, sink)
+      }
+    }
+
+    const pendingResumeCursor = pendingResumeCursors.get(scopeKey)
+
+    const subscribeInput =
+      pendingResumeCursor === undefined || ('afterCursor' in input && input.afterCursor !== undefined)
+        ? input
+        : { ...input, afterCursor: pendingResumeCursor }
+
+    const sinks = new Set<LiveEventSink>([sink])
+
+    const dispatchSink: LiveEventSink = {
+      deliver: async event => {
+        for (const listener of Array.from(sinks)) await listener.deliver(event)
+      },
+      deliverBatch: async events => {
+        for (const listener of Array.from(sinks)) await listener.deliverBatch(events)
+      },
+      ping: async timestamp => {
+        for (const listener of Array.from(sinks)) await listener.ping(timestamp)
+      },
+      reset: async () => {
+        for (const listener of Array.from(sinks)) await listener.reset?.()
+      }
+    }
+
+    const intent: SubscriptionIntent = {
+      intentId: `intent-${++nextIntentId}`,
+      input: subscribeInput,
+      scopeKey,
+      shareable,
+      sinks,
+      dispatchSink,
+      pending: undefined,
+      active: undefined,
+      resumeCursor: undefined,
+      resetCursor: false,
+      closed: false
+    }
+
+    subscriptionIntents.push(intent)
+
+    const subscribePromise = (async () => {
+      try {
+        const managed = await activeConnection.client.subscribe(subscribeInput, dispatchSink, intent.intentId)
+
+        if (intent.closed) {
+          await managed.close()
+
+          return
+        }
+
+        intent.active = managed
+        pendingResumeCursors.delete(scopeKey)
+
+        if (pendingResets.delete(scopeKey)) await dispatchSink.reset?.()
+      } catch (error) {
+        if (intent.resetCursor) {
+          pendingResumeCursors.delete(scopeKey)
+          pendingResets.add(scopeKey)
+        } else if (intent.resumeCursor !== undefined) pendingResumeCursors.set(scopeKey, intent.resumeCursor)
+        intent.closed = true
+        subscriptionIntents = subscriptionIntents.filter(item => item !== intent)
+
+        if (!isTerminalAuthError(error)) {
+          scheduleRetry(
+            { workspaceId: input.scope.workspaceId, clientInstanceId: clientInstanceId.value || undefined },
+            generation
+          )
+        }
+
+        throw error
+      } finally {
+        intent.pending = undefined
+      }
+    })()
+
+    intent.pending = subscribePromise
+    await subscribePromise
+
+    return createHandle(intent, sink)
   }
 
   async function replay(input: LiveReplayInput) {
@@ -284,6 +397,13 @@ export function createKitmanLiveRuntime(options: KitmanLiveRuntimeOptions): Kitm
 
     generation += 1
     const connectGeneration = generation
+
+    if (retryTimer !== undefined) {
+      clearTimeout(retryTimer)
+      retryTimer = undefined
+    }
+
+    clearDeferredRetry()
     const scopeChanged = workspaceId.value !== '' && workspaceId.value !== input.workspaceId
 
     if (scopeChanged) subscriptionIntents = []
@@ -354,12 +474,12 @@ export function createKitmanLiveRuntime(options: KitmanLiveRuntimeOptions): Kitm
         const cursor = intent.resetCursor ? undefined : (intent.resumeCursor ?? intent.active?.lastAcknowledgedCursor)
         intent.active = await client.subscribe(
           cursor === undefined ? intent.input : { ...intent.input, afterCursor: cursor },
-          intent.sink,
+          intent.dispatchSink,
           intent.intentId
         )
         intent.resumeCursor = undefined
 
-        if (intent.resetCursor) await intent.sink.reset?.()
+        if (intent.resetCursor) await intent.dispatchSink.reset?.()
         intent.resetCursor = false
       }
 
@@ -372,7 +492,8 @@ export function createKitmanLiveRuntime(options: KitmanLiveRuntimeOptions): Kitm
       errorMessage.value = error instanceof Error ? error.message : 'Live connection failed'
       await disconnectActiveAfterFailure()
       state.value = 'degraded'
-      scheduleRetry(input, connectGeneration)
+
+      if (!isTerminalAuthError(error)) scheduleRetry(input, connectGeneration)
       throw error
     }
   }
@@ -432,12 +553,28 @@ export function createKitmanLiveRuntime(options: KitmanLiveRuntimeOptions): Kitm
     if (expectedGeneration !== generation) return
 
     if (retryTimer !== undefined) return
-    const delay = Math.min(10_000, 250 * 2 ** Math.min(retryAttempt, 5))
+
+    if (isDocumentHidden()) {
+      deferRetryUntilVisible(input, expectedGeneration)
+
+      return
+    }
+
+    const baseDelay = Math.min(30_000, 250 * 2 ** Math.min(retryAttempt, 7))
+    const jitter = 0.5 + (options.random ?? Math.random)() * 0.5
+    const delay = Math.round(baseDelay * jitter)
     retryAttempt += 1
     retryTimer = setTimeout(() => {
       retryTimer = undefined
 
       if (expectedGeneration !== generation) return
+
+      if (isDocumentHidden()) {
+        deferRetryUntilVisible(input, expectedGeneration)
+
+        return
+      }
+
       void startConnect(input, false).catch(() => {})
     }, delay)
   }
@@ -504,6 +641,43 @@ const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d
 
 function scopeIdentity(scope: LiveScope) {
   return JSON.stringify(scope)
+}
+
+function isShareableSubscribeInput(input: LiveAnySubscribeInput) {
+  return (
+    (!('afterCursor' in input) || input.afterCursor === undefined) &&
+    (!('fromEventId' in input) || input.fromEventId === undefined) &&
+    input.limit === undefined
+  )
+}
+
+function isDocumentHidden() {
+  return typeof document !== 'undefined' && document.hidden === true
+}
+
+function errorHttpStatus<ErrorType>(error: ErrorType): number | undefined {
+  if (!error || !RuntimeType.isObject(error)) return undefined
+
+  for (const candidate of [
+    error,
+    'response' in error ? error.response : undefined,
+    'value' in error ? error.value : undefined,
+    'cause' in error ? error.cause : undefined
+  ]) {
+    if (!candidate || !RuntimeType.isObject(candidate)) continue
+
+    if ('statusCode' in candidate && RuntimeType.isNumber(candidate.statusCode)) return candidate.statusCode
+
+    if ('status' in candidate && RuntimeType.isNumber(candidate.status)) return candidate.status
+  }
+
+  return undefined
+}
+
+function isTerminalAuthError<ErrorType>(error: ErrorType) {
+  const status = errorHttpStatus(error)
+
+  return status === 401 || status === 403
 }
 
 function isValidSnapshotInstallation<ValueType>(

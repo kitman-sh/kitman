@@ -23,8 +23,9 @@ export function putPresignedAsset(
   bytes: Uint8Array
 ) {
   return Effect.gen(function* () {
-    // Blob needs an ArrayBuffer-backed view; the bytes may sit in a shared buffer. A raw body sends no content type.
-    const body = HttpBody.raw(new Blob([new Uint8Array(bytes)]))
+    // Blob needs an ArrayBuffer-backed view; the bytes may sit in a shared buffer. Setting a body replaces the request's
+    // content type with the body's, and storage refuses a PUT without the content type the URL was signed with.
+    const body = HttpBody.raw(new Blob([new Uint8Array(bytes)]), { contentType: signedContentType(upload.headers) })
 
     const response = yield* send(
       HttpClientRequest.put(upload.url, {
@@ -34,9 +35,25 @@ export function putPresignedAsset(
       cause => new CliError({ message: `Asset upload failed: ${String(cause)}` })
     )
 
-    if (response.status < 200 || response.status >= 300)
-      return yield* new CliError({ message: `Asset upload failed with ${response.status}` })
+    if (response.status < 200 || response.status >= 300) {
+      const refusal = storageRefusal(yield* Effect.orElseSucceed(response.text, () => ''))
+
+      return yield* new CliError({
+        message: `Asset upload failed with ${response.status}${refusal === undefined ? '' : `: ${refusal}`}`
+      })
+    }
   })
+}
+
+const signedContentType = (headers: Readonly<Record<string, string>> | undefined) =>
+  Object.entries(headers ?? {}).find(([name]) => name.toLowerCase() === 'content-type')?.[1]
+
+/** The code and message of an S3-style XML error body, which name what storage refused. */
+function storageRefusal(body: string) {
+  const field = (name: string) => new RegExp(`<${name}>([^<]*)</${name}>`, 'u').exec(body)?.[1]?.trim()
+  const words = [field('Code'), field('Message')].filter(word => word !== undefined && word !== '')
+
+  return words.length === 0 ? undefined : words.join(': ')
 }
 
 /** A maker-chosen file name cut to its last path segment, so a download without `--out` stays where it was asked. */

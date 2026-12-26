@@ -9,7 +9,7 @@ const contract = testPostgresUrl === undefined ? describe.skip : describe
 const migration = '20261104223102_finish_the_oldest_run_first'
 
 contract('Root Run age migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect('gives each Work Unit the age of the Run at the top of its tree', () =>
       Effect.gen(function* () {
         const sql = yield* PgClient.PgClient

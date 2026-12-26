@@ -136,6 +136,19 @@ export const ReleaseWhenDefaults = Schema.Struct({
 
 export type ReleaseWhenDefaults = typeof ReleaseWhenDefaults.Type
 
+/** An integration branch a plan Run of the Mission made, whose work has not merged into the branch it came from yet. */
+export const MissionIntegrationBranch = Schema.Struct({
+  branch: Schema.String,
+  baseBranch: Schema.String,
+  /** The base's head it was made from; absent when the Run kept a branch it made before Kitman recorded it. */
+  baseRevision: Schema.optionalKey(Schema.String),
+  runId: Schema.String,
+  /** The key of the Task the Run plans; absent when it plans none. */
+  taskKey: Schema.optionalKey(Schema.String)
+})
+
+export type MissionIntegrationBranch = typeof MissionIntegrationBranch.Type
+
 /** Where a Project's work is in one repository, what waits to be released from it, and what it released. */
 export const MissionRepository = Schema.Struct({
   repoBindingId: Schema.String,
@@ -148,6 +161,8 @@ export const MissionRepository = Schema.Struct({
   branch: Schema.String,
   /** The open ChangeRequest that delivers the target branch into the default branch; absent when none does. */
   delivering: Schema.optionalKey(DeliveringChangeRequest),
+  /** The integration branches the Mission's plans build on here and have not delivered, oldest first. */
+  integrationBranches: Schema.optionalKey(Schema.Array(MissionIntegrationBranch)),
   /** The Project's Tasks merged into `branch` and in no full Release yet, by key. */
   unreleased: Schema.Array(UnreleasedMissionTask),
   /** The Releases of the repository that contain the Project's work or that its Release Runs cut, newest first. */

@@ -27,7 +27,19 @@ const makers = [
   ...(['check', 'agent', 'program'] as const).map(value => ({ value, label: runFileMakers[value].label }))
 ] as const satisfies readonly { readonly value: RunFileMakerFilter; readonly label: string }[]
 
-const viewing = ref<{ readonly id: string; readonly walkthrough: boolean }>()
+const viewing = ref<{
+  readonly id: string
+  readonly walkthrough: boolean
+  readonly offset?: number
+  readonly line?: number
+}>()
+
+const parseQueryInt = (value: string | null | readonly (string | null)[] | undefined, min: number) => {
+  if (!RuntimeType.isString(value) || !/^\d+$/u.test(value)) return undefined
+  const parsed = Number(value)
+
+  return Number.isSafeInteger(parsed) && parsed >= min ? parsed : undefined
+}
 
 const viewerOpen = computed({
   get: () => viewing.value !== undefined,
@@ -52,12 +64,17 @@ const route = useRoute()
 
 /** Opens the file a copied link names once the list has it. */
 watch(
-  () => [files.value, route.query.file] as const,
-  ([shown, wanted]) => {
+  () => [files.value, route.query.file, route.query.offset, route.query.line] as const,
+  ([shown, wanted, rawOffset, rawLine]) => {
     if (shown?.state !== 'files' || !RuntimeType.isString(wanted) || viewing.value !== undefined) return
 
     if (shown.groups.some(group => group.files.some(file => file.id === wanted && file.state.tone === 'kept')))
-      viewing.value = { id: wanted, walkthrough: false }
+      viewing.value = {
+        id: wanted,
+        walkthrough: false,
+        offset: parseQueryInt(rawOffset, 0),
+        line: parseQueryInt(rawLine, 1)
+      }
   },
   { immediate: true }
 )
@@ -147,6 +164,8 @@ watch(
       v-model:open="viewerOpen"
       :files="viewerFiles"
       :start-id="viewing?.id ?? ''"
+      :start-offset="viewing?.offset"
+      :start-line="viewing?.line"
       :walkthrough="viewing?.walkthrough"
       :run-id="runId"
       :links="links"

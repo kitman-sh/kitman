@@ -68,8 +68,11 @@ const ProposalQuery = Schema.Struct({
   offset: Schema.optionalKey(Numeric.check(Schema.isGreaterThanOrEqualTo(0)))
 })
 
-/** A Task Proposal names the Team its Task goes to. */
-const ProposalApproval = Schema.Struct({ teamId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))) })
+/** A Task Proposal names the Team its Task goes to; `revisionId` is the revision reviewed, required for a mission Proposal. */
+const ProposalApproval = Schema.Struct({
+  teamId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
+  revisionId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1)))
+})
 
 const ProposalApplicationInputSchema = Schema.Struct({
   revisionId: Schema.String.check(Schema.isMinLength(1)),
@@ -279,5 +282,29 @@ export const ProposalRoutes = new Elysia({ tags: ['Proposals'] })
       params: standard(Schema.Struct({ visionId: Schema.String })),
       body: standard(MissionProposalDiff),
       response: { 200: standardResponse(Proposal) }
+    }
+  )
+  .post(
+    '/visions/:visionId/mission-proposals/:proposalId/revisions',
+    ({ params, body, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseProposalRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
+          return (yield* (yield* ProposalService).reviseMission(
+            actor,
+            params.visionId,
+            params.proposalId,
+            body
+          )) as never
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ visionId: Schema.String, proposalId: Schema.String })),
+      body: standard(MissionProposalDiff),
+      response: { 200: standardResponse(ProposalRevision) }
     }
   )

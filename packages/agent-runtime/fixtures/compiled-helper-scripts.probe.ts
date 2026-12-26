@@ -6,11 +6,13 @@ import * as Exit from 'effect/Exit'
 import { homedir } from 'node:os'
 import { dockerCheckDaemon } from '../src/check-docker'
 import { dockerContainerRunner, startDockerSandbox } from '../src/docker-sandbox'
+import { helperScriptPath } from '../src/helper-scripts'
 import { pipelineDaemon } from '../src/verification-executor'
 
 /**
  * The CLI, or with `probe` a pipeline check's daemon in srt and a docker sandbox, each with an allowlisted network,
- * against the `docker` on PATH. It prints how each ended and the check's half-close encoder.
+ * against the `docker` on PATH. It prints how each ended, the check's half-close encoder and
+ * where the scripts of an Environment's link probe are.
  */
 const outcome = <A, E>(effect: Effect.Effect<A, E>) =>
   Effect.exit(effect).pipe(
@@ -63,7 +65,9 @@ const program = Effect.gen(function* () {
     }).pipe(Effect.scoped)
   )
 
-  return { checkDocker, dockerSandbox, halfCloseEncoder }
+  const linkProbe = yield* Effect.forEach(['unresolved-dependencies.ts', 'jsonc.ts'] as const, helperScriptPath)
+
+  return { checkDocker, dockerSandbox, halfCloseEncoder, linkProbe }
 })
 
 if (process.argv[2] === 'probe')

@@ -71,6 +71,8 @@ export const ticketText = (ticket: PlanTicket) =>
     ...outOfScopeText(ticket),
     ...(ticket.repoBindingId === undefined ? [] : [`Repository (repoBindingId): ${ticket.repoBindingId}`]),
     ...(ticket.outcome === undefined ? [] : [`Outcome: ${ticket.outcome}`]),
+    ...(ticket.domain === undefined ? [] : [`Domain: ${ticket.domain}`]),
+    ...(ticket.priority === undefined ? [] : [`Priority: ${ticket.priority}`]),
     ...(ticket.blockedBy.length === 0 ? [] : [`Blocked by: ${ticket.blockedBy.join(', ')}`])
   ].join('\n\n')
 
@@ -79,6 +81,7 @@ const checksOf = (given: string) =>
     "Load skills({ name: 'scope-tasks' }) from the Kitman MCP, read the code the plan is about, and check every ticket for each of these:",
     [
       "- One Promise: the ticket promises one thing, and its Out of scope list names the cases it does not handle. An open-ended Promise is a concern. Every acceptance criterion serves the ticket's Promise: a criterion that serves another outcome, one that could land as its own change, is a concern that names the criterion and the ticket it belongs in, with the criterion in its words in the concern's criterion. Set criterion on such a concern and on no other.",
+      '- One Domain: the ticket stays within one primary domain (`frontend`, `design`, `backend`, `devops`, `performance`) and sets `domain` when clear. Bundling multiple unrelated domains (such as DB/API + UI + infra) instead of splitting along a clean contract seam with `blockedBy` is a concern.',
       '- Size: estimate the context one agent session needs from reading the code to a verified change. 200k tokens or more is a concern; give your estimate.',
       '- Decisions: no design decision is left to the implementer.',
       '- Blockers: it is blocked by each ticket whose code it needs, and by no other.'

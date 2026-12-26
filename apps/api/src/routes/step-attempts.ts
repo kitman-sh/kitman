@@ -1,33 +1,51 @@
+import { isSearchRefusal } from '@kitman/application'
+import * as Cause from 'effect/Cause'
 import * as Schema from 'effect/Schema'
-import { standard, standardResponse } from '@kitman/core/schema'
+import { isWholeNumber, Numeric, standard, standardResponse } from '@kitman/core/schema'
 import {
+  CheckTestFailuresResult,
   Question,
   RunFilePartUrl,
   RunFileRecord,
+  RunFileSearchModes,
+  RunFileSearchResult,
   RunFileSlotted,
   StepBrief,
   StepCheckOutput,
   StepFailedChecks,
   StepOutputSubmission,
   StepOutputSubmissionResult,
+  StepRunFile,
   StepRunFileRequest,
   StepSessionUpdate,
+  Timestamp,
   UploadedRunFilePart
 } from '@kitman/core'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import { Elysia } from 'elysia'
-import { ForbiddenError, HttpError, InternalError } from '../http-error'
+import { BadRequestError, ForbiddenError, HttpError, InternalError } from '../http-error'
 import type { RunEffect } from '../plugins/effect'
-import { isRefused, presigned, runFileRecord, uploadRecord } from '../services/run-file-records'
+import { AuditService } from '../services/audit.service'
+import {
+  isRefused,
+  presigned,
+  runFileRecord,
+  searchAudit,
+  testFailuresAudit,
+  uploadRecord
+} from '../services/run-file-records'
 import { RunnerService } from '../services/runner.service'
 import { createPublicRouteContextParser, routeContextCandidates } from './route-context'
 
 export const StepCredentialHeader = 'x-kitman-step-credential'
 
 type StepAttemptRouteContext = {
-  readonly run: RunEffect<RunnerService>
+  readonly run: RunEffect<RunnerService | AuditService>
 }
+
+/** The agent of a StepAttempt, which reads with its step credential rather than as an actor. */
+const stepAgent = (stepAttemptId: string) => ({ actorType: 'agent' as const, actorId: `step_attempt:${stepAttemptId}` })
 
 const parseStepAttemptRouteContext = createPublicRouteContextParser<StepAttemptRouteContext>()
 
@@ -52,7 +70,8 @@ const service = Effect.gen(function* () {
     runner.stepQuestion === undefined ||
     runner.stepRunFiles === undefined ||
     runner.stepFailedChecks === undefined ||
-    runner.stepCheckOutput === undefined
+    runner.stepCheckOutput === undefined ||
+    runner.stepRunFile === undefined
   )
     return yield* new InternalError({ message: 'StepAttempt tools are not available' })
 
@@ -64,7 +83,8 @@ const service = Effect.gen(function* () {
     stepQuestion: runner.stepQuestion,
     stepRunFiles: runner.stepRunFiles,
     stepFailedChecks: runner.stepFailedChecks,
-    stepCheckOutput: runner.stepCheckOutput
+    stepCheckOutput: runner.stepCheckOutput,
+    stepRunFile: runner.stepRunFile
   }
 })
 
@@ -273,6 +293,24 @@ export const StepAttemptRoutes = new Elysia({ prefix: '/step-attempts/:stepAttem
       response: { 200: standardResponse(RunFileSlotted) }
     }
   )
+  .get(
+    '/files/:fileId',
+    ({ params, request, ...context }) => {
+      const { run } = parseStepAttemptRouteContext(routeContextCandidates(context).run)
+
+      return run(
+        Effect.gen(function* () {
+          const credential = yield* requiredCredential(request.headers)
+
+          return yield* (yield* service).stepRunFile(params.stepAttemptId, credential, params.fileId)
+        })
+      )
+    },
+    {
+      params: FileParams,
+      response: { 200: standardResponse(StepRunFile) }
+    }
+  )
   .post(
     '/files/:fileId/parts',
     ({ params, body, request, ...context }) => {
@@ -319,5 +357,135 @@ export const StepAttemptRoutes = new Elysia({ prefix: '/step-attempts/:stepAttem
       params: FileParams,
       body: standard(Schema.Struct({ parts: Schema.optionalKey(Schema.Array(UploadedRunFilePart)) })),
       response: { 200: standardResponse(RunFileRecord) }
+    }
+  )
+  .get(
+    '/run-files/search',
+    ({ params, query, request, ...context }) => {
+      const { run } = parseStepAttemptRouteContext(routeContextCandidates(context).run)
+
+      return run(
+        Effect.gen(function* () {
+          const credential = yield* requiredCredential(request.headers)
+          const { store, scope, teamId } = yield* (yield* service).stepRunFiles(params.stepAttemptId, credential)
+          yield* store.requireLive(scope)
+          const allowedTeam = teamId ?? null
+
+          const found = yield* store.search({
+            workspaceId: scope.workspaceId,
+            q: query.q,
+            ...(query.mode === undefined ? undefined : { mode: query.mode }),
+            ...(query.caseSensitive === undefined ? undefined : { caseSensitive: query.caseSensitive === 'true' }),
+            ...(query.task === undefined ? undefined : { task: query.task }),
+            ...(query.runId === undefined ? undefined : { runId: query.runId }),
+            ...(query.loop === undefined ? undefined : { loop: query.loop }),
+            ...(query.check === undefined ? undefined : { check: query.check }),
+            ...(query.status === undefined ? undefined : { status: query.status }),
+            ...(query.since === undefined ? undefined : { since: query.since }),
+            ...(query.until === undefined ? undefined : { until: query.until }),
+            ...(query.name === undefined ? undefined : { name: query.name }),
+            ...(query.limit === undefined ? undefined : { limit: query.limit }),
+            ...(query.cursor === undefined ? undefined : { cursor: query.cursor }),
+            readable: target => Effect.succeed(target.teamId === undefined || target.teamId === allowedTeam)
+          })
+
+          yield* (yield* AuditService).record({
+            actor: stepAgent(params.stepAttemptId),
+            workspaceId: scope.workspaceId,
+            ...searchAudit(scope.workspaceId, found)
+          })
+
+          return found
+        }).pipe(
+          Effect.catchCauseIf(
+            cause => {
+              const error = Cause.squash(cause)
+
+              return error instanceof Error && isSearchRefusal(error)
+            },
+            cause => {
+              const error = Cause.squash(cause)
+
+              return Effect.fail(new BadRequestError(error instanceof Error ? error.message : String(error)))
+            }
+          )
+        )
+      )
+    },
+    {
+      params: standard(Schema.Struct({ stepAttemptId: Schema.String })),
+      query: standard(
+        Schema.Struct({
+          q: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1_000)),
+          mode: Schema.optionalKey(Schema.Literals(RunFileSearchModes)),
+          caseSensitive: Schema.optionalKey(Schema.Literals(['true', 'false'])),
+          task: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+          runId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+          loop: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+          check: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+          status: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))),
+          since: Schema.optionalKey(Timestamp),
+          until: Schema.optionalKey(Timestamp),
+          name: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255))),
+          limit: Schema.optionalKey(Numeric.check(isWholeNumber, Schema.isGreaterThanOrEqualTo(1))),
+          cursor: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)))
+        })
+      ),
+      response: { 200: standardResponse(RunFileSearchResult) }
+    }
+  )
+  .get(
+    '/test-failures',
+    ({ params, query, request, ...context }) => {
+      const { run } = parseStepAttemptRouteContext(routeContextCandidates(context).run)
+
+      return run(
+        Effect.gen(function* () {
+          const credential = yield* requiredCredential(request.headers)
+          const { store, scope, teamId } = yield* (yield* service).stepRunFiles(params.stepAttemptId, credential)
+          yield* store.requireLive(scope)
+          const allowedTeam = teamId ?? null
+
+          const { result, filesRead } = yield* store.testFailures({
+            workspaceId: scope.workspaceId,
+            ...(query.task === undefined ? undefined : { task: query.task }),
+            ...(query.runId === undefined ? undefined : { runId: query.runId }),
+            ...(query.loop === undefined ? undefined : { loop: query.loop }),
+            ...(query.check === undefined ? undefined : { check: query.check }),
+            ...(query.repoBindingId === undefined ? undefined : { repoBindingId: query.repoBindingId }),
+            ...(query.test === undefined ? undefined : { test: query.test }),
+            ...(query.since === undefined ? undefined : { since: query.since }),
+            ...(query.until === undefined ? undefined : { until: query.until }),
+            ...(query.limit === undefined ? undefined : { limit: query.limit }),
+            readable: target => Effect.succeed(target.teamId === undefined || target.teamId === allowedTeam)
+          })
+
+          if (filesRead.length > 0)
+            yield* (yield* AuditService).record({
+              actor: stepAgent(params.stepAttemptId),
+              workspaceId: scope.workspaceId,
+              ...testFailuresAudit(scope.workspaceId, filesRead)
+            })
+
+          return result
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ stepAttemptId: Schema.String })),
+      query: standard(
+        Schema.Struct({
+          task: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+          runId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+          loop: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+          check: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+          repoBindingId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+          test: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))),
+          since: Schema.optionalKey(Timestamp),
+          until: Schema.optionalKey(Timestamp),
+          limit: Schema.optionalKey(Numeric.check(isWholeNumber, Schema.isGreaterThanOrEqualTo(1)))
+        })
+      ),
+      response: { 200: standardResponse(CheckTestFailuresResult) }
     }
   )
