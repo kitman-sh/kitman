@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { TeamSelectorItem, Runner } from '@kitman/core'
-import { repositoryOnForgeText } from '@kitman/core/accepted-deploy'
+import { acceptedDeployText } from '@kitman/core/accepted-deploy'
 import {
   executionMeaning,
   harnessName,
@@ -443,8 +443,8 @@ async function remove() {
           <div v-if="runner.capabilities.acceptedDeploys !== undefined">
             <dt>Deploys its machine accepts</dt>
             <dd>
-              <p v-for="deploy in runner.capabilities.acceptedDeploys" :key="`${repositoryOnForgeText(deploy)} ${deploy.target}`" class="break-words">
-                {{ repositoryOnForgeText(deploy) }} to {{ deploy.target }}
+              <p v-for="deploy in runner.capabilities.acceptedDeploys" :key="acceptedDeployText(deploy)" class="break-words">
+                {{ acceptedDeployText(deploy) }}
               </p>
               <p v-if="runner.capabilities.acceptedDeploys.length === 0">None, so it refuses every deploy.</p>
               <p>Change them on the machine, with <code>kitman runner deploys</code>.</p>

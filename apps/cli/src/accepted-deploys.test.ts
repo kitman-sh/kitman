@@ -39,6 +39,33 @@ describe('kitman runner deploys', () => {
     )
   )
 
+  it.live('keeps the variables a deploy may set by exact name, until the deploy is revoked', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* deploys('accept', 'github.com/acme/app', 'production', '--allow', 'NPM_TOKEN, REGION')
+        yield* deploys('accept', 'github.com/acme/app', 'production', '--allow', 'REGION', '--allow', 'API_KEY')
+        expect(yield* acceptedDeploys).toEqual([{ ...app, variables: ['NPM_TOKEN', 'REGION', 'API_KEY'] }])
+
+        const before = (yield* logged).length
+        yield* deploys('accept', 'github.com/acme/app', 'production')
+        yield* deploys('list')
+        expect((yield* logged).slice(before)).toMatch(
+          /already accepts .* with NPM_TOKEN, REGION, API_KEY\ngithub\.com\/acme\/app to production with NPM_TOKEN, REGION, API_KEY/u
+        )
+
+        const many = Array.from({ length: 198 }, (_, index) => `V${index}`).join(',')
+        expect(
+          yield* failureMessage(deploys('accept', 'github.com/acme/app', 'production', '--allow', many))
+        ).toContain('at most 200')
+        expect((yield* acceptedDeploys)[0]?.variables).toHaveLength(3)
+
+        yield* deploys('revoke', 'github.com/acme/app', 'production')
+        yield* deploys('accept', 'github.com/acme/app', 'production')
+        expect(yield* acceptedDeploys).toEqual([app])
+      })
+    )
+  )
+
   it.live('accepting a deploy twice records it once, and revoking one it does not accept says so', () =>
     cliTest(() =>
       Effect.gen(function* () {
@@ -59,6 +86,14 @@ describe('kitman runner deploys', () => {
     { args: ['accept', 'github.com/acme/app'], says: 'Name a repository and a Deploy Target' },
     { args: ['accept', 'github.com/acme/app', 'a b'], says: 'is no Deploy Target name' },
     { args: ['accept', 'github.com/acme/app', 'production', 'staging'], says: 'runner deploys takes' },
+    { args: ['accept', 'github.com/acme/app', 'production', '--allow', 'NPM_*'], says: 'exact variable names' },
+    { args: ['accept', 'github.com/acme/app', 'production', '--allow', 'A,,B'], says: 'exact variable names' },
+    { args: ['accept', 'github.com/acme/app', 'production', '--allow'], says: 'requires variable names' },
+    {
+      args: ['accept', 'github.com/acme/app', 'production', '--allow', 'KITMAN_DEPLOY_TARGET'],
+      says: 'accepted without --allow'
+    },
+    { args: ['revoke', 'github.com/acme/app', 'production', '--allow', 'A'], says: 'goes with runner deploys accept' },
     { args: [], says: 'runner deploys takes' }
   ])('refuses $args', ({ args, says }) =>
     cliTest(() =>

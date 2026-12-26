@@ -2322,7 +2322,7 @@ export function runnerOwnershipFromStorage(input: {
 }
 
 export function findForbiddenRunnerCapabilitiesPath(capabilities: RunnerCapabilities): string | undefined {
-  // Their own patterns hold neither a secret nor a local path, though `acme/task-scheduler` reads as an `sk-` key.
+  // `AcceptedDeploy` itself refuses a token and a local path, and `acme/task-scheduler` would read as an `sk-` key here.
   const { acceptedDeploys: _acceptedDeploys, ...rest } = capabilities
 
   return findForbiddenRunnerValuePath(rest, [])

@@ -101,12 +101,12 @@ import {
   vmWorkOf,
   resourcePool,
   type ResourcePool,
+  acceptedDeployText,
   changeRequestReference,
   releaseDeployState,
   releaseTasks,
   RepoTokenPurposes,
   repoTokenSetCommand,
-  repositoryOnForgeText,
   servesRepository
 } from '@kitman/core'
 import {
@@ -437,6 +437,8 @@ type CommandFlags = {
   role?: RunnerRole
   /** `release targets`: the Runners a Deploy Target names from now on; empty for `none`. */
   runners?: string[]
+  /** `runner deploys accept`: what each `--allow` names. */
+  allowed?: string[]
   runnerId?: string
   credentialFile?: string
   port?: number
@@ -828,6 +830,11 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (value === undefined) throw new Error(`${arg} requires a value`)
       flags.runnerSettings = { ...flags.runnerSettings, ...settingFromFlag(arg, value) }
+    } else if (group === 'runner' && action === 'deploys' && arg === '--allow') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--allow requires variable names')
+      flags.allowed = [...(flags.allowed ?? []), value]
     } else if (arg === '--runner' || arg === '--credential-file') {
       const value = args[++index]
 
@@ -2675,7 +2682,11 @@ function runnerCommand(args: readonly string[]) {
       return
     }
 
-    if (command.action === 'deploys') return yield* runnerDeploysCommand(command.args, command.flags.json === true)
+    if (command.action === 'deploys')
+      return yield* runnerDeploysCommand(command.args, {
+        json: command.flags.json === true,
+        allowed: command.flags.allowed ?? []
+      })
 
     if (command.action === 'start') {
       if (command.flags.backend !== undefined)
@@ -8739,9 +8750,7 @@ function runnerRow(runner: Runner) {
       .join('; '),
     executionBackends: runner.capabilities.executionBackends?.join(',') ?? '',
     sandboxes: runner.capabilities.sandboxBackends.join(','),
-    acceptedDeploys: runner.capabilities.acceptedDeploys
-      ?.map(deploy => `${repositoryOnForgeText(deploy)} to ${deploy.target}`)
-      .join(', '),
+    acceptedDeploys: runner.capabilities.acceptedDeploys?.map(acceptedDeployText).join('; '),
     labels: runner.labels.join(','),
     ownership: ownership.kind,
     teamAccess: ownership.kind === 'team' ? undefined : ownership.teamAccess,
