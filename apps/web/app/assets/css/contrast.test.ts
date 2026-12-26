@@ -52,7 +52,7 @@ const textPairs = [
   ['on-primary', 'primary'] as const
 ]
 
-const uiPairs = [...['primary', 'focus'].flatMap(role => surfaces.map(surface => [role, surface] as const))]
+const uiPairs = ['primary', 'focus'].flatMap(role => surfaces.map(surface => [role, surface] as const))
 
 describe.each([
   ['light', tokenSet(':root')],
