@@ -68,8 +68,8 @@ import * as HttpClient from 'effect/http/HttpClient'
 import type { RunnerRpcClient } from '@kitman/live/rpc/runner-client'
 import {
   BranchConflict,
-  gitIdentity,
-  noHooks,
+  nothingStaged,
+  unmergedPaths,
   pushWork,
   pastNewCredential,
   replaceBranch,
@@ -126,7 +126,8 @@ import {
 import { startHalfCloseDecoder } from './half-close-relay'
 import { helperScriptPath } from './helper-scripts'
 import { loopbackSocketForwarder, srtLoopbackTunnel } from './loopback-tunnel'
-import { runCommand, runProcess, commandEnvironment, type OutputSink, type ProcessResult } from './command'
+import { gitAlone, gitAt, gitIn, mergeInto, stageAll } from './checkout-git'
+import { runProcess, commandEnvironment, type OutputSink, type ProcessResult } from './command'
 import type { DockerSandbox } from './docker-sandbox'
 import { blockedHostNames, runnerStateSandboxPolicy, type RunnerStatePaths } from './herdr-executor'
 import { runSandboxCommand, type SandboxCommand, type SandboxSecretRegistry } from './sandbox-command'
@@ -1378,7 +1379,7 @@ const runChecks = <E, R>(
 
       if (warmBase !== undefined) {
         yield* Effect.gen(function* () {
-          const revision = (yield* runCommand('git', ['-C', worktree, 'rev-parse', 'HEAD'])).trim()
+          const revision = (yield* gitAt(worktree)('rev-parse', 'HEAD')).trim()
 
           if (revision !== '')
             yield* warmBase.checkouts.warmBases.saveBase({
@@ -1915,20 +1916,20 @@ const ownRepository = (worktree: string, clone: string, targetBranch: string) =>
     })
 
     const gitDir = path.join(scratch, 'git')
-    const git = (...args: readonly string[]) => runCommand('git', ['--git-dir', gitDir, ...args])
-    const revision = (yield* runCommand('git', ['-C', worktree, 'rev-parse', 'HEAD'])).trim()
+    const git = gitIn(gitDir)
+    const revision = (yield* gitAt(worktree)('rev-parse', 'HEAD')).trim()
     // The stored URL: `remote get-url` applies the host's `insteadOf` rewrites, which may hold a credential.
-    const originUrl = (yield* runCommand('git', ['-C', clone, 'config', '--get', 'remote.origin.url'])).trim()
+    const originUrl = (yield* gitIn(clone)('config', '--get', 'remote.origin.url')).trim()
 
-    yield* runCommand('git', ['clone', '--quiet', '--bare', '--no-hardlinks', clone, gitDir])
+    yield* gitAlone('clone', '--quiet', '--bare', '--no-hardlinks', clone, gitDir)
     yield* git('fetch', '--quiet', clone, '+refs/remotes/origin/*:refs/remotes/origin/*')
-    yield* git('config', 'core.bare', 'false')
     yield* git('remote', 'set-url', 'origin', originUrl)
     yield* git('symbolic-ref', 'refs/remotes/origin/HEAD', `refs/remotes/origin/${targetBranch}`)
     yield* git('update-ref', '--no-deref', 'HEAD', revision)
+    yield* git.with({ workTree: worktree })('reset', '--quiet')
+    yield* git('config', 'core.bare', 'false')
     yield* fs.remove(path.join(worktree, '.git'))
     yield* fs.rename(gitDir, path.join(worktree, '.git'))
-    yield* runCommand('git', ['-C', worktree, 'reset', '--quiet'])
   }).pipe(Effect.scoped)
 
 /** The commit each revision names in a checkout of the verification's revision, or the first that names none. */
@@ -1949,15 +1950,7 @@ const resolveRevisions = (
 
     for (const revision of revisions) {
       const commit = yield* Effect.exit(
-        runCommand('git', [
-          '-C',
-          checkout,
-          'rev-parse',
-          '--verify',
-          '--quiet',
-          '--end-of-options',
-          `${revision}^{commit}`
-        ])
+        gitAt(checkout)('rev-parse', '--verify', '--quiet', '--end-of-options', `${revision}^{commit}`)
       )
 
       if (Exit.isFailure(commit)) {
@@ -1976,7 +1969,7 @@ const resolveRevisions = (
       status: 'completed',
       evidence: {
         head: {
-          revision: (yield* runCommand('git', ['-C', checkout, 'rev-parse', 'HEAD'])).trim(),
+          revision: (yield* gitAt(checkout)('rev-parse', 'HEAD')).trim(),
           tree: yield* treeOf(checkout),
           checks: []
         },
@@ -2004,10 +1997,13 @@ const checkoutWithTags = (work: VerificationWorkUnit, checkouts: ReturnType<type
 
     yield* pastNewCredential(
       env,
-      runCommand(
-        'git',
-        ['-C', checkout, 'fetch', '--quiet', '--force', '--prune', 'origin', '+refs/tags/*:refs/tags/*'],
-        { env, timeout: '5 minutes' }
+      gitAt(checkout).with({ env, timeout: '5 minutes' })(
+        'fetch',
+        '--quiet',
+        '--force',
+        '--prune',
+        'origin',
+        '+refs/tags/*:refs/tags/*'
       )
     )
 
@@ -2017,7 +2013,7 @@ const checkoutWithTags = (work: VerificationWorkUnit, checkouts: ReturnType<type
           status: 'completed',
           evidence: {
             head: {
-              revision: (yield* runCommand('git', ['-C', checkout, 'rev-parse', 'HEAD'])).trim(),
+              revision: (yield* gitAt(checkout)('rev-parse', 'HEAD')).trim(),
               tree: yield* treeOf(checkout),
               checks: []
             },
@@ -2085,7 +2081,7 @@ const buildTrain = (work: VerificationWorkUnit, spec: TrainSpec, checkouts: Retu
       { seed: false, removeOnClose: true }
     )
 
-    const git = (...args: readonly string[]) => runCommand('git', ['-C', checkout, ...noHooks, ...gitIdentity, ...args])
+    const git = gitAt(checkout)
     const at = Effect.map(git('rev-parse', 'HEAD'), revision => revision.trim())
 
     const succeeds = (effect: Effect.Effect<unknown, Error, ChildProcessSpawner.ChildProcessSpawner>) =>
@@ -2100,10 +2096,7 @@ const buildTrain = (work: VerificationWorkUnit, spec: TrainSpec, checkouts: Retu
         (yield* succeeds(git('cat-file', '-e', `${head}^{commit}`))) ||
         (yield* succeeds(
           Effect.flatMap(checkouts.transferEnv(work.repoBinding, 'fetch'), env =>
-            pastNewCredential(
-              env,
-              runCommand('git', ['-C', checkout, 'fetch', '--quiet', 'origin', head], { env, timeout: '5 minutes' })
-            )
+            pastNewCredential(env, git.with({ env, timeout: '5 minutes' })('fetch', '--quiet', 'origin', head))
           )
         ))
 
@@ -2112,28 +2105,19 @@ const buildTrain = (work: VerificationWorkUnit, spec: TrainSpec, checkouts: Retu
         continue
       }
 
-      const merged = yield* Effect.exit(
-        git(
-          'merge',
-          '--no-ff',
-          '--no-verify',
-          '--no-edit',
-          '-m',
-          `Merge ${head} onto ${spec.target} for its train`,
-          head
-        )
-      )
+      const merged = yield* mergeInto(checkout, head, {
+        message: `Merge ${head} onto ${spec.target} for its train`,
+        noFastForward: true
+      })
 
-      if (Exit.isSuccess(merged)) {
+      if (merged.status !== 'conflicts') {
         cars.push({ head, revision: yield* at })
         continue
       }
 
-      const files = (yield* git('diff', '--name-only', '-z', '--diff-filter=U')).split('\0').filter(Boolean)
+      const files = yield* unmergedPaths(git)
 
-      // A merge that fails with nothing in conflict is this Runner's trouble, not the head's.
-      if (files.length === 0) return yield* Effect.failCause(merged.cause)
-      yield* git('merge', '--abort')
+      yield* git('reset', '--hard', '--quiet', 'HEAD')
       left.push({ head, reason: 'conflicts', files: files.slice(0, 100) })
     }
 
@@ -2208,7 +2192,7 @@ export class AfterMergeUnrun extends Data.TaggedError('AfterMergeUnrun')<{ reado
 
 /** The files in `worktree` that git neither tracks nor ignores; a repository nested in it is one, its name ending in `/`. */
 const untrackedFiles = (worktree: string) =>
-  Effect.map(runCommand('git', ['-C', worktree, 'ls-files', '-z', '--others', '--exclude-standard']), listed =>
+  Effect.map(gitAt(worktree)('ls-files', '-z', '--others', '--exclude-standard'), listed =>
     listed.split('\0').filter(Boolean)
   )
 
@@ -2217,9 +2201,7 @@ const removeUntracked = (worktree: string, files: readonly string[]) =>
   Effect.forEach(
     Arr.chunksOf(files, 200),
     some =>
-      runCommand('git', [
-        '-C',
-        worktree,
+      gitAt(worktree)(
         'clean',
         '--force',
         '--force',
@@ -2227,7 +2209,7 @@ const removeUntracked = (worktree: string, files: readonly string[]) =>
         '--quiet',
         '--',
         ...some.map(file => `:(literal,top)${file}`)
-      ]),
+      ),
     { discard: true }
   )
 
@@ -2281,7 +2263,7 @@ export const afterMergeRunner =
       )(worktree)
 
       yield* installIn(worktree, run, setup)
-      yield* runCommand('git', ['-C', worktree, 'reset', '--hard', '--quiet', 'HEAD'])
+      yield* gitAt(worktree)('reset', '--hard', '--quiet', 'HEAD')
 
       const installed = yield* untrackedFiles(worktree)
       const { script, env } = commandScript(command.command, args)
@@ -2592,21 +2574,20 @@ const pushCommandChange = (
   signOff: boolean
 ) =>
   Effect.gen(function* () {
-    const changed = (yield* runCommand('git', ['-C', worktree, 'status', '--porcelain'])).trim() !== ''
+    yield* stageAll(worktree)
 
-    if (!changed) return undefined
+    if (yield* nothingStaged(gitAt(worktree))) return undefined
 
     return yield* pushWork(worktree, branch, work.stepKey, true, signOff, purpose =>
       checkouts.transferEnv(work.repoBinding, purpose)
     )
   })
 
-const treeOf = (worktree: string) =>
-  Effect.map(runCommand('git', ['-C', worktree, 'rev-parse', 'HEAD^{tree}']), tree => tree.trim())
+const treeOf = (worktree: string) => Effect.map(gitAt(worktree)('rev-parse', 'HEAD^{tree}'), tree => tree.trim())
 
 /** The commit `revision` names in `worktree`; undefined when it names none. */
 const commitAt = (worktree: string, revision: string) =>
-  runCommand('git', ['-C', worktree, 'rev-parse', '--quiet', '--verify', `${revision}^{commit}`]).pipe(
+  gitAt(worktree)('rev-parse', '--quiet', '--verify', `${revision}^{commit}`).pipe(
     Effect.map(commit => commit.trim()),
     Effect.orElseSucceed(() => undefined)
   )
@@ -2621,7 +2602,7 @@ const commitsOfTree = (
 ) =>
   Effect.gen(function* () {
     const treeAt = (commit: string) =>
-      runCommand('git', ['-C', worktree, 'rev-parse', '--quiet', '--verify', `${commit}^{tree}`]).pipe(
+      gitAt(worktree)('rev-parse', '--quiet', '--verify', `${commit}^{tree}`).pipe(
         Effect.map(read => read.trim()),
         Effect.orElseSucceed(() => undefined)
       )
@@ -2639,7 +2620,7 @@ const commitsOfTree = (
 
         yield* pastNewCredential(
           env,
-          runCommand('git', ['-C', worktree, 'fetch', '--quiet', 'origin', commit], { env, timeout: '1 minute' })
+          gitAt(worktree).with({ env, timeout: '1 minute' })('fetch', '--quiet', 'origin', commit)
         ).pipe(Effect.ignore)
 
         return (yield* treeAt(commit)) === tree
@@ -2974,10 +2955,10 @@ export const verificationExecutor =
                 )
                 .pipe(
                   Effect.flatMap(head =>
-                    Effect.map(
-                      Effect.all([runCommand('git', ['-C', head, 'rev-parse', 'HEAD']), treeOf(head)]),
-                      ([revision, tree]) => ({ head, ranAt: { revision: revision.trim(), tree, checks: [] } })
-                    )
+                    Effect.map(Effect.all([gitAt(head)('rev-parse', 'HEAD'), treeOf(head)]), ([revision, tree]) => ({
+                      head,
+                      ranAt: { revision: revision.trim(), tree, checks: [] }
+                    }))
                   ),
                   Effect.map(checkout => ({ checkout })),
                   Effect.catch(notStarted(work.command.run))
@@ -3223,9 +3204,7 @@ export const verificationExecutor =
 
             const comparable = headTree !== baselineTree
 
-            const baselineRevision = comparable
-              ? (yield* runCommand('git', ['-C', baseline, 'rev-parse', 'HEAD'])).trim()
-              : undefined
+            const baselineRevision = comparable ? (yield* gitAt(baseline)('rev-parse', 'HEAD')).trim() : undefined
 
             // A failure stored before a fresh service could judge it, as a baseline's is, runs again at the head.
             const headKnown = known.filter(
@@ -3325,7 +3304,7 @@ export const verificationExecutor =
                 checkouts.removeWorktree({ runId: work.runId, id: `${work.id}-baseline` }, work.repoBinding)
               )
 
-            const headRevision = (yield* runCommand('git', ['-C', head, 'rev-parse', 'HEAD'])).trim()
+            const headRevision = (yield* gitAt(head)('rev-parse', 'HEAD')).trim()
 
             /** The check run once more at the head's revision, in a clean checkout with a fresh install and service. */
             const onFreshService = (

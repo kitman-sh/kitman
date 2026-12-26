@@ -25,7 +25,7 @@ import { chmodSync, realpathSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { changedFilesInCheckout, selectChangedChecks } from './changed-checks'
 import type { StartCheckPostgres } from './check-postgres'
-import { runCommand } from './command'
+import { gitAt } from './checkout-git'
 import { readLocalChecks } from './repository-profile'
 import type { VerificationBudget, VerificationSystemdOptions } from './resource-budget'
 import type { ComputePermits } from './runner-replica'
@@ -474,16 +474,14 @@ export const defaultLocalVerificationExecutor =
 
         if (selected.length === 0) return yield* Effect.fail({ message: 'This repository resolves no checks' })
 
+        const changedFiles = input.changed === true ? yield* changedFilesInCheckout(input.checkout) : undefined
+
         const { run: checks, skipped } =
-          input.changed === true
-            ? selectChangedChecks(selected, yield* changedFilesInCheckout(input.checkout))
-            : { run: selected, skipped: [] }
+          changedFiles === undefined ? { run: selected, skipped: [] } : selectChangedChecks(selected, changedFiles)
 
         if (checks.length === 0) return { results: [], skipped: skipped.map(check => check.name) }
 
-        const origin = yield* runCommand('git', ['-C', input.checkout, 'remote', 'get-url', 'origin']).pipe(
-          Effect.orElseSucceed(() => '')
-        )
+        const origin = yield* gitAt(input.checkout)('remote', 'get-url', 'origin').pipe(Effect.orElseSucceed(() => ''))
 
         const activeSandbox = input.sandbox === true ? options.sandbox?.(input.projectPlatform) : undefined
         const activeBudget = options.budget?.()
@@ -571,7 +569,8 @@ const grantedSubmission = (grant: VerificationQueueGrant, input: LocalVerificati
 
     return {
       ...input,
-      checkout: checkout.value,
+      // By the name the Runner gave its own checkout, which is how it knows where that one's repository is.
+      checkout: checkout.value === workspace.value ? grant.workspace : checkout.value,
       ...(prefix === undefined ? undefined : { pathPrefix: prefix.value.slice(checkout.value.length + 1) }),
       attemptId: grant.attemptId,
       ...(grant.sandboxed ? { sandbox: true } : undefined),

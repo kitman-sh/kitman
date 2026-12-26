@@ -34,6 +34,7 @@ import * as Option from 'effect/Option'
 import * as Stream from 'effect/Stream'
 import { tmpdir } from 'node:os'
 import type { ForgeAccess } from './agent-step-executor'
+import { settleCheckout } from './checkout-git'
 import { runCommand } from './command'
 import { dockerContainerRunner, type ContainerRun, type ContainerRunner } from './docker-sandbox'
 import { dockerCheckDaemon, type StartCheckDocker } from './check-docker'
@@ -5590,6 +5591,7 @@ describe("running a base sync's after-merge", () => {
       const worktree = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-after-merge-' })
       const git = (...args: string[]) => runCommand('git', ['-C', worktree, ...args])
       yield* git('init', '--quiet')
+      yield* settleCheckout(worktree)
       yield* fs.makeDirectory(`${worktree}/app`)
       yield* fs.writeFileString(`${worktree}/app/.keep`, '')
       yield* writeManifest(worktree, 'echo installed > left.txt')
@@ -5626,6 +5628,7 @@ describe("running a base sync's after-merge", () => {
       const worktree = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-after-merge-' })
       const git = (...args: string[]) => runCommand('git', ['-C', worktree, ...args])
       yield* git('init', '--quiet')
+      yield* settleCheckout(worktree)
       yield* fs.writeFileString(`${worktree}/tracked.txt`, 'as merged\n')
       yield* fs.writeFileString(`${worktree}/command.txt`, 'as merged\n')
       yield* fs.writeFileString(`${worktree}/deleted.txt`, 'as merged\n')
@@ -5657,6 +5660,7 @@ describe("running a base sync's after-merge", () => {
       const worktree = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-after-merge-' })
       const git = (...args: string[]) => runCommand('git', ['-C', worktree, ...args])
       yield* git('init', '--quiet')
+      yield* settleCheckout(worktree)
       yield* fs.makeDirectory(`${worktree}/a`)
       yield* fs.writeFileString(`${worktree}/a/tracked`, 'as merged\n')
       yield* writeManifest(worktree, postinstall)

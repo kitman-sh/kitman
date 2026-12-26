@@ -2,6 +2,7 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import { settleCheckout } from './checkout-git'
 import { runCommand } from './command'
 import {
   cowCloneDirectory,
@@ -46,6 +47,7 @@ describe('lockfile hashing', () => {
         const fs = yield* FileSystem.FileSystem
         const dir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-lockhash-' })
         const { rev1 } = yield* initRepo(dir)
+        yield* settleCheckout(dir)
 
         const atRev1 = yield* lockfileHashAtRevision(dir, rev1)
         const inTree1 = yield* lockfileHashInWorktree(dir)
@@ -141,6 +143,7 @@ describe('warmBases', () => {
         const seedWt = `${root}/runs/seed/a1`
 
         yield* git(repoDir, ['worktree', 'add', '--detach', seedWt, rev1])
+        yield* settleCheckout(seedWt)
         yield* fs.makeDirectory(`${seedWt}/node_modules/pkg`, { recursive: true })
         yield* fs.writeFileString(`${seedWt}/node_modules/pkg/index.js`, 'module.exports = 42\n')
 
