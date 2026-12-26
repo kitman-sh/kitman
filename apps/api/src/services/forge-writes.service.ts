@@ -18,7 +18,7 @@ import * as Layer from 'effect/Layer'
 import * as Schedule from 'effect/Schedule'
 import { ForbiddenError } from '../http-error'
 import { Db, type DbValue } from '../infra/db'
-import { ForgeClient, type ChangeRequestRecord } from '../forge-gateway/client'
+import { ForgeClient, type ChangeRequestRecord, type CheckRecord } from '../forge-gateway/client'
 import { forgeLabel, fullySupported } from '../forge-gateway/errors'
 import { DeliveryForge, type ChangeRequestSnapshot } from '../forge-gateway/forge'
 import { forgeProvider } from '../forge-gateway/provider'
@@ -133,6 +133,20 @@ export const pipelineOn = (
       ...(behind === undefined ? undefined : { behind })
     }
   })
+
+/** `forges` calls a canceled check a failure; GitHub and GitLab spell the word differently. */
+const wasCanceled = ({ state, stateRaw, conclusionRaw }: CheckRecord) =>
+  state === 'failure' && ['cancelled', 'canceled'].includes(conclusionRaw ?? stateRaw)
+
+/** Each run of each check on the commit. */
+export const checksOn = (client: ForgeClient, revision: string) =>
+  Effect.map(client.checks(revision), checks =>
+    checks.map(check => ({
+      name: check.name,
+      ...(check.app === undefined ? undefined : { app: check.app }),
+      status: wasCanceled(check) ? ('canceled' as const) : jobStatus(check.state)
+    }))
+  )
 
 /** The revision the ChangeRequest merged as; null while it is not merged. */
 export const findMergeOn = (forge: DeliveryForge, number: string) =>
@@ -472,9 +486,10 @@ export const ForgeWritesLive = Layer.effect(
             mergeQueue: ({ number }) => mergeQueueOn(forge, number),
             enqueue: ({ number, head }) => enqueueOn(forge, number, head),
             pipeline: request => pipelineOn(client, request),
-            pipelineAt: at =>
+            checksAt: ({ revision }) => checksOn(client, revision),
+            pipelineAt: ({ branch }) =>
               Effect.gen(function* () {
-                const head = 'revision' in at ? at.revision : yield* client.branch(at.branch)
+                const head = yield* client.branch(branch)
 
                 if (head === null) return null
                 const checks = yield* client.checks(head)

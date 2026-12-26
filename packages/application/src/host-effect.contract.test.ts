@@ -65,6 +65,7 @@ import {
   type MergeOutcome,
   type OpenChangeRequest,
   type OpenReviewThread,
+  type CommitCheck,
   type PipelineJob,
   type RunChangeRequests,
   type RunReleases
@@ -145,6 +146,8 @@ interface ForgeBehaviour {
   repositoryId: string
   /** Another Run opens the same ChangeRequest just before the next open, which GitLab then refuses. */
   racedOpen: boolean
+  /** The commit whose checks the forge fails to answer for. */
+  unreadRevision: string | undefined
 }
 
 /** A forge that keeps the comments posted to it, and can lose the answer to a post. */
@@ -181,7 +184,8 @@ const forge = () => {
     refuseMergeWith: undefined,
     unreadableMerge: false,
     repositoryId: forgeRepositoryId,
-    racedOpen: false
+    racedOpen: false,
+    unreadRevision: undefined
   }
 
   const unreachable = () => new ForgeProviderError('PROVIDER_UNAVAILABLE', 'GitLab provider is unavailable')
@@ -309,7 +313,7 @@ const forge = () => {
   >()
 
   /** The forge's checks on a commit, by its SHA. */
-  const commitChecks = new Map<string, PipelineJob[]>()
+  const commitChecks = new Map<string, CommitCheck[]>()
 
   const reviews = new Map<string, OpenReviewThread[]>()
 
@@ -506,10 +510,24 @@ const forge = () => {
       }),
     pipelineAt: input =>
       Effect.sync(() => {
-        const head = 'revision' in input ? input.revision : branches.get(input.branch)
+        const head = branches.get(input.branch)
 
-        return head === undefined ? null : { head, jobs: commitChecks.get(head) ?? [] }
+        return head === undefined
+          ? null
+          : {
+              head,
+              jobs: (commitChecks.get(head) ?? []).map(({ name, status }) => ({
+                name,
+                status: status === 'canceled' ? 'failed' : status
+              }))
+            }
       }),
+    checksAt: input =>
+      Effect.suspend(() =>
+        input.revision === behaviour.unreadRevision
+          ? Effect.fail(new TestFailure({ message: 'GitHub did not answer' }))
+          : Effect.succeed(commitChecks.get(input.revision) ?? [])
+      ),
     reviewThreads: input => Effect.sync(() => reviews.get(input.number) ?? []),
     openBy: input => Effect.sync(() => byAuthor.filter(request => request.author === input.author))
   }
@@ -4761,7 +4779,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
             step: 'gate',
             deferredName: 'verify/gate',
             revision: 'main',
-            suggested: [{ name: 'test', command: 'true' }]
+            reuseProof: true
           })
           yield* store.suspend(lease)
 
@@ -4810,6 +4828,79 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
       expect(yield* green('half', 'red', 'skipped', 'no pipeline')).toBeUndefined()
       expect(yield* green('half', 'green')).toBe('green')
+
+      const lint = { name: 'lint', command: 'bun run lint' }
+
+      yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.resolveChecks(verifying, { file: 'kitman.config.ts', checks: [lint] })
+        )
+      )
+
+      /** The checks the gate runs at a tree whose commit has these checks on the forge. */
+      const ranWith = (...checks: readonly CommitCheck[]) =>
+        Effect.gen(function* () {
+          host.commitChecks.set('merged', [...checks])
+          const proof = yield* green('merged')
+
+          const known = yield* run(
+            Effect.flatMap(ProgramRunStore, store =>
+              store.knownEvidence(verifying, [digestSha256('merged', 'hex')], { green: proof })
+            )
+          )
+
+          return [lint.name].filter(name => !known.some(entry => entry.name === name))
+        })
+
+      const platform = (status: CommitCheck['status'], app = 'github-actions'): CommitCheck => ({
+        name: 'platform',
+        app,
+        status
+      })
+
+      const reused: string[] = []
+      const runs = [lint.name]
+
+      expect(yield* ranWith(platform('success'), platform('running'))).toEqual(reused)
+      expect(yield* ranWith(platform('running'), platform('success'))).toEqual(reused)
+      expect(yield* ranWith(platform('success'), platform('canceled'))).toEqual(reused)
+      expect(yield* ranWith(platform('success'), platform('skipped'))).toEqual(reused)
+
+      expect(yield* ranWith(platform('success'), platform('failed'))).toEqual(runs)
+      expect(yield* ranWith(platform('success'), platform('failed'), platform('running'))).toEqual(runs)
+      expect(yield* ranWith(platform('success'), { ...platform('running'), name: 'desktop' })).toEqual(runs)
+      expect(yield* ranWith(platform('success'), { ...platform('canceled'), name: 'desktop' })).toEqual(runs)
+      expect(yield* ranWith(platform('success'), platform('running', 'another-app'))).toEqual(runs)
+
+      host.behaviour.unreadRevision = 'merged'
+      expect(yield* ranWith(platform('success'))).toEqual(runs)
+      host.behaviour.unreadRevision = undefined
+    })
+  )
+
+  it.effect('waits for a check that runs again on a commit it passed, for what Conductor lands by', () =>
+    Effect.gen(function* () {
+      const { lease } = yield* run(orchestrate(conductor))
+      const branch = 'kitman/train/again'
+
+      const rerunning: PipelineJob[] = [
+        { name: 'platform', status: 'success' },
+        { name: 'platform', status: 'running' }
+      ]
+
+      host.branches.set(branch, 'train-again')
+      host.commitChecks.set('train-again', rerunning)
+      host.pipelines.set('123', { head: 'train-again', jobs: rerunning })
+
+      const train = yield* run(Effect.flatMap(HostEffects, effects => effects.branchPipeline(lease, { branch })))
+
+      const landing = yield* run(
+        Effect.flatMap(HostEffects, effects => effects.pipelineStatus(lease, { changeRequestId }))
+      )
+
+      host.pipelines.delete('123')
+      expect(train).toMatchObject({ status: 'running', jobs: rerunning })
+      expect(landing).toMatchObject({ status: 'running', jobs: rerunning })
     })
   )
 
