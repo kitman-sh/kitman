@@ -17,6 +17,8 @@ export const openPolicies = (directory: string) =>
     const fs = yield* FileSystem.FileSystem
     const writing = Semaphore.makeUnsafe(1)
     const policies = new Map<VmId, EnvironmentPolicy>()
+    const watchers = new Set<() => void>()
+    const changed = Effect.sync(() => watchers.forEach(look => look()))
     const fileOf = (vm: VmId) => `${directory}/${vm}.json`
 
     for (const file of yield* fs.readDirectory(directory)) {
@@ -33,16 +35,34 @@ export const openPolicies = (directory: string) =>
 
     return {
       get: (vm: VmId) => policies.get(vm),
+      /** What `find` finds in the policy of `vm`, now or once a change of it lets it find something. */
+      awaiting: <A>(vm: VmId, find: (policy: EnvironmentPolicy | undefined) => A | undefined) =>
+        Effect.callback<A>(resume => {
+          const look = () => {
+            const found = find(policies.get(vm))
+
+            if (found === undefined) return
+            watchers.delete(look)
+            resume(Effect.succeed(found))
+          }
+
+          watchers.add(look)
+          look()
+
+          return Effect.sync(() => watchers.delete(look))
+        }),
       set: (vm: VmId, policy: EnvironmentPolicy) =>
         Effect.gen(function* () {
           const next = `${fileOf(vm)}.next`
           yield* fs.writeFileString(next, yield* Schema.encodeEffect(PolicyFile)(policy), { mode: 0o600 })
           yield* fs.rename(next, fileOf(vm))
           policies.set(vm, policy)
+          yield* changed
         }).pipe(writing.withPermits(1), Effect.uninterruptible),
       remove: (vm: VmId) =>
         Effect.gen(function* () {
           policies.delete(vm)
+          yield* changed
           yield* fs.remove(fileOf(vm), { force: true })
         }).pipe(writing.withPermits(1), Effect.uninterruptible)
     }

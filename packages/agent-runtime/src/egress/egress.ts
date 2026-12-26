@@ -12,7 +12,7 @@ import { serveControl } from './control'
 import { type NameReading, nameIn } from './destination'
 import type { EgressFiles } from './egress-files'
 import { engineAnswer, type EnginePrelude, readPrelude } from './engine-prelude'
-import { blockedReason, policyReason, type VmId } from './policy'
+import { blockedReason, type EnvironmentPolicy, policyReason, type VmId } from './policy'
 import { openPolicies, type Policies } from './policy-files'
 import { type Refusal, refusalLine, type RefusalReason } from './refusal'
 import { endWith, readUntil, relay } from './sockets'
@@ -59,21 +59,23 @@ const decider = (options: EgressOptions, policies: Policies, token: Uint8Array) 
 
   const permitted = environmentAddressGuard(options.addressGuard, options.interfaces)
 
-  const requireAllowed = (vm: VmId, host: string, port: number) => {
-    const policy = policies.get(vm)
-    const reason = policy === undefined ? 'unknown_vm' : policyReason(policy, host, port)
+  /** Fails once the policy of `vm`, as it is or as it becomes, refuses `host` or the `address` connected to. */
+  const refusedByPolicy = (vm: VmId, host: string, port: number, address?: string) => {
+    const reasonIn = (policy: EnvironmentPolicy | undefined): RefusalReason | undefined =>
+      policy === undefined
+        ? 'unknown_vm'
+        : (policyReason(policy, host, port) ??
+          (address === undefined ? undefined : blockedReason(policy, address, port)))
 
-    return reason === undefined && policy !== undefined
-      ? Effect.succeed(policy)
-      : Effect.fail(new ConnectionRefused({ host, reason: reason ?? 'unknown_vm' }))
+    return Effect.flatMap(policies.awaiting(vm, reasonIn), reason =>
+      Effect.fail(new ConnectionRefused({ host, reason }))
+    )
   }
 
-  /** A connection to `host` at an address it has and an Environment may reach. */
-  const open = (vm: VmId, host: string, port: number) =>
+  /** A connection to `host` at an address it has and an Environment with `policy` may reach. */
+  const open = (policy: EnvironmentPolicy, host: string, port: number) =>
     Effect.gen(function* () {
       const refuse = (reason: RefusalReason) => Effect.fail(new ConnectionRefused({ host, reason }))
-      const policy = yield* requireAllowed(vm, host, port)
-
       const found = yield* addressesOf(host, lookup).pipe(Effect.orElseSucceed(() => []))
 
       if (found.length === 0) return yield* refuse('not_found')
@@ -121,17 +123,30 @@ const decider = (options: EgressOptions, policies: Policies, token: Uint8Array) 
       )
 
       yield* Effect.gen(function* () {
-        if (!timingSafeEqualBytes(shown.token, token)) return yield* new ConnectionRefused({ reason: 'wrong_token' })
-
-        if (policies.get(vm) === undefined) return yield* new ConnectionRefused({ reason: 'unknown_vm' })
         const early: NameReading = nameIn(firstBytes)
+        const seen = early === 'more' || early === 'none' ? undefined : early
+        const refuse = (reason: RefusalReason) => Effect.fail(new ConnectionRefused({ reason, ...seen }))
+
+        if (!timingSafeEqualBytes(shown.token, token)) return yield* refuse('wrong_token')
+
+        if (policies.get(vm) === undefined) return yield* refuse('unknown_vm')
         const { found: name, bytes } = early === 'more' ? yield* readOn : { found: early, bytes: firstBytes }
 
         if (name === 'none') return yield* new ConnectionRefused({ reason: 'no_name' })
-        const upstream = yield* open(vm, name.host, port)
-        yield* redirect
-        upstream.write(bytes)
-        yield* relay(socket, upstream)
+        const { host } = name
+        const policy = policies.get(vm)
+
+        if (policy === undefined) return yield* new ConnectionRefused({ host, reason: 'unknown_vm' })
+        const upstream = yield* Effect.raceFirst(refusedByPolicy(vm, host, port), open(policy, host, port))
+
+        yield* Effect.raceFirst(
+          refusedByPolicy(vm, host, port, upstream.remoteAddress),
+          Effect.gen(function* () {
+            yield* redirect
+            upstream.write(bytes)
+            yield* relay(socket, upstream)
+          })
+        )
       }).pipe(
         Effect.catchTag('EgressConnectionRefused', ({ reason, host }) =>
           Effect.gen(function* () {
@@ -154,8 +169,8 @@ const decider = (options: EgressOptions, policies: Policies, token: Uint8Array) 
       yield* Effect.timeoutOption(endWith(socket, engineAnswer.deny), '1 second')
     }).pipe(
       Effect.scoped,
-      // It closed, or said nothing, before it could be decided on.
-      Effect.catchTag(['StoppedSending', 'TimeoutError'], () => Effect.void)
+      // It closed, or went silent, before its prelude was whole.
+      Effect.catchTag(['StoppedSending', 'TimeoutError'], () => report({ reason: 'not_the_engine' }))
     )
 }
 

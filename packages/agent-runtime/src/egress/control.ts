@@ -47,14 +47,14 @@ export const egressControl = (socket: string) => {
     )
 
   return {
-    /** Holds the connections a VM makes from now on to `policy`, through restarts of Egress. */
+    /** Holds a VM to `policy`, through restarts of Egress. Its open connections that `policy` refuses are closed. */
     setPolicy: (vm: VmId, policy: EnvironmentPolicy) =>
       send({
         method: 'PUT',
         path: policyPath(vm),
         body: { type: 'application/json', content: JSON.stringify(policy) }
       }),
-    /** Forgets a VM, which reaches nothing from now on. One it does not know is no error. */
+    /** Forgets a VM, which reaches nothing from now on: its open connections are closed. One it does not know is no error. */
     removePolicy: (vm: VmId) => send({ method: 'DELETE', path: policyPath(vm) })
   }
 }

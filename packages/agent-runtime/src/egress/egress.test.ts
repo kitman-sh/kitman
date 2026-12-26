@@ -1,5 +1,6 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
+import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
@@ -156,8 +157,8 @@ describe.skipIf(!unixSocketsAllowed)('Egress', () => {
         { ...at443, reason: 'no_name' },
         { ...at443, reason: 'no_name' },
         { ...at443, reason: 'no_name' },
-        { ...at443, reason: 'wrong_token' },
-        { ...at443, vm: otherVm, reason: 'unknown_vm' },
+        { ...at443, host: 'listed.example', reason: 'wrong_token' },
+        { ...at443, vm: otherVm, host: 'listed.example', reason: 'unknown_vm' },
         { reason: 'not_the_engine' }
       ])
       expect(lookups).toEqual([])
@@ -332,6 +333,100 @@ describe.skipIf(!unixSocketsAllowed)('Egress', () => {
       yield* control.removePolicy(vm)
       yield* control.removePolicy(vm)
       expect(yield* answer).toBe('deny')
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('closes the open connections that a changed or removed policy refuses, and no others', () =>
+    Effect.gen(function* () {
+      let opened = 0
+
+      const port = yield* portOf(
+        yield* listening(
+          createServer(socket => {
+            opened += 1
+            socket.resume()
+            socket.on('error', () => socket.destroy())
+          })
+        )
+      )
+
+      const { control, connect, refusals } = yield* startedEgress()
+      const to = { ...elsewhere, port }
+
+      const openConnection = (host: string) =>
+        Effect.gen(function* () {
+          const before = opened
+          const program = yield* Effect.forkChild(connect(to, { firstBytes: get(host) }), { startImmediately: true })
+          yield* Effect.sync(() => opened > before).pipe(
+            Effect.repeat({ until: done => done, schedule: Schedule.spaced('5 millis') }),
+            Effect.timeout('5 seconds')
+          )
+
+          return program
+        })
+
+      const closed = (program: Fiber.Fiber<unknown>) => Fiber.join(program).pipe(Effect.timeout('5 seconds'))
+
+      yield* control.setPolicy(vm, policy(['kept.example', 'unlisted.example', 'blocked.example']))
+      const kept = yield* openConnection('kept.example')
+      const unlisted = yield* openConnection('unlisted.example')
+      const blocked = yield* openConnection('blocked.example')
+
+      yield* control.setPolicy(
+        vm,
+        policy(['kept.example', 'blocked.example'], [{ host: 'blocked.example', level: 'team' }])
+      )
+      yield* closed(unlisted)
+      yield* closed(blocked)
+      expect(kept.pollUnsafe()).toBeUndefined()
+
+      yield* control.setPolicy(vm, policy(['kept.example'], [{ host: '127.0.0.1', level: 'workspace' }]))
+      yield* closed(kept)
+
+      yield* control.setPolicy(vm, policy(['kept.example']))
+      const removed = yield* openConnection('kept.example')
+      yield* control.removePolicy(vm)
+      yield* closed(removed)
+
+      expect(refusals).toEqual([
+        { vm, host: 'unlisted.example', port, reason: 'not_allowed' },
+        { vm, host: 'blocked.example', port, reason: 'blocked_by_team' },
+        { vm, host: 'kept.example', port, reason: 'blocked_by_workspace' },
+        { vm, host: 'kept.example', port, reason: 'unknown_vm' }
+      ])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('refuses a connection whose policy is removed while its name is looked up', () =>
+    Effect.gen(function* () {
+      const looking = yield* Deferred.make<void>()
+
+      const { control, connect, refusals } = yield* startedEgress({
+        lookup: () => Effect.andThen(Deferred.succeed(looking, undefined), Effect.never)
+      })
+
+      yield* control.setPolicy(vm, policy(['listed.example']))
+      const program = yield* Effect.forkChild(connect(elsewhere, { firstBytes: get('listed.example') }))
+      yield* Deferred.await(looking)
+      yield* control.removePolicy(vm)
+
+      expect(yield* Fiber.join(program)).toEqual({ answer: 'deny', read: '' })
+      expect(refusals).toEqual([{ vm, host: 'listed.example', port: 443, reason: 'unknown_vm' }])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('reports a connection that ends before its prelude is whole', () =>
+    Effect.gen(function* () {
+      const { port, refusals } = yield* startedEgress()
+
+      yield* Effect.callback<void>(resume => {
+        const socket = open({ host: '127.0.0.1', port }, () => socket.end('SMOLMEG2')).resume()
+        socket.on('close', () => resume(Effect.void))
+
+        return Effect.sync(() => socket.destroy())
+      })
+
+      expect(refusals).toEqual([{ reason: 'not_the_engine' }])
     }).pipe(Effect.provide(BunServices.layer))
   )
 

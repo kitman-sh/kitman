@@ -169,6 +169,10 @@ itself; it never lets the Engine connect directly.
   program dialled. The address the program dialled is ignored.
 - **It decides once for each connection**, by the first name in it. A later request
   on the same connection, or a `Host` inside TLS, is not seen.
+- **A change of policy closes connections.** An open connection that the new policy
+  refuses is closed and logged like any other refusal, as are all of a VM's when its
+  policy is removed.
+- **A name with an underscore is refused** as `no_name`, also below a wildcard.
 - **Private addresses are refused**, also for an allowed name: private networks,
   loopback, link-local, cloud metadata, this machine's own addresses and its Docker
   networks.
@@ -207,7 +211,9 @@ Each refusal is one line of JSON, with no content of the connection:
 
 Inside Kitman's own image every name has the placeholder address `198.18.0.2`, from
 a resolver in the Environment, so looking a name up sends nothing out. A program
-whose host is refused sees a reset or closed connection, not a failed lookup.
+whose host is refused sees a reset or closed connection, not a failed lookup. An
+image a project names itself has no such resolver, and the Engine's own is closed, so
+every lookup in it fails and its programs cannot reach a listed host by name.
 
 #### Access to KVM
 
