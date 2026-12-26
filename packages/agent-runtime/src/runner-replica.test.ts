@@ -31,7 +31,7 @@ import { checksRunningOf, makeChecksUnderWay } from './checks-under-way'
 import { claimWatch } from './claim-watch'
 import { runProcess } from './command'
 import { processAlive, stopProcess } from './detached-process.test-support'
-import { reapByEnvironment, workUnitProcessEnvironment } from './step-processes'
+import { workProcessesByEnvironment, workUnitProcessEnvironment } from './step-processes'
 
 /** A control-plane response failure, shaped like the SDK's client error. */
 class ControlFault extends Data.TaggedError('ControlFault')<{
@@ -606,7 +606,7 @@ describe('runReplica', () => {
         const { control, calls } = offering(deployLeasedUntil('2026-01-01T00:02:00.000Z'), () => Effect.never)
         const started = yield* Deferred.make<readonly number[]>()
         const platform = yield* Effect.context<BunServices.BunServices>()
-        const reap = yield* reapByEnvironment
+        const { runnerId, reap } = yield* workProcessesByEnvironment
         const deployId = `deploy-${process.pid}`
 
         const script = [
@@ -622,7 +622,7 @@ describe('runReplica', () => {
             execute: () =>
               runProcess(['sh', '-c', script], {
                 timeout: '3 hours',
-                env: workUnitProcessEnvironment(deployId, {}),
+                env: workUnitProcessEnvironment(runnerId, deployId, {}),
                 onOutput: chunk =>
                   Deferred.succeed(started, new TextDecoder().decode(chunk).trim().split(' ').map(Number))
               }).pipe(Effect.as({ status: 'completed' as const }), Effect.provideContext(platform)),
