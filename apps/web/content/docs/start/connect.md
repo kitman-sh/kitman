@@ -20,7 +20,7 @@ Kitman looks at your open pull requests every 15 minutes, so a merge you make on
 
 ## GitLab
 
-**Connect GitLab.com** is one click when your Kitman has [a GitLab application](/docs/run/self-hosting#sign-in-with-gitlab). An access token works too.
+**Connect GitLab** is one click when your Kitman has [a GitLab application](/docs/run/self-hosting#sign-in-with-gitlab). An access token works too.
 
 Kitman makes the webhooks itself. If GitLab can't reach your Kitman, as on `localhost`, it looks at your open merge requests every 15 minutes instead.
 

@@ -36,9 +36,9 @@ Kitman listens only on the server itself: the app on port 3010, the API on 3002.
 
 ```txt [Caddyfile]
 kitman.example.com {
-	@api path /v1/* /.well-known/*
-	reverse_proxy @api localhost:3002
-	reverse_proxy localhost:3010
+  @api path /v1/* /.well-known/*
+  reverse_proxy @api localhost:3002
+  reverse_proxy localhost:3010
 }
 ```
 
@@ -65,7 +65,7 @@ GITLAB_CLIENT_ID=<application id>
 GITLAB_CLIENT_SECRET=<secret>
 ```
 
-The same application gives you **Connect GitLab.com** in one click. A GitLab of your own? Add its address as `GITLAB_BASE_URL`: you sign in there, and connect it with an access token.
+The same application gives you **Connect GitLab** in one click. A GitLab of your own? Add its address as `GITLAB_BASE_URL`: you sign in there, and connect it with an access token.
 
 [Sign-in and one-click forges](https://github.com/kitman-sh/kitman/blob/master/docs/operations/forge-apps.md) has every field, also for **Connect GitHub** in one click.
 
