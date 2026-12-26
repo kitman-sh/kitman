@@ -75,7 +75,7 @@ They go in `.env`. Run `docker compose up -d` after a change.
 
 | Variable                     | What it does                                                                  |
 | ---------------------------- | ----------------------------------------------------------------------------- |
-| `KITMAN_RELEASE`             | The version to run, such as `0.174.0`. Without it, the newest                 |
+| `KITMAN_RELEASE`             | The version to run, named as its release is. Without it, the newest           |
 | `KITMAN_STORAGE_QUOTA_BYTES` | The most each Workspace may store. Without it, there is no limit              |
 | `KITMAN_ASSET_S3_…`          | Keeps files in S3-compatible storage: four settings. Without it, in a volume  |
 | `KITMAN_FEEDBACK_INTAKE_URL` | `none` keeps feedback about Kitman with you. Without it, it goes to kitman.sh |
