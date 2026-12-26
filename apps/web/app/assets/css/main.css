@@ -2147,10 +2147,27 @@ a.kitman-nav-heading:hover {
     white-space: nowrap;
   }
 
+  /* Where a change is goes below the title, in line with it, rather than squeezing it. */
+  .kitman-task-row-link:has(> .kitman-task-deliveries) {
+    flex-wrap: wrap;
+    row-gap: 0.25rem;
+  }
+
+  .kitman-task-row-link > .kitman-task-deliveries {
+    flex-basis: 100%;
+    max-width: 100%;
+  }
+
   /* Without its name, a chip is only its dot. */
   :is(.kitman-task-row-type, .kitman-task-row-label-chips) .kitman-label-chip {
     background: none;
     padding: 0;
+  }
+}
+
+@container task-list (min-width: 37.5rem) and (max-width: 55.999rem) {
+  .kitman-task-row-link > .kitman-task-deliveries {
+    padding-left: 5.25rem;
   }
 }
 
