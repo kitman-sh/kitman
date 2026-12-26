@@ -963,12 +963,15 @@ async function submitAction() {
                         :workspace-id="selectedWorkspaceId"
                         :owner="binding.teamId"
                         :label="`Owner of ${repoBindingSummary(binding).title}`"
-                        :disabled="repositoryMove.pending.value"
+                        :disabled="repositoryMove.pending.value || !workspaceAdmin"
                         @move="(team) => moveRepository(binding.id, team)"
                       />
                       <UBadge :color="repoBindingSummary(binding).statusTone" variant="subtle" :label="binding.status" />
                     </li>
                   </ul>
+                  <p v-if="!workspaceAdmin && (repoBindings.data.value ?? []).length > 0" class="mt-3 text-sm text-muted">
+                    Only a Workspace owner or admin changes a repository's Owner.
+                  </p>
                   <UAlert
                     v-if="repositoryMove.failure.value"
                     class="mt-3"
@@ -1135,6 +1138,7 @@ async function submitAction() {
                 v-if="selectedWorkspaceId"
                 :workspace-id="selectedWorkspaceId"
                 :repo-bindings="repoBindings.data.value ?? []"
+                :can-change="workspaceAdmin"
               />
               <SettingsMergeTurns
                 v-if="selectedWorkspaceId"

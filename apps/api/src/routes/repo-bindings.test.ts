@@ -482,3 +482,24 @@ describe('RepoBinding routes', () => {
     })
   })
 })
+
+describe('removing a repository', () => {
+  it.effect('takes a Workspace owner or admin', () =>
+    Effect.gen(function* () {
+      const context = Context.empty().pipe(
+        Context.add(
+          WorkspaceAccessService,
+          WorkspaceAccessService.of({ requireWorkspaceMember: () => Effect.succeed({ workspaceRole: 'member' }) })
+        )
+      )
+
+      const app = yield* createTestApp(context)
+
+      const response = yield* Effect.promise(() =>
+        app.handle(new Request('http://localhost/v1/workspaces/ws_1/repo-bindings/repo-1', { method: 'DELETE' }))
+      )
+
+      expect(response.status).toBe(403)
+    })
+  )
+})

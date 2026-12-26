@@ -122,6 +122,9 @@ export const OwnersLive = Layer.effect(
 
             yield* requireSource(tx, row.teamId, actor, 'Repository')
 
+            if (actor.workspaceRole !== 'owner' && actor.workspaceRole !== 'admin')
+              return yield* forbidden("Only a Workspace owner or admin may change a repository's Owner")
+
             yield* tx
               .update(repoBindings)
               .set({ teamId: team, updatedAt: yield* currentDate })
