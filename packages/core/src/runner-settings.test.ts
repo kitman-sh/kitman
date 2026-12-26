@@ -95,6 +95,18 @@ describe('Runner settings', () => {
     expect(Schema.decodeSync(RunnerSettings)(before)).toEqual(defaultRunnerSettings(true))
   })
 
+  it('keep every Harness at its current version by default, and take only Harnesses Kitman pins', () => {
+    const valid = Schema.is(RunnerSettingsUpdate)
+    const { previousHarnesses, ...before } = defaultRunnerSettings(true)
+
+    expect(previousHarnesses).toEqual([])
+    expect(Schema.decodeSync(RunnerSettings)(before)).toEqual(defaultRunnerSettings(true))
+    expect(valid({ previousHarnesses: ['codex', 'opencode'] })).toBe(true)
+    expect(valid({ previousHarnesses: [] })).toBe(true)
+    expect(valid({ previousHarnesses: ['cursor'] })).toBe(false)
+    expect(valid({ previousHarnesses: null })).toBe(false)
+  })
+
   it('take Priority normal or background only', () => {
     const valid = Schema.is(RunnerSettingsUpdate)
 

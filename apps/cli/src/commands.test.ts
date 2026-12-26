@@ -7,6 +7,7 @@ import {
   feedbackPayloadText,
   type RepoBinding,
   runnerSettingChanges,
+  type RunnerSettingName,
   RunnerSettingsUpdate
 } from '@kitman/core'
 import * as Effect from 'effect/Effect'
@@ -425,9 +426,15 @@ describe('command parser', () => {
   })
 })
 
-/** Kitman keeping runner-1's settings and the history of their changes. */
-const fakeRunnerSettings = () => {
+/** Kitman keeping runner-1's settings and the history of their changes; one from before the setting `unknown`, if given. */
+const fakeRunnerSettings = (unknown?: RunnerSettingName) => {
   let settings = { ...defaultRunnerSettings(true) }
+
+  const view = () => ({
+    ...runner(),
+    settings: Object.fromEntries(Object.entries(settings).filter(([setting]) => setting !== unknown))
+  })
+
   const changes: object[] = []
 
   const fetch = fakeFetch((input, init) => {
@@ -452,10 +459,10 @@ const fakeRunnerSettings = () => {
         })
       settings = after
 
-      return Response.json({ ...runner(), settings })
+      return Response.json(view())
     }
 
-    if (pathname === '/v1/runners/runner-1/state') return Response.json({ ...runner(), settings })
+    if (pathname === '/v1/runners/runner-1/state') return Response.json(view())
 
     if (pathname === '/v1/runners/runner-1/settings/history') return Response.json({ items: changes })
 
@@ -3120,6 +3127,59 @@ describe('CLI commands', () => {
             { setting: 'cpuCores', from: 'auto', to: '6', by: 'human:user-1' },
             { setting: 'memoryGib', from: 'auto', to: '24', by: 'human:user-1' }
           ]
+        })
+      })
+    )
+  )
+
+  it.live('runner settings puts one Harness back to its previous version, and keeps the others where they are', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const { fetch } = fakeRunnerSettings()
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        const set = (...flags: string[]) =>
+          run(['runner', 'settings', 'runner-1', ...flags, '--json', '--api-url', 'https://api.kitman.test'], fetch)
+
+        yield* set('--harness-version', 'pi=previous', '--harness-version', 'codex=previous')
+        yield* set('--harness-version', 'pi=current', '--memory', '24')
+        yield* set()
+
+        const [first, second, shown] = (yield* loggedLines).map(line => decodeJsonStringSync(line))
+
+        const row = (value: string) => ({
+          items: expect.arrayContaining([{ setting: 'previousHarnesses', value }])
+        })
+
+        expect(first).toMatchObject(row('codex,pi'))
+        expect(second).toMatchObject(row('codex'))
+        expect(shown).toMatchObject(row('codex'))
+      })
+    )
+  )
+
+  it.live('runner settings says to update a control plane from before Harness versions, and shows the others', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const { fetch } = fakeRunnerSettings('previousHarnesses')
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        const settings = (...flags: string[]) =>
+          run(['runner', 'settings', 'runner-1', ...flags, '--json', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(yield* Effect.flip(settings('--harness-version', 'pi=previous'))).toMatchObject({
+          message: 'https://api.kitman.test does not keep the versions of Harnesses; update Kitman there first.'
+        })
+
+        yield* settings()
+        const [shown] = (yield* loggedLines).map(line => decodeJsonStringSync(line))
+        expect(shown).toMatchObject({ items: expect.arrayContaining([{ setting: 'priority', value: 'normal' }]) })
+        expect(shown).not.toMatchObject({
+          items: expect.arrayContaining([expect.objectContaining({ setting: 'previousHarnesses' })])
         })
       })
     )

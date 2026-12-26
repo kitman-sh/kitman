@@ -25,7 +25,8 @@ const settings: Settings = {
   checkRegistryImage: null,
   failedWorkspaceRetentionHours: 0,
   memoryGib: 'auto',
-  cpuCores: 'auto'
+  cpuCores: 'auto',
+  previousHarnesses: []
 }
 
 // SAFETY: a partial Runner fixture; the settings panel reads only these fields.

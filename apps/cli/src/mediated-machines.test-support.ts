@@ -63,6 +63,8 @@ export const mediatedMachines = (socket: string) => {
         readonly diskVolumes?: readonly string[]
         readonly cpus?: number
         readonly memoryMb?: number
+        readonly mounts?: readonly { readonly source: string; readonly target: string; readonly readonly: true }[]
+        readonly env?: Readonly<Record<string, string>>
       } = {}
     ) =>
       made(name =>
