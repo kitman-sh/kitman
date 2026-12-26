@@ -83,7 +83,7 @@ export { enumerateScheduleCandidates } from './schedule'
 
 export { redactDurableSurface } from './redaction'
 
-export { gitlabRepositoryTokenPageUrl, gitlabTokenPageUrl } from './integration'
+export { githubTokenPageUrl, gitlabRepositoryTokenPageUrl, gitlabTokenPageUrl } from './integration'
 
 export { transcriptEnd } from './transcript'
 

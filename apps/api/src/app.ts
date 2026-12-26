@@ -27,10 +27,13 @@ import * as Scope from 'effect/Scope'
 import { Elysia, type AnyElysia } from 'elysia'
 import { BunAdapter } from 'elysia/adapter/bun'
 import { agentSessionActor, type AgentBindings } from './auth/agent-actor'
-import { BetterAuthService, setAgentToolExecutor, type createAuth } from './auth/auth'
+import { servesAuthRoute } from './auth/auth-routes'
+import { BetterAuthService, ClientAddressHeader, setAgentToolExecutor, type createAuth } from './auth/auth'
 import { domainError, errorStatus, oversightError, validationMessage, validationStatus } from './error-status'
 import { HttpError, InternalError, isHttpError, OperationalHttpError, toApiError } from './http-error'
+import { clientAddress } from './infra/client-address'
 import type { AppConfigValue } from './infra/config'
+import { loggedFailure } from './logged-failure'
 import { createLiveWebSocketHandlers } from './live/live-websocket'
 import { createRunnerWebSocketHandlers } from './live/runner-rpc'
 import { decodePathSlashes } from './raw-query'
@@ -46,8 +49,8 @@ import { createMetricsRoutes } from './routes/metrics'
 import { createHostedMcpRoutes } from './routes/hosted-mcp'
 import { LocalAssetRoutes } from './routes/local-assets'
 import { ProviderWebhookRoutes } from './routes/provider-webhooks'
-import { PairingPublicRoutes } from './routes/pairing'
-import { FeedbackIntakeRoutes } from './routes/feedback-intake'
+import { createPairingPublicRoutes } from './routes/pairing'
+import { createFeedbackIntakeRoutes } from './routes/feedback-intake'
 import { installScript } from './pairing/install-script'
 import { createRunnerReleaseRoutes } from './routes/runner-release'
 import { StepAttemptRoutes } from './routes/step-attempts'
@@ -117,6 +120,14 @@ function betterAuthOpenApiSchema<ValueType>(value: ValueType): BetterAuthOpenApi
   return { paths, components: Object.getOwnPropertyDescriptor(value, 'components')?.value }
 }
 
+/** The request with its client's address for Better Auth, which reads none from a chain of proxies. */
+function withClientAddress(request: Request, address: string) {
+  const headers = new Headers(request.headers)
+  headers.set(ClientAddressHeader, address)
+
+  return new Request(request, { headers })
+}
+
 function getBetterAuthOpenApi(auth: KitmanAuth) {
   // SAFETY: better-auth does not export the plugin API and adapter types this call needs.
   const generateOpenAPISchema = (auth.api as { generateOpenAPISchema?: () => Promise<object> | object })
@@ -141,6 +152,7 @@ function prefixBetterAuthOpenApi<SchemaType>(schema: SchemaType) {
   const prefixedPaths: typeof paths = Object.create(null)
 
   for (const [path, methods] of Object.entries(paths)) {
+    if (!servesAuthRoute(path)) continue
     const key = path.startsWith('/v1/auth') ? path : `/v1/auth${path}`
     prefixedPaths[key] = methods
 
@@ -212,6 +224,7 @@ function buildApp<R>(
   const telemetry = registerProcessTelemetry(telemetryInput ?? getProcessTelemetry('kitman-api'))
   const requestTelemetry = new WeakMap<Request, RequestTelemetry>()
   const requestTiming = new WeakMap<Request, RequestTiming>()
+  const clientOf = clientAddress(config.clientAddressHeader)
   const appContext = Context.add(context, BetterAuthService, { auth })
   // SAFETY: Effect logging only depends on default/context references carried by appContext.
   const runLog = Effect.runSyncWith(appContext as Context.Context<never>)
@@ -379,7 +392,8 @@ function buildApp<R>(
         ? new Elysia()
         : new Elysia()
             .onAfterHandle(({ response }) => withResolvableDefinitions(response))
-            .use(openapi({ documentation }))
+            // The document alone: the plugin's page about it runs a script from a CDN on the API's origin.
+            .use(openapi({ documentation, provider: null }))
     )
     .use(effectPlugin(appContext))
     .use(compressionPlugin)
@@ -409,8 +423,8 @@ function buildApp<R>(
           'request.id': safeRequestId,
           status_class: statusClass(status),
           error_type: error instanceof Error ? error.name : 'unknown',
-          // A server error is otherwise invisible after the fact; the log redacts what the message carries.
-          ...(status >= 500 && error instanceof Error ? { error_message: error.message } : undefined)
+          // A server error is otherwise invisible after the fact.
+          ...(status >= 500 ? { error_message: loggedFailure(error) } : undefined)
         },
         requestState?.span
       )
@@ -424,7 +438,7 @@ function buildApp<R>(
               operation,
               status,
               error_type: error instanceof Error ? error.name : 'unknown',
-              ...(error instanceof Error ? { error_message: error.message } : undefined)
+              error_message: loggedFailure(error)
             })
           )
         )
@@ -536,6 +550,7 @@ function buildApp<R>(
     })
     .use(
       createAuthPageRoutes({
+        cliOauthClientId: config.cliOauthClientId,
         signInProviders: [
           ...(config.githubClientId && config.githubClientSecret ? (['github'] as const) : []),
           ...(config.gitlabClientId && config.gitlabClientSecret ? (['gitlab'] as const) : [])
@@ -557,8 +572,12 @@ function buildApp<R>(
         detail: { hide: true }
       }
     )
-    .all('/v1/auth', ({ request }) => auth.handler(request), { detail: { hide: true } })
-    .all('/v1/auth/*', ({ request }) => auth.handler(request), { detail: { hide: true } })
+    .all('/v1/auth', ({ request, server }) => auth.handler(withClientAddress(request, clientOf(request, server))), {
+      detail: { hide: true }
+    })
+    .all('/v1/auth/*', ({ request, server }) => auth.handler(withClientAddress(request, clientOf(request, server))), {
+      detail: { hide: true }
+    })
     .ws('/v1/live', liveWebSocketHandlers)
     .ws('/v1/runners/rpc', runnerWebSocketHandlers)
     .get('/.well-known/agent-configuration', ({ request }) =>
@@ -574,9 +593,10 @@ function buildApp<R>(
           })
         )
         .use(ProviderWebhookRoutes)
+        .use(LocalAssetRoutes)
         .use(StepAttemptRoutes)
-        .use(PairingPublicRoutes)
-        .use(FeedbackIntakeRoutes)
+        .use(createPairingPublicRoutes(clientOf))
+        .use(createFeedbackIntakeRoutes(clientOf))
         .get(
           '/pairing/install.sh',
           ({ set }) => {
@@ -586,14 +606,9 @@ function buildApp<R>(
           },
           { detail: { hide: true } }
         )
-        .use(createRunnerReleaseRoutes(config.betterAuthUrl, config.runnerBinariesDir))
+        .use(createRunnerReleaseRoutes(config.betterAuthUrl, config.runnerBinariesDir, clientOf))
     )
     .group('/v1', app =>
-      app
-        .use(actorPlugin(run, config.cliOauthClientId))
-        .use(LocalAssetRoutes)
-        .use(KitmanApiRoutes)
-        .use(A2aRoutes)
-        .use(createHostedMcpRoutes())
+      app.use(actorPlugin(run, config)).use(KitmanApiRoutes).use(A2aRoutes).use(createHostedMcpRoutes())
     )
 }

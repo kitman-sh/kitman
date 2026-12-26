@@ -4,6 +4,7 @@ import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
 import { changedFilesInCheckout, matchesAnyPath, selectChangedChecks } from './changed-checks'
+import { settleCheckout } from './checkout-git'
 import { runCommand } from './command'
 
 describe('matchesAnyPath', () => {
@@ -75,6 +76,7 @@ describe('changedFilesInCheckout', () => {
         })
 
       yield* git('init', '-b', 'main')
+      yield* settleCheckout(repo)
       yield* fs.writeFileString(path.join(repo, 'a.ts'), 'export const a = 1\n')
       yield* git('add', '.')
       yield* git('commit', '-m', 'init')

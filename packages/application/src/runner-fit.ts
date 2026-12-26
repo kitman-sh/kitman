@@ -173,6 +173,15 @@ export const onlineRunnersOf = (
 
         const granted = () => new Set(grants.flatMap(grant => (grant.runnerId === runner.id ? [grant.teamId] : [])))
 
+        // A personal Runner serves, of the Teams its owner can read, those its ownership names.
+        const ownTeams = (teams: 'every' | ReadonlySet<string>) =>
+          personalOwnerUserId === undefined
+            ? Effect.succeed(teams)
+            : Effect.map(
+                readBy(personalOwnerUserId),
+                read => new Set([...read].filter(teamId => teams === 'every' || teams.has(teamId)))
+              )
+
         const reach: Reach =
           runner.workspaceId !== input.workspaceId
             ? {
@@ -183,7 +192,7 @@ export const onlineRunnersOf = (
             : ownership.kind === 'team'
               ? { teams: new Set([ownership.teamId]), teamless: 'none', ownRunsOnly: false }
               : {
-                  teams: ownership.teamAccess === 'all' ? 'every' : granted(),
+                  teams: yield* ownTeams(ownership.teamAccess === 'all' ? 'every' : granted()),
                   teamless: ownership.kind === 'personal' ? 'own' : ownership.teamAccess === 'all' ? 'any' : 'none',
                   ownRunsOnly: false
                 }
@@ -374,7 +383,8 @@ const verificationCapabilities = (verification: VerificationNeeds): readonly Run
     ['profile', profile || command || deploy || measure],
     ['isolate', verification.resourceClass === 'exclusive' && verification.namedDeploy === null],
     ['deployBesideSlots', verification.namedDeploy !== null],
-    ['deployFromRelease', verification.namedDeploy !== null]
+    ['deployFromRelease', verification.namedDeploy !== null],
+    ['deploySecrets', verification.namedDeploy !== null]
   ]
 
   return needed.flatMap(([capability, needs]) => (needs ? [capability] : []))

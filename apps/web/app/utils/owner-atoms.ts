@@ -1,3 +1,4 @@
+import type { SecretDeployTarget } from '@kitman/core'
 import * as Reactivity from 'effect/reactivity/Reactivity'
 import { kitmanRuntime, withApi } from './kitman-atoms'
 import { decisionsKey, memoriesKey } from './knowledge'
@@ -16,6 +17,7 @@ export type OwnerMove =
       readonly workspaceId: string
       readonly name: string
       readonly from: string
+      readonly deployTarget?: SecretDeployTarget
       readonly team: string | null
     }
 
@@ -55,7 +57,10 @@ export const ownerMoveAtom = kitmanRuntime.fn((move: OwnerMove) =>
       case 'decision':
         return api.moveDecision(move.workspaceId, move.id, change)
       case 'secret':
-        return api.moveSecret(move.workspaceId, move.name, change, move.from ? { teamId: move.from } : {})
+        return api.moveSecret(move.workspaceId, move.name, change, {
+          ...(move.from ? { teamId: move.from } : undefined),
+          ...(move.deployTarget === undefined ? undefined : { deployTarget: move.deployTarget })
+        })
     }
   }).pipe(Reactivity.mutation(changed(move)))
 )

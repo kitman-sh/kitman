@@ -145,6 +145,18 @@ export function gitlabTokenPageUrl(host: string) {
 }
 
 /**
+ * GitHub's new classic token page, with Kitman's name and scopes filled in: a fine-grained token cannot read checks, and
+ * `workflow` lets a Run push a change to a workflow file.
+ */
+export function githubTokenPageUrl(host: string) {
+  const url = new URL(`https://${host}/settings/tokens/new`)
+  url.searchParams.set('description', 'Kitman')
+  url.searchParams.set('scopes', 'repo,workflow')
+
+  return url.toString()
+}
+
+/**
  * Where a person makes the token they enter for one GitLab project: its access tokens page, or the fine-grained token
  * page of their own account where GitLab makes those.
  */

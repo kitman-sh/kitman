@@ -8,6 +8,8 @@ import { linkKeepingRouteTeam } from '~/utils/route-team'
 
 const props = defineProps<{ workspaceId: string; teamId: string }>()
 
+const route = useRoute()
+
 const apiBaseUrl = useKitmanApiBaseUrl()
 
 const catalog = useQuery<ProgramAgentList>({
@@ -41,7 +43,7 @@ const marks = computed(() => agentMarks(items.value.map(item => item.id)))
         <h2 class="kitman-resource-title">{{ item.id }}</h2>
         <div class="kitman-resource-facts"><span v-if="item.extends" class="kitman-resource-fact">Extends <strong>{{ item.extends }}</strong></span><span class="kitman-resource-fact">Harness <strong>{{ item.harness ?? 'Default' }}</strong></span><span class="kitman-resource-fact">Model <strong>{{ item.model ?? 'Default' }}</strong></span></div>
       </div>
-      <div class="kitman-resource-actions"><UButton icon="i-lucide-arrow-right" label="Open Agent" color="primary" variant="soft" :to="linkKeepingRouteTeam(agentPath(item.id), $route.query)" /></div>
+      <div class="kitman-resource-actions"><UButton icon="i-lucide-arrow-right" label="Open Agent" color="primary" variant="soft" :to="linkKeepingRouteTeam(agentPath(item.id), route.query)" /></div>
     </article>
   </div>
 </template>

@@ -39,6 +39,9 @@ const commit = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u
 
 const forges = { github: 'https://github.com', gitlab: 'https://gitlab.com' } as const
 
+/** Whether an entry names a git tag, which can be moved to other files. */
+export const isMovable = (source: ExtendsEntry) => source.kind === 'git' && !commit.test(source.ref)
+
 const segmentsOf = (path: string) => path.split('/').filter(segment => segment !== '')
 
 const isSafeSegment = (segment: string) => segment !== '.' && segment !== '..'

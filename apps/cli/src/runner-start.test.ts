@@ -11,6 +11,10 @@ import {
   runnerSliceName,
   type StepScopes
 } from '@kitman/agent-runtime'
+import { engineRunningHere } from '@kitman/agent-runtime/check-engine.test-support'
+import { runCommand } from '@kitman/agent-runtime/command'
+import { EnvironmentImage, GiB } from '@kitman/agent-runtime/environment/engine'
+import { EnvironmentImageRelease } from '@kitman/agent-runtime/environment/environment-image'
 import {
   HerdrCore,
   HerdrCoreIncompatible,
@@ -92,6 +96,8 @@ import {
 const apiUrl = 'https://api.kitman.test'
 
 const at = '2026-10-25T00:00:00.000Z'
+
+const environmentImage = EnvironmentImage.make(`registry.test/environment@sha256:${'0'.repeat(64)}`)
 
 const personalRunner = {
   id: 'runner-1',
@@ -2526,6 +2532,111 @@ describe('a Runner whose access to KVM changes while it runs', () => {
     )
 })
 
+describe('a Runner whose checks run in vm', () => {
+  it.live(
+    'deletes what it left before, runs checks in an Environment, and gives a Verification whose Environment ends back unrun',
+    () =>
+      cliTest(home =>
+        Effect.gen(function* () {
+          const origin = `${home}/origin`
+          yield* makeDir(origin)
+
+          const git = (...args: readonly string[]) =>
+            runCommand('git', ['-C', origin, '-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', ...args])
+
+          yield* git('init', '--quiet', '--initial-branch', 'main')
+          yield* git('commit', '--quiet', '--allow-empty', '-m', 'main')
+
+          const lose = yield* Deferred.make<string>()
+
+          const here = yield* engineRunningHere({
+            before: ({ name, environment }) =>
+              name === 'lost' ? Effect.andThen(Deferred.succeed(lose, environment), Effect.never) : Effect.void
+          })
+
+          yield* Effect.forkChild(Effect.flatMap(Deferred.await(lose), here.memory.kill))
+
+          const left = yield* here.engine.create({
+            runnerId: 'runner-1',
+            work: { kind: 'check', runId: 'run-0', workUnitId: 'unit-0', repoBindingId: 'repo-0' },
+            image: environmentImage,
+            cpus: 1,
+            memory: GiB.make(1)
+          })
+
+          const kitman = fakeKitman(withSettings(() => ({ checkSandbox: 'vm' })))
+          yield* storeRunnerCredential
+          const rpc = yield* fakeRunnerRpc(undefined)
+          const completed = yield* Deferred.make<Parameters<RunnerRpcClient['complete']>[0]>()
+          const released = yield* Deferred.make<Parameters<RunnerRpcClient['release']>[0]>()
+
+          const checked = (id: string, command: string) => {
+            const unit = verification(id, 'compute-1')
+
+            return {
+              ...unit,
+              repoBinding: { ...unit.repoBinding, repositoryUrl: origin },
+              checks: [{ name: id, command }]
+            }
+          }
+
+          const queued = [checked('kept', 'printf "$KITMAN_CHECK_SANDBOX"'), checked('lost', 'true')]
+
+          const open: (typeof OpenRunnerRpc)['Service'] = () =>
+            Effect.map(rpc.open(), client => ({
+              ...client,
+              claim: ({ capacitySlot }) =>
+                Effect.suspend(() => {
+                  const workUnit = capacitySlot === 'compute-1' ? queued.shift() : undefined
+
+                  return workUnit === undefined ? Effect.never : Effect.succeed({ workUnit })
+                }),
+              holdConstraints: () => Effect.succeed({ added: [] }),
+              knownEvidence: () => Effect.succeed([]),
+              resolveChecks: ({ lease }) =>
+                Effect.succeed({
+                  checks:
+                    lease.workUnitId === 'kept'
+                      ? checked('kept', 'printf "$KITMAN_CHECK_SANDBOX"').checks
+                      : checked('lost', 'true').checks
+                }),
+              createRunFile: () =>
+                Effect.fail(new RunnerRpcError({ code: 'refused', message: 'no files', status: 409 })),
+              complete: completion => Effect.asVoid(Deferred.succeed(completed, completion)),
+              release: input => Effect.asVoid(Deferred.succeed(released, input))
+            }))
+
+          const runner = yield* Effect.forkChild(
+            start(kitman.fetch, open).pipe(
+              onCore(makeFakeHerdrCore()),
+              Effect.provideService(RunnerHostPressureReader, idleHost),
+              Effect.provideService(OpenRunnerEngine, () => Effect.succeed(here.engine)),
+              Effect.provideService(EnvironmentImageRelease, environmentImage),
+              Effect.provideService(
+                RunnerKvmDevice,
+                Effect.succeed({ open: Effect.succeed<KvmAccess>({ kind: 'open' }) })
+              )
+            )
+          )
+
+          expect(yield* Deferred.await(completed)).toMatchObject({
+            workUnitId: 'kept',
+            outcome: { evidence: { head: { checks: [{ name: 'kept', status: 'passed', outputTail: 'vm' }] } } }
+          })
+          expect(yield* Deferred.await(released)).toMatchObject({
+            workUnitId: 'lost',
+            crashed: { reason: expect.stringContaining('lost their Environment') }
+          })
+          expect(here.removed).toContain(left.id)
+          expect(yield* here.engine.list({})).toEqual([])
+
+          yield* Fiber.interrupt(runner)
+        })
+      ),
+    60_000
+  )
+})
+
 describe('a Runner set to vm that cannot run it', () => {
   const noKvm = Effect.provideService(
     RunnerKvmDevice,
@@ -3395,7 +3506,8 @@ describe('kitman runner start for a Runner with the role deploy', () => {
               deploy: true,
               command: true,
               deployBesideSlots: true,
-              deployFromRelease: true
+              deployFromRelease: true,
+              deploySecrets: true
             }
           })
       })

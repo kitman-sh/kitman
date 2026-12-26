@@ -1,8 +1,8 @@
 import * as RuntimeType from '@kitman/core/runtime-type'
 
 const fallbackThemeColors = {
-  light: '#f7fafb',
-  dark: '#151827'
+  light: '#eafbf4',
+  dark: '#10182b'
 } as const
 
 type ThemeMode = 'light' | 'dark'

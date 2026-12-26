@@ -240,7 +240,10 @@ export type RenderedNotification = Pick<Notification, 'title' | 'body' | 'link'>
 const failedWord = (cause: string | undefined) =>
   cause === 'expired' ? 'expired' : cause === 'canceled' ? 'canceled' : 'failed'
 
-/** The `cause` a `review_ready` shows when a Run waits on a person's approval of a ChangeRequest's head. */
+/**
+ * The `cause` a `review_ready` shows when a Run waits on a person's approval of a ChangeRequest's head, and a
+ * Runner's `no_runner` when a deploy to it waits on one of its deploy files.
+ */
 export const awaitingApproval = 'approval'
 
 /** The `cause` a `review_ready` shows when a Run ended with work left and its Task's ChangeRequest still open. */
@@ -341,7 +344,7 @@ export const renderNotification = (notification: {
       // Its recipient may not read the Run.
       if (subject.kind === 'runner')
         return {
-          title: 'A deploy is waiting for a Runner',
+          title: `A deploy is waiting for ${payload.cause === awaitingApproval ? 'approval' : 'a Runner'}`,
           body: payload.reason ?? 'No eligible Runner is online.',
           link: runnerLink
         }

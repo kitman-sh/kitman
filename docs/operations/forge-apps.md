@@ -9,13 +9,31 @@ switches on a part of onboarding:
 | GitHub App               | **Connect GitHub** for GitHub.com                               |
 | GitLab OAuth application | **Continue with GitLab** and, on GitLab.com, **Connect GitLab** |
 
+One of the two OAuth applications is enough: somebody has to be able to sign in.
 The web hides each option whose application is not configured. Without the
-GitHub App or the GitLab OAuth application, people connect a forge through
-the token path under **Settings → Repository connections**, as in the
-[enterprise forge runbook](../runbooks/enterprise-forges.md).
+GitHub App or the GitLab OAuth application, people connect a forge, GitHub.com
+and GitLab.com included, **With an access token**, during onboarding or under
+**Settings → Forges**.
+
+| Address                  | GitHub.com                                                                                  | GitLab.com                                |
+| ------------------------ | ------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| `localhost`, or private  | An access token. A GitHub App connects too, but its Events can't arrive                     | The OAuth application, or an access token |
+| Reachable from the forge | The GitHub App: its token is for the repositories chosen, and its Events arrive on a webhook | The OAuth application                     |
+
+Where no Event can arrive, Kitman reads each open ChangeRequest of a GitHub or
+GitLab connection again every 15 minutes. A merge made there shows then, one
+made through Kitman at once. No Loop starts on an Event.
+
+A GitHub.com access token must be a classic one with the `repo` and `workflow`
+scopes, which **Create the token on GitHub** fills in: fine-grained tokens can't
+call GitHub's Checks API. It can't publish checks, which takes a GitHub App. It
+reaches every repository its owner does, and a Runner gets it as it is to fetch
+and push, so an account of its own narrows it.
 
 Below, `<api>` is the API's public URL (`BETTER_AUTH_URL`) and `<web>` the web's
-(`KITMAN_WEB_URL`). Each group of settings must be set together; the API refuses
+(`KITMAN_WEB_URL`), with its path when the app is not at the root, such as
+`https://kitman.example.com/app`. When `<web>` changes, change the `<web>`
+addresses below at GitHub and GitLab too. Each group of settings must be set together; the API refuses
 to start with only some of a group. A private key pasted into a one-line
 environment value may write its newlines as `\n`.
 

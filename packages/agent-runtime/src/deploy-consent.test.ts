@@ -110,6 +110,16 @@ describe('deployRefusal on a deploy Runner', () => {
     )
   })
 
+  test("counts the target's Secrets of a deploy by tag against the names its machine accepts", () => {
+    const work: WorkUnit = {
+      ...withoutCommand,
+      deploy: { tag: 'v2', runsScript: true, deploySecrets: { NPM_TOKEN: 'x' } }
+    }
+
+    expect(onDeployRunner(work)).toContain('not with NPM_TOKEN set')
+    expect(allowing(work, 'NPM_TOKEN')).toBeUndefined()
+  })
+
   test('names the variables with the command that accepts a deploy for the first time', () => {
     expect(deployRefusal(deploySetting({ secrets: ['NPM_TOKEN'] }), { deploysOnly: true, accepted: [] })).toContain(
       'production --allow NPM_TOKEN`'
@@ -119,7 +129,12 @@ describe('deployRefusal on a deploy Runner', () => {
   test.each(['SHELLOPTS', 'PS4', 'HOME', 'MAKEFLAGS', 'LD_PRELOAD', 'npm_token', 'NPM_TOKEN_2'])(
     'refuses %s, however it is set, unless its machine accepts exactly that name',
     name => {
-      const ways = [{ env: { [name]: 'x' } }, { secrets: [name] }, { secretValues: { [name]: 'x' } }]
+      const ways = [
+        { env: { [name]: 'x' } },
+        { secrets: [name] },
+        { secretValues: { [name]: 'x' } },
+        { deploySecrets: { [name]: 'x' } }
+      ]
 
       for (const way of ways) {
         expect(allowing(deploySetting(way), 'NPM_TOKEN')).toContain(`not with ${name} set`)

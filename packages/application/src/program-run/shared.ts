@@ -35,7 +35,14 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
-import { attachedWork, leaseHolderServes, resolvesRevisions, takesAnyWork, unpausedRun } from '../runner-eligibility'
+import {
+  attachedWork,
+  leaseHolderServes,
+  resolvesRevisions,
+  takesAnyWork,
+  teamReadableBy,
+  unpausedRun
+} from '../runner-eligibility'
 import { runsBesideSlots } from '../named-deploys'
 import { KitmanDb, type KitmanDbValue } from '../db'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
@@ -45,6 +52,7 @@ import type { Transaction } from '../program-journal'
 import { ObjectStorage } from '../object-storage'
 import { SecretStore } from '../secret.store'
 import { ConfirmedFeedbackFiler } from '../confirmed-feedback-filer'
+import { DeployFileReader } from '../deploy-file-reader'
 import { MissionGate, Notifications, TaskCommands, TaskProgress } from '@kitman/tasks/application'
 
 /** A journal write's authority: the orchestration Work Unit and the lease it holds. */
@@ -63,6 +71,7 @@ export const storeContext = Effect.gen(function* () {
   const secretStore = Option.getOrUndefined(yield* Effect.serviceOption(SecretStore))
   const objects = Option.getOrUndefined(yield* Effect.serviceOption(ObjectStorage))
   const feedbackFiler = Option.getOrUndefined(yield* Effect.serviceOption(ConfirmedFeedbackFiler))
+  const deployFiles = Option.getOrUndefined(yield* Effect.serviceOption(DeployFileReader))
 
   /** Strips the Run's Secret values from what is about to be stored. */
   const redactorFor = (runId: string) =>
@@ -90,7 +99,8 @@ export const storeContext = Effect.gen(function* () {
     cutRedactorFor,
     storedFailureSummary,
     objects,
-    feedbackFiler
+    feedbackFiler,
+    deployFiles
   }
 })
 
@@ -760,6 +770,7 @@ export const reachedWorkUnit = (
 ) => {
   const own = and(
     eq(workUnits.workspaceId, input.workspaceId),
+    input.personalOwnerUserId === undefined ? undefined : teamReadableBy(workUnits.teamId, input.personalOwnerUserId),
     teamless ? reaches(tx, workUnits.teamId, workUnits.runId, input) : inTeams(tx, workUnits.teamId, input)
   )
 

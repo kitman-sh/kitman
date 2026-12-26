@@ -39,6 +39,7 @@ const appWith = (store: Partial<SecretStoreValue>, workspaceRole: string) =>
         SecretStore.of({
           set: () => Effect.fail(new TestFailure({ message: 'not used' })),
           remove: () => Effect.fail(new TestFailure({ message: 'not used' })),
+          deliverToDeploy: () => Effect.fail(new TestFailure({ message: 'not used' })),
           list: () => Effect.fail(new TestFailure({ message: 'not used' })),
           rewrapAll: Effect.fail(new TestFailure({ message: 'not used' })),
           deliver: () => Effect.fail(new TestFailure({ message: 'not used' })),
@@ -211,6 +212,49 @@ describe('Secret routes', () => {
       expect(calls).toEqual([
         ['list', { workspaceId: 'ws_1', teamId: 'team-1' }],
         ['remove', 'team-1', 'GRAFANA_TOKEN']
+      ])
+    })
+  )
+
+  it.effect("sets and deletes a Deploy Target's Secret, and refuses half a target or hosts with one", () =>
+    Effect.gen(function* () {
+      const calls: unknown[] = []
+      const deployTarget = { repoBindingId: 'repo-1', target: 'npm' }
+
+      const app = yield* appWith(
+        {
+          set: input => Effect.sync(() => (calls.push(['set', input.deployTarget]), { ...summary, deployTarget })),
+          remove: input => Effect.sync(() => void calls.push(['remove', input.deployTarget]))
+        },
+        'admin'
+      )
+
+      const put = (body: { readonly hosts?: readonly string[] }) =>
+        Effect.promise(() =>
+          app.handle(
+            new Request('http://localhost/v1/workspaces/ws_1/secrets/NPM_TOKEN', {
+              method: 'PUT',
+              headers: { 'content-type': 'application/json' },
+              body: encodeJsonStringSync({ value: 'npm_secret', deployTarget, ...body })
+            })
+          )
+        )
+
+      const remove = (query: string) =>
+        Effect.promise(() =>
+          app.handle(
+            new Request(`http://localhost/v1/workspaces/ws_1/secrets/NPM_TOKEN?${query}`, { method: 'DELETE' })
+          )
+        )
+
+      expect((yield* put({})).status).toBe(200)
+      expect((yield* put({ hosts: ['registry.npmjs.org'] })).status).toBe(400)
+      expect((yield* remove('repoBindingId=repo-1&deployTarget=npm')).status).toBe(200)
+      expect((yield* remove('deployTarget=npm')).status).toBe(400)
+      expect((yield* remove('repoBindingId=repo-1')).status).toBe(400)
+      expect(calls).toEqual([
+        ['set', deployTarget],
+        ['remove', deployTarget]
       ])
     })
   )

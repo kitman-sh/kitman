@@ -211,6 +211,7 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | Outcome | Kind | Carries |
 | --- | --- | --- |
 | `Ran` | result | `status`, `detail` |
+| `Refused` | result | `reason` |
 | `Reported` | result | `status` |
 
 ### `record`

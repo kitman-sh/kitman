@@ -8,7 +8,12 @@ import { readValue, readView } from '~/utils/kitman-atoms'
 import { deployTargetsAtom, deployTargetsChangeAtom } from '~/utils/settings-atoms'
 
 /** A repository's ordered Deploy Targets, and any other a Deploy named, each with what it runs. */
-const props = defineProps<{ readonly workspaceId: string; readonly repoBindings: readonly RepoBinding[] }>()
+const props = defineProps<{
+  readonly workspaceId: string
+  readonly repoBindings: readonly RepoBinding[]
+  /** Whether the person is a Workspace owner or admin, who alone change the list. */
+  readonly canChange: boolean
+}>()
 
 const registry = injectRegistry()
 
@@ -47,7 +52,13 @@ const draftError = computed(() => {
 const { run, pending, failure } = useAtomAction(deployTargetsChangeAtom)
 
 // A change saves the whole list, so it must start from the latest one.
-const locked = computed(() => pending.value || view.value.state !== 'ready' || view.value.refreshing)
+const locked = computed(
+  () => !props.canChange || pending.value || view.value.state !== 'ready' || view.value.refreshing
+)
+
+const waitReason = computed(() =>
+  props.canChange ? 'Wait until the Deploy Targets are saved and read again' : 'Only a Workspace owner or admin changes this list'
+)
 
 const save = (targets: readonly string[]) =>
   run({ workspaceId: props.workspaceId, repoBindingId: repoBindingId.value, targets })
@@ -78,6 +89,7 @@ function move(target: string, by: -1 | 1) {
           Where a repository's Releases go, such as staging then production, in the order they reach them. A deploy to a
           target this list leaves out still works.
         </p>
+        <p v-if="!canChange">Only a Workspace owner or admin changes this list.</p>
       </div>
     </div>
     <p v-if="repoBindings.length === 0" class="text-sm text-muted">Bind a repository to list its Deploy Targets.</p>
@@ -124,7 +136,7 @@ function move(target: string, by: -1 | 1) {
                 variant="ghost"
                 :aria-label="`Move ${state.target} earlier`"
                 :disabled="locked || index === 0"
-                :title="index === 0 ? 'It is first already' : locked ? 'Wait until the Deploy Targets are saved and read again' : undefined"
+                :title="index === 0 ? 'It is first already' : locked ? waitReason : undefined"
                 @click="move(state.target, -1)"
               />
               <UButton
@@ -134,7 +146,7 @@ function move(target: string, by: -1 | 1) {
                 variant="ghost"
                 :aria-label="`Move ${state.target} later`"
                 :disabled="locked || index === read.order.length - 1"
-                :title="index === read.order.length - 1 ? 'It is last already' : locked ? 'Wait until the Deploy Targets are saved and read again' : undefined"
+                :title="index === read.order.length - 1 ? 'It is last already' : locked ? waitReason : undefined"
                 @click="move(state.target, 1)"
               />
               <UButton
@@ -144,7 +156,7 @@ function move(target: string, by: -1 | 1) {
                 variant="ghost"
                 :aria-label="`Unlist ${state.target}`"
                 :disabled="locked"
-                :title="locked ? 'Wait until the Deploy Targets are saved and read again' : undefined"
+                :title="locked ? waitReason : undefined"
                 @click="unlist(state.target)"
               />
             </div>
@@ -156,17 +168,17 @@ function move(target: string, by: -1 | 1) {
               variant="ghost"
               :aria-label="`List ${state.target}`"
               :disabled="locked"
-              :title="locked ? 'Wait until the Deploy Targets are saved and read again' : undefined"
+              :title="locked ? waitReason : undefined"
               @click="list(state.target)"
             />
           </li>
           <li v-if="read.targets.length === 0" class="text-sm text-muted">None yet.</li>
         </ul>
-        <form class="mt-4 flex flex-wrap items-end gap-2" @submit.prevent="add">
+        <form v-if="canChange" class="mt-4 flex flex-wrap items-end gap-2" @submit.prevent="add">
           <UFormField label="Target" :error="draftError">
             <UInput v-model="draft" placeholder="staging" aria-label="Deploy Target to list" :maxlength="100" />
           </UFormField>
-          <UButton type="submit" label="Add" variant="soft" :loading="pending" :disabled="locked || !added || draftError !== undefined" :title="locked ? 'Wait until the Deploy Targets are saved and read again' : !added ? 'Name the Deploy Target first' : draftError" />
+          <UButton type="submit" label="Add" variant="soft" :loading="pending" :disabled="locked || !added || draftError !== undefined" :title="locked ? waitReason : !added ? 'Name the Deploy Target first' : draftError" />
         </form>
       </template>
       <UAlert v-if="failure" class="mt-3" color="error" variant="soft" title="Not saved" :description="failure" role="alert" />

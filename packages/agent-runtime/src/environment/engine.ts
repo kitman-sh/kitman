@@ -70,6 +70,8 @@ export type EnvironmentSpec = {
   readonly cpus: number
   readonly memory: GiB
   readonly mounts?: readonly EnvironmentMount[]
+  /** The names it may connect to, `*.` and a domain for that domain's subdomains; none by default. */
+  readonly hosts?: readonly string[]
   /** Added to the image's environment, for every command. */
   readonly env?: Readonly<Record<string, string>>
 }
@@ -180,7 +182,7 @@ export type EngineError = EngineUnavailable | EngineRefused | EnvironmentLost
 
 /** Runs a Runner's Environments. Every operation is safe to repeat, and waits out a restart of the Engine. */
 export type EngineValue = {
-  /** Makes an Environment that has yet to start. It reaches no network. */
+  /** Makes an Environment that has yet to start. It reaches no network but its `hosts`. */
   readonly create: (spec: EnvironmentSpec) => Effect.Effect<Environment, EngineUnavailable | EngineRefused>
   /** Boots an Environment and returns once it is ready for work: for Kitman's own image, once its Docker answers. */
   readonly start: (environment: string) => Effect.Effect<void, EngineError>

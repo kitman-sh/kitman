@@ -161,7 +161,7 @@ const reply = (entryId: string) => {
             }}<template v-if="describeCause(item.entry.cause)">, <NuxtLink
               v-if="causeRunPath(item.entry.cause, changeActor(item.entry))"
               :to="causeRunPath(item.entry.cause, changeActor(item.entry))"
-              class="text-primary underline underline-offset-2"
+              class="text-link underline underline-offset-2"
             >{{ describeCause(item.entry.cause) }}</NuxtLink><template v-else>{{ describeCause(item.entry.cause) }}</template></template>
             · <CommonTimestamp :at="item.at" />
           </p>
@@ -178,7 +178,7 @@ const reply = (entryId: string) => {
               <NuxtLink
                 v-if="noteRunLink(item.entry.metadata, authorOf(item.entry))"
                 :to="noteRunLink(item.entry.metadata, authorOf(item.entry))?.to"
-                class="text-sm text-primary hover:underline"
+                class="text-sm text-link hover:underline"
               >
                 {{ noteRunLink(item.entry.metadata, authorOf(item.entry))?.label }}
               </NuxtLink>

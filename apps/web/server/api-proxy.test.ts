@@ -32,7 +32,51 @@ const gzippingApi = Effect.gen(function* () {
   )
 }).pipe(Effect.provide(Compression.layer))
 
+/** An API that answers with the headers it was sent. */
+const echoingApi = Effect.acquireRelease(
+  Effect.callback<Server>(resume => {
+    const server = createServer((request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify(request.headers))
+    })
+
+    server.listen(0, '127.0.0.1', () => resume(Effect.succeed(server)))
+  }),
+  server => Effect.callback<undefined>(resume => void server.close(() => resume(Effect.undefined)))
+)
+
 describe('the /v1 API proxy', () => {
+  it.effect("sends the page's origin with its cookie, without which the API takes no write", () =>
+    Effect.gen(function* () {
+      const address = (yield* echoingApi).address()
+      const port = RuntimeType.isObject(address) ? address.port : 0
+
+      vi.stubGlobal('defineEventHandler', <Handler>(handler: Handler) => handler)
+      vi.stubGlobal('useRuntimeConfig', () => ({ kitmanApiProxyTarget: `http://127.0.0.1:${port}` }))
+      vi.stubGlobal('getRouterParam', () => 'tasks')
+
+      const { default: handler } = yield* Effect.promise(() => import('./routes/v1/[...path]'))
+
+      const response = yield* Effect.promise(() =>
+        // SAFETY: the handler reads only `event.node.req`, and the router param and runtime config stubbed above.
+        handler({
+          node: {
+            req: {
+              url: '/v1/tasks',
+              method: 'GET',
+              rawHeaders: ['Origin', 'http://localhost:3010', 'Cookie', 'session=abc', 'Host', 'localhost:3010']
+            }
+          }
+        } as never)
+      )
+
+      expect(yield* Effect.promise(() => response.json())).toMatchObject({
+        origin: 'http://localhost:3010',
+        cookie: 'session=abc'
+      })
+    }).pipe(Effect.scoped)
+  )
+
   it.effect('sends on the body fetch decoded without the encoding the API gave it', () =>
     Effect.gen(function* () {
       const server = yield* gzippingApi

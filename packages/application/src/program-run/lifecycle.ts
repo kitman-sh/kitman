@@ -40,7 +40,7 @@ import { buildEndedIn } from '../catalog-measures'
 import { deployFinishedIn, releaseFinishedIn } from '../release-events'
 import { readyAfterRunIn } from '../change-request-ready-after'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
-import { notifySettled, resolveRun } from '../notifications'
+import { notifySettled, resolveDeployApprovalWait, resolveRun } from '../notifications'
 import { resolveAskedApproval, waitedChangeRequest } from '../event-waits'
 import { declaredNetwork, runManifest } from '../loop-catalog'
 import { resolveDeferred, settleChild, type Transaction } from '../program-journal'
@@ -814,7 +814,8 @@ const stopLaunchesIn = (
 
     const { run } = yield* requireRunLease(tx, lease)
     const now = yield* currentDate
-    const canceled = [...attempts, ...verifications].map(row => row.id)
+    const verificationIds = verifications.map(row => row.id)
+    const canceled = [...attempts.map(row => row.id), ...verificationIds]
 
     if (attempts.length > 0)
       yield* tx
@@ -831,12 +832,7 @@ const stopLaunchesIn = (
       yield* tx
         .update(runVerifications)
         .set({ status: 'canceled', failureSummary: reason, completedAt: now, updatedAt: now })
-        .where(
-          inArray(
-            runVerifications.id,
-            verifications.map(row => row.id)
-          )
-        )
+        .where(inArray(runVerifications.id, verificationIds))
 
     yield* Effect.forEach(attempts, attempt => failPendingSteers(tx, attempt.id), { discard: true })
 
@@ -871,15 +867,14 @@ const stopLaunchesIn = (
         and(
           eq(questions.runId, run.id),
           eq(questions.status, 'open'),
-          attempts.length === 0
-            ? inArray(questions.deferredName, deferredNames)
-            : or(
-                inArray(questions.deferredName, deferredNames),
-                inArray(
-                  questions.stepAttemptId,
-                  attempts.map(row => row.id)
-                )
-              )
+          or(
+            inArray(questions.deferredName, deferredNames),
+            inArray(
+              questions.stepAttemptId,
+              attempts.map(row => row.id)
+            ),
+            inArray(questions.approvesDeployId, verificationIds)
+          )
         )
       )
       .returning({ waitId: questions.waitId })
@@ -887,6 +882,7 @@ const stopLaunchesIn = (
     yield* Effect.forEach(withdrawn, question => resolveRun(run.id, ['question_waiting'], question.waitId), {
       discard: true
     })
+    yield* Effect.forEach(verificationIds, resolveDeployApprovalWait, { discard: true })
     yield* dropClaimWaitsIn(tx, run, deferredNames)
     yield* tx
       .delete(runConversations)

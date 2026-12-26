@@ -64,7 +64,7 @@ import { ChangeRequestServiceLive } from './services/change-request.service'
 import { ChangeRequestProviderServiceLive } from './services/change-request-provider.service'
 import { GithubAppServiceLive } from './services/github-app.service'
 import { GitlabOAuthServiceLive } from './services/gitlab-oauth.service'
-import { ForgeWritesLive, ReleaseHistoriesLive } from './services/forge-writes.service'
+import { DeployFileReaderLive, ForgeWritesLive, ReleaseHistoriesLive } from './services/forge-writes.service'
 import { MarketplaceCatalogLive, MarketplaceServiceLive } from './services/marketplace.service'
 import { RepositoryReadinessServiceLive } from './services/repository-readiness.service'
 import { CredentialEncryptionServiceLive } from './services/credential-encryption.service'
@@ -392,7 +392,8 @@ const ProgramRunStoreAppLive = ProgramRunStoreLive.pipe(
       SecretStoreAppLive,
       TasksAppLive,
       ObjectStorageAppLive,
-      ConfirmedFeedbackFilerAppLive
+      ConfirmedFeedbackFilerAppLive,
+      DeployFileReaderLive.pipe(Layer.provide(Layer.mergeAll(InfraLive, ForgeConnectionServiceAppLive)))
     )
   )
 )

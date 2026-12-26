@@ -27,9 +27,10 @@
   flex: 1 1 auto;
   min-width: 0;
   overflow-wrap: anywhere;
-  font-size: 1.375rem;
-  font-weight: 700;
-  line-height: 1.25;
+  font-size: 1.625rem;
+  font-weight: 800;
+  letter-spacing: -0.015em;
+  line-height: 1.2;
   color: var(--kitman-ink);
 }
 
@@ -44,6 +45,57 @@
   flex: 0 0 auto;
   flex-wrap: wrap;
   gap: 0.5rem;
+}
+
+.kitman-run-about {
+  display: flex;
+  gap: 1.5rem;
+  align-items: flex-end;
+  justify-content: space-between;
+}
+
+.kitman-run-dog,
+.kitman-run-trick {
+  display: none;
+}
+
+@media (min-width: 48rem) {
+  .kitman-run-about:has(.kitman-run-dog) .kitman-run-facts {
+    padding-bottom: 0.25rem;
+  }
+
+  /* It sits on the edge of the panel below. */
+  .kitman-run-dog {
+    display: block;
+    flex: none;
+    width: 6rem;
+    margin: 0 2rem calc(-1.25rem - 2px) 0;
+  }
+
+  .kitman-run-trick {
+    position: relative;
+    display: block;
+    flex: none;
+    width: 9.5rem;
+    height: 4.75rem;
+    overflow: hidden;
+    border-radius: var(--kitman-radius-surface);
+    background: var(--mint);
+    box-shadow: inset 0 -0.5rem 0 var(--ground);
+    color: var(--ink);
+  }
+
+  .kitman-run-trick > .dog {
+    position: absolute;
+    bottom: 0.375rem;
+    left: calc(50% - 2.75rem);
+    width: 5.25rem;
+  }
+
+  .kitman-run-trick > .scene {
+    height: 10.5rem;
+    zoom: 0.4375;
+  }
 }
 
 .kitman-run-facts {
@@ -86,8 +138,7 @@
   gap: 0.75rem 1rem;
   align-items: flex-start;
   padding: 0.875rem 1rem;
-  border: 1px solid color-mix(in oklch, var(--kitman-status) 30%, transparent);
-  border-radius: 0.75rem;
+  border-radius: var(--kitman-radius-surface);
   background: var(--kitman-status-soft);
   color: var(--kitman-ink);
   font-size: 0.875rem;
@@ -228,16 +279,16 @@
   max-width: 100%;
   min-height: 3.25rem;
   padding: 0.5rem 0.625rem;
-  border: 1px solid var(--kitman-border);
+  border: 2px solid transparent;
   border-radius: 1.625rem;
-  background: var(--kitman-surface);
+  background: var(--kitman-card);
   color: var(--kitman-ink);
   text-align: left;
   cursor: pointer;
 }
 
 .kitman-run-node-button:hover {
-  border-color: color-mix(in oklch, var(--kitman-status, var(--kitman-ink-muted)) 60%, var(--kitman-border));
+  border-color: color-mix(in oklab, var(--kitman-status, var(--kitman-ink-muted)) 60%, var(--kitman-border));
 }
 
 .kitman-run-node-button > .kitman-status-glyph {
@@ -289,17 +340,17 @@
 
 .kitman-run-node.kitman-status-live .kitman-run-node-button,
 .kitman-run-node.kitman-status-failed .kitman-run-node-button {
-  border-color: color-mix(in oklch, var(--kitman-status) 60%, var(--kitman-border));
+  border-color: color-mix(in oklab, var(--kitman-status) 60%, var(--kitman-border));
 }
 
 .kitman-run-node.kitman-status-needs-you .kitman-run-node-button {
-  border-color: color-mix(in oklch, var(--kitman-status) 55%, transparent);
+  border-color: color-mix(in oklab, var(--kitman-status) 55%, transparent);
   background: var(--kitman-status-soft);
 }
 
 .kitman-run-node.kitman-status-blocked-partial .kitman-run-node-button {
   border-style: dashed;
-  border-color: color-mix(in oklch, var(--kitman-status) 60%, var(--kitman-border));
+  border-color: color-mix(in oklab, var(--kitman-status) 60%, var(--kitman-border));
 }
 
 .kitman-run-node-activity .kitman-run-node-button {
@@ -383,9 +434,9 @@
   align-items: center;
   min-width: 0;
   padding: 0.375rem 0.625rem;
-  border: 1px solid var(--kitman-border);
-  border-radius: 0.75rem;
-  background: var(--kitman-surface);
+  border: 2px solid transparent;
+  border-radius: var(--kitman-radius-control);
+  background: var(--kitman-card);
   color: var(--kitman-ink);
   text-align: left;
 }
@@ -395,7 +446,7 @@ button.kitman-run-outline-item {
 }
 
 button.kitman-run-outline-item:hover {
-  border-color: color-mix(in oklch, var(--kitman-status, var(--kitman-ink-muted)) 60%, var(--kitman-border));
+  border-color: color-mix(in oklab, var(--kitman-status, var(--kitman-ink-muted)) 60%, var(--kitman-border));
 }
 
 .kitman-run-outline-item > .kitman-status-glyph {
@@ -425,11 +476,11 @@ button.kitman-run-outline-item:hover {
 
 .kitman-run-outline-node.kitman-status-live > .kitman-run-outline-row > .kitman-run-outline-item,
 .kitman-run-outline-node.kitman-status-failed > .kitman-run-outline-row > .kitman-run-outline-item {
-  border-color: color-mix(in oklch, var(--kitman-status) 60%, var(--kitman-border));
+  border-color: color-mix(in oklab, var(--kitman-status) 60%, var(--kitman-border));
 }
 
 .kitman-run-outline-node.kitman-status-needs-you > .kitman-run-outline-row > .kitman-run-outline-item {
-  border-color: color-mix(in oklch, var(--kitman-status) 55%, transparent);
+  border-color: color-mix(in oklab, var(--kitman-status) 55%, transparent);
   background: var(--kitman-status-soft);
 }
 
@@ -448,7 +499,13 @@ button.kitman-run-outline-item:hover {
   border-color: var(--kitman-ink-muted);
 }
 
+/* Not taken: quieter, and still readable at any depth. */
 .kitman-run-outline-faint {
+  --kitman-ink: var(--kitman-ink-faint);
+  --kitman-ink-muted: var(--kitman-ink-faint);
+}
+
+.kitman-run-outline-faint .kitman-run-outline-item > .kitman-status-glyph {
   opacity: 0.55;
 }
 
@@ -508,8 +565,7 @@ button.kitman-run-outline-item:hover {
   max-width: 100%;
   margin-top: 0.5rem;
   padding: 0.625rem;
-  border: 1px solid var(--kitman-border);
-  border-radius: 0.75rem;
+  border-radius: var(--kitman-radius-surface);
   background: var(--kitman-muted);
 }
 
@@ -650,9 +706,8 @@ button.kitman-run-outline-item:hover {
 }
 
 .kitman-step-section {
-  border: 1px solid var(--kitman-border);
-  border-radius: 0.625rem;
-  background: var(--kitman-surface);
+  border-radius: var(--kitman-radius-surface);
+  background: var(--kitman-card);
 }
 
 .kitman-step-section-toggle {
@@ -751,8 +806,7 @@ button.kitman-run-outline-item:hover {
   margin-top: 0.25rem;
   padding: 0.625rem;
   overflow: auto;
-  border: 1px solid var(--kitman-border);
-  border-radius: 0.5rem;
+  border-radius: var(--kitman-radius-surface);
   background: var(--kitman-muted);
   font-family: var(--font-mono);
   font-size: 0.75rem;
@@ -822,7 +876,7 @@ button.kitman-run-outline-item:hover {
 }
 
 .kitman-transcript-log:focus-visible {
-  outline: 2px solid var(--kitman-primary);
+  outline: 3px solid var(--kitman-focus);
   outline-offset: 2px;
 }
 
@@ -1173,11 +1227,9 @@ button.kitman-run-outline-item:hover {
 
 .kitman-runs {
   width: 100%;
-  border: 1px solid var(--kitman-border);
   border-radius: 0.75rem;
   border-collapse: separate;
   border-spacing: 0;
-  background: var(--kitman-surface);
 }
 
 .kitman-runs th {
@@ -1378,10 +1430,9 @@ button.kitman-run-outline-item:hover {
   display: grid;
   gap: 0.5rem;
   padding: 0.875rem;
-  border: 1px solid var(--kitman-border);
-  border-radius: 0.75rem;
-  background: var(--kitman-surface);
+  border-radius: var(--kitman-radius-surface);
   font-size: 0.875rem;
+  background: var(--kitman-card);
 }
 
 .kitman-loop-side h2 {
@@ -1496,11 +1547,10 @@ button.kitman-run-outline-item:hover {
   display: grid;
   gap: 0.625rem;
   padding: 1rem;
-  border: 1px solid var(--kitman-border);
   border-radius: var(--kitman-radius-surface);
-  background: var(--kitman-surface);
   font-size: 0.875rem;
   color: var(--kitman-ink);
+  background: var(--kitman-card);
 }
 
 .kitman-review-card h2 {
@@ -1604,9 +1654,8 @@ button.kitman-run-outline-item:hover {
 
 .kitman-diff-list ul {
   display: grid;
-  border: 1px solid var(--kitman-border);
   border-radius: var(--kitman-radius-surface);
-  background: var(--kitman-surface);
+  background: var(--kitman-card);
 }
 
 .kitman-diff-list button {
@@ -1847,7 +1896,7 @@ button.kitman-run-outline-item:hover {
 }
 
 .kitman-prompt a {
-  color: var(--kitman-primary);
+  color: var(--kitman-link);
   text-decoration: underline;
 }
 
@@ -1896,9 +1945,8 @@ button.kitman-run-outline-item:hover {
   display: grid;
   gap: 0.5rem;
   padding: 0.75rem;
-  border: 1px solid var(--kitman-border);
-  border-radius: var(--kitman-radius-control);
-  background: var(--kitman-surface);
+  border-radius: var(--kitman-radius-surface);
+  background: var(--kitman-card);
 }
 
 .kitman-split-proposal-entry-heading {
@@ -1951,9 +1999,9 @@ button.kitman-run-outline-item:hover {
   width: 100%;
   min-height: 2.75rem;
   padding: 0.75rem;
-  border: 1px solid var(--kitman-border);
-  border-radius: var(--kitman-radius-control);
-  background: var(--kitman-surface);
+  border: 2px solid transparent;
+  border-radius: 1rem;
+  background: var(--kitman-card);
   color: var(--kitman-ink);
   text-align: left;
   cursor: pointer;
@@ -1968,7 +2016,7 @@ button.kitman-run-outline-item:hover {
 
 .kitman-question-option[aria-checked='true'] {
   border-color: var(--kitman-primary);
-  background: var(--kitman-primary-soft);
+  background: var(--kitman-elevated);
   box-shadow: inset 0 0 0 1px var(--kitman-primary);
 }
 
@@ -2005,7 +2053,7 @@ button.kitman-run-outline-item:hover {
 }
 
 .kitman-question-option-reason {
-  color: var(--kitman-primary);
+  color: var(--kitman-link);
 }
 
 .kitman-question-suggestion {
@@ -2037,7 +2085,7 @@ button.kitman-run-outline-item:hover {
 }
 
 .kitman-question-hint {
-  color: var(--kitman-ink-faint);
+  color: var(--kitman-ink-muted);
   font-size: 0.75rem;
 }
 
@@ -2151,4 +2199,35 @@ button.kitman-run-outline-item:hover {
   color: var(--kitman-ink-muted);
   font-size: 0.8125rem;
   white-space: pre-wrap;
+}
+
+.kitman-review-banner {
+  position: relative;
+}
+
+/* Merged: it hops once, and wags. */
+.kitman-review-dog {
+  position: absolute;
+  right: 1.5rem;
+  bottom: calc(100% - 2px);
+  width: 5rem;
+  animation: kitman-hop 620ms var(--bounce) 2;
+}
+
+@keyframes kitman-hop {
+  50% {
+    transform: translateY(-0.875rem) rotate(-6deg);
+  }
+}
+
+/* On the asking panel, each answer is a white card. */
+:is(.kitman-run-banner, .kitman-task-run-current, .kitman-inbox-action) .kitman-question-option {
+  background: var(--kitman-elevated);
+}
+
+/* No room above the banner on a phone. */
+@media (max-width: 47.999rem) {
+  .kitman-review-dog {
+    display: none;
+  }
 }

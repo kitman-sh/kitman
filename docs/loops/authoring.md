@@ -579,7 +579,7 @@ To publish a Kit to npm, add `kitman kit build` to `prepack` in its `package.jso
 
 The upgrade to Kits carried each Kit over as an install; one with no person on record acts for nobody, so its setup reaches Runs but its Loops start only once someone Adds it again. A Kit authored in Kitman is gone: Kits change only at their source. Its Memory and Decisions stay, under its slug, so a `defineKit` project named after that slug picks them up once deployed or published.
 
-`kitman init --kit [dir]` starts one: a `package.json` depending on `@kitman-sh/sdk` and `@kitman-sh/cli` at the running CLI's version, `kitman.config.ts`, an example Loop that defines two Steps, with a check and a test that scripts one of them, a `.gitlab-ci.yml` that plans on merge requests and deploys the default branch through a Deploy Binding, and a README that says to run `kitman deploy bind`. CI runs `bunx kitman`, the CLI the lockfile pins.
+`kitman init --kit [dir]` starts one: a `package.json` depending on `@kitman-sh/sdk` and `@kitman-sh/cli` at the running CLI's version, `kitman.config.ts`, an example Loop that defines two Steps, with a check and a test that scripts one of them, a `.gitlab-ci.yml` that plans on merge requests and deploys the default branch through a Deploy Binding, and a README that says to run `kitman deploy bind`. CI runs `bun run kitman`, the CLI the lockfile pins.
 
 A Kit depends on `@kitman-sh/sdk`, Effect and any npm library it likes; the build bundles all of it. An Agent declaration replaces only the fields it names, except its instructions, which merge by `## ` heading: a section it names replaces the parent's section of that heading, a new heading is appended, and its text before the first heading replaces the parent's. One that names a harness and no model drops the model it would inherit, so the Harness's default applies, as a fallback with no model does. One that extends its own id extends the Agent below its layer, so a Team can change the Workspace's `reviewer` harness for itself: `{ extends: 'reviewer', harness: 'claude' }` runs reviews on Claude Code's default model. An agent Step runs with the Agent its role resolves to: its harness, model and effort, and its instructions before the Step's prompt.
 
@@ -870,7 +870,7 @@ A Release is attributed to every Mission each of these names: its ReleaseScope, 
 - **Over `verify`.** `verify` runs every check of the repository, or those it names, with no arguments, and its result is evidence bound to the tree: a check that already passed at that tree is not run again, and a failure is compared with the baseline. Use `verify` to learn whether a revision is good. Use `command` to do something at a revision, with arguments, where you read the exit code and output yourself and nothing is reused.
 - **Over an agent.** An agent Step that runs a script costs an agent session, and its result is what the agent read back. Use `command` when the work is a known command line. Use an agent when the work needs judgement: what to run, or what to make of the output.
 
-A command is the `commands` entry of its name in the `kitman.config.ts` at the head of the Run's base branch, which the Runner evaluates; a file that does not evaluate fails the Step with its error. Without that file it is the repository's conventional task of a reserved name (`setup`, `start`, `after-merge` or `deploy`) in mise, a justfile, a Makefile or `package.json` scripts. `after-merge` and `deploy` come only from a task that takes the arguments Kitman appends: a mise task, a script or a just recipe that declares parameters, never a Makefile target. A ChangeRequest that changes a command takes effect only once merged, since the base branch's file is read, and Kitman holds no commands of its own. A `deploy` to a Deploy Target that names Runners is read [at its released tag](#the-script-of-a-released-tag) instead. `verify` never runs a command, and `command` never runs a check: a name the repository declares only as a check is `missing`. A `.kitman/deploy` script runs only when `commands.deploy` names it, so the [Deploy Loop](#deploy) is `missing` on a repository that declares no `deploy` and has no conventional `deploy` task.
+A command is the `commands` entry of its name in the `kitman.config.ts` at the head of the Run's base branch, which the Runner evaluates; a file that does not evaluate fails the Step with its error. Without that file it is the repository's conventional task of a reserved name (`setup`, `start`, `after-merge` or `deploy`) in mise, a justfile, a Makefile or `package.json` scripts. `after-merge` and `deploy` come only from a task that takes the arguments Kitman appends: a mise task, a script or a just recipe that declares parameters, never a Makefile target. A ChangeRequest that changes a command takes effect only once merged, since the base branch's file is read, and Kitman holds no commands of its own. A `deploy` to a Deploy Target that names Runners is read [at its released tag](#the-script-of-a-released-tag) instead. `verify` never runs a command, and `command` never runs a check: a name the repository declares only as a check is `missing`. A `deploy` command may also list `files`, whose changes [a person approves](#approving-changed-deploy-files). A `.kitman/deploy` script runs only when `commands.deploy` names it, so the [Deploy Loop](#deploy) is `missing` on a repository that declares no `deploy` and has no conventional `deploy` task.
 
 What it does:
 
@@ -1759,6 +1759,31 @@ A deploy to a Deploy Target that names Runners, with `runDeploy` or a `command` 
 - **What it does not change.** A `command` Step's `deploy` pushes nothing to the Run's branch.
 
 A refused deploy runs nothing and fails its Step with `StepFailed` and the code `DeployRefused`. The Deploy Loop records it as a `failed` Deploy and ends `deploy_failed`. A Deploy records the tag that supplied its script as `scriptTag`.
+
+### Approving changed deploy files
+
+A person approves how a Deploy Target that names Runners deploys, and each change to it, before the deploy starts and gets the target's Secrets. When such a deploy starts, Kitman reads the git hashes of its deploy files from the forge, at the tag that supplies the script, and compares them with those last approved for that target:
+
+- `.kitman/deploy` beside the `kitman.config.ts` that applies, and in the `directory` the `deploy` command runs in, whether or not the config names it.
+- `kitman.config.ts`, with every file of the repository it extends or imports. A pinned npm package or commit it extends is covered by the pin.
+- What `commands.deploy.files` lists, from the config's directory, up to 100 paths. A directory counts as everything in it.
+
+```ts
+export default defineRepository({
+  commands: { deploy: { command: '.kitman/deploy', files: ['charts/app', 'Dockerfile'] } }
+})
+```
+
+List what decides what the deploy does: files the script runs or reads. Kitman cannot tell that one is missing from the list.
+
+- **When it asks.** A file that differs, was added or was dropped, the target's first deploy, or a file whose hash Kitman cannot read opens a human-only Question on the Run. It names the changed files, with links to both versions. No agent, default or full-auto answer settles it. Only a Workspace owner or admin can answer it, as only they name a target's Runners. When none of them can see the Run, as in a private Team, Kitman tells them that a deploy waits, without naming the Run, and tells the person the Run is for, as only a member can add one of them.
+- **Approving** starts the deploy and keeps the hashes, with who approved, for that target alone. The next deploy with the same files asks nothing. If another deploy's files were approved while this one waited, it is asked about again.
+- **Refusing** runs nothing and fails the Step with `StepFailed` and the code `DeployNotApproved`. A deploy that lost its Runner and waits to start again ends the same way, and what it ran before that stays. The Deploy Loop ends `not_deployed` and records no Deploy.
+- **What asks every time**, because no hash says what it is: a repository with no `kitman.config.ts`, or one that, with what it extends, does not evaluate within a second; a config that extends a git tag; a `deploy` command that may come from an extended package or another repository, until the repository declares its own; a listed path that is a symbolic link, a submodule or outside the repository; a directory the forge lists only in part; and a forge that does not answer.
+
+A symbolic link inside a listed directory counts as the link, not as what it leads to, so list that too.
+
+`kitman secret set <name> --deploy-target <target>` sets a Secret for a target of the current repository, or of `--repository <owner/name>`. Its deploys get it as a value in the `deploy` command's environment, without the Loop declaring it, on a Runner whose machine accepts it with `--allow`. No Loop program, agent Step, check, other command or other target's deploy gets it. Its value is not one of the deploy files: replacing it asks nobody, so only a Workspace owner or admin may set, move or delete it.
 
 ## Land
 

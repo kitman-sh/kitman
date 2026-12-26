@@ -64,7 +64,7 @@ type RunNotice =
   | 'drift_unresolved'
 
 /** Those of `userIds` who may read the Run, as the Inbox shows its Notifications to them alone. */
-const readersOf = (tx: Transaction, runId: string, userIds: readonly string[]) =>
+export const readersOf = (tx: Transaction, runId: string, userIds: readonly string[]) =>
   Effect.map(
     Effect.forEach(userIds, userId =>
       Effect.map(
@@ -97,8 +97,9 @@ export const notify = (
     /** The one person a Question, or the rating of one, is addressed to, told in place of the Delivery Owner and the Task's assignee. */
     readonly addressee?: string
     /**
-     * The people a `no_runner` concerns in place of the Delivery Owner, and a Runner the Run waits for. Its Task goes
-     * unnamed; those who may not read the Run are told about the Runner instead, without naming the Run.
+     * The people a `no_runner` concerns in place of the Delivery Owner, and a Runner the Run waits for, or to use once
+     * `shown` says it is `awaitingApproval`. Its Task goes unnamed; those who may not read the Run are told about the
+     * Runner instead, without naming the Run.
      */
     readonly waitsFor?: { readonly runnerId: string; readonly recipients: readonly string[] }
     /** Why a Mission's PM passed the Question on, or which Runners the Run waits for. */
@@ -185,7 +186,10 @@ export const notify = (
         workspaceId: run.workspaceId,
         subject: { kind: 'runner', id: runnerId },
         cause: input.cause,
-        payload: input.reason === undefined ? {} : { reason: input.reason },
+        payload: {
+          ...(input.shown === awaitingApproval ? { cause: awaitingApproval } : undefined),
+          ...(input.reason === undefined ? undefined : { reason: input.reason })
+        },
         kind: input.kind,
         recipients: recipients.map(userId => UserId.make(userId)).filter(userId => !readers.includes(userId))
       })
@@ -211,6 +215,11 @@ const deployWaitPrefix = 'deploy:'
 /** The `cause` of the `no_runner` that says deploy `verificationId` waits. */
 export const deployWaitCause = (verificationId: string) => `${deployWaitPrefix}${verificationId}`
 
+const deployApprovalPrefix = 'deploy-approval:'
+
+/** The `cause` of the `no_runner` that says deploy `verificationId` waits for an approval its recipient cannot see. */
+export const deployApprovalCause = (verificationId: string) => `${deployApprovalPrefix}${verificationId}`
+
 const resolveRunnerWait = (cause: string) =>
   Effect.flatMap(Notifications, notifications =>
     notifications.resolve({ subject: { kind: 'runner' }, kinds: ['no_runner'], cause })
@@ -223,6 +232,10 @@ export const resolveDeployWait = (runId: string, verificationId: string) => {
   return Effect.andThen(resolveRun(runId, ['no_runner'], cause), resolveRunnerWait(cause))
 }
 
+/** Resolves what those who may not read its Run were told about deploy `verificationId` waiting for approval. */
+export const resolveDeployApprovalWait = (verificationId: string) =>
+  resolveRunnerWait(deployApprovalCause(verificationId))
+
 /** Resolves what those who may not read the settled Run were told about its deploys waiting. */
 const resolveRunnerWaits = (tx: Transaction, runId: string) =>
   Effect.gen(function* () {
@@ -234,12 +247,16 @@ const resolveRunnerWaits = (tx: Transaction, runId: string) =>
           eq(notificationRecords.subjectKind, 'runner'),
           eq(notificationRecords.kind, 'no_runner'),
           isNull(notificationRecords.resolvedAt),
-          inArray(
-            notificationRecords.cause,
-            tx
-              .select({ cause: sql<string>`${deployWaitPrefix}::text || ${runVerifications.id}` })
-              .from(runVerifications)
-              .where(eq(runVerifications.runId, runId))
+          or(
+            ...[deployWaitPrefix, deployApprovalPrefix].map(prefix =>
+              inArray(
+                notificationRecords.cause,
+                tx
+                  .select({ cause: sql<string>`${prefix}::text || ${runVerifications.id}` })
+                  .from(runVerifications)
+                  .where(eq(runVerifications.runId, runId))
+              )
+            )
           )
         )
       )

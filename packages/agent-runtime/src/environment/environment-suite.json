@@ -22,6 +22,7 @@
     "says that a command the VM took down with it was killed, once the Environment starts again",
     "passes the check of a machine for VMs",
     "boots Kitman's own image, built here, with Docker, Git LFS and mise ready for a normal user",
+    "brings a checkout into an Environment as its `.git` and a checkout inside, whole and with a clean `git status`",
     "reaches a listed name through Egress from Kitman's own image and its containers, and no other",
     "reaches a host behind a test certificate from a step of each Docker build command, once the Dockerfile asks for it",
     "leaves neither certificate nor reference in the layers or history of an image from each Docker build command",
@@ -52,6 +53,11 @@
     "keeps a herdr-core terminal in an Environment through a restart of the machine's herdr-core, to attach to and type into again",
     "keeps a herdr-core terminal in an Environment through a restart of the Engine, to attach to and type into again",
     "keeps a herdr-core terminal in an Environment through a pause of its VM, to attach to and type into again",
+    "runs a Verification's checks in an Environment of their own with the evidence srt gives them, and measures its setup and each check",
+    "gives a check in an Environment the tools only version files name and a clean checkout, and nothing of this machine's home directory",
+    "runs a Verification's next check after one that removes its files, on dependencies its Bun install left unlinked",
+    "leaves no Environment after a Verification that is cancelled, or whose check times out",
+    "runs a Verification's next check after one that ends the Environment's Docker",
     "answers from a VM started from saved state in under 5 s"
   ]
 }

@@ -13,6 +13,10 @@ type LocalAssetRouteContext = {
 
 const parseLocalAssetRouteContext = createPublicRouteContextParser<LocalAssetRouteContext>()
 
+/**
+ * The addresses `makeLocalObjectStorage` hands out. As with a bucket's, the address is the permission: it is random, for
+ * one object and method, and soon ends. The CLI and the Runner send nothing else with it, so nobody has to be signed in.
+ */
 export const LocalAssetRoutes = new Elysia({ tags: ['Local Assets'] })
   .put(
     '/_local-assets/:token',
@@ -59,6 +63,8 @@ export const LocalAssetRoutes = new Elysia({ tags: ['Local Assets'] })
       )
     },
     {
+      // The built API otherwise reads a text, JSON or form file first and leaves its stream locked.
+      parse: 'none',
       params: standard(Schema.Struct({ token: Schema.String })),
       response: { 204: standardResponse(Schema.Void) }
     }

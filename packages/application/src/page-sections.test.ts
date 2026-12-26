@@ -145,6 +145,33 @@ describe('readPageSections', () => {
     })
   )
 
+  it.effect('holds none of the text between two tags', () =>
+    Effect.gen(function* () {
+      const chunk = bytes('A'.repeat(64 * 1024))
+      const chunks = 160
+      const empty = liveHeap()
+      let held = 0
+
+      const page = yield* readPageSections(
+        Stream.make(bytes('<section id="a"><p>')).pipe(
+          Stream.concat(Stream.fromIterable(Array.from({ length: chunks }, () => chunk))),
+          Stream.concat(
+            Stream.fromEffect(
+              Effect.sync(() => {
+                held = liveHeap() - empty
+
+                return bytes('</p><i data-changed></i></section>')
+              })
+            )
+          )
+        )
+      )
+
+      expect(page).toEqual({ ids: ['a'], changed: ['a'] })
+      expect(held).toBeLessThan((chunks * chunk.byteLength) / 2)
+    })
+  )
+
   it.effect('holds only the reference under way of a page full of long ones', () =>
     Effect.gen(function* () {
       // Ends inside a reference, as every slice of the page then does.
@@ -196,6 +223,19 @@ describe('readPageSections', () => {
 
       expect(page).toEqual({ ids: ['a'], changed: ['a'] })
       expect(held).toBeLessThan((again * value.length) / 4)
+    })
+  )
+
+  it.effect('moves a formatting element with a long value again and again without reading it again', () =>
+    Effect.gen(function* () {
+      const misnested = `y${'<div>'.repeat(480)}${'</b>'.repeat(60)}${'</div>'.repeat(480)}`
+
+      // Minutes when each move sorts and joins the value again, and a moment when it does not.
+      const page = yield* read(
+        `<section id="a"><i><i><i><b data-changed x="${'x'.repeat(4 * 1024 * 1024)}">${misnested.repeat(40)}</section>`
+      )
+
+      expect(page).toEqual({ ids: ['a'], changed: ['a'] })
     })
   )
 

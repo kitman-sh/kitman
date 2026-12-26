@@ -89,7 +89,8 @@ import type {
   RunnerUpdateDrainReport,
   RunnerVmWork,
   ResourceClaimList,
-  SentFeedback
+  SentFeedback,
+  SecretSummary
 } from '@kitman/core'
 import {
   DefaultReleaseChannel,
@@ -265,6 +266,7 @@ import {
   readReply,
   valueLines
 } from './question-prompt'
+import { printableText, terminalText } from './terminal-text'
 import {
   foreignRunnerServiceFile,
   initCommand,
@@ -279,7 +281,7 @@ import {
 } from './init'
 import { machineEngineCommand, machineRunnerCommand } from './machine-runners'
 import { hostCauseOfReason } from '@kitman/agent-runtime/host-cause-reasons'
-import { openMeasuredEngine, OpenRunnerEngine, runnerEngineFix } from './runner-engine'
+import { openMeasuredEngine, OpenRunnerEngine, runnerEngineFix, runnerEnvironments } from './runner-engine'
 import { sizeRows } from './runner-sizes'
 import type { KvmDevice } from '@kitman/agent-runtime/kvm-host'
 import type { VerificationQueueAccess } from '@kitman/agent-runtime/local-verification-queue'
@@ -419,6 +421,7 @@ type CommandFlags = {
   hosts?: string[]
   owner?: string
   repositoryUrl?: string
+  deployTarget?: string
   defaultBranch?: string
   expectedBranch?: string
   expectedCommitSha?: string
@@ -767,6 +770,13 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
       if (arg === '--username') flags.username = value
       else if (arg === '--path-prefix') flags.pathPrefix = value
       else flags.repository = value
+    } else if (group === 'secret' && (arg === '--deploy-target' || arg === '--repository')) {
+      const value = args[++index]
+
+      if (!value || value.startsWith('--')) throw new Error(`${arg} requires a value`)
+
+      if (arg === '--deploy-target') flags.deployTarget = value
+      else flags.repository = value
     } else if (group === 'repo' && action === 'token' && arg === '--purpose') {
       const value = args[++index]
       const purpose = RepoTokenPurposes.find(known => known === value)
@@ -1105,7 +1115,7 @@ const readStdin = Stdio.Stdio.pipe(
 export function promptLine(prompt: string) {
   return Effect.gen(function* () {
     const terminal = yield* Terminal.Terminal
-    yield* terminal.display(prompt)
+    yield* terminal.display(printableText(prompt))
 
     return yield* terminal.readLine
   })
@@ -1134,9 +1144,34 @@ function login(args: readonly string[]) {
   })
 }
 
+/** Fails when `apiUrl` is the hosted Kitman and a page of its host answers for it, as it does everyone until it opens. */
+export const requireOpenApi = (apiUrl: string) =>
+  Effect.gen(function* () {
+    if (apiUrl !== DefaultApiUrl) return
+
+    const unreachable = (cause: unknown) => new CliError({ message: String(cause) })
+
+    const closed = yield* send(HttpClientRequest.get(`${apiUrl}/v1/health`), unreachable).pipe(
+      Effect.map(
+        ({ headers, status }) => status < 500 && !(headers['content-type'] ?? '').includes('application/json')
+      ),
+      Effect.timeout('30 seconds'),
+      // What cannot be reached says so itself when it is asked for more.
+      Effect.orElseSucceed(() => false)
+    )
+
+    if (closed)
+      return yield* new CliError({
+        message:
+          "The hosted Kitman isn't open yet. Run your own (https://kitman.sh/docs/start/first-fetch), and name its API: --api-url http://localhost:3002"
+      })
+  })
+
 /** Logs in through the browser and stores the session for `apiUrl`. */
 export function browserSession(apiUrl: string) {
   return Effect.gen(function* () {
+    yield* requireOpenApi(apiUrl)
+
     const token = yield* browserLogin({
       apiUrl,
       clientId: ClientId,
@@ -3471,6 +3506,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       runnerSlicePlacement,
       makeRunnerContainers,
       makeVmHost,
+      removeLeftCheckEnvironments,
       vmSupport,
       withVm,
       probeDocker,
@@ -3665,6 +3701,8 @@ function startCanonicalHerdrRunnerCommand(input: {
       engineFix: runnerEngineFix(input.runnerId)
     })
 
+    const environments = runnerEngine === undefined ? undefined : yield* runnerEnvironments(input.runnerId)
+
     const vmTested = usesVm(settings) && runnerEngine !== undefined && vmProblemAtStart === undefined
 
     /** What this host runs `work` in, with `vm` as `configured` uses it. */
@@ -3673,6 +3711,7 @@ function startCanonicalHerdrRunnerCommand(input: {
         host,
         vmSupport({
           work: vmWorkOf(configured),
+          imageMissing: environments?.imageMissing,
           kvm:
             vmProblem !== undefined
               ? 'broken'
@@ -3830,6 +3869,8 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     if (unready !== undefined) return yield* stopOn(unready)
 
+    if (runnerEngine !== undefined) yield* removeLeftCheckEnvironments(runnerEngine, input.runnerId)
+
     const teamId = input.teamId
 
     const repoBinding =
@@ -3896,9 +3937,9 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     const hostNow = (work: RunnerVmWork) => hostFor(work, live.settings, live.vmProblem)
 
-    /** Where the checks it starts now run. */
-    const checksNow = () => {
-      const { backends, unavailable } = hostNow('checks')
+    /** Where the checks it starts now run, and with `withoutVm` those that cannot run in it. */
+    const checksNow = (withoutVm = false) => {
+      const { backends, unavailable } = withoutVm ? host : hostNow('checks')
 
       return appliedCheckSandbox({
         settings: live.settings,
@@ -4452,12 +4493,13 @@ function startCanonicalHerdrRunnerCommand(input: {
                   : { backend: host.backends.includes('srt') ? ('srt' as const) : undefined })
               }
 
+          /** Where commands, measures and what else does not run in `vm` run, as do checks without it. */
           const checkSandbox = (projectPlatform: ProjectPlatform | undefined) => {
             if (deploysOnly) return undefined
 
             if (alwaysInSrt(projectPlatform)) return { runner: runnerState, backend: 'srt' as const }
 
-            const { sandbox: checks } = checksNow()
+            const { sandbox: checks } = checksNow(true)
 
             // With no backend a check is refused, rather than run where its settings do not say.
             if (checks === 'vm') return { runner: runnerState, backend: undefined }
@@ -4466,6 +4508,9 @@ function startCanonicalHerdrRunnerCommand(input: {
               return checks === 'srt' && host.backends.includes('srt')
                 ? { runner: runnerState, backend: 'srt' as const }
                 : sharedSandbox
+
+            // Its owner chose a sandbox it cannot start, which is not leave to run checks on the host.
+            if (checks === 'docker' && docker === undefined) return { runner: runnerState, backend: undefined }
 
             const personalChecks = personalCheckBackend(checks, docker !== undefined)
 
@@ -4651,6 +4696,10 @@ function startCanonicalHerdrRunnerCommand(input: {
                       launched,
                       revokedSecrets: heartbeatOf(work).pipe(Effect.map(state => state.revokedSecrets ?? [])),
                       ...(work.projectPlatform === undefined ? undefined : { projectPlatform: work.projectPlatform }),
+                      checkHosts: [
+                        ...(work.repoBinding === undefined ? [] : [work.repoBinding.host]),
+                        ...(work.hosts ?? [])
+                      ],
                       // An Agent that requires docker was offered only because this Runner advertises it, or runs in srt.
                       sandbox: {
                         backend: sandboxOf(work),
@@ -4741,9 +4790,23 @@ function startCanonicalHerdrRunnerCommand(input: {
             const sandboxFor = (projectPlatform: ProjectPlatform | undefined) => {
               const sandbox = checkSandbox(projectPlatform)
 
-              return sandbox === undefined
-                ? undefined
-                : { ...sandbox, apiUrl: input.apiUrl, hosts: live.settings.checkHosts }
+              const reach = { apiUrl: input.apiUrl, hosts: live.settings.checkHosts }
+              const otherwise = sandbox === undefined ? undefined : { ...sandbox, ...reach }
+
+              return deploysOnly ||
+                alwaysInSrt(projectPlatform) ||
+                checksNow().sandbox !== 'vm' ||
+                runnerEngine === undefined ||
+                environments === undefined
+                ? otherwise
+                : {
+                    backend: 'vm' as const,
+                    ...reach,
+                    engine: runnerEngine,
+                    files: environments.files,
+                    runnerId: input.runnerId,
+                    otherwise
+                  }
             }
 
             const execution = verificationExecutor({
@@ -4952,13 +5015,19 @@ function startCanonicalHerdrRunnerCommand(input: {
               case 'verification':
                 return runVerification(work).pipe(
                   Effect.provideContext(platform),
-                  // A stalled check is the Runner's failure: given back, the verification is offered again.
-                  Effect.catchTag('CheckStalled', stalled =>
-                    Effect.andThen(
-                      Effect.logError('runner_check_stalled', stalled.message),
-                      Effect.succeed(deferredStalledVerification(stalled))
-                    )
-                  ),
+                  // Both are the Runner's failure: given back, the verification is offered again.
+                  Effect.catchTags({
+                    CheckStalled: stalled =>
+                      Effect.andThen(
+                        Effect.logError('runner_check_stalled', stalled.message),
+                        Effect.succeed(deferredStalledVerification(stalled))
+                      ),
+                    CheckEnvironmentLost: ({ message }) =>
+                      Effect.andThen(
+                        Effect.logError('runner_check_environment_lost', message),
+                        Effect.succeed({ status: 'deferred' as const, crashed: { reason: message.slice(0, 500) } })
+                      )
+                  }),
                   failedWhenUnrun('verification'),
                   onHost
                 )
@@ -6383,11 +6452,6 @@ const stepTokenLines = (step: RunShow['steps'][number]) =>
       ? ['  Tokens: none reported']
       : []
 
-/** Shows a control character in stored text as its escape, so it cannot move the cursor or hide other lines. */
-export const terminalText = (text: string) =>
-  // oxlint-disable-next-line no-control-regex -- matching control characters is the point.
-  text.replace(/[\u0000-\u001f\u007f-\u009f]/gu, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`)
-
 const reportedTokenWords = (tokens: TokenUsage | TokenTotal | undefined) =>
   tokens === undefined ? 'none reported' : tokenWords(tokens)
 
@@ -7293,6 +7357,50 @@ const secretValueFromStdin = Stdio.Stdio.pipe(
   Effect.map(text => text.replace(/\r?\n$/, ''))
 )
 
+/** The Deploy Target `--deploy-target` names, in the `--repository` given or else the current checkout's. */
+const namedDeployTarget = (client: KitmanEffectClient, workspaceId: string, flags: ParsedCommand['flags']) =>
+  Effect.gen(function* () {
+    const { deployTarget: target, repository, hosts } = flags
+
+    if (target === undefined)
+      return repository === undefined
+        ? undefined
+        : yield* new CliError({ message: '--repository goes with --deploy-target <target>' })
+
+    if (hosts !== undefined)
+      return yield* new CliError({
+        message: 'A Secret for a Deploy Target takes no --host: its deploy gets the value itself'
+      })
+
+    const binding = yield* repository === undefined
+      ? currentRepoBinding(client, workspaceId)
+      : repositoryNamed(client, workspaceId, repository)
+
+    return { deployTarget: { repoBindingId: binding.id, target }, label: deploysTo(binding, target) }
+  })
+
+const deploysTo = (repository: { readonly owner: string; readonly name: string } | undefined, target: string) =>
+  `deploys of ${repository === undefined ? 'a removed repository' : `${repository.owner}/${repository.name}`} to ${target}`
+
+/** Where each Secret may go: the deploys of its target, or the hosts a Step may send it to. */
+const secretDestinations = (client: KitmanEffectClient, workspaceId: string, secrets: readonly SecretSummary[]) =>
+  Effect.gen(function* () {
+    const bindings = secrets.some(secret => secret.deployTarget !== undefined)
+      ? (yield* client.listRepoBindings(workspaceId)).items
+      : []
+
+    return secrets.map(({ deployTarget, hosts }) =>
+      deployTarget === undefined
+        ? hosts.length === 0
+          ? 'no hosts'
+          : `hosts ${hosts.join(',')}`
+        : deploysTo(
+            bindings.find(binding => binding.id === deployTarget.repoBindingId),
+            deployTarget.target
+          )
+    )
+  })
+
 function secretCommand(args: readonly string[]): CliEffect {
   return Effect.gen(function* () {
     const command = parseCommand(args.length === 1 ? [...args, 'list'] : args)
@@ -7302,22 +7410,48 @@ function secretCommand(args: readonly string[]): CliEffect {
     const teamId =
       command.flags.team === undefined ? undefined : (yield* teamNamed(client, workspaceId, command.flags.team)).id
 
-    const scope = teamId === undefined ? {} : { teamId }
-    const where = teamId === undefined ? 'the Workspace' : `Team ${command.flags.team}`
+    const marked = yield* namedDeployTarget(client, workspaceId, command.flags)
+
+    const scope = {
+      ...(teamId === undefined ? undefined : { teamId }),
+      ...(marked === undefined ? undefined : { deployTarget: marked.deployTarget })
+    }
+
+    const where = [
+      ...(teamId === undefined && marked !== undefined
+        ? []
+        : [teamId === undefined ? 'the Workspace' : `Team ${command.flags.team}`]),
+      ...(marked === undefined ? [] : [marked.label])
+    ].join(', ')
 
     const print = <A>(value: A, lines: (value: A) => readonly string[]) =>
       command.flags.json ? printJson(value) : Effect.forEach(lines(value), line => Console.log(line), { discard: true })
 
     switch (command.action) {
-      case 'list':
-        return yield* print(yield* client.listSecrets(workspaceId, scope), listed =>
-          listed.items.length === 0
-            ? [`No Secrets in ${where}`]
-            : listed.items.map(
-                secret =>
-                  `${secret.name}  ${secret.scope === 'workspace' ? 'workspace' : `team ${secret.teamId}`}  ${secret.hosts.length === 0 ? 'no hosts' : `hosts ${secret.hosts.join(',')}`}  set by ${secret.setByActorId} at ${secret.setAt}`
-              )
+      case 'list': {
+        if (marked !== undefined)
+          return yield* new CliError({
+            message: 'secret list takes no --deploy-target: it shows each Secret with its own'
+          })
+
+        const listed = yield* client.listSecrets(workspaceId, scope)
+
+        if (command.flags.json) return yield* printJson(listed)
+
+        if (listed.items.length === 0) return yield* Console.log(`No Secrets in ${where}`)
+
+        const destinations = yield* secretDestinations(client, workspaceId, listed.items)
+
+        return yield* Effect.forEach(
+          listed.items,
+          (secret, index) =>
+            Console.log(
+              `${secret.name}  ${secret.scope === 'workspace' ? 'workspace' : `team ${secret.teamId}`}  ${destinations[index]}  set by ${secret.setByActorId} at ${secret.setAt}`
+            ),
+          { discard: true }
         )
+      }
+
       case 'set': {
         const name = requiredArg(command, 'a Secret name')
 
@@ -7341,9 +7475,11 @@ function secretCommand(args: readonly string[]): CliEffect {
           }),
           secret => [
             `Set ${secret.name} for ${where}`,
-            secret.hosts.length === 0
-              ? `  warning: ${secret.name} names no host, so no Step may take it; set it again with --host <host>`
-              : `  A Step may send it only to ${secret.hosts.join(', ')}`
+            marked !== undefined
+              ? '  Only that deploy gets its value, once a person has approved the deploy files'
+              : secret.hosts.length === 0
+                ? `  warning: ${secret.name} names no host, so no Step may take it; set it again with --host <host>`
+                : `  A Step may send it only to ${secret.hosts.join(', ')}`
           ]
         )
       }

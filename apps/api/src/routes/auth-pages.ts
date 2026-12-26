@@ -1,13 +1,19 @@
 import { Elysia } from 'elysia'
 
 type AuthPageRoutesOptions = {
+  readonly cliOauthClientId: string
   readonly signInProviders: readonly ('github' | 'gitlab')[]
 }
 
-const page = (body: string, extraHeaders?: Record<string, string>) =>
+const consentHeaders = { 'content-security-policy': "frame-ancestors 'none'" }
+
+const page = (
+  body: string,
+  { status = 200, headers }: { readonly status?: number; readonly headers?: Record<string, string> }
+) =>
   new Response(
     `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Kitman Auth</title></head><body>${body}</body></html>`,
-    { headers: { 'content-type': 'text/html; charset=utf-8', ...extraHeaders } }
+    { status, headers: { 'content-type': 'text/html; charset=utf-8', ...headers } }
   )
 
 const escapeHtml = (value: string) =>
@@ -64,6 +70,15 @@ export const createAuthPageRoutes = (options: AuthPageRoutesOptions) =>
       const query = new URL(request.url).searchParams
       const oauthQuery = query.get('oauth_query') ?? query.toString()
 
+      // Consent is given to the client the signed query names, so that is the one the page must speak of.
+      const askedBy = [...query.getAll('client_id'), ...new URLSearchParams(oauthQuery).getAll('client_id')]
+
+      if (askedBy.some(clientId => clientId !== options.cliOauthClientId))
+        return page(
+          '<main><h1>Unknown application</h1><p>Only the Kitman CLI can sign in to your Kitman account. Close this page.</p></main>',
+          { status: 400, headers: consentHeaders }
+        )
+
       const hiddenFields = [
         hiddenInput('code', query.get('code')),
         hiddenInput('client_id', query.get('client_id')),
@@ -73,6 +88,6 @@ export const createAuthPageRoutes = (options: AuthPageRoutesOptions) =>
 
       return page(
         `<main><h1>Authorize Kitman CLI</h1><p>Allow the Kitman CLI to access your Kitman account from this terminal.</p><form id="oauth-consent" method="post" action="/v1/auth/oauth2/consent">${hiddenFields}<button type="submit">Authorize</button></form></main>${consentScript}`,
-        { 'content-security-policy': "frame-ancestors 'none'" }
+        { headers: consentHeaders }
       )
     })

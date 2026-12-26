@@ -1,5 +1,4 @@
 import { runCommand } from '@kitman/agent-runtime/command'
-import { engineFilesIn } from '@kitman/agent-runtime/environment/engine-files'
 import { engineAnswers } from '@kitman/agent-runtime/environment/engine-health'
 import { installEngineVersion } from '@kitman/agent-runtime/environment/engine-install'
 import { pinnedEngine } from '@kitman/agent-runtime/environment/engine-release'
@@ -7,16 +6,11 @@ import * as Config from 'effect/Config'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
+import { engineFilesWithKeptDownload } from './engine-downloads.test-support'
 import { CliError } from './errors'
 import { engineUnit, freePort } from './runner-engine'
 
 export const systemctl = (...args: readonly string[]) => runCommand('systemctl', ['--user', ...args])
-
-/** Where downloads are kept between runs. */
-export const downloads = Config.String('XDG_CACHE_HOME').pipe(
-  Config.orElse(() => Config.map(Config.String('HOME'), home => `${home}/.cache`)),
-  Config.map(cache => `${cache}/kitman-test-environments`)
-)
 
 /**
  * The pinned Engine run as the service `kitman runner engine install` writes, for these tests alone. With `startedBy`,
@@ -35,11 +29,7 @@ export const engineService = Effect.fnUntraced(function* ({
   const runtime = yield* Config.String('XDG_RUNTIME_DIR')
   const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kenv-' })
 
-  // The download is kept between runs, apart from any archive with another hash; its machines and images are not.
-  const files = {
-    ...engineFilesIn(directory),
-    versions: `${yield* downloads}/${pinnedEngine.archives[process.arch]?.sha256}`
-  }
+  const files = yield* engineFilesWithKeptDownload(directory)
 
   const runnerId = `test-${SecureRandom.uuidV4Unsafe().slice(0, 8)}`
 
