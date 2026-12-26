@@ -1020,6 +1020,7 @@ contract("a PM's state, actions and spend, against Postgres", () => {
       const actions = (yield* show(subject, owner)).actions.items
 
       expect(actions.map(item => [item.kind, item.reason, item.runId])).toEqual([
+        ['update_drafted', 'Its Mission completed.', child],
         ['retried', 'Retried once after AgentBackendRefusal in implement', child],
         ['child_stopped', 'Its Mission was canceled', pmRun],
         ['child_started', 'Mission Journaled is active', pmRun]

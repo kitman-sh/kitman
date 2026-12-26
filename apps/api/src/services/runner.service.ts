@@ -760,8 +760,10 @@ export interface RunnerServiceValue {
     lease: ProgramLease,
     request: {
       readonly projectId: string
-      /** The Step that drafts it, which keys its replay. */
+      /** The Step that drafts it, which keys its replay unless `draftKey` does. */
       readonly step: string
+      /** Keys it across the PM Runs of the Mission, which only its PM may. */
+      readonly draftKey?: string
       readonly health: 'on_track' | 'at_risk' | 'off_track'
       readonly note: string
       readonly writtenFrom: { readonly runs: number; readonly taskChanges: number; readonly since?: string }
@@ -5526,7 +5528,10 @@ export const RunnerServiceLive = Layer.effect(
 
           if (note === '') return yield* new BadRequestError('A draft Update needs a note')
 
-          return yield* programs.draftUpdate(lease, run =>
+          const { step, draftKey } = request
+          const keyed = { missionId: request.projectId, step, ...(draftKey === undefined ? undefined : { draftKey }) }
+
+          return yield* programs.draftUpdate(lease, keyed, run =>
             Effect.map(
               projectCommands.draftUpdate({
                 workspaceId: run.workspaceId,
@@ -5534,7 +5539,7 @@ export const RunnerServiceLive = Layer.effect(
                 actor: { type: 'agent', id: `run:${run.id}` },
                 agent: run.loopId,
                 deliveryOwnerId: UserId.make(run.actsFor),
-                draftKey: `run:${run.id}:${request.step}`,
+                draftKey: run.draftKey,
                 health: request.health,
                 note,
                 writtenFrom: request.writtenFrom,
