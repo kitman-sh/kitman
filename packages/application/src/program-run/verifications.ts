@@ -110,6 +110,7 @@ import {
   requireGranted,
   anyRow,
   claimOrderBy,
+  claimOverdueSince,
   reachesEveryTeam,
   reachedWorkUnit,
   requestedBy,
@@ -934,7 +935,7 @@ export const verificationsStore = ({
 
                     const [unit] = yield* leased()
                       .where(offeredWhere(tx))
-                      .orderBy(...claimOrderBy(now, turn))
+                      .orderBy(...claimOrderBy(now, turn, claimOverdueSince(now, input)))
                       .for('update', { skipLocked: true })
                       .limit(1)
 
