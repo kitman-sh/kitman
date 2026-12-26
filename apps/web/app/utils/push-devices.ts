@@ -112,6 +112,22 @@ export const pushApi = (apiBaseUrl: string) => ({
 export const pushWorkerUrl = (apiBaseUrl: string, baseUrl: string) =>
   webAddress(baseUrl, `/sw.js?api=${encodeURIComponent(`${apiBaseUrl}/v1`)}`)
 
+/** When a worker that was just registered can take a subscription. */
+const activated = ({ active, installing, waiting }: ServiceWorkerRegistration) =>
+  new Promise<void>(done => {
+    const coming = installing ?? waiting
+
+    if (active !== null || coming === null) {
+      done()
+
+      return
+    }
+
+    coming.addEventListener('statechange', () => {
+      if (coming.state === 'activated' || coming.state === 'redundant') done()
+    })
+  })
+
 /**
  * Takes over from the worker of when the app was served at the root, which would open pushes at addresses the app has
  * left. Its device keeps what the person chose for it.
@@ -125,8 +141,8 @@ export const replaceRootWorker = async (worker: ServiceWorkerRegistration, api: 
     return script?.pathname === '/sw.js' && script.searchParams.has('api')
   })
 
-  // A push subscription needs an active worker; the next page load has one.
-  if (former === undefined || former.scope === worker.scope || worker.active === null) return
+  if (former === undefined || former.scope === worker.scope) return
+  await activated(worker)
 
   const subscription = await former.pushManager.getSubscription()
   const device = subscription === null ? undefined : await thisDeviceOf((await api.settings()).devices, subscription)

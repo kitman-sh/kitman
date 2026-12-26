@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { beforeAll, describe, expect, test } from 'vitest'
 import { parseGuide } from '../server/docs/parse-guide'
 import { docsGroupOf, docsOrder, type DocsPage, ways } from '../shared/docs'
@@ -31,6 +31,9 @@ const filesIn = (folder: URL, ending: string) =>
   )
 
 const guideFiles = filesIn(new URL('../../web/content/docs/', import.meta.url), '.md')
+
+/** Files the server writes. */
+const written = ['/changelog.xml', '/llms-full.txt', '/llms.txt', '/robots.txt', '/sitemap.xml']
 
 const guidePath = (file: string) => file.replace(/\.md$/u, '').replace(/(?:^|\/)index$/u, '')
 
@@ -123,7 +126,14 @@ describe('links', () => {
     // The site sends the app's own pages on to the app.
     if (appPages.some(page => path === `/${page}` || path.startsWith(`/${page}/`))) return []
 
-    if (/^\/llms(?:-full)?\.txt$/u.test(path)) return []
+    // Files: the guides as Markdown, the ones the server writes, and the rest in public/.
+    if (/^\/docs(?:\/.+)?\.md$/u.test(path))
+      return guides.has(path.replace(/^\/docs\/?/u, '').replace(/\.md$/u, '')) ? [] : [`${link} is not a guide`]
+
+    if (/\.[a-z0-9]+$/u.test(path))
+      return written.includes(path) || existsSync(new URL(`../public${path}`, import.meta.url))
+        ? []
+        : [`${link} is not there`]
     const guide = path === '/docs' ? guides.get('') : guides.get(path.replace(/^\/docs\//u, ''))
 
     if (path.startsWith('/docs') && guide !== undefined) {
@@ -158,8 +168,7 @@ describe('links', () => {
       .flatMap(folder => [...filesIn(folder, '.vue'), ...filesIn(folder, '.ts')])
       .flatMap(({ file, text }) =>
         [...text.matchAll(/\b(?:to|href)(?:=|: )["'](\/[^"'$]*)["']/gu)].flatMap(([, link = '']) =>
-          // Files of the site itself, such as a download, are not pages.
-          /\.[a-z0-9]+$/u.test(link) ? [] : broken(link).map(problem => `${file}: ${problem}`)
+          broken(link).map(problem => `${file}: ${problem}`)
         )
       )
 

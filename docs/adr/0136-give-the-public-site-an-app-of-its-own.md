@@ -24,7 +24,7 @@ The guides have four readers already: the app, `kitman docs`, Code Mode MCP and 
 - A change to a guide shows on the site with the next release of its image, not before.
 - A page, a guide or a link that breaks fails the site's build or its tests: the build follows every link, and a test checks every heading a link names.
 - Every address of the app has a path in front of it now. Code that joins an origin and a path is wrong when the app is not at the root.
-- There is a fifth image to build, smoke and release.
+- There is one more image to build, smoke and release.
 
 ## Not doing
 

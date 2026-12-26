@@ -1,5 +1,4 @@
 import { docsGroupOf } from '#shared/docs'
-import { site } from '#shared/site'
 
 export type DocsHit = {
   readonly title: string
@@ -21,7 +20,8 @@ const search = async (query: string, limit: number): Promise<readonly DocsHit[]>
     return {
       title: heading ?? guide,
       part: heading === undefined ? (docsGroupOf(page)?.title ?? 'Docs') : guide,
-      to: link.replace(site.url, ''),
+      // The SDK's types are in the repository; the guides are here.
+      to: page.startsWith('sdk/') ? link : path === 'index' ? '/docs' : `/docs/${path}`,
       text: excerpt
     }
   })

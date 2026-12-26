@@ -102,8 +102,16 @@ describe('replaceRootWorker', () => {
 
   type Subscribed = { readonly endpoint: string; readonly options: { readonly applicationServerKey: string } }
 
-  const registration = (scriptURL: string, scope: string, subscription: Subscribed | null) => ({
-    active: { scriptURL },
+  const registration = (
+    scriptURL: string,
+    scope: string,
+    subscription: Subscribed | null,
+    /** The worker while it is not active yet. */
+    installing: EventTarget | null = null
+  ) => ({
+    active: installing === null ? { scriptURL } : null,
+    installing,
+    waiting: null,
     scope,
     unregister: vi.fn<() => Promise<boolean>>(async () => true),
     pushManager: {
@@ -164,6 +172,23 @@ describe('replaceRootWorker', () => {
       'DELETE /v1/me/push/devices/old'
     ])
     expect(worker.pushManager.subscribe).toHaveBeenCalledWith({ userVisibleOnly: true, applicationServerKey: 'key' })
+    expect(former.unregister).toHaveBeenCalledOnce()
+  })
+
+  test('waits for a worker on its first visit, which cannot subscribe before it is active', async () => {
+    const coming = Object.assign(new EventTarget(), { state: 'installing' })
+    const worker = registration('https://kitman.example/app/sw.js?api=x', 'https://kitman.example/app/', null, coming)
+    const former = root({ endpoint, options: { applicationServerKey: 'key' } })
+    const replaced = replace(worker, [worker, former])
+
+    await new Promise(done => setTimeout(done))
+    expect(worker.pushManager.subscribe).not.toHaveBeenCalled()
+
+    coming.state = 'activated'
+    coming.dispatchEvent(new Event('statechange'))
+    await replaced
+
+    expect(worker.pushManager.subscribe).toHaveBeenCalledOnce()
     expect(former.unregister).toHaveBeenCalledOnce()
   })
 

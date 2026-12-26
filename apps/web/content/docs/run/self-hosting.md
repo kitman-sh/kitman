@@ -55,16 +55,15 @@ Give `api`, `worker` and `migrate` the same ones:
 | `KITMAN_SECRET_KEYRING`            | Encrypts Secrets: `main:` and what `openssl rand -base64 32` says |
 | `KITMAN_ASSET_S3_…`                | Where files go: four settings, in `.env.example`                  |
 
-And `web` its two:
+And `web` its own:
 
 | Variable                          | What it is               |
 | --------------------------------- | ------------------------ |
 | `NUXT_PUBLIC_KITMAN_API_BASE_URL` | The API's public address |
-| `NUXT_PUBLIC_KITMAN_WEB_BASE_URL` | The app's public address |
 
 [`.env.example`](https://github.com/kitman-sh/kitman/blob/master/.env.example) lists the rest, with what each does.
 
-To serve the app below a path, such as `https://example.com/app`, put the path in both addresses of the app, and give `web` `NUXT_APP_BASE_URL=/app/`.
+To serve the app below a path, such as `https://example.com/app`, put the path in `KITMAN_WEB_URL` and give `web` `NUXT_APP_BASE_URL=/app/`.
 
 Anyone who can sign in can make a Workspace. If that is more than your team, set `KITMAN_STORAGE_QUOTA_BYTES`, the most each Workspace may store. Without it, there is no limit.
 

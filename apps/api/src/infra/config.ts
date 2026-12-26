@@ -39,6 +39,8 @@ export interface AppConfigValue {
   /** The public intake's requests per hour per source address; absent (auto), no per-address limit. */
   readonly feedbackIntakeRateLimit?: number
   readonly authCookieDomain?: string
+  /** The header our proxy puts the client's address in; absent, the last `X-Forwarded-For` hop. */
+  readonly clientAddressHeader?: string
   /** Whether anyone may make an account with an email address and a password; off unless `true`. */
   readonly passwordSignUp?: boolean
   readonly credentialEncryptionKey?: Redacted.Redacted<string>
@@ -177,6 +179,7 @@ export const AppConfigLive = Layer.effect(AppConfig)(
 
     const authCookieDomain = yield* Config.String('KITMAN_AUTH_COOKIE_DOMAIN').pipe(Config.withDefault(''))
     const passwordSignUp = yield* Config.String('KITMAN_ENABLE_PASSWORD_SIGN_UP').pipe(Config.withDefault(''))
+    const clientAddressHeader = yield* Config.String('KITMAN_CLIENT_ADDRESS_HEADER').pipe(Config.withDefault(''))
 
     const githubAppKeys = [
       'GITHUB_APP_SLUG',
@@ -445,6 +448,7 @@ export const AppConfigLive = Layer.effect(AppConfig)(
         ? undefined
         : { feedbackIntakeRateLimit: Number(feedbackIntakeRateLimit) }),
       ...(authCookieDomain.trim() ? { authCookieDomain: authCookieDomain.trim() } : undefined),
+      ...(clientAddressHeader.trim() ? { clientAddressHeader: clientAddressHeader.trim() } : undefined),
       passwordSignUp: passwordSignUp.trim() === 'true',
       ...(githubApp ? { githubApp } : undefined),
       assetMaxBytes,

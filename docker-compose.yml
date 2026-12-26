@@ -70,7 +70,6 @@ services:
       KITMAN_WEB_URL: http://localhost:3010
       NUXT_PUBLIC_KITMAN_API_BASE_URL: http://localhost:3010
       NUXT_KITMAN_API_PROXY_TARGET: http://api:3000
-      NUXT_PUBLIC_KITMAN_WEB_BASE_URL: http://localhost:3010
       NUXT_PUBLIC_KITMAN_LIVE_ENABLED: "false"
     depends_on:
       - api

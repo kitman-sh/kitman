@@ -10,6 +10,9 @@ const toApp = Object.fromEntries(
   ])
 )
 
+/** What is not the site's to build, by the first part of its path. */
+const elsewhere = new Set<string>([site.app.slice(1), ...appPages])
+
 const toGuides = Object.fromEntries(
   [...movedGuides].map(([from, to]) => [`/docs/${from}`, { redirect: { to: `/docs/${to}`, statusCode: 301 } }] as const)
 )
@@ -61,7 +64,8 @@ export default defineNuxtConfig({
       failOnError: true,
       routes: ['/', '/404.html', '/sitemap.xml', '/robots.txt', '/llms.txt', '/llms-full.txt'],
       // The app is another service on the same domain.
-      ignore: [path => path === site.app || path.startsWith(`${site.app}/`), path => Object.hasOwn(toApp, path)]
+      // Its old addresses too: as a file, a redirect would lose the query.
+      ignore: [path => elsewhere.has(path.split(/[/?#]/u)[1] ?? '')]
     },
     // The app, the CLI and MCP read the same guides.
     serverAssets: [{ baseName: 'docs', dir: '../../web/content/docs' }],

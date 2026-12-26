@@ -15,7 +15,6 @@ You need the site only to host the pages of kitman.sh yourself. Its links, sitem
 | Setting                           | On    | Value                     |
 | --------------------------------- | ----- | ------------------------- |
 | `NUXT_APP_BASE_URL`               | `web` | `/app/`                   |
-| `NUXT_PUBLIC_KITMAN_WEB_BASE_URL` | `web` | `https://example.com/app` |
 | `NUXT_PUBLIC_KITMAN_API_BASE_URL` | `web` | `https://api.example.com` |
 | `KITMAN_WEB_URL`                  | `api` | `https://example.com/app` |
 | `BETTER_AUTH_URL`                 | `api` | `https://api.example.com` |
@@ -23,6 +22,8 @@ You need the site only to host the pages of kitman.sh yourself. Its links, sitem
 | `KITMAN_AUTH_COOKIE_DOMAIN`       | `api` | `example.com`             |
 
 The site has no settings. When `KITMAN_WEB_URL` changes, change the callback addresses at GitHub and GitLab too, as [Sign-in and one-click forges](forge-apps.md) says.
+
+The API counts sign-ins and pairing codes for each address. It takes that from the last `X-Forwarded-For` hop, which your proxy adds. Behind Cloudflare that hop is Cloudflare's own, so set `KITMAN_CLIENT_ADDRESS_HEADER=cf-connecting-ip` on `api`. Name only a header that your proxy always sets itself: anyone can send one.
 
 ## The proxy
 

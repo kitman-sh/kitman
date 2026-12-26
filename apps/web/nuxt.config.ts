@@ -52,8 +52,6 @@ export default defineNuxtConfig({
     kitmanApiProxyTarget: process.env.NUXT_KITMAN_API_PROXY_TARGET || process.env.KITMAN_API_PROXY_TARGET || '',
     public: {
       kitmanApiBaseUrl: process.env.NUXT_PUBLIC_KITMAN_API_BASE_URL || 'http://localhost:3000',
-      kitmanWebBaseUrl:
-        process.env.NUXT_PUBLIC_KITMAN_WEB_BASE_URL || process.env.KITMAN_WEB_URL || 'http://localhost:3010',
       kitmanDefaultWorkspaceId: process.env.NUXT_PUBLIC_KITMAN_DEFAULT_WORKSPACE_ID || '',
       kitmanLiveEnabled: process.env.NUXT_PUBLIC_KITMAN_LIVE_ENABLED !== 'false',
       kitmanLiveWebProjectionEnabled:

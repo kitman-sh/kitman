@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { docsGroups } from '#shared/docs'
+import { site } from '#shared/site'
 
 definePageMeta({ layout: 'docs' })
 
@@ -34,7 +35,7 @@ const cards = [
     : [{ ...card, color: group.color, pages: group.pages.slice(card.from, card.from + 3) }]
 })
 
-const commands = ['kitman docs search "sandbox"', 'kitman docs read loops/build', 'curl https://kitman.sh/llms.txt'] as const
+const commands = ['kitman docs search "sandbox"', 'kitman docs read loops/build', `curl ${site.url}/llms.txt`] as const
 </script>
 
 <template>

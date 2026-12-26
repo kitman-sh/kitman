@@ -233,15 +233,15 @@ Each refusal is one line of JSON, with no content of the connection:
 { "event": "egress_refused", "vm": "…", "host": "example.com", "port": 443, "reason": "not_allowed" }
 ```
 
-| `reason`                                  | Why                                                                     |
-| ----------------------------------------- | ----------------------------------------------------------------------- |
-| `not_allowed`                             | the host is not listed, or not at that port                             |
-| `blocked_by_workspace`, `blocked_by_team` | that level blocks the host, or the address it has                       |
+| `reason`                                  | Why                                                                       |
+| ----------------------------------------- | ------------------------------------------------------------------------- |
+| `not_allowed`                             | the host is not listed, or not at that port                               |
+| `blocked_by_workspace`, `blocked_by_team` | that level blocks the host, or the address it has                         |
 | `no_name`                                 | the connection named no host, or named it in a way servers may read apart |
-| `private_address`                         | every address of the host is one of those above                         |
-| `not_found`, `unreachable`                | the host has no address, or none that answers                           |
-| `unknown_vm`                              | the VM has no policy                                                    |
-| `wrong_token`, `not_the_engine`           | another program connected, not this Runner's Engine                     |
+| `private_address`                         | every address of the host is one of those above                           |
+| `not_found`, `unreachable`                | the host has no address, or none that answers                             |
+| `unknown_vm`                              | the VM has no policy                                                      |
+| `wrong_token`, `not_the_engine`           | another program connected, not this Runner's Engine                       |
 
 Inside Kitman's own image every name has the placeholder address `198.18.0.2`, from
 a resolver in the Environment, so looking a name up sends nothing out. A program
@@ -323,19 +323,19 @@ personal Runner's owner or a Workspace admin reads and changes it on the Runner'
 API, SDK and MCP (`runners.updateSettings`; `runners.get` reads it). Each change is recorded with who made it, when, and the old
 and new value: `kitman runner settings history <runner>`, `runners.settingsHistory`, or the History on its page.
 
-| Setting                   | What it does                                                                                                                                                      | When the Runner applies it                                                     |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `ioConcurrency`           | `io` Work Units each Runner process runs at once: `auto` (default), 12, or any whole number from 1; see [Resource classes](#resource-classes)                       | At the next heartbeat; work in flight on a slot it drops finishes first        |
-| `computeConcurrency`      | `compute` Work Units each Runner process runs at once: `auto` (default), sized by its cores and memory, or any whole number from 1                                 | At the next heartbeat; work in flight on a slot it drops finishes first        |
-| `priority`                | How readily its work gives way to the rest of its machine: `normal` (default), or `background`, which runs it only on CPU nothing else wants; see [Priority](#priority-and-the-runners-slice) | At the next heartbeat, for the work already running too                        |
-| `sandbox`                 | Where agents and checks run: `srt`, `docker`, `vm` or `host` (default `srt` for a personal Runner, `docker` else `srt` for a shared one); see [VMs](#vms-for-agents-and-checks) | For the Steps it starts after the next heartbeat; a running Step keeps its own |
-| `checkSandbox`          | Where checks run instead: any value of `sandbox`, or null (default) to follow it | For the checks it starts after the next heartbeat |
-| `dockerImage`             | The image `docker` runs agents in, pinned by digest                                                                                                                                           | When the Runner starts                                                         |
-| `checkHosts`              | Hosts a sandboxed check may also reach                                                                                                                                                        | For the checks it starts after the next heartbeat                              |
-| `checkDockerImage`        | The `docker:*-dind-rootless` image of a pipeline check's own Docker daemon, pinned by digest                                                                                                  | When the Runner starts                                                         |
-| `checkRegistryImage`      | The `registry:3` image a pipeline check pulls Docker Hub through, pinned by digest                                                                                                            | When the Runner starts                                                         |
-| `memoryGib`, `cpuCores`   | How much of its machine the Runner may use: `auto` (default) or a number from 1; see [Memory and processor](#memory-and-processor)                                                             | Nothing starts by them yet; it reports what they come to in each heartbeat     |
-| `previousHarnesses`       | The Harnesses an Environment gets at their previous pinned version (default none); see [Harnesses in Environments](#harnesses-in-environments)                                                  | For the next Environment; one that exists keeps its own                        |
+| Setting                 | What it does                                                                                                                                                                                  | When the Runner applies it                                                     |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `ioConcurrency`         | `io` Work Units each Runner process runs at once: `auto` (default), 12, or any whole number from 1; see [Resource classes](#resource-classes)                                                 | At the next heartbeat; work in flight on a slot it drops finishes first        |
+| `computeConcurrency`    | `compute` Work Units each Runner process runs at once: `auto` (default), sized by its cores and memory, or any whole number from 1                                                            | At the next heartbeat; work in flight on a slot it drops finishes first        |
+| `priority`              | How readily its work gives way to the rest of its machine: `normal` (default), or `background`, which runs it only on CPU nothing else wants; see [Priority](#priority-and-the-runners-slice) | At the next heartbeat, for the work already running too                        |
+| `sandbox`               | Where agents and checks run: `srt`, `docker`, `vm` or `host` (default `srt` for a personal Runner, `docker` else `srt` for a shared one); see [VMs](#vms-for-agents-and-checks)               | For the Steps it starts after the next heartbeat; a running Step keeps its own |
+| `checkSandbox`          | Where checks run instead: any value of `sandbox`, or null (default) to follow it                                                                                                              | For the checks it starts after the next heartbeat                              |
+| `dockerImage`           | The image `docker` runs agents in, pinned by digest                                                                                                                                           | When the Runner starts                                                         |
+| `checkHosts`            | Hosts a sandboxed check may also reach                                                                                                                                                        | For the checks it starts after the next heartbeat                              |
+| `checkDockerImage`      | The `docker:*-dind-rootless` image of a pipeline check's own Docker daemon, pinned by digest                                                                                                  | When the Runner starts                                                         |
+| `checkRegistryImage`    | The `registry:3` image a pipeline check pulls Docker Hub through, pinned by digest                                                                                                            | When the Runner starts                                                         |
+| `memoryGib`, `cpuCores` | How much of its machine the Runner may use: `auto` (default) or a number from 1; see [Memory and processor](#memory-and-processor)                                                            | Nothing starts by them yet; it reports what they come to in each heartbeat     |
+| `previousHarnesses`     | The Harnesses an Environment gets at their previous pinned version (default none); see [Harnesses in Environments](#harnesses-in-environments)                                                | For the next Environment; one that exists keeps its own                        |
 
 ### Memory and processor
 
@@ -372,11 +372,11 @@ kitman that runs the work. A shared Runner reports it too. `capabilities.sandbox
 Every Work Unit has a resource class, which says what it mostly uses. A Runner process keeps two separate pools of
 slots, so agents waiting on a model never take a slot from checks, and checks never keep an agent from starting.
 
-| Class       | Work that has it by default                                                                    | Slots it takes                                         |
-| ----------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| `io`        | Loop programs, agent Steps, and Steps that only read git, such as `resolveRevisions`           | One of `ioConcurrency`                                 |
-| `compute`   | `verify`, `command`, `measure` and `runDeploy` Steps                                           | One of `computeConcurrency`                            |
-| `exclusive` | A `verify` Step that asks to run `isolated`, and any Step declared `exclusive`                 | One of `computeConcurrency`, with no other one in use  |
+| Class       | Work that has it by default                                                          | Slots it takes                                        |
+| ----------- | ------------------------------------------------------------------------------------ | ----------------------------------------------------- |
+| `io`        | Loop programs, agent Steps, and Steps that only read git, such as `resolveRevisions` | One of `ioConcurrency`                                |
+| `compute`   | `verify`, `command`, `measure` and `runDeploy` Steps                                 | One of `computeConcurrency`                           |
+| `exclusive` | A `verify` Step that asks to run `isolated`, and any Step declared `exclusive`       | One of `computeConcurrency`, with no other one in use |
 
 A Loop, a defined Step or a single Step can declare another class with `resourceClass`. The one nearest the Step applies.
 
@@ -833,7 +833,6 @@ Kitman grants (`runner_claim_granted`), counts full (`runner_claim_replica_full`
 (`runner_claim_slow`) or leaves unanswered for a minute (`runner_claim_unanswered`); Kitman logs a claim
 still open after 10 seconds (`runner_claim_open`), and how and after how long every claim ended, interrupted ones
 included (`runner_claim_ended`).
-
 
 ### SandboxBackend
 

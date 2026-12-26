@@ -30,6 +30,7 @@ import { agentSessionActor, type AgentBindings } from './auth/agent-actor'
 import { BetterAuthService, ClientAddressHeader, setAgentToolExecutor, type createAuth } from './auth/auth'
 import { domainError, errorStatus, oversightError, validationMessage, validationStatus } from './error-status'
 import { HttpError, InternalError, isHttpError, OperationalHttpError, toApiError } from './http-error'
+import { clientAddress } from './infra/client-address'
 import type { AppConfigValue } from './infra/config'
 import { createLiveWebSocketHandlers } from './live/live-websocket'
 import { createRunnerWebSocketHandlers } from './live/runner-rpc'
@@ -46,8 +47,8 @@ import { createMetricsRoutes } from './routes/metrics'
 import { createHostedMcpRoutes } from './routes/hosted-mcp'
 import { LocalAssetRoutes } from './routes/local-assets'
 import { ProviderWebhookRoutes } from './routes/provider-webhooks'
-import { clientOf, PairingPublicRoutes } from './routes/pairing'
-import { FeedbackIntakeRoutes } from './routes/feedback-intake'
+import { createPairingPublicRoutes } from './routes/pairing'
+import { createFeedbackIntakeRoutes } from './routes/feedback-intake'
 import { installScript } from './pairing/install-script'
 import { createRunnerReleaseRoutes } from './routes/runner-release'
 import { StepAttemptRoutes } from './routes/step-attempts'
@@ -118,9 +119,9 @@ function betterAuthOpenApiSchema<ValueType>(value: ValueType): BetterAuthOpenApi
 }
 
 /** The request with its client's address for Better Auth, which reads none from a chain of proxies. */
-function fromClient(request: Request, server: Parameters<typeof clientOf>[1]) {
+function withClientAddress(request: Request, address: string) {
   const headers = new Headers(request.headers)
-  headers.set(ClientAddressHeader, clientOf(request, server))
+  headers.set(ClientAddressHeader, address)
 
   return new Request(request, { headers })
 }
@@ -220,6 +221,7 @@ function buildApp<R>(
   const telemetry = registerProcessTelemetry(telemetryInput ?? getProcessTelemetry('kitman-api'))
   const requestTelemetry = new WeakMap<Request, RequestTelemetry>()
   const requestTiming = new WeakMap<Request, RequestTiming>()
+  const clientOf = clientAddress(config.clientAddressHeader)
   const appContext = Context.add(context, BetterAuthService, { auth })
   // SAFETY: Effect logging only depends on default/context references carried by appContext.
   const runLog = Effect.runSyncWith(appContext as Context.Context<never>)
@@ -565,8 +567,12 @@ function buildApp<R>(
         detail: { hide: true }
       }
     )
-    .all('/v1/auth', ({ request, server }) => auth.handler(fromClient(request, server)), { detail: { hide: true } })
-    .all('/v1/auth/*', ({ request, server }) => auth.handler(fromClient(request, server)), { detail: { hide: true } })
+    .all('/v1/auth', ({ request, server }) => auth.handler(withClientAddress(request, clientOf(request, server))), {
+      detail: { hide: true }
+    })
+    .all('/v1/auth/*', ({ request, server }) => auth.handler(withClientAddress(request, clientOf(request, server))), {
+      detail: { hide: true }
+    })
     .ws('/v1/live', liveWebSocketHandlers)
     .ws('/v1/runners/rpc', runnerWebSocketHandlers)
     .get('/.well-known/agent-configuration', ({ request }) =>
@@ -583,8 +589,8 @@ function buildApp<R>(
         )
         .use(ProviderWebhookRoutes)
         .use(StepAttemptRoutes)
-        .use(PairingPublicRoutes)
-        .use(FeedbackIntakeRoutes)
+        .use(createPairingPublicRoutes(clientOf))
+        .use(createFeedbackIntakeRoutes(clientOf))
         .get(
           '/pairing/install.sh',
           ({ set }) => {
@@ -594,7 +600,7 @@ function buildApp<R>(
           },
           { detail: { hide: true } }
         )
-        .use(createRunnerReleaseRoutes(config.betterAuthUrl, config.runnerBinariesDir))
+        .use(createRunnerReleaseRoutes(config.betterAuthUrl, config.runnerBinariesDir, clientOf))
     )
     .group('/v1', app =>
       app

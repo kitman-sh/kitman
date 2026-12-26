@@ -24,7 +24,6 @@ For Effect API questions, inspect the installed version and the pinned source ch
 - Without `POSTGRES_URL` the real-Postgres tests skip, and `bun run test` says so at the end of its output. With it, `bun run test` migrates that database first. `kitman.config.ts` asks a Runner for a disposable Postgres in `sandbox.services`, so a Build's checks run them, as CI does; a Runner that cannot start one fails the verification instead. It names `test` as the check that uses it, so a `test` failure whose tests pass at the baseline runs once more on a fresh one before it is charged.
 - `bun run test:environments` holds the pinned Engine to `engineSuite` with real VMs, run as the service `kitman runner engine install` writes, and fails where it cannot start one. It needs KVM, a systemd user manager, unprivileged user namespaces, `openssl`, `herdr-core`, Docker and the network; it downloads the Engine, and the pinned Harnesses, once, into `$XDG_CACHE_HOME/kitman-test-environments`, and its images each time, and builds [Kitman's own Environment image](#the-environment-image) with Docker. Once every case has passed, it writes `environment-suite.json` beside the pin, which a unit test compares with it; [raising the Engine's version](#raising-the-engines-version) says how to use that. A failed or skipped case, or a machine without KVM or Docker, ends it with a non-zero exit code and writes nothing. `bun run test` runs the same tests, all but the one that times a VM, records nothing, and skips them on a machine that cannot start VMs. Other packages test against `makeInMemoryEngine`, which the same suite holds to the same behavior.
 
-
 - Root `bun run lint` includes code lint, Vue template lint, and formatting checks. Formatting currently covers `apps`, `packages`, `scripts`, and selected root configuration files, not root Markdown or `docs`.
 - The formatter is oxfmt, configured in `.oxfmtrc.json`; the linter is oxlint. Format the files you changed with `node_modules/.bin/oxfmt <paths>`, or everything with `bun run format`. Never run prettier: it wraps at 80 columns, and oxfmt keeps the objects it expanded, so the diff spreads over whole files.
 - `bun run lint:code` runs `scripts/lint-code.ts`: oxlint's three shards side by side, each diagnostic printed as one `file:line:col: error rule: message` line wherever it runs, so a failure reads the same in a job log, a Step's check output and a terminal. `bun scripts/lint-code.ts <paths>` lints just those paths the same way.
@@ -132,11 +131,12 @@ The CLI and Code Mode search a docs index built from `apps/web/content/docs` and
 
 ## The public site
 
-[`apps/site`](../../apps/site) is kitman.sh, made of files at build time ([ADR-0136](../adr/0136-give-the-public-site-an-app-of-its-own.md)). `bun --filter @kitman/site dev` runs it on port 3020, and `bun --filter @kitman/site build` follows every link and fails on one that leads nowhere.
+[`apps/site`](../../apps/site) is kitman.sh, made of files at build time ([ADR-0136](../adr/0136-give-the-public-site-an-app-of-its-own.md)). `bun --filter @kitman/site dev` runs it on port 3020, and `bun --filter @kitman/site build` follows every link to a page and fails on one that leads nowhere.
 
 - A new page is a file in `app/pages` that calls `usePage({ title, description })`. The sitemap, `llms.txt` and its share image follow from that.
-- A new guide is a Markdown file in `apps/web/content/docs` and a line in `docs-groups.ts`. `apps/site/test/guides.test.ts` checks that each guide is in the list, parses whole and shows every way, and that every link and anchor leads somewhere. It reads the guides as files, so `bun run test:affected` does not run it for a change to one: run `bun run test:vitest apps/site`.
+- A new guide is a Markdown file in `apps/web/content/docs` and a line in `docs-groups.ts`. `apps/site/test/guides.test.ts` checks that each guide is in the list, parses whole and shows every way, and that every link, file and anchor is there.
 - An inline script runs only if it is in the HTML the build made: the page's Content-Security-Policy names it by hash. One that a component adds later, in the browser, is refused.
+- The site's tests read guides, pages and the brand's colours as files, so `bun run test:affected` does not run them for a change to one: run `bun run test:vitest apps/site`.
 - Share images are drawn by the build alone. The development server answers 404 for them.
 
 ## SDK Steps index
