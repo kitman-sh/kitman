@@ -125,6 +125,8 @@ const ApplicationBadRequestCodes = new Set([
   'pm_turn_not_open',
   'pm_reason_required',
   'pm_recommendation_required',
+  'question_not_pm_interruption',
+  'question_not_answered',
   'question_declaration_invalid',
   'question_needs_recommendation',
   'question_split_invalid',
@@ -147,6 +149,9 @@ const ApplicationBadRequestCodes = new Set([
   'follow_up_kind_reserved',
   'follow_up_kind_invalid',
   'follow_up_step_name_invalid',
+  'narrow_criteria_mismatch',
+  'narrow_takes_all',
+  'narrow_not_approved',
   'split_not_approved',
   'split_not_eligible',
   'split_criteria_unknown',
@@ -218,6 +223,7 @@ function applicationErrorStatus(error: ApplicationError) {
     error.code === 'forbidden' ||
     error.code === 'capability_denied' ||
     error.code === 'not_the_pm' ||
+    error.code === 'question_rating_not_addressee' ||
     error.code === 'question_responder_refused' ||
     error.code === 'HumanOnly'
   )

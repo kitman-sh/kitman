@@ -46,6 +46,9 @@ import {
   startGate,
   activateMission,
   parkTask,
+  diagnosisGrounds,
+  narrowTask,
+  stopIdleRun,
   releaseBacklog,
   openQuestion,
   releaseMissionPm,
@@ -213,6 +216,13 @@ export const hostStepsLoop = defineLoop({
         gate: yield* startGate('gate', 'mission'),
         activated: yield* activateMission('activate', 'mission'),
         parked: yield* parkTask('parked', 'task', 'mission'),
+        diagnosis: yield* diagnosisGrounds('diagnosis', 'task', 'mission'),
+        narrowed: yield* narrowTask('narrowed', { taskId: 'task', missionId: 'mission', keep: [] }),
+        idleStopped: yield* stopIdleRun('idle-stopped', {
+          missionId: 'mission',
+          runId: 'idle',
+          reason: 'Nothing moves it'
+        }),
         backlogReleased: yield* releaseBacklog('backlog-released', 'mission'),
         asked: yield* openQuestion('asked', {
           prompt: 'Ship it?',

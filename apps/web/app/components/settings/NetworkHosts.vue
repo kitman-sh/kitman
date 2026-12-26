@@ -1,9 +1,14 @@
 <script setup lang="ts">
 import { injectRegistry, useAtomValue } from '@effect/atom-vue'
-import type { NetworkHostEffect, NetworkHostScope, NetworkHostSummary } from '@kitman/core'
+import type { NetworkHostEffect, NetworkHostSummary } from '@kitman/core'
 import { isHostBlocked } from '@kitman/core/network-host'
 import { readValue, readView } from '~/utils/kitman-atoms'
-import { networkHostChangeAtom, networkHostsAtom, repositoryConfigsAtom } from '~/utils/settings-atoms'
+import {
+  networkHostChangeAtom,
+  networkHostsAtom,
+  repositoryConfigsAtom,
+  type SettingsNetworkHostScope
+} from '~/utils/settings-atoms'
 import { teamsAtom } from '~/utils/team-atoms'
 
 const props = defineProps<{
@@ -31,7 +36,7 @@ const teamList = computed(() => readValue(readView(teams.value))?.items ?? [])
 const canChange = (teamId: string | undefined) =>
   props.workspaceAdmin || (teamId !== undefined && teamList.value.some(team => team.id === teamId && team.isMember))
 
-const scopeOf = (teamId: string | undefined): NetworkHostScope =>
+const scopeOf = (teamId: string | undefined): SettingsNetworkHostScope =>
   teamId === undefined ? { level: 'workspace' } : { teamId }
 
 const pageScope = computed(() => scopeOf(pageTeam.value))

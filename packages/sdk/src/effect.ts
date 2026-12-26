@@ -207,6 +207,7 @@ import type {
   RunActionTake,
   RunActionTaken,
   RunAnswer,
+  QuestionRating,
   RunCloseInput,
   RunDrift,
   RunDriftDismiss,
@@ -646,6 +647,8 @@ export type PmShow = {
     readonly releasedTasks: number
     readonly perTask: (PmTokens & { readonly incomplete: boolean }) | 'none yet'
   }
+  /** Questions the PM asked or handed on to a person; `mine` of the `rated` ones its addressee rated theirs to decide. Absent from an older server. */
+  readonly interruptions?: { readonly asked: number; readonly rated: number; readonly mine: number }
 }
 
 export type PmShowOptions = { readonly cursor?: string; readonly limit?: number }
@@ -699,15 +702,17 @@ export type UseWorkspaceResult = { readonly ok: boolean }
 /** A Team's Secrets; without one, the Workspace's. */
 export type SecretScopeOptions = { readonly teamId?: string }
 
-/** The level a network host applies at, and whether it is allowed there, as when left out, or blocked. */
+/** The level a network host applies at, and whether it is allowed there, as when left out, or blocked; a Run only allows. */
 export type NetworkHostScopeOptions =
   | { readonly level: 'workspace'; readonly effect?: 'allow' | 'block' }
   | { readonly teamId: string; readonly effect?: 'allow' | 'block' }
+  | { readonly runId: string; readonly effect?: 'allow' }
 
-/** Narrows a listing of network hosts to one level and one effect. */
+/** Narrows a listing of network hosts to one level and one effect; a Run's are listed only by its `runId`. */
 export type NetworkHostListOptions = {
   readonly level?: 'workspace'
   readonly teamId?: string
+  readonly runId?: string
   readonly effect?: 'allow' | 'block'
 }
 
@@ -4062,6 +4067,14 @@ export class KitmanEffectClient {
     })
   }
 
+  rateQuestion(questionId: string, input: QuestionRating): Effect.Effect<Question, KitmanClientError> {
+    return this.request('rateQuestion', `/questions/${segment(questionId)}/rating`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
   listRunActions(runId: string): Effect.Effect<RunActionList, KitmanClientError> {
     return this.request('listRunActions', `/runs/${segment(runId)}/actions`, { headers: this.headers() })
   }
@@ -5333,6 +5346,8 @@ function networkHostQuery(options: NetworkHostListOptions): string {
   if (options.level !== undefined) search.set('level', options.level)
 
   if (options.teamId !== undefined) search.set('teamId', options.teamId)
+
+  if (options.runId !== undefined) search.set('runId', options.runId)
 
   if (options.effect !== undefined) search.set('effect', options.effect)
 
