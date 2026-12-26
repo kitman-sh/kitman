@@ -619,7 +619,7 @@ describe('pm-mission and its gate Task', () => {
 
 describe('pm-mission and a Run that failed on its Runner host', () => {
   /** As `run.failed` reports a Step whose Runner found its disk full: a generic StepFailed, with that host cause. */
-  const diskFull = { errorClass: 'StepFailed', hostCause: 'disk_full', runnerId: 'runner-1', runnerName: 'mk-desktop' }
+  const diskFull = { errorClass: 'StepFailed', hostCause: 'disk_full', runnerId: 'runner-1', runnerName: 'build-box' }
 
   it('retries no Build that failed on its Runner host, and records the host cause instead', async () => {
     const ran = await run({ recordedEvents: [buildFailed(diskFull), completed()] })
@@ -629,7 +629,7 @@ describe('pm-mission and a Run that failed on its Runner host', () => {
       {
         kind: 'not_retried',
         subject: { type: 'run', id: 'build-1' },
-        reason: 'Not retried: it failed on Runner mk-desktop, whose disk is full, until a person fixes it'
+        reason: 'Not retried: it failed on Runner build-box, whose disk is full, until a person fixes it'
       }
     ])
   })
@@ -643,7 +643,7 @@ describe('pm-mission and a Run that failed on its Runner host', () => {
     })
 
     expect(actions(ran.journal.activities).map(entry => entry.reason)).toEqual([
-      'Not retried: it failed on Runner mk-desktop, whose docker daemon is unavailable, until a person fixes it'
+      'Not retried: it failed on Runner build-box, whose docker daemon is unavailable, until a person fixes it'
     ])
   })
 
@@ -672,7 +672,7 @@ describe('pm-mission and a Run that failed on its Runner host', () => {
     expect(ran.steps.filter(step => step.kind === 'start_run')).toEqual([])
     expect(ran.openedQuestions).toEqual([])
     expect(actions(ran.journal.activities).map(entry => entry.reason)).toEqual([
-      'Not retried: it ended partial on Runner mk-desktop, whose disk is full, until a person fixes it'
+      'Not retried: it ended partial on Runner build-box, whose disk is full, until a person fixes it'
     ])
   })
 
@@ -690,7 +690,7 @@ describe('pm-mission and a Run that failed on its Runner host', () => {
       {
         kind: 'not_needed',
         subject: { type: 'run', id: 'review-1' },
-        reason: `Nothing to do: its Task is Done: it ${ended} on Runner mk-desktop, whose disk is full`
+        reason: `Nothing to do: its Task is Done: it ${ended} on Runner build-box, whose disk is full`
       }
     ])
   })
@@ -758,7 +758,7 @@ describe('pm-mission and a Run that failed on its Runner host', () => {
         kind: 'not_retried',
         subject: { type: 'mission', id: missionId },
         reason:
-          'Not retried: a Run that not every reader here may open failed on Runner mk-desktop, whose disk is full, until a person fixes it'
+          'Not retried: a Run that not every reader here may open failed on Runner build-box, whose disk is full, until a person fixes it'
       }
     ])
     expect(JSON.stringify(workActionsOf(ran.journal.activities))).not.toContain('build-1')
@@ -1361,23 +1361,23 @@ describe("pm-mission and a work Run's Question", () => {
           run: { id: 'conductor-1', loop: 'conductor', steps: [{ name: 'looked/merge', status: 'running' }] },
           changeRequest: {
             id: 'cr-879',
-            sourceBranch: 'integration/courier-web',
+            sourceBranch: 'integration/mobile-web',
             targetBranch: 'master',
             defaultBranch: 'master'
           },
           mission: {
             id: missionId,
-            name: 'Courier web',
+            name: 'Mobile web',
             promise: 'The whole Mission lands in master only when its lead says so; its release is manual.',
             releaseTrigger: 'manual',
-            targetBranch: 'integration/courier-web'
+            targetBranch: 'integration/mobile-web'
           }
         }
       },
       outputs: {
         'answer:merge-1': answered(
           'Merge',
-          'A person already chose to land the courier ChangeRequests through Conductors, so this merge is the step they approved.'
+          'A person already chose to land the mobile ChangeRequests through Conductors, so this merge is the step they approved.'
         )
       }
     })
@@ -1412,7 +1412,7 @@ describe("pm-mission and a work Run's Question", () => {
       },
       run: { id: 'conductor-1', loop: 'conductor', steps: [{ name: 'looked/merge', status: 'running' }] },
       ...(changeRequest === undefined ? undefined : { changeRequest }),
-      mission: { id: missionId, name: 'Courier web', releaseTrigger, targetBranch: 'integration/courier-web' }
+      mission: { id: missionId, name: 'Mobile web', releaseTrigger, targetBranch: 'integration/mobile-web' }
     }
   }
 
@@ -1428,15 +1428,15 @@ describe("pm-mission and a work Run's Question", () => {
 
   const intoMaster = {
     id: 'cr-879',
-    sourceBranch: 'integration/courier-web',
+    sourceBranch: 'integration/mobile-web',
     targetBranch: 'master',
     defaultBranch: 'master'
   }
 
   const intoIntegration = {
     id: 'cr-12',
-    sourceBranch: 'feature/DOO-79',
-    targetBranch: 'integration/courier-web',
+    sourceBranch: 'feature/GLO-79',
+    targetBranch: 'integration/mobile-web',
     defaultBranch: 'master'
   }
 
@@ -1471,7 +1471,7 @@ describe("pm-mission and a work Run's Question", () => {
     const prompt = answerPrompt(mergeGrounds(intoIntegration, 'manual'))
 
     expect(prompt).toContain(
-      "It works on ChangeRequest cr-12, from feature/DOO-79 into integration/courier-web, the Mission's integration branch; the repository's default branch is master."
+      "It works on ChangeRequest cr-12, from feature/GLO-79 into integration/mobile-web, the Mission's integration branch; the repository's default branch is master."
     )
     expect(prompt).toContain(
       "A person's earlier answer approves only the same kind of Question on the same ChangeRequest or target branch"
@@ -1820,7 +1820,7 @@ describe('pm-mission turned on mid-Mission', () => {
   })
 })
 
-const missionBranch = 'integration/drive-qa'
+const missionBranch = 'integration/checkout-qa'
 
 const taskDone = (taskId: string) =>
   event('task.state_changed', {
@@ -1859,8 +1859,8 @@ const landsStarted = (ran: { readonly steps: readonly { readonly kind: string; r
 
 describe('pm-mission and a finished Mission on its own branch', () => {
   it('starts exactly one Land of the Mission branch when its last Task finishes, and journals it', async () => {
-    const last = taskDone('doo-67')
-    const after = taskDone('doo-12')
+    const last = taskDone('glo-67')
+    const after = taskDone('glo-12')
 
     const script = {
       recordedEvents: [last, after, completed()],
@@ -1888,7 +1888,7 @@ describe('pm-mission and a finished Mission on its own branch', () => {
   })
 
   it('lands the Mission branch under a manual release trigger, starting no Release, and says so', async () => {
-    const last = taskDone('doo-67')
+    const last = taskDone('glo-67')
 
     const ran = await run({
       recordedEvents: [last, completed()],
@@ -1932,7 +1932,7 @@ describe('pm-mission and a finished Mission on its own branch', () => {
   })
 
   it('lands a Mission already finished when its PM starts, as after a restart', async () => {
-    const after = taskDone('doo-12')
+    const after = taskDone('glo-12')
 
     const ran = await run({
       recordedEvents: [after, completed()],
@@ -1953,10 +1953,10 @@ describe('pm-mission and a finished Mission on its own branch', () => {
   })
 
   it('lands the branch again when Tasks added after its Land are done', async () => {
-    const last = taskDone('doo-67')
-    const added = taskDone('doo-68')
-    const reopened = taskDone('doo-12')
-    const doneAgain = taskDone('doo-12')
+    const last = taskDone('glo-67')
+    const added = taskDone('glo-68')
+    const reopened = taskDone('glo-12')
+    const doneAgain = taskDone('glo-12')
 
     const ran = await run({
       recordedEvents: [last, added, reopened, doneAgain, completed()],
@@ -1977,8 +1977,8 @@ describe('pm-mission and a finished Mission on its own branch', () => {
   })
 
   it('starts no Land while a Task of the Mission is not done, nor for a Mission with no branch of its own', async () => {
-    const one = taskDone('doo-1')
-    const two = taskDone('doo-2')
+    const one = taskDone('glo-1')
+    const two = taskDone('glo-2')
 
     const ran = await run({
       recordedEvents: [one, two, completed()],
@@ -1993,8 +1993,8 @@ describe('pm-mission and a finished Mission on its own branch', () => {
   })
 
   it('journals a Land Kitman refuses, with why, and starts no other', async () => {
-    const last = taskDone('doo-67')
-    const after = taskDone('doo-12')
+    const last = taskDone('glo-67')
+    const after = taskDone('glo-12')
 
     const ran = await run({
       recordedEvents: [last, after, completed()],
@@ -2011,7 +2011,7 @@ describe('pm-mission and a finished Mission on its own branch', () => {
   })
 
   it('starts no Land where an unsettled Land already delivers the branch, and says which', async () => {
-    const last = taskDone('doo-67')
+    const last = taskDone('glo-67')
     const openDelivery = 'Land Run run-by-hand'
 
     const ran = await run({
@@ -2069,8 +2069,8 @@ describe('pm-mission and a finished Mission on its own branch', () => {
   })
 
   it('lands a branch its Mission was given only after the PM started', async () => {
-    const early = taskDone('doo-1')
-    const last = taskDone('doo-67')
+    const early = taskDone('glo-1')
+    const last = taskDone('glo-67')
 
     const ran = await run({
       recordedEvents: [early, last, completed()],

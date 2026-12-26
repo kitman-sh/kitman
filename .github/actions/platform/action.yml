@@ -1,0 +1,41 @@
+# What the platform's checks and its tests both start from. The job checks the repository out first, with its history.
+name: Set up the platform
+description: Starts Postgres, installs Bun, the dependencies and herdr-core, and migrates the database.
+runs:
+  using: composite
+  steps:
+    # Not a service container: those cannot pass postgres its flags. The suite's concurrent files exceed the default
+    # 100 connections, and a disposable server needs no crash durability.
+    - name: Start Postgres
+      shell: bash
+      run: |
+        image="$(scripts/pull-postgres.sh)"
+        docker run -d --name postgres -p 5432:5432 \
+          -e POSTGRES_USER=kitman -e POSTGRES_PASSWORD=kitman -e POSTGRES_DB=kitman \
+          -e POSTGRES_INITDB_ARGS='--locale=C --encoding=UTF8' \
+          "$image" postgres -c max_connections=400 -c fsync=off -c full_page_writes=off
+    # The Bun version the project pins.
+    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      with:
+        bun-version: 1.5.0
+    - shell: bash
+      run: bun install --frozen-lockfile
+    # The herdr-core contract tests run against a real core, and fail without one.
+    - name: Install herdr-core
+      shell: bash
+      env:
+        HERDR_CORE_VERSION: 0.1.23
+        HERDR_CORE_SHA256: c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d
+      run: |
+        archive="$RUNNER_TEMP/herdr-core.tar.gz"
+        curl -fsSL -o "$archive" \
+          "https://releases.herdr.dev/core/${HERDR_CORE_VERSION}/herdr-core-linux-x86_64.tar.gz"
+        echo "$HERDR_CORE_SHA256  $archive" | sha256sum -c -
+        mkdir -p "$HOME/.local/bin"
+        tar -xzf "$archive" -C "$HOME/.local/bin" herdr-core
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+    - name: Wait for Postgres
+      shell: bash
+      run: timeout 60 sh -c 'until docker exec postgres pg_isready -U kitman -d kitman; do sleep 1; done'
+    - shell: bash
+      run: bun run db:migrate

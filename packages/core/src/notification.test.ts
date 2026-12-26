@@ -220,6 +220,13 @@ describe('renderNotification', () => {
       body: 'It waits to deploy.',
       link: '/runners?runner=runner-1'
     })
+    expect(
+      renderNotification({
+        kind: 'no_runner',
+        subject: { kind: 'runner', id: 'runner-1' },
+        payload: { cause: 'approval', reason: 'It waits for an admin.' }
+      })
+    ).toMatchObject({ title: 'A deploy is waiting for approval', body: 'It waits for an admin.' })
   })
 
   test('says what happened to a Task, and links it', () => {

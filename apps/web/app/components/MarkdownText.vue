@@ -2,6 +2,7 @@
 import { Markdown } from '@comark/vue'
 import taskList from 'comark/plugins/task-list'
 import MarkdownImage from '~/components/MarkdownImage.vue'
+import MarkdownLink from '~/components/MarkdownLink.vue'
 import { markdownRenderingKey } from '~/composables/use-markdown-rendered'
 
 const props = defineProps<{ readonly text: string }>()
@@ -11,7 +12,7 @@ const options = { registerDefaultPlugins: false }
 
 const plugins = [taskList()]
 
-const components = { img: MarkdownImage }
+const components = { a: MarkdownLink, img: MarkdownImage }
 
 const startRendering = inject(markdownRenderingKey, undefined)
 

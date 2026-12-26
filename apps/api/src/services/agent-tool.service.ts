@@ -19,6 +19,8 @@ import {
   type RepoBindingCreate,
   type Task
 } from '@kitman/core'
+import { TeamReader } from '@kitman/db/team-reader'
+import { teamReaderOf } from '../auth/actor-context'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -39,7 +41,12 @@ import { TaskLinkService } from './task-link.service'
 import { TaskParticipationService } from './task-participation.service'
 import { TaskService } from './task.service'
 import { TaskThreadService } from './task-thread.service'
-import { requireTeamContentAccessForActor, WorkspaceAccessService, teamContent } from './workspace-access.service'
+import {
+  canManageWorkspace,
+  requireTeamContentAccessForActor,
+  WorkspaceAccessService,
+  teamContent
+} from './workspace-access.service'
 import { WorkspaceService } from './workspace.service'
 import { KitmanFeedbackService } from './kitman-feedback.service'
 
@@ -860,7 +867,9 @@ export const AgentToolServiceLive = Layer.effect(
           ...(input.credentialRefs === undefined ? undefined : { credentialRefs: input.credentialRefs })
         }
 
-        const repoBinding = yield* repoBindingService.create(owner.workspaceId, repoBindingInput)
+        const repoBinding = yield* repoBindingService.create(owner.workspaceId, repoBindingInput, {
+          changeSettings: canManageWorkspace(yield* workspaceAccess.requireWorkspaceMember(actor, owner.workspaceId))
+        })
 
         return { repoBinding }
       })
@@ -1320,7 +1329,7 @@ export const AgentToolServiceLive = Layer.effect(
 
           // Every known capability returns above, so validation rejects whatever reaches this point.
           return yield* validateAgentToolArgumentsEffect(capabilityName, args)
-        })
+        }).pipe(Effect.provideService(TeamReader, teamReaderOf(actor)))
     })
   })
 )

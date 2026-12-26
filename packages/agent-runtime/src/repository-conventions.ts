@@ -7,8 +7,10 @@ import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
 import * as Schema from 'effect/Schema'
+import { tmpdir } from 'node:os'
 import { runCommand } from './command'
 import { jsonFromJsonc } from './jsonc'
+import { isPathWithin } from './skill-materializer'
 
 /** The task names a repository's task runner gives as checks, in the order they run. */
 export const conventionalCheckNames = ['typecheck', 'type-check', 'lint', 'test', 'check'] as const
@@ -43,12 +45,18 @@ const none: TaskRunner = { tasks: new Map(), run: name => name }
 
 const listingTimeout = '30 seconds'
 
-/** A file's text, or none when it cannot be read. */
-const readText = (file: string) =>
-  Effect.flatMap(FileSystem.FileSystem, fs => fs.readFileString(file)).pipe(
-    Effect.asSome,
-    Effect.orElseSucceed(() => Option.none<string>())
-  )
+/** The text of a file in the checkout, or none when it cannot be read or a link leads out of the checkout. */
+const readText = (checkout: string, file: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const real = yield* fs.realPath(file)
+    const inside = isPathWithin(yield* Path.Path, yield* fs.realPath(checkout), real)
+
+    // A FIFO never ends.
+    return inside && (yield* fs.stat(real)).type === 'File'
+      ? Option.some(yield* fs.readFileString(real))
+      : Option.none<string>()
+  }).pipe(Effect.orElseSucceed(() => Option.none<string>()))
 
 const entriesOf = (directory: string) =>
   Effect.flatMap(FileSystem.FileSystem, fs => fs.readDirectory(directory)).pipe(
@@ -140,7 +148,7 @@ const miseTasks = (checkout: string, directory: string) =>
       ]
 
       for (const config of configs) {
-        const text = yield* readText(config)
+        const text = yield* readText(checkout, config)
 
         if (Option.isSome(text)) for (const name of miseConfigTasks(text.value)) declare(name, config)
       }
@@ -207,11 +215,16 @@ const justTasks = (checkout: string, directory: string) =>
     )
 
     if (justfile === undefined) return none
+    const file = path.join(directory, justfile)
+    const text = yield* readText(checkout, file)
 
+    if (Option.isNone(text)) return none
+
+    // Outside the checkout, where a shim named `just` would read the repository's own tool settings.
     const listed = yield* runCommand(
       'just',
-      ['--justfile', justfile, '--working-directory', '.', '--dump', '--dump-format', 'json'],
-      { cwd: directory, timeout: listingTimeout }
+      ['--justfile', file, '--working-directory', directory, '--dump', '--dump-format', 'json'],
+      { cwd: tmpdir(), timeout: listingTimeout }
     ).pipe(
       Effect.map(decodeJustListing),
       Effect.catch(error =>
@@ -219,11 +232,8 @@ const justTasks = (checkout: string, directory: string) =>
       )
     )
 
-    const read = Option.isSome(listed)
-      ? listed.value
-      : justfileText(Option.getOrElse(yield* readText(path.join(directory, justfile)), () => ''))
-
-    const source = path.relative(checkout, path.join(directory, justfile))
+    const read = Option.getOrElse(listed, () => justfileText(text.value))
+    const source = path.relative(checkout, file)
     const takesArguments = (recipe: string) => (read.recipes[recipe]?.parameters?.length ?? 0) > 0
 
     const tasks = new Map<string, DeclaredTask>([
@@ -255,7 +265,7 @@ const makeTasks = (checkout: string, directory: string) =>
 
     if (makefile === undefined) return none
 
-    const text = Option.getOrElse(yield* readText(path.join(directory, makefile)), () => '')
+    const text = Option.getOrElse(yield* readText(checkout, path.join(directory, makefile)), () => '')
 
     const source = path.relative(checkout, path.join(directory, makefile))
     const tasks = new Map<string, DeclaredTask>()
@@ -315,7 +325,7 @@ const packageScripts = (checkout: string, directory: string) =>
   Effect.gen(function* () {
     const path = yield* Path.Path
     const manifest = path.join(directory, 'package.json')
-    const text = yield* readText(manifest)
+    const text = yield* readText(checkout, manifest)
 
     if (Option.isNone(text)) return none
 
@@ -516,6 +526,9 @@ export function lockfileInstalls(rootFiles: readonly string[]): readonly string[
 /** A command that prepares a fresh checkout, in its directory from the checkout's root. */
 export type SetupStep = { readonly command: string; readonly workingDirectory?: string }
 
+/** What installs again when the Bun install `command` left a dependency unlinked; undefined for any other command. */
+export const forcedInstall = (command: string) => (command.startsWith('bun install') ? `${command} --force` : undefined)
+
 const shellWord = (word: string) => (/^[\w@%+=:,./-]+$/u.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`)
 
 /** One devcontainer command: a shell line, or an argument list. */
@@ -550,7 +563,7 @@ const devcontainerCreate = (checkout: string) =>
     const path = yield* Path.Path
 
     for (const file of ['.devcontainer/devcontainer.json', '.devcontainer.json']) {
-      const text = yield* readText(path.join(checkout, file))
+      const text = yield* readText(checkout, path.join(checkout, file))
 
       if (Option.isNone(text)) continue
 

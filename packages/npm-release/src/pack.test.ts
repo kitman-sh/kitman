@@ -128,6 +128,7 @@ describe('the public npm packages', () => {
 
           expect(manifest).toMatchObject({ name: pkg.name, version })
           expect(yield* succeeds('tar', ['-xzOf', tarball(pkg.name), 'package/LICENSE.md'], out)).toContain("O'Saasy")
+          expect(yield* succeeds('tar', ['-xzOf', tarball(pkg.name), 'package/README.md'], out)).toContain(pkg.name)
 
           for (const [name, range] of Object.entries(manifest.dependencies)) {
             expect(range).not.toStartWith('workspace:')
@@ -285,6 +286,7 @@ describe('the official Kits', () => {
 
           expect([packed.name, packed.version]).toEqual([name, version])
           expect(yield* read('LICENSE.md')).toContain("O'Saasy")
+          expect(yield* read('README.md')).toContain(name)
           expect(bundle).toBe(packed.kitman.digest)
           expect(declarations.carried[0]).toEqual({ name, version })
           expect(Object.keys(packed.kitman.setup)).toEqual([expect.any(String)])

@@ -881,3 +881,21 @@ describe('kitman pair --deploy', () => {
     )
   )
 })
+
+describe('the hosted Kitman before it opens', () => {
+  const closed = fakeFetch(
+    () => new Response('<html>Sign in to continue</html>', { status: 403, headers: { 'content-type': 'text/html' } })
+  )
+
+  for (const args of [['pair', 'kp_one'], ['login']])
+    it.live(`kitman ${args[0]} says to run your own and name it`, () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const failure = yield* failureMessage(runEffect(args).pipe(withFetch(closed)))
+
+          expect(failure).toContain("isn't open yet")
+          expect(failure).toContain('--api-url')
+        })
+      )
+    )
+})

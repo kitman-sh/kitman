@@ -17499,7 +17499,7 @@ contract('ProgramRunStore journal against Postgres', () => {
                 )
 
               const merged = yield* run(
-                changeOf('9951', { sourceBranch: 'doo-67', targetBranch: branch, status: 'merged' })
+                changeOf('9951', { sourceBranch: 'glo-67', targetBranch: branch, status: 'merged' })
               )
 
               yield* run(

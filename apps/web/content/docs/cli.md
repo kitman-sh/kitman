@@ -5,17 +5,17 @@ description: Pair a machine, repair a machine or checkout, and work with Kitman 
 
 # Kitman CLI
 
-You start in the web; see [Getting Started](/docs/getting-started). The CLI is for pairing a machine, repairing one, and working from a terminal. `kitman --help` lists every command, and `kitman <command> --help` (or `-h`) prints one command's usage, options and examples.
+You start in the web; see [Your first fetch](/docs/start/first-fetch). The CLI is for pairing a machine, repairing one, and working from a terminal. `kitman --help` lists every command, and `kitman <command> --help` (or `-h`) prints one command's usage, options and examples.
 
 ## Pair a machine
 
 The **Set up your machine** step shows one command carrying a Pairing Code. It installs Bun, the CLI (`@kitman-sh/cli`) and [herdr-core](/docs/runner-operations#herdr-core) where missing, then runs:
 
 ```sh
-kitman pair <pairing code>
+kitman pair <pairing code> --api-url <your API's address>
 ```
 
-`kitman pair` redeems the code for the same credentials `kitman login` stores and makes its Workspace the active one. It then registers this machine's personal Runner and keeps it running as a user service (systemd on Linux, launchd on macOS), and syncs the Kitman MCP server into each Harness it finds logged in. It asks nothing and opens no browser. A code works once and expires after 10 minutes: a reused, expired or mistyped code is refused, and the web mints another.
+The CLI keeps the address, so later commands need no `--api-url`. `kitman pair` redeems the code for the same credentials `kitman login` stores and makes its Workspace the active one. It then registers this machine's personal Runner and keeps it running as a user service (systemd on Linux, launchd on macOS), and syncs the Kitman MCP server into each Harness it finds logged in. It asks nothing and opens no browser. A code works once and expires after 10 minutes: a reused, expired or mistyped code is refused, and the web mints another.
 
 `kitman pair <pairing code> --deploy <repository> <target> [--allow <name>,<name>]` joins a machine that should only deploy; see [Deploy Targets](/docs/missions-and-views#what-each-deploy-target-runs).
 
@@ -157,6 +157,14 @@ List the Kits deployed and installed on the Workspace, a Team or yourself, and a
 kitman kit list --team API
 kitman kit add @acme/research --me
 kitman kit remove @acme/research
+```
+
+Set a Secret from stdin, for the Workspace, for a Team, or for the deploys of a repository to one Deploy Target. Those deploys get its value once a person has approved their deploy files; see [Missions and views](/docs/missions-and-views):
+
+```sh
+printf %s "$TOKEN" | kitman secret set GRAFANA_TOKEN --host grafana.example.com --team API
+printf %s "$TOKEN" | kitman secret set NPM_TOKEN --deploy-target npm
+printf %s "$TOKEN" | kitman secret set NPM_TOKEN --deploy-target npm --repository acme/app
 ```
 
 Each `run`, `loop`, `agent`, `verify`, `secret`, `registry`, `deploy`, `dev` and `kit` command takes `--json`. See [Handing work to agents](/docs/handing-work-to-agents) and the [Loop Operations Guide](/docs/loop-operations).

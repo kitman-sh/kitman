@@ -150,7 +150,7 @@ async function describe(current: Vision) {
         size="xl"
         maxlength="120"
         class="w-full"
-        :ui="{ base: 'text-2xl font-semibold px-0' }"
+        :ui="{ base: 'text-2xl font-display font-extrabold px-0' }"
         @change="rename(view.value, $event)"
         @keydown.enter="($event.target as HTMLInputElement).blur()"
       />
@@ -229,6 +229,8 @@ async function describe(current: Vision) {
           v-if="linkable.length > 0"
           :items="linkable"
           value-key="value"
+          variant="none"
+          :ui="{ base: 'p-0', trailing: 'hidden' }"
           :search-input="{ placeholder: `Find a ${missionCopy.noun}…` }"
           :aria-label="`Add a ${missionCopy.noun}`"
           @update:model-value="link.run(of(String($event)))"

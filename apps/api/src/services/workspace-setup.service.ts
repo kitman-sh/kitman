@@ -2,6 +2,8 @@ import { DefaultRunnerHeartbeatStaleAfterSeconds, ForgeKinds, type WorkspaceSetu
 import { currentDate, toDate } from '@kitman/core/time'
 import { integrations, members, repoBindings, runners, runs } from '@kitman/db'
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm'
+import { readableTeam } from '@kitman/db/team-reader'
+import { teamReaderOf } from '../auth/actor-context'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -55,7 +57,9 @@ export const WorkspaceSetupServiceLive = Layer.effect(
                 name: repoBindings.name
               })
               .from(repoBindings)
-              .where(eq(repoBindings.workspaceId, workspaceId))
+              .where(
+                and(eq(repoBindings.workspaceId, workspaceId), readableTeam(repoBindings.teamId, teamReaderOf(actor)))
+              )
               .orderBy(asc(repoBindings.createdAt), asc(repoBindings.id))
               .limit(1),
             person === undefined

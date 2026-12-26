@@ -54,6 +54,8 @@ export * from './kitman-approval'
 
 export { settleApprovalQuestionsIn } from './approval-questions'
 
+export { DeployFileReader } from './deploy-file-reader'
+
 export * from './steering'
 
 export * from './review-recipient'
@@ -99,7 +101,7 @@ export * from './run-displays'
 
 export { runsBesideSlots } from './named-deploys'
 
-export { agentWorkClaimable, attachedToWorkspace, attachedWork } from './runner-eligibility'
+export { agentWorkClaimable, attachedToWorkspace, attachedWork, runnerServesRepository } from './runner-eligibility'
 
 export { servedRepository } from './step-checkpoints'
 

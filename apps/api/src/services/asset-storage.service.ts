@@ -68,7 +68,7 @@ function isLocalBaseUrl(value: string) {
   return URL.canParse(value) && ['localhost', '127.0.0.1', '[::1]', '::1'].includes(new URL(value).hostname)
 }
 
-/** The configured bucket; without one, a local directory when the API runs on localhost. */
+/** The configured bucket; without one, the configured directory, or one of its own when the API runs on localhost. */
 export const ObjectStorageLive = Layer.effect(
   ObjectStorage,
   Effect.gen(function* () {
@@ -85,7 +85,7 @@ export const ObjectStorageLive = Layer.effect(
         http: yield* HttpClient.HttpClient
       })
 
-    if (!isLocalBaseUrl(config.betterAuthUrl)) return unconfiguredObjectStorage
+    if (config.assetLocalDir === undefined && !isLocalBaseUrl(config.betterAuthUrl)) return unconfiguredObjectStorage
 
     return makeLocalObjectStorage(yield* FileSystem.FileSystem, yield* Path.Path, {
       baseUrl: config.betterAuthUrl,

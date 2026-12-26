@@ -4,6 +4,7 @@ import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import type { PlatformError } from 'effect/PlatformError'
 import { catchUpReport, normalizedDiff } from './catch-up'
+import { settleCheckout } from './checkout-git'
 import { runCommand } from './command'
 
 const lines = (count: number, label = 'line') => Array.from({ length: count }, (_, index) => `${label} ${index + 1}`)
@@ -52,6 +53,7 @@ const caughtUp = (
     yield* main('add', '--all')
     yield* main('commit', '--quiet', '-m', 'base')
     yield* runCommand('git', ['clone', '--quiet', origin, branch])
+    yield* settleCheckout(branch)
 
     yield* writeIn(branch)(
       'app.ts',

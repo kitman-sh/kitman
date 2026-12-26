@@ -1,5 +1,6 @@
 import {
   programCrashOutputChars,
+  openNetworkRunnerHosts,
   programNetworkHosts,
   type AgentSandboxPolicy,
   type OrchestrationWorkUnit,
@@ -154,7 +155,12 @@ export const programProcessExecutor =
               const policy: AgentSandboxPolicy = {
                 ...runnerStateSandboxPolicy(sandbox.runner, [file]),
                 writablePaths: [tmp],
-                network: hosts === undefined ? 'open' : { hosts },
+                ...(hosts === undefined
+                  ? {
+                      network: 'open',
+                      runnerHosts: openNetworkRunnerHosts({ apiUrl: input.apiUrl, storageOrigin: work.storageOrigin })
+                    }
+                  : { network: { hosts } }),
                 blockedHosts,
                 environment: {}
               }

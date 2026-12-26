@@ -8,7 +8,7 @@ import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
 import type { GitCredential, RunCheckouts } from './agent-step-executor'
-import { runCommand } from './command'
+import { gitAt } from './checkout-git'
 import {
   configProfile,
   profileAtHeadOf,
@@ -65,7 +65,7 @@ export type ApprovedCommand = {
 }
 
 /** The full ref: git takes a tag named `origin/<branch>` before the branch. */
-const headRef = (branch: string) => `refs/remotes/origin/${branch}`
+export const headRef = (branch: string) => `refs/remotes/origin/${branch}`
 
 /**
  * What the default branch approves for the command `name`, for which the Run's base branch lists `listed`: a Run can be
@@ -103,14 +103,7 @@ export const requireMerged = ({ listed, branch }: ApprovedCommand, checkout: str
     ['HEAD', ...tags.map(tag => `refs/tags/${tag}`)],
     revision =>
       Effect.gen(function* () {
-        const merged = yield* runCommand('git', [
-          '-C',
-          checkout,
-          'merge-base',
-          '--is-ancestor',
-          revision,
-          headRef(branch)
-        ]).pipe(
+        const merged = yield* gitAt(checkout)('merge-base', '--is-ancestor', revision, headRef(branch)).pipe(
           Effect.as(true),
           Effect.orElseSucceed(() => false)
         )

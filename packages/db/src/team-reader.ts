@@ -1,15 +1,22 @@
 import { sql, type SQL } from 'drizzle-orm'
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core'
 import * as Context from 'effect/Context'
-import { visionMembers, visions, missionMembers, missions, runs, teamMembers, teams } from './schema'
+import { visionMembers, visions, missionMembers, missions, runs, teamMembers, teams, workUnits } from './schema'
 
-/** The person a read is for; none when an agent acts for nobody. */
-export type TeamReaderValue = { readonly person: string | undefined }
+/**
+ * The person a read is for; none when an agent acts for nobody. `runner` is a shared Runner's id: it also reads the
+ * Runs it holds a Work Unit of, and their Teams.
+ */
+export type TeamReaderValue = { readonly person: string | undefined; readonly runner?: string }
 
 /** Whom this fiber reads for. Kitman's own work reads for no one and sees every Team, Project and Vision. */
 export const TeamReader = Context.Reference<TeamReaderValue | undefined>('TeamReader', {
   defaultValue: () => undefined
 })
+
+/** The Work Units a Runner holds now whose `column` is `id`. */
+const heldBy = (runner: string, column: 'team_id' | 'run_id', id: SQL) =>
+  sql`EXISTS (SELECT 1 FROM ${workUnits} AS held WHERE held.${sql.raw(column)} = ${id} AND held.lease_owner_id = ${runner} AND held.status = 'active')`
 
 /** Holds unless `id` names a private row of `table` the reader is not a member of. */
 const privateTo =
@@ -17,7 +24,11 @@ const privateTo =
   (id: AnyPgColumn | SQL, reader: TeamReaderValue | undefined): SQL | undefined =>
     reader === undefined
       ? undefined
-      : sql`((${id})::text IS NULL OR NOT ((${id})::text = ANY(ARRAY(SELECT readable.id FROM ${table} AS readable WHERE readable.visibility = 'private' AND NOT EXISTS (SELECT 1 FROM ${members} AS readable_member WHERE readable_member.${sql.raw(memberOf)} = readable.id AND readable_member.user_id = ${reader.person ?? ''})))))`
+      : sql`((${id})::text IS NULL OR NOT ((${id})::text = ANY(ARRAY(SELECT readable.id FROM ${table} AS readable WHERE readable.visibility = 'private' AND NOT EXISTS (SELECT 1 FROM ${members} AS readable_member WHERE readable_member.${sql.raw(memberOf)} = readable.id AND readable_member.user_id = ${reader.person ?? ''})${
+          reader.runner !== undefined && memberOf === 'team_id'
+            ? sql` AND NOT ${heldBy(reader.runner, 'team_id', sql`readable.id`)}`
+            : sql``
+        }))))`
 
 export const readableTeam = privateTo(teams, teamMembers, 'team_id')
 
@@ -25,14 +36,16 @@ export const readableMission = privateTo(missions, missionMembers, 'mission_id')
 
 export const readableVision = privateTo(visions, visionMembers, 'vision_id')
 
-type RunColumns = { readonly [Column in 'teamId' | 'taskId' | 'contextJson' | 'triggerJson']: AnyPgColumn | SQL }
+type RunColumns = { readonly [Column in 'id' | 'teamId' | 'taskId' | 'contextJson' | 'triggerJson']: AnyPgColumn | SQL }
 
 const readableRunWith = (run: RunColumns, reader: TeamReaderValue | undefined): SQL | undefined => {
   if (reader === undefined) return undefined
 
   const context = (field: 'mission' | 'vision') => sql`(${run.contextJson} -> ${sql.raw(`'${field}'`)} ->> 'id')`
 
-  return sql`(${readableTeam(run.teamId, reader)} AND (${run.taskId} IS NOT NULL OR ${run.triggerJson} -> 'metadata' ->> 'requestedByUserId' = ${reader.person ?? ''} OR (${readableMission(context('mission'), reader)} AND ${readableVision(context('vision'), reader)})))`
+  const held = reader.runner === undefined ? sql`` : sql` OR ${heldBy(reader.runner, 'run_id', sql`${run.id}`)}`
+
+  return sql`(${readableTeam(run.teamId, reader)} AND (${run.taskId} IS NOT NULL OR ${run.triggerJson} -> 'metadata' ->> 'requestedByUserId' = ${reader.person ?? ''} OR (${readableMission(context('mission'), reader)} AND ${readableVision(context('vision'), reader)})${held}))`
 }
 
 /**
@@ -45,6 +58,7 @@ export const readableRun = (reader: TeamReaderValue | undefined) => readableRunW
 export const readableRunAs = (alias: string, reader: TeamReaderValue | undefined) =>
   readableRunWith(
     {
+      id: sql.raw(`${alias}.id`),
       teamId: sql.raw(`${alias}.team_id`),
       taskId: sql.raw(`${alias}.task_id`),
       contextJson: sql.raw(`${alias}.context_json`),

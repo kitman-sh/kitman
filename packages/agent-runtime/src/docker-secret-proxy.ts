@@ -38,7 +38,8 @@ export const dockerNetworkSubnets = (interfaces: NetworkInterfaces = networkInte
     dockerBridge(name) ? (addresses ?? []).flatMap(({ cidr }) => (cidr === null ? [] : [cidr])) : []
   )
 
-const runnerAddresses = (interfaces: () => NetworkInterfaces) => {
+/** The Runner's own addresses and the subnets of its docker networks. */
+export const runnerAddresses = (interfaces: () => NetworkInterfaces = networkInterfaces) => {
   let current: NetworkInterfaces
 
   try {

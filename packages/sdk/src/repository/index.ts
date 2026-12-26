@@ -6,6 +6,7 @@ export type {
   RepositoryBuildPlatform,
   RepositoryCheck,
   RepositoryCommand,
+  RepositoryDeployCommand,
   RepositoryCommandsConfig,
   RepositoryConfig,
   RepositoryImageBuild,

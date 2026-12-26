@@ -46,11 +46,13 @@ import { isPmRunIn, pmQuestionRecipientIn, runHiddenFromIn } from '../pm-questio
 import { questionSettledIn, runQuestionAskedIn, runSubjectsIn } from '../run-events'
 import { teamDelivery } from '../team-delivery'
 import { announceQuestionApprovalIn, reviewThroughQuestionIn } from '../approval-questions'
+import { approveDeployThroughQuestionIn } from '../deploy-approvals'
 import { confirmThroughQuestionIn, sendOption } from '../feedback-confirm-questions'
 import type { ConfirmedFeedbackFilerValue } from '../confirmed-feedback-filer'
 import { humanOnlyClass } from './human-only'
 import { readerOf, visibleMissions } from './missions'
 import { requireMissionPm } from './park-task'
+import { lockVerification, refuseWaitingDeploy } from './verifications'
 import { planTasksStore } from './plan-tasks'
 import { endLapsedPmTurnsIn, lapsingPmTurnWhere, noticeAfterPmTurnIn, pmTurnLimitMillis } from './pm-turn'
 import {
@@ -1298,7 +1300,8 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
       .select({
         runId: questions.runId,
         workspaceId: questions.workspaceId,
-        settlesAsEvent: questions.settlesAsEvent
+        settlesAsEvent: questions.settlesAsEvent,
+        approvesDeployId: questions.approvesDeployId
       })
       .from(questions)
       .where(eq(questions.id, questionId))
@@ -1306,6 +1309,9 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
 
     // Settling an openQuestion Question records question.settled, which takes Event waits before the Run.
     if (asked?.settlesAsEvent === true) yield* lockEventWaits(tx, asked.workspaceId)
+
+    // A deploy a refusal ends is locked before its Run, the order a claim takes them in.
+    if (asked !== undefined && asked.approvesDeployId !== null) yield* lockVerification(tx, asked.approvesDeployId)
 
     // The Run before its Question, the order stopping the Run takes them in.
     const [run] =
@@ -1385,11 +1391,18 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
     if (undecoded !== undefined) return yield* new ApplicationError('answer_not_accepted', undecoded)
 
     const approves = question.approvesChangeRequestId
-    // An approval Question resumes nothing itself: its Run waits on the approval Event.
-    const resumes = question.deferredName !== null && !question.settlesAsEvent && approves === null
+    const deploys = question.approvesDeployId
+
+    // An approval Question resumes nothing itself: its Run waits on the approval Event, or on the deploy.
+    const resumes = question.deferredName !== null && !question.settlesAsEvent && approves === null && deploys === null
 
     if (approves !== null)
       yield* reviewThroughQuestionIn(tx, { ...question, approvesChangeRequestId: approves }, answer)
+
+    const refusedDeploy =
+      deploys === null
+        ? undefined
+        : yield* approveDeployThroughQuestionIn(tx, { ...question, approvesDeployId: deploys }, answer)
 
     const confirms = question.confirmsFeedbackDraftId
 
@@ -1435,6 +1448,8 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
     if (answered === undefined) return yield* new ApplicationNotFoundError('Question not found')
     yield* resolveRun(question.runId, ['question_waiting'], question.waitId)
     yield* askForRatingIn(tx, answered)
+
+    if (refusedDeploy !== undefined) yield* refuseWaitingDeploy(tx, refusedDeploy, now)
 
     // An agent's Question is read back by its agent, not resumed; `openQuestion`'s Loop reads its Event.
     if (question.settlesAsEvent) {

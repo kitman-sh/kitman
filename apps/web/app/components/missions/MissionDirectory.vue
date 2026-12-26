@@ -63,11 +63,12 @@ const leadName = (leadId?: string) =>
     />
     <UEmpty
       v-else-if="view.value.items.length === 0"
-      icon="i-lucide-box"
       :title="`No ${missionCopy.plural} yet`"
       :description="`A ${missionCopy.noun} collects Tasks from any Team toward one result, with Milestones and a target date.`"
       :actions="[{ label: `New ${missionCopy.nounLower}`, icon: 'i-lucide-plus', variant: 'soft', onClick: () => emit('create') }]"
-    />
+    >
+      <template #leading><CommonKitman class="kitman-empty-dog wag-slow blink" /></template>
+    </UEmpty>
     <template v-else>
       <UAlert
         v-if="view.state === 'stale'"
