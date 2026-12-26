@@ -57,7 +57,7 @@ describe('buildKit', () => {
             agents: ['writer', 'reviewer']
           }
         ])
-        expect(built.protocolVersion).toBe(5)
+        expect(built.protocolVersion).toBe(6)
         expect(built.digest).toBe(digestSha256(built.bundle, 'hex'))
         expect(built.provenance).toEqual({ clean: false })
 
@@ -73,7 +73,7 @@ describe('buildKit', () => {
           expect(headers).toMatchObject({
             authorization: 'Bearer program-credential',
             'x-kitman-runner-id': 'runner-1',
-            'x-kitman-rpc-protocol': '5'
+            'x-kitman-rpc-protocol': '6'
           })
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
     kitBuildTimeout

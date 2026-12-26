@@ -1,14 +1,16 @@
 import type {
-  ApprovedVerification,
+  AcceptedDeploy,
   PairingCredentials,
   RepoBinding,
-  RunnerCredentialProvisionInput
+  RunnerCredentialProvisionInput,
+  RunnerRole
 } from '@kitman/core'
+import { acceptedDeployText } from '@kitman/core/accepted-deploy'
 import { onboardingTask } from '@kitman/core/repository-onboarding'
 import { repositoryKey } from '@kitman/core/run-launch'
 import { CommandFailed, runCommand } from '@kitman/agent-runtime/command'
 import { detectHarnesses } from '@kitman/agent-runtime/harness-detection'
-import { herdrRunnerCapabilities } from '@kitman/agent-runtime/herdr-capabilities'
+import { deployRunnerCapabilities, herdrRunnerCapabilities } from '@kitman/agent-runtime/herdr-capabilities'
 import { detectChecks, readConventions } from '@kitman/agent-runtime/repository-conventions'
 import { runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import { KitmanEffectClient } from '@kitman-sh/sdk/effect'
@@ -29,8 +31,17 @@ import * as Result from 'effect/Result'
 import type * as Terminal from 'effect/Terminal'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { hostname } from 'node:os'
+import { acceptDeploy, dockerRootWarning, keepToDeploys, namedDeploy, withAcceptedDeploy } from './accepted-deploys'
 import { storeAgentCredential, storeSession, type StoredSession } from './auth'
-import { browserSession, clientFor, harnessSync, promptLine, resolveApiUrl, sessionForApiWithRefresh } from './commands'
+import {
+  browserSession,
+  clientFor,
+  harnessSync,
+  promptLine,
+  requireOpenApi,
+  resolveApiUrl,
+  sessionForApiWithRefresh
+} from './commands'
 import { localConfigPath, readUserConfig, userHarnessSyncPath, writeUserConfig } from './config'
 import { CliError } from './errors'
 import {
@@ -43,6 +54,7 @@ import { installManagedKitman, managedKitmanPath, runningManagedInstall } from '
 import { adoptRunnerServices } from './machine-runners'
 import { generateAgentKeyPair } from './mcp-auth'
 import { toStoredSession } from './oauth'
+import { type RunnerStart, serviceRunnerStart } from './runner-service-command'
 import { Git, parseGitRemote, repoBindingInputFromCurrentRepo } from './repo-binding-setup'
 
 type Outcome = 'set_up' | 'already' | 'repaired' | 'skipped'
@@ -54,6 +66,7 @@ type Confirm = (prompt: string, fallback: boolean) => Effect.Effect<boolean, Err
 type Step = { readonly name: string; readonly outcome: Outcome; readonly detail: string }
 
 type RunnerServiceSpec = {
+  readonly runnerId: string
   readonly name: string
   /** The systemd slice it runs in, which holds its Step scopes too. */
   readonly slice: string
@@ -166,6 +179,7 @@ export function initCommand(args: readonly string[]) {
 
     const bindings = (yield* client.listRepoBindings(workspace.id)).items
     const bound = bindings.find(binding => matchesRemote(binding, remoteUrl))
+
     const binding = bound ?? (yield* client.createRepoBinding(workspace.id, yield* repoBindingInputFromCurrentRepo))
     yield* step(
       'Repository',
@@ -194,7 +208,7 @@ export function initCommand(args: readonly string[]) {
       yield* step('Harness', before === undefined ? 'set_up' : before === after ? 'already' : 'repaired', 'synced')
     }
 
-    if (!(yield* verificationStep(client, workspace.id, binding, confirm, step)))
+    if (!(yield* verificationStep(confirm, step)))
       yield* onboardingStep(client, workspace.id, binding, { ask, confirm }, step)
 
     const changed = steps.filter(entry => entry.outcome === 'set_up' || entry.outcome === 'repaired')
@@ -210,12 +224,28 @@ export function initCommand(args: readonly string[]) {
 /**
  * `kitman pair [<code>] [--credential-file <path>]`: signs this machine in with a Pairing Code, or resumes with its
  * stored session, keeps its Runner running and syncs its Harnesses. A code minted for a Runner pairs that Runner alone.
+ * With `--deploy <repository> <target> [--allow <name>,<name>]` that Runner has the role deploy, and this machine accepts
+ * that deploy, setting those variables.
  */
 export function pairCommand(args: readonly string[]) {
   return Effect.gen(function* () {
     const code = args[0]?.startsWith('-') === false ? args[0] : undefined
-    const { credentialFile, rest } = credentialFileFlag(code === undefined ? args : args.slice(1))
+    const deployFlag = yield* deployOfFlag(code === undefined ? args : args.slice(1))
+    const { deploy } = deployFlag
+    const { credentialFile, rest } = credentialFileFlag(deployFlag.rest)
     const flags = parseInitFlags(rest)
+
+    if (deploy !== undefined) {
+      if (credentialFile !== undefined)
+        return yield* new CliError({
+          message:
+            '--deploy records what this machine accepts, and --credential-file starts the Runner elsewhere; run kitman runner deploys accept <repository> <target> [--allow <name>,<name>] where it runs'
+        })
+
+      // What the record cannot take fails here, before the code is spent.
+      yield* withAcceptedDeploy(deploy)
+    }
+
     const apiUrl = yield* resolveApiUrl(flags.apiUrl)
 
     const step = (name: string, outcome: Outcome, detail: string) =>
@@ -225,8 +255,10 @@ export function pairCommand(args: readonly string[]) {
       if (credentialFile !== undefined)
         return yield* new CliError({ message: '--credential-file needs a Pairing Code minted for a Runner' })
 
-      return yield* pairAsOwner(apiUrl, yield* storedPairing(apiUrl), 'already', step)
+      return yield* pairAsOwner(apiUrl, yield* storedPairing(apiUrl), 'already', deploy, step)
     }
+
+    yield* requireOpenApi(apiUrl)
 
     const keys = yield* generateAgentKeyPair
     const anonymous = new KitmanEffectClient({ baseUrl: apiUrl, fetch: yield* FetchHttpClient.Fetch })
@@ -234,7 +266,8 @@ export function pairCommand(args: readonly string[]) {
     const redeemed = yield* anonymous.redeemPairingCode({
       code,
       // SAFETY: generateAgentKeyPair returns an Ed25519 public JWK.
-      publicKey: keys.publicKeyJwk as RunnerCredentialProvisionInput['publicKey']
+      publicKey: keys.publicKeyJwk as RunnerCredentialProvisionInput['publicKey'],
+      ...(deploy === undefined ? undefined : { role: 'deploy' })
     })
 
     if ('runnerId' in redeemed) {
@@ -254,6 +287,8 @@ export function pairCommand(args: readonly string[]) {
       yield* writeUserConfig({ ...(yield* readUserConfig()), apiUrl })
       yield* step('Runner', 'set_up', redeemed.runnerId)
 
+      if (deploy !== undefined || redeemed.role === 'deploy') yield* joinForDeploys(redeemed.runnerId, deploy, step)
+
       return yield* runnerServiceStep(apiUrl, redeemed.runnerId, { fresh: true, keyed: true }, step)
     }
 
@@ -265,21 +300,44 @@ export function pairCommand(args: readonly string[]) {
           'This Pairing Code signed you in here and pairs no Runner, so there is no Runner credential to write. Run kitman pair to pair this machine as you, or mint a code with Pair a shared Runner.'
       })
 
-    yield* pairAsOwner(apiUrl, pairing, 'set_up', step)
+    yield* pairAsOwner(apiUrl, pairing, 'set_up', deploy, step)
   })
 }
 
-/** Keeps the owner's Runner on this machine running and syncs its Harnesses. */
+/** Keeps the Runner to deploys on this machine, which accepts `deploy`, and says when its user is root here. */
+const joinForDeploys = (
+  runnerId: string,
+  deploy: AcceptedDeploy | undefined,
+  step: (name: string, outcome: Outcome, detail: string) => Effect.Effect<void>
+) =>
+  Effect.gen(function* () {
+    yield* keepToDeploys(runnerId)
+
+    if (deploy !== undefined) {
+      const now = yield* acceptDeploy(deploy)
+
+      yield* step('Deploys', now.added ? 'set_up' : 'already', `accepts ${acceptedDeployText(now.deploy)}`)
+    }
+
+    const warning = yield* dockerRootWarning
+
+    if (warning !== undefined) yield* Console.log(warning)
+  })
+
+/** Keeps the owner's Runner on this machine running and syncs its Harnesses, which one that only deploys needs none of. */
 const pairAsOwner = (
   apiUrl: string,
   pairing: { readonly session: StoredSession; readonly workspaceId: string; readonly userId: string },
   login: Outcome,
+  deploy: AcceptedDeploy | undefined,
   step: (name: string, outcome: Outcome, detail: string) => Effect.Effect<void>
 ) =>
   Effect.gen(function* () {
     yield* step('Login', login, apiUrl)
-    yield* runnerStep(yield* clientFor(apiUrl, pairing.session), { apiUrl, ...pairing }, step)
+    yield* runnerStep(yield* clientFor(apiUrl, pairing.session), { apiUrl, deploy, ...pairing }, step)
     yield* adoptRunnerServices(apiUrl)
+
+    if (deploy !== undefined) return
 
     const detected = yield* detectHarnesses
 
@@ -293,6 +351,23 @@ const pairAsOwner = (
     const synced = yield* harnessSync(['sync'])
 
     yield* step('Harness', 'set_up', `${synced.join(', ')} synced`)
+  })
+
+/** What `--deploy <repository> <target> [--allow <name>,<name>]` names, and the other arguments. */
+const deployOfFlag = (args: readonly string[]) =>
+  Effect.gen(function* () {
+    const at = args.indexOf('--deploy')
+
+    if (at === -1) return { deploy: undefined, rest: args }
+
+    const others = [...args.slice(0, at), ...args.slice(at + 3)]
+
+    if (others.at(-1) === '--allow') return yield* new CliError({ message: '--allow requires variable names' })
+
+    const allowed = others.filter((_, index) => others[index - 1] === '--allow')
+    const rest = others.filter((arg, index) => arg !== '--allow' && others[index - 1] !== '--allow')
+
+    return { deploy: yield* namedDeploy(args[at + 1], args[at + 2], allowed), rest }
   })
 
 const credentialFileFlag = (args: readonly string[]) => {
@@ -386,14 +461,16 @@ const runnerStep = (
     readonly session: StoredSession
     readonly workspaceId: string
     readonly userId: string
+    readonly deploy?: AcceptedDeploy | undefined
   },
   step: (name: string, outcome: Outcome, detail: string) => Effect.Effect<void>
 ) =>
   Effect.gen(function* () {
     const name = yield* machineName
+    const role: RunnerRole | undefined = input.deploy === undefined ? undefined : 'deploy'
     const runners = (yield* client.listRunners(input.workspaceId)).items
 
-    const listed = runners.find(
+    const owned = runners.filter(
       runner =>
         runner.ownership.kind === 'personal' &&
         runner.ownership.ownerUserId === input.userId &&
@@ -401,13 +478,20 @@ const runnerStep = (
         runner.status === 'active'
     )
 
+    // Without `--deploy` a machine that joined only to deploy keeps that Runner, rather than gain one that runs agents.
+    const listed = owned.find(runner => runner.role === role) ?? (role === undefined ? owned[0] : undefined)
+
     const check = listed === undefined ? undefined : yield* herdrRunnerCredentialCheck(input.apiUrl, listed.id)
 
     const runner =
       listed ??
       (yield* client.registerRunner(input.workspaceId, {
         name,
-        capabilities: herdrRunnerCapabilities({ harnesses: yield* detectHarnesses }),
+        ...(role === undefined ? undefined : { role }),
+        capabilities:
+          role === undefined
+            ? herdrRunnerCapabilities({ harnesses: yield* detectHarnesses })
+            : deployRunnerCapabilities(),
         labels: ['kitman-runner', 'kitman-loop', 'herdr']
       })).runner
 
@@ -421,6 +505,8 @@ const runnerStep = (
       check === undefined ? 'set_up' : keyed ? 'repaired' : 'already',
       `${name}${check === undefined ? '' : credentialNote[check]}`
     )
+
+    if ((listed?.role ?? role) === 'deploy') yield* joinForDeploys(runner.id, input.deploy, step)
 
     yield* runnerServiceStep(input.apiUrl, runner.id, { fresh: listed === undefined, keyed }, step)
   })
@@ -453,12 +539,19 @@ const runnerServiceStep = (
     const spec = yield* managedRunnerService(runnerId, apiUrl)
     const service = yield* runnerService(spec)
 
-    if (service === 'unsupported')
+    if (service.state === 'unsupported')
       return yield* step('Runner service', 'skipped', `start it yourself with kitman runner start ${runnerId}`)
 
-    if (service === 'running' && !change.keyed) return yield* step('Runner service', 'already', 'running')
+    if (service.state === 'foreign')
+      return yield* step(
+        'Runner service',
+        'skipped',
+        `${foreignRunnerServiceNote(service.file, runnerId)}; remove it and run this again, or start the Runner yourself with kitman runner start ${runnerId}`
+      )
 
-    if (service === 'running') yield* restartRunnerService(spec.name)
+    if (service.state === 'running' && !change.keyed) return yield* step('Runner service', 'already', 'running')
+
+    if (service.state === 'running') yield* restartRunnerService(spec.name)
     yield* step('Runner service', change.fresh ? 'set_up' : 'repaired', 'started')
   })
 
@@ -480,6 +573,7 @@ export const managedRunnerService = (runnerId: string, apiUrl: string) =>
     const path = Option.getOrElse(yield* Config.option(Config.String('PATH')), () => '/usr/local/bin:/usr/bin:/bin')
 
     return {
+      runnerId,
       name: runnerServiceName(runnerId),
       slice: runnerSliceName(runnerId),
       command: [kitman, 'runner', 'start', '--runner', runnerId, '--api-url', apiUrl],
@@ -492,14 +586,10 @@ const readText = (path: string) =>
   Effect.flatMap(FileSystem.FileSystem, fs => fs.readFileString(path)).pipe(Effect.orElseSucceed(() => undefined))
 
 /**
- * Reports the checks the repository's `kitman.config.ts` or task runners give, which its verifications run without
- * approving them in Kitman. Where neither gives any, writes a `kitman.config.ts` of the checks it detects and those
- * Kitman approved, once confirmed, for the person to commit; else reports those Kitman approved.
+ * Reports the checks the repository's `kitman.config.ts` or task runners give, which its verifications run. Where
+ * neither gives any, writes a `kitman.config.ts` of the checks it detects, once confirmed, for the person to commit.
  */
 const verificationStep = (
-  client: KitmanEffectClient,
-  workspaceId: string,
-  binding: RepoBinding,
   confirm: Confirm,
   step: (name: string, outcome: Outcome, detail: string) => Effect.Effect<void>
 ) =>
@@ -528,38 +618,29 @@ const verificationStep = (
         true
       )
 
-    const approved = (yield* client.listApprovedVerifications(workspaceId, binding.id)).items
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
     const file = path.join(root, repositoryConfigFile)
-    const draft = repositoryConfigDraft(yield* detectChecks(root, ''), approved)
+    const draft = repositoryConfigDraft(yield* detectChecks(root, ''))
     // A Kit's own kitman.config.ts is no repository config, and is never overwritten.
     const taken = yield* fs.exists(file).pipe(Effect.orElseSucceed(() => true))
-    const approvedChecks = approved.flatMap(item => (item.kind === 'command' ? [] : [item.name]))
 
-    const reportApproved = (prefix: string) =>
+    const noChecks = (prefix: string) =>
       Effect.as(
         step(
           'Verifications',
-          approvedChecks.length === 0 ? 'skipped' : 'already',
-          `${prefix}${
-            approvedChecks.length === 0
-              ? 'no lint, typecheck, test or check task found; add one to the task runner'
-              : `approved in Kitman: ${approvedChecks.join(', ')}`
-          }`
+          'skipped',
+          `${prefix}no lint, typecheck, test or check task found; add one to the task runner`
         ),
-        approvedChecks.length > 0
+        false
       )
 
-    if (draft.entries.length === 0 || taken) return yield* reportApproved('')
+    if (draft.entries.length === 0 || taken) return yield* noChecks('')
 
     for (const entry of draft.entries) yield* Console.log(`  ${entry.name}: ${entry.command} (${entry.source})`)
 
-    for (const name of draft.leftOut)
-      yield* Console.log(`  ${name}: approved in Kitman, left out; declare it in ${repositoryConfigFile} yourself`)
-
     if (!(yield* confirm(`Write ${repositoryConfigFile} with these`, true)))
-      return yield* reportApproved(`${repositoryConfigFile} not written; `)
+      return yield* step('Verifications', 'skipped', `${repositoryConfigFile} not written`)
 
     yield* fs.writeFileString(file, draft.text)
 
@@ -631,102 +712,40 @@ const quoted = (text: string) => `'${text.replaceAll('\\', '\\\\').replaceAll("'
 
 const propertyName = (name: string) => (/^[A-Za-z_$][\w$]*$/u.test(name) ? name : quoted(name))
 
-type DraftEntry = { readonly name: string; readonly command: string; readonly source: string; readonly value: string }
-
-/** A check or command of a config: its command alone, or with what else Kitman approved for it. */
-const entryValue = (
-  command: string,
-  options: {
-    readonly changedCommand?: string | undefined
-    readonly paths?: readonly string[] | undefined
-    readonly directory?: string | undefined
-    readonly pipeline?: boolean | undefined
-    readonly readsTarget?: boolean | undefined
-  }
-) => {
-  const fields = [
-    `command: ${quoted(command)}`,
-    ...(options.changedCommand === undefined ? [] : [`changedCommand: ${quoted(options.changedCommand)}`]),
-    ...(options.paths === undefined || options.paths.length === 0
-      ? []
-      : [`paths: [${options.paths.map(quoted).join(', ')}]`]),
-    ...(options.directory === undefined ? [] : [`directory: ${quoted(options.directory)}`]),
-    ...(options.pipeline === undefined ? [] : [`pipeline: ${options.pipeline}`]),
-    ...(options.readsTarget === undefined ? [] : [`readsTarget: ${options.readsTarget}`])
-  ]
-
-  return fields.length === 1 ? quoted(command) : `{ ${fields.join(', ')} }`
+type DraftEntry = {
+  readonly name: string
+  readonly command: string
+  readonly changedCommand?: string
+  readonly source: string
 }
 
-const block = (key: string, entries: readonly DraftEntry[]) =>
-  entries.length === 0
-    ? []
-    : [
-        [
-          `  ${key}: {`,
-          entries.map(entry => `    ${propertyName(entry.name)}: ${entry.value}`).join(',\n'),
-          '  }'
-        ].join('\n')
-      ]
+const entryValue = (entry: DraftEntry) =>
+  entry.changedCommand === undefined
+    ? quoted(entry.command)
+    : `{ command: ${quoted(entry.command)}, changedCommand: ${quoted(entry.changedCommand)} }`
 
-/**
- * A `kitman.config.ts` declaring the detected checks and what Kitman approved, which a committed config replaces. An
- * approved `start` command is left out, as the config needs its URL.
- */
-const repositoryConfigDraft = (
-  detected: readonly {
-    readonly name: string
-    readonly command: string
-    readonly changedCommand?: string
-    readonly source: string
-  }[],
-  approved: readonly ApprovedVerification[]
-) => {
-  const checks: DraftEntry[] = []
-  const commands: DraftEntry[] = []
-  const leftOut: string[] = []
-
-  for (const item of approved)
-    if (item.kind !== 'command')
-      checks.push({
-        name: item.name,
-        command: item.command,
-        source: 'approved in Kitman',
-        value: entryValue(item.command, {
-          directory: item.workingDirectory,
-          pipeline: item.pipeline,
-          readsTarget: item.readsTarget
-        })
-      })
-    else if (item.name === 'start') leftOut.push(item.name)
-    else
-      commands.push({
-        name: item.name,
-        command: item.command,
-        source: 'command approved in Kitman',
-        value: entryValue(item.command, { directory: item.workingDirectory })
-      })
-
-  const approvedNames = new Set(checks.map(check => check.name))
-
-  for (const check of detected)
-    if (!approvedNames.has(check.name))
-      checks.push({
-        ...check,
-        source: `from ${check.source}`,
-        value: entryValue(check.command, { changedCommand: check.changedCommand })
-      })
+/** A `kitman.config.ts` declaring the detected checks, which a committed config replaces. */
+const repositoryConfigDraft = (detected: readonly DraftEntry[]) => {
+  const entries = detected.map(check => ({ ...check, source: `from ${check.source}` }))
 
   const text = [
     "import { defineRepository } from '@kitman-sh/sdk/repository'",
     '',
     'export default defineRepository({',
-    [...block('checks', checks), ...block('commands', commands)].join(',\n'),
+    ...(entries.length === 0
+      ? []
+      : [
+          [
+            '  checks: {',
+            entries.map(entry => `    ${propertyName(entry.name)}: ${entryValue(entry)}`).join(',\n'),
+            '  }'
+          ].join('\n')
+        ]),
     '})',
     ''
   ].join('\n')
 
-  return { text, entries: [...checks, ...commands], leftOut }
+  return { text, entries }
 }
 
 const systemdUnit = (spec: RunnerServiceSpec) =>
@@ -795,6 +814,172 @@ export const runnerServiceLog = (name: string) =>
     return path.join(yield* Config.String('HOME'), 'Library', 'Logs', 'kitman', `${name}.log`)
   })
 
+/** The text of `path`, or `undefined` when there is no such file; fails when it cannot be read. */
+const readIfPresent = (path: string) =>
+  Effect.flatMap(FileSystem.FileSystem, fs => fs.readFileString(path)).pipe(
+    Effect.catchReason('PlatformError', 'NotFound', () => Effect.undefined)
+  )
+
+/** The texts of the systemd unit `file`'s own drop-ins, in the order systemd applies them. */
+const runnerServiceDropIns = (file: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const directory = `${file}.d`
+
+    const names = yield* fs
+      .readDirectory(directory)
+      .pipe(Effect.catchReason('PlatformError', 'NotFound', () => Effect.succeed<string[]>([])))
+
+    const dropIns = names.filter(name => name.endsWith('.conf')).sort()
+    const texts = yield* Effect.forEach(dropIns, name => readIfPresent(path.join(directory, name)))
+
+    return texts.map(text => text ?? '')
+  })
+
+/** A service definition with its drop-ins; the blank line ends a directive that the file before leaves continued. */
+const definitionWithDropIns = (definition: string, dropIns: readonly string[]) => [definition, ...dropIns].join('\n\n')
+
+/**
+ * The user service definition `file`, with a systemd unit's own drop-ins after it, or `undefined` when there is no such
+ * file; fails when any of them cannot be read.
+ */
+export const runnerServiceDefinition = (file: string) =>
+  Effect.gen(function* () {
+    const definition = yield* readIfPresent(file)
+
+    return definition === undefined ? undefined : definitionWithDropIns(definition, yield* runnerServiceDropIns(file))
+  })
+
+/** Whether a drop-in of the systemd unit `file` sets its command, so rewriting `file` would not change what it runs. */
+export const runnerServiceCommandInDropIn = (file: string) =>
+  runnerServiceDropIns(file).pipe(
+    Effect.map(texts => texts.some(text => unitLines(text, ['ExecStart']).some(line => line.assigns))),
+    Effect.orElseSucceed(() => true)
+  )
+
+/** The files the service manager loaded a service from; `held` when it holds a service of that name at all. */
+type LoadedFiles = {
+  readonly held: boolean
+  readonly fragment: string | undefined
+  readonly dropIns: readonly string[]
+}
+
+const startsRunner = (platform: NodeJS.Platform, definition: string, runnerId: string) =>
+  serviceRunnerStart(platform, definition)?.runnerId === runnerId
+
+/** The file Kitman writes Runner `runnerId`'s service to, when what is there is unreadable or does not start it. */
+const foreignInstalledFile = (runnerId: string) =>
+  Effect.gen(function* () {
+    const { platform } = yield* ServiceManager
+    const file = yield* runnerServiceFile(platform, runnerServiceName(runnerId))
+
+    const ours = yield* runnerServiceDefinition(file).pipe(
+      Effect.map(definition => definition === undefined || startsRunner(platform, definition, runnerId)),
+      Effect.orElseSucceed(() => false)
+    )
+
+    return ours ? undefined : file
+  })
+
+/**
+ * The file the service manager loaded the service of Runner `runnerId`'s name from, in whichever directory, when it or
+ * a drop-in it loaded is unreadable or gone, or it does not start the Runner; the service's name when it has no file,
+ * as one started with `systemd-run`. One since deleted from where Kitman writes it is not foreign, so that Kitman can
+ * write it again.
+ */
+const foreignLoadedFile = (runnerId: string, loaded: LoadedFiles | undefined) =>
+  Effect.gen(function* () {
+    if (loaded === undefined) return undefined
+    const { fragment, dropIns } = loaded
+
+    if (fragment === undefined) return loaded.held ? runnerServiceName(runnerId) : undefined
+    const { platform } = yield* ServiceManager
+    const installed = yield* runnerServiceFile(platform, runnerServiceName(runnerId))
+
+    const ours = yield* Effect.gen(function* () {
+      const definition = yield* readIfPresent(fragment)
+
+      if (definition === undefined) return fragment === installed
+      const texts = (yield* Effect.forEach(dropIns, readIfPresent)).filter(text => text !== undefined)
+
+      return (
+        texts.length === dropIns.length && startsRunner(platform, definitionWithDropIns(definition, texts), runnerId)
+      )
+    }).pipe(Effect.orElseSucceed(() => false))
+
+    return ours ? undefined : fragment
+  })
+
+/**
+ * The file that defines a service of Runner `runnerId`'s name, installed or loaded, that Kitman does not recognise as
+ * starting it, if there is one. Only the installed file is judged when the service manager cannot be asked.
+ */
+export const foreignRunnerServiceFile = (runnerId: string) =>
+  Effect.gen(function* () {
+    const { platform } = yield* ServiceManager
+
+    if (platform !== 'linux' && platform !== 'darwin') return undefined
+    const installed = yield* foreignInstalledFile(runnerId)
+
+    if (installed !== undefined) return installed
+    const name = runnerServiceName(runnerId)
+
+    const loaded: LoadedFiles | undefined =
+      platform === 'darwin'
+        ? yield* loadedLaunchAgent(name).pipe(Effect.orElseSucceed(() => undefined))
+        : yield* loadedRunnerService(name).pipe(Effect.orElseSucceed(() => undefined))
+
+    return yield* foreignLoadedFile(runnerId, loaded)
+  })
+
+/** Whether a systemd drop-in sets `KITMAN_API_URL`, or takes an environment from a file, which is not read. */
+const mayNameControlPlane = (dropIn: string) =>
+  unitLines(dropIn, ['EnvironmentFile']).some(line => line.assigns) ||
+  unitLines(dropIn, ['Environment', 'PassEnvironment']).some(
+    line => line.assigns && line.text.includes('KITMAN_API_URL')
+  )
+
+/**
+ * Whether a drop-in systemd loaded for the unit `file` from outside its own drop-in directory may change its command, or
+ * the control plane when the command, `start`, names none, neither of which `runnerServiceDefinition` then shows; so
+ * too when systemd cannot be asked.
+ */
+export const runnerServiceChangedElsewhere = ({ runnerId, apiUrl }: RunnerStart, file: string) =>
+  Effect.gen(function* () {
+    if ((yield* ServiceManager).platform !== 'linux') return false
+    const { dropIns } = yield* loadedRunnerService(runnerServiceName(runnerId))
+    const elsewhere = dropIns.filter(dropIn => !dropIn.startsWith(`${file}.d/`))
+    const texts = yield* Effect.forEach(elsewhere, readIfPresent)
+
+    return texts.some(
+      text =>
+        text === undefined ||
+        unitLines(text, ['ExecStart']).some(line => line.assigns) ||
+        (apiUrl === undefined && mayNameControlPlane(text))
+    )
+  }).pipe(Effect.orElseSucceed(() => true))
+
+export const foreignRunnerServiceNote = (file: string, runnerId: string) =>
+  `${file} is not a service Kitman recognises as starting Runner ${runnerId}, so it is left as it is`
+
+/**
+ * Restarts Runner `runnerId`'s systemd service from this process, the Runner; not one of its name that Kitman does not
+ * recognise, unless systemd runs this process as it.
+ */
+export const restartOwnRunnerService = (runnerId: string) =>
+  Effect.gen(function* () {
+    const name = runnerServiceName(runnerId)
+
+    const loaded = yield* loadedRunnerService(name)
+
+    const foreign = (yield* foreignInstalledFile(runnerId)) ?? (yield* foreignLoadedFile(runnerId, loaded))
+
+    if (foreign !== undefined && loaded.mainPid !== String(process.pid)) return
+
+    yield* restartRunnerService(name)
+  })
+
 export const restartRunnerService = (name: string) =>
   Effect.gen(function* () {
     const manager = yield* ServiceManager
@@ -842,6 +1027,22 @@ const launchdDomain = Effect.gen(function* () {
   return `gui/${(yield* manager.run('id', ['-u'])).trim()}`
 })
 
+/** What launchd has loaded of the user agent `name`: its state and the file it loaded it from; `undefined` when nothing. */
+const loadedLaunchAgent = (name: string) =>
+  Effect.gen(function* () {
+    const manager = yield* ServiceManager
+
+    return yield* manager.run('launchctl', ['print', `${yield* launchdDomain}/${launchdLabel(name)}`]).pipe(
+      Effect.map(printed => ({
+        state: /^\s*state = (\S+)/mu.exec(printed)?.[1] ?? 'loaded',
+        held: true,
+        fragment: /^\s*path = (.+)$/mu.exec(printed)?.[1]?.trim(),
+        dropIns: []
+      })),
+      Effect.orElseSucceed(() => undefined)
+    )
+  })
+
 /** The state the service manager reports for the user service `name`, or `undefined` off Linux and macOS. */
 export function runnerServiceState(name: string) {
   return Effect.gen(function* () {
@@ -853,11 +1054,7 @@ export function runnerServiceState(name: string) {
         Effect.orElseSucceed(() => 'systemd: not running')
       )
 
-    if (manager.platform === 'darwin')
-      return yield* manager.run('launchctl', ['print', `${yield* launchdDomain}/${launchdLabel(name)}`]).pipe(
-        Effect.map(printed => `launchd: ${/^\s*state = (\S+)/mu.exec(printed)?.[1] ?? 'loaded'}`),
-        Effect.orElseSucceed(() => 'launchd: not installed')
-      )
+    if (manager.platform === 'darwin') return `launchd: ${(yield* loadedLaunchAgent(name))?.state ?? 'not installed'}`
 
     return undefined
   })
@@ -917,7 +1114,7 @@ type UnitLine = {
  * The lines of a systemd unit, each with its section and whether it assigns one of `[Service]` `keys`. A line ending
  * in a backslash continues on the next, comment lines inside a continuation do not end it, and a blank line does.
  */
-const unitLines = (definition: string, keys: readonly string[]) => {
+export const unitLines = (definition: string, keys: readonly string[]) => {
   const assignment = new RegExp(`^\\s*(?:${keys.join('|')})\\s*=`, 'u')
   const lines: UnitLine[] = []
   let section = ''
@@ -980,8 +1177,8 @@ const replaceFile = (file: string, content: string) =>
 
 /**
  * What systemd has loaded of the user unit `name`: whether it is active, whether its files changed since, the slice
- * its loaded definition names, the slice it runs in now, the file it loaded it from and its main process. `Slice` changes on a reload; the process moves only on a
- * restart.
+ * its loaded definition names, the slice it runs in now, the files it loaded it from and its main process. `Slice`
+ * changes on a reload; the process moves only on a restart.
  */
 const loadedRunnerService = (name: string) =>
   Effect.gen(function* () {
@@ -989,45 +1186,60 @@ const loadedRunnerService = (name: string) =>
       '--user',
       'show',
       `${name}.service`,
-      '--property=ActiveState,NeedDaemonReload,Slice,ControlGroup,FragmentPath,MainPID'
+      '--property=ActiveState,NeedDaemonReload,Slice,ControlGroup,FragmentPath,DropInPaths,MainPID'
     ])
 
     const property = (key: string) => new RegExp(`^${key}=(.*)$`, 'mu').exec(shown)?.[1]?.trim()
 
     return {
       active: property('ActiveState') === 'active',
+      held: !['inactive', 'failed', '', undefined].includes(property('ActiveState')),
       needsReload: property('NeedDaemonReload') === 'yes',
       slice: property('Slice'),
       runsIn: property('ControlGroup')?.split('/').at(-2),
-      fragment: property('FragmentPath'),
+      fragment: property('FragmentPath') || undefined,
+      // A path may itself hold spaces, but each is absolute.
+      dropIns:
+        property('DropInPaths')
+          ?.split(/ (?=\/)/u)
+          .filter(Boolean) ?? [],
       mainPid: property('MainPID')
     }
   })
 
 /**
- * Moves the existing systemd unit `name` into `slice`, changing only its `Slice=` line, and restarts it unless it
+ * Whether systemd loaded Runner `runnerId`'s unit from `file`, where Kitman writes it, and `definition`, its text, is
+ * one Kitman wrote and recognises as starting the Runner.
+ */
+const isManagedUnit = (runnerId: string, file: string, definition: string, loaded: LoadedFiles) =>
+  Effect.gen(function* () {
+    if (loaded.fragment !== file || !/^Description=Kitman Runner\b/mu.test(definition)) return false
+
+    return ((yield* foreignInstalledFile(runnerId)) ?? (yield* foreignLoadedFile(runnerId, loaded))) === undefined
+  })
+
+/**
+ * Moves Runner `runnerId`'s existing systemd unit into `slice`, changing only its `Slice=` line, and restarts it unless it
  * already runs there. `overridden`: once loaded, it still names another slice, as a drop-in sets it, so it is left
  * as it runs. `enable` also starts it at login. `managedOnly`: `unmanaged`, untouched, unless systemd loaded it from
- * the file Kitman writes and that file is one Kitman wrote.
+ * the file Kitman writes and that file is one Kitman wrote and recognises as starting the Runner.
  */
 export const runnerServiceIntoSlice = (
-  name: string,
+  runnerId: string,
   slice: string,
   options: { readonly enable: boolean; readonly managedOnly?: boolean }
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const manager = yield* ServiceManager
+    const name = runnerServiceName(runnerId)
     const file = yield* runnerServiceFile(manager.platform, name)
     const definition = yield* fs.readFileString(file)
     const rewritten = unitInSlice(definition, slice)
     const changed = rewritten !== definition
     const before = yield* loadedRunnerService(name)
 
-    if (
-      options.managedOnly === true &&
-      (before.fragment !== file || !/^Description=Kitman Runner\b/mu.test(definition))
-    )
+    if (options.managedOnly === true && !(yield* isManagedUnit(runnerId, file, definition, before)))
       return 'unmanaged' as const
 
     if (changed) yield* replaceFile(file, rewritten)
@@ -1050,23 +1262,23 @@ export const runnerServiceIntoSlice = (
   })
 
 /**
- * Gives the systemd unit `name`, one Kitman wrote and systemd loaded from its file, the stop timeout a Runner needs if
+ * Gives Runner `runnerId`'s systemd unit, one Kitman wrote and systemd loaded from its file, the stop timeout a Runner needs if
  * it sets none, and reloads it, as it does a unit whose file changed since systemd loaded it; the stop timeout applies
  * from the next stop, so the running Runner is not restarted. A unit that sets one, as a person may, is left as it is.
- * `ownPid`: `unmanaged` unless the unit's main process is this one.
+ * `unmanaged` when Kitman does not recognise it as starting the Runner, or, given `ownPid`, that is not its main process.
  */
-export const runnerServiceStopTimeout = (name: string, options: { readonly ownPid?: number } = {}) =>
+export const runnerServiceStopTimeout = (runnerId: string, options: { readonly ownPid?: number } = {}) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const manager = yield* ServiceManager
+    const name = runnerServiceName(runnerId)
     const file = yield* runnerServiceFile(manager.platform, name)
     const definition = yield* fs.readFileString(file)
     const loaded = yield* loadedRunnerService(name)
 
     if (
-      loaded.fragment !== file ||
-      !/^Description=Kitman Runner\b/mu.test(definition) ||
-      (options.ownPid !== undefined && loaded.mainPid !== String(options.ownPid))
+      (options.ownPid !== undefined && loaded.mainPid !== String(options.ownPid)) ||
+      !(yield* isManagedUnit(runnerId, file, definition, loaded))
     )
       return 'unmanaged' as const
 
@@ -1082,13 +1294,19 @@ export const runnerServiceStopTimeout = (name: string, options: { readonly ownPi
 
 /**
  * Writes the service definition, and (re)starts it when the definition changed or it is not running. A stop timeout
- * the unit sets is kept, and one it lacks is added to a running unit with a reload only.
+ * the unit sets is kept, and one it lacks is added to a running unit with a reload only. `foreign`: `file`, of
+ * that name, installed or loaded, is not recognised as starting the Runner, so the service is left as it is.
  */
 export function runnerService(spec: RunnerServiceSpec) {
   return Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
     const manager = yield* ServiceManager
+
+    if (manager.platform !== 'linux' && manager.platform !== 'darwin') return { state: 'unsupported' as const }
+    const installed = yield* foreignInstalledFile(spec.runnerId)
+
+    if (installed !== undefined) return { state: 'foreign' as const, file: installed }
 
     const define = (file: string, content: string) =>
       Effect.gen(function* () {
@@ -1100,6 +1318,10 @@ export function runnerService(spec: RunnerServiceSpec) {
       })
 
     if (manager.platform === 'linux') {
+      const loaded = yield* loadedRunnerService(spec.name)
+      const foreign = yield* foreignLoadedFile(spec.runnerId, loaded)
+
+      if (foreign !== undefined) return { state: 'foreign' as const, file: foreign }
       const unit = `${spec.name}.service`
       const file = yield* runnerServiceFile(manager.platform, spec.name)
       const content = systemdUnit(spec)
@@ -1111,18 +1333,14 @@ export function runnerService(spec: RunnerServiceSpec) {
       const wanted = differsOnlyInStopTimeout && setsOtherStopTimeout(existing) ? existing : content
 
       // The stop timeout applies from the next stop, so a running Runner is reloaded for it, not restarted.
-      if (differsOnlyInStopTimeout) {
-        const loaded = yield* loadedRunnerService(spec.name)
+      if (differsOnlyInStopTimeout && loaded.active) {
+        const changed = existing !== wanted
 
-        if (loaded.active) {
-          const changed = existing !== wanted
+        if (changed) yield* replaceFile(file, wanted)
 
-          if (changed) yield* replaceFile(file, wanted)
+        if (changed || loaded.needsReload) yield* manager.run('systemctl', ['--user', 'daemon-reload'])
 
-          if (changed || loaded.needsReload) yield* manager.run('systemctl', ['--user', 'daemon-reload'])
-
-          return 'running'
-        }
+        return { state: 'running' as const }
       }
 
       const changed = yield* define(file, wanted)
@@ -1131,24 +1349,24 @@ export function runnerService(spec: RunnerServiceSpec) {
       yield* manager.run('systemctl', ['--user', 'enable', unit])
       yield* manager.run('systemctl', ['--user', 'restart', unit])
 
-      return changed ? 'installed' : 'started'
+      return { state: changed ? ('installed' as const) : ('started' as const) }
     }
 
-    if (manager.platform === 'darwin') {
-      const label = launchdLabel(spec.name)
-      const file = yield* runnerServiceFile(manager.platform, spec.name)
-      const log = yield* runnerServiceLog(spec.name)
-      yield* fs.makeDirectory(path.dirname(log), { recursive: true })
-      const changed = yield* define(file, launchdPlist(label, spec, log))
+    const loaded = yield* loadedLaunchAgent(spec.name)
+    const foreign = yield* foreignLoadedFile(spec.runnerId, loaded)
 
-      if (!changed && (yield* runnerServiceState(spec.name)) === 'launchd: running') return 'running'
-      const domain = yield* launchdDomain
-      yield* Effect.ignore(manager.run('launchctl', ['bootout', `${domain}/${label}`]))
-      yield* manager.run('launchctl', ['bootstrap', domain, file])
+    if (foreign !== undefined) return { state: 'foreign' as const, file: foreign }
+    const label = launchdLabel(spec.name)
+    const file = yield* runnerServiceFile(manager.platform, spec.name)
+    const log = yield* runnerServiceLog(spec.name)
+    yield* fs.makeDirectory(path.dirname(log), { recursive: true })
+    const changed = yield* define(file, launchdPlist(label, spec, log))
 
-      return changed ? 'installed' : 'started'
-    }
+    if (!changed && loaded?.state === 'running') return { state: 'running' as const }
+    const domain = yield* launchdDomain
+    yield* Effect.ignore(manager.run('launchctl', ['bootout', `${domain}/${label}`]))
+    yield* manager.run('launchctl', ['bootstrap', domain, file])
 
-    return 'unsupported'
+    return { state: changed ? ('installed' as const) : ('started' as const) }
   })
 }

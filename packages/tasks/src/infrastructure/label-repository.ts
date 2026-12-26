@@ -28,6 +28,21 @@ export const LabelRepositoryLive = Layer.effect(
     const announced = (workspaceId: string) =>
       announceSettings(db, { workspaceId, resource: 'labels', keys: labelKeys(workspaceId) })
 
+    const named = (label: Label) =>
+      db
+        .select()
+        .from(labels)
+        .where(and(eq(labels.workspaceId, label.workspaceId), sql`lower(${labels.name}) = lower(${label.name})`))
+
+    const insert = (label: Label) =>
+      db.insert(labels).values({
+        id: label.id,
+        workspaceId: label.workspaceId,
+        name: label.name,
+        color: label.color,
+        description: label.description ?? null
+      })
+
     return LabelRepository.of({
       inWorkspace: workspaceId =>
         db
@@ -59,17 +74,25 @@ export const LabelRepositoryLive = Layer.effect(
             Effect.map(([row]) => Option.map(Option.fromUndefinedOr(row), labelFromRow)),
             Effect.orDie
           ),
-      insert: label =>
-        db
-          .insert(labels)
-          .values({
-            id: label.id,
-            workspaceId: label.workspaceId,
-            name: label.name,
-            color: label.color,
-            description: label.description ?? null
-          })
-          .pipe(Effect.andThen(announced(label.workspaceId)), Effect.orDie),
+      insert: label => insert(label).pipe(Effect.andThen(announced(label.workspaceId)), Effect.orDie),
+      ensure: label =>
+        Effect.gen(function* () {
+          const [found] = yield* named(label)
+
+          if (found !== undefined) return labelFromRow(found)
+
+          const [inserted] = yield* insert(label).onConflictDoNothing().returning({ id: labels.id })
+
+          if (inserted !== undefined) {
+            yield* announced(label.workspaceId)
+
+            return label
+          }
+
+          const [raced] = yield* named(label)
+
+          return raced === undefined ? yield* Effect.die(`Label ${label.name} was not stored`) : labelFromRow(raced)
+        }).pipe(Effect.orDie),
       update: label =>
         db
           .update(labels)

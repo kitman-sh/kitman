@@ -12,7 +12,9 @@ import { runCommand } from './command'
 import { harnessAdapter, type HarnessAdapter } from './harness-adapters'
 import { DatabaseSync } from 'node:sqlite'
 import {
+  conversationSessionName,
   findSession,
+  packConversation,
   packSession,
   pruneClaudeWorktreeProjectDir,
   readSessionRange,
@@ -363,6 +365,196 @@ describe('harness sessions', () => {
       expect((yield* findSession(adapter('antigravity'), { ...place, id: older }))?.id).toBe(older)
     }).pipe(Effect.scoped, Effect.provide(services))
   )
+
+  describe('an Antigravity conversation', () => {
+    const id = '0199a1b2-c3d4-4e5f-8a9b-0c1d2e3f4a5b'
+    const cli = (home: string) => `${home}/.gemini/antigravity-cli`
+    const brain = (home: string) => `${cli(home)}/brain/${id}`
+    const transcript = '.system_generated/logs/transcript_full.jsonl'
+
+    /** What a stopped agy leaves: its transcript, and its conversation's database with commits still in the WAL. */
+    const stoppedConversation = (home: string) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        yield* fs.makeDirectory(`${brain(home)}/.system_generated/logs`, { recursive: true })
+        yield* fs.makeDirectory(`${brain(home)}/scratch`, { recursive: true })
+        yield* fs.makeDirectory(`${cli(home)}/conversations`, { recursive: true })
+        yield* fs.writeFileString(`${brain(home)}/${transcript}`, '{"step_index":0}\n')
+        yield* fs.writeFileString(`${brain(home)}/scratch/notes.md`, 'notes')
+        yield* fs.writeFileString(`${cli(home)}/conversations/0199a1b2-c3d4-4e5f-8a9b-0c1d2e3f4a5c.db`, 'another')
+
+        const written = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-agy-' })
+        const db = new DatabaseSync(`${written}/conversation.db`)
+        db.exec('pragma journal_mode = wal; pragma wal_autocheckpoint = 0')
+        db.exec("create table steps (text text); insert into steps values ('read the brief'), ('ran the tests')")
+        // Copied while it is open, as a killed agy leaves them: the rows are only in the WAL.
+        yield* fs.copyFile(`${written}/conversation.db`, `${cli(home)}/conversations/${id}.db`)
+        yield* fs.copyFile(`${written}/conversation.db-wal`, `${cli(home)}/conversations/${id}.db-wal`)
+        db.close()
+
+        const summaries = new DatabaseSync(`${cli(home)}/conversation_summaries.db`)
+        summaries.exec("create table summaries (text text); insert into summaries values ('a summary')")
+        summaries.close()
+      })
+
+    it.effect('moves to another home with its database, WAL and brain, to resume by its id', () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const agy = adapter('antigravity')
+        const first = yield* machine
+        yield* stoppedConversation(first.home)
+
+        const packed = yield* packConversation(agy, { home: first.home, confinedTo: first.home, id })
+        const second = yield* machine
+
+        const restored = yield* restoreSession(agy, {
+          ...second,
+          session: { id, name: conversationSessionName, content: packed }
+        })
+
+        expect(restored).toEqual({
+          id,
+          name: transcript,
+          path: `${brain(second.home)}/${transcript}`,
+          confinedTo: second.home
+        })
+        expect(yield* findSession(agy, { ...second, id })).toEqual(restored)
+        expect(yield* fs.readFileString(restored.path)).toBe('{"step_index":0}\n')
+        expect(yield* fs.readFileString(`${brain(second.home)}/scratch/notes.md`)).toBe('notes')
+        expect(yield* fs.readDirectory(`${cli(second.home)}/conversations`)).toEqual(
+          expect.arrayContaining([`${id}.db`, `${id}.db-wal`])
+        )
+        expect(yield* fs.readDirectory(`${cli(second.home)}/conversations`)).toHaveLength(2)
+
+        const db = new DatabaseSync(`${cli(second.home)}/conversations/${id}.db`)
+        expect(db.prepare('select text from steps').all()).toEqual([
+          { text: 'read the brief' },
+          { text: 'ran the tests' }
+        ])
+        db.close()
+        const summaries = new DatabaseSync(`${cli(second.home)}/conversation_summaries.db`)
+        expect(summaries.prepare('select text from summaries').all()).toEqual([{ text: 'a summary' }])
+        summaries.close()
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.effect('leaves out a large output of a command it ran, and a link the agent left in its brain', () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const agy = adapter('antigravity')
+        const first = yield* machine
+        const host = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-host-' })
+        yield* stoppedConversation(first.home)
+        yield* fs.writeFileString(`${host}/id_ed25519`, 'host secret')
+        yield* fs.symlink(`${host}/id_ed25519`, `${brain(first.home)}/scratch/key`)
+        yield* fs.makeDirectory(`${brain(first.home)}/.system_generated/steps/3`, { recursive: true })
+        yield* fs.writeFile(
+          `${brain(first.home)}/.system_generated/steps/3/output.txt`,
+          incompressible(4 * 1024 * 1024)
+        )
+
+        const packed = yield* packConversation(agy, { home: first.home, confinedTo: first.home, id })
+        const second = yield* machine
+        yield* restoreSession(agy, { ...second, session: { id, name: conversationSessionName, content: packed } })
+
+        expect(yield* fs.exists(`${brain(second.home)}/scratch/key`)).toBe(false)
+        expect(yield* fs.exists(`${brain(second.home)}/.system_generated/steps/3/output.txt`)).toBe(false)
+        expect(yield* fs.exists(`${brain(second.home)}/scratch/notes.md`)).toBe(true)
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.effect('is not packed without its database', () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const first = yield* machine
+        yield* stoppedConversation(first.home)
+        yield* fs.remove(`${cli(first.home)}/conversations/${id}.db`)
+
+        const packed = yield* Effect.result(
+          packConversation(adapter('antigravity'), { home: first.home, confinedTo: first.home, id })
+        )
+
+        expect(Result.isFailure(packed)).toBe(true)
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.effect('is not packed when its brain holds more files than the Runner reads', () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const first = yield* machine
+        yield* stoppedConversation(first.home)
+        const maxEntries = (yield* fs.readDirectory(brain(first.home), { recursive: true })).length
+
+        const pack = packConversation(adapter('antigravity'), {
+          home: first.home,
+          confinedTo: first.home,
+          id,
+          maxEntries
+        })
+
+        expect((yield* pack).length).toBeGreaterThan(0)
+
+        yield* fs.writeFileString(`${brain(first.home)}/scratch/one-more.md`, '')
+        const packed = yield* Effect.flip(pack)
+
+        expect(packed.reason).toContain('could not be walked whole')
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.effect('is not packed when its brain nests deeper than the Runner walks', () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const first = yield* machine
+        yield* stoppedConversation(first.home)
+        const deep = `${brain(first.home)}/${Array.from({ length: 9 }, (_, level) => `level-${level}`).join('/')}`
+        yield* fs.makeDirectory(deep, { recursive: true })
+        yield* fs.writeFileString(`${deep}/plan.md`, 'the plan')
+
+        const packed = yield* Effect.flip(
+          packConversation(adapter('antigravity'), { home: first.home, confinedTo: first.home, id })
+        )
+
+        expect(packed.reason).toContain('could not be walked whole')
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.effect('reads no database larger than a session Kitman keeps', () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const first = yield* machine
+        yield* stoppedConversation(first.home)
+        yield* fs.truncate(`${cli(first.home)}/conversation_summaries.db`, 257 * 1024 * 1024)
+
+        const packed = yield* Effect.flip(
+          packConversation(adapter('antigravity'), { home: first.home, confinedTo: first.home, id })
+        )
+
+        expect(packed.reason).toBe('it is larger than a session Kitman keeps')
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.effect('is not restored from a stored transcript alone, so the retry starts afresh', () =>
+      Effect.gen(function* () {
+        const first = yield* machine
+        yield* stoppedConversation(first.home)
+        const found = yield* findSession(adapter('antigravity'), { ...first, confinedTo: first.home })
+        expect(found?.id).toBe(id)
+
+        if (found === undefined) return
+        const second = yield* machine
+
+        const restored = yield* Effect.result(
+          restoreSession(adapter('antigravity'), {
+            ...second,
+            session: { id, name: found.name, content: yield* packSession(found) }
+          })
+        )
+
+        expect(Result.isFailure(restored)).toBe(true)
+        expect(yield* findSession(adapter('antigravity'), second)).toBeUndefined()
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+  })
 
   describe('opencode 2.2', () => {
     const sessionTable = (table: string) =>

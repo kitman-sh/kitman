@@ -1,5 +1,8 @@
 import {
+  claimCapabilities,
   DefaultRunnerHeartbeatStaleAfterSeconds,
+  harnessesThatCanRun,
+  offeredChoice,
   runnerOwnershipFromStorage,
   choicesThatCanRun,
   servesSelectedTeams,
@@ -16,15 +19,26 @@ import {
   runners,
   runnerWorkspaceAttachments,
   runs,
+  runVerifications,
   teamMembers,
   teams
 } from '@kitman/db'
 import { readableTeam } from '@kitman/db/team-reader'
 import { toDate } from '@kitman/core/time'
-import { and, eq, exists, gte, inArray, isNotNull, ne, notExists, or, sql, type SQL } from 'drizzle-orm'
+import { and, eq, exists, gte, inArray, isNotNull, isNull, ne, notExists, or, sql, type SQL } from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from './program-journal'
+
+/** The Work Unit `workUnitId` names is a `resolveRevisions` Step. */
+export const resolvesRevisions = (workUnitId: AnyPgColumn | SQL) => sql<boolean>`EXISTS (
+  SELECT 1 FROM ${runVerifications} WHERE ${runVerifications.id} = ${workUnitId} AND ${runVerifications.resolveJson} IS NOT NULL
+)`
+
+/** Runner `runnerId` takes any work, rather than only what its role names. */
+export const takesAnyWork = (runnerId: string) => sql<boolean>`NOT EXISTS (
+  SELECT 1 FROM ${runners} AS claiming WHERE claiming.id = ${runnerId} AND claiming.role IS NOT NULL
+)`
 
 /** A personal Runner its owner attached to Workspace `workspaceId`, while the owner is a member there. */
 export const attachedToWorkspace = (tx: Pick<Transaction, 'select'>, workspaceId: string) =>
@@ -50,6 +64,21 @@ export const attachedToWorkspace = (tx: Pick<Transaction, 'select'>, workspaceId
     )
   )
 
+/** Team `teamId` is none, or one `ownerUserId` can read. */
+export const teamReadableBy = (teamId: AnyPgColumn, ownerUserId: SQL | string) => sql`(${teamId} IS NULL OR NOT EXISTS (
+      SELECT 1 FROM ${teams} AS attached_team
+      WHERE attached_team.id = ${teamId}
+        AND attached_team.visibility = 'private'
+        AND NOT EXISTS (
+          SELECT 1 FROM ${teamMembers} AS attached_team_member
+          WHERE attached_team_member.team_id = attached_team.id AND attached_team_member.user_id = ${ownerUserId}
+        )
+    ))`
+
+/** For the Runner the alias `runner` names: a personal one serves only Teams its owner can read, in every Workspace. */
+const ownerMayRead = (runner: 'lease_holder' | 'serving', teamId: AnyPgColumn) =>
+  sql`(${sql.raw(runner)}.scope_kind <> 'personal' OR ${teamReadableBy(teamId, sql.raw(`${runner}.owner_user_id`))})`
+
 /**
  * Whether personal Runner `runnerId` of `ownerUserId` serves work of `work`'s Run in a Workspace the owner attached it
  * to: one they requested, in no Team or one they can read, while they are a member there. Read in the statement that
@@ -68,15 +97,7 @@ export const attachedWork = (
   WHERE attachment.runner_id = ${runnerId}
     AND attachment.workspace_id = ${work.workspaceId}
     AND attached_run.trigger_json->'metadata'->>'requestedByUserId' = ${ownerUserId}
-    AND (${work.teamId} IS NULL OR NOT EXISTS (
-      SELECT 1 FROM ${teams} AS attached_team
-      WHERE attached_team.id = ${work.teamId}
-        AND attached_team.visibility = 'private'
-        AND NOT EXISTS (
-          SELECT 1 FROM ${teamMembers} AS attached_team_member
-          WHERE attached_team_member.team_id = attached_team.id AND attached_team_member.user_id = ${ownerUserId}
-        )
-    ))
+    AND ${teamReadableBy(work.teamId, ownerUserId)}
 )`
 
 /**
@@ -92,10 +113,69 @@ export const leaseHolderServes = (work: {
   SELECT 1 FROM ${runners} AS lease_holder
   WHERE lease_holder.id = ${work.leaseOwnerId}
     AND (
-      lease_holder.workspace_id = ${work.workspaceId}
+      (lease_holder.workspace_id = ${work.workspaceId} AND ${ownerMayRead('lease_holder', work.teamId)})
       OR (
         lease_holder.scope_kind = 'personal'
         AND ${attachedWork(sql`lease_holder.id`, sql`lease_holder.owner_user_id`, work)}
+      )
+    )
+)`
+
+/** `servesTeam` in SQL, for the Runner the alias `serving` names; without `teamId`, whether it serves any Team at all. */
+const servingTeam = (teamId?: AnyPgColumn) => sql`(
+  ${teamId === undefined ? sql`serving.scope_kind = 'team'` : sql`serving.scope_team_id = ${teamId}`}
+  OR serving.team_access_mode = 'all'
+  OR (serving.team_access_mode = 'selected' AND EXISTS (
+    SELECT 1 FROM ${runnerTeamGrants} AS team_grant
+    WHERE team_grant.runner_id = serving.id ${teamId === undefined ? sql`` : sql`AND team_grant.team_id = ${teamId}`}
+  ))
+)`
+
+/**
+ * Whether Runner `runnerId` serves the Team Run `work` names: in its own Workspace one of a Team it serves, elsewhere
+ * `attachedWork` of its owner. Never a Run in no Team.
+ */
+export const runnerServesTeamRun = (
+  runnerId: string,
+  work: { readonly workspaceId: AnyPgColumn; readonly teamId: AnyPgColumn; readonly runId: AnyPgColumn }
+) => sql`(${work.teamId} IS NOT NULL AND EXISTS (
+  SELECT 1 FROM ${runners} AS serving
+  WHERE serving.id = ${runnerId}
+    AND (
+      (serving.workspace_id = ${work.workspaceId} AND ${servingTeam(work.teamId)} AND ${ownerMayRead('serving', work.teamId)})
+      OR (
+        serving.scope_kind = 'personal'
+        AND ${attachedWork(sql`serving.id`, sql`serving.owner_user_id`, work)}
+      )
+    )
+))`
+
+/**
+ * Whether Runner `runnerId` may serve a Run in the RepoBinding: in its own Workspace one of a Team it serves, or of no
+ * Team while it serves any Run; elsewhere while it is attached there, one its owner can read.
+ */
+export const runnerServesRepository = (
+  runnerId: SQL | string,
+  repository: { readonly workspaceId: AnyPgColumn; readonly teamId: AnyPgColumn }
+) => sql`EXISTS (
+  SELECT 1 FROM ${runners} AS serving
+  WHERE serving.id = ${runnerId}
+    AND (
+      (serving.workspace_id = ${repository.workspaceId} AND ${ownerMayRead('serving', repository.teamId)} AND CASE
+        WHEN ${repository.teamId} IS NOT NULL THEN ${servingTeam(repository.teamId)}
+        ELSE serving.scope_kind = 'personal' OR ${servingTeam()}
+      END)
+      OR (
+        serving.scope_kind = 'personal'
+        AND EXISTS (
+          SELECT 1
+          FROM ${runnerWorkspaceAttachments} AS attachment
+          JOIN ${members} AS attached_member
+            ON attached_member.organization_id = attachment.workspace_id
+            AND attached_member.user_id = serving.owner_user_id
+          WHERE attachment.runner_id = serving.id AND attachment.workspace_id = ${repository.workspaceId}
+        )
+        AND ${teamReadableBy(repository.teamId, sql`serving.owner_user_id`)}
       )
     )
 )`
@@ -178,12 +258,16 @@ export const takesWork = (now: Date) => {
   )
 }
 
-/** Whether a claim of the replica may take a Verification at `now`: a degraded one, under host pressure, takes none. */
-export const takesVerifications = (now: Date) => and(takesWork(now), eq(runnerReplicas.healthStatus, 'healthy'))
+/** Whether a claim of the replica may take compute work at `now`: a degraded one, under host pressure, takes none. */
+export const takesCompute = (now: Date) => and(takesWork(now), eq(runnerReplicas.healthStatus, 'healthy'))
 
-/** A Runner of Workspace `workspaceId`, or attached to it, with a replica taking work at `now`. */
+/** A Runner of Workspace `workspaceId`, or attached to it, that takes any work, with a replica taking work at `now`. */
 const liveIn = (tx: Pick<Transaction, 'select'>, workspaceId: string, now: Date) =>
-  and(or(eq(runners.workspaceId, workspaceId), attachedToWorkspace(tx, workspaceId)), takesWork(now))
+  and(
+    or(eq(runners.workspaceId, workspaceId), attachedToWorkspace(tx, workspaceId)),
+    isNull(runners.role),
+    takesWork(now)
+  )
 
 const scopeColumns = {
   id: runners.id,
@@ -207,10 +291,11 @@ const runnerServes = (
     const teamId = run.teamId
 
     // A Run in no Team goes to Workspace-wide Runners or its requester's personal Runner.
+    if (ownership.kind === 'personal' && teamId !== null && !(yield* ownerReadsTeam(tx, teamId, ownership.ownerUserId)))
+      return false
+
     return runner.workspaceId !== run.workspaceId
-      ? ownership.kind === 'personal' &&
-          ownership.ownerUserId === run.requestedByUserId &&
-          (teamId === null || (yield* ownerReadsTeam(tx, teamId, ownership.ownerUserId)))
+      ? ownership.kind === 'personal' && ownership.ownerUserId === run.requestedByUserId
       : teamId === null
         ? ownership.kind === 'personal'
           ? ownership.ownerUserId === run.requestedByUserId
@@ -305,8 +390,9 @@ export const repoBindingUnreachable = (
 
 /**
  * Whether a Runner online now could claim an agent StepAttempt of the Run on one of `choices`, on a Harness that meets
- * its `needs`, any such Harness doing for a choice that names none, by the rules a claim checks; a replica that is only
- * busy counts, since it frees up.
+ * its `needs`, its default such Harness doing for a choice that names none, by the rules a claim checks: the Harnesses
+ * and models it offers once its owner's settings take some away. A replica that is only busy counts, since it frees up,
+ * and so does a held choice, since holds end.
  */
 export const agentWorkClaimable = (
   tx: Transaction,
@@ -332,13 +418,30 @@ export const agentWorkClaimable = (
     if (run === undefined) return false
 
     const live = yield* tx
-      .selectDistinct(scopeColumns)
+      .selectDistinct({
+        ...scopeColumns,
+        capabilities: runners.capabilitiesJson,
+        preferredHarness: runners.preferredHarness,
+        settings: runners.settingsJson
+      })
       .from(runners)
       .innerJoin(runnerReplicas, eq(runnerReplicas.runnerId, runners.id))
       .where(and(liveIn(tx, run.workspaceId, input.now), offersAChoice(input.choices, input.needs)))
 
     for (const runner of live) {
       const ownership = runnerOwnershipFromStorage(runner)
+
+      const offered = offeredChoice(
+        harnessesThatCanRun(
+          claimCapabilities(runner.capabilities, runner.preferredHarness, runner.settings?.disabledHarnesses),
+          input.needs ?? {}
+        ),
+        choicesThatCanRun(input.choices, input.needs ?? {}),
+        [],
+        runner.settings?.disabledModels
+      )
+
+      if (offered === undefined) continue
 
       if (!(yield* runnerServes(tx, runner, { ...run, requestedByUserId: run.trigger.metadata?.requestedByUserId })))
         continue

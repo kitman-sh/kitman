@@ -131,6 +131,7 @@ const request = (overrides: Partial<AgentBackendRequest> = {}): AgentBackendRequ
     preflight: () => Effect.void
   },
   sandbox: { backend: 'host', policy: { ...runnerAgentSandboxPolicy(), environment: { GIT_AUTHOR_NAME: 'Kitman' } } },
+  checkHosts: ['github.com'],
   settled: acceptedAtTurnEnd,
   executionTimeoutMs: 60_000,
   ...overrides
@@ -275,10 +276,17 @@ const callsTo = (core: FakeCore, method: string) =>
 
 const launched = (core: FakeCore) => callsTo(core, 'terminal.run')[0] ?? {}
 
-const launchedArgv = (core: FakeCore) => {
+const terminalArgv = (core: FakeCore) => {
   const argv = launched(core).argv
 
   return Array.isArray(argv) ? argv.map(String) : []
+}
+
+/** The launched argv, inside the wrapper that gives the Step a herdr-core of its own. */
+const launchedArgv = (core: FakeCore) => {
+  const argv = terminalArgv(core)
+
+  return argv[0] === 'env' && argv[1]?.startsWith('HC_SESSION=') === true ? argv.slice(3) : argv
 }
 
 const environmentWrapped = (argv: readonly string[]) =>
@@ -315,7 +323,6 @@ const runnerEnv = (name: string) => process.env[name]
 
 /** This process's whole environment, as the Runner reads it. */
 const runnerEnvironment = (): Record<string, string> =>
-  // oxlint-disable-next-line effecttsgo/process-env -- as above
   Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined))
 
 /** The variables a host can be signed in to Claude by, as Claude Code's login secrets name them. */
@@ -1146,6 +1153,22 @@ describe('herdr-core Agent Backend', () => {
     })
   )
 
+  it.live('launches the harness without web search when a policy blocks it for the Step, and with it otherwise', () =>
+    Effect.gen(function* () {
+      const argvWith = (launch: Partial<AgentBackendRequest['launch']>) =>
+        Effect.gen(function* () {
+          const core = fakeCore()
+          yield* execute(core, withLaunch({ brief: { ...brief, harness: 'codex' }, ...launch }))
+
+          return argvOf(core)
+        })
+
+      expect(yield* argvWith({ policies: { webSearch: { level: 'team' } } })).toContain('web_search="disabled"')
+      expect(yield* argvWith({ policies: {} })).not.toContain('web_search="disabled"')
+      expect(yield* argvWith({})).not.toContain('web_search="disabled"')
+    })
+  )
+
   it.live(
     "launches the harness row's permissions, model, effort and Kitman MCP, and resumes a restored claude session",
     () =>
@@ -1480,12 +1503,12 @@ describe('herdr-core Agent Backend', () => {
 
       yield* core.answered('terminal.send')
 
-      const [, , settings, , , , harness] = argvOf(core)
-      const written = decodeJsonStringSync(yield* fs.readFileString(settings ?? ''))
+      const argv = argvOf(core)
+      const written = decodeJsonStringSync(yield* fs.readFileString(argv[2] ?? ''))
       const sessions = `${harnessHome}/.claude/projects/-runner-worktree-task-1`
 
       // The binary the Runner found starts in srt, not the first `claude` on PATH.
-      expect(harness).toBe('/opt/claude/bin/claude')
+      expect(argv[argv.indexOf('--') + 1]).toBe('/opt/claude/bin/claude')
       expect(written).toMatchObject({
         filesystem: { allowWrite: expect.arrayContaining([sessions]), allowRead: expect.arrayContaining([sessions]) }
       })
@@ -2050,6 +2073,35 @@ describe('herdr-core Agent Backend', () => {
     })
   )
 
+  it.live.each(['host', 'srt', 'docker'] as const)(
+    'sets the Step’s own herdr-core session in its command on %s, as the core sets its own in the terminal',
+    backend =>
+      Effect.gen(function* () {
+        const core = fakeCore()
+        const { containers } = fakeContainers()
+
+        yield* execute(
+          core,
+          withLaunch(
+            { brief: { ...brief, harness: 'claude' } },
+            { sandbox: { backend, policy: srtPolicy({ hosts: ['kitman.test'] }) } }
+          ),
+          containers
+        )
+
+        const [command, session, socket] = terminalArgv(core)
+
+        expect(command).toBe('env')
+        expect(session).toMatch(/^HC_SESSION=kitman-step-[0-9a-f]{8}-[0-9a-f]{12}$/u)
+        expect(socket).toBe('HC_SOCKET=')
+
+        if (backend === 'srt') expect(keptNames(core)).toEqual(expect.arrayContaining(['HC_SESSION', 'HC_SOCKET']))
+
+        if (backend === 'docker')
+          expect(launchedArgv(core)).toEqual(expect.arrayContaining(['HC_SESSION', 'HC_SOCKET']))
+      })
+  )
+
   it.live('starts the fresh pane in a scope of its own', () =>
     Effect.gen(function* () {
       const core = fakeCore()
@@ -2474,7 +2526,9 @@ describe('herdr-core Agent Backend in docker', () => {
         [verifyQueueUrlVariable]: 'http://127.0.0.1:43123',
         [verifyQueueTokenVariable]: 'attempt-token-1'
       })
-      expect(queue.grants).toEqual([{ attemptId: 'attempt-1', workspace: '/runner/worktree/task-1', sandboxed: false }])
+      expect(queue.grants).toEqual([
+        { attemptId: 'attempt-1', workspace: '/runner/worktree/task-1', sandboxed: false, blockedHosts: [] }
+      ])
       expect(queue.revoked()).toEqual(['attempt-token-1'])
     })
   )
@@ -2490,7 +2544,11 @@ describe('herdr-core Agent Backend in docker', () => {
         const attempt = yield* Effect.forkChild(
           AgentBackend.use(agents =>
             agents.execute(
-              request({ sharedRunner: true, sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) } })
+              request({
+                sharedRunner: true,
+                projectPlatform: 'macos',
+                sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) }
+              })
             )
           ).pipe(
             Effect.provide(
@@ -2518,7 +2576,14 @@ describe('herdr-core Agent Backend in docker', () => {
 
         expect(settings).toMatchObject({ network: { allowedDomains: expect.arrayContaining(['127.0.0.1:43123']) } })
         expect(queue.grants).toEqual([
-          { attemptId: 'attempt-1', workspace: '/runner/worktree/task-1', sandboxed: true }
+          {
+            attemptId: 'attempt-1',
+            workspace: '/runner/worktree/task-1',
+            sandboxed: true,
+            hosts: ['github.com'],
+            blockedHosts: [],
+            projectPlatform: 'macos'
+          }
         ])
 
         yield* core.report('t1', 'done')
@@ -2568,7 +2633,15 @@ describe('herdr-core Agent Backend in docker', () => {
         source: socket?.slice(0, -'/queue.sock'.length),
         target: '/kitman/verify'
       })
-      expect(queue.grants).toEqual([{ attemptId: 'attempt-1', workspace: '/runner/worktree/task-1', sandboxed: true }])
+      expect(queue.grants).toEqual([
+        {
+          attemptId: 'attempt-1',
+          workspace: '/runner/worktree/task-1',
+          sandboxed: true,
+          hosts: ['github.com'],
+          blockedHosts: []
+        }
+      ])
       expect(queue.revoked()).toEqual(['attempt-token-1'])
     })
   )
@@ -2790,15 +2863,52 @@ describe('herdr-core Agent Backend in docker', () => {
     })
   )
 
-  it.live('gives an Agent with an open network normal egress', () =>
+  it.live("sends an Agent with an open network through the proxy, which keeps it off the Runner's machine", () =>
     Effect.gen(function* () {
       const docker = fakeContainers()
 
-      yield* execute(fakeCore(), dockerRequest('open'), docker.containers)
+      yield* execute(
+        fakeCore(),
+        request({
+          sharedRunner: true,
+          sandbox: { backend: 'docker', policy: { ...srtPolicy('open'), runnerHosts: ['kitman.test:443'] } }
+        }),
+        docker.containers
+      )
 
-      expect(runs(docker.calls)).toHaveLength(1)
-      expect(runs(docker.calls)[0]?.network).toBeUndefined()
-      expect(runs(docker.calls)[0]?.env).not.toHaveProperty('HTTPS_PROXY')
+      const [proxy, agent] = runs(docker.calls)
+
+      expect(proxy?.command.slice(2)).toEqual(['*', '', expect.stringContaining('127.0.0.1'), 'kitman.test:443'])
+      expect(agent).toMatchObject({
+        network: 'kitman-agent-net-attempt-1',
+        env: { HTTPS_PROXY: 'http://kitman-egress:3128' }
+      })
+    })
+  )
+
+  it.live('sends an Agent with an open network through a proxy that refuses what is blocked', () =>
+    Effect.gen(function* () {
+      const docker = fakeContainers()
+
+      yield* execute(
+        fakeCore(),
+        request({
+          sharedRunner: true,
+          sandbox: {
+            backend: 'docker',
+            policy: { ...srtPolicy('open'), blockedHosts: ['evil.example', '*.wide.example'] }
+          }
+        }),
+        docker.containers
+      )
+
+      const [proxy, agent] = runs(docker.calls)
+
+      expect(proxy?.command.slice(2, 4)).toEqual(['*', 'evil.example,*.wide.example'])
+      expect(agent).toMatchObject({
+        network: 'kitman-agent-net-attempt-1',
+        env: { HTTPS_PROXY: 'http://kitman-egress:3128' }
+      })
     })
   )
 
@@ -2997,70 +3107,228 @@ describe("a Step's Secrets", () => {
     }).pipe(Effect.provide(BunServices.layer))
   )
 
+  it.live("gives Claude Code in srt the Runner's CLAUDE_CODE_OAUTH_TOKEN unchanged, and no copy of a login", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const home = yield* testHome
+      const token = 'sk-ant-oat01-setup-token-planted'
+      const copied = 'sk-ant-oat01-operator-access-token-planted'
+      const core = fakeCore({ holdsTurn: true })
+
+      yield* fs.makeDirectory(`${harnessHome}/.claude`, { recursive: true })
+      yield* fs.writeFileString(
+        `${harnessHome}/.claude/.credentials.json`,
+        encodeUnknownJsonStringSync({
+          claudeAiOauth: { accessToken: copied, refreshToken: 'operator-refresh', expiresAt: 4102444800000 }
+        })
+      )
+
+      const attempt = yield* Effect.forkChild(
+        runInHome(
+          home,
+          withLaunch(
+            { brief: { ...brief, harness: 'claude' } },
+            { sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) } }
+          ),
+          core
+        ).pipe(
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            ConfigProvider.fromEnv({ env: { PATH: '/usr/bin', CLAUDE_CODE_OAUTH_TOKEN: token } })
+          )
+        )
+      )
+
+      yield* core.answered('terminal.send')
+
+      const argv = argvOf(core)
+      const secrets = argv.indexOf('--secrets')
+      const registry = secrets === -1 ? {} : (readSecretRegistry(argv[secrets + 1] ?? '') ?? {})
+      const files = Object.values(yield* homeFiles(home)).map(content => new TextDecoder().decode(content))
+
+      expect(launched(core).env).toMatchObject({ CLAUDE_CODE_OAUTH_TOKEN: token })
+      expect(keptNames(core)).toContain('CLAUDE_CODE_OAUTH_TOKEN')
+      expect(Object.values(registry).map(entry => entry.value)).not.toEqual(
+        expect.arrayContaining([expect.stringContaining('sk-ant-oat01')])
+      )
+      expect(files.join('\n')).not.toMatch(/claudeAiOauth|sk-ant-oat01|operator-refresh/)
+
+      yield* core.report('t1', 'done')
+      yield* Fiber.join(attempt)
+    }).pipe(
+      Effect.ensuring(
+        Effect.flatMap(FileSystem.FileSystem, fs =>
+          Effect.ignore(fs.remove(`${harnessHome}/.claude/.credentials.json`))
+        )
+      ),
+      Effect.scoped,
+      Effect.provide(BunServices.layer)
+    )
+  )
+
+  const subscriptionToken = 'sk-ant-oat01-setup-token-planted'
+
+  /** The launch, registry and config files of a Step of `harness` in srt, on a Runner whose environment adds `env`. */
+  const srtStep = (
+    harness: 'claude' | 'pi',
+    env: Readonly<Record<string, string>>,
+    launch: Parameters<typeof withLaunch>[0] = {}
+  ) =>
+    Effect.gen(function* () {
+      const home = yield* testHome
+      const core = fakeCore({ holdsTurn: true })
+
+      const attempt = yield* Effect.forkChild(
+        runInHome(
+          home,
+          withLaunch(
+            { ...launch, brief: { ...brief, harness } },
+            { sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) } }
+          ),
+          core
+        ).pipe(
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            ConfigProvider.fromEnv({ env: { PATH: '/usr/bin', ...env } })
+          )
+        )
+      )
+
+      yield* core.answered('terminal.send')
+
+      const argv = argvOf(core)
+      const at = argv.indexOf('--unopened')
+
+      const step = {
+        env: terminalEnv(core),
+        kept: keptNames(core),
+        launch: encodeUnknownJsonStringSync(launched(core)),
+        registry: readSecretRegistry(argv[4] ?? '') ?? {},
+        unopened: at === -1 ? [] : (argv[at + 1] ?? '').split(','),
+        files: Object.values(yield* homeFiles(home)).map(content => new TextDecoder().decode(content))
+      }
+
+      yield* core.report('t1', 'done')
+      yield* Fiber.join(attempt)
+
+      return step
+    })
+
   it.live(
-    "holds Claude Code's copied login in srt by reference, its token only in the registry for Anthropic's hosts",
+    "leaves Anthropic's TLS unopened for Claude Code in srt with a subscription, and gives it no other login",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
-        const home = yield* testHome
-        const token = 'sk-ant-oat01-operator-access-token-planted'
-        const operator = `${harnessHome}/.claude`
-        const core = fakeCore({ holdsTurn: true })
 
-        yield* fs.makeDirectory(operator, { recursive: true })
-        yield* fs.writeFileString(
-          `${operator}/.credentials.json`,
-          `{"claudeAiOauth":{"accessToken":"${token}","refreshToken":"operator-refresh","expiresAt":4102444800000}}`
-        )
+        yield* fs.makeDirectory(harnessHome, { recursive: true })
+        yield* fs.writeFileString(`${harnessHome}/.claude.json`, '{"primaryApiKey":"sk-ant-api03-planted"}')
 
-        const attempt = yield* Effect.forkChild(
-          runInHome(
-            home,
-            withLaunch(
-              { brief: { ...brief, harness: 'claude' } },
-              { sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) } }
-            ),
-            core
-          )
-        )
+        const step = yield* srtStep('claude', { CLAUDE_CODE_OAUTH_TOKEN: subscriptionToken })
 
-        yield* core.answered('terminal.send')
-        const registryFile = argvOf(core)[4] ?? ''
-
-        expect(decodeJsonStringSync(yield* fs.readFileString(registryFile))).toEqual({
-          'secret://runner/claude-code-login': {
-            value: token,
-            hosts: ['api.anthropic.com', 'console.anthropic.com', 'claude.ai']
-          }
-        })
-
-        const files = yield* homeFiles(home)
-        const text = Object.values(files).map(content => new TextDecoder().decode(content))
-
-        expect(text.join('\n')).not.toMatch(/sk-ant-oat01-operator|operator-refresh/)
-        expect(text.join('\n')).toContain('secret://runner/claude-code-login')
-        expect(encodeUnknownJsonStringSync(launched(core))).not.toContain(token)
-
-        yield* core.report('t1', 'done')
-        yield* Fiber.join(attempt)
+        expect(step.unopened).toEqual(expect.arrayContaining(['*.anthropic.com', 'claude.ai']))
+        // A stored key's placeholder could not be swapped in TLS the proxy does not open.
+        expect(step.registry).toEqual({})
+        expect(step.files.join('\n')).not.toContain('primaryApiKey')
       }).pipe(
         Effect.ensuring(
-          Effect.flatMap(FileSystem.FileSystem, fs =>
-            Effect.ignore(fs.remove(`${harnessHome}/.claude/.credentials.json`))
-          )
+          Effect.flatMap(FileSystem.FileSystem, fs => Effect.ignore(fs.remove(`${harnessHome}/.claude.json`)))
         ),
         Effect.scoped,
-        // A Runner host signed in to Claude by environment (`claude setup-token`) would hand on that login as well.
-        Effect.provideService(
-          ConfigProvider.ConfigProvider,
-          ConfigProvider.fromEnv({
-            env: Object.fromEntries(
-              Object.entries(runnerEnvironment()).filter(([name]) => !claudeLoginNames.includes(name))
-            )
-          })
-        ),
         Effect.provide(BunServices.layer)
       )
+  )
+
+  it.live.each([
+    ['alone', {}],
+    ['beside a subscription', { CLAUDE_CODE_OAUTH_TOKEN: subscriptionToken }]
+  ] as const)('gives Claude Code in srt only the reference of an API key set %s, for its proxy to swap', ([, env]) =>
+    Effect.gen(function* () {
+      const step = yield* srtStep('claude', { ANTHROPIC_API_KEY: 'sk-ant-api03-planted', ...env })
+
+      expect(step.env).toMatchObject({ ANTHROPIC_API_KEY: 'secret://runner/ANTHROPIC_API_KEY' })
+      expect(step.kept).not.toContain('CLAUDE_CODE_OAUTH_TOKEN')
+      expect(step.launch).not.toMatch(/sk-ant-oat01|sk-ant-api03/)
+      expect(step.registry).toEqual({
+        'secret://runner/ANTHROPIC_API_KEY': { value: 'sk-ant-api03-planted', hosts: ['api.anthropic.com'] }
+      })
+      expect(step.unopened).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live("takes a Step's own API key Secret over the Runner's subscription", () =>
+    Effect.gen(function* () {
+      const step = yield* srtStep(
+        'claude',
+        { CLAUDE_CODE_OAUTH_TOKEN: subscriptionToken },
+        {
+          secrets: { ANTHROPIC_API_KEY: 'sk-ant-api03-planted' },
+          secretDestinations: { ANTHROPIC_API_KEY: { scope: 'team', hosts: ['api.anthropic.com'], version: 'v1' } }
+        }
+      )
+
+      expect(step.env).toMatchObject({ ANTHROPIC_API_KEY: 'secret://team/ANTHROPIC_API_KEY' })
+      expect(step.launch).not.toContain('sk-ant-oat01')
+      expect(step.unopened).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('gives a Pi Step in srt nothing of a Claude subscription', () =>
+    Effect.gen(function* () {
+      const step = yield* srtStep('pi', { CLAUDE_CODE_OAUTH_TOKEN: subscriptionToken })
+
+      expect(step.kept).not.toContain('CLAUDE_CODE_OAUTH_TOKEN')
+      expect([step.launch, ...step.files].join('\n')).not.toContain('sk-ant-oat01')
+      expect(step.registry).toEqual({})
+      expect(step.unopened).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  // herdr-core's own environment may hold the token, so a Step that may not have it gets it blank.
+  it.live.each([
+    ['claude', {}, { CLAUDE_CODE_OAUTH_TOKEN: subscriptionToken }],
+    ['claude', { ANTHROPIC_API_KEY: 'k' }, { ANTHROPIC_API_KEY: 'k', CLAUDE_CODE_OAUTH_TOKEN: '' }],
+    ['pi', {}, { CLAUDE_CODE_OAUTH_TOKEN: '' }],
+    ['codex', {}, { CLAUDE_CODE_OAUTH_TOKEN: '' }]
+  ] as const)('gives a host Step of %s with %o in the Runner a subscription only as %o', ([harness, env, expected]) =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+
+      yield* execute(core, withLaunch({ brief: { ...brief, harness } })).pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({
+              env: { PATH: '/usr/bin', CLAUDE_CODE_OAUTH_TOKEN: subscriptionToken, ...env }
+            })
+          )
+        )
+      )
+
+      expect(terminalEnv(core)).toMatchObject(expected)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('refuse a Claude subscription as a Secret on the host and in srt, before anything starts', () =>
+    Effect.gen(function* () {
+      for (const backend of ['host', 'srt'] as const) {
+        const core = fakeCore()
+
+        const outcome = yield* execute(
+          core,
+          withLaunch(
+            {
+              secrets: { CLAUDE_CODE_OAUTH_TOKEN: subscriptionToken },
+              secretDestinations: {
+                CLAUDE_CODE_OAUTH_TOKEN: { scope: 'team', hosts: ['api.anthropic.com'], version: 'v1' }
+              }
+            },
+            { sandbox: { backend, policy: srtPolicy({ hosts: [] }) } }
+          )
+        )
+
+        expect(outcome).toMatchObject({ status: 'failed', reason: 'secret_name_reserved' })
+        expect(callsTo(core, 'terminal.run')).toEqual([])
+      }
+    })
   )
 
   /** Each Harness's operator logins, holding planted tokens, and the files its agent reads them from in srt. */
@@ -3089,7 +3357,7 @@ describe("a Step's Secrets", () => {
           projects: { '/work': { mcpServers: { local: { command: 'srv', env: { TOKEN: 'PLANTED-p' } } } } }
         }
       },
-      read: ['login/.credentials.json', 'global-config/.claude.json'],
+      read: ['global-config/.claude.json'],
       reaches: []
     },
     pi: {
@@ -3182,6 +3450,15 @@ describe("a Step's Secrets", () => {
           )
         ),
         Effect.scoped,
+        // A Runner host signed in to Claude by environment would hand on that login instead.
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnv({
+            env: Object.fromEntries(
+              Object.entries(runnerEnvironment()).filter(([name]) => !claudeLoginNames.includes(name))
+            )
+          })
+        ),
         Effect.provide(BunServices.layer)
       )
   )

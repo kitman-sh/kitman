@@ -34,6 +34,7 @@ const MergePayload = Schema.Struct({
   detailed_merge_status: Schema.optionalKey(Schema.String),
   merge_status: Schema.optionalKey(Schema.String),
   has_conflicts: Schema.optionalKey(Schema.Boolean),
+  merge_error: Schema.optionalKey(Schema.NullOr(Schema.String)),
   squash: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
   squash_on_merge: Schema.optionalKey(Schema.NullOr(Schema.Boolean))
 })
@@ -67,6 +68,11 @@ export function mergeBlockers(forge: string, record: ChangeRequestRecord) {
   return state === undefined || gitlabChecking.has(state) || payload.has_conflicts === undefined
     ? unknown
     : { conflicts: payload.has_conflicts || state === 'conflict', needsRebase: state === 'need_rebase' }
+}
+
+/** Whether the forge gave up the ChangeRequest's last rebase or merge, as GitLab does in the background. */
+export function mergeFailed(record: ChangeRequestRecord) {
+  return Boolean(payloadOf(record).merge_error)
 }
 
 /** Whether the forge is still working out whether the ChangeRequest merges. */

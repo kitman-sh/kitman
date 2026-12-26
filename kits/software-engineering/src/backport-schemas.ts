@@ -1,6 +1,6 @@
 import { ChangeRequestResult } from '@kitman-sh/sdk/loop'
 import * as Schema from 'effect/Schema'
-import { ShepherdOutput } from './shepherd-output'
+import { ConductorOutput } from './conductor-output'
 
 export const BackportInput = Schema.Struct({
   mergedChangeRequestId: Schema.String.annotate({
@@ -30,7 +30,7 @@ export const BackportOutput = Schema.Struct({
     'nothing_to_do',
     /** The change conflicts with the branch in files the agent could not settle; nothing was opened. */
     'conflict',
-    /** The backport's ChangeRequest is open, and Shepherd saw it as far as `landed` says. */
+    /** The backport's ChangeRequest is open, and Conductor saw it as far as `landed` says. */
     'opened'
   ]).annotate({ description: 'not_merged, reverted, nothing_to_do, conflict, or opened the backport ChangeRequest.' }),
   reason: Schema.String.annotate({ description: 'Why it ended as it did, in a line.' }),
@@ -38,8 +38,8 @@ export const BackportOutput = Schema.Struct({
     Schema.Struct({ reference: Schema.String, url: Schema.String, title: Schema.String })
   ).annotate({ description: 'The merged ChangeRequest it backports.' }),
   changeRequest: Schema.optional(ChangeRequestResult).annotate({ description: "The backport's ChangeRequest." }),
-  landed: Schema.optional(ShepherdOutput).annotate({
-    description: "What Shepherd did with the backport's ChangeRequest."
+  landed: Schema.optional(ConductorOutput).annotate({
+    description: "What Conductor did with the backport's ChangeRequest."
   })
 })
 

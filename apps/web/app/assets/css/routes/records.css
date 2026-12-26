@@ -250,8 +250,7 @@
 
 .kitman-markdown pre {
   overflow-x: auto;
-  border: 1px solid var(--kitman-border);
-  border-radius: 0.5rem;
+  border-radius: var(--kitman-radius-surface);
   background: var(--kitman-muted);
   padding: 0.75rem;
   line-height: 1.5;

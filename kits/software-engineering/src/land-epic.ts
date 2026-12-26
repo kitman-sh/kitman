@@ -12,8 +12,8 @@ import {
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { DeliveryFields, deliveryLayerWords, epicOf, ownDeliveryTarget } from './delivery'
-import shepherd from './shepherd'
-import { ShepherdOutput } from './shepherd-output'
+import conductor from './conductor'
+import { ConductorOutput } from './conductor-output'
 
 export const LandEpicInput = Schema.Struct({
   taskId: Schema.String.annotate({ description: 'The epic: a Task with sub-tasks.' }),
@@ -37,7 +37,7 @@ export const LandEpicOutput = Schema.Struct({
     'landed',
     /** The default branch conflicts with the epic branch in files the agent could not settle. */
     'conflict',
-    /** Every sub-task is done: the epic's ChangeRequest is open, and Shepherd saw it as far as `landed` says. */
+    /** Every sub-task is done: the epic's ChangeRequest is open, and Conductor saw it as far as `landed` says. */
     'opened'
   ]).annotate({
     description:
@@ -47,7 +47,9 @@ export const LandEpicOutput = Schema.Struct({
   changeRequest: Schema.optional(ChangeRequestResult).annotate({
     description: "The epic's ChangeRequest into the default branch, once it is open."
   }),
-  landed: Schema.optional(ShepherdOutput).annotate({ description: "What Shepherd did with the epic's ChangeRequest." }),
+  landed: Schema.optional(ConductorOutput).annotate({
+    description: "What Conductor did with the epic's ChangeRequest."
+  }),
   deliversTo: Schema.optional(ResolvedDeliveryTarget).annotate({
     description: "Where the Run's delivery landed and the layer it came from."
   })
@@ -57,8 +59,8 @@ type Output = typeof LandEpicOutput.Type
 
 /**
  * Lands an epic under epic delivery, on the epic's own branch: it merges the default branch in, so the epic branch keeps
- * up with it, and once every sub-task is done opens the epic's ChangeRequest to the default branch and calls Shepherd,
- * which merges it and starts Release. Shepherd calls it after each sub-task's ChangeRequest merges into the epic branch,
+ * up with it, and once every sub-task is done opens the epic's ChangeRequest to the default branch and calls Conductor,
+ * which merges it and starts Release. Conductor calls it after each sub-task's ChangeRequest merges into the epic branch,
  * and epic.ready starts it once the last sub-task closes, however it closed.
  */
 const landEpic = defineLoop({
@@ -77,7 +79,7 @@ const landEpic = defineLoop({
   agents: { implementer: 'implementer' },
   checkout: 'write',
   capabilities: ['agent_work', 'change_request', 'write_back', 'call'],
-  calls: (): readonly CalledLoop[] => [shepherd],
+  calls: (): readonly CalledLoop[] => [conductor],
   when: [{ event: 'epic.ready', input: { taskId: 'taskId' } }],
   run: input =>
     Effect.gen(function* () {
@@ -134,7 +136,7 @@ const landEpic = defineLoop({
       if (continuing === undefined)
         yield* writeBack('write-back', { milestone: 'change_request_opened', changeRequestUrl: opened.url })
 
-      const landed = yield* call('shepherd', shepherd, {
+      const landed = yield* call('conductor', conductor, {
         changeRequestId: opened.id,
         taskId: epic.taskId,
         ...(input.merge === undefined ? undefined : { merge: input.merge }),
@@ -143,7 +145,7 @@ const landEpic = defineLoop({
 
       return {
         status: 'opened',
-        reason: `${opened.url} lands ${epic.key}; Shepherd ended ${landed.status}: ${landed.reason}`,
+        reason: `${opened.url} lands ${epic.key}; Conductor ended ${landed.status}: ${landed.reason}`,
         changeRequest: opened,
         landed,
         ...recorded

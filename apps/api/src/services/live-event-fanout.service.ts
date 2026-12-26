@@ -73,10 +73,14 @@ export type WorkSignalFanoutNotification = {
   readonly claimable?: boolean
   /** The agent Question of StepAttempt `workUnitId` that is no longer open. */
   readonly questionId?: string
-  /** A person asked Runner `runnerId` to update to `updateVersion`, and with `updateNow` to switch without waiting. */
+  /**
+   * Runner `runnerId` should update to `updateVersion`; with `updateRequested` a person asked for it, so it drains at once,
+   * and with `updateNow` it switches without waiting.
+   */
   readonly runnerId?: string
   readonly updateVersion?: string
   readonly updateNow?: boolean
+  readonly updateRequested?: boolean
 }
 
 export type LiveEventFanoutLifecycleEvent =
@@ -794,7 +798,7 @@ function parseNotification(payload: string): LiveEventFanoutNotification | undef
 /** Coalesced by kind, so a held signal never absorbs a claimable one, nor a Workspace signal a Runner's. */
 const workSignalKind = (signal: WorkSignalFanoutNotification) =>
   signal.updateVersion !== undefined
-    ? `update:${signal.runnerId}:${signal.updateVersion}${signal.updateNow === true ? ':now' : ''}`
+    ? `update:${signal.runnerId}:${signal.updateVersion}${signal.updateNow === true ? ':now' : ''}${signal.updateRequested === true ? ':requested' : ''}`
     : signal.runnerId !== undefined
       ? `runner:${signal.runnerId}`
       : signal.questionId !== undefined
@@ -821,7 +825,8 @@ function parseWorkSignalNotification(payload: string): WorkSignalFanoutNotificat
     ...(RuntimeType.isString(value.questionId) ? { questionId: value.questionId } : undefined),
     ...(RuntimeType.isString(value.runnerId) ? { runnerId: value.runnerId } : undefined),
     ...(RuntimeType.isString(value.updateVersion) ? { updateVersion: value.updateVersion } : undefined),
-    ...(value.updateNow === true ? { updateNow: true } : undefined)
+    ...(value.updateNow === true ? { updateNow: true } : undefined),
+    ...(value.updateRequested === true ? { updateRequested: true } : undefined)
   }
 }
 

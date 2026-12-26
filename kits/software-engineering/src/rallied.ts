@@ -33,12 +33,22 @@ import {
   unsettledIds,
   withoutOutput
 } from './change-request-body'
+import { Conclusion, conclusionClaims, revisedConclusionGuidance } from './conclusion'
 import { blockingCount } from './convergence'
 import { isCriterionOf, sameCriteria } from './current-criteria'
 import { OutOfScopeFinding } from './out-of-scope'
 import review, { basisNote } from './review'
 import { ReviewedScope } from './reviewed-scope'
-import { changedCheck, ranNoTest, Rebinding, rebindPrompt, rebound, relocated, runningCheck } from './reproducing-test'
+import {
+  changedCheck,
+  ranNoTest,
+  Rebinding,
+  rebindPrompt,
+  rebound,
+  relocated,
+  runningCheck,
+  setUpWith
+} from './reproducing-test'
 import { SuggestedCheck } from './suggested-check'
 import { ChangeRequestSummary, OneSentence, Reason, ShortStatement } from './text-limits'
 
@@ -121,7 +131,9 @@ const rally = {
   /** The rounds that could not merge the target in, since the last one that could. */
   conflicts: Schema.Array(Schema.String),
   /** The reproducing check as last bound, when the rally was given one. */
-  reproducing: Schema.optionalKey(SuggestedCheck)
+  reproducing: Schema.optionalKey(SuggestedCheck),
+  /** The conclusion as last revised, when the rally was given one. */
+  conclusion: Schema.optionalKey(Conclusion)
 }
 
 /** Nothing blocks. */
@@ -175,14 +187,18 @@ const given = {
     description: 'What the change is claimed to do so far, for Review to check.'
   }),
   suggested: Schema.Array(SuggestedCheck).annotate({
-    description: 'Checks to run when the repository has none approved.'
+    description: 'Checks to run when the repository resolves none.'
   }),
   extra: Schema.optional(Schema.Array(SuggestedCheck)).annotate({
-    description: "Checks to run on every head besides the approved ones, such as a bug's reproducing check."
+    description: "Checks to run on every head besides the repository's own, such as a bug's reproducing check."
   }),
   reproducing: Schema.optional(SuggestedCheck).annotate({
     description:
-      "The bug's reproducing check, also in `extra`, which runs one test: the fixer re-binds it when it renames or moves that test, each fix is refused when it runs no test there, and on a head where it runs no test the fixer is asked to re-bind it once before the round is refused."
+      "The bug's reproducing check, also in `extra`, which runs one test: the fixer re-binds it when it renames or moves that test, each fix is refused when it runs no test there, on a head where it runs no test the fixer is asked to re-bind it once before the round is refused, and where the checkout lacks its test runner a person is asked to set it up."
+  }),
+  conclusion: Schema.optional(Conclusion).annotate({
+    description:
+      "An investigation's conclusion, which each Review checks as a claim and the fixer gives anew when a fix changes it. Not given with `reproducing`, which only a bug has."
   }),
   fixer: Schema.String.annotate({
     description: "The Loop's name for the agent that fixes or rebuts, and settles a conflict merging the target in."
@@ -283,17 +299,42 @@ const isSameEvidence = ({ head: before, shown }: typeof Known.Type, now: VerifyR
 
 type Check = typeof SuggestedCheck.Type
 
-/** The head with its reproducing check re-bound by the fixer to its one test, when it ran no test there. */
-const reboundHead = (head: VerifyResult, reproducing: Check, fixer: string) =>
+/** What a Review is told of the checks on its head: what they found, or that they run beside it. */
+type Checked = {
+  readonly failing?: readonly string[]
+  readonly notRun?: readonly string[]
+  readonly verifying?: true
+}
+
+/**
+ * The head with its reproducing check re-bound by the fixer to its one test, or verified again with its `others` once
+ * set up, when it ran no test there.
+ */
+const reboundHead = (
+  verifiedHead: VerifyResult,
+  reproducing: Check,
+  fixer: string,
+  others: { readonly suggested: readonly Check[]; readonly extra?: readonly Check[] }
+) =>
   Effect.gen(function* () {
-    if (!ranNoTest(head, reproducing)) return { head, rebound: undefined }
+    if (!ranNoTest(verifiedHead, reproducing)) return { head: verifiedHead, rebound: undefined }
+
+    let head = verifiedHead
+    const setUpHead = setUpWith({ tier: 'inner', revision: head.revision, ...others })
 
     const { check, verified } = yield* relocated(
       'reviewed',
       reproducing,
       `the head tree ${head.tree}`,
+      head,
       (name, prompt) => agent(fixer)(name, { prompt, output: Rebinding }),
-      (_, again) => verify('verify-rebound', { revision: head.revision, checks: [], extra: [again] })
+      (_, again) => verify('verify-rebound', { revision: head.revision, checks: [], extra: [again] }),
+      (prompt, again) =>
+        Effect.tap(setUpHead(prompt, again), ran =>
+          Effect.sync(() => {
+            if (ran._tag === 'RanAgain') head = ran.verified
+          })
+        )
     )
 
     const run = verified.checks.find(entry => entry.name === check.name)
@@ -301,11 +342,16 @@ const reboundHead = (head: VerifyResult, reproducing: Check, fixer: string) =>
 
     return {
       head: { ...head, checks, passed: checks.every(entry => entry.status === 'passed' || entry.preExisting) },
-      rebound: check
+      rebound: changedCheck(reproducing, check)
     }
   })
 
-/** One round of a rally before its fix: merges the target in, verifies the head and has it reviewed. */
+/**
+ * One round of a rally before its fix: merges the target in, then verifies the head and has it reviewed side by side.
+ * The Review waits for the checks only on a head the Runner did not name, or that the last round read, whose evidence
+ * decides whether there is anything to review. It runs the repository's `inner` checks alone: its pipeline and other
+ * `gate` checks run once, before the change lands.
+ */
 export const reviewed = step('reviewed', {
   payload: {
     ...given,
@@ -335,7 +381,8 @@ export const reviewed = step('reviewed', {
         deliveredBy,
         outOfScopeFindings = [],
         answeredCriteria,
-        judgedCriteria
+        judgedCriteria,
+        conclusion
       } = payload
 
       // Reviewers see what will merge; a conflict the fixer cannot settle is left unsettled, not hidden.
@@ -355,79 +402,120 @@ export const reviewed = step('reviewed', {
               : 'A head the caller verified is reviewed with no target merged in, so it needs a base to review against'
         })
 
-      const verifiedHead =
-        verified ?? (yield* verify('verify', { suggested, ...(extra === undefined ? undefined : { extra }) }))
+      const reviewing = (head: string, checked: Checked) =>
+        Effect.gen(function* () {
+          // A person may edit the Task's criteria while the rally runs, so the Review judges them as the Task has them now.
+          const criteria =
+            answeredCriteria === undefined && judgedCriteria === undefined
+              ? undefined
+              : (yield* taskCriteria('criteria')).acceptanceCriteria
+
+          const answersEdited =
+            criteria !== undefined && answeredCriteria !== undefined && !sameCriteria(answeredCriteria, criteria)
+
+          const judgedEdited =
+            criteria !== undefined && judgedCriteria !== undefined && !sameCriteria(judgedCriteria, criteria)
+
+          const current = (named: readonly string[] = []) =>
+            criteria === undefined || !answersEdited ? named : named.filter(item => isCriterionOf(criteria, item))
+
+          const unmetCriteria = current(payload.unmetCriteria)
+          const metCriteria = current(payload.metCriteria)
+          const afterMergeCriteria = current(payload.afterMergeCriteria)
+          const unsplitCriteria = current(payload.unsplitCriteria)
+          const judged = judgedEdited ? undefined : payload.scope
+
+          const { findings, verdicts, scope, ...apart } = yield* call('review', review, {
+            base: reviewBase,
+            head,
+            ...(deliveredBy === undefined ? undefined : { deliveredBy }),
+            ...(rebuttals.length === 0 ? undefined : { rebuttals }),
+            ...(earlier.length === 0 ? undefined : { earlier }),
+            ...(payload.reviewed === undefined ? undefined : { reviewed: payload.reviewed }),
+            ...(outOfScopeFindings.length === 0 ? undefined : { outOfScopeFindings }),
+            ...(unmetCriteria.length === 0 ? undefined : { unmetCriteria }),
+            ...(metCriteria.length === 0 ? undefined : { metCriteria }),
+            ...(afterMergeCriteria.length === 0 ? undefined : { afterMergeCriteria }),
+            ...(unsplitCriteria.length === 0 ? undefined : { unsplitCriteria }),
+            ...(judged === undefined ? undefined : { scope: judged }),
+            ...(answersEdited || judgedEdited ? { criteriaEdited: true } : undefined),
+            ...(outcome === undefined ? undefined : { outcome }),
+            ...checked,
+            claims: conclusion === undefined ? claims : [...claims, ...conclusionClaims(conclusion)]
+          })
+
+          return {
+            findings,
+            verdicts,
+            ...(scope === undefined ? undefined : { scope }),
+            ...(apart.outOfScopeFindings === undefined ? undefined : { outOfScopeFindings: apart.outOfScopeFindings }),
+            ...(criteria === undefined ? undefined : { criteria })
+          }
+        })
+
+      const verifying = verify('verify', {
+        tier: 'inner',
+        ...(synced?.head === undefined ? undefined : { revision: synced.head }),
+        suggested,
+        ...(extra === undefined ? undefined : { extra })
+      })
+
+      const provenOn = (verifiedHead: VerifyResult) =>
+        verified === undefined && reproducing !== undefined
+          ? reboundHead(verifiedHead, reproducing, fixer, {
+              suggested,
+              ...(extra === undefined ? undefined : { extra })
+            })
+          : Effect.succeed({ head: verifiedHead, rebound: undefined })
+
+      const foundOn = ({ head, rebound }: Effect.Success<ReturnType<typeof provenOn>>) => ({
+        head,
+        ...(rebound === undefined ? undefined : { rebound }),
+        ...(synced?.status === 'conflict' ? { conflict: { files: synced.files, reason: synced.reason } } : undefined)
+      })
+
+      const seenBefore = (head: VerifyResult) => payload.known !== undefined && isSameEvidence(payload.known, head)
+
+      const reviewsBeside =
+        synced?.head !== undefined && synced.head !== reviewBase && synced.head !== payload.known?.head.revision
+
+      // The checks and the Review read one commit, so neither waits for the other, and one fix round gets what both find.
+      if (reviewsBeside) {
+        const [proven, judged] = yield* Effect.all(
+          [
+            Effect.result(Effect.flatMap(verifying, provenOn)),
+            Effect.result(reviewing(synced.head, { verifying: true }))
+          ],
+          { concurrency: 'unbounded' }
+        )
+
+        const found = foundOn(yield* Effect.fromResult(proven))
+
+        // A new commit with the tree the last round reviewed.
+        if (seenBefore(found.head)) return new SameEvidence(found)
+
+        return new Reviewed({ ...found, ...(yield* Effect.fromResult(judged)), review: yield* stepName('review') })
+      }
+
+      const verifiedHead = verified ?? (yield* verifying)
 
       // A head back on the base has no reproducing test to re-bind, as when a fix reverted the branch.
       if (verifiedHead.revision === reviewBase)
         return new Unchanged({ head: verifiedHead, reverted: payload.round > 1 })
 
-      const { head, rebound } =
-        verified === undefined && reproducing !== undefined
-          ? yield* reboundHead(verifiedHead, reproducing, fixer)
-          : { head: verifiedHead, rebound: undefined }
+      const found = foundOn(yield* provenOn(verifiedHead))
 
-      const found = {
-        head,
-        ...(rebound === undefined ? undefined : { rebound }),
-        ...(synced?.status === 'conflict' ? { conflict: { files: synced.files, reason: synced.reason } } : undefined)
-      }
+      if (seenBefore(found.head)) return new SameEvidence(found)
 
-      if (payload.known !== undefined && isSameEvidence(payload.known, head)) return new SameEvidence(found)
+      const failing = brokenChecks(found.head).map(check => check.name)
+      const notRun = testsNotRunReasons(found.head)
 
-      const failing = brokenChecks(head).map(check => check.name)
-      const notRun = testsNotRunReasons(head)
-
-      // A person may edit the Task's criteria while the rally runs, so the Review judges them as the Task has them now.
-      const criteria =
-        answeredCriteria === undefined && judgedCriteria === undefined
-          ? undefined
-          : (yield* taskCriteria('criteria')).acceptanceCriteria
-
-      const answersEdited =
-        criteria !== undefined && answeredCriteria !== undefined && !sameCriteria(answeredCriteria, criteria)
-
-      const judgedEdited =
-        criteria !== undefined && judgedCriteria !== undefined && !sameCriteria(judgedCriteria, criteria)
-
-      const current = (named: readonly string[] = []) =>
-        criteria === undefined || !answersEdited ? named : named.filter(item => isCriterionOf(criteria, item))
-
-      const unmetCriteria = current(payload.unmetCriteria)
-      const metCriteria = current(payload.metCriteria)
-      const afterMergeCriteria = current(payload.afterMergeCriteria)
-      const unsplitCriteria = current(payload.unsplitCriteria)
-      const judged = judgedEdited ? undefined : payload.scope
-
-      const { findings, verdicts, scope, ...apart } = yield* call('review', review, {
-        base: reviewBase,
-        head: head.revision,
-        ...(deliveredBy === undefined ? undefined : { deliveredBy }),
-        ...(rebuttals.length === 0 ? undefined : { rebuttals }),
-        ...(earlier.length === 0 ? undefined : { earlier }),
-        ...(payload.reviewed === undefined ? undefined : { reviewed: payload.reviewed }),
-        ...(outOfScopeFindings.length === 0 ? undefined : { outOfScopeFindings }),
-        ...(unmetCriteria.length === 0 ? undefined : { unmetCriteria }),
-        ...(metCriteria.length === 0 ? undefined : { metCriteria }),
-        ...(afterMergeCriteria.length === 0 ? undefined : { afterMergeCriteria }),
-        ...(unsplitCriteria.length === 0 ? undefined : { unsplitCriteria }),
-        ...(judged === undefined ? undefined : { scope: judged }),
-        ...(answersEdited || judgedEdited ? { criteriaEdited: true } : undefined),
-        ...(outcome === undefined ? undefined : { outcome }),
+      const judged = yield* reviewing(found.head.revision, {
         ...(failing.length === 0 ? undefined : { failing }),
-        ...(notRun.length === 0 ? undefined : { notRun }),
-        claims
+        ...(notRun.length === 0 ? undefined : { notRun })
       })
 
-      return new Reviewed({
-        ...found,
-        findings,
-        verdicts,
-        ...(scope === undefined ? undefined : { scope }),
-        ...(apart.outOfScopeFindings === undefined ? undefined : { outOfScopeFindings: apart.outOfScopeFindings }),
-        ...(criteria === undefined ? undefined : { criteria }),
-        review: yield* stepName('review')
-      })
+      return new Reviewed({ ...found, ...judged, review: yield* stepName('review') })
     })
 })
 
@@ -435,8 +523,20 @@ export class Fixed extends Schema.TaggedClass<Fixed>()('Fixed', {
   claims: Schema.Array(Schema.String),
   rebuttals: Schema.Array(Rebuttal),
   /** The reproducing check re-bound by the fixer, as its test was renamed or moved. */
-  reproducing: Schema.optionalKey(SuggestedCheck)
+  reproducing: Schema.optionalKey(SuggestedCheck),
+  /** The conclusion as the fix changed it. */
+  conclusion: Schema.optionalKey(Conclusion)
 }) {}
+
+const ConcludingFix = {
+  conclusion: Schema.optional(Conclusion).annotate({
+    description: 'The whole conclusion, when your fix changed it or its sources; left out otherwise.'
+  })
+}
+
+const ConcludingFixOrRebuttal = Schema.Struct({ ...FixOrRebuttal.fields, ...ConcludingFix })
+
+const ConcludingFixOnly = Schema.Struct({ ...FixOnly.fields, ...ConcludingFix })
 
 const Rebound = {
   reproducing: Schema.optional(Rebinding).annotate({
@@ -450,10 +550,11 @@ export const fixed = step('fixed', {
     fixer: given.fixer,
     prompt: Schema.String,
     rebuts: Schema.Boolean.annotate({ description: 'Whether the fixer may rebut a finding instead of fixing it.' }),
-    reproducing: given.reproducing
+    reproducing: given.reproducing,
+    conclusion: given.conclusion
   },
   success: Fixed,
-  run: ({ fixer, prompt, rebuts, reproducing }) =>
+  run: ({ fixer, prompt, rebuts, reproducing, conclusion }) =>
     Effect.gen(function* () {
       const fix = agent(fixer)
 
@@ -475,18 +576,30 @@ export const fixed = step('fixed', {
             answered.reproducing === undefined ? reproducing : rebound(reproducing, answered.reproducing),
             (name, rebinding) => fix(name, { prompt: rebinding, output: Rebinding }),
             (attempt, ran) =>
-              verify(attempt === 'first' ? 'reproducing' : 'reproducing-rebound', { checks: [], extra: [ran] })
+              verify(attempt === 'first' ? 'reproducing' : 'reproducing-rebound', { checks: [], extra: [ran] }),
+            setUpWith({ checks: [] })
           )
         )
 
         return new Fixed({ claims, rebuttals, ...(check === undefined ? undefined : { reproducing: check }) })
       }
 
-      const { claims, rebuttals } = rebuts
-        ? yield* fix('fix', { prompt, output: FixOrRebuttal })
-        : yield* Effect.as(fix('fix', { prompt, output: FixOnly }), { claims: [], rebuttals: [] })
+      const told = conclusion === undefined ? prompt : `${prompt}\n\n${revisedConclusionGuidance(conclusion)}`
 
-      return new Fixed({ claims, rebuttals })
+      const answered: Pick<Fixed, 'claims' | 'rebuttals'> & { readonly conclusion?: Conclusion | undefined } = rebuts
+        ? yield* fix('fix', {
+            prompt: told,
+            output: conclusion === undefined ? FixOrRebuttal : ConcludingFixOrRebuttal
+          })
+        : {
+            claims: [],
+            rebuttals: [],
+            ...(yield* fix('fix', { prompt: told, output: conclusion === undefined ? FixOnly : ConcludingFixOnly }))
+          }
+
+      const { claims, rebuttals, conclusion: revised } = answered
+
+      return new Fixed({ claims, rebuttals, ...(revised === undefined ? undefined : { conclusion: revised }) })
     })
 })
 
@@ -539,7 +652,7 @@ export const rallied = step('rallied', {
       let previous: readonly string[] | undefined
       let last: Pick<Settled, 'head' | 'settled' | 'scope' | 'criteria' | 'review'> | undefined
       const shown: ShownFailure[] = []
-      let { reproducing, extra } = payload
+      let { reproducing, extra, conclusion } = payload
 
       // A re-bound reproducing check runs on every head after, in place of the one it re-binds.
       const rebind = (check: Check) => {
@@ -552,6 +665,7 @@ export const rallied = step('rallied', {
           ...payload,
           extra,
           reproducing,
+          conclusion,
           round,
           claims: [...claims],
           rebuttals,
@@ -592,7 +706,8 @@ export const rallied = step('rallied', {
             conflicts,
             outOfScope,
             blockingCounts,
-            ...(reproducing === undefined ? undefined : { reproducing })
+            ...(reproducing === undefined ? undefined : { reproducing }),
+            ...(conclusion === undefined ? undefined : { conclusion })
           })
         }
 
@@ -649,7 +764,8 @@ export const rallied = step('rallied', {
             conflicts,
             outOfScope,
             blockingCounts,
-            ...(reproducing === undefined ? undefined : { reproducing })
+            ...(reproducing === undefined ? undefined : { reproducing }),
+            ...(conclusion === undefined ? undefined : { conclusion })
           }
 
           switch (decision.reason) {
@@ -670,10 +786,13 @@ export const rallied = step('rallied', {
           fixer: payload.fixer,
           prompt: fixesOpen ? fixPrompt(settled, guidance) : blockingPrompt(settled, guidance),
           rebuts: fixesOpen,
-          reproducing
+          reproducing,
+          conclusion
         })
 
         if (fix.reproducing !== undefined) rebind(fix.reproducing)
+
+        conclusion = fix.conclusion ?? conclusion
 
         verified = afterFix === undefined ? undefined : (yield* afterFixed({ afterFix })).head
         claims.push(

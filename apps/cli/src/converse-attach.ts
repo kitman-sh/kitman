@@ -142,6 +142,7 @@ const sessionLaunch = (input: {
       configDir: input.directory,
       home,
       kitSetup: materializeKitSetup(input.harness, kits, agentSkills(input.open.agent)),
+      webSearchOff: input.open.policies?.webSearch !== undefined,
       mcp: {
         command: kitman,
         args: ['mcp', 'run'],
@@ -158,16 +159,12 @@ const sessionLaunch = (input: {
 
     yield* carryOperatorFiles(launch)
 
-    // The person's own login, not a Runner's renewed copy of it.
-    const loginVariable = adapter.renewedLogin?.variable
-    const env = Object.fromEntries(Object.entries(launch.env).filter(([name]) => name !== loginVariable))
-
     return {
       binary: launch.binary,
       // After `--`, so a variadic flag such as Claude Code's --mcp-config or --add-dir cannot take the prompt.
       args: [...launch.args, '--', input.open.prompt],
       env: {
-        ...env,
+        ...launch.env,
         KITMAN_API_URL: input.apiUrl,
         KITMAN_CONVERSE_CREDENTIAL: input.credential,
         KITMAN_CONVERSE_WORKSPACE: input.workspaceId,

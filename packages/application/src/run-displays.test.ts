@@ -1,6 +1,6 @@
 import { describe, expect, it } from '@effect/vitest'
 import { toDate } from '@kitman/core/time'
-import { stepFallback, stepsOf } from './run-displays'
+import { stepFallback, stepsOf, unstartedJudgesOf } from './run-displays'
 
 const attempt = (
   stepKey: string,
@@ -26,6 +26,20 @@ const attempt = (
 })
 
 describe('a Run’s Steps', () => {
+  it('name the judges whose latest attempt never ran its agent', () => {
+    expect(
+      unstartedJudgesOf([
+        { stepKey: 'review', unstartedJudge: false },
+        { stepKey: 'judge:1', unstartedJudge: false },
+        { stepKey: 'judge:2', unstartedJudge: true },
+        { stepKey: 'judge:3', unstartedJudge: true },
+        { stepKey: 'judge:3', unstartedJudge: false },
+        { stepKey: 'judge:4', unstartedJudge: false },
+        { stepKey: 'judge:4', unstartedJudge: true }
+      ])
+    ).toEqual(['judge:2', 'judge:4'])
+  })
+
   it('give each attempt’s tokens and add up each Step’s', () => {
     const steps = stepsOf([
       attempt('build', 1, { reported: true, input: 100, output: 10, cached: 1_000 }),

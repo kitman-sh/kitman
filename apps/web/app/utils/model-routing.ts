@@ -24,7 +24,10 @@ export const RoutingHarnessIds = ['claude', 'antigravity', 'codex', 'pi', 'openc
 export const PreviewRoles = [
   'implementer',
   'planner',
+  'pm',
+  'designer',
   'reviewer',
+  'plan-reviewer',
   'judge',
   'investigator',
   'releaser',
@@ -93,7 +96,10 @@ export const domainFilterItems: readonly { readonly label: string; readonly valu
 const roleLabels: Readonly<Record<RoutingRole, string>> = {
   implementer: 'Implementer',
   planner: 'Planner',
+  pm: 'PM',
+  designer: 'Designer',
   reviewer: 'Reviewer',
+  'plan-reviewer': 'Plan reviewer',
   judge: 'Judge',
   investigator: 'Investigator',
   releaser: 'Releaser',

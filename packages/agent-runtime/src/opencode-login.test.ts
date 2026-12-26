@@ -38,7 +38,7 @@ const providers = (answer: JsonValue | ((url: string) => JsonValue), delay?: Eff
   return { sent, client }
 }
 
-const fresh = { access_token: 'sk-ant-oat01-fresh', refresh_token: 'rotated-refresh', expires_in: 3600 }
+const fresh = { access_token: 'chatgpt-fresh', refresh_token: 'rotated-refresh', expires_in: 3600 }
 
 const operatorHome = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
@@ -99,7 +99,8 @@ describe("the Runner renewing an operator's OpenCode login outside the sandbox",
       elsewhere: { type: 'oauth', access: 'a', refresh: 'r', expires: 1234 }
     }
 
-    expect(openCodeExpiry(credentials, 'anthropic')).toBe(1234)
+    // A Claude subscription is only Claude Code's to renew.
+    expect(openCodeExpiry(credentials, 'anthropic')).toBeUndefined()
     expect(openCodeExpiry(credentials, 'xai')).toBe(2345)
     expect(openCodeExpiry(credentials, 'github-copilot')).toBeUndefined()
     expect(openCodeExpiry(credentials, 'opencode')).toBeUndefined()
@@ -253,8 +254,8 @@ describe("the Runner renewing an operator's OpenCode login outside the sandbox",
 
       const { sent, client } = providers(
         url => ({
-          access_token: url.includes('openai') ? 'openai-fresh' : 'anthropic-fresh',
-          refresh_token: url.includes('openai') ? 'openai-rotated' : 'anthropic-rotated',
+          access_token: url.includes('openai') ? 'openai-fresh' : 'xai-fresh',
+          refresh_token: url.includes('openai') ? 'openai-rotated' : 'xai-rotated',
           expires_in: 3600
         }),
         TestClock.withLive(Effect.sleep(20))
@@ -263,14 +264,14 @@ describe("the Runner renewing an operator's OpenCode login outside the sandbox",
       yield* fs.writeFileString(
         source,
         encodeUnknownJsonStringSync({
-          anthropic: { type: 'oauth', access: 'anthropic-old', refresh: 'anthropic-refresh', expires: 1 },
+          xai: { type: 'oauth', access: 'xai-old', refresh: 'xai-refresh', expires: 1 },
           openai: { type: 'oauth', access: 'openai-old', refresh: 'openai-refresh', expires: 1 }
         })
       )
 
       yield* Effect.all(
         [
-          renewOpenCodeLogin('opencode-not-run', source, 'anthropic', 1),
+          renewOpenCodeLogin('opencode-not-run', source, 'xai', 1),
           renewOpenCodeLogin('opencode-not-run', source, 'openai', 1)
         ],
         { concurrency: 'unbounded' }
@@ -278,7 +279,7 @@ describe("the Runner renewing an operator's OpenCode login outside the sandbox",
 
       expect(sent).toHaveLength(2)
       expect(json(yield* fs.readFileString(source))).toMatchObject({
-        anthropic: { access: 'anthropic-fresh', refresh: 'anthropic-rotated' },
+        xai: { access: 'xai-fresh', refresh: 'xai-rotated' },
         openai: { access: 'openai-fresh', refresh: 'openai-rotated' }
       })
       // No temporary file is left beside the login.
@@ -295,27 +296,27 @@ describe("the Runner renewing an operator's OpenCode login outside the sandbox",
       yield* fs.writeFileString(
         source,
         encodeUnknownJsonStringSync({
-          anthropic: { type: 'oauth', access: 'sk-ant-oat01-old', refresh: 'old-refresh', expires: 1 }
+          openai: { type: 'oauth', access: 'chatgpt-old', refresh: 'old-refresh', expires: 1 }
         })
       )
 
       // Each Step saw the login expire at 1.
       yield* Effect.all(
         [
-          renewOpenCodeLogin('opencode-not-run', source, 'anthropic', 1),
-          renewOpenCodeLogin('opencode-not-run', source, 'anthropic', 1)
+          renewOpenCodeLogin('opencode-not-run', source, 'openai', 1),
+          renewOpenCodeLogin('opencode-not-run', source, 'openai', 1)
         ],
         { concurrency: 'unbounded' }
       ).pipe(Effect.provideService(HttpClient.HttpClient, client))
 
       expect(sent).toHaveLength(1)
       expect(json(yield* fs.readFileString(source))).toMatchObject({
-        anthropic: { access: 'sk-ant-oat01-fresh', refresh: 'rotated-refresh' }
+        openai: { access: 'chatgpt-fresh', refresh: 'rotated-refresh' }
       })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect("renews 1.x's expired Anthropic login and saves the rotated refresh token in its auth.json", () =>
+  it.effect("renews 1.x's expired OpenAI login and saves the rotated refresh token in its auth.json", () =>
     Effect.gen(function* () {
       const { fs, source } = yield* operatorHome
       const { sent, client } = providers(fresh)
@@ -323,34 +324,30 @@ describe("the Runner renewing an operator's OpenCode login outside the sandbox",
       yield* fs.writeFileString(
         source,
         encodeUnknownJsonStringSync({
-          anthropic: { type: 'oauth', access: 'sk-ant-oat01-old', refresh: 'old-refresh', expires: 1 },
+          openai: { type: 'oauth', access: 'chatgpt-old', refresh: 'old-refresh', expires: 1 },
           opencode: { type: 'api', key: 'kept' }
         })
       )
 
-      yield* renewOpenCodeLogin('opencode-not-run', source, 'anthropic').pipe(
+      yield* renewOpenCodeLogin('opencode-not-run', source, 'openai').pipe(
         Effect.provideService(HttpClient.HttpClient, client)
       )
 
       expect(sent).toEqual([
         {
           method: 'POST',
-          url: 'https://platform.claude.com/v1/oauth/token',
-          body: encodeUnknownJsonStringSync({
-            grant_type: 'refresh_token',
-            refresh_token: 'old-refresh',
-            client_id: '9d1c250a-e61b-44d9-88ed-5944d1962f5e'
-          })
+          url: 'https://auth.openai.com/oauth/token',
+          body: 'grant_type=refresh_token&refresh_token=old-refresh&client_id=app_EMoamEEZ73f0CkXaXp7hrann'
         }
       ])
 
       const saved = json(yield* fs.readFileString(source))
 
       expect(saved).toMatchObject({
-        anthropic: { type: 'oauth', access: 'sk-ant-oat01-fresh', refresh: 'rotated-refresh' },
+        openai: { type: 'oauth', access: 'chatgpt-fresh', refresh: 'rotated-refresh' },
         opencode: { type: 'api', key: 'kept' }
       })
-      expect(saved).toMatchObject({ anthropic: { expires: expect.any(Number) } })
+      expect(saved).toMatchObject({ openai: { expires: expect.any(Number) } })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -400,13 +397,13 @@ describe("the Runner renewing an operator's OpenCode login outside the sandbox",
       const stored = [
         {
           id: 'cred_old',
-          integrationID: 'anthropic',
+          integrationID: 'openai',
           label: 'Work',
           active: true,
           value: {
             type: 'oauth',
-            methodID: 'claude-pro',
-            access: 'sk-ant-oat01-old',
+            methodID: 'chatgpt-browser',
+            access: 'chatgpt-old',
             refresh: 'old-refresh',
             expires: 1,
             metadata: {}
@@ -417,7 +414,7 @@ describe("the Runner renewing an operator's OpenCode login outside the sandbox",
 
       // 2.x's database beside the auth.json it imported, which is stale.
       yield* fs.writeFileString(`${data}/opencode.db`, '')
-      yield* fs.writeFileString(source, '{"anthropic":{"type":"oauth","access":"stale","refresh":"stale","expires":1}}')
+      yield* fs.writeFileString(source, '{"openai":{"type":"oauth","access":"stale","refresh":"stale","expires":1}}')
       yield* fs.writeFileString(`${home}/stored.json`, encodeUnknownJsonStringSync(stored))
       yield* fs.writeFileString(
         binary,
@@ -433,22 +430,22 @@ describe("the Runner renewing an operator's OpenCode login outside the sandbox",
 
       expect(yield* readOpenCodeLogin(binary, source)).toMatchObject({
         credentials: {
-          anthropic: { type: 'oauth', access: 'sk-ant-oat01-old', refresh: 'old-refresh', expires: 1 },
+          openai: { type: 'oauth', access: 'chatgpt-old', refresh: 'old-refresh', expires: 1 },
           opencode: { type: 'api', key: 'zen' }
         }
       })
 
       const { client } = providers(fresh)
 
-      yield* renewOpenCodeLogin(binary, source, 'anthropic').pipe(Effect.provideService(HttpClient.HttpClient, client))
+      yield* renewOpenCodeLogin(binary, source, 'openai').pipe(Effect.provideService(HttpClient.HttpClient, client))
 
       const [renewal] = yield* decodeImported(yield* fs.readFileString(imported))
 
       expect(renewal).toMatchObject({
-        integrationID: 'anthropic',
+        integrationID: 'openai',
         label: 'Work',
         active: true,
-        value: { type: 'oauth', methodID: 'claude-pro', access: 'sk-ant-oat01-fresh', refresh: 'rotated-refresh' }
+        value: { type: 'oauth', methodID: 'chatgpt-browser', access: 'chatgpt-fresh', refresh: 'rotated-refresh' }
       })
       expect(renewal?.id).not.toBe('cred_old')
 

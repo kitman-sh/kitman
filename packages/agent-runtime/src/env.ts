@@ -2,6 +2,12 @@ import * as Config from 'effect/Config'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 
+/**
+ * The owner's Claude subscription token, from `claude setup-token`. Anthropic's terms let nobody but Claude Code use it,
+ * so only a Claude Code Step gets it, unchanged; Kitman never swaps, copies or renews it.
+ */
+export const claudeSubscriptionVariable = 'CLAUDE_CODE_OAUTH_TOKEN'
+
 /** An environment variable read through Effect Config; `undefined` when unset or blank. */
 export const optionalEnv = (name: string): Effect.Effect<string | undefined> =>
   Effect.gen(function* () {

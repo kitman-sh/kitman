@@ -8,7 +8,7 @@ import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import * as Stream from 'effect/Stream'
 import rootPackage from '../../../package.json'
 
-// The approved `after-merge` command a base sync runs after merging the target in, given the target commit it merged.
+// The `after-merge` command kitman.config.ts declares, which a base sync runs after merging the target in, given the target commit it merged.
 const dbRebase = rootPackage.scripts['db:rebase']
 
 describe('db:rebase', () => {

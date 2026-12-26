@@ -1,0 +1,801 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "66437bf7-071c-4e2b-982e-119443741aae",
+  "prevIds": [
+    "defc49b8-7b26-4e2e-a64d-ce59af6bffe9"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "deploy_approvals"
+      ],
+      "writes": [
+        "s|tbl|public.deploy_approvals",
+        "n|tbl|public.deploy_approvals",
+        "e|tbl|public.deploy_approvals",
+        "n|rel|public.deploy_approvals",
+        "n|type|public.deploy_approvals",
+        "n|rel|public.deploy_approvals_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "questions",
+        "approves_deploy_id"
+      ],
+      "writes": [
+        "s|col|public.questions.approves_deploy_id",
+        "n|col|public.questions.approves_deploy_id",
+        "e|col|public.questions.approves_deploy_id"
+      ],
+      "reads": [
+        "n|tbl|public.questions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "questions",
+        "approves_deploy_files_json"
+      ],
+      "writes": [
+        "s|col|public.questions.approves_deploy_files_json",
+        "n|col|public.questions.approves_deploy_files_json",
+        "e|col|public.questions.approves_deploy_files_json"
+      ],
+      "reads": [
+        "n|tbl|public.questions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_verifications",
+        "deploy_files_json"
+      ],
+      "writes": [
+        "s|col|public.run_verifications.deploy_files_json",
+        "n|col|public.run_verifications.deploy_files_json",
+        "e|col|public.run_verifications.deploy_files_json"
+      ],
+      "reads": [
+        "n|tbl|public.run_verifications",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_secret_deliveries",
+        "deploy_repo_binding_id"
+      ],
+      "writes": [
+        "s|col|public.run_secret_deliveries.deploy_repo_binding_id",
+        "n|col|public.run_secret_deliveries.deploy_repo_binding_id",
+        "e|col|public.run_secret_deliveries.deploy_repo_binding_id"
+      ],
+      "reads": [
+        "n|tbl|public.run_secret_deliveries",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_secret_deliveries",
+        "deploy_target"
+      ],
+      "writes": [
+        "s|col|public.run_secret_deliveries.deploy_target",
+        "n|col|public.run_secret_deliveries.deploy_target",
+        "e|col|public.run_secret_deliveries.deploy_target"
+      ],
+      "reads": [
+        "n|tbl|public.run_secret_deliveries",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "secrets",
+        "deploy_repo_binding_id"
+      ],
+      "writes": [
+        "s|col|public.secrets.deploy_repo_binding_id",
+        "n|col|public.secrets.deploy_repo_binding_id",
+        "e|col|public.secrets.deploy_repo_binding_id"
+      ],
+      "reads": [
+        "n|tbl|public.secrets",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "secrets",
+        "deploy_target"
+      ],
+      "writes": [
+        "s|col|public.secrets.deploy_target",
+        "n|col|public.secrets.deploy_target",
+        "e|col|public.secrets.deploy_target"
+      ],
+      "reads": [
+        "n|tbl|public.secrets",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "secrets",
+        "secrets_workspace_name_uidx"
+      ],
+      "writes": [
+        "s|idx|public.secrets_workspace_name_uidx",
+        "n|idx|public.secrets_workspace_name_uidx",
+        "e|idx|public.secrets_workspace_name_uidx",
+        "n|rel|public.secrets_workspace_name_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.secrets",
+        "n|sch|public",
+        "n|col|public.secrets.workspace_id",
+        "n|col|public.secrets.name"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "8b6cba0f85d4bc35"
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "secrets",
+        "secrets_team_name_uidx"
+      ],
+      "writes": [
+        "s|idx|public.secrets_team_name_uidx",
+        "n|idx|public.secrets_team_name_uidx",
+        "e|idx|public.secrets_team_name_uidx",
+        "n|rel|public.secrets_team_name_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.secrets",
+        "n|sch|public",
+        "n|col|public.secrets.team_id",
+        "n|col|public.secrets.name"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "f784d8cf91b284eb"
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "questions",
+        "questions_open_deploy_approval_uidx"
+      ],
+      "writes": [
+        "s|idx|public.questions_open_deploy_approval_uidx",
+        "n|idx|public.questions_open_deploy_approval_uidx",
+        "e|idx|public.questions_open_deploy_approval_uidx",
+        "n|rel|public.questions_open_deploy_approval_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.questions",
+        "n|sch|public",
+        "n|col|public.questions.approves_deploy_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "secrets",
+        "secrets_workspace_deploy_name_uidx"
+      ],
+      "writes": [
+        "s|idx|public.secrets_workspace_deploy_name_uidx",
+        "n|idx|public.secrets_workspace_deploy_name_uidx",
+        "e|idx|public.secrets_workspace_deploy_name_uidx",
+        "n|rel|public.secrets_workspace_deploy_name_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.secrets",
+        "n|sch|public",
+        "n|col|public.secrets.deploy_repo_binding_id",
+        "n|col|public.secrets.deploy_target",
+        "n|col|public.secrets.name"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "secrets",
+        "secrets_team_deploy_name_uidx"
+      ],
+      "writes": [
+        "s|idx|public.secrets_team_deploy_name_uidx",
+        "n|idx|public.secrets_team_deploy_name_uidx",
+        "e|idx|public.secrets_team_deploy_name_uidx",
+        "n|rel|public.secrets_team_deploy_name_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.secrets",
+        "n|sch|public",
+        "n|col|public.secrets.deploy_repo_binding_id",
+        "n|col|public.secrets.deploy_target",
+        "n|col|public.secrets.team_id",
+        "n|col|public.secrets.name"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "deploy_approvals"
+      ],
+      "writes": [
+        "s|fk|public.deploy_approvals.deploy_approvals_repo_binding_id_repo_bindings_id_fkey",
+        "n|fk|public.deploy_approvals.deploy_approvals_repo_binding_id_repo_bindings_id_fkey",
+        "e|fk|public.deploy_approvals.deploy_approvals_repo_binding_id_repo_bindings_id_fkey",
+        "n|con|public.deploy_approvals.deploy_approvals_repo_binding_id_repo_bindings_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.deploy_approvals",
+        "n|sch|public",
+        "n|tbl|public.repo_bindings",
+        "n|sch|public",
+        "n|col|public.deploy_approvals.repo_binding_id",
+        "n|col|public.repo_bindings.id",
+        "e|uniqueness|public.repo_bindings.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "secrets"
+      ],
+      "writes": [
+        "s|fk|public.secrets.secrets_deploy_repo_binding_id_repo_bindings_id_fkey",
+        "n|fk|public.secrets.secrets_deploy_repo_binding_id_repo_bindings_id_fkey",
+        "e|fk|public.secrets.secrets_deploy_repo_binding_id_repo_bindings_id_fkey",
+        "n|con|public.secrets.secrets_deploy_repo_binding_id_repo_bindings_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.secrets",
+        "n|sch|public",
+        "n|tbl|public.repo_bindings",
+        "n|sch|public",
+        "n|col|public.secrets.deploy_repo_binding_id",
+        "n|col|public.repo_bindings.id",
+        "e|uniqueness|public.repo_bindings.id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "secrets"
+      ],
+      "writes": [
+        "s|ck|public.secrets.secrets_deploy_target_check",
+        "n|ck|public.secrets.secrets_deploy_target_check",
+        "e|ck|public.secrets.secrets_deploy_target_check",
+        "n|con|public.secrets.secrets_deploy_target_check"
+      ],
+      "reads": [
+        "n|tbl|public.secrets",
+        "n|sch|public",
+        "n|col|public.secrets.deploy_repo_binding_id",
+        "n|col|public.secrets.deploy_target"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "deploy_approvals",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "questions",
+        "name": "approves_deploy_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "questions",
+        "name": "approves_deploy_files_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploy_approvals",
+        "name": "repo_binding_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploy_approvals",
+        "name": "target",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploy_approvals",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploy_approvals",
+        "name": "tag",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploy_approvals",
+        "name": "revision",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploy_approvals",
+        "name": "files_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploy_approvals",
+        "name": "verification_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploy_approvals",
+        "name": "question_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploy_approvals",
+        "name": "approved_by_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploy_approvals",
+        "name": "approved_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_verifications",
+        "name": "deploy_files_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_secret_deliveries",
+        "name": "deploy_repo_binding_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_secret_deliveries",
+        "name": "deploy_target",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "secrets",
+        "name": "deploy_repo_binding_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "secrets",
+        "name": "deploy_target",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "questions",
+        "name": "questions_open_deploy_approval_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "approves_deploy_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"status\" = 'open' AND \"approves_deploy_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "secrets",
+        "name": "secrets_workspace_deploy_name_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "deploy_repo_binding_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "deploy_target",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "name",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"team_id\" IS NULL AND \"deploy_target\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "secrets",
+        "name": "secrets_team_deploy_name_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "deploy_repo_binding_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "deploy_target",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "team_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "name",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"team_id\" IS NOT NULL AND \"deploy_target\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploy_approvals",
+        "name": "deploy_approvals_repo_binding_id_repo_bindings_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "repo_binding_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "repo_bindings",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "secrets",
+        "name": "secrets_deploy_repo_binding_id_repo_bindings_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "deploy_repo_binding_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "repo_bindings",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploy_approvals",
+        "name": "deploy_approvals_pkey",
+        "columns": [
+          "repo_binding_id",
+          "target"
+        ],
+        "nameExplicit": true,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "secrets",
+        "name": "secrets_deploy_target_check",
+        "value": "(\"deploy_repo_binding_id\" IS NULL) = (\"deploy_target\" IS NULL)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"secrets_workspace_name_uidx\"]",
+      "set": {
+        "where": "\"team_id\" IS NULL AND \"deploy_target\" IS NULL"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"secrets_team_name_uidx\"]",
+      "set": {
+        "where": "\"team_id\" IS NOT NULL AND \"deploy_target\" IS NULL"
+      }
+    }
+  ]
+}

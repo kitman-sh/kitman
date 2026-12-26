@@ -1,13 +1,14 @@
 import { openBlockers } from '@kitman/db/task-blockers'
-import { decisions, missions, taskHistory, tasks, taskTeams, workflowStates } from '@kitman/db'
+import { decisions, missions, taskHistory, tasks } from '@kitman/db'
 import { TaskId, WorkflowStateId } from '@kitman/tasks/domain'
 import { and, asc, eq, gt, inArray, ne, notExists, notInArray, type SQLWrapper, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import { ApplicationNotFoundError } from '../errors'
 import { readerOf, visibleMissions } from './missions'
-import { requireMissionPm, type TaskParked } from './park-task'
-import { type ProgramLease, type StoreContext, preferredPickup, requireRunLease } from './shared'
+import { parkedByPmLabelIn, requireMissionPm, type TaskParked } from './park-task'
+import { type ProgramLease, type StoreContext, pickupStatesOf, requireRunLease } from './shared'
+import { kitmanFaultKind } from '../split-offs'
 
 export type BacklogReleased = { readonly released: readonly TaskParked[] }
 
@@ -22,7 +23,8 @@ export interface ReleaseBacklogStore {
    * Moves each Backlog Task of the Mission whose blockers are all completed to its Team's pickup state as an agent of
    * the leased Run, which is the Mission's PM Run or pm-mission Child Run: refused with not_the_pm from any other. The
    * gate Task, a Task a person parked with an active Decision they approved scoped to it, a Task moved back to Backlog
-   * from a later state (parked by the PM or a person), and a Task whose Team has no pickup state stay where they are. A Mission its Delivery Owner cannot read is not found.
+   * from a later state (parked by the PM or a person), and a Task with the "Parked by PM" Label, a Kitman bug
+   * the fileKitmanBug Step filed, and a Task whose Team has no pickup state stay where they are. A Mission its Delivery Owner cannot read is not found.
    */
   readonly releaseBacklog: (
     lease: ProgramLease,
@@ -94,6 +96,8 @@ export const releaseBacklogStore = ({ db, taskCommands }: StoreContext): Release
               eq(tasks.stateCategory, 'backlog'),
               mission.gateTaskId === null ? undefined : ne(tasks.id, mission.gateTaskId),
               notExists(parked),
+              notExists(parkedByPmLabelIn(tx)),
+              sql`${tasks.originJson} ->> 'followUpKind' IS DISTINCT FROM ${kitmanFaultKind}`,
               notExists(movedBack)
             )
           )
@@ -112,29 +116,7 @@ export const releaseBacklogStore = ({ db, taskCommands }: StoreContext): Release
         const unblocked = backlog.filter(task => !blocked.has(task.id))
         const teamIds = [...new Set(unblocked.map(task => task.teamId))]
 
-        if (teamIds.length === 0) return { released: [] }
-
-        const teams = yield* tx
-          .select({ teamId: taskTeams.teamId, defaultStateId: taskTeams.defaultStateId })
-          .from(taskTeams)
-          .where(inArray(taskTeams.teamId, teamIds))
-
-        const pickups = yield* tx
-          .select({ id: workflowStates.id, teamId: workflowStates.teamId, pickup: workflowStates.agentPickup })
-          .from(workflowStates)
-          .where(and(inArray(workflowStates.teamId, teamIds), eq(workflowStates.agentPickup, true)))
-          .orderBy(asc(workflowStates.position))
-
-        const pickupOf = new Map(
-          teamIds.map(teamId => [
-            teamId,
-            preferredPickup(
-              pickups.filter(state => state.teamId === teamId),
-              teams.find(team => team.teamId === teamId)?.defaultStateId
-            )
-          ])
-        )
-
+        const pickupOf = yield* pickupStatesOf(tx, teamIds)
         const released: TaskParked[] = []
 
         for (const task of unblocked) {
@@ -145,12 +127,12 @@ export const releaseBacklogStore = ({ db, taskCommands }: StoreContext): Release
           yield* taskCommands.changeState({
             workspaceId: run.workspaceId,
             taskId: TaskId.make(task.id),
-            stateId: WorkflowStateId.make(pickup.id),
+            stateId: WorkflowStateId.make(pickup),
             actor: { type: 'agent', id: `run:${run.id}` },
             cause: { kind: 'run', runId: run.id }
           })
 
-          released.push({ taskId: task.id, stateId: pickup.id })
+          released.push({ taskId: task.id, stateId: pickup })
         }
 
         return { released }

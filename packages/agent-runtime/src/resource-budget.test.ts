@@ -1,7 +1,11 @@
 import { describe, expect, it } from '@effect/vitest'
 
+import { autoIoConcurrency } from '@kitman/core'
 import {
   cgroupMemoryLimit,
+  cpuShares,
+  cpuSharesArgs,
+  cpuWeight,
   effectiveMemoryBytes,
   memoryLimitBytes,
   mergeNodeOptions,
@@ -42,7 +46,7 @@ describe('resource-budget', () => {
   })
 
   it('derives bounded per-verification CPU, RAM, worker, and container budgets', () => {
-    const budget = verificationBudget({ cores: 16, totalMemoryBytes: 32 * gib, verificationConcurrency: 4 })
+    const budget = verificationBudget({ cores: 16, totalMemoryBytes: 32 * gib, computeConcurrency: 4 })
 
     // 16 * 0.85 / 4 = 3.4 cores
     expect(budget.cpuCores).toBe(3.4)
@@ -58,7 +62,7 @@ describe('resource-budget', () => {
   })
 
   it('enforces safe floors on small hosts', () => {
-    const budget = verificationBudget({ cores: 1, totalMemoryBytes: 1 * gib, verificationConcurrency: 2 })
+    const budget = verificationBudget({ cores: 1, totalMemoryBytes: 1 * gib, computeConcurrency: 2 })
 
     expect(budget.cpuCores).toBe(1)
     expect(budget.cpuQuotaPercent).toBe(100)
@@ -68,11 +72,17 @@ describe('resource-budget', () => {
     expect(budget.nodeMaxOldSpaceMb).toBeGreaterThanOrEqual(512)
   })
 
-  it('derives step container budgets from Runner concurrency', () => {
-    const limits = stepContainerBudget({ cores: 8, totalMemoryBytes: 16 * gib, concurrency: 4 })
+  it('derives step container budgets from the io concurrency', () => {
+    const limits = stepContainerBudget({ cores: 8, totalMemoryBytes: 16 * gib, ioConcurrency: 4 })
 
     expect(limits.nanoCpus).toBe(1_700_000_000)
     expect(limits.memoryBytes).toBe(Math.floor((16 * gib * 0.8) / 4))
+  })
+
+  it('weighs a check above every io slot together, in a systemd scope as in a container', () => {
+    expect(cpuWeight.compute).toBeGreaterThan(cpuWeight.io * autoIoConcurrency * 4)
+    expect(cpuShares('compute') / cpuShares('io')).toBeCloseTo(cpuWeight.compute / cpuWeight.io, -1)
+    expect(cpuSharesArgs('io')).toEqual(['--cpu-shares', String(cpuShares('io'))])
   })
 
   it('merges NODE_OPTIONS while preserving user flags and honoring stricter heap limits', () => {
@@ -96,7 +106,7 @@ describe('resource-budget', () => {
   })
 
   it('injects all standard worker and memory environment variables', () => {
-    const budget = verificationBudget({ cores: 12, totalMemoryBytes: 24 * gib, verificationConcurrency: 3 })
+    const budget = verificationBudget({ cores: 12, totalMemoryBytes: 24 * gib, computeConcurrency: 3 })
     const env = verificationBudgetEnvironment(budget, '--enable-source-maps')
 
     expect(env).toEqual({
@@ -112,7 +122,7 @@ describe('resource-budget', () => {
   })
 
   it('builds systemd-run scope args with CPUQuota, MemoryHigh, and MemoryMax on Linux only', () => {
-    const budget = verificationBudget({ cores: 8, totalMemoryBytes: 16 * gib, verificationConcurrency: 2 })
+    const budget = verificationBudget({ cores: 8, totalMemoryBytes: 16 * gib, computeConcurrency: 2 })
 
     expect(systemdBudgetArgs(budget, { scoped: true, runnerId: 'r-1', platform: 'linux' })).toEqual([
       'systemd-run',
@@ -121,12 +131,16 @@ describe('resource-budget', () => {
       '--quiet',
       '--collect',
       `--slice=${runnerSliceName('r-1')}`,
+      '--property=CPUWeight=500',
       `--property=CPUQuota=${budget.cpuQuotaPercent}%`,
       `--property=MemoryHigh=${budget.memoryHighBytes}`,
       `--property=MemoryMax=${budget.memoryMaxBytes}`,
       '--'
     ])
 
+    expect(systemdBudgetArgs(budget, { scoped: true, unit: 'check.scope', platform: 'linux' })).toContain(
+      '--unit=check.scope'
+    )
     expect(systemdBudgetArgs(budget, { scoped: false, runnerId: 'r-1', platform: 'linux' })).toBeUndefined()
     expect(systemdBudgetArgs(budget, { scoped: true, runnerId: 'r-1', platform: 'darwin' })).toBeUndefined()
 
@@ -138,6 +152,7 @@ describe('resource-budget', () => {
       '--scope',
       '--quiet',
       '--collect',
+      '--property=CPUWeight=500',
       `--property=CPUQuota=${budget.cpuQuotaPercent}%`,
       `--property=MemoryHigh=${budget.memoryHighBytes}`,
       `--property=MemoryMax=${budget.memoryMaxBytes}`,

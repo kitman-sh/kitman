@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "74b5d6d6-94a7-46cb-94f4-fc7b15818534",
+  "prevIds": [
+    "3041e8e7-cd52-49dc-bfa1-98ed306d42ab"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "runner_replicas",
+        "claim_turn"
+      ],
+      "writes": [
+        "s|col|public.runner_replicas.claim_turn",
+        "n|col|public.runner_replicas.claim_turn",
+        "e|col|public.runner_replicas.claim_turn"
+      ],
+      "reads": [
+        "n|tbl|public.runner_replicas",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_replicas",
+        "name": "claim_turn",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'overdue'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

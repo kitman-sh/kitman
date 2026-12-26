@@ -324,7 +324,7 @@ function jump(file: DiffFile) {
     <USkeleton v-else-if="listed === undefined" class="h-20" />
     <p v-else-if="view === undefined" class="text-sm text-muted">
       Kitman could not list them here.
-      <ULink class="text-primary hover:underline" :to="listed.url" target="_blank">Open on {{ listed.forge }}<span class="sr-only"> (opens in a new tab)</span></ULink>
+      <ULink class="text-link hover:underline" :to="listed.url" target="_blank">Open on {{ listed.forge }}<span class="sr-only"> (opens in a new tab)</span></ULink>
     </p>
     <template v-else>
       <div class="kitman-diff-toolbar">
@@ -343,7 +343,7 @@ function jump(file: DiffFile) {
           :loading="filesQuery.isFetching.value || commentsQuery.isFetching.value"
           @click="readAgain"
         />
-        <ULink class="text-sm text-primary hover:underline" :to="listed.url" target="_blank">Open on {{ listed.forge }}<span class="sr-only"> (opens in a new tab)</span></ULink>
+        <ULink class="text-sm text-link hover:underline" :to="listed.url" target="_blank">Open on {{ listed.forge }}<span class="sr-only"> (opens in a new tab)</span></ULink>
       </div>
       <UAlert
         v-if="otherHead"
@@ -369,7 +369,7 @@ function jump(file: DiffFile) {
           </ul>
           <p v-if="listed.more" class="text-xs text-muted">
             The forge lists more files.
-            <ULink class="text-primary hover:underline" :to="listed.url" target="_blank">See them all on {{ listed.forge }}</ULink>
+            <ULink class="text-link hover:underline" :to="listed.url" target="_blank">See them all on {{ listed.forge }}</ULink>
           </p>
         </nav>
         <div class="kitman-diff-files">

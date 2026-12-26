@@ -253,18 +253,6 @@ export const openCodeConsoleKey = (credential: JsonObject): JsonObject =>
  * itself does. GitHub Copilot's `refresh` is its GitHub token, which Copilot exchanges for a short-lived `access`.
  */
 const renewers = {
-  anthropic: (login, now) =>
-    answer(
-      'anthropic',
-      TokenAnswer,
-      HttpClientRequest.post('https://platform.claude.com/v1/oauth/token').pipe(
-        HttpClientRequest.bodyJsonUnsafe({
-          grant_type: 'refresh_token',
-          refresh_token: login.refresh,
-          client_id: '9d1c250a-e61b-44d9-88ed-5944d1962f5e'
-        })
-      )
-    ).pipe(Effect.map(refreshed(now))),
   openai: (login, now) =>
     answer(
       'openai',

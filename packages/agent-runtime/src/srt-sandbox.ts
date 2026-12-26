@@ -12,11 +12,7 @@ import { tempDirectoryScoped } from './temp-directory'
 
 export type SrtCommand = readonly [string, ...string[]]
 
-/**
- * Codex writes all over `~/.codex`, which srt would have to let the agent change. Antigravity's Google login is in the
- * OS keyring, which a sandbox would have to open to the agent.
- */
-export const harnessesUnsupportedInSrt: readonly string[] = ['codex', 'antigravity']
+export { harnessesUnsupportedInSrt } from '@kitman/core/runner-eligibility'
 
 /** Antigravity signs in only through the OS keyring, which a container does not have. */
 export const harnessesUnsupportedInDocker: readonly string[] = ['antigravity']
@@ -78,7 +74,7 @@ export const srtSettings = (
     : {
         network: {
           allowedDomains: [...policy.network.hosts],
-          deniedDomains: [],
+          deniedDomains: [...policy.blockedHosts],
           strictAllowlist: true,
           ...(unixSockets.length === 0 ? undefined : { allowUnixSockets: [...unixSockets] })
         },
@@ -173,8 +169,18 @@ export const srtStepArgv = (
   srtStepCommand: SrtCommand,
   settingsFile: string,
   registryFile: string,
-  argv: readonly string[]
-): SrtCommand => [...srtStepCommand, '--settings', settingsFile, '--secrets', registryFile, '--', ...argv]
+  argv: readonly string[],
+  unopenedHosts: readonly string[] = []
+): SrtCommand => [
+  ...srtStepCommand,
+  '--settings',
+  settingsFile,
+  '--secrets',
+  registryFile,
+  ...(unopenedHosts.length === 0 ? [] : ['--unopened', unopenedHosts.join(',')]),
+  '--',
+  ...argv
+]
 
 export const srtArgv = (srtCommand: SrtCommand, settingsFile: string, argv: readonly string[]): SrtCommand => [
   ...srtCommand,

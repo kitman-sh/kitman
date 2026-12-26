@@ -1,0 +1,55 @@
+import type { EngineValue, EnvironmentImage } from '@kitman/agent-runtime/environment/engine'
+import type { EngineFiles } from '@kitman/agent-runtime/environment/engine-files'
+import { type EnvironmentSandbox, verificationExecutor } from '@kitman/agent-runtime/verification-executor'
+import type { VerificationWorkUnit } from '@kitman/core'
+import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
+
+/** Runs a Verification's checks on this machine as a Runner of its own does, in `vm` on `engine` or in `srt`. */
+export const verifyingOn = Effect.fnUntraced(function* (
+  engine: EngineValue,
+  { files, image, runnerId }: { files: EngineFiles; image: EnvironmentImage; runnerId: string }
+) {
+  const fs = yield* FileSystem.FileSystem
+  const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-checks-' })
+  const kitmanConfigDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-checks-config-' })
+  const apiUrl = 'https://kitman.test'
+
+  const srt = {
+    backend: 'srt',
+    apiUrl,
+    runner: {
+      workRoot: rootDir,
+      bundleCache: `${kitmanConfigDir}/bundles`,
+      kitmanConfigDir,
+      authStore: `${kitmanConfigDir}/auth.json`
+    }
+  } as const
+
+  const vm: EnvironmentSandbox = { backend: 'vm', apiUrl, engine, files, image, runnerId, otherwise: srt }
+
+  return (
+    work: VerificationWorkUnit,
+    options: Pick<Parameters<typeof verificationExecutor>[0], 'checkTimeout'> & { readonly in?: 'srt' | 'vm' } = {}
+  ) => {
+    const { in: backend = 'vm', ...rest } = options
+
+    return verificationExecutor({
+      rootDir,
+      known: () => Effect.succeed([]),
+      sandbox: backend === 'vm' ? vm : srt,
+      ...rest
+    })(work)
+  }
+})
+
+/** Ends the Docker of the Environment it runs in, from a container that sees the Environment's processes. */
+export const killDocker = `docker info >/dev/null || exit 1
+(cd / && tar -chf - usr/bin/dash lib*/ld-linux-* lib/*-linux-gnu/libc.so.6) | docker import - tools >/dev/null
+for process in /proc/[0-9]*; do
+  if [ "$(cat "$process/comm" 2>/dev/null)" = dockerd ]; then daemon=\${process#/proc/}; fi
+done
+docker run --rm --privileged --pid=host --network=none tools /usr/bin/dash -c "kill -9 $daemon"
+i=0
+while docker info >/dev/null 2>&1; do i=$((i + 1)); [ $i -lt 50 ] || exit 9; sleep 0.1; done
+echo no Docker`

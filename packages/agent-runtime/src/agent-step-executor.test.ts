@@ -2,7 +2,15 @@ import { toIso } from '@kitman/core/time'
 import { type RunnerSignal, RunSettled, UpdateAvailable, WorkAvailable } from '@kitman/live/rpc/runner'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import * as BunServices from '@effect/platform-bun/BunServices'
-import type { AgentStepWorkUnit, RunFileRecord, TranscriptAppendEntry, WorkUnitHeartbeatResult } from '@kitman/core'
+import {
+  type AgentEvent,
+  type AgentStepWorkUnit,
+  ForgeAccessPurpose,
+  type ProjectPlatform,
+  type RunFileRecord,
+  type TranscriptAppendEntry,
+  type WorkUnitHeartbeatResult
+} from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { describe, expect, it } from '@effect/vitest'
 import { Compression } from '@kitman/core/compression'
@@ -21,6 +29,7 @@ import * as FileSystem from 'effect/FileSystem'
 import * as HttpClient from 'effect/http/HttpClient'
 import * as HttpClientResponse from 'effect/http/HttpClientResponse'
 import * as Logger from 'effect/Logger'
+import * as Option from 'effect/Option'
 import * as Predicate from 'effect/Predicate'
 import * as Queue from 'effect/Queue'
 import * as Schedule from 'effect/Schedule'
@@ -34,7 +43,10 @@ import {
   agentStepExecutor as stepExecutorOf,
   clearSettledCheckpoints,
   gitRemote,
+  gitTransfer,
   listenForSignals,
+  pushWork,
+  replaceBranch,
   repositoryClone,
   rpcStepCheckpoints,
   runCheckouts,
@@ -43,16 +55,18 @@ import {
   type StepCheckpointValue,
   type StepSession
 } from './agent-step-executor'
+import { gitAlone, settleCheckout } from './checkout-git'
 import { runCommand } from './command'
 import { AfterMergeUnrun } from './verification-executor'
 import { repositoryUrl } from './repo-materializer'
 import { makeReplicaSignals, type HarnessSpend } from './runner-replica'
+import { openCodeRunning, realOpenCode2 } from './real-opencode.test-support'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- git http-backend is a CGI program a plain HTTP server runs
 import { spawn } from 'node:child_process'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- as above
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { findSession, packStampedSession } from './harness-sessions'
+import { conversationSessionName, findSession, packConversation, packStampedSession } from './harness-sessions'
 import { workspaceRetention } from './workspace-retention'
 
 const services = Layer.merge(BunServices.layer, Compression.layer)
@@ -80,6 +94,36 @@ const forge = Effect.gen(function* () {
 
   return origin
 })
+
+const repositoryConfig = (body: string) =>
+  `import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository(${body})\n`
+
+/** Commits `files` to `branch` of `origin`, from `main`. */
+const committed = (origin: string, branch: string, files: Readonly<Record<string, string>>) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const elsewhere = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-elsewhere-' })
+
+    const git = (...args: string[]) =>
+      runCommand('git', ['-C', elsewhere, '-c', 'user.name=Else', '-c', 'user.email=else@example.test', ...args])
+
+    yield* runCommand('git', ['clone', '--quiet', origin, elsewhere])
+
+    if (branch !== 'main') yield* git('checkout', '--quiet', '-b', branch)
+
+    for (const [name, content] of Object.entries(files)) yield* fs.writeFileString(`${elsewhere}/${name}`, content)
+
+    yield* git('add', '--all')
+    yield* git('commit', '--quiet', '-m', `${branch} config`)
+    yield* git('push', '--quiet', 'origin', branch)
+  })
+
+/** The `Signed-off-by` lines of a commit's message. */
+const signOffs = (origin: string, revision: string) =>
+  Effect.map(
+    runCommand('git', ['-C', origin, 'log', '-1', '--format=%(trailers:key=Signed-off-by,valueonly)', revision]),
+    lines => lines.split('\n').filter(Boolean)
+  )
 
 /**
  * Serves a bare repository over smart HTTP through `git http-backend`, as a forge does, answering with a 502 as a
@@ -164,6 +208,8 @@ const flakyHttpForge = (origin: string, down?: (advertisements: number) => boole
 
 const work = (origin: string, overrides: Partial<AgentStepWorkUnit> = {}): AgentStepWorkUnit => ({
   kind: 'agent_step',
+  resourceClass: 'io',
+  workspaceId: 'workspace-1',
   id: 'attempt-1',
   teamId: 'team-1',
   runId: 'run-1',
@@ -195,9 +241,56 @@ const work = (origin: string, overrides: Partial<AgentStepWorkUnit> = {}): Agent
   ...overrides
 })
 
+const forgeCredential = { username: 'oauth2', password: 'secret-token' }
+
+/** Serves `origin` as the forge `work` names, answering 401 to the first `refusals` transfers `refuses` picks. */
+const forgeRefusing = (origin: string, refusals: number, refuses: (args: readonly string[]) => boolean) =>
+  Effect.gen(function* () {
+    const real = yield* ChildProcessSpawner.ChildProcessSpawner
+    let asked = 0
+
+    const spawner = ChildProcessSpawner.make(command => {
+      if (!Predicate.isTagged(command, 'StandardCommand') || command.options.env?.['GIT_CONFIG_VALUE_0'] === undefined)
+        return real.spawn(command)
+
+      if (refuses(command.args.filter(Predicate.isString))) {
+        asked += 1
+
+        if (asked <= refusals)
+          return real.spawn(
+            ChildProcess.make('sh', [
+              '-c',
+              `echo "fatal: could not read Username for 'https://github.com': terminal prompts disabled" >&2; exit 128`
+            ])
+          )
+      }
+
+      return real.spawn(
+        ChildProcess.make(command.command, command.args, {
+          ...command.options,
+          env: {
+            ...command.options.env,
+            GIT_CONFIG_COUNT: '2',
+            GIT_CONFIG_KEY_1: `url.${origin}.insteadOf`,
+            GIT_CONFIG_VALUE_1: 'https://github.com/kitman/demo.git'
+          }
+        })
+      )
+    })
+
+    return { asked: () => asked, layer: Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner) }
+  })
+
 const submitted: WorkUnitHeartbeatResult = { settled: false, outputSubmitted: true }
 
 class LeaseFault extends Data.TaggedError('LeaseFault')<{ readonly message: string; readonly code: string }> {}
+
+/** Kitman's answer to a Runner call it did not carry out. */
+class KitmanAnswer extends Data.TaggedError('KitmanAnswer')<{
+  readonly message: string
+  readonly code: string
+  readonly status: number
+}> {}
 
 const askCall = encodeJsonStringSync({
   type: 'assistant',
@@ -228,6 +321,7 @@ describe('agentStepExecutor', () => {
       const pushed = yield* runCommand('git', ['-C', origin, 'rev-parse', 'refs/heads/kitman/run/run-1'])
 
       expect(pushed.trim()).toBe(first.revision)
+      expect(yield* signOffs(origin, first.revision)).toEqual([])
 
       const second = yield* agentStepExecutor({
         rootDir: secondRoot,
@@ -242,6 +336,171 @@ describe('agentStepExecutor', () => {
       expect(second).toEqual({ status: 'settled' })
       expect(seen).toEqual(['the plan\n'])
     }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('asks for access by its Work Unit: to fetch for its checkout, to push for a checkpoint and its work', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const { checkpoints, sessionUpdate } = yield* kitman
+      const asked: string[] = []
+      const step = work(origin)
+
+      const attempt = (unit: AgentStepWorkUnit, rootDir: string) => {
+        let done = false
+
+        return agentStepExecutor({
+          rootDir,
+          checkpoints,
+          heartbeat: () => Effect.sync(() => ({ settled: false, outputSubmitted: done })),
+          forgeAccess: ({ id, lease }, purpose) =>
+            Effect.sync(() => {
+              asked.push(`${id} ${lease.leaseId} ${purpose}`)
+
+              return undefined
+            }),
+          runAgent: (_work, worktree) =>
+            Effect.gen(function* () {
+              yield* fs.writeFileString(`${worktree}/WORK.md`, 'half done\n')
+
+              if (unit.checkout === 'write') yield* sessionUpdate
+              done = true
+
+              return { status: 'finished' as const }
+            })
+        })(unit)
+      }
+
+      yield* attempt(step, yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' }))
+      expect([...new Set(asked)]).toEqual(['attempt-1 lease-1 fetch', 'attempt-1 lease-1 push'])
+      // The checkpoint's push and the work's.
+      expect(asked.filter(entry => entry.endsWith('push')).length).toBeGreaterThanOrEqual(2)
+
+      asked.length = 0
+      yield* attempt(
+        { ...step, id: 'attempt-2', checkout: 'read' },
+        yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      )
+      expect([...new Set(asked)]).toEqual(['attempt-2 lease-1 fetch'])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.effect("never pushes with its own git auth what Kitman refused, and does when Kitman can't be reached", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+
+      const pushedAfter = (failure: Error) =>
+        Effect.gen(function* () {
+          const origin = yield* forge
+
+          const outcome = yield* agentStepExecutor({
+            rootDir: yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' }),
+            heartbeat: () => Effect.succeed(submitted),
+            forgeAccess: (_work, purpose) => (purpose === 'push' ? Effect.fail(failure) : Effect.undefined),
+            runAgent: (_work, worktree) =>
+              fs.writeFileString(`${worktree}/PLAN.md`, 'the plan\n').pipe(Effect.as({ status: 'finished' as const }))
+          })(work(origin)).pipe(Effect.exit)
+
+          const branches = yield* runCommand('git', ['-C', origin, 'branch', '--list', 'kitman/run/run-1'])
+
+          return { succeeded: Exit.isSuccess(outcome), pushed: branches.trim() !== '' }
+        })
+
+      const refused = { succeeded: false, pushed: false }
+
+      for (const [code, status] of [
+        ['stale_lease', 409],
+        ['capability_denied', 403],
+        ['conflict', 409],
+        ['not_found', 404],
+        ['forbidden', 403],
+        ['runner_identity_revoked', 401],
+        ['bad_request', 400]
+      ] as const)
+        expect({ code, ...(yield* pushedAfter(new KitmanAnswer({ message: 'Refused', code, status }))) }).toEqual({
+          code,
+          ...refused
+        })
+
+      for (const unreached of [
+        new TestFailure({ message: 'The API is restarting' }),
+        new KitmanAnswer({ message: 'GitHub is down', code: 'forge_unavailable', status: 503 })
+      ])
+        expect(yield* pushedAfter(unreached)).toEqual({ succeeded: true, pushed: true })
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('takes back a checkpoint whose lease was lost before Kitman recorded it, asking for no more access', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const { checkpoints } = yield* kitman
+      const lost = new LeaseFault({ message: 'Not held', code: 'stale_lease' })
+      const updates = yield* Queue.unbounded<void>()
+      let held = true
+      let saves = 0
+
+      yield* agentStepExecutor({
+        rootDir: yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' }),
+        checkpoints: {
+          ...checkpoints,
+          sessionUpdated: () => Queue.take(updates),
+          save: () =>
+            Effect.suspend(() => {
+              held = false
+              saves += 1
+
+              return Effect.fail(lost)
+            })
+        },
+        heartbeat: () => Effect.succeed({ settled: false }),
+        forgeAccess: () => Effect.suspend(() => (held ? Effect.undefined : Effect.fail(lost))),
+        runAgent: (_work, worktree) =>
+          Effect.gen(function* () {
+            yield* fs.writeFileString(`${worktree}/WORK.md`, 'half done\n')
+            yield* Queue.offer(updates, undefined)
+            yield* Effect.sync(() => saves).pipe(
+              Effect.repeat({ until: count => count > 0, schedule: Schedule.spaced('20 millis') })
+            )
+
+            return { status: 'finished' as const }
+          })
+      })(work(origin)).pipe(Effect.exit)
+
+      expect(saves).toBeGreaterThan(0)
+      expect(yield* runCommand('git', ['-C', origin, 'for-each-ref', 'refs/kitman'])).toBe('')
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live(
+    "signs off a Step's commit when the base branch's file asks for it, not when only the Run's branch does",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+
+        const signedOff = (branch: string) =>
+          Effect.gen(function* () {
+            const origin = yield* forge
+            const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+
+            yield* committed(origin, branch, { 'kitman.config.ts': repositoryConfig('{ signOff: true }') })
+
+            const outcome = yield* agentStepExecutor({
+              rootDir,
+              heartbeat: () => Effect.succeed(submitted),
+              runAgent: (_work, worktree) =>
+                fs.writeFileString(`${worktree}/PLAN.md`, 'the plan\n').pipe(Effect.as({ status: 'finished' as const }))
+            })(work(origin, { baseRevision: `origin/${branch}`, baseline: 'origin/main' }))
+
+            if (outcome.status !== 'completed' || outcome.revision === undefined)
+              return yield* Effect.die('no revision')
+
+            return yield* signOffs(origin, outcome.revision)
+          })
+
+        expect(yield* signedOff('main')).toEqual(['Kitman <runner@kitman.invalid>'])
+        expect(yield* signedOff('feature')).toEqual([])
+      }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.effect('leaves out the empty files srt leaves at the worktree root for its masks', () =>
@@ -799,7 +1058,8 @@ describe('agentStepExecutor', () => {
             [
               "Kitman's merge of `origin/main`: it conflicts, and the merge stays open until you answer.",
               '- README.md: it holds conflict markers.',
-              'Answer merged and Kitman commits these files as you leave them, a file you deleted as deleted; answer conflict and Kitman aborts the merge.'
+              'Answer merged and Kitman commits these files as you leave them, a file you deleted as deleted; answer conflict and Kitman aborts the merge.',
+              "Change outside the conflicts only what settling them needs, such as an import, and reformat nothing: Kitman aborts a merge that reformats a line git merged. Format only with the repository's own formatter."
             ].join('\n')
           ]
         ])
@@ -877,6 +1137,246 @@ describe('agentStepExecutor', () => {
 
     const branchAt = (origin: string) =>
       Effect.map(runCommand('git', ['-C', origin, 'rev-parse', 'refs/heads/kitman/run/run-1']), out => out.trim())
+
+    /** A Run's branch and `main` change one line of an oxfmt file each, and the agent settles the catch-up's conflict. */
+    const oxfmtCatchUp = (
+      resolve: (merged: string) => string,
+      rewrites: Readonly<Record<string, string>> = {},
+      onMain: { readonly target?: readonly string[]; readonly attributes?: string; readonly file?: string } = {}
+    ) =>
+      Effect.gen(function* () {
+        const appFile = onMain.file ?? 'src/app.ts'
+        const fs = yield* FileSystem.FileSystem
+        const origin = yield* forge
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+        const elsewhere = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-elsewhere-' })
+
+        const git = (...args: string[]) =>
+          runCommand('git', ['-C', elsewhere, '-c', 'user.name=Else', '-c', 'user.email=else@example.test', ...args])
+
+        const pushToMain = (files: Readonly<Record<string, string>>, message: string) =>
+          Effect.gen(function* () {
+            for (const [name, content] of Object.entries(files))
+              yield* fs.writeFileString(`${elsewhere}/${name}`, content)
+
+            yield* git('add', '--all')
+            yield* git('commit', '--quiet', '-m', message)
+            yield* git('push', '--quiet', 'origin', 'main')
+          })
+
+        yield* runCommand('git', ['clone', '--quiet', origin, elsewhere])
+        yield* fs.makeDirectory(`${elsewhere}/src`)
+        yield* pushToMain(
+          {
+            '.oxfmtrc.json': encodeJsonStringSync({
+              printWidth: 120,
+              singleQuote: true,
+              semi: false,
+              trailingComma: 'none'
+            }),
+            [appFile]: oxfmtLines('base').join('\n'),
+            'src/greet.ts': greetLines.join('\n'),
+            'src/attempt.ts': attemptLines.join('\n'),
+            ...(onMain.attributes === undefined ? undefined : { '.gitattributes': onMain.attributes })
+          },
+          'oxfmt app'
+        )
+
+        const built = yield* agentStepExecutor({
+          rootDir,
+          heartbeat: () => Effect.succeed(submitted),
+          runAgent: (_work, worktree) =>
+            fs
+              .writeFileString(`${worktree}/${appFile}`, oxfmtLines('build').join('\n'))
+              .pipe(Effect.as({ status: 'finished' as const }))
+        })(work(origin))
+
+        if (built.status !== 'completed' || built.revision === undefined) return yield* Effect.die('no revision')
+
+        yield* pushToMain({ [appFile]: (onMain.target ?? oxfmtLines('target')).join('\n') }, 'main moves on')
+
+        const result = yield* agentStepExecutor({
+          rootDir,
+          heartbeat: () => Effect.succeed(answeredMerged),
+          runAgent: (_work, worktree) =>
+            Effect.gen(function* () {
+              const merged = yield* fs.readFileString(`${worktree}/${appFile}`)
+
+              expect(merged.includes('<<<<<<< ')).toBe(onMain.attributes === undefined)
+              yield* fs.writeFileString(`${worktree}/${appFile}`, resolve(merged))
+
+              for (const [name, content] of Object.entries(rewrites))
+                yield* fs.writeFileString(`${worktree}/${name}`, content)
+
+              return { status: 'finished' as const }
+            })
+        })(mergeStep(origin, built.revision))
+
+        const pushed = yield* runCommand('git', ['-C', origin, 'show', `${yield* branchAt(origin)}:${appFile}`])
+
+        return { result, pushed, origin }
+      })
+
+    const oxfmtLines = (version: string) => [
+      "export const greet = (name: string) => 'Hello, ' + name",
+      '',
+      "export const settings = { retries: 3, timeoutMs: 5_000, backoff: 'exponential', label: 'catch-up merge example' }",
+      '',
+      `export const version = '${version}'`,
+      ''
+    ]
+
+    const greetLines = ["export const greet = (name: string) => 'Hello, ' + name", '']
+
+    const attemptLines = [
+      'export const attempt = Effect.gen(function* () {',
+      '  const ready = yield* prepare()',
+      '',
+      '  return ready',
+      '})',
+      ''
+    ]
+
+    const settleVersion = (marked: string) =>
+      marked.replace(/<<<<<<< [^\n]*\n[\s\S]*?>>>>>>> [^\n]*\n/, "export const version = 'build and target'\n")
+
+    const outsideConflict = (lines: readonly string[]) => lines.filter(line => !line.includes('version'))
+
+    it.effect(
+      'fails a catch-up in an oxfmt repository whose conflict resolution reformats lines outside the conflict',
+      () =>
+        Effect.gen(function* () {
+          // What the agent of KIT-936 did: it settled the one conflicting line and ran a default Prettier over the file.
+          const prettierFormatted = [
+            'export const greet = (name: string) => "Hello, " + name;',
+            '',
+            'export const settings = {',
+            '  retries: 3,',
+            '  timeoutMs: 5_000,',
+            '  backoff: "exponential",',
+            '  label: "catch-up merge example",',
+            '};',
+            '',
+            'export const version = "build and target";',
+            ''
+          ].join('\n')
+
+          const { result, pushed } = yield* oxfmtCatchUp(() => prettierFormatted)
+
+          expect(result).toMatchObject({ status: 'failed', failureSummary: expect.stringContaining('src/app.ts') })
+          expect(outsideConflict(pushed.split('\n'))).toEqual(outsideConflict(oxfmtLines('base')))
+        }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.effect('fails a catch-up that reformats a conflicted file whose name holds a tab', () =>
+      Effect.gen(function* () {
+        const { result } = yield* oxfmtCatchUp(
+          marked => settleVersion(marked).replace("'Hello, ' + name", '"Hello, " + name;'),
+          {},
+          { file: 'src/app\tcopy.ts' }
+        )
+
+        expect(result).toMatchObject({ status: 'failed', failureSummary: expect.stringContaining('app\tcopy.ts') })
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.effect('keeps the oxfmt formatting of a file whose catch-up conflict is settled in its conflicting lines', () =>
+      Effect.gen(function* () {
+        const { result, pushed } = yield* oxfmtCatchUp(settleVersion)
+
+        expect(result).toMatchObject({ status: 'completed' })
+        expect(pushed).toBe(
+          oxfmtLines('base')
+            .map(line => (line.includes('version') ? "export const version = 'build and target'" : line))
+            .join('\n')
+        )
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.effect('fails a catch-up whose agent reformats a file git merged cleanly while settling a conflict', () =>
+      Effect.gen(function* () {
+        const { result } = yield* oxfmtCatchUp(settleVersion, {
+          'src/greet.ts': ['export const greet = (name: string) => "Hello, " + name;', ''].join('\n')
+        })
+
+        expect(result).toMatchObject({ status: 'failed', failureSummary: expect.stringContaining('src/greet.ts') })
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.effect('commits code a resolution changes outside the conflict, and reports it as rewritten for review', () =>
+      Effect.gen(function* () {
+        const greeted = (marked: string) =>
+          settleVersion(marked).replace(
+            'export const greet = (name: string)',
+            "export const greet = (name: string, title = '')"
+          )
+
+        const { result, pushed } = yield* oxfmtCatchUp(greeted, {
+          'src/greet.ts': [
+            "export const greet = (name: string) => 'Hello, ' + name",
+            "export const wave = 'o/'",
+            ''
+          ].join('\n')
+        })
+
+        expect(result).toMatchObject({ status: 'completed', catchUp: { rewritten: ['src/greet.ts'] } })
+        expect(pushed).toContain("export const greet = (name: string, title = '')")
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.effect('commits lines git merged that oxfmt lays out again around an edit the resolution needs', () =>
+      Effect.gen(function* () {
+        // The edit nests the body in a new function, so oxfmt indents the lines git merged one level deeper.
+        const nested = [
+          "export const attempt = (how: 'offered' | 'required') =>",
+          '  Effect.gen(function* () {',
+          '    const ready = yield* prepare(how)',
+          '',
+          '    return ready',
+          '  })',
+          ''
+        ].join('\n')
+
+        const { result, origin } = yield* oxfmtCatchUp(settleVersion, { 'src/attempt.ts': nested })
+
+        expect(result).toMatchObject({ status: 'completed', catchUp: { rewritten: ['src/attempt.ts'] } })
+        expect(yield* runCommand('git', ['-C', origin, 'show', `${yield* branchAt(origin)}:src/attempt.ts`])).toBe(
+          nested
+        )
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.effect("commits a file git could not merge settled as the target's, though it is laid out otherwise", () =>
+      Effect.gen(function* () {
+        const target = oxfmtLines('target').map(line =>
+          line.startsWith('export const greet') ? line.replaceAll("'", '"') : line
+        )
+
+        const { result, pushed } = yield* oxfmtCatchUp(
+          () => target.join('\n'),
+          {},
+          {
+            target,
+            attributes: 'src/app.ts -merge\n'
+          }
+        )
+
+        expect(result).toMatchObject({ status: 'completed' })
+        expect(pushed).toBe(target.join('\n'))
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.effect('fails a catch-up whose agent reformats a file git could not merge', () =>
+      Effect.gen(function* () {
+        const { result } = yield* oxfmtCatchUp(
+          merged => merged.replace("'Hello, ' + name", '"Hello, " + name;'),
+          {},
+          { attributes: 'src/app.ts -merge\n' }
+        )
+
+        expect(result).toMatchObject({ status: 'failed', failureSummary: expect.stringContaining('src/app.ts') })
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
 
     it.effect('aborts the merge when the agent answers conflict, so the branch is as it was', () =>
       Effect.gen(function* () {
@@ -995,7 +1495,8 @@ describe('agentStepExecutor', () => {
                 "Kitman's merge of `origin/main`: it conflicts, and the merge stays open until you answer.",
                 "- README.md: the target deleted it and this branch changed it; this branch's version is in place.",
                 "- logo.bin: git could not mark it, and this branch's version is in place.",
-                'Answer merged and Kitman commits these files as you leave them, a file you deleted as deleted; answer conflict and Kitman aborts the merge.'
+                'Answer merged and Kitman commits these files as you leave them, a file you deleted as deleted; answer conflict and Kitman aborts the merge.',
+                "Change outside the conflicts only what settling them needs, such as an import, and reformat nothing: Kitman aborts a merge that reformats a line git merged. Format only with the repository's own formatter."
               ].join('\n')
             ]
           ])
@@ -1060,12 +1561,17 @@ describe('agentStepExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(services))
     )
 
-    const afterMerge = { command: 'bun run db:rebase -- --target' }
+    const afterMerge = 'bun run db:rebase -- --target'
 
-    it.effect("runs the repository's after-merge on a clean merge and pushes what it changed as rewritten", () =>
+    /** A target whose `kitman.config.ts` declares `afterMerge`. */
+    const declaringAfterMerge = {
+      'kitman.config.ts': repositoryConfig(`{ commands: { 'after-merge': '${afterMerge}' } }`)
+    }
+
+    it.live("runs the repository's after-merge on a clean merge and pushes what it changed as rewritten", () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
-        const { origin, rootDir, branchHead, main } = yield* movedOn('hello\n')
+        const { origin, rootDir, branchHead, main } = yield* movedOn('hello\n', declaringAfterMerge)
         const ran: { command: string; args: readonly string[]; merged: string }[] = []
 
         const synced = yield* agentStepExecutor({
@@ -1083,11 +1589,11 @@ describe('agentStepExecutor', () => {
 
               return { exitCode: 0, output: 'rebased\n' }
             })
-        })({ ...mergeStep(origin, branchHead), afterMerge })
+        })(mergeStep(origin, branchHead))
 
         if (synced.status !== 'completed' || synced.revision === undefined) return yield* Effect.die('not merged')
 
-        expect(ran).toEqual([{ command: afterMerge.command, args: [main], merged: 'only on main' }])
+        expect(ran).toEqual([{ command: afterMerge, args: [main], merged: 'only on main' }])
         expect(yield* branchAt(origin)).toBe(synced.revision)
         expect(yield* runCommand('git', ['-C', origin, 'show', `${synced.revision}:MIGRATION.sql`])).toBe(
           'regenerated\n'
@@ -1106,10 +1612,7 @@ describe('agentStepExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(services))
     )
 
-    const repositoryConfig = (body: string) =>
-      `import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository(${body})\n`
-
-    it.live("runs the after-merge command of the target's kitman.config.ts in place of the approved one", () =>
+    it.live("runs the after-merge command of the target's kitman.config.ts in its directory", () =>
       Effect.gen(function* () {
         const { origin, rootDir, branchHead, main } = yield* movedOn('hello\n', {
           'kitman.config.ts': repositoryConfig(
@@ -1129,7 +1632,7 @@ describe('agentStepExecutor', () => {
 
               return { exitCode: 0, output: 'regenerated\n' }
             })
-        })({ ...mergeStep(origin, branchHead), afterMerge })
+        })(mergeStep(origin, branchHead))
 
         expect(ran).toEqual([{ command: 'make regenerate', workingDirectory: 'db', args: [main] }])
         expect(synced).toMatchObject({ status: 'completed', cleanSync: 'merged', syncedTarget: main })
@@ -1175,7 +1678,7 @@ describe('agentStepExecutor', () => {
             heartbeat: () => Effect.die('a sync that failed asked for a heartbeat'),
             runAgent: () => Effect.die('a sync whose target does not evaluate started the agent'),
             runAfterMerge: () => Effect.die('a sync whose target does not evaluate ran its after-merge')
-          })({ ...mergeStep(origin, branchHead), afterMerge })
+          })(mergeStep(origin, branchHead))
 
           expect(synced).toMatchObject({
             status: 'failed',
@@ -1186,10 +1689,10 @@ describe('agentStepExecutor', () => {
         }).pipe(Effect.scoped, Effect.provide(services))
     )
 
-    it.effect('starts the agent with the output of a failing after-merge, having put back what it changed', () =>
+    it.live('starts the agent with the output of a failing after-merge, having put back what it changed', () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
-        const { origin, rootDir, branchHead, main } = yield* movedOn('hello\n')
+        const { origin, rootDir, branchHead, main } = yield* movedOn('hello\n', declaringAfterMerge)
         const notes: (readonly string[] | undefined)[] = []
 
         const synced = yield* agentStepExecutor({
@@ -1211,7 +1714,7 @@ describe('agentStepExecutor', () => {
               fs.writeFileString(`${worktree}/README.md`, 'half\n'),
               fs.remove(`${worktree}/TARGET.md`)
             ]).pipe(Effect.as({ exitCode: 1, output: 'generating\nerror: column "name" created twice\n' }))
-        })({ ...mergeStep(origin, branchHead), afterMerge })
+        })(mergeStep(origin, branchHead))
 
         if (synced.status !== 'completed' || synced.revision === undefined) return yield* Effect.die('not merged')
 
@@ -1235,7 +1738,7 @@ describe('agentStepExecutor', () => {
     /** The note the agent starts with when a clean merge's after-merge comes to `runAfterMerge`. */
     const failedAfterMergeNote = (runAfterMerge: AfterMergeRun | undefined) =>
       Effect.gen(function* () {
-        const { origin, rootDir, branchHead } = yield* movedOn('hello\n')
+        const { origin, rootDir, branchHead } = yield* movedOn('hello\n', declaringAfterMerge)
         const notes: string[] = []
 
         yield* agentStepExecutor({
@@ -1244,7 +1747,7 @@ describe('agentStepExecutor', () => {
           runAgent: (_work, _worktree, session) =>
             Effect.sync(() => notes.push(...(session.notes ?? []))).pipe(Effect.as({ status: 'finished' as const })),
           ...(runAfterMerge === undefined ? undefined : { runAfterMerge })
-        })({ ...mergeStep(origin, branchHead), afterMerge })
+        })(mergeStep(origin, branchHead))
 
         return notes.join('\n')
       })
@@ -1265,7 +1768,7 @@ describe('agentStepExecutor', () => {
       ]
     ]
 
-    it.effect.each(unfinished)('tells the agent about %s', ([, runAfterMerge, ended, output]) =>
+    it.live.each(unfinished)('tells the agent about %s', ([, runAfterMerge, ended, output]) =>
       Effect.gen(function* () {
         const note = yield* failedAfterMergeNote(runAfterMerge)
 
@@ -1274,7 +1777,7 @@ describe('agentStepExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(services))
     )
 
-    it.effect("gives the agent the last 4,000 characters of a failed after-merge's output, credentials redacted", () =>
+    it.live("gives the agent the last 4,000 characters of a failed after-merge's output, credentials redacted", () =>
       Effect.gen(function* () {
         const token = ['glpat', 'abcdefghij0123456789'].join('-')
         const end = `\nused ${token}\nfailed`
@@ -1290,9 +1793,9 @@ describe('agentStepExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(services))
     )
 
-    it.effect('gives after-merge the commit it merged when another fetch has moved the target since', () =>
+    it.live('gives after-merge the commit it merged when another fetch has moved the target since', () =>
       Effect.gen(function* () {
-        const { origin, rootDir, branchHead, main } = yield* movedOn('hello\n')
+        const { origin, rootDir, branchHead, main } = yield* movedOn('hello\n', declaringAfterMerge)
         const given: (readonly string[])[] = []
 
         const synced = yield* agentStepExecutor({
@@ -1304,14 +1807,14 @@ describe('agentStepExecutor', () => {
               Effect.andThen(Effect.sync(() => given.push(args))),
               Effect.as({ exitCode: 0, output: '' })
             )
-        })({ ...mergeStep(origin, branchHead), afterMerge })
+        })(mergeStep(origin, branchHead))
 
         expect(given).toEqual([[main]])
         expect(synced).toMatchObject({ status: 'completed', syncedTarget: main })
       }).pipe(Effect.scoped, Effect.provide(services))
     )
 
-    it.effect('starts an agent only for a conflict or a failing after-merge', () =>
+    it.live('starts an agent only for a conflict or a failing after-merge', () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
         let launches = 0
@@ -1319,7 +1822,7 @@ describe('agentStepExecutor', () => {
 
         const sync = (
           moved: { readonly origin: string; readonly rootDir: string; readonly branchHead: string },
-          after: { readonly command?: typeof afterMerge; readonly exitCode?: number }
+          after: { readonly exitCode?: number }
         ) =>
           agentStepExecutor({
             rootDir: moved.rootDir,
@@ -1333,10 +1836,7 @@ describe('agentStepExecutor', () => {
                 Effect.as({ status: 'finished' as const })
               ),
             runAfterMerge: () => Effect.succeed({ exitCode: after.exitCode ?? 0, output: '' })
-          })({
-            ...mergeStep(moved.origin, moved.branchHead),
-            ...(after.command === undefined ? undefined : { afterMerge: after.command })
-          })
+          })(mergeStep(moved.origin, moved.branchHead))
 
         const counted = (moved: Parameters<typeof sync>[0], after: Parameters<typeof sync>[1]) =>
           Effect.gen(function* () {
@@ -1350,10 +1850,10 @@ describe('agentStepExecutor', () => {
         const clean = yield* movedOn('hello\n')
         const noAfterMerge = yield* counted(clean, {})
         const upToDate = yield* counted({ ...clean, branchHead: yield* branchAt(clean.origin) }, {})
-        const passing = yield* counted(yield* movedOn('hello\n'), { command: afterMerge })
-        const failing = yield* counted(yield* movedOn('hello\n'), { command: afterMerge, exitCode: 2 })
-        const conflicting = yield* movedOn('target\n')
-        const conflict = yield* counted(conflicting, { command: afterMerge })
+        const passing = yield* counted(yield* movedOn('hello\n', declaringAfterMerge), {})
+        const failing = yield* counted(yield* movedOn('hello\n', declaringAfterMerge), { exitCode: 2 })
+        const conflicting = yield* movedOn('target\n', declaringAfterMerge)
+        const conflict = yield* counted(conflicting, {})
 
         expect(lastNotes?.at(-1)?.split('\n').at(-1)).toBe(
           `Once they are settled, run the repository's after-merge command, \`bun run db:rebase -- --target ${conflicting.main}\`, before you answer merged.`
@@ -1633,7 +2133,34 @@ describe('agentStepExecutor', () => {
           expect(yield* runCommand('git', ['-C', origin, 'log', '-1', '--format=%an <%ae>', applied.revision])).toBe(
             'Else <else@example.test>\n'
           )
+          expect(yield* signOffs(origin, applied.revision)).toEqual([])
         }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.live.each([
+      ['applies cleanly', undefined],
+      ['an agent settles', 'release\n']
+    ] as const)("signs off a change that %s when the base branch's file asks for it", ([, releaseFeature]) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const { origin, rootDir, revision, head } = yield* mergedChange('squash', releaseFeature)
+
+        yield* committed(origin, 'main', { 'kitman.config.ts': repositoryConfig('{ signOff: true }') })
+
+        const applied = yield* agentStepExecutor({
+          rootDir,
+          heartbeat: () => Effect.succeed({ ...submitted, outputMerged: true }),
+          runAgent: (_work, worktree) =>
+            fs
+              .writeFileString(`${worktree}/FEATURE.md`, 'release\none\ntwo\n')
+              .pipe(Effect.as({ status: 'finished' as const }))
+        })(applyStep(origin, { revision, head }))
+
+        if (applied.status !== 'completed' || applied.revision === undefined) return yield* Effect.die('not applied')
+
+        expect(applied.appliedChange).toMatchObject({ status: 'applied', clean: releaseFeature === undefined })
+        expect(yield* signOffs(origin, applied.revision)).toEqual(['Kitman <runner@kitman.invalid>'])
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('names each commit a rebase replayed in the one commit that applies them', () =>
@@ -1669,6 +2196,32 @@ describe('agentStepExecutor', () => {
         })(applyStep(origin, { revision, head }))
 
         expect(applied).toMatchObject({ status: 'completed', appliedChange: { status: 'applied', clean: true } })
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.effect("fails when Kitman refuses the fetch of the change's head, rather than call the head unreadable", () =>
+      Effect.gen(function* () {
+        const { origin, rootDir, revision, head } = yield* mergedChange('squash')
+
+        yield* runCommand('git', ['-C', origin, 'update-ref', 'refs/pull/1/head', head])
+        yield* runCommand('git', ['-C', origin, 'branch', '--quiet', '-D', 'feature'])
+
+        let asked = 0
+
+        const failure = yield* agentStepExecutor({
+          rootDir,
+          heartbeat: () => Effect.succeed(submitted),
+          // The checkout's own fetch is allowed; the head's is the next one.
+          forgeAccess: () =>
+            Effect.suspend(() =>
+              ++asked === 1
+                ? Effect.undefined
+                : Effect.fail(new KitmanAnswer({ message: 'Not held', code: 'stale_lease', status: 409 }))
+            ),
+          runAgent: noAgent
+        })(applyStep(origin, { revision, head })).pipe(Effect.flip)
+
+        expect(failure).toMatchObject({ name: 'ForgeAccessRefused', code: 'stale_lease', message: 'Not held' })
       }).pipe(Effect.scoped, Effect.provide(services))
     )
 
@@ -3100,9 +3653,9 @@ describe('agentStepExecutor', () => {
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 
-  it.live("hears an update while a settled Run's checkouts are still being dropped", () =>
+  it.live("hears a requested update while a settled Run's checkouts are still being dropped", () =>
     Effect.gen(function* () {
-      const offered = yield* Deferred.make<string>()
+      const offered = yield* Deferred.make<{ version: string; now: boolean; requested: boolean }>()
 
       // SAFETY: test doubles; listening reads only these.
       const checkouts = {
@@ -3119,7 +3672,7 @@ describe('agentStepExecutor', () => {
           Effect.andThen(
             Effect.andThen(
               onSignal(RunSettled.make({ runId: 'run-2' })),
-              onSignal(UpdateAvailable.make({ version: '2.0.0' }))
+              onSignal(UpdateAvailable.make({ version: '2.0.0', requested: true }))
             ),
             Effect.never
           )
@@ -3132,11 +3685,15 @@ describe('agentStepExecutor', () => {
           signals: yield* makeReplicaSignals,
           checkouts,
           reconnectAfter: '1 millis',
-          update: version => Deferred.succeed(offered, version).pipe(Effect.asVoid)
+          update: (version, options) => Deferred.succeed(offered, { version, ...options }).pipe(Effect.asVoid)
         })
       )
 
-      expect(yield* Deferred.await(offered).pipe(Effect.timeout('5 seconds'))).toBe('2.0.0')
+      expect(yield* Deferred.await(offered).pipe(Effect.timeout('5 seconds'))).toEqual({
+        version: '2.0.0',
+        now: false,
+        requested: true
+      })
       yield* Fiber.interrupt(listening)
     }).pipe(Effect.scoped, Effect.provide(services))
   )
@@ -3388,7 +3945,8 @@ describe('agentStepExecutor', () => {
         Effect.andThen(
           Effect.sync(() => packs++),
           packStampedSession(file)
-        )
+        ),
+      conversation: packConversation
     }
 
     return { checkpoints, saved, checkpointed, sessionFiles, found, packs: () => packs }
@@ -3718,6 +4276,178 @@ describe('agentStepExecutor', () => {
       })(work(origin, { id: 'attempt-2', attempt: 2 }))
 
       expect(started).toEqual([{ plan: 'part 1\n', transcript: undefined, restored: true }])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('resumes a retried Antigravity Step from the conversation its stopped Harness left', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const { checkpoints, saved, sessionUpdate } = yield* kitman
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const conversation = '0199a1b2-c3d4-4e5f-8a9b-0c1d2e3f4a5b'
+      const antigravity = { brief: { ...work(origin).brief, harness: 'antigravity' } }
+      const cli = (home: string | undefined) => `${home}/.gemini/antigravity-cli`
+      const logs = (home: string | undefined) => `${cli(home)}/brain/${conversation}/.system_generated/logs`
+      const database = (home: string | undefined) => `${cli(home)}/conversations/${conversation}.db`
+      let namesWhileRunning: (string | undefined)[] = []
+
+      yield* agentStepExecutor({
+        rootDir,
+        checkpoints,
+        harnessRunning: () => Effect.succeed(false),
+        heartbeat: () => Effect.succeed({ settled: false }),
+        runAgent: (_work, worktree, session) =>
+          Effect.gen(function* () {
+            yield* fs.makeDirectory(logs(session.configDir), { recursive: true })
+            yield* fs.makeDirectory(`${cli(session.configDir)}/conversations`, { recursive: true })
+            yield* fs.writeFileString(`${logs(session.configDir)}/transcript_full.jsonl`, '{"step_index":0}\n')
+            yield* fs.writeFileString(database(session.configDir), 'the conversation')
+            yield* fs.writeFileString(`${worktree}/PLAN.md`, 'part 1\n')
+            yield* sessionUpdate
+            namesWhileRunning = saved.map(point => point.session?.name)
+            yield* fs.writeFileString(`${database(session.configDir)}-wal`, 'its last steps')
+
+            return { status: 'failed' as const, summary: 'The model was unavailable' }
+          })
+      })(work(origin, antigravity))
+
+      expect(namesWhileRunning).toEqual([undefined])
+      expect(saved.at(-1)?.session).toMatchObject({
+        harness: 'antigravity',
+        id: conversation,
+        name: conversationSessionName
+      })
+
+      const resumed: unknown[] = []
+
+      yield* agentStepExecutor({
+        rootDir,
+        checkpoints,
+        harnessRunning: () => Effect.succeed(false),
+        heartbeat: () => Effect.succeed({ settled: false }),
+        runAgent: (_work, worktree, session) =>
+          Effect.gen(function* () {
+            resumed.push({
+              id: session.id,
+              transcript: session.transcript?.replace(session.configDir ?? '', ''),
+              database: yield* fs.readFileString(database(session.configDir)),
+              wal: yield* fs.readFileString(`${database(session.configDir)}-wal`)
+            })
+            yield* fs.writeFileString(`${worktree}/PLAN.md`, 'part 2\n')
+            yield* sessionUpdate
+            namesWhileRunning = saved.map(point => point.session?.name)
+
+            return { status: 'failed' as const, summary: 'The model was unavailable again' }
+          })
+      })(work(origin, { ...antigravity, id: 'attempt-2', attempt: 2 }))
+
+      expect(namesWhileRunning.at(-1)).toBe(conversationSessionName)
+
+      expect(resumed).toEqual([
+        {
+          id: conversation,
+          transcript: `/.gemini/antigravity-cli/brain/${conversation}/.system_generated/logs/transcript_full.jsonl`,
+          database: 'the conversation',
+          wal: 'its last steps'
+        }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('keeps the conversation kept before when a process of the failed attempt outlived it', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const { checkpoints, saved } = yield* kitman
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const conversation = '0199a1b2-c3d4-4e5f-8a9b-0c1d2e3f4a5b'
+      const antigravity = { brief: { ...work(origin).brief, harness: 'antigravity' } }
+      const cli = (home: string | undefined) => `${home}/.gemini/antigravity-cli`
+      const logs = (home: string | undefined) => `${cli(home)}/brain/${conversation}/.system_generated/logs`
+      const database = (home: string | undefined) => `${cli(home)}/conversations/${conversation}.db`
+
+      const attempt = (number: number, harnessRunning: boolean | undefined, written: string) =>
+        agentStepExecutor({
+          rootDir,
+          checkpoints,
+          ...(harnessRunning === undefined ? undefined : { harnessRunning: () => Effect.succeed(harnessRunning) }),
+          heartbeat: () => Effect.succeed({ settled: false }),
+          runAgent: (_work, _worktree, session) =>
+            Effect.gen(function* () {
+              const resumed = yield* fs.readFileString(database(session.configDir)).pipe(Effect.option)
+              yield* fs.makeDirectory(logs(session.configDir), { recursive: true })
+              yield* fs.makeDirectory(`${cli(session.configDir)}/conversations`, { recursive: true })
+              yield* fs.writeFileString(
+                `${logs(session.configDir)}/transcript_full.jsonl`,
+                `{"step_index":${number}}\n`
+              )
+              yield* fs.writeFileString(database(session.configDir), written)
+              databases.push(Option.getOrUndefined(resumed))
+
+              return { status: 'failed' as const, summary: 'The model was unavailable' }
+            })
+        })(work(origin, { ...antigravity, id: `attempt-${number}`, attempt: number }))
+
+      const databases: (string | undefined)[] = []
+
+      yield* attempt(1, false, 'kept')
+      yield* attempt(2, true, 'written while it ran')
+      yield* attempt(3, undefined, 'unconfirmed')
+      yield* attempt(4, false, 'kept again')
+
+      expect(databases).toEqual([undefined, 'kept', 'kept', 'kept'])
+      expect(saved.at(-1)?.session?.name).toBe(conversationSessionName)
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('starts a retried Antigravity Step afresh when its conversation was not stored', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const { checkpoints, saved } = yield* kitman
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const conversation = '0199a1b2-c3d4-4e5f-8a9b-0c1d2e3f4a5b'
+      const antigravity = { brief: { ...work(origin).brief, harness: 'antigravity' } }
+
+      yield* agentStepExecutor({
+        rootDir,
+        checkpoints,
+        harnessRunning: () => Effect.succeed(false),
+        heartbeat: () => Effect.succeed({ settled: false }),
+        runAgent: (_work, worktree, session) =>
+          Effect.gen(function* () {
+            const logs = `${session.configDir}/.gemini/antigravity-cli/brain/${conversation}/.system_generated/logs`
+            yield* fs.makeDirectory(logs, { recursive: true })
+            yield* fs.writeFileString(`${logs}/transcript_full.jsonl`, '{"step_index":0}\n')
+            yield* fs.writeFileString(`${worktree}/PLAN.md`, 'part 1\n')
+
+            return { status: 'failed' as const, summary: 'The model was unavailable' }
+          })
+      })(work(origin, antigravity))
+
+      expect(saved.at(-1)?.session).toBeUndefined()
+
+      const started: unknown[] = []
+
+      yield* agentStepExecutor({
+        rootDir,
+        checkpoints,
+        heartbeat: () => Effect.succeed(submitted),
+        runAgent: (_work, worktree, session) =>
+          Effect.gen(function* () {
+            started.push({
+              fresh: session.id !== conversation,
+              transcript: session.transcript,
+              plan: yield* fs.readFileString(`${worktree}/PLAN.md`),
+              brain: yield* fs.exists(`${session.configDir}/.gemini/antigravity-cli/brain/${conversation}`)
+            })
+
+            return { status: 'finished' as const }
+          })
+      })(work(origin, { ...antigravity, id: 'attempt-2', attempt: 2 }))
+
+      expect(started).toEqual([{ fresh: true, transcript: undefined, plan: 'part 1\n', brain: false }])
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 
@@ -4236,6 +4966,349 @@ describe('agentStepExecutor', () => {
     { timeout: 15_000 }
   )
 
+  const openCodeBrief = {
+    checkout: 'none',
+    brief: { stepAttemptId: 'attempt-1', harness: 'opencode', prompt: 'Draft it', outputSchema: { type: 'object' } }
+  } as const
+
+  /** An agent whose OpenCode 2.x session holds one running call, and which says nothing more for `runs`. */
+  const inOpenCodeCall =
+    (home: string, call: { readonly name: string; readonly input: JsonObject }, runs?: Duration.Input) =>
+    (_work: AgentStepWorkUnit, worktree: string) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        yield* fs.makeDirectory(`${home}/.local/share/opencode`, { recursive: true })
+        const now = yield* Clock.currentTimeMillis
+        const db = new DatabaseSync(`${home}/.local/share/opencode/opencode.db`)
+        db.exec(
+          'create table session_v2 (id text primary key, parent_id text, directory text, time_created integer);' +
+            'create table session_message (id text primary key, session_id text, type text, seq integer, time_updated integer, data text)'
+        )
+        db.prepare('insert into session_v2 values (?, ?, ?, ?)').run('ses_1', null, worktree, now)
+        db.prepare('insert into session_message values (?, ?, ?, ?, ?, ?)').run(
+          'msg_1',
+          'ses_1',
+          'assistant',
+          1,
+          now,
+          encodeJsonStringSync({
+            time: { created: now },
+            content: [
+              {
+                type: 'tool',
+                id: 'call_1',
+                name: call.name,
+                state: { status: 'running', input: call.input, metadata: {} }
+              }
+            ]
+          })
+        )
+        db.close()
+
+        if (runs === undefined) return yield* Effect.never
+        yield* Effect.sleep(runs)
+
+        return { status: 'finished' as const }
+      }).pipe(Effect.orDie, Effect.provide(services))
+
+  const runningScript = (home: string, code: string, runs?: Duration.Input) =>
+    inOpenCodeCall(home, { name: 'execute', input: { code } }, runs)
+
+  const stepDirectories = Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+
+    return {
+      rootDir: yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' }),
+      home: yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-home-' })
+    }
+  })
+
+  it.live.each([
+    ['calls ask directly', 'await tools.kitman.ask({ prompt: "Which?" })'],
+    ['calls ask through a renamed variable', 'const { ask: put } = tools.kitman; await put({ prompt: "Which?" })'],
+    ['calls ask by a computed name', 'await tools["kit" + "man"][["a", "sk"].join("")]({ prompt: "Which?" })'],
+    ['calls submit_output, refused twice', 'await tools.kitman.submit_output({ output: {} })']
+  ] as const)(
+    'parks an OpenCode Step on its open Question while its script %s',
+    ([, code]) =>
+      Effect.gen(function* () {
+        const { checkpoints } = yield* kitman
+        const directories = yield* stepDirectories
+
+        const outcome = yield* agentStepExecutor({
+          ...directories,
+          checkpoints,
+          parkCheckEvery: '20 millis',
+          heartbeat: () => Effect.succeed({ settled: false, questionOpen: true }),
+          transcripts: () => Effect.void,
+          runAgent: runningScript(directories.home, code)
+        })(work('unused', openCodeBrief))
+
+        expect(outcome).toEqual({ status: 'deferred', tokens: 'none' })
+      }).pipe(Effect.scoped, Effect.provide(services)),
+    { timeout: 15_000 }
+  )
+
+  it.live(
+    'parks an OpenCode Step whose `ask` is a call of its own',
+    () =>
+      Effect.gen(function* () {
+        const { checkpoints } = yield* kitman
+        const directories = yield* stepDirectories
+
+        const outcome = yield* agentStepExecutor({
+          ...directories,
+          checkpoints,
+          parkCheckEvery: '20 millis',
+          heartbeat: () => Effect.succeed({ settled: false, questionOpen: true }),
+          transcripts: () => Effect.void,
+          runAgent: inOpenCodeCall(directories.home, { name: 'kitman_ask', input: { prompt: 'Which?' } })
+        })(work('unused', openCodeBrief))
+
+        expect(outcome).toEqual({ status: 'deferred', tokens: 'none' })
+      }).pipe(Effect.scoped, Effect.provide(services)),
+    { timeout: 15_000 }
+  )
+
+  it.live.each([
+    ['is not open at two checks in a row', Effect.succeed({ settled: false, outputSubmitted: true })],
+    ['cannot be read at every other check', Effect.fail(new TestFailure({ message: 'Kitman is away' }))]
+  ] as const)(
+    'leaves an OpenCode Step running its script while a Question %s',
+    ([, between]) =>
+      Effect.gen(function* () {
+        const { checkpoints } = yield* kitman
+        const directories = yield* stepDirectories
+        let beats = 0
+        let finished = false
+
+        const outcome = yield* agentStepExecutor({
+          ...directories,
+          checkpoints,
+          parkCheckEvery: '20 millis',
+          heartbeat: (): Effect.Effect<WorkUnitHeartbeatResult, TestFailure> =>
+            ++beats % 2 === 0 && !finished
+              ? between
+              : Effect.succeed({ settled: false, questionOpen: true, outputSubmitted: true }),
+          transcripts: () => Effect.void,
+          runAgent: (unit, worktree) =>
+            runningScript(
+              directories.home,
+              'await tools.kitman.ask({ prompt: "Which?" })',
+              '3 seconds'
+            )(unit, worktree).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  finished = true
+                })
+              )
+            )
+        })(work('unused', openCodeBrief))
+
+        expect(beats).toBeGreaterThan(4)
+        expect(outcome).toEqual({ status: 'completed', tokens: 'none' })
+      }).pipe(Effect.scoped, Effect.provide(services)),
+    { timeout: 15_000 }
+  )
+
+  it.live(
+    'never ends an OpenCode Step at the stall limit while its script waits on an open Question',
+    () =>
+      Effect.gen(function* () {
+        const directories = yield* stepDirectories
+
+        const outcome = yield* agentStepExecutor({
+          ...directories,
+          stallAfter: '100 millis',
+          parkCheckEvery: '20 millis',
+          heartbeat: () => Effect.succeed({ settled: false, questionOpen: true, outputSubmitted: true }),
+          transcripts: () => Effect.void,
+          runAgent: runningScript(directories.home, 'await tools.kitman.ask({ prompt: "Which?" })', '4 seconds')
+        })(work('unused', openCodeBrief))
+
+        expect(outcome).toEqual({ status: 'completed', tokens: 'none' })
+      }).pipe(Effect.scoped, Effect.provide(services)),
+    { timeout: 15_000 }
+  )
+
+  it.effect(
+    'gives a script the stall limit again from a Question answered between two stall checks',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const { checkpoints } = yield* kitman
+        const directories = yield* stepDirectories
+        const beats: number[] = []
+        let scriptRead = false
+
+        const liveUntil = <E>(reached: Effect.Effect<boolean, E>) =>
+          TestClock.withLive(
+            Effect.gen(function* () {
+              while (!(yield* reached)) yield* Effect.sleep('5 millis')
+            })
+          )
+
+        const step = yield* agentStepExecutor({
+          ...directories,
+          checkpoints,
+          stallAfter: '3 seconds',
+          parkCheckEvery: '4 seconds',
+          // Open at the park check at 4 seconds only, so neither stall check around it, at 3 and 6 seconds, sees it.
+          heartbeat: () =>
+            Effect.map(Clock.currentTimeMillis, now => {
+              beats.push(now)
+
+              return { settled: false, questionOpen: now === 4000, outputSubmitted: true }
+            }),
+          transcripts: (_work, entries) =>
+            Effect.sync(() => {
+              scriptRead ||= entries.some(({ event }) => event.kind === 'tool_call')
+            }),
+          runAgent: runningScript(directories.home, 'await tools.kitman.ask({ prompt: "Which?" })', '7 seconds')
+        })(work('unused', openCodeBrief)).pipe(Effect.forkChild)
+
+        yield* liveUntil(fs.exists(`${directories.home}/.local/share/opencode/opencode.db`))
+        yield* TestClock.adjust('2 seconds')
+        yield* liveUntil(Effect.sync(() => scriptRead))
+
+        for (const at of [3000, 4000, 6000]) {
+          yield* TestClock.setTime(at)
+          yield* liveUntil(Effect.sync(() => beats.includes(at)))
+        }
+
+        yield* TestClock.adjust('1 second')
+
+        expect(yield* Fiber.join(step)).toEqual({ status: 'completed', tokens: 'none' })
+        expect(beats.slice(0, 3)).toEqual([3000, 4000, 6000])
+      }).pipe(Effect.scoped, Effect.provide(services)),
+    { timeout: 60_000 }
+  )
+
+  it.live(
+    'ends a quiet OpenCode Step at the stall limit when no Question is open, though its script names ask',
+    () =>
+      Effect.gen(function* () {
+        const { checkpoints } = yield* kitman
+        const directories = yield* stepDirectories
+
+        const outcome = yield* agentStepExecutor({
+          ...directories,
+          checkpoints,
+          stallAfter: '1 second',
+          parkCheckEvery: '20 millis',
+          heartbeat: () => Effect.succeed({ settled: false, questionOpen: false }),
+          transcripts: () => Effect.void,
+          runAgent: runningScript(directories.home, '// tools.kitman.ask\nawait work("await tools.kitman.ask({})")')
+        })(work('unused', openCodeBrief))
+
+        expect(outcome).toMatchObject({ status: 'failed', failureSummary: expect.stringContaining('no progress') })
+      }).pipe(Effect.scoped, Effect.provide(services)),
+    { timeout: 15_000 }
+  )
+
+  describe.runIf(realOpenCode2)('on the installed OpenCode 2.x', () => {
+    it.live(
+      'offers Kitman’s tools through execute, and records the ask and submit_output its script completes',
+      () =>
+        Effect.gen(function* () {
+          const directories = yield* stepDirectories
+          const sent: TranscriptAppendEntry[] = []
+
+          const { offered, called, run } = yield* openCodeRunning(
+            'const { answer } = JSON.parse(await tools.kitman.ask({ prompt: "Which colour?" })); return await tools.kitman.submit_output({ output: { answer } })',
+            { ask: { questionId: 'q1', answer: 'Blue' }, submit_output: { accepted: true } }
+          )
+
+          const outcome = yield* agentStepExecutor({
+            ...directories,
+            heartbeat: () => Effect.succeed(submitted),
+            transcripts: (_work, entries) => Effect.sync(() => void sent.push(...entries)),
+            runAgent: (_work, worktree) =>
+              Effect.gen(function* () {
+                const ran = yield* run(directories.home, worktree)
+                expect(ran).toMatchObject({ exitCode: 0 })
+
+                return { status: 'finished' as const }
+              }).pipe(Effect.orDie)
+          })(work('unused', openCodeBrief))
+
+          const events = sent.map(({ event }) => event)
+          const names = events.flatMap(event => (event.kind === 'tool_call' ? [event.name] : []))
+
+          expect(outcome).toMatchObject({ status: 'completed' })
+          expect(offered).toContain('execute')
+          expect(offered.filter(name => name.includes('kitman'))).toEqual([])
+          expect(called).toEqual([
+            expect.objectContaining({ name: 'ask', arguments: { prompt: 'Which colour?' } }),
+            expect.objectContaining({ name: 'submit_output', arguments: { output: { answer: 'Blue' } } })
+          ])
+          expect(names).toEqual(['execute', 'kitman_ask', 'kitman_submit_output'])
+          expect(events).toContainEqual({ kind: 'question', text: 'Which colour?' })
+        }).pipe(Effect.scoped, Effect.provide(services)),
+      { timeout: 90_000 }
+    )
+
+    it.live(
+      'parks a Step whose script waits in an ask it calls by a computed name',
+      () =>
+        Effect.gen(function* () {
+          const { checkpoints } = yield* kitman
+          const directories = yield* stepDirectories
+
+          const { called, run } = yield* openCodeRunning(
+            'const { kitman: k } = tools; return await k[["a", "sk"].join("")]({ prompt: "Which colour?" })',
+            {}
+          )
+
+          const outcome = yield* agentStepExecutor({
+            ...directories,
+            checkpoints,
+            parkCheckEvery: '200 millis',
+            heartbeat: () => Effect.succeed({ settled: false, questionOpen: called.length > 0 }),
+            transcripts: () => Effect.void,
+            runAgent: (_work, worktree) =>
+              Effect.as(run(directories.home, worktree), { status: 'finished' as const }).pipe(Effect.orDie)
+          })(work('unused', openCodeBrief))
+
+          expect(called).toHaveLength(1)
+          expect(outcome).toMatchObject({ status: 'deferred' })
+        }).pipe(Effect.scoped, Effect.provide(services)),
+      { timeout: 90_000 }
+    )
+
+    it.live.each([
+      ['config', { config: { experimental: { full_codemode: true } } }],
+      ['environment', { env: { OPENCODE_FLAGS: 'all,full_codemode' } }]
+    ] as const)(
+      'parks a Step whose script asks to run in the background, where the operator’s %s turns that on',
+      ([, setup]) =>
+        Effect.gen(function* () {
+          const { checkpoints } = yield* kitman
+          const directories = yield* stepDirectories
+
+          const { called, run } = yield* openCodeRunning(
+            'return await tools.kitman.ask({ prompt: "Which colour?" })',
+            {},
+            { ...setup, input: { background: true } }
+          )
+
+          const outcome = yield* agentStepExecutor({
+            ...directories,
+            checkpoints,
+            parkCheckEvery: '200 millis',
+            heartbeat: () => Effect.succeed({ settled: false, questionOpen: called.length > 0, outputSubmitted: true }),
+            transcripts: () => Effect.void,
+            runAgent: (_work, worktree) =>
+              Effect.as(run(directories.home, worktree), { status: 'finished' as const }).pipe(Effect.orDie)
+          })(work('unused', openCodeBrief))
+
+          expect(called).toHaveLength(1)
+          expect(outcome).toMatchObject({ status: 'deferred' })
+        }).pipe(Effect.scoped, Effect.provide(services)),
+      { timeout: 90_000 }
+    )
+  })
+
   const askAnswered = encodeJsonStringSync({
     type: 'user',
     message: { content: [{ type: 'tool_result', tool_use_id: 'call-1', content: 'Yes' }] }
@@ -4460,6 +5533,238 @@ describe('agentStepExecutor', () => {
 
       expect(forgotten).toEqual([['attempt-1', 'scratch-attempt']])
       expect(yield* runCommand('git', ['-C', origin, 'for-each-ref', 'refs/kitman'])).toBe('')
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  /** Each git transfer `run` starts: the purpose its env names, or else the one last asked for, and git's command. */
+  const transfersOf = <A, E, R>(
+    run: (asks: (purpose: ForgeAccessPurpose) => Effect.Effect<undefined>) => Effect.Effect<A, E, R>
+  ) =>
+    Effect.gen(function* () {
+      const real = yield* ChildProcessSpawner.ChildProcessSpawner
+      const transfers: string[] = []
+      let asked: ForgeAccessPurpose | undefined
+
+      yield* run(purpose =>
+        Effect.sync(() => {
+          asked = purpose
+
+          return undefined
+        })
+      ).pipe(
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(command => {
+            const transfer = Predicate.isTagged(command, 'StandardCommand')
+              ? command.args.find(arg => arg === 'fetch' || arg === 'ls-remote' || arg === 'push')
+              : undefined
+
+            if (transfer !== undefined && Predicate.isTagged(command, 'StandardCommand')) {
+              const named = ForgeAccessPurpose.literals.find(
+                purpose => purpose === command.options.env?.['TEST_PURPOSE']
+              )
+
+              transfers.push(`${named ?? asked}: ${transfer}`)
+            }
+
+            return real.spawn(command)
+          })
+        )
+      )
+
+      return transfers
+    })
+
+  it.live('reads the forge with access to fetch, never with access to push, when it deletes a checkpoint ref', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const ref = 'refs/kitman/checkpoints/run-1/attempt-1'
+      yield* runCommand('git', ['-C', origin, 'update-ref', ref, 'refs/heads/main'])
+      const repoBinding = work(origin).repoBinding
+
+      const transfers = yield* transfersOf(asks =>
+        clearSettledCheckpoints(
+          {
+            settledCheckpoints: Effect.succeed([
+              { stepAttemptId: 'attempt-1', ref, ...(repoBinding === undefined ? undefined : { repoBinding }) }
+            ]),
+            forgetCheckpoints: () => Effect.void
+          },
+          runCheckouts(rootDir, (_binding, purpose) => asks(purpose))
+        )
+      )
+
+      expect(transfers.slice(-2)).toEqual(['fetch: ls-remote', 'push: push'])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('reads the forge with access to fetch when the branch it pushes to has moved', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const theirs = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-pusher-' })
+      const ours = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-pusher-' })
+      const author = ['-c', 'user.name=Someone', '-c', 'user.email=someone@example.com']
+
+      for (const clone of [theirs, ours]) yield* runCommand('git', ['clone', '--quiet', origin, clone])
+      yield* runCommand('git', ['-C', theirs, ...author, 'commit', '--quiet', '--allow-empty', '-m', 'Their commit'])
+      yield* runCommand('git', ['-C', theirs, 'push', '--quiet', 'origin', 'HEAD:refs/heads/fix/theirs'])
+      yield* settleCheckout(ours)
+      yield* fs.writeFileString(`${ours}/OURS.md`, 'ours\n')
+
+      const transfers = yield* transfersOf(() =>
+        pushWork(ours, 'fix/theirs', 'build', true, false, purpose => Effect.succeed({ TEST_PURPOSE: purpose }))
+      )
+
+      expect(transfers).toEqual(['push: push', 'fetch: fetch', 'push: push'])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('deletes a checkpoint ref once the forge knows the token it is looked up with', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const ref = 'refs/kitman/checkpoints/run-1/attempt-1'
+      yield* runCommand('git', ['-C', origin, 'update-ref', ref, 'refs/heads/main'])
+      const repoBinding = work(origin).repoBinding
+      const { asked, layer } = yield* forgeRefusing(origin, 1, args => args.includes('ls-remote'))
+      const forgotten: string[][] = []
+
+      yield* clearSettledCheckpoints(
+        {
+          settledCheckpoints: Effect.succeed([
+            { stepAttemptId: 'attempt-1', ref, ...(repoBinding === undefined ? undefined : { repoBinding }) }
+          ]),
+          forgetCheckpoints: ids => Effect.sync(() => void forgotten.push([...ids]))
+        },
+        runCheckouts(rootDir, () => Effect.succeed(forgeCredential))
+      ).pipe(Effect.provide(layer))
+
+      expect(asked()).toBe(2)
+      expect(forgotten).toEqual([['attempt-1']])
+      expect(yield* runCommand('git', ['-C', origin, 'for-each-ref', 'refs/kitman'])).toBe('')
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('keeps a checkpoint once the forge knows the token it is pushed with', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const { checkpoints, saved, sessionUpdate } = yield* kitman
+      const ref = 'refs/kitman/checkpoints/run-1/attempt-1'
+      const { asked, layer } = yield* forgeRefusing(origin, 1, args => args.some(arg => arg.endsWith(`:${ref}`)))
+
+      yield* agentStepExecutor({
+        rootDir: yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' }),
+        checkpoints,
+        heartbeat: () => Effect.succeed({ settled: false }),
+        forgeAccess: () => Effect.succeed(forgeCredential),
+        runAgent: (_work, worktree) =>
+          Effect.gen(function* () {
+            yield* fs.writeFileString(`${worktree}/WORK.md`, 'half done\n')
+            yield* sessionUpdate
+
+            return { status: 'finished' as const }
+          })
+      })(work(origin)).pipe(Effect.provide(layer))
+
+      expect(asked()).toBe(2)
+      expect(saved[0]?.revision).toBe((yield* runCommand('git', ['-C', origin, 'rev-parse', ref])).trim())
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('takes back an unrecorded checkpoint when the forge first refuses the token it is deleted with', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const { checkpoints } = yield* kitman
+      const updates = yield* Queue.unbounded<void>()
+      const { asked, layer } = yield* forgeRefusing(origin, 1, args => args.includes('--delete'))
+      let saves = 0
+
+      yield* agentStepExecutor({
+        rootDir: yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' }),
+        checkpoints: {
+          ...checkpoints,
+          sessionUpdated: () => Queue.take(updates),
+          save: () =>
+            Effect.suspend(() => {
+              saves += 1
+
+              return Effect.fail(new LeaseFault({ message: 'Not held', code: 'stale_lease' }))
+            })
+        },
+        heartbeat: () => Effect.succeed({ settled: false }),
+        forgeAccess: () => Effect.succeed(forgeCredential),
+        runAgent: (_work, worktree) =>
+          Effect.gen(function* () {
+            yield* fs.writeFileString(`${worktree}/WORK.md`, 'half done\n')
+            yield* Queue.offer(updates, undefined)
+            yield* Effect.sync(() => saves).pipe(
+              Effect.repeat({ until: count => count > 0, schedule: Schedule.spaced('20 millis') })
+            )
+
+            return { status: 'finished' as const }
+          })
+      })(work(origin)).pipe(Effect.exit, Effect.provide(layer))
+
+      expect(asked()).toBeGreaterThanOrEqual(2)
+      expect(yield* runCommand('git', ['-C', origin, 'for-each-ref', 'refs/kitman'])).toBe('')
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.effect('gives up a push after one round of tries while the forge keeps refusing its token', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const worktree = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-pusher-' })
+      yield* runCommand('git', ['clone', '--quiet', origin, worktree])
+      yield* settleCheckout(worktree)
+
+      const { env } = gitRemote(
+        {
+          id: 'repo-1',
+          provider: 'github',
+          host: 'github.com',
+          owner: 'kitman',
+          name: 'demo',
+          defaultTargetBranch: 'main'
+        },
+        forgeCredential
+      )
+
+      const triesOf = <A>(
+        push: Effect.Effect<A, Error, ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem>
+      ) =>
+        Effect.gen(function* () {
+          const transfers = yield* forgeRefusing(
+            origin,
+            Number.POSITIVE_INFINITY,
+            args => args.includes('push') || args.includes('fetch')
+          )
+
+          const pushing = yield* Effect.forkChild(Effect.flip(push).pipe(Effect.provide(transfers.layer)))
+
+          yield* TestClock.adjust('1 second').pipe(
+            Effect.andThen(TestClock.withLive(Effect.sleep('20 millis'))),
+            Effect.repeat({ until: () => pushing.pollUnsafe() !== undefined })
+          )
+
+          expect((yield* Fiber.join(pushing)).message).toContain('could not read Username')
+
+          return transfers.asked()
+        })
+
+      const transferEnv = () => Effect.succeed(env)
+
+      expect({
+        own: yield* triesOf(pushWork(worktree, 'kitman/run/run-1', 'build', false, false, transferEnv)),
+        shared: yield* triesOf(pushWork(worktree, 'fix/theirs', 'build', true, false, transferEnv)),
+        replaced: yield* triesOf(replaceBranch(worktree, 'kitman/train', env))
+      }).toEqual({ own: 5, shared: 5, replaced: 5 })
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 
@@ -6082,32 +7387,222 @@ describe('gitRemote', () => {
   it("keeps the binding's own URL and the host's git auth without a credential", () => {
     expect(gitRemote(binding, undefined)).toEqual({ url: binding.repositoryUrl, env: { GIT_TERMINAL_PROMPT: '0' } })
   })
+
+  describe('a transfer whose credential the forge refuses', () => {
+    /** Answers 401 to its first `refusals` requests, then as an empty repository; tells how many it got. */
+    const refusingForge = (refusals: number) =>
+      Effect.acquireRelease(
+        Effect.callback<{ readonly url: string; readonly asked: () => number; readonly close: () => void }>(resume => {
+          let asked = 0
+
+          const server = createServer((_request, response) => {
+            asked += 1
+
+            if (asked <= refusals) response.writeHead(401, { 'www-authenticate': 'Basic realm="GitLab"' }).end()
+            else
+              response
+                .writeHead(200, { 'content-type': 'application/x-git-upload-pack-advertisement' })
+                .end('001e# service=git-upload-pack\n00000000')
+          })
+
+          // SAFETY: a server listening on a TCP port has an AddressInfo address.
+          server.listen(0, '127.0.0.1', () =>
+            resume(
+              Effect.succeed({
+                url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/repo.git`,
+                asked: () => asked,
+                close: () => server.close()
+              })
+            )
+          )
+        }),
+        ({ close }) => Effect.sync(close)
+      )
+
+    const noPrompt = { GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_GLOBAL: '/dev/null', GIT_ASKPASS: '', SSH_ASKPASS: '' }
+
+    it.live('goes through once GitLab knows the token it just made', () =>
+      Effect.gen(function* () {
+        const { url, asked } = yield* refusingForge(1)
+        const { env } = gitRemote(binding, { username: 'oauth2', password: 'secret-token' })
+
+        yield* gitTransfer(gitAlone, { ...env, ...noPrompt }, 'ls-remote', url)
+        expect(asked()).toBe(2)
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.live("fails at once with the Runner's own git auth", () =>
+      Effect.gen(function* () {
+        const { url, asked } = yield* refusingForge(1)
+        const failed = yield* Effect.flip(gitTransfer(gitAlone, noPrompt, 'ls-remote', url))
+
+        expect(failed.message).toContain('could not read Username')
+        expect(asked()).toBe(1)
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+  })
+})
+
+describe("an agent Step's web search from the base branch's Repository Profile", () => {
+  /** Runs one Step and returns what was blocked for its agent, and what its Transcript says of web search. */
+  const policiesOfStep = (
+    rootDir: string,
+    unit: AgentStepWorkUnit,
+    input: Partial<Parameters<typeof agentStepExecutor>[0]> = {}
+  ) =>
+    Effect.gen(function* () {
+      const started: AgentStepWorkUnit['policies'][] = []
+      const said: AgentEvent[] = []
+
+      const outcome = yield* agentStepExecutor({
+        rootDir,
+        heartbeat: () => Effect.succeed(submitted),
+        transcripts: (_work, entries) =>
+          Effect.sync(
+            () => void said.push(...entries.flatMap(({ event }) => (event.kind === 'no_web_search' ? [event] : [])))
+          ),
+        runAgent: hosted =>
+          Effect.sync(() => {
+            started.push(hosted.policies)
+
+            return { status: 'finished' as const }
+          }),
+        ...input
+      })(unit)
+
+      return { outcome, started, said }
+    })
+
+  const blocking = { 'kitman.config.ts': repositoryConfig("{ sandbox: { webSearch: 'blocked' } }") }
+
+  const replica = Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+
+    return { origin: yield* forge, rootDir: yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' }) }
+  })
+
+  it.live.each(['write', 'read', 'none'] as const)(
+    "blocks web search for a Step with checkout %s when the base branch's file does",
+    checkout =>
+      Effect.gen(function* () {
+        const { origin, rootDir } = yield* replica
+
+        yield* committed(origin, 'main', blocking)
+
+        const { started } = yield* policiesOfStep(rootDir, work(origin, { checkout, baseline: 'origin/main' }))
+
+        expect(started).toEqual([{ webSearch: { level: 'repository' } }])
+      }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live("reads it with the Runner's own access for a Step whose lease reaches no repository", () =>
+    Effect.gen(function* () {
+      const { origin, rootDir } = yield* replica
+      const asked: string[] = []
+
+      yield* committed(origin, 'main', blocking)
+
+      const { started } = yield* policiesOfStep(rootDir, work(origin, { checkout: 'none' }), {
+        forgeAccess: () =>
+          Effect.fail(new KitmanAnswer({ message: 'No checkout', code: 'capability_denied', status: 403 })),
+        repositoryAccess: repoBinding => Effect.sync(() => void asked.push(repoBinding.id))
+      })
+
+      expect(new Set(asked)).toEqual(new Set(['repo-1']))
+      expect(started).toEqual([{ webSearch: { level: 'repository' } }])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('runs a Step with no checkout, without web search, when its repository cannot be read', () =>
+    Effect.gen(function* () {
+      const { rootDir } = yield* replica
+
+      const unit = work('/no/such/origin', { checkout: 'none' })
+
+      const { outcome, started } = yield* policiesOfStep(rootDir, {
+        ...unit,
+        brief: { ...unit.brief, harness: 'claude' }
+      })
+
+      expect(outcome.status).toBe('completed')
+      expect(started).toEqual([{ webSearch: { level: 'repository' } }])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('claims no block for a Harness without web search when its repository cannot be read', () =>
+    Effect.gen(function* () {
+      const { rootDir } = yield* replica
+      const unit = work('/no/such/origin', { checkout: 'none' })
+
+      const { started, said } = yield* policiesOfStep(rootDir, { ...unit, brief: { ...unit.brief, harness: 'pi' } })
+
+      expect(started).toEqual([undefined])
+      expect(said).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live("leaves it to the base branch, whatever the change's own file says", () =>
+    Effect.gen(function* () {
+      const { origin, rootDir } = yield* replica
+
+      yield* committed(origin, 'kitman/run/run-1', blocking)
+
+      const added = yield* policiesOfStep(rootDir, work(origin, { baseline: 'origin/main' }))
+
+      expect(added.outcome.status).toBe('completed')
+      expect(added.started).toEqual([undefined])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('stays blocked when the change takes the block out', () =>
+    Effect.gen(function* () {
+      const { origin, rootDir } = yield* replica
+
+      yield* committed(origin, 'main', blocking)
+      yield* committed(origin, 'kitman/run/run-1', { 'kitman.config.ts': repositoryConfig('{}') })
+
+      const { started } = yield* policiesOfStep(rootDir, work(origin, { baseline: 'origin/main' }))
+
+      expect(started).toEqual([{ webSearch: { level: 'repository' } }])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live.each([
+    ['workspace', 'workspace'],
+    ['team', 'team'],
+    ['run', 'repository'],
+    ['agent', 'repository']
+  ] as const)("names the higher level when Kitman's %s blocks it too", ([level, named]) =>
+    Effect.gen(function* () {
+      const { origin, rootDir } = yield* replica
+
+      yield* committed(origin, 'main', blocking)
+
+      const { started } = yield* policiesOfStep(rootDir, work(origin, { policies: { webSearch: { level } } }))
+
+      expect(started).toEqual([{ webSearch: { level: named } }])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('says on the Run that a Harness has no web search of its own to switch off, and only then', () =>
+    Effect.gen(function* () {
+      const { origin, rootDir } = yield* replica
+      const policies = { webSearch: { level: 'team' as const } }
+
+      const saidBy = (harness: string, overrides: Partial<AgentStepWorkUnit>) =>
+        Effect.map(
+          policiesOfStep(rootDir, work(origin, { ...overrides, brief: { ...work(origin).brief, harness } })),
+          ({ said }) => said
+        )
+
+      expect(yield* saidBy('pi', { policies })).toEqual([{ kind: 'no_web_search', harness: 'pi', level: 'team' }])
+      expect(yield* saidBy('codex', { policies })).toEqual([])
+      expect(yield* saidBy('pi', {})).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
 })
 
 describe("an agent Step's network from the base branch's Repository Profile", () => {
-  const repositoryConfig = (body: string) =>
-    `import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository(${body})\n`
-
-  /** Commits `files` to `branch` of `origin`, from `main`. */
-  const committed = (origin: string, branch: string, files: Readonly<Record<string, string>>) =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem
-      const elsewhere = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-elsewhere-' })
-
-      const git = (...args: string[]) =>
-        runCommand('git', ['-C', elsewhere, '-c', 'user.name=Else', '-c', 'user.email=else@example.test', ...args])
-
-      yield* runCommand('git', ['clone', '--quiet', origin, elsewhere])
-
-      if (branch !== 'main') yield* git('checkout', '--quiet', '-b', branch)
-
-      for (const [name, content] of Object.entries(files)) yield* fs.writeFileString(`${elsewhere}/${name}`, content)
-
-      yield* git('add', '--all')
-      yield* git('commit', '--quiet', '-m', `${branch} config`)
-      yield* git('push', '--quiet', 'origin', branch)
-    })
-
   /** Runs one Step and returns the hosts its agent was started with. */
   const hostsOfStep = (rootDir: string, unit: AgentStepWorkUnit) =>
     Effect.gen(function* () {
@@ -6259,12 +7754,122 @@ describe("an agent Step's network from the base branch's Repository Profile", ()
           })
       })(work(origin, { baseline: 'origin/main' }))
 
-      expect(asked).toEqual([{ file: 'kitman.config.ts', constraints: ['No new dependencies', 'Keep the API'] }])
+      expect(asked).toEqual([
+        {
+          file: 'kitman.config.ts',
+          constraints: ['No new dependencies', 'Keep the API'],
+          platform: 'linux',
+          branch: 'main'
+        }
+      ])
       expect(notes).toEqual([
         [
           "The repository's kitman.config.ts at the Run's base branch holds the Run to these standing constraints too, as part of its Intent:\n- No new dependencies"
         ]
       ])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('tells Kitman a platform it did not know, and starts no agent for a project the Runner does not run', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const told: unknown[] = []
+      const started: unknown[] = []
+
+      const stepOn = (projectPlatforms: readonly ProjectPlatform[], id: string, known?: ProjectPlatform) =>
+        agentStepExecutor({
+          rootDir,
+          projectPlatforms,
+          heartbeat: () => Effect.succeed(submitted),
+          holdConstraints: (_work, { platform, branch }) =>
+            Effect.sync(() => {
+              told.push({ id, platform, branch })
+
+              return { added: [] }
+            }),
+          runAgent: step =>
+            Effect.sync(() => {
+              started.push({ id, projectPlatform: step.projectPlatform })
+
+              return { status: 'finished' as const }
+            })
+        })(
+          work(origin, {
+            id,
+            baseline: 'origin/main',
+            ...(known === undefined ? undefined : { projectPlatform: known })
+          })
+        )
+
+      yield* stepOn(['linux'], 'no-config')
+      yield* stepOn(['linux'], 'known', 'linux')
+      yield* committed(origin, 'main', { 'kitman.config.ts': repositoryConfig("{ sandbox: { platform: 'macos' } }") })
+
+      expect(yield* stepOn(['linux'], 'on-linux')).toEqual({
+        status: 'failed',
+        failureSummary: expect.stringContaining('is a macOS project, which this Runner does not run')
+      })
+
+      yield* stepOn(['macos', 'linux'], 'on-a-mac')
+      yield* committed(origin, 'main', { 'kitman.config.ts': repositoryConfig("{ sandbox: { platform: 'windows' } }") })
+
+      expect(yield* stepOn(['macos', 'linux'], 'windows', 'macos')).toEqual({
+        status: 'failed',
+        failureSummary: expect.stringContaining('is a Windows project')
+      })
+      expect(told).toEqual([
+        { id: 'no-config', platform: 'linux', branch: 'main' },
+        { id: 'on-linux', platform: 'macos', branch: 'main' },
+        { id: 'on-a-mac', platform: 'macos', branch: 'main' },
+        { id: 'windows', platform: 'windows', branch: 'main' }
+      ])
+      expect(started).toEqual([
+        { id: 'no-config', projectPlatform: 'linux' },
+        { id: 'known', projectPlatform: 'linux' },
+        { id: 'on-a-mac', projectPlatform: 'macos' }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('prepares the sandbox of the platform its base branch states now, not the one Kitman held', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const asked: unknown[] = []
+
+      yield* agentStepExecutor({
+        rootDir,
+        platform: 'darwin',
+        sandbox: step => {
+          asked.push(step.projectPlatform)
+
+          return 'host'
+        },
+        heartbeat: () => Effect.succeed(submitted),
+        runAgent: () => Effect.succeed({ status: 'finished' as const })
+      })(work(origin, { baseline: 'origin/main', projectPlatform: 'macos' }))
+
+      expect(asked).toEqual(['linux'])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('runs a Step whose platform alone could not be told to Kitman', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+
+      const outcome = yield* agentStepExecutor({
+        rootDir,
+        heartbeat: () => Effect.succeed(submitted),
+        holdConstraints: () => Effect.fail(new LeaseFault({ message: 'Kitman is away', code: 'unavailable' })),
+        runAgent: () => Effect.succeed({ status: 'finished' as const })
+      })(work(origin))
+
+      expect(outcome.status).toBe('completed')
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 

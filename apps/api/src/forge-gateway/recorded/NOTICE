@@ -3,6 +3,9 @@ against github.com and gitlab.com, with logins, names and email addresses replac
 forges project's recordings against code.forgejo.org and codeberg.org (commit 19a20c0b), as it published them
 with email addresses redacted. They are used under the licence below.
 
+gitlab-tokens.json is not theirs: Kitman recorded it against gitlab.com on 2026-12-24, with names, ids and tokens
+replaced and project bodies shortened.
+
 MIT License
 
 Copyright (c) 2026 Daniel Roe

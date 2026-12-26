@@ -36,9 +36,8 @@
   align-content: start;
   gap: 0.5rem;
   padding: 0.875rem;
-  border: 1px solid var(--kitman-border);
   border-radius: var(--kitman-radius-surface);
-  background: var(--kitman-surface);
+  background: var(--kitman-card);
 }
 
 .kitman-marketplace-tile:hover,

@@ -35,10 +35,6 @@ describe('Connect GitLab in one click', () => {
     )
   })
 
-  test("opens a self-managed instance's token page with Kitman's name and scopes filled in", () => {
-    expect(settings).toContain('gitlabTokenPageUrl(host)')
-  })
-
   test('reports a binding whose webhook Kitman could not create', () => {
     expect(settings).toContain("binding.webhook?.status === 'missing'")
   })

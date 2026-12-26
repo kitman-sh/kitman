@@ -50,6 +50,7 @@ import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Schedule from 'effect/Schedule'
 import { KitmanDb, KitmanDbLive } from './db'
+import { insertOrchestration } from './program-journal'
 import { ProgramRunStore, ProgramRunStoreLive } from './program-run.store'
 import { runDisplays } from './run-displays'
 import { RunOperations, RunOperationsLive, type RunOperationsValue } from './run-operations'
@@ -1254,6 +1255,40 @@ contract('The Workspace Runs read against Postgres', () => {
         shown: 'In build:waited',
         listed: 'In build:waited'
       })
+    })
+  )
+
+  it.live('names the place of each queued Child Run a Run waits on, to a reader who may read it', () =>
+    Effect.gen(function* () {
+      const loopId = `${id}-queued`
+      const kitBundleDigest = digestSha256(loopId, 'hex')
+
+      yield* Effect.promise(() =>
+        runtime.runPromise(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+            const queued = { parent: 'queued-plan', status: 'running' } as const
+
+            const children = [
+              nestedRun('build:queued', queued),
+              nestedRun('build:veiled-queued', { ...queued, teamId: privateTeamId, createdAt: createdAtOf(301) })
+            ]
+
+            yield* joinPrivateTeam
+            yield* db.insert(kitBundles).values({ digest: kitBundleDigest, bundle: Buffer.from('') })
+            yield* db.insert(runs).values(nestedRun('queued-plan', { loopId, status: 'running', kitBundleDigest }))
+            yield* db.insert(runs).values(children)
+
+            for (const child of children) yield* insertOrchestration(db, child, toDate(wallClockMillis()))
+          })
+        )
+      )
+
+      const placesSeenBy = (person: string) =>
+        Effect.map(showAs(nestedId('queued-plan'), person), shown => shown.queuedBelow?.map(place => place.name))
+
+      expect(yield* placesSeenBy(memberId)).toEqual(['build:queued › program', 'build:veiled-queued › program'])
+      expect(yield* placesSeenBy(outsiderId)).toEqual(['build:queued › program'])
     })
   )
 

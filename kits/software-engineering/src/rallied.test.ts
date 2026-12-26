@@ -6,6 +6,7 @@ import {
   type Finding,
   type Rebuttal,
   type RebuttalVerdict,
+  scriptedFailure,
   type VerifyResult
 } from '@kitman-sh/sdk/loop'
 import { stepManifests } from '@kitman-sh/sdk/loop/internal'
@@ -30,7 +31,7 @@ const rallying = (payload: Partial<Payload>) =>
     output: Ended,
     agents: { mender: 'implementer' },
     checkout: 'write',
-    capabilities: ['agent_work', 'call', 'verify'],
+    capabilities: ['agent_work', 'ask', 'call', 'verify'],
     calls: () => [review],
     run: () => rallied({ claims: ['Tests pass'], suggested: [], maxRounds: 3, fixer: 'mender', ...payload })
   })
@@ -156,7 +157,7 @@ describe('rallied', () => {
     expect(run.agentLaunches).toMatchObject([
       { step: 'rallied/reviewed/sync', agent: 'implementer', mergeTarget: 'release/next' }
     ])
-    expect(run.verifyLaunches).toMatchObject([{ step: 'rallied/reviewed/verify', extra: [regression] }])
+    expect(run.verifyLaunches).toMatchObject([{ step: 'rallied/reviewed/verify', tier: 'inner', extra: [regression] }])
     expect(run.childLaunches[0]?.input).toEqual({
       base: 'harness',
       head: 'r1',
@@ -164,6 +165,197 @@ describe('rallied', () => {
       reviewed: 'r0',
       earlier: [blocker],
       claims: ['Tests pass']
+    })
+  })
+
+  describe('when the checkout lacks the runner of its reproducing check (KIT-1238)', () => {
+    const reproducing = { name: 'regression', command: "vitest run src/a.test.ts -t 'keeps the currency'" }
+
+    const regression = (status: 'passed' | 'failed', more = {}) =>
+      check(reproducing.name, status, { command: reproducing.command, suggested: true, ...more })
+
+    const lacking = regression('failed', {
+      outputTail: 'bash: line 1: vitest: command not found',
+      notStarted: true,
+      couldNotStart: true
+    })
+
+    const given = { reproducing, extra: [reproducing] }
+
+    it('has the head reviewed with what every check showed once set up, asking again when the setup fails', async () => {
+      const other = { name: 'other', command: 'vitest run src/b.test.ts' }
+      const suggested = [{ name: 'test', command: 'npm test' }]
+
+      const run = await rallyOn(
+        { reproducing, extra: [reproducing, other], suggested },
+        {
+          outputs: synced,
+          answers: { 'rallied/reviewed/setUp/ask': 'Run it again', 'rallied/reviewed/setUp#2/ask': 'Run it again' },
+          verifications: {
+            'rallied/reviewed/verify': verified('r1', [check('test', 'failed'), lacking]),
+            'rallied/reviewed/setUp/verify': scriptedFailure('`npm ci` failed'),
+            'rallied/reviewed/setUp#2/verify': verified('r1', [check('test', 'passed'), regression('passed')])
+          },
+          children: { 'rallied/reviewed/review': reviewed() }
+        }
+      )
+
+      expect(ended(run.result)).toMatchObject({
+        _tag: 'Settled',
+        head: { passed: true, checks: [check('test', 'passed'), regression('passed')] },
+        reproducing
+      })
+      expect(run.questions[1]?.prompt).toContain('`npm ci` failed')
+      expect(run.verifyLaunches.slice(1)).toMatchObject([
+        {
+          step: 'rallied/reviewed/setUp/verify',
+          tier: 'inner',
+          revision: 'r1',
+          suggested,
+          extra: [reproducing, other]
+        },
+        {
+          step: 'rallied/reviewed/setUp#2/verify',
+          tier: 'inner',
+          revision: 'r1',
+          suggested,
+          extra: [reproducing, other]
+        }
+      ])
+      expect(run.verifyLaunches[1]).not.toHaveProperty('checks')
+      expect(run.childLaunches[0]?.input).not.toHaveProperty('failing')
+    })
+
+    it('keeps what the other checks showed once set up when the test then has to be re-bound', async () => {
+      const moved = { ...reproducing, command: "vitest run src/b.test.ts -t 'keeps the currency'" }
+
+      const run = await rallyOn(given, {
+        outputs: { ...synced, 'rallied/reviewed/relocate': { command: moved.command, workingDirectory: '.' } },
+        answers: { 'rallied/reviewed/setUp/ask': 'Run it again' },
+        verifications: {
+          'rallied/reviewed/verify': verified('r1', [check('test', 'failed'), lacking]),
+          'rallied/reviewed/setUp/verify': verified('r1', [
+            check('test', 'passed'),
+            regression('failed', { outputTail: 'No test files found', notStarted: true })
+          ]),
+          'rallied/reviewed/verify-rebound': verified('r1', [regression('passed', { command: moved.command })])
+        },
+        children: { 'rallied/reviewed/review': reviewed() }
+      })
+
+      expect(ended(run.result)).toMatchObject({
+        _tag: 'Settled',
+        head: { passed: true, checks: [check('test', 'passed'), regression('passed', { command: moved.command })] },
+        reproducing: moved
+      })
+    })
+
+    it('keeps a fix, asking a person and not the fixer to re-bind it', async () => {
+      const run = await rallyOn(given, {
+        outputs: { ...synced, 'rallied/fixed/fix': fixed() },
+        answers: { 'rallied/fixed/setUp/ask': 'Run it again' },
+        verifications: {
+          'rallied/reviewed/verify': verified('r1', [regression('passed')]),
+          'rallied/fixed/reproducing': verified('r2', [lacking]),
+          'rallied/fixed/setUp/verify': verified('r2', [regression('passed')]),
+          'rallied/reviewed#2/verify': verified('r2', [regression('passed')])
+        },
+        children: { 'rallied/reviewed/review': reviewed([blocker]), 'rallied/reviewed#2/review': reviewed() }
+      })
+
+      expect(ended(run.result)).toMatchObject({ _tag: 'Settled', round: 2, head: { revision: 'r2' } })
+      expect(run.questions.map(question => question.step)).toEqual(['rallied/fixed/setUp/ask'])
+      expect(run.agentLaunches.map(launch => launch.step)).not.toContain('rallied/fixed/relocate')
+    })
+  })
+
+  describe('on a head the Runner names', () => {
+    const headed = (head: string) => ({ ...upToDate, head })
+
+    const namedHeads = {
+      'rallied/reviewed/sync': headed('r1'),
+      'rallied/reviewed#2/sync': headed('r2'),
+      'rallied/fixed/fix': fixed()
+    }
+
+    it('verifies and reviews that commit side by side, telling Review that the checks still run', async () => {
+      const run = await rallyOn(
+        {},
+        {
+          outputs: namedHeads,
+          verifications: { 'rallied/reviewed/verify': passing('r1') },
+          children: { 'rallied/reviewed/review': reviewed() }
+        }
+      )
+
+      expect(ended(run.result)).toMatchObject({ _tag: 'Settled', round: 1, head: { revision: 'r1' } })
+      expect(run.verifyLaunches).toEqual([{ step: 'rallied/reviewed/verify', tier: 'inner', revision: 'r1' }])
+      expect(run.childLaunches.map(launch => launch.input)).toEqual([
+        { base: targetHead, head: 'r1', claims: ['Tests pass'], verifying: true }
+      ])
+    })
+
+    it('fixes a failing check and what Review found in one round', async () => {
+      const run = await rallyOn(
+        {},
+        {
+          outputs: namedHeads,
+          verifications: { 'rallied/reviewed/verify': failing('r1'), 'rallied/reviewed#2/verify': passing('r2') },
+          children: { 'rallied/reviewed/review': reviewed([blocker]), 'rallied/reviewed#2/review': reviewed() }
+        }
+      )
+
+      expect(ended(run.result)).toMatchObject({ _tag: 'Settled', round: 2, head: { revision: 'r2' } })
+      const fixes = run.agentLaunches.filter(launch => launch.step.endsWith('/fix'))
+
+      expect(fixes).toHaveLength(1)
+      expect(fixes[0]?.prompt).toContain('check: test')
+      expect(fixes[0]?.prompt).toContain(blocker.id)
+    })
+
+    it('lets Review end before the round fails as its checks could not run', async () => {
+      const run = await rallyOn(
+        {},
+        {
+          outputs: namedHeads,
+          verifications: { 'rallied/reviewed/verify': scriptedFailure('No Runner') },
+          children: { 'rallied/reviewed/review': reviewed([blocker]) }
+        }
+      )
+
+      expect(Exit.isFailure(run.result)).toBe(true)
+      expect(run.childLaunches.map(launch => launch.step)).toEqual(['rallied/reviewed/review'])
+    })
+
+    it('reviews no head that is the base', async () => {
+      const run = await rallyOn(
+        {},
+        {
+          outputs: { 'rallied/reviewed/sync': headed(targetHead) },
+          verifications: { 'rallied/reviewed/verify': passing(targetHead) }
+        }
+      )
+
+      expect(ended(run.result)).toEqual(new Unchanged({ head: passing(targetHead), reverted: false }))
+      expect(run.childLaunches).toEqual([])
+    })
+
+    it('waits for the checks of a head it reviewed already, and reviews it no more when they show the same', async () => {
+      const run = await rallyOn(
+        {},
+        {
+          outputs: {
+            ...namedHeads,
+            'rallied/reviewed#2/sync': headed('r1'),
+            'rallied/fixed/fix': fixed([{ findingId: 'check: test', reason: 'Flaky' }])
+          },
+          verifications: { 'rallied/reviewed/verify': failing('r1'), 'rallied/reviewed#2/verify': failing('r1') },
+          children: { 'rallied/reviewed/review': reviewed() }
+        }
+      )
+
+      expect(ended(run.result)).toMatchObject({ _tag: 'FindingsReturned' })
+      expect(run.childLaunches).toHaveLength(1)
     })
   })
 

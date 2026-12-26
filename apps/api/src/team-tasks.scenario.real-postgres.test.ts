@@ -196,7 +196,7 @@ const seed = Effect.gen(function* () {
     status: 'active',
     healthStatus: 'healthy',
     drainState: 'accepting',
-    capacityJson: { maxConcurrentRuns: 2 },
+    capacityJson: { ioConcurrency: 2, computeConcurrency: 2 },
     lastHeartbeatAt: later,
     createdAt: now,
     updatedAt: now

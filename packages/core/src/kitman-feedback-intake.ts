@@ -2,8 +2,14 @@ import * as Predicate from 'effect/Predicate'
 import * as Result from 'effect/Result'
 import * as Schema from 'effect/Schema'
 import * as SchemaIssue from 'effect/SchemaIssue'
-import { BugHarnessKinds, BugRunId, BugStepKinds, type BugEvidence, KitmanVersion } from './bug-evidence'
-import { kitmanErrorClasses } from './kitman-error-classes'
+import {
+  BugHarnessKinds,
+  BugRunId,
+  BugStepKinds,
+  cataloguedErrorClass,
+  type BugEvidence,
+  KitmanVersion
+} from './bug-evidence'
 import {
   type AgentBugPayload,
   FeedbackKind,
@@ -58,7 +64,19 @@ export const AgentBugIntake = Schema.Struct({
 
 export type AgentBugIntake = typeof AgentBugIntake.Type
 
-export type FeedbackIntake = PersonFeedbackIntake | AgentBugIntake
+/** What a forwarding control plane sends for a bug a person sent as an agent prepared it: evidence only, as theirs. */
+export const PersonBugIntake = Schema.Struct({
+  submissionId: IntakeIdentifier,
+  senderKey: IntakeIdentifier,
+  kind: Schema.Literal('bug'),
+  evidence: IntakeEvidence,
+  kitmanVersion: KitmanVersion,
+  hosting: KitmanHosting
+})
+
+export type PersonBugIntake = typeof PersonBugIntake.Type
+
+export type FeedbackIntake = PersonFeedbackIntake | PersonBugIntake | AgentBugIntake
 
 export const FeedbackIntakeReceipt = Schema.Struct({ receiptId: Schema.String, statusToken: Schema.String })
 
@@ -128,15 +146,13 @@ const refusalOf = (error: Schema.SchemaError) => {
   })
 }
 
-const isCatalogued = Schema.is(Schema.Literals(kitmanErrorClasses))
-
 const catalogued = (evidence: IntakeEvidence): BugEvidence => ({
   kitmanVersion: evidence.kitmanVersion,
   failures: evidence.failures.map(failure => ({
     runId: failure.runId,
     stepKind: failure.stepKind,
     harnessKind: failure.harnessKind,
-    errorClass: isCatalogued(failure.errorClass) ? failure.errorClass : 'unknown'
+    errorClass: cataloguedErrorClass(failure.errorClass)
   }))
 })
 
@@ -156,6 +172,23 @@ export type ValidatedIntake = {
 export const validateFeedbackIntake = (body: Schema.Json): Result.Result<ValidatedIntake, FeedbackIntakeRefused> => {
   if (!hasKind(body) && hasText(body))
     return Result.fail(new FeedbackIntakeRefused({ reason: 'agent_text', field: 'text' }))
+
+  if (hasKind(body) && !hasText(body) && Schema.is(Schema.Struct({ kind: Schema.Literal('bug') }))(body))
+    return Result.match(Schema.decodeResult(PersonBugIntake)(body, exactly), {
+      onFailure: error => Result.fail(refusalOf(error)),
+      onSuccess: intake =>
+        Result.succeed({
+          submissionId: intake.submissionId,
+          senderKey: intake.senderKey,
+          sender: 'person' as const,
+          payload: {
+            kind: 'bug' as const,
+            evidence: catalogued(intake.evidence),
+            kitmanVersion: intake.kitmanVersion,
+            hosting: intake.hosting
+          }
+        })
+    })
 
   if (hasKind(body))
     return Result.match(Schema.decodeUnknownResult(PersonFeedbackIntake)(body, exactly), {
@@ -198,16 +231,21 @@ export const validateFeedbackIntake = (body: Schema.Json): Result.Result<Validat
   })
 }
 
-/** The body a forwarding control plane sends for a Feedback it stored: its payload exactly, as the intake's shape. */
+/**
+ * The body a forwarding control plane sends for a Feedback it stored: its payload exactly, as the intake's shape, and
+ * as its sender's: a person's bug with no text keeps its kind, which marks it as a person's.
+ */
 export const feedbackIntakeOf = (
   ids: { readonly submissionId: string; readonly senderKey: string },
-  payload: PersonFeedbackPayload | AgentBugPayload
+  payload: PersonFeedbackPayload | AgentBugPayload,
+  sender: 'person' | 'agent'
 ): FeedbackIntake =>
   'text' in payload
     ? { submissionId: ids.submissionId, senderKey: ids.senderKey, ...payload }
     : {
         submissionId: ids.submissionId,
         senderKey: ids.senderKey,
+        ...(sender === 'person' ? { kind: payload.kind } : undefined),
         evidence: payload.evidence,
         kitmanVersion: payload.kitmanVersion,
         hosting: payload.hosting

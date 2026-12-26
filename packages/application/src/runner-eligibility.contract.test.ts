@@ -231,6 +231,15 @@ contract('Runners that could claim a Run’s agent work', () => {
       )
     )
 
+  const settle = (settings: { readonly disabledHarnesses?: string[]; readonly disabledModels?: string[] } | null) =>
+    Effect.promise(() =>
+      runtime.runPromise(
+        Effect.flatMap(KitmanDb, db =>
+          db.update(runners).set({ settingsJson: settings }).where(eq(runners.id, runnerId))
+        )
+      )
+    )
+
   const drain = (drainState: 'accepting' | 'draining', runner = runnerId) =>
     Effect.promise(() =>
       runtime.runPromise(
@@ -318,6 +327,19 @@ contract('Runners that could claim a Run’s agent work', () => {
       expect(yield* claimable({ harness: 'pi' })).toBe(false)
       yield* drain('accepting')
     })
+  )
+
+  it.effect('counts only the Harnesses and models a Runner offers once its owner’s settings take some away', () =>
+    Effect.gen(function* () {
+      yield* offer(['antigravity', 'pi'])
+      yield* settle({ disabledHarnesses: ['pi'] })
+      expect(yield* claimable({ harness: 'pi' }, { harness: 'claude' })).toBe(false)
+      expect(yield* claimable({ harness: 'antigravity' })).toBe(true)
+
+      yield* settle({ disabledModels: ['pi/openai-codex/gpt-6.3-astra'] })
+      expect(yield* claimable({ harness: 'pi', model: 'openai-codex/gpt-6.3-astra' })).toBe(false)
+      expect(yield* claimable({ harness: 'pi', model: 'openai-codex/gpt-6.3-astra' }, { harness: 'pi' })).toBe(true)
+    }).pipe(Effect.ensuring(Effect.all([settle(null), offer(['pi'])])))
   )
 
   it.effect('counts a Runner offering any Harness for an Agent that names none, and not one offering none', () =>

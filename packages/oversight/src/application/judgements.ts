@@ -142,9 +142,10 @@ const makeJudgements = Effect.gen(function* () {
     if (intent === undefined || (boundary?.evidence === undefined && runParts.runOutput === undefined))
       return yield* skip(judgement, 'There was no evidence to judge', reads)
 
+    const route = yield* launcher.route(judgement.runId)
+
     // The Run has settled, so nothing later would skip a final Judgement no Runner can take.
-    if (judgement.final && !(yield* launcher.eligibleRunnerOnline(judgement.runId)))
-      return yield* skip(judgement, untakeable, reads)
+    if (judgement.final && !(yield* route.eligibleRunnerOnline)) return yield* skip(judgement, untakeable, reads)
 
     const brief = judgeBrief({
       intent,
@@ -154,8 +155,7 @@ const makeJudgements = Effect.gen(function* () {
       scopeReviewed: scopeReviewedOf(run, intent, judgement.final)
     })
 
-    const { stepAttemptId } = yield* launcher.launch({
-      runId: judgement.runId,
+    const { stepAttemptId } = yield* route.launch({
       judgementId: judgement.id,
       instruction: brief.instruction,
       untrustedEvidence: brief.evidence,

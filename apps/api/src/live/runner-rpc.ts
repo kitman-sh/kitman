@@ -3,6 +3,8 @@ import {
   questionAdvice,
   runnerUpdate,
   type WorkUnit,
+  type WorkUnitClaimInput,
+  type WorkUnitClaimResult,
   type WorkUnitLeaseInput
 } from '@kitman/core'
 import { checkpointSessionFile } from '@kitman/core/run-file'
@@ -24,16 +26,16 @@ import {
   Steer,
   UpdateAvailable,
   WorkAvailable,
-  type SuggestedVerification,
   type ProgramLease,
   type RunnerSignal
 } from '@kitman/live/rpc/runner'
-import { ApplicationError, servedProtocolVersions, type ProgramRunStoreValue } from '@kitman/application'
+import { servedProtocolVersions, type ProgramRunStoreValue } from '@kitman/application'
 import { hostSteps, serveHostSteps } from '@kitman-sh/sdk/program'
 import { currentDate, parseDate, toDate } from '@kitman/core/time'
 import * as Cause from 'effect/Cause'
 import * as Clock from 'effect/Clock'
 import * as Context from 'effect/Context'
+import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
@@ -49,13 +51,12 @@ import { finishesHeldWork, outdatedClientProtocol } from '../auth/client-protoco
 import type { BetterAuthService } from '../auth/auth'
 import { databaseFailureKind } from '../database-failure'
 import { errorStatus, isDeliberate } from '../error-status'
-import { HttpError } from '../http-error'
 import { loggedFailure } from '../logged-failure'
 import { invalidateAgentSessionCache, resolveActor } from '../plugins/actor'
 import { isRefused, presigned, runFileRecord, uploadRecord } from '../services/run-file-records'
 import { RunnerService, type ProgramCaller } from '../services/runner.service'
 import type { WorkSignalFanoutNotification } from '../services/live-event-fanout.service'
-import { askedBy, hostStepHandlersFor, unnamed, type StepCaller } from './host-step-handlers'
+import { askedBy, branchHeld, hostStepHandlersFor, unnamed, type StepCaller } from './host-step-handlers'
 import { createRpcWebSocketHandlers } from './rpc-websocket'
 
 type HeldWorkUnit = {
@@ -75,6 +76,43 @@ type RunnerCaller = {
   /** Why it may claim no more work: it speaks an outdated protocol, and may only finish what it holds. */
   readonly claimRefusal?: RunnerRpcError
 }
+
+/** A claim still open after this is logged, since one that hangs may never end. */
+const SlowClaim = Duration.seconds(10)
+
+const claimOutcome = (exit: Exit.Exit<WorkUnitClaimResult, RunnerRpcError>) => {
+  if (Exit.isFailure(exit))
+    return Cause.hasInterruptsOnly(exit.cause)
+      ? { outcome: 'interrupted' as const }
+      : { outcome: 'failed' as const, error: loggedFailure(exit.cause) }
+  const { workUnit, replicaFull } = exit.value
+
+  if (workUnit !== undefined) return { outcome: 'granted' as const, kind: workUnit.kind, workUnitId: workUnit.id }
+
+  return { outcome: replicaFull === true ? ('replica_full' as const) : ('empty' as const) }
+}
+
+/** Logs how each claim ended and after how long, so a Runner that stops claiming shows why. */
+export const loggedClaim =
+  (runnerId: string, input: Pick<WorkUnitClaimInput, 'runnerReplicaId' | 'capacitySlot'>) =>
+  <R>(claim: Effect.Effect<WorkUnitClaimResult, RunnerRpcError, R>) =>
+    Effect.gen(function* () {
+      const startedAt = yield* Clock.currentTimeMillis
+      const claimant = { runnerId, runnerReplicaId: input.runnerReplicaId, capacitySlot: input.capacitySlot }
+
+      const stillOpen = Effect.andThen(
+        Effect.sleep(SlowClaim),
+        Effect.logWarning('runner_claim_open', { ...claimant, waitedMs: Duration.toMillis(SlowClaim) })
+      )
+
+      return yield* Effect.scoped(Effect.andThen(Effect.forkScoped(stillOpen), claim)).pipe(
+        Effect.onExit(exit =>
+          Effect.flatMap(Clock.currentTimeMillis, now =>
+            Effect.logInfo('runner_claim_ended', { ...claimant, ...claimOutcome(exit), tookMs: now - startedAt })
+          )
+        )
+      )
+    })
 
 /** A program process the Runner spawned; it calls only program procedures, for its own lease. */
 type ProgramProcess = { readonly runnerId: string; readonly programCredential: string }
@@ -121,17 +159,6 @@ const call = <A, E, R>(effect: Effect.Effect<A, E, R>, onRefusedData: () => Runn
         : reply
     })
   )
-
-/**
- * Refusals of a child Run while another Run holds its branch or its Task: they end the Step, where a 500 replays the
- * call.
- */
-const branchHeldCodes: ReadonlySet<string> = new Set(['task_branch_busy', 'epic_landing', 'task_run_unsettled'])
-
-const branchHeld = <Failure>(failure: Failure) =>
-  failure instanceof ApplicationError && branchHeldCodes.has(failure.code)
-    ? new HttpError(423, failure.code, failure.message)
-    : failure
 
 const refused = (message: string, status: number) =>
   new RunnerRpcError({ code: status === 401 ? 'unauthorized' : 'runner_call_refused', message, status })
@@ -378,7 +405,8 @@ export const runnerRpcLayer = Effect.gen(function* () {
                 ? offer(
                     UpdateAvailable.make({
                       version: notification.updateVersion,
-                      ...(notification.updateNow === true ? { now: true } : undefined)
+                      ...(notification.updateNow === true ? { now: true } : undefined),
+                      ...(notification.updateRequested === true ? { requested: true } : undefined)
                     })
                   )
                 : Effect.void
@@ -436,11 +464,6 @@ export const runnerRpcLayer = Effect.gen(function* () {
       return yield* call(checkpointFiles(runner.actor, runner.runnerId, lease))
     })
 
-  const approvedCheck = ({ workingDirectory, ...check }: typeof SuggestedVerification.Type) => ({
-    ...check,
-    ...(workingDirectory === undefined ? undefined : { workingDirectory })
-  })
-
   const settled = (clientId: number, workUnitId: string) =>
     Effect.flatMap(authenticated(clientId), settling =>
       Effect.sync(() => void ('held' in settling ? settling.held.delete(workUnitId) : undefined))
@@ -453,7 +476,11 @@ export const runnerRpcLayer = Effect.gen(function* () {
 
         if (runner.claimRefusal !== undefined) return yield* runner.claimRefusal
         const claim = yield* required(runners.claimWorkUnit)
-        const result = yield* call(claim(runner.actor, runner.runnerId, input))
+
+        const result = yield* call(claim(runner.actor, runner.runnerId, input)).pipe(
+          loggedClaim(runner.runnerId, input)
+        )
+
         const work = result.workUnit
 
         if (work !== undefined)
@@ -495,7 +522,10 @@ export const runnerRpcLayer = Effect.gen(function* () {
         const runner = yield* caller(client.id)
         const release = yield* required(runners.releaseWorkUnit)
         yield* call(release(runner.actor, runner.runnerId, input))
-        runner.held.delete(input.workUnitId)
+
+        // The connection may have claimed the Work Unit again since the lease it gives back.
+        if (runner.held.get(input.workUnitId)?.lease.leaseId === input.lease.leaseId)
+          runner.held.delete(input.workUnitId)
       }),
     Signals: ({ runnerReplicaId }, { client }) =>
       Stream.unwrap(Effect.map(caller(client.id), runner => signals(client.id, runner, runnerReplicaId))),
@@ -512,6 +542,13 @@ export const runnerRpcLayer = Effect.gen(function* () {
         const append = yield* required(runners.appendTranscript)
 
         return yield* call(append(runner.actor, runner.runnerId, input), entryRefused)
+      }),
+    ReportSizes: ({ sizes }, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const reportSizes = yield* required(runners.reportSizes)
+
+        return yield* call(reportSizes(runner.actor, runner.runnerId, sizes))
       }),
     CreateCheckpointFile: ({ lease, format, ...file }, { client }) =>
       Effect.gen(function* () {
@@ -579,6 +616,34 @@ export const runnerRpcLayer = Effect.gen(function* () {
 
         return yield* call(forget(runner.actor, runner.runnerId, stepAttemptIds))
       }),
+    CommandRepositories: (request, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const record = yield* required(runners.commandRepositories)
+
+        return yield* call(record(runner.actor, runner.runnerId, request))
+      }),
+    ForgeAccess: (request, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const access = yield* required(runners.forgeAccess)
+
+        return yield* call(access(runner.actor, runner.runnerId, request))
+      }),
+    RepositoryFetchAccess: ({ repoBindingId }, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const access = yield* required(runners.repositoryFetchAccess)
+
+        return yield* call(access(runner.actor, runner.runnerId, repoBindingId))
+      }),
+    CheckpointCleanupAccess: ({ repoBindingId }, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const access = yield* required(runners.checkpointCleanupAccess)
+
+        return yield* call(access(runner.actor, runner.runnerId, repoBindingId))
+      }),
     GitCredential: ({ repoBindingId }, { client }) =>
       Effect.gen(function* () {
         const runner = yield* caller(client.id)
@@ -607,14 +672,12 @@ export const runnerRpcLayer = Effect.gen(function* () {
 
         return yield* call(settledRunStates(runner.actor, runner.runnerId, runIds))
       }),
-    KnownEvidence: ({ lease, trees }, { client }) =>
+    KnownEvidence: ({ lease, trees, targetHead, sameTree }, { client }) =>
       Effect.gen(function* () {
         const runner = yield* caller(client.id)
-        const authorize = yield* required(runners.authorizeVerificationLease)
+        const known = yield* required(runners.knownVerificationEvidence)
 
-        return yield* call(
-          Effect.flatMap(authorize(runner.actor, runner.runnerId, lease), store => store.knownEvidence(lease, trees))
-        )
+        return yield* call(known(runner.actor, runner.runnerId, lease, { trees, targetHead, sameTree }))
       }),
     ResolveChecks: ({ lease, profile }, { client }) =>
       Effect.gen(function* () {
@@ -655,7 +718,7 @@ export const runnerRpcLayer = Effect.gen(function* () {
       )
   })
 
-  const hostStepHandlers = hostStepHandlersFor({ runners, programCaller, journal, call, required })
+  const hostStepHandlers = hostStepHandlersFor({ runners, programCaller, journal, runFilesOf, call, required })
 
   const runHostStep = serveHostSteps<typeof hostSteps, StepCaller, never>(hostSteps, hostStepHandlers)
 
@@ -701,8 +764,7 @@ export const runnerRpcLayer = Effect.gen(function* () {
             ...(unattendedAuto === undefined ? undefined : { unattendedAuto }),
             ...(evidence === undefined ? undefined : { evidence }),
             ...(timeoutMillis === undefined ? undefined : { timeoutMillis }),
-            ...(verification === undefined ? undefined : { verification: approvedCheck(verification) }),
-            ...(humanOnly === true ? { humanOnly: true } : undefined),
+            ...(humanOnly === true || verification !== undefined ? { humanOnly: true } : undefined),
             ...(policy === undefined ? undefined : { questions: policy }),
             ...(to === undefined ? undefined : { to })
           })
@@ -710,10 +772,17 @@ export const runnerRpcLayer = Effect.gen(function* () {
       ),
     StartAgentStep: ({ lease, ...step }, { client }) =>
       journal(client.id, lease, store => store.startAgentStep(lease, step)),
-    StartVerification: ({ lease, checks, ...verification }, { client }) =>
-      journal(client.id, lease, store =>
-        store.startVerification(lease, { ...verification, ...(checks === undefined ? undefined : { checks }) })
-      ),
+    StartVerification: ({ lease, checks, isolated, resourceClass, ...verification }, { client }) => {
+      const askedClass = resourceClass ?? (isolated === true ? 'exclusive' : undefined)
+
+      return journal(client.id, lease, store =>
+        store.startVerification(lease, {
+          ...verification,
+          ...(checks === undefined ? undefined : { checks }),
+          ...(askedClass === undefined ? undefined : { resourceClass: askedClass })
+        })
+      )
+    },
     AwaitEvent: ({ lease, timeoutMillis, filter, since, or, ...wait }, { client }) =>
       journal(client.id, lease, store =>
         Effect.flatMap(currentDate, now => {
@@ -729,14 +798,19 @@ export const runnerRpcLayer = Effect.gen(function* () {
           })
         })
       ),
-    ClaimResource: ({ lease, action, changeRequestId, claims, ...claim }, { client }) =>
+    ClaimResource: ({ lease, action, changeRequestId, claims, offer, hand, ...claim }, { client }) =>
       journal(client.id, lease, store =>
         action === 'let_go'
-          ? store.releaseResource(lease, { ...claim, ...(claims === undefined ? undefined : { claims }) })
+          ? store.releaseResource(lease, {
+              ...claim,
+              ...(claims === undefined ? undefined : { claims }),
+              ...(hand === undefined ? undefined : { hand })
+            })
           : store.claimResource(lease, {
               ...claim,
               takeOver: action === 'take_over',
-              ...(changeRequestId === undefined ? undefined : { changeRequestId })
+              ...(changeRequestId === undefined ? undefined : { changeRequestId }),
+              ...(offer === undefined ? undefined : { offer })
             })
       ),
     AdmitChild: ({ lease, constraints, ...child }, { client }) =>

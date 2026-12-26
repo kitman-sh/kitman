@@ -8,7 +8,7 @@ Kitman uses the [Developer Certificate of Origin](https://developercertificate.o
 
 ## Pull requests and CI
 
-This repository is published from the one we work in, one sync at a time, so pull requests are not merged here. A maintainer applies an accepted pull request with your authorship and sign-off, and closes it with a link to the sync that carries it.
+This is the repository we work in. Open your pull request against `master`; once it is approved and its checks pass, it is merged here, with your authorship and sign-off.
 
 CI does not run on pull requests from forks, because a pull request's code would otherwise run on our runners. A maintainer reads your pull request first, then pushes its branch to this repository to run the checks. Before you open one, run them yourself:
 
@@ -16,6 +16,7 @@ CI does not run on pull requests from forks, because a pull request's code would
 bun install
 bun run lint
 bun run typecheck
+bun scripts/verify-container-closure.ts
 POSTGRES_URL=postgres://kitman:kitman@localhost:5432/kitman bun run test
 ```
 

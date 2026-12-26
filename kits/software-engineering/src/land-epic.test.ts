@@ -3,7 +3,7 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import { describe, expect, it } from 'bun:test'
 import landEpic from './land-epic'
-import shepherd from './shepherd'
+import conductor from './conductor'
 
 const epic = {
   taskId: 'task-epic',
@@ -69,7 +69,7 @@ describe('land-epic', () => {
     expect(run.childLaunches).toEqual([])
   })
 
-  it("opens the epic's ChangeRequest once every sub-task is done, and Shepherd takes it to merge and Release", async () => {
+  it("opens the epic's ChangeRequest once every sub-task is done, and Conductor takes it to merge and Release", async () => {
     const { opened, written, activities } = host()
 
     const run = await Effect.runPromise(
@@ -78,7 +78,7 @@ describe('land-epic', () => {
         input: { taskId: 'task-epic', deliversTo, epic: { ...epic, subTasksDone: true } },
         outputs: { 'sync-default': merged },
         children: {
-          shepherd: {
+          conductor: {
             status: 'merged',
             reason: 'Merged at m1',
             fixRounds: 0,
@@ -99,7 +99,7 @@ describe('land-epic', () => {
     expect(opened.map(request => request.title)).toEqual(['KIT-1 Land the epic'])
     expect(written).toEqual([{ milestone: 'change_request_opened', changeRequestUrl: 'https://forge.test/mr/40' }])
     expect(run.childLaunches).toEqual([
-      { step: 'shepherd', loop: 'shepherd', input: { changeRequestId: 'cr-epic', taskId: 'task-epic' } }
+      { step: 'conductor', loop: 'conductor', input: { changeRequestId: 'cr-epic', taskId: 'task-epic' } }
     ])
   })
 
@@ -121,7 +121,7 @@ describe('land-epic', () => {
 
   it("chains the last sub-task's merge into the epic branch through Land epic to the epic's merge and Release", async () => {
     const subTask = await Effect.runPromise(
-      testLoop(shepherd, {
+      testLoop(conductor, {
         context: {
           releaseTrigger: { trigger: 'merge', layer: 'workspace' },
           team: { id: 'team-1', key: 'KIT', delivery: 'auto' },
@@ -181,7 +181,7 @@ describe('land-epic', () => {
         input: { ...Object(called?.input), deliversTo, epic: { ...epic, subTasksDone: true, own: true } },
         outputs: { 'sync-default': merged },
         children: {
-          shepherd: {
+          conductor: {
             status: 'merged',
             reason: 'Merged at epic-merged',
             fixRounds: 0,

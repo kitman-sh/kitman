@@ -64,7 +64,7 @@ const renamed = (text: string) =>
     .join(releaseTriggerValue)
 
 contract('Project storage to Mission migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect(
       'moves every Project row and link into the Mission tables and columns, keeping their ids, and rolls back',
       () =>

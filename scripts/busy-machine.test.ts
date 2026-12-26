@@ -88,10 +88,6 @@ test('the outline tests pass on a core other processes keep busy', () => {
   }
 }, 120_000)
 
-test('the platform-images tests pass when each git command starts late', () => {
-  expectPasses(['bun', 'test', './scripts/platform-images.test.ts'], bunPassed, 1, withSlow(['git'], 0.6))
-}, 240_000)
-
 test("the agent-backend renewal tests pass when the renewal's processes start late", () => {
   expectPasses(
     vitest(

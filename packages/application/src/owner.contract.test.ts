@@ -162,7 +162,10 @@ contract('Moving between the Workspace and a Team on Postgres', () => {
         if (row === undefined) return yield* Effect.die('no Secret')
 
         return Redacted.value(
-          yield* (yield* SecretKeyring).open(row, secretContext({ workspaceId, teamId: team, name: 'TOKEN' }))
+          yield* (yield* SecretKeyring).open(
+            row,
+            secretContext({ workspaceId, teamId: team, name: 'TOKEN', deployRepoBindingId: null, deployTarget: null })
+          )
         )
       })
     )
@@ -284,8 +287,46 @@ contract('Moving between the Workspace and a Team on Postgres', () => {
       )
 
       expect(yield* refusal({ kind: 'repository', id: hiddenRepository }, null, ada)).toBe('not_found')
-      expect(yield* move({ kind: 'repository', id: hiddenRepository }, null, bob)).toMatchObject({ team: null })
+      expect(yield* refusal({ kind: 'repository', id: hiddenRepository }, null, bob)).toBe('forbidden')
+      expect(
+        yield* move({ kind: 'repository', id: hiddenRepository }, null, { ...bob, workspaceRole: 'admin' })
+      ).toMatchObject({ team: null })
     })
+  )
+
+  it.live(
+    "moves a Deploy Target's Secret for an owner or admin only, beside one of the same name without a target",
+    () =>
+      Effect.gen(function* () {
+        const deployTarget = { repoBindingId: repository, target: 'npm' }
+        const marked = { kind: 'secret' as const, name: 'TOKEN', team: webTeam, deployTarget }
+
+        yield* run(
+          SecretStore.use(store =>
+            store.set({
+              workspaceId,
+              teamId: webTeam,
+              name: 'TOKEN',
+              value: Redacted.make('npm'),
+              actor: ada,
+              deployTarget
+            })
+          )
+        )
+
+        expect(yield* refusal(marked, null, bob)).toBe('forbidden')
+        yield* move(marked, null)
+
+        const listed = yield* run(SecretStore.use(store => store.list({ workspaceId })))
+
+        expect(listed.map(secret => [secret.scope, secret.deployTarget?.target])).toEqual(
+          expect.arrayContaining([
+            ['workspace', undefined],
+            ['workspace', 'npm']
+          ])
+        )
+        yield* run(SecretStore.use(store => store.remove({ workspaceId, name: 'TOKEN', actor: ada, deployTarget })))
+      })
   )
 
   it.live('refuses a Memory about a Task, and a Secret onto a name its new owner already holds', () =>

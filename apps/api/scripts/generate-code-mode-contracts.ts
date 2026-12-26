@@ -381,7 +381,7 @@ function operationContract(
   }
 }
 
-/** `body` with the path parameters the SDK reads from inside its body parameter, as `approveVerification` reads `check.name`. */
+/** `body` with the path parameters the SDK reads from inside its body parameter. */
 function withPathFields(
   body: OpenApiObject | undefined,
   request: SdkRequest,

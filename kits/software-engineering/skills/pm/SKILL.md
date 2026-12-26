@@ -23,7 +23,7 @@ To change an open mission Proposal your brief lists, call `kitman.proposals.revi
 
 A standing order is Memory about the Vision or Mission: the PM reads it on every turn.
 
-- `kitman.memories.create({ input: { visionId, content } })` or `{ missionId, content }`. Kitman accepts it when the person may review Memory about that subject, and otherwise records it as proposed for its reviewers; say which it became.
+- `kitman.memories.create({ input: { visionId, content } })` or `{ missionId, content }`. Kitman accepts it when the person may review Memory about that subject, and otherwise records it as proposed for its reviewers; say which it became. `{ status: 'already_proposed' }` means an open proposal already says the same, so nothing was stored.
 - `kitman.memories.edit({ memoryId, input: { content } })` changes one, and `kitman.memories.deprecate({ memoryId })` retires one that no longer holds.
 
 ## Steer the PM

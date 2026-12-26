@@ -248,6 +248,18 @@ export class LeadTransferNotAllowed extends Schema.TaggedError<LeadTransferNotAl
   }
 }
 
+/** A target date a person's answer moves stays as it is once the date it was asked about, or who may move it, changed. */
+export class TargetDateMoveRefused extends Schema.TaggedError<TargetDateMoveRefused>()('TargetDateMoveRefused', {
+  projectId: Schema.String,
+  cause: Schema.Literals(['target_date_changed', 'not_allowed'])
+}) {
+  override get message() {
+    return this.cause === 'target_date_changed'
+      ? 'the target date changed since the PM asked'
+      : 'the person this PM acts for no longer leads the Mission, nor administers the Workspace'
+  }
+}
+
 export class MissionChanged extends Schema.TaggedError<MissionChanged>()('ProjectChanged', {
   projectId: Schema.String
 }) {

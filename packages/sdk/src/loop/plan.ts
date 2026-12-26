@@ -1,4 +1,4 @@
-import { WorkDomain } from '@kitman/core'
+import { TaskPriorities, WorkDomain } from '@kitman/core'
 import { ticketWaves } from '@kitman/core/plan-waves'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -22,7 +22,9 @@ export const PlanTicket = Schema.Struct({
   /** The kind of change; its Task gets the first Task Type with this Outcome. */
   outcome: Schema.optional(LoopOutcome),
   /** Primary work domain for dynamic model selection. */
-  domain: Schema.optional(WorkDomain)
+  domain: Schema.optional(WorkDomain),
+  /** Its Task's priority; the plan Task's when left out. */
+  priority: Schema.optional(Schema.Literals(TaskPriorities))
 })
 
 export type PlanTicket = typeof PlanTicket.Type

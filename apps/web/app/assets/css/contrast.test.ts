@@ -40,19 +40,21 @@ function contrast(foreground: Oklch, background: Oklch) {
   return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05)
 }
 
-const surfaces = ['canvas', 'surface', 'side']
+const surfaces = ['canvas', 'surface', 'card', 'side']
 
 const statusRoles = ['live', 'attention', 'warning', 'error', 'success', 'stopped']
 
 const textPairs = [
   ...['ink', 'ink-muted', 'ink-faint'].flatMap(ink => surfaces.map(surface => [ink, surface] as const)),
+  ...[...statusRoles, 'link'].flatMap(role => surfaces.map(surface => [role, surface] as const)),
+  ...statusRoles.map(role => [role, `${role}-soft`] as const),
+  ['ink', 'primary-soft'] as const,
+  // What a Question's coral panel holds.
+  ...['ink', 'ink-muted', 'link', 'error'].map(ink => [ink, 'attention-soft'] as const),
   ['on-primary', 'primary'] as const
 ]
 
-const uiPairs = [
-  ...[...statusRoles, 'primary', 'focus'].flatMap(role => surfaces.map(surface => [role, surface] as const)),
-  ...statusRoles.map(role => [role, `${role}-soft`] as const)
-]
+const uiPairs = ['primary', 'focus'].flatMap(role => surfaces.map(surface => [role, surface] as const))
 
 describe.each([
   ['light', tokenSet(':root')],

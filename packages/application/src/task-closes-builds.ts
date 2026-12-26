@@ -17,6 +17,12 @@ export type TaskClosing = {
 
 const closedAs = { completed: 'Done', canceled: 'Canceled' } as const
 
+/** Holds for a ChangeRequest the outer `runs` row opened, or one from its branch. */
+export const changeRequestOfRun = or(
+  eq(changeRequests.createdByActorId, sql`'run:' || ${runs.id}`),
+  and(eq(changeRequests.repoBindingId, runs.repoBindingId), eq(changeRequests.sourceBranch, runs.branch))
+)
+
 /** A stopped Build never completes, so it moves no Task. */
 const noTask = () => Effect.die(new Error('A stopped Build moves no Task'))
 
@@ -62,10 +68,7 @@ export const stopClosedTaskBuildsIn = (tx: Transaction, closing: TaskClosing) =>
             closing.cause?.kind === 'change_request'
               ? or(eq(changeRequests.status, 'merged'), eq(changeRequests.id, closing.cause.changeRequestId))
               : eq(changeRequests.status, 'merged'),
-            or(
-              eq(changeRequests.createdByActorId, sql`'run:' || ${runs.id}`),
-              and(eq(changeRequests.repoBindingId, runs.repoBindingId), eq(changeRequests.sourceBranch, runs.branch))
-            )
+            changeRequestOfRun
           )
         )
     )
