@@ -1,6 +1,7 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { expect } from '@effect/vitest'
 import { runCommand } from '@kitman/agent-runtime/command'
+import { cgroupCpuTime } from '@kitman/agent-runtime/check-stall'
 import { startDockerSecretProxy } from '@kitman/agent-runtime/docker-secret-proxy'
 import { egressControl } from '@kitman/agent-runtime/egress/control'
 import { startEgress } from '@kitman/agent-runtime/egress/egress'
@@ -29,6 +30,7 @@ import { kvmDevice, makeVmHost } from '@kitman/agent-runtime/kvm-host'
 import { parseSecretRefusals, secretRefusalLog, writeSecretRegistry } from '@kitman/agent-runtime/secret-proxy'
 import { defaultRunnerSettings, type PinnedHarnessId, PinnedHarnessIds } from '@kitman/core'
 import * as Config from 'effect/Config'
+import * as Console from 'effect/Console'
 import * as Context from 'effect/Context'
 import * as Duration from 'effect/Duration'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
@@ -67,6 +69,8 @@ const images = {
 
 const systemctl = (...args: readonly string[]) => runCommand('systemctl', ['--user', ...args])
 
+const systemdVersion = Effect.map(systemctl('--version'), said => Number(/^systemd (\d+)/u.exec(said)?.[1]))
+
 const obstacle = await Effect.runPromise(environmentObstacle().pipe(Effect.provide(BunServices.layer)))
 
 /** Why this machine cannot build or save an image, if it cannot. */
@@ -100,11 +104,16 @@ const downloads = Config.String('XDG_CACHE_HOME').pipe(
 
 /**
  * The pinned Engine run as the service `kitman runner engine install` writes, for these tests alone. With `startedBy`,
- * the command it gives for the service's directory starts the Engine.
+ * the command it gives for the service's directory starts the Engine. With `cpus`, the Engine and its VMs run on those
+ * alone.
  */
-const engineService = Effect.fnUntraced(function* (
-  startedBy?: (directory: string) => Effect.Effect<readonly string[], Error, FileSystem.FileSystem>
-) {
+const engineService = Effect.fnUntraced(function* ({
+  startedBy,
+  cpus
+}: {
+  readonly startedBy?: (directory: string) => Effect.Effect<readonly string[], Error, FileSystem.FileSystem>
+  readonly cpus?: string
+} = {}) {
   const fs = yield* FileSystem.FileSystem
 
   const runtime = yield* Config.String('XDG_RUNTIME_DIR')
@@ -134,7 +143,9 @@ const engineService = Effect.fnUntraced(function* (
       yield* fs.writeFileString(
         `${units}/${unit}`,
         engineUnit({ runnerId, files, version: pinnedEngine.version, port }).replace('ExecStart=', prefix =>
-          [prefix, ...starter.map(word => `${word} `)].join('')
+          [...(cpus === undefined ? [] : [`CPUAffinity=${cpus}\n`]), prefix, ...starter.map(word => `${word} `)].join(
+            ''
+          )
         )
       )
       yield* systemctl('daemon-reload')
@@ -464,14 +475,15 @@ const containerWithCurl = `tar -chC / $(ldd /usr/bin/curl | grep -o '/[^ ]*') us
 const engineInOwnNetwork = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
 
-  const { files } = yield* engineService(directory =>
-    Effect.gen(function* () {
-      const script = `${directory}/own-network.sh`
-      yield* fs.writeFileString(script, ownNetworkScript(`${directory}/lookups`))
+  const { files } = yield* engineService({
+    startedBy: directory =>
+      Effect.gen(function* () {
+        const script = `${directory}/own-network.sh`
+        yield* fs.writeFileString(script, ownNetworkScript(`${directory}/lookups`))
 
-      return inOwnNetwork(script)
-    })
-  )
+        return inOwnNetwork(script)
+      })
+  })
 
   const image = `${files.images}/alpine.tar`
   yield* runCommand('docker', ['pull', '--quiet', images.alpine])
@@ -486,6 +498,69 @@ const engineInOwnNetwork = Effect.gen(function* () {
 
 /** For VMs that open no TCP connection. */
 const unusedBinding: EgressBinding = { address: '127.0.0.1:9', token: 'a'.repeat(64), mediated: true }
+
+/** Keeps every processor of a VM with 4 busy, for as long as it runs. */
+const staysBusy = `for i in 1 2 3 4; do
+  (while :; do :; done) </dev/null >/dev/null 2>&1 &
+done`
+
+/** The processor weight a cgroup starts with. */
+const defaultWeight = 100
+
+/** Two busy VMs, each with 4 processors, that share 4 of this machine's, and an Engine of their own. */
+const busyMachines = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
+  // Work on every processor would hold up whatever else this machine runs, such as a Runner.
+  const { files, unit } = yield* engineService({ cpus: '0-3' })
+  const machines = mediatedMachines(files.socket)
+
+  const busy = Effect.gen(function* () {
+    const machine = yield* machines.create(images.alpine, { cpus: 4 })
+    yield* machines.start(machine, unusedBinding)
+    yield* machines.shell(machine, staysBusy)
+
+    return machine
+  })
+
+  const pidOf = (machine: string) => Effect.flatMap(machines.inspect(machine), ({ pid }) => Effect.fromNullishOr(pid))
+
+  /** Of the VM's own cgroup, which a resume replaces. */
+  const weightFile = Effect.fnUntraced(function* (machine: string) {
+    const cgroup = (yield* fs.readFileString(`/proc/${yield* pidOf(machine)}/cgroup`)).trim().replace('0::', '')
+
+    return `/sys/fs/cgroup${cgroup}/cpu.weight`
+  })
+
+  const cpuTime = (machine: string) => Effect.flatMap(pidOf(machine), pid => Effect.fromNullishOr(cgroupCpuTime(pid)))
+
+  const heavy = yield* busy
+  const light = yield* busy
+  const cpuTimes = Effect.all([cpuTime(heavy), cpuTime(light)])
+
+  return {
+    heavy,
+    light,
+    weight: (machine: string) =>
+      Effect.flatMap(weightFile(machine), file => fs.readFileString(file)).pipe(Effect.map(Number)),
+    setWeight: (machine: string, weight: number) =>
+      Effect.flatMap(weightFile(machine), file => fs.writeFileString(file, String(weight))),
+    /** The part of the processor time both VMs used in 5 seconds that went to `heavy`, printed as `when`. */
+    heavyShare: Effect.fnUntraced(function* (when: string) {
+      const [heavyBefore, lightBefore] = yield* cpuTimes
+      yield* Effect.sleep('5 seconds')
+      const [heavyAfter, lightAfter] = yield* cpuTimes
+      const used = { heavy: heavyAfter - heavyBefore, light: lightAfter - lightBefore }
+      const share = used.heavy / (used.heavy + used.light)
+      const percent = (part: number) => `${(part * 100).toFixed(1)}%`
+      yield* Console.log(`Processor shares ${when}: ${percent(share)} and ${percent(1 - share)}`)
+
+      return share
+    }),
+    restart: systemctl('restart', unit),
+    pauseAndResume: (machine: string) =>
+      Effect.andThen(machines.pause(machine), machines.resume(machine, unusedBinding))
+  }
+})
 
 /** Asks the VM's own resolver, its gateway and two public resolvers for `name`, and prints NXDOMAIN for each such answer. */
 const asksEachResolver = (name: string) =>
@@ -760,6 +835,40 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
         expect(whole).toMatchObject({ environment: id, work: { kind: 'program', workUnitId: 'unit-1' } })
         expect(whole).not.toHaveProperty('name')
       }).pipe(Effect.provide(BunServices.layer))
+    )
+
+    it.effect(
+      "shares the processor between two busy Environments by the weights 300 and 100 of their VMs' cgroups, set again after a restart of the Engine and a resume",
+      () =>
+        Effect.gen(function* () {
+          const { heavy, light, heavyShare, pauseAndResume, restart, setWeight, weight } = yield* busyMachines
+          // On a busy machine two equal VMs can be a few percent apart, and three times the weight gives less than 75%.
+          const clearlyMoreThanHalf = 0.55
+
+          expect([yield* weight(heavy), yield* weight(light)]).toEqual([defaultWeight, defaultWeight])
+          yield* heavyShare('at equal weights')
+
+          const weigh = Effect.andThen(setWeight(heavy, 300), setWeight(light, 100))
+          yield* weigh
+          expect(yield* heavyShare('at weights 300 and 100')).toBeGreaterThan(clearlyMoreThanHalf)
+
+          yield* restart
+          const kept = yield* weight(heavy)
+          yield* Console.log(`Weight 300 is ${kept} after a restart of the Engine`)
+
+          // An older systemd leaves the cgroups of a service it starts again as they are.
+          if ((yield* systemdVersion) >= 261) expect(kept).toBe(defaultWeight)
+
+          yield* weigh
+          expect(yield* heavyShare('after a restart, weights set again')).toBeGreaterThan(clearlyMoreThanHalf)
+
+          yield* pauseAndResume(heavy)
+          expect(yield* weight(heavy)).toBe(defaultWeight)
+
+          yield* weigh
+          expect(yield* heavyShare('after a resume, weight set again')).toBeGreaterThan(clearlyMoreThanHalf)
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 180_000 }
     )
 
     it.effect('runs `docker run` inside an Environment', () =>
