@@ -72,6 +72,18 @@ describe('Team atoms', () => {
     })
   )
 
+  it.effect('ask for no Teams before the Workspace is known', () =>
+    Effect.gen(function* () {
+      const { registry, requests } = registryWithApi()
+      const list = teamsAtom('')
+
+      registry.mount(list)
+
+      expect(yield* AtomRegistry.getResult(registry, list, { suspendOnWaiting: true })).toEqual({ items: [] })
+      expect(requests).toEqual([])
+    })
+  )
+
   it.effect("read the Teams page's list again when a Task changes", () =>
     Effect.gen(function* () {
       const { registry, requests } = registryWithApi()

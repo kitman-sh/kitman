@@ -114,7 +114,8 @@ const setAssignee = (assigneeId: string | undefined) => {
   emit('change', props.task, assigneeId === undefined ? { kind: 'assignee' } : { kind: 'assignee', assigneeId })
 }
 
-const menuUi = { base: 'px-1.5', trailing: 'hidden', content: 'min-w-48' }
+// `pe` too: the hidden arrow would keep its room.
+const menuUi = { base: 'px-1.5 pe-1.5', trailing: 'hidden', content: 'min-w-48' }
 </script>
 
 <template>

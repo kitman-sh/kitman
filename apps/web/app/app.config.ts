@@ -124,7 +124,8 @@ export default defineAppConfig({
     alert: {
       slots: {
         root: 'rounded-xl',
-        title: 'font-display text-lead'
+        title: 'font-display text-lead',
+        description: 'opacity-100'
       },
       compoundVariants: [{ variant: 'subtle', class: { root: 'ring-0' } }]
     },

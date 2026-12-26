@@ -16,10 +16,13 @@ You need the site only to host the pages of kitman.sh yourself. Its links, sitem
 | --------------------------------- | ----- | ------------------------- |
 | `NUXT_APP_BASE_URL`               | `web` | `/app/`                   |
 | `NUXT_PUBLIC_KITMAN_API_BASE_URL` | `web` | `https://api.example.com` |
+| `NUXT_KITMAN_API_SERVER_URL`      | `web` | `http://api:3000`         |
 | `KITMAN_WEB_URL`                  | `api` | `https://example.com/app` |
 | `BETTER_AUTH_URL`                 | `api` | `https://api.example.com` |
 | `CORS_ORIGINS`                    | `api` | `https://example.com`     |
 | `KITMAN_AUTH_COOKIE_DOMAIN`       | `api` | `example.com`             |
+
+`NUXT_KITMAN_API_SERVER_URL` is how the `web` container itself reaches the API, to see who is signed in. Leave it out if the container can use the public address; if it can reach neither, the app answers 503.
 
 The site has no settings. When `KITMAN_WEB_URL` changes, change the callback addresses at GitHub and GitLab too, as [Sign-in and one-click forges](forge-apps.md) says.
 

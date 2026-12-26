@@ -2,12 +2,14 @@ import { Atom } from '@effect/atom-vue'
 import type {
   MilestoneMapping,
   TeamCreate,
+  TeamList,
   TeamUpdate,
   TriageRuleDraft,
   WorkflowStateAdd,
   WorkflowStateOrder,
   WorkflowStateUpdate
 } from '@kitman-sh/sdk/effect'
+import * as Effect from 'effect/Effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
 import { withApi, kitmanRuntime } from './kitman-atoms'
 import { taskKeys } from './task-atoms'
@@ -19,8 +21,11 @@ export const teamKeys = {
   triageRules: (teamId: string) => `triage-rules:${teamId}`
 }
 
+/** The Workspace's Teams; none for an empty id. */
 export const teamsAtom = Atom.family((workspaceId: string) =>
-  kitmanRuntime.atom(withApi(api => api.listTeams(workspaceId))).pipe(Atom.withReactivity([teamKeys.list(workspaceId)]))
+  kitmanRuntime
+    .atom(workspaceId === '' ? Effect.succeed<TeamList>({ items: [] }) : withApi(api => api.listTeams(workspaceId)))
+    .pipe(Atom.withReactivity([teamKeys.list(workspaceId)]))
 )
 
 /** The Teams page's list, read again when a Task changes so its open Task counts stay current. */
