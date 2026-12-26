@@ -53,7 +53,7 @@ description: Short guides first, then every detail.
 - [Scope a Task](/docs/scope-tasks): How to scope a Task, so an agent can build it in one session and a review of it ends.
 - [Handing Work to Agents](/docs/handing-work-to-agents): Ready for agents, each Task Type's default Loop, the Research Loop and what to do with a Start item in the Inbox.
 - [Triage](/docs/triage): How work reaches a Team's Triage, the actions on it, triage duty and Triage Rules.
-- [Inbox](/docs/inbox): What arrives in your Inbox, acting on it in place, the review queue, commenting on a diff and the My Teams view.
+- [Inbox guide](/docs/inbox): What arrives in your Inbox, acting on it in place, the review queue, commenting on a diff and the My Teams view.
 - [Missions and Saved Views](/docs/missions-and-views): Plan cross-Team work in Missions with Milestones, and save the ways you look at Tasks.
 - [Release Flows](/docs/release-flows): Common release flows built from Kitman's pieces, as settings and as Kit code, and how to compose your own.
 - [Loop Operations Guide](/docs/loop-operations): Agent guide for Loop catalog, Run inspection, and forking a Loop.

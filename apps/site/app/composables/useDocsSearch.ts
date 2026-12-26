@@ -8,6 +8,9 @@ export type DocsHit = {
   readonly text: string
 }
 
+/** A hit in the SDK's type declarations, off the site. Someone reading the docs wants a guide before one of those. */
+const leaves = ({ to }: DocsHit) => !to.startsWith('/')
+
 /** The same search as `kitman docs search`, loaded when someone first looks for something. */
 const search = async (query: string, limit: number): Promise<readonly DocsHit[]> => {
   if (query.trim() === '') return []
@@ -23,6 +26,7 @@ const search = async (query: string, limit: number): Promise<readonly DocsHit[]>
 
       return [{ title: heading ?? guide, part, to, text: excerpt }]
     })
+    .toSorted((left, right) => Number(leaves(left)) - Number(leaves(right)))
     .slice(0, limit)
 }
 
@@ -78,7 +82,7 @@ export function useDocsSearch(limit: number) {
     /** Opens the hit, or else the chosen one. False when there is none. */
     go: async (hit = hits.value[chosen.value]) => {
       if (hit === undefined) return false
-      await navigateTo(hit.to, { external: !hit.to.startsWith('/') })
+      await navigateTo(hit.to, { external: leaves(hit) })
 
       return true
     }

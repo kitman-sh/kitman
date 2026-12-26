@@ -130,6 +130,7 @@ b {
   }
 
   button {
+    display: grid;
     padding-inline: 10px;
   }
 }

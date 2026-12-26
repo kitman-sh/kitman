@@ -38,4 +38,9 @@ table {
 :deep(td:first-child code) {
   white-space: nowrap;
 }
+
+/* A column is never squeezed below its longest name: the table scrolls instead. */
+:deep(td code) {
+  overflow-wrap: break-word;
+}
 </style>
