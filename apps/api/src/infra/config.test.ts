@@ -64,9 +64,12 @@ describe('AppConfig', () => {
         )
 
         const examples = names.flatMap(name =>
-          [...written.join('\n').matchAll(new RegExp(`^\\s*${name}(?:=|: )([^$\\s].*)$`, 'gmu'))].map(
-            ([, value = '']) => ({ name, value })
-          )
+          // Written as it is, or as what Compose takes when the variable isn't set: `${NAME:-value}`.
+          [
+            ...written
+              .join('\n')
+              .matchAll(new RegExp(`^\\s*${name}(?:=|: )(?:\\$\\{${name}:-)?([^$\\s}]+)\\}?$`, 'gmu'))
+          ].map(([, value = '']) => ({ name, value }))
         )
 
         const elsewhere = {

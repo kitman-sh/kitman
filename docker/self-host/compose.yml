@@ -35,6 +35,8 @@ services:
         keep BETTER_AUTH_SECRET "$$(random)"
         keep KITMAN_CREDENTIAL_ENCRYPTION_KEY "$$(random)"
         keep KITMAN_SECRET_KEYRING "main:$$(random)"
+        # Without it, anyone who reaches the API reads its metrics.
+        keep KITMAN_METRICS_TOKEN "$$(random)"
         keep POSTGRES_PASSWORD "$$(random | tr -d '+/=')"
         keep POSTGRES_URL "postgres://kitman:$$(cat POSTGRES_PASSWORD)@postgres:5432/kitman"
         chown 1000:1000 ./* /data/files
