@@ -1,3 +1,4 @@
+import { decodeJsonString } from '@kitman/core/json'
 import { jsonSchema } from '@kitman/core/schema'
 import { currentDate } from '@kitman/core/time'
 import type { JsonValue } from '@kitman/core/runtime-type'
@@ -9,7 +10,7 @@ import { createId, DisplayName, ImageUrl, KitmanAgentCapabilities, TimeZone } fr
 import * as dbSchema from '@kitman/db'
 import { drizzleAdapter } from '@better-auth/drizzle-adapter/relations-v2'
 import { APIError, createAuthMiddleware, getSessionFromCtx, isAPIError } from 'better-auth/api'
-import { symmetricEncrypt } from 'better-auth/crypto'
+import { symmetricDecrypt, symmetricEncrypt } from 'better-auth/crypto'
 import { betterAuth } from 'better-auth/minimal'
 import { jwt, openAPI, organization } from 'better-auth/plugins'
 import { drizzle } from 'drizzle-orm/node-postgres'
@@ -613,6 +614,44 @@ function encryptStoredOAuthTokens(db: BetterAuthDb, auth: ReturnType<typeof crea
   })
 }
 
+/**
+ * Deletes the signing keys another secret encrypted. Better Auth signs with the newest key and fails on one it cannot
+ * open, so after `BETTER_AUTH_SECRET` changed no live token could be issued; without one it makes a new key.
+ */
+function dropUnreadableSigningKeys(db: BetterAuthDb, auth: ReturnType<typeof createAuth>) {
+  return Effect.gen(function* () {
+    const { secretConfig } = yield* Effect.promise(() => auth.$context)
+
+    const keys = yield* Effect.tryPromise({
+      try: () => db.select({ id: dbSchema.jwkss.id, privateKey: dbSchema.jwkss.privateKey }).from(dbSchema.jwkss),
+      catch: toApiError
+    })
+
+    const unreadable = yield* Effect.filter(keys, ({ privateKey }) =>
+      decodeJsonString(privateKey).pipe(
+        Effect.flatMap(data =>
+          Effect.tryPromise(() => symmetricDecrypt({ key: secretConfig, data: RuntimeType.isString(data) ? data : '' }))
+        ),
+        Effect.as(false),
+        Effect.orElseSucceed(() => true)
+      )
+    )
+
+    if (unreadable.length === 0) return
+
+    yield* Effect.tryPromise({
+      try: () =>
+        db.delete(dbSchema.jwkss).where(
+          inArray(
+            dbSchema.jwkss.id,
+            unreadable.map(key => key.id)
+          )
+        ),
+      catch: toApiError
+    })
+  })
+}
+
 function trustedOriginsForConfig(config: CreateAuthConfig) {
   const origins = new Set<string>()
 
@@ -689,6 +728,7 @@ const BetterAuthServiceLive = Layer.effect(
     })
 
     yield* encryptStoredOAuthTokens(db, auth)
+    yield* dropUnreadableSigningKeys(db, auth)
 
     return { auth }
   })

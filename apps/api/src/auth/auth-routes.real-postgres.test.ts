@@ -267,6 +267,7 @@ contract("Better Auth's routes over HTTP", () => {
         yield* statuses(ada, [
           ['POST', '/organization/create'],
           ['POST', '/organization/create/'],
+          ['POST', '/organization/update'],
           ['POST', '//organization/create'],
           ['POST', '/organization//create'],
           ['POST', '/organization%2Fcreate'],
