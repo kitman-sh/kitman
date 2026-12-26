@@ -1,0 +1,168 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import { beforeAll, describe, expect, test } from 'vitest'
+import { parseGuide } from '../server/docs/parse-guide'
+import { docsGroupOf, docsOrder, type DocsPage, ways } from '../shared/docs'
+import { appPages, site } from '../shared/site'
+import { sitePages } from '../site-pages'
+
+type Nodes = DocsPage['body']
+
+type Element = Extract<Nodes[number], readonly [string, ...unknown[]]>
+
+const elementsOf = (nodes: Nodes): readonly Element[] =>
+  nodes.flatMap(node => (Array.isArray(node) && node[0] !== null ? [node] : []))
+
+const childrenOf = ([, , ...children]: Element): Nodes => children
+
+const everyElement = (nodes: Nodes): readonly Element[] =>
+  elementsOf(nodes).flatMap(element => [element, ...everyElement(childrenOf(element))])
+
+/** The words under these, without the code, where `::` is C++ or Rust. */
+const wordsOf = (nodes: Nodes): readonly string[] =>
+  nodes.flatMap(node => {
+    if (!Array.isArray(node)) return [node]
+
+    return node[0] === null || node[0] === 'code' || node[0] === 'pre' ? [] : wordsOf(childrenOf(node))
+  })
+
+const filesIn = (folder: URL, ending: string) =>
+  readdirSync(folder, { recursive: true, encoding: 'utf8' }).flatMap(file =>
+    file.endsWith(ending) ? [{ file, text: readFileSync(new URL(file, folder), 'utf8') }] : []
+  )
+
+const guideFiles = filesIn(new URL('../../web/content/docs/', import.meta.url), '.md')
+
+const guidePath = (file: string) => file.replace(/\.md$/u, '').replace(/(?:^|\/)index$/u, '')
+
+const guides = new Map<string, { readonly markdown: string; readonly page: DocsPage }>()
+
+beforeAll(async () => {
+  for (const { file, text } of guideFiles)
+    guides.set(guidePath(file), { markdown: text, page: await parseGuide(guidePath(file), text, file) })
+})
+
+/** What is wrong with each guide, by its path. */
+const problems = (find: (guide: { readonly markdown: string; readonly page: DocsPage }) => readonly string[]) =>
+  [...guides].flatMap(([path, guide]) => find(guide).map(problem => `${path}: ${problem}`))
+
+describe('the guides', () => {
+  test('are each in docs-groups.ts, or a page under one that is and links it', () => {
+    const lost = [...guides.keys()].filter(path => path !== '' && docsGroupOf(path) === undefined)
+
+    const unlinked = [...guides.keys()].filter(path => {
+      const parent = docsOrder.find(page => path.startsWith(`${page.path}/`))
+
+      return parent !== undefined && !docsOrder.some(page => page.path === path)
+        ? guides.get(parent.path)?.markdown.includes(`](/docs/${path})`) !== true
+        : false
+    })
+
+    expect(lost).toEqual([])
+    expect(unlinked).toEqual([])
+  })
+
+  test('are there for every page docs-groups.ts names, once', () => {
+    const paths = docsOrder.map(page => page.path)
+
+    expect(paths.filter(path => !guides.has(path))).toEqual([])
+    expect(new Set(paths).size).toBe(paths.length)
+  })
+
+  test('have a title and a description', () => {
+    expect(
+      problems(({ page }) => [
+        ...(page.title === '' ? ['no title'] : []),
+        ...(page.description === '' ? ['no description'] : [])
+      ])
+    ).toEqual([])
+  })
+
+  test('parse whole: a block that is not closed takes the rest of its page with it', () => {
+    const headingsIn = (markdown: string) =>
+      markdown.replaceAll(/^(`{3,})[\s\S]*?^\1$/gmu, '').match(/^## .+$/gmu)?.length ?? 0
+
+    expect(
+      problems(({ markdown, page }) => {
+        const atTop = elementsOf(page.body).filter(([tag]) => tag === 'h2').length
+
+        return [
+          ...(atTop === headingsIn(markdown) ? [] : [`${headingsIn(markdown)} headings, ${atTop} at the top level`]),
+          ...wordsOf(page.body).flatMap(words => (words.includes('::') ? [`"::" is left in "${words}"`] : []))
+        ]
+      })
+    ).toEqual([])
+  })
+
+  test('show every way in each block of ways', () => {
+    const all = ways.map(({ id }) => id).join()
+
+    expect(
+      problems(({ page }) =>
+        everyElement(page.body).flatMap(element => {
+          if (element[0] !== 'ways') return []
+
+          const shown = elementsOf(childrenOf(element))
+            .map(([, attributes]) => attributes.name)
+            .join()
+
+          return shown === all ? [] : [`a block of ways has ${shown}`]
+        })
+      )
+    ).toEqual([])
+  })
+})
+
+describe('links', () => {
+  /** Why a link leads nowhere, if it does. */
+  const broken = (link: string) => {
+    const [address = '', anchor] = link.replace(site.url, '').split('#')
+    const path = address.replace(/(?<=.)\/$/u, '') || '/'
+
+    if (path === site.app || path.startsWith(`${site.app}/`)) return []
+
+    // The site sends the app's own pages on to the app.
+    if (appPages.some(page => path === `/${page}` || path.startsWith(`/${page}/`))) return []
+
+    if (/^\/llms(?:-full)?\.txt$/u.test(path)) return []
+    const guide = path === '/docs' ? guides.get('') : guides.get(path.replace(/^\/docs\//u, ''))
+
+    if (path.startsWith('/docs') && guide !== undefined) {
+      const ids = everyElement(guide.page.body).map(([, attributes]) => attributes.id)
+
+      return anchor === undefined || ids.includes(anchor) ? [] : [`${link} has no such heading`]
+    }
+
+    return sitePages.includes(path) ? [] : [`${link} leads nowhere`]
+  }
+
+  const inside = (link: string) => /^\/(?!\/)/u.test(link) || link === site.url || link.startsWith(`${site.url}/`)
+
+  test('in the guides lead somewhere, anchors included', () => {
+    expect(
+      problems(({ page }) =>
+        everyElement(page.body).flatMap(([tag, { href }]) => {
+          if (tag !== 'a') return []
+          const link = String(href)
+
+          // A link to a heading of its own page.
+          if (link.startsWith('#')) return broken(`/docs${page.path === '' ? '' : `/${page.path}`}${link}`)
+
+          return inside(link) ? broken(link) : []
+        })
+      )
+    ).toEqual([])
+  })
+
+  test('in the pages lead somewhere, anchors included', () => {
+    const wrong = [new URL('../app/', import.meta.url), new URL('../shared/', import.meta.url)]
+      .flatMap(folder => [...filesIn(folder, '.vue'), ...filesIn(folder, '.ts')])
+      .flatMap(({ file, text }) =>
+        [...text.matchAll(/\b(?:to|href)(?:=|: )["'](\/[^"'$]*)["']/gu)].flatMap(([, link = '']) =>
+          // Files of the site itself, such as a download, are not pages.
+          /\.[a-z0-9]+$/u.test(link) ? [] : broken(link).map(problem => `${file}: ${problem}`)
+        )
+      )
+
+    expect(wrong).toEqual([])
+  })
+})

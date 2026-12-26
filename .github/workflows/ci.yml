@@ -61,6 +61,7 @@ jobs:
       - run: bun run lint
       - run: bun run typecheck
       - run: bun --filter @kitman/web build
+      - run: bun --filter @kitman/site build
       - run: bun run check:web-bundle-size
       - run: bun run test
       - run: bun scripts/code-mode-smoke.ts

@@ -2,7 +2,8 @@
 import { site } from '#shared/site'
 import { wayScript } from '~/composables/useWay'
 
-useHead({ script: [{ key: 'way', innerHTML: wayScript }] })
+// Only in the page's file, whose policy names it. Coming from another page, there is nothing to run ahead of.
+if (import.meta.server) useHead({ script: [{ key: 'way', innerHTML: wayScript }] })
 
 const search = useTemplateRef('search')
 
@@ -27,7 +28,7 @@ const front = computed(() => route.path.replace(/\/$/u, '') === '/docs')
     <header class="bar">
       <NuxtLink to="/" class="home" aria-label="Kitman home"><KitmanWordmark :height="27" /></NuxtLink>
       <NuxtLink to="/docs" class="docs">Docs</NuxtLink>
-      <button type="button" class="find" @click="search?.open()">
+      <button type="button" class="find" aria-label="Search the docs" @click="search?.open()">
         <SiteIcon name="search" /><span>Search</span><kbd>⌘K</kbd>
       </button>
       <nav aria-label="Main" class="wide">

@@ -69,5 +69,15 @@ services:
     depends_on:
       - api
 
+  # The public site, as it is released: `docker compose --profile site up site`.
+  site:
+    profiles: [site]
+    build:
+      context: .
+      dockerfile: apps/site/Dockerfile
+      target: runtime
+    ports:
+      - "3020:3000"
+
 volumes:
   kitman-postgres:
