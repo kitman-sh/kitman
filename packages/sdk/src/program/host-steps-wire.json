@@ -349,6 +349,71 @@
       "definitions": {}
     }
   },
+  "pageSections": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "object",
+            "properties": {
+              "runFile": {
+                "type": "string"
+              }
+            },
+            "required": ["runFile"],
+            "additionalProperties": true
+          }
+        },
+        "required": ["file"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "page": {
+                "type": "boolean",
+                "enum": [true]
+              },
+              "ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "changed": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": ["page", "ids", "changed"],
+            "additionalProperties": true
+          },
+          {
+            "type": "object",
+            "properties": {
+              "page": {
+                "type": "boolean",
+                "enum": [false]
+              }
+            },
+            "required": ["page"],
+            "additionalProperties": true
+          }
+        ]
+      },
+      "definitions": {}
+    }
+  },
   "note": {
     "request": {
       "dialect": "draft-2020-12",

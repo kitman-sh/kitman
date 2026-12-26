@@ -718,7 +718,7 @@ export const runnerRpcLayer = Effect.gen(function* () {
       )
   })
 
-  const hostStepHandlers = hostStepHandlersFor({ runners, programCaller, journal, call, required })
+  const hostStepHandlers = hostStepHandlersFor({ runners, programCaller, journal, runFilesOf, call, required })
 
   const runHostStep = serveHostSteps<typeof hostSteps, StepCaller, never>(hostSteps, hostStepHandlers)
 
