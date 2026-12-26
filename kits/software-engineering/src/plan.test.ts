@@ -2575,10 +2575,10 @@ describe('plan', () => {
           outputs: {
             ...planned,
             'drafted/plan': drafted([ticket('api')]),
-            'drafted/plan-review': { concerns: [{ ticket: 'api', concern: 'Couriers cannot fetch the VAPID key' }] },
+            'drafted/plan-review': { concerns: [{ ticket: 'api', concern: 'Visitors cannot fetch the VAPID key' }] },
             'drafted/plan-review:revise': { ...drafted([ticket('api')]), declined: [] },
             'drafted/plan-review:recheck': {
-              concerns: [{ ticket: 'api', concern: 'Couriers cannot fetch the VAPID key' }]
+              concerns: [{ ticket: 'api', concern: 'Visitors cannot fetch the VAPID key' }]
             }
           },
           children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },

@@ -35,7 +35,7 @@ describe('Waiting for the machine to answer', () => {
     agentIdentityId: 'agent-1',
     ownership: { kind: 'personal', ownerUserId: 'user-1', teamAccess: 'all' },
     teamGrantIds: [],
-    name: 'mk-desktop',
+    name: 'build-box',
     status: 'active',
     state: { kind: 'online' },
     credentialStatus: 'active',
