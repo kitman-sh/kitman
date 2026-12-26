@@ -44,6 +44,7 @@ export const runnerSettingLabels: Record<RunnerSettingName, string> = {
   failedWorkspaceRetentionHours: 'Failed workspace retention (hours)',
   memoryGib: 'Memory in GiB',
   cpuCores: 'Processor cores',
+  previousHarnesses: 'Harnesses at their previous version',
   disabledHarnesses: 'Disabled harnesses',
   disabledModels: 'Disabled models'
 }
@@ -172,7 +173,8 @@ export function runnerSettingsUpdate(settings: RunnerSettings, form: RunnerSetti
     failedWorkspaceRetentionHours:
       nonNegativeWholeNumberFromText(form.failedWorkspaceRetentionHours) ?? settings.failedWorkspaceRetentionHours,
     memoryGib: settings.memoryGib,
-    cpuCores: settings.cpuCores
+    cpuCores: settings.cpuCores,
+    previousHarnesses: settings.previousHarnesses
   }
 
   const update: RunnerSettingsDraft = {}

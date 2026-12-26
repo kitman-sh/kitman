@@ -118,7 +118,8 @@ const defaultSettings: Omit<RunnerSettings, 'failedWorkspaceRetentionHours'> = {
   checkDockerImage: null,
   checkRegistryImage: null,
   memoryGib: 'auto',
-  cpuCores: 'auto'
+  cpuCores: 'auto',
+  previousHarnesses: []
 }
 
 /** Kitman answering the Runner's heartbeat with these settings. */

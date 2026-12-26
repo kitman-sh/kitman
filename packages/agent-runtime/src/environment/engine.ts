@@ -55,6 +55,12 @@ export type EnvironmentWork =
       readonly repoBindingId?: string
     }
 
+/**
+ * A directory of this machine that an Environment reads at `target`. Nothing in it can change it, not even root. The
+ * pinned Engine starts no VM with more than 7.
+ */
+export type EnvironmentMount = { readonly source: string; readonly target: EnvironmentPath }
+
 export type EnvironmentSpec = {
   /** The Runner whose Environment it is. */
   readonly runnerId: string
@@ -63,6 +69,9 @@ export type EnvironmentSpec = {
   readonly image: EnvironmentImage
   readonly cpus: number
   readonly memory: GiB
+  readonly mounts?: readonly EnvironmentMount[]
+  /** Added to the image's environment, for every command. */
+  readonly env?: Readonly<Record<string, string>>
 }
 
 /** `stopped` is an Environment whose VM ended without being asked to. */
@@ -73,6 +82,8 @@ export type Environment = {
   readonly runnerId: string
   readonly work: EnvironmentWork
   readonly state: EnvironmentState
+  /** Left out when it has none. */
+  readonly mounts?: readonly EnvironmentMount[]
 }
 
 /** The labels an Environment must all have; an absent one matches any. */
@@ -90,7 +101,7 @@ export type CommandSpec = {
   readonly name?: string
   /** The image's working directory by default. */
   readonly cwd?: string
-  /** Added to the image's environment. */
+  /** Added to the image's environment, over the Environment's own. */
   readonly env?: Readonly<Record<string, string>>
 }
 

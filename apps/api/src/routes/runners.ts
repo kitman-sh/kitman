@@ -836,7 +836,8 @@ export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
           return yield* service.heartbeat(actor, params.runnerId, body, {
             protocolOutdated: outdatedClientProtocol(sent) !== undefined,
             beforeVm: !sandboxes.includes('vm'),
-            beforeRoom: !settings.includes('memoryGib')
+            beforeRoom: !settings.includes('memoryGib'),
+            beforePreviousHarnesses: !settings.includes('previousHarnesses')
           })
         })
       )

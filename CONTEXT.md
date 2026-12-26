@@ -999,7 +999,8 @@ or leaving ends its leases there ([ADR-0095](docs/adr/0095-let-owners-attach-the
 
 Kitman keeps a Runner's settings: its IO concurrency, compute concurrency (how
 much work of each [Resource Class](#resource-class) runs at once), sandbox, a sandbox for checks alone, Docker image, check
-hosts, check images, and optional Harness or model opt-outs (`disabledHarnesses`,
+hosts, check images, the Harnesses its Environments get at their previous pinned
+version (`previousHarnesses`), and optional Harness or model opt-outs (`disabledHarnesses`,
 `disabledModels`). Its owner or a Workspace admin changes them, each change
 recorded, and the Runner applies them as it runs. Running agents on the host also
 takes its machine's own consent, `KITMAN_RUNNER_ALLOW_FULL_ACCESS=1`, which
