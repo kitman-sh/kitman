@@ -420,7 +420,8 @@ still serves the repository, and offers such a deploy to no other claim. It runs
 and CPU pressure does not hold it back; memory pressure, a low disk and an update do. A target, and a Runner across its
 replicas, runs one such deploy at a time. One whose Run was stopped, or whose Runner was lost, holds both until 30 seconds after its
 lease ended, since it may still be running, except against the slot that ran it. An older Runner without the capability is
-offered none, and the Run says so while it waits. A named Runner that is later removed, or no longer serves the
+offered none, and the Run says so while it waits. The Runner must report `deployFromRelease` too: it runs the script of a
+released tag, whose commit Kitman recorded and the Runner checks, where an older one would run the base branch's. A named Runner that is later removed, or no longer serves the
 repository, stays named but is offered none; with no other online, the deploy waits, and says so, until a Workspace owner
 or admin names another.
 
@@ -778,7 +779,15 @@ selects (claude, codex, pi or opencode) in a herdr-core terminal with auto permi
 its Output with `submit_output`; the Runner never reads a result from terminal output. Where that variable is set,
 `kitman mcp run` serves the StepAttempt tools alone (`step_brief`, `submit_output`, `session_update`, `ask`,
 `skills`, `search_run_files`, `test_failures`, `check_output`, `run_file`, `attach_file`) and never reads the auth store, so a Step reaches Kitman only with its own credential and has no Code
-Mode.
+Mode of Kitman's.
+
+OpenCode offers these tools through its own Code Mode, so its session records one `execute` call and nothing of what
+the script in it calls until it ends. While that call runs, the Runner's heartbeat says whether the Step waits on a
+Question, and two park checks in a row that find one open park the Step, however the script made the call. Once the call
+ends, the Transcript shows the Kitman calls OpenCode listed for it; a killed script leaves no list, so only its
+`execute` call shows. OpenCode's experimental `full_codemode` ends that call while the script runs on in the background,
+which would hide that the Step waits, so the Runner adds `-full_codemode` to `OPENCODE_FLAGS` for each Step. That wins
+over the operator's config and variable, and keeps their other flags.
 
 Before starting the Harness, the Runner checks that Kitman MCP answers with the brief; if it cannot, the
 StepAttempt fails before any work starts.

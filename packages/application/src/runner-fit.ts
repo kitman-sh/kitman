@@ -373,7 +373,8 @@ const verificationCapabilities = (verification: VerificationNeeds): readonly Run
     ['command', command],
     ['profile', profile || command || deploy || measure],
     ['isolate', verification.resourceClass === 'exclusive' && verification.namedDeploy === null],
-    ['deployBesideSlots', verification.namedDeploy !== null]
+    ['deployBesideSlots', verification.namedDeploy !== null],
+    ['deployFromRelease', verification.namedDeploy !== null]
   ]
 
   return needed.flatMap(([capability, needs]) => (needs ? [capability] : []))

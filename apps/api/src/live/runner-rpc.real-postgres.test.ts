@@ -58,6 +58,7 @@ import {
   networkHosts,
   policyBlocks,
   questions,
+  releases,
   repoBindings,
   resourceClaims,
   runFiles as runFileRows,
@@ -3230,6 +3231,89 @@ contract('Runner RPC group against Postgres', () => {
           const mine = yield* heldStep('forge-unconnected', 'write', false)
 
           expect(yield* mine.as(mine.rpc.ForgeAccess({ lease: mine.lease, purpose: 'push' }))).toBeUndefined()
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'gives a deploy to a target that names Runners its released tags, on a Runner that deploys from them',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* claimedRun(`${id}-released-deploy`, true)
+          const { workspaceId, runnerId, replicaId } = mine.runner
+          const released = { tag: 'v1.0.0', revision: 'c'.repeat(40) }
+
+          const change = <E>(write: (db: Db['Service']) => Effect.Effect<unknown, E>) =>
+            inRuntime(Effect.flatMap(Db, write))
+
+          const reporting = (deployFromRelease: boolean) =>
+            change(db =>
+              db
+                .update(runners)
+                .set({
+                  capabilitiesJson: { ...capabilities, deploy: true, deployBesideSlots: true, deployFromRelease }
+                })
+                .where(eq(runners.id, runnerId))
+            )
+
+          const claim = (idempotencyKey: string) =>
+            mine.as(
+              mine.rpc.Claim({
+                runnerReplicaId: replicaId,
+                capacitySlot: 'deploy-1',
+                pool: 'io',
+                deployOnly: true,
+                idempotencyKey: `${runnerId}-${idempotencyKey}`,
+                leaseDurationSeconds: 600
+              })
+            )
+
+          yield* inRuntime(
+            Effect.flatMap(ProgramRunStore, store =>
+              store.startVerification(mine.lease, {
+                step: 'deploy',
+                deferredName: 'deploy/deploy',
+                revision: 'head-1',
+                checks: ['e2e']
+              })
+            )
+          )
+          yield* change(db =>
+            Effect.gen(function* () {
+              const now = toDate(wallClockMillis())
+
+              const [binding] = yield* db
+                .update(repoBindings)
+                .set({ deployTargetRunnersJson: { production: [runnerId] } })
+                .where(eq(repoBindings.workspaceId, workspaceId))
+                .returning()
+
+              yield* db.insert(releases).values({
+                id: `${workspaceId}-release`,
+                workspaceId,
+                repoBindingId: binding?.id ?? '',
+                ...released,
+                version: '1.0.0',
+                prerelease: false,
+                source: 'forge',
+                publishedAt: now,
+                createdAt: now,
+                updatedAt: now
+              })
+              yield* db
+                .update(runVerifications)
+                .set({ deployJson: { tag: released.tag } })
+                .where(eq(runVerifications.runId, mine.run.id))
+            })
+          )
+
+          yield* reporting(false)
+          expect((yield* claim('older')).workUnit).toBeUndefined()
+
+          yield* reporting(true)
+          expect((yield* claim('newer')).workUnit).toMatchObject({
+            deploy: { tag: released.tag, released: { deployed: released, script: released } }
+          })
         }).pipe(Effect.scoped),
       30_000
     )

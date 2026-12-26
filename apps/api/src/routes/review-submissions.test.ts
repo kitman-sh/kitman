@@ -418,7 +418,12 @@ describe('Submitting a review', () => {
         const result = yield* submit({
           recipient: {
             kind: 'settled',
-            writer: { ...writer, teamId: 'team-1', input: { words: 'Show given-up deliveries', land: false } }
+            writer: {
+              ...writer,
+              teamId: 'team-1',
+              input: { words: 'Show given-up deliveries', land: false },
+              inputNotTheirs: true
+            }
           }
         })
 
@@ -429,6 +434,7 @@ describe('Submitting a review', () => {
             loop: 'build',
             teamId: 'team-1',
             input: { words: 'Show given-up deliveries', land: false, changeRequestId: 'cr-1' },
+            inputNotTheirs: true,
             context: { repoBindingId: 'repo-2' },
             review: 'review-1'
           })

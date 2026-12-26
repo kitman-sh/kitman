@@ -43,6 +43,8 @@ export type DeployFacts = {
   readonly tag: string
   /** Left out, the revision of the Release of `tag` Kitman recorded, if any. */
   readonly revision?: string | undefined
+  /** The released tag that supplied the deploy script, on a target that names Runners. */
+  readonly scriptTag?: string | undefined
   readonly status: DeployStatus
   readonly detail?: string | undefined
   readonly runId?: string | undefined
@@ -141,6 +143,7 @@ export const recordDeployIn = (tx: Transaction, facts: DeployFacts) =>
         target: facts.target,
         tag: facts.tag,
         revision: revision ?? null,
+        scriptTag: facts.scriptTag ?? null,
         status: facts.status,
         detail: facts.detail === undefined ? null : facts.detail.slice(0, detailLimit),
         source: facts.runId === undefined ? 'event' : 'run',
@@ -342,6 +345,7 @@ const shownDeploy = (row: DeployRow, repository: string, reader?: DeployReader):
     target: row.target,
     tag: row.tag,
     ...(row.revision === null ? undefined : { revision: row.revision }),
+    ...(row.scriptTag === null ? undefined : { scriptTag: row.scriptTag }),
     status: row.status,
     ...(row.detail === null || hidden ? undefined : { detail: row.detail }),
     source: row.source,
