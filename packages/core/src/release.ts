@@ -1,6 +1,6 @@
 import * as Schema from 'effect/Schema'
 import { Timestamp } from './common'
-import { Deploy, DeployTargetRunning, runsDeployedTag } from './deploy'
+import { Deploy, DeployTargetRunner, DeployTargetRunning, runsDeployedTag } from './deploy'
 import { RepoBindingProvider } from './repo-binding'
 
 /** The Event Kitman records once per Release, as soon as it knows the Release's revision and previous full version. */
@@ -71,6 +71,17 @@ export const versionContains = (version: string, tag: string) => {
   const [of, release] = [parsed(version), parsed(tag)]
 
   return of !== undefined && release !== undefined && compare(of, release) >= 0
+}
+
+type PublishedTag = { readonly tag: string; readonly publishedAt: Date }
+
+/** Whether `release` comes before `other`: by version where both are semver with one prefix, else by when each was published. */
+export const releasedBefore = (release: PublishedTag, other: PublishedTag) => {
+  const [of, than] = [parsed(release.tag), parsed(other.tag)]
+
+  return of !== undefined && than !== undefined && samePrefix(of, than)
+    ? compare(of, than) < 0
+    : release.publishedAt < other.publishedAt
 }
 
 /** `''` and `v` are one family, as the Runner reads versions with no prefix set. */
@@ -304,6 +315,8 @@ export const DeployTargetView = Schema.Struct({
   target: Schema.String,
   /** Whether the repository's ordered list names it. */
   listed: Schema.Boolean,
+  /** The only Runners that deploy to it; absent when it names none. */
+  runners: Schema.optionalKey(Schema.Array(DeployTargetRunner)),
   /** Absent until a Deploy left it running a tag. */
   running: Schema.optionalKey(DeployTargetRunning),
   /** The Release of the tag it runs, when Kitman recorded one the reader may see. */
@@ -323,7 +336,7 @@ export const DeployTargetView = Schema.Struct({
 
 export type DeployTargetView = typeof DeployTargetView.Type
 
-/** A repository's Deploy Targets in its order, then any other a Deploy named, each with what waits to reach it. */
+/** A repository's Deploy Targets in its order, then any other with a Deploy or Runners, each with what waits to reach it. */
 export const DeployTargetsView = Schema.Struct({
   repoBindingId: Schema.String,
   repository: Schema.String,

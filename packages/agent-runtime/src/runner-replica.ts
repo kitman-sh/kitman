@@ -9,6 +9,7 @@ import type {
   WorkUnitLeaseInput,
   WorkUnitOutcome
 } from '@kitman/core'
+import { deployCommandName } from '@kitman/core'
 import { createId } from '@kitman/core/id'
 import { ResourcePools, type ResourceClass, type ResourcePool } from '@kitman/core/resource-class'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -26,6 +27,8 @@ import * as Match from 'effect/Match'
 import * as Option from 'effect/Option'
 import * as Schedule from 'effect/Schedule'
 import * as Semaphore from 'effect/Semaphore'
+import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
+import { hostCauseOfError } from './runner-host-cause'
 import { overlappingClaims, type OverlappingClaims } from './overlapping-claims'
 
 /** How the replica treats a failed control-plane call: only `transient` is retried. */
@@ -105,20 +108,35 @@ export type WorkExecutor = {
 export const failedWhenUnrun =
   (label: string) =>
   <A, E extends Error, R>(execution: Effect.Effect<A, E, R>) => {
-    const failed = (message: string) =>
+    const failed = (message: string, hostCause?: RunnerHostCause) =>
       Effect.as(Effect.logError(`runner_${label.toLowerCase().replaceAll(' ', '_')}_error`, message), {
         status: 'failed' as const,
-        failureSummary: `Runner ${label} failed: ${message}`.slice(0, 4_000)
+        failureSummary: `Runner ${label} failed: ${message}`.slice(0, 4_000),
+        ...(hostCause === undefined ? undefined : { hostCause })
       })
 
     return execution.pipe(
-      Effect.catch(error => failed(error.message)),
+      Effect.catch(error => failed(error.message, hostCauseOfError(error))),
       Effect.catchDefect(defect => failed(defect instanceof Error ? defect.message : String(defect)))
     )
   }
 
 /** What a claim asks of the control plane: work for a slot of its pool, less what the options hold back. */
-export type ClaimOptions = Pick<WorkUnitClaimInput, 'pool' | 'heldOnly' | 'resolveOnly'>
+export type ClaimOptions = Pick<WorkUnitClaimInput, 'pool' | 'heldOnly' | 'resolveOnly' | 'deployOnly'>
+
+/** The one slot a replica runs deploys in to targets that name its Runner. */
+const deploySlot = 'deploy-1'
+
+/** `work` is a deploy claimed beside the slots, for a target that names this Runner. */
+export const isNamedDeploy = (work: WorkUnit) => work.kind === 'verification' && work.lease.capacitySlot === deploySlot
+
+/** Work claimed apart from a replica's slots: `resolveRevisions` Steps, or deploys to targets that name the Runner. */
+type BesideSlots = 'resolve' | 'deploy'
+
+const askedBeside = {
+  resolve: { resolveOnly: true },
+  deploy: { deployOnly: true }
+} satisfies Record<BesideSlots, Partial<ClaimOptions>>
 
 export type RunnerReplicaControl = {
   /** The idempotency key stays stable if this claim retries after a lost reply. */
@@ -127,7 +145,8 @@ export type RunnerReplicaControl = {
   /** Resolves `{ settled: true }` once the control plane has recorded the Work Unit's outcome. */
   readonly heartbeatWork: (
     workUnitId: string,
-    lease: WorkUnitLeaseInput
+    lease: WorkUnitLeaseInput,
+    leaseDurationSeconds?: number
   ) => Effect.Effect<WorkUnitHeartbeatResult | void, Error>
   readonly complete: (completion: WorkUnitCompletion) => Effect.Effect<void, Error>
   readonly release: (
@@ -306,12 +325,63 @@ const leaseInput = (work: WorkUnit): WorkUnitLeaseInput => ({
   capacitySlot: work.lease.capacitySlot
 })
 
+const leasedMillis = (work: WorkUnit) => Date.parse(work.lease.leaseExpiresAt) - Date.parse(work.lease.lastHeartbeatAt)
+
 function heartbeatInterval(work: WorkUnit) {
-  const leasedFor = Date.parse(work.lease.leaseExpiresAt) - Date.parse(work.lease.lastHeartbeatAt)
+  const leasedFor = leasedMillis(work)
 
   // The lease timestamps come from the server; retain a small valid interval
   // if an older server sent an invalid projection.
   return Duration.millis(Math.max(1_000, Math.floor(leasedFor / 2)))
+}
+
+const runsDeployCommand = (work: WorkUnit) => work.kind === 'verification' && work.command?.run === deployCommandName
+
+/** A dead socket fails its calls only after up to 50 seconds, which must leave time to renew before the deadline. */
+const deployLeaseLength = Duration.seconds(120)
+
+const deployRenewalInterval = Duration.seconds(15)
+
+/** How long before its lease ends a deploy that could not renew it is stopped. */
+const deployStopMargin = Duration.seconds(30)
+
+/** How long an interrupted deploy has to stop its process group before it is reaped, all within `deployStopMargin`. */
+const deployStopGrace = Duration.seconds(15)
+
+/** The lease every renewal of the Work Unit asks for; Kitman's default when undefined. */
+export const renewedLeaseSeconds = (work: WorkUnit) =>
+  runsDeployCommand(work) ? Duration.toSeconds(deployLeaseLength) : undefined
+
+/** Holds a deploy's lease on the monotonic clock, from when each renewal was asked: Kitman may grant it at any time after. */
+const deployLease = (work: WorkUnit, claimAskedAt: bigint) => {
+  const heldFor = Duration.subtract(deployLeaseLength, deployStopMargin)
+  const claimedInFull = leasedMillis(work) >= Duration.toMillis(deployLeaseLength)
+  let renewedAt = claimedInFull ? claimAskedAt : undefined
+
+  const sinceRenewal = Effect.map(Clock.monotonicTimeNanos, now =>
+    renewedAt === undefined ? Duration.infinity : Duration.nanos(now - renewedAt)
+  )
+
+  const heldLongerThan = (bound: Duration.Duration): Effect.Effect<void> =>
+    Effect.flatMap(sinceRenewal, held =>
+      Duration.isGreaterThanOrEqualTo(held, bound)
+        ? Effect.void
+        : Effect.andThen(Effect.sleep(Duration.subtract(bound, held)), heldLongerThan(bound))
+    )
+
+  return {
+    renewing: <A, E>(renewal: Effect.Effect<A, E>) =>
+      Effect.flatMap(Clock.monotonicTimeNanos, askedAt =>
+        Effect.tap(renewal, () =>
+          Effect.sync(() => {
+            renewedAt = askedAt
+          })
+        )
+      ),
+    renewalDue: heldLongerThan(deployRenewalInterval),
+    isRenewalDue: Effect.map(sinceRenewal, held => Duration.isGreaterThanOrEqualTo(held, deployRenewalInterval)),
+    deadline: heldLongerThan(heldFor)
+  }
 }
 
 const releaseTimeout = '5 seconds'
@@ -375,6 +445,7 @@ export function runReplica(
     Effect.gen(function* () {
       const idempotencyKey = createId()
       const askedAt = yield* Clock.currentTimeMillis
+      const claimAskedAt = yield* Clock.monotonicTimeNanos
       const claimed = yield* call('claim', () => control.claim(idempotencyKey, { pool }))
       const claimTook = (yield* Clock.currentTimeMillis) - askedAt
       const work = claimed.workUnit
@@ -382,13 +453,16 @@ export function runReplica(
       if (work === undefined) return { status: 'idle' } as const
 
       const lease = leaseInput(work)
+      const held = runsDeployCommand(work) ? deployLease(work, claimAskedAt) : undefined
 
       // A renewal that goes through after one failed to reach the API is a reconnection.
       let renewalFailed = false
       let renewedAfterFailure = Deferred.makeUnsafe<void>()
 
-      const renew = call('heartbeatWork', () =>
-        control.heartbeatWork(work.id, lease).pipe(
+      const heartbeatWork = Effect.suspend(() => control.heartbeatWork(work.id, lease, renewedLeaseSeconds(work)))
+
+      const renewed = call('heartbeatWork', () =>
+        (held === undefined ? heartbeatWork : held.renewing(heartbeatWork)).pipe(
           Effect.tapError(error =>
             Effect.sync(() => {
               if (controlFailureKind(error) === 'transient') renewalFailed = true
@@ -404,6 +478,17 @@ export function runReplica(
           })
         )
       )
+
+      // Its deadline, not a failed renewal, ends a deploy that cannot reach Kitman.
+      const renew =
+        held === undefined
+          ? renewed
+          : renewed.pipe(
+              Effect.retry({
+                while: error => error instanceof RunnerReplicaError && error.kind === 'transient',
+                schedule: Schedule.spaced('1 second')
+              })
+            )
 
       const nextReconnect = Effect.raceFirst(
         Effect.suspend(() => {
@@ -423,16 +508,27 @@ export function runReplica(
       // is derived from the server-issued lease rather than a local timeout.
       const renewEvery = heartbeatInterval(work)
 
-      const renewals = Effect.andThen(Effect.sleep(renewEvery), renew).pipe(
+      const renewals = Effect.andThen(held?.renewalDue ?? Effect.sleep(renewEvery), renew).pipe(
         Effect.repeat({ until: heartbeat => heartbeat?.settled === true })
       )
 
       // A claim answered late may take back a lease granted as it was first asked, so the first renewal counts from then.
-      const workHeartbeat = Effect.sleep(Duration.subtract(renewEvery, Duration.millis(claimTook))).pipe(
+      const firstRenewalDue =
+        held?.renewalDue ?? Effect.sleep(Duration.subtract(renewEvery, Duration.millis(claimTook)))
+
+      const workHeartbeat = firstRenewalDue.pipe(
         Effect.andThen(renew),
         Effect.flatMap(first => (first?.settled === true ? Effect.void : renewals)),
         Effect.as({ status: 'settled' as const })
       )
+
+      const pastDeadline =
+        held === undefined
+          ? Effect.never
+          : held.deadline.pipe(
+              Effect.andThen(Effect.logWarning('runner_deploy_cut_off', { workUnitId: work.id })),
+              Effect.as<DeferredWork>({ status: 'deferred' })
+            )
 
       const checksRunning = executor.checksRunning
 
@@ -488,7 +584,9 @@ export function runReplica(
       // Work whose lease ended is interrupted, then has its processes reaped, so it ends where it hangs on one.
       const endWork = (execution: Fiber.Fiber<unknown, unknown>) =>
         Effect.gen(function* () {
-          const stopped = yield* Fiber.interrupt(execution).pipe(Effect.timeoutOption(leaseEndedStopGrace))
+          const stopped = yield* Fiber.interrupt(execution).pipe(
+            Effect.timeoutOption(held === undefined ? leaseEndedStopGrace : deployStopGrace)
+          )
 
           if (Option.isNone(stopped)) yield* Effect.logWarning('runner_work_unstopped', { workUnitId: work.id })
           yield* reap
@@ -500,6 +598,14 @@ export function runReplica(
         })
 
       return yield* Effect.gen(function* () {
+        // A claim's lease may be too short for a deploy, or all but ended, so a deploy starts only under a fresh one.
+        while (held !== undefined && (yield* held.isRenewalDue)) {
+          if ((yield* renew)?.settled !== true) continue
+          completed = true
+
+          return { status: 'completed', workUnitId: work.id } as const
+        }
+
         // Lease renewal supervises execution: a renewal that fails for good, or a pushed stop, ends the executor's
         // work before it acts under a stale lease.
         const raced = yield* Effect.uninterruptibleMask(restore =>
@@ -512,7 +618,10 @@ export function runReplica(
               restore(
                 Effect.raceFirst(
                   Fiber.join(execution),
-                  Effect.raceFirst(workHeartbeat, Effect.raceFirst(pushedStop, hungWithoutChecks))
+                  Effect.raceFirst(
+                    Effect.raceFirst(workHeartbeat, pastDeadline),
+                    Effect.raceFirst(pushedStop, hungWithoutChecks)
+                  )
                 )
               ).pipe(
                 // A stopping Runner waits for its work to stop.
@@ -792,6 +901,8 @@ export function superviseReplica(
     readonly permits?: ComputePermits
     /** Also claims `resolveRevisions` Steps, several at a time, outside its slots. */
     readonly resolvesBesideSlots?: boolean
+    /** Also claims deploys to targets that name the Runner, one at a time, outside its slots. */
+    readonly deploysBesideSlots?: boolean
   } & (
     | {
         /** A fixed set of slots of `pool`, `io` when left out. */
@@ -917,13 +1028,13 @@ export function superviseReplica(
     }
   }
 
-  const resolveControl = (path: ClaimPath): RunnerReplicaControl => ({
+  const besideControl = (path: ClaimPath, beside: BesideSlots): RunnerReplicaControl => ({
     ...path.control,
     claim: (idempotencyKey, options) =>
-      Effect.map(claimThrough(path, idempotencyKey, { ...options, resolveOnly: true }), ({ claimed }) => claimed)
+      Effect.map(claimThrough(path, idempotencyKey, { ...options, ...askedBeside[beside] }), ({ claimed }) => claimed)
   })
 
-  const runSlot = (capacitySlot: string, pool: ResourcePool, demand?: SlotDemand, resolves = false) =>
+  const runSlot = (capacitySlot: string, pool: ResourcePool, demand?: SlotDemand, beside?: BesideSlots) =>
     Effect.gen(function* () {
       let idleIterations = 0
       // A slot that just finished work, or just started for it, claims at once, since more may have queued meanwhile;
@@ -941,11 +1052,12 @@ export function superviseReplica(
         const claims = yield* overlappingClaims<SentClaim, Error>(lateLease(control))
         const path: ClaimPath = { control, pool, gate, demand, claims }
 
-        const claiming = resolves
-          ? resolveControl(path)
-          : signals !== undefined && woken
-            ? wokenControl(path, signals)
-            : gatedControl(path)
+        const claiming =
+          beside !== undefined
+            ? besideControl(path, beside)
+            : signals !== undefined && woken
+              ? wokenControl(path, signals)
+              : gatedControl(path)
 
         const exit = yield* Effect.exit(
           runReplica(claiming, input.executor, signals, pool).pipe(
@@ -1043,11 +1155,11 @@ export function superviseReplica(
   function slotsOnDemand({
     concurrency,
     pool,
-    resolves = false
+    beside
   }: {
     readonly concurrency: Effect.Effect<number>
     readonly pool: ResourcePool
-    readonly resolves?: boolean
+    readonly beside?: BesideSlots
   }) {
     return Effect.scoped(
       Effect.gen(function* () {
@@ -1072,7 +1184,7 @@ export function superviseReplica(
 
           yield* FiberSet.run(
             fibers,
-            runSlot(`${resolves ? 'resolve' : pool}-${index + 1}`, pool, slotDemand(index), resolves).pipe(
+            runSlot(`${beside ?? pool}-${index + 1}`, pool, slotDemand(index), beside).pipe(
               Effect.ensuring(Effect.sync(() => started.delete(index)))
             )
           )
@@ -1166,11 +1278,16 @@ export function superviseReplica(
             slotCount => Math.max(MinResolvesAtOnce, slotCount)
           ),
           pool: 'io',
-          resolves: true
+          beside: 'resolve'
         })
       : Effect.void
 
-  return Effect.all([replicaHeartbeat, slots, resolving], {
+  const deploying =
+    input.deploysBesideSlots === true
+      ? slotsOnDemand({ concurrency: Effect.succeed(1), pool: 'io', beside: 'deploy' })
+      : Effect.void
+
+  return Effect.all([replicaHeartbeat, slots, resolving, deploying], {
     concurrency: 'unbounded',
     discard: true
   }).pipe(Effect.andThen(Effect.never))

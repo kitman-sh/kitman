@@ -362,12 +362,111 @@ describe('KitmanClient', () => {
           method: 'DELETE'
         },
         {
+          name: 'listNetworkHosts for a Run',
+          call: client => client.listNetworkHosts('ws_1', { runId: 'run-1' }),
+          response: { items: [] },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/network-hosts?runId=run-1',
+          method: 'GET'
+        },
+        {
+          name: 'addNetworkHost',
+          call: client => client.addNetworkHost('ws_1', 'evil.example', { level: 'workspace', effect: 'block' }),
+          response: { host: 'evil.example' },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/network-hosts/evil.example',
+          method: 'PUT',
+          body: { level: 'workspace', effect: 'block' }
+        },
+        {
+          name: 'removeNetworkHost',
+          call: client => client.removeNetworkHost('ws_1', 'evil.example', { level: 'workspace', effect: 'block' }),
+          response: { removed: 'evil.example' },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/network-hosts/evil.example?level=workspace&effect=block',
+          method: 'DELETE'
+        },
+        {
+          name: 'listPolicies',
+          call: client => client.listPolicies('ws_1', { runId: 'run-1' }),
+          response: { items: [] },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/policies?runId=run-1',
+          method: 'GET'
+        },
+        {
+          name: 'blockPolicy',
+          call: client => client.blockPolicy('ws_1', 'webSearch', { teamId: 'team-1' }),
+          response: { policy: 'webSearch', level: 'team' },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/policies/webSearch',
+          method: 'PUT',
+          body: { teamId: 'team-1' }
+        },
+        {
+          name: 'unblockPolicy',
+          call: client => client.unblockPolicy('ws_1', 'webSearch', { level: 'workspace' }),
+          response: { unblocked: 'webSearch' },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/policies/webSearch?level=workspace',
+          method: 'DELETE'
+        },
+        {
+          name: 'listRegistryConnections',
+          call: client => client.listRegistryConnections('ws_1', { teamId: 'team-1' }),
+          response: { items: [] },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/registry-connections?teamId=team-1',
+          method: 'GET'
+        },
+        {
+          name: 'addRegistryConnection',
+          call: client =>
+            client.addRegistryConnection('ws_1', 'images', {
+              host: 'registry.gitlab.com',
+              pathPrefix: 'acme/app',
+              username: 'deployer',
+              credential: 'gldt-credential'
+            }),
+          response: { name: 'images' },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/registry-connections/images',
+          method: 'PUT',
+          body: {
+            host: 'registry.gitlab.com',
+            pathPrefix: 'acme/app',
+            username: 'deployer',
+            credential: 'gldt-credential'
+          }
+        },
+        {
+          name: 'removeRegistryConnection',
+          call: client => client.removeRegistryConnection('ws_1', 'images', { teamId: 'team-1' }),
+          response: { removed: 'images' },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/registry-connections/images?teamId=team-1',
+          method: 'DELETE'
+        },
+        {
           name: 'moveSecret',
           call: client => client.moveSecret('ws_1', 'GRAFANA_TOKEN', { team: null }, { teamId: 'team-1' }),
           response: { kind: 'secret', id: 'secret-1', team: null },
           url: 'https://api.kitman.test/v1/workspaces/ws_1/secrets/GRAFANA_TOKEN/owner?teamId=team-1',
           method: 'PATCH',
           body: { team: null }
+        },
+        {
+          name: 'listRepoTokens',
+          call: client => client.listRepoTokens('ws_1', 'repo-1'),
+          response: { items: [] },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/repo-bindings/repo-1/tokens',
+          method: 'GET'
+        },
+        {
+          name: 'setRepoToken',
+          call: client => client.setRepoToken('ws_1', 'repo-1', 'push', { token: 'glpat-entered' }),
+          response: { purpose: 'push', enteredByUserId: 'user-1', enteredAt: '2026-12-25T00:00:00.000Z' },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/repo-bindings/repo-1/tokens/push',
+          method: 'PUT',
+          body: { token: 'glpat-entered' }
+        },
+        {
+          name: 'removeRepoToken',
+          call: client => client.removeRepoToken('ws_1', 'repo-1', 'fetch'),
+          response: { removed: 'fetch' },
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/repo-bindings/repo-1/tokens/fetch',
+          method: 'DELETE'
         },
         {
           name: 'moveRepoBinding',
@@ -1229,7 +1328,7 @@ describe('KitmanClient', () => {
         scopeId: 'team-1',
         content: 'Use team vocabulary.'
       })
-    ).toEqualTypeOf<Promise<Memory>>()
+    ).toEqualTypeOf<Promise<Memory | { readonly status: 'already_proposed' }>>()
     expectTypeOf(client.approveMemory('memory-1')).toEqualTypeOf<Promise<{ readonly memory: Memory }>>()
   })
 

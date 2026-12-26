@@ -17,6 +17,7 @@ You hear when:
 - a Run you own failed, finished with a ChangeRequest ready to review, or waits because no Runner is online;
 - a Run you own, of any Loop, ended partial, as its Run page shows it, while its Task's ChangeRequest is still open, such as a Conductor that handed back or needs you: the item stays until a Run starts on that Task or ChangeRequest, or the ChangeRequest merges or closes;
 - a Run could not start for a Task you moved to a state agents pick up from (see [Handing work to agents](/docs/handing-work-to-agents#when-a-run-cannot-start));
+- a Question a [PM](/docs/missions-and-views) asked you or handed on to you is answered: its item asks **Was this yours to decide?**, and stays, so you can change your rating, until you mark it done;
 - a Proposal waits on your decision;
 - a Task is assigned to you, or someone mentions you;
 - a Task you subscribe to gets a comment, changes state, has Run progress, or its ChangeRequest changes.

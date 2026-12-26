@@ -183,8 +183,8 @@ const toStepAttempt = (stepAttemptId: string) =>
   )
 
 /**
- * The agent Step whose Session is live: claimed by a Runner and not settled. A judge's Session and an
- * `applyChange` Step's are never steered. `writes` narrows it to a Step with a write checkout of that branch.
+ * The agent Step whose Session is live: claimed by a Runner and not settled. A judge's Session, an `applyChange`
+ * Step's and one's launched to leave steers are never steered. `writes` narrows it to a Step with a write checkout of that branch.
  */
 export const liveStepAttempt = (
   tx: Transaction,
@@ -211,6 +211,7 @@ export const liveStepAttempt = (
         eq(stepAttempts.status, 'waiting'),
         isNotNull(workUnits.leaseOwnerId),
         gt(workUnits.leaseExpiresAt, now),
+        sql`${stepAttempts.launchJson}->>'steers' IS DISTINCT FROM 'leave'`,
         or(
           isNull(stepAttempts.deferredName),
           and(notLike(stepAttempts.deferredName, 'judgement/%'), notLike(stepAttempts.deferredName, 'apply/%'))

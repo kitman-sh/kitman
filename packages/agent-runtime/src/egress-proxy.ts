@@ -1,6 +1,6 @@
 // Runs alone inside the egress proxy container, so it imports nothing outside Node.
 import { once } from 'node:events'
-import { connect, createServer, type LookupFunction, type Server, type Socket } from 'node:net'
+import { connect, createServer, isIPv6, type LookupFunction, type Server, type Socket } from 'node:net'
 
 /** Whether the allowlist takes `host:port`: an entry `host` takes any port, `host:port` one, `*.domain` subdomains. */
 export const egressAllowed = (hosts: readonly string[], host: string, port: number) => {
@@ -14,6 +14,48 @@ export const egressAllowed = (hosts: readonly string[], host: string, port: numb
     return name.startsWith('*.') ? target.endsWith(name.slice(1)) : target === name
   })
 }
+
+const mappedAddress = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/
+
+/** `host` in the one spelling a block is compared with, however a client spells it; undefined where it has none. */
+export const canonicalHost = (host: string) => {
+  const url = `http://${isIPv6(host) ? `[${host}]` : host}/`
+
+  if (!URL.canParse(url)) return undefined
+  const { hostname } = new URL(url)
+  const bare = hostname.replace(/^\[|\]$/g, '')
+  const [, high, low] = mappedAddress.exec(bare) ?? []
+
+  return high === undefined || low === undefined
+    ? bare.replace(/\.+$/, '')
+    : [high, low]
+        .map(part => Number.parseInt(part, 16))
+        .flatMap(part => [part >> 8, part & 0xff])
+        .join('.')
+}
+
+/** Whether a block list takes `host:port`, by the rule of `egressAllowed`. A host that cannot be read is blocked. */
+export const egressBlocked = (blocked: readonly string[], host: string, port: number) => {
+  if (blocked.length === 0) return false
+  const target = canonicalHost(host)
+
+  return target === undefined || egressAllowed(blocked, target, port)
+}
+
+/** What a sandbox may connect to: its allowlist, or anything where it is `open`, and never what is `blocked`. */
+export type Egress = { readonly hosts: readonly string[] | 'open'; readonly blocked?: readonly string[] }
+
+export const egressPermitted = (egress: Egress, host: string, port: number) =>
+  !egressBlocked(egress.blocked ?? [], host, port) &&
+  (egress.hosts === 'open' || egressAllowed(egress.hosts, host, port))
+
+const openEgress = '*'
+
+/** The arguments that start this script as a proxy holding a container to `egress`. */
+export const egressProxyArguments = (egress: Egress) => [
+  egress.hosts === 'open' ? openEgress : egress.hosts.join(','),
+  ...(egress.blocked === undefined || egress.blocked.length === 0 ? [] : [egress.blocked.join(',')])
+]
 
 const connectTarget = (authority: string) => {
   const separator = authority.lastIndexOf(':')
@@ -125,7 +167,7 @@ const requestBody = (headers: readonly string[]): BodyFraming | 'malformed' => {
   return lengths.length === 1 && /^\d+$/.test(length) ? countedBody(Number(length)) : 'malformed'
 }
 
-const handle = (hosts: readonly string[], lookup: LookupFunction | undefined) => (client: Socket) => {
+const handle = (egress: Egress, lookup: LookupFunction | undefined) => (client: Socket) => {
   let head = Buffer.alloc(0)
 
   const onData = (chunk: Buffer) => {
@@ -143,7 +185,7 @@ const handle = (hosts: readonly string[], lookup: LookupFunction | undefined) =>
 
     if (destination === undefined) return answer(client, '405 Method Not Allowed')
 
-    if (!egressAllowed(hosts, destination.host, destination.port)) return answer(client, '403 Forbidden')
+    if (!egressPermitted(egress, destination.host, destination.port)) return answer(client, '403 Forbidden')
 
     const framing = 'path' in destination ? requestBody(headers) : undefined
 
@@ -202,15 +244,16 @@ const handle = (hosts: readonly string[], lookup: LookupFunction | undefined) =>
   client.on('error', () => client.destroy())
 }
 
-/** An HTTP proxy that tunnels CONNECT and forwards plain HTTP only to the allowlist. */
-export const startEgressProxy = (input: {
-  readonly hosts: readonly string[]
-  readonly port: number
-  readonly hostname: string
-  /** How it resolves a host, if not as the system does. */
-  readonly lookup?: LookupFunction
-}): Promise<Server> => {
-  const server = createServer(handle(input.hosts, input.lookup)).listen(input.port, input.hostname)
+/** An HTTP proxy that tunnels CONNECT and forwards plain HTTP only where `Egress` lets it. */
+export const startEgressProxy = (
+  input: Egress & {
+    readonly port: number
+    readonly hostname: string
+    /** How it resolves a host, if not as the system does. */
+    readonly lookup?: LookupFunction
+  }
+): Promise<Server> => {
+  const server = createServer(handle(input, input.lookup)).listen(input.port, input.hostname)
 
   return once(server, 'listening').then(() => server)
 }
@@ -253,19 +296,22 @@ export const probeSocket = (socket: string): Promise<boolean> => {
   )
 }
 
+const listed = (hosts: string) => hosts.split(',').filter(host => host.length > 0)
+
 const main = (argv: readonly string[]) => {
-  const [mode = '', socket = ''] = argv
+  const [mode = '', second = ''] = argv
 
-  if (mode === '--probe') return probeSocket(socket).then(opened => process.exit(opened ? 0 : 1))
+  if (mode === '--probe') return probeSocket(second).then(opened => process.exit(opened ? 0 : 1))
 
-  if (mode === '--relay') return startEgressRelay({ socket, port: 3128, hostname: '0.0.0.0' })
+  if (mode === '--relay') return startEgressRelay({ socket: second, port: 3128, hostname: '0.0.0.0' })
 
   return startEgressProxy({
-    hosts: mode.split(',').filter(host => host.length > 0),
+    hosts: mode === openEgress ? 'open' : listed(mode),
+    blocked: listed(second),
     port: 3128,
     hostname: '0.0.0.0'
   })
 }
 
-// `bun egress-proxy.ts <comma-separated allowlist>`, `bun egress-proxy.ts --relay <socket>` or `--probe <socket>`
+// `bun egress-proxy.ts <comma-separated allowlist, or *> [<comma-separated block list>]`, `bun egress-proxy.ts --relay <socket>` or `--probe <socket>`
 if (import.meta.main) void main(Bun.argv.slice(2))

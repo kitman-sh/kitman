@@ -8,15 +8,23 @@ import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { DurableDeferred, Workflow, WorkflowEngine } from 'effect/workflow'
-import { DeliveryBaseStep, hostSteps, type RecordedEvent } from './activities'
+import { actionsOfJournal } from './action'
+import {
+  DeliveryBaseStep,
+  FailureStandingRequest,
+  FailureStandingStep,
+  hostSteps,
+  type RecordedEvent
+} from './activities'
 import {
   type ChildRun,
   childRunsOfJournal,
+  type StartedInTest,
   type ScriptedSettlement,
   testRunEvents,
   type TestRunEvents
 } from './child-runs'
-import { startedRunsOfJournal } from './started-runs'
+import { recordScriptedStart, StartedRun, StartRunRequest, StartRunStep, startedRunsOfJournal } from './started-runs'
 import type { OpenedInTest } from './open-question'
 import { deployTargetOrder } from './deploy-target-order'
 import { testPages, type TestPage } from './test-pages'
@@ -38,6 +46,9 @@ import type {
   MergedChangeRequestStep,
   DraftUpdateStep,
   RecordMeasureStep,
+  MissionStandingStep,
+  MissionWorkStep,
+  ReadEventsStep,
   FileStep,
   IntegrationBranchStep,
   MergeChangeRequestStep,
@@ -147,7 +158,7 @@ const askedOrScripted = (scripted: ScriptedRound | undefined, launch: Pick<Agent
 /** The id a test Run gives the Child Run a `call` Step started, which names its Loop and the Step. */
 export const testCalledRunId = (loop: string, step: string) => `test-call:${loop}:${encodeURIComponent(step)}`
 
-/** Scripts a failed agent Step or Child Run, or a verify or host Step Kitman refused with its `code`. */
+/** Scripts a failed agent Step or Child Run, or a verify, command, runDeploy or host Step Kitman refused with its `code`. */
 export const scriptedFailure = (reason: string, code?: string) =>
   new ScriptedFailure(code === undefined ? { reason } : { reason, code })
 
@@ -213,6 +224,10 @@ export type HostActivities = {
     readonly record: RunOf<typeof RecordDeployStep>
     readonly target: RunOf<typeof DeployTargetStep>
   }
+  readonly startRun: { readonly run: RunOf<typeof StartRunStep> }
+  readonly missionStanding: { readonly run: RunOf<typeof MissionStandingStep> }
+  readonly missionWork: { readonly run: RunOf<typeof MissionWorkStep> }
+  readonly nextEvents: { readonly run: RunOf<typeof ReadEventsStep> }
 }
 
 type ActivityOverrides = { readonly [K in keyof HostActivities]?: Partial<HostActivities[K]> }
@@ -260,7 +275,11 @@ const overriddenSteps = (
     recordDeploy: overrides.deploy?.record,
     deployTarget: overrides.deploy?.target,
     mergedChangeRequest: overrides.changeRequestRead?.merged,
-    liveBranches: overrides.changeRequestRead?.liveBranches
+    liveBranches: overrides.changeRequestRead?.liveBranches,
+    startRun: overrides.startRun?.run,
+    missionStanding: overrides.missionStanding?.run,
+    missionWork: overrides.missionWork?.run,
+    nextEvents: overrides.nextEvents?.run
   } satisfies { readonly [Id in keyof HostStepImplementations]?: HostStepImplementations[Id] | undefined }
 
   return Object.fromEntries(Object.entries(replaced).filter(([, run]) => run !== undefined))
@@ -355,7 +374,10 @@ export type TestLoopScript = {
    * is stopped.
    */
   readonly childSettlements?: { readonly [step: string]: ScriptedSettlement }
-  /** Results of host Steps by Step name, decoded against the Step's result; a Step left out runs its double. */
+  /**
+   * Results of host Steps by Step name, decoded against the Step's result; a Step left out runs its double. A
+   * `failureStanding` whose `actedAs` names an action the journal holds is needed whatever is scripted, as in Kitman.
+   */
   readonly hostSteps?: { readonly [step: string]: Scripted }
   /** Replaces host Steps by the services they had before, method by method; a method left out keeps its double. */
   readonly activities?: ActivityOverrides
@@ -406,9 +428,15 @@ export type TestLoopResult<Out, E> = {
   readonly stopped: readonly StoppedLaunch[]
   /** Every Child Run `startChild` started in this test Run, with how it stands at its end. */
   readonly childRuns: readonly ChildRun[]
+  /** Every Run `startRun` started or found in this test Run, with what it asked for. */
+  readonly startedRuns: readonly StartedInTest[]
   /** Every Question `openQuestion` opened, with what it asked and whether its `question.settled` was recorded. */
   readonly openedQuestions: readonly OpenedInTest[]
+  /** What each host Step that ran, rather than replayed from the journal, asked of Kitman, in order. */
+  readonly hostRequests: readonly HostRequestRecord[]
 }
+
+type HostRequestRecord = { readonly step: string; readonly kind: string; readonly request: unknown }
 
 type AnswerRecord = {
   readonly step: string
@@ -483,6 +511,7 @@ type AgentLaunchRecord = {
   readonly mergeTarget?: string
   readonly applyChange?: ChangeToApply
   readonly questions?: 'refuse'
+  readonly steers?: 'leave'
   readonly domain?: WorkDomain
   readonly resourceClass?: ResourceClass
 }
@@ -496,6 +525,10 @@ type ChildLaunchRecord = {
 }
 
 type Journal = { activities: { [key: string]: Schema.Json }; deferreds: { [key: string]: Schema.Json } }
+
+/** Whether Kitman answers `failureStanding` as needed whatever its Task's state, as the journal holds an action in `actedAs`. */
+const isActedOn = ({ actedAs = [] }: typeof FailureStandingRequest.Type, { activities }: Journal) =>
+  actionsOfJournal(activities).some(({ step }) => actedAs.includes(step))
 
 /** Runs a journal codec. Workflow exit schemas are built from JSON codecs, which need no services. */
 const withoutServices = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -594,6 +627,9 @@ const scriptedExit = <E>(scripted: Scripted | undefined, failure: (reason: strin
       ? Exit.fail(failure(scripted.reason))
       : Exit.succeed(scripted)
 
+const refusedStep = (step: string, { reason, code }: ScriptedFailure) =>
+  Exit.fail(new StepFailed({ step, reason, ...(code === undefined ? undefined : { code }) }))
+
 const scriptedOutput = (script: TestLoopScript, launch: Pick<AgentWorkLaunch, 'step' | 'deferredName'>) => {
   const round = agentRoundOf(launch.deferredName)?.round ?? 1
   const again = round === 1 ? undefined : script.sentBack?.[launch.step]?.[round - 2]
@@ -655,6 +691,7 @@ const scriptedHost = (
             ...(launch.mergeTarget === undefined ? undefined : { mergeTarget: launch.mergeTarget }),
             ...(launch.applyChange === undefined ? undefined : { applyChange: launch.applyChange }),
             ...(launch.questions === undefined ? undefined : { questions: launch.questions }),
+            ...(launch.steers === undefined ? undefined : { steers: launch.steers }),
             ...(launch.domain === undefined ? undefined : { domain: launch.domain }),
             ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass })
           })
@@ -873,7 +910,7 @@ const scriptedHost = (
           commandDeferred(launch.step),
           launch.token,
           commanded instanceof ScriptedFailure
-            ? Exit.fail(new StepFailed({ step: launch.step, reason: commanded.reason }))
+            ? refusedStep(launch.step, commanded)
             : Exit.succeed(commanded ?? { status: 'missing' })
         )
       }
@@ -901,7 +938,7 @@ const scriptedHost = (
           deployDeferred(launch.step),
           launch.token,
           deployed instanceof ScriptedFailure
-            ? Exit.fail(new StepFailed({ step: launch.step, reason: deployed.reason }))
+            ? refusedStep(launch.step, deployed)
             : Exit.succeed(deployed ?? { status: 'none', detail: 'The repository has no deploy command' })
         )
       }
@@ -985,13 +1022,7 @@ const scriptedHost = (
         verifyDeferred(launch.step),
         launch.token,
         scripted instanceof ScriptedFailure
-          ? Exit.fail(
-              new StepFailed({
-                step: launch.step,
-                reason: scripted.reason,
-                ...(scripted.code === undefined ? undefined : { code: scripted.code })
-              })
-            )
+          ? refusedStep(launch.step, scripted)
           : Exit.succeed(
               scripted ?? {
                 revision: launch.revision ?? 'head',
@@ -1206,6 +1237,7 @@ export const testLoopTaking =
     const answers: AnswerRecord[] = []
     const conversations: ConversationRecord[] = []
     const stopped: StoppedLaunch[] = []
+    const hostRequests: HostRequestRecord[] = []
     const launched = new Map<DurableDeferred.Token, Exit.Exit<void, StepFailed>>()
 
     let latestSteps: readonly StepRecord[] = []
@@ -1221,7 +1253,14 @@ export const testLoopTaking =
         fallback: HostStepRun<Request, Result>
       ) =>
       (request: Request, name: string) => {
-        const result = script.hostSteps?.[name]
+        hostRequests.push({ step: name, kind: step.kind, request })
+
+        const actedOn =
+          step.id === FailureStandingStep.id &&
+          Schema.is(FailureStandingRequest)(request) &&
+          isActedOn(request, journal)
+
+        const result = actedOn ? { needed: true } : script.hostSteps?.[name]
 
         if (result === undefined) return fallback(request, name)
 
@@ -1235,7 +1274,12 @@ export const testLoopTaking =
           )
 
         return Schema.decodeEffect(Schema.toCodecJson(step.result))(result).pipe(
-          Effect.mapError(error => new StepFailed({ step: name, reason: error.message }))
+          Effect.mapError(error => new StepFailed({ step: name, reason: error.message })),
+          Effect.tap(decoded =>
+            step.id === StartRunStep.id && Schema.is(StartRunRequest)(request) && Schema.is(StartedRun)(decoded)
+              ? Effect.sync(() => recordScriptedStart(runEvents, name, request, decoded))
+              : Effect.void
+          )
         )
       }
 
@@ -1347,6 +1391,8 @@ export const testLoopTaking =
         conversations,
         stopped,
         childRuns: [...runEvents.children.values()],
+        startedRuns: [...runEvents.started.values()],
+        hostRequests,
         openedQuestions: [...runEvents.questions.values()].map(({ questionId, step, request, settled }) => ({
           questionId,
           step,

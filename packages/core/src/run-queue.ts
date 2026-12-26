@@ -1,4 +1,5 @@
 import { toDate, toIso } from './time'
+import { projectPlatformNames, type ProjectPlatform } from './project-platform'
 import type { ResourcePool } from './resource-class'
 
 /**
@@ -280,6 +281,8 @@ export const otherRunsWords = (count: number) => `${count} other Run${count === 
 export type RunnerCapability =
   | 'compare'
   | 'deploy'
+  | 'deployBesideSlots'
+  | 'deployFromRelease'
   | 'measure'
   | 'resolve'
   | 'versions'
@@ -293,6 +296,8 @@ export type RunnerLack =
   /** Its kitman is from before the capability. */
   | { readonly kind: 'capability'; readonly capability: RunnerCapability }
   | { readonly kind: 'agent_steps' }
+  /** The platform the project needs. */
+  | { readonly kind: 'platform'; readonly platform: ProjectPlatform }
   /** None of the Harnesses the Step may launch on; an empty list is a Step that launches on the default Harness. */
   | { readonly kind: 'harness'; readonly harnesses: readonly string[] }
   | { readonly kind: 'sandbox'; readonly sandbox: string }
@@ -310,6 +315,8 @@ export type NoRunner = 'requester_runner_offline' | 'no_requester'
 const capabilityWords: Record<RunnerCapability, string> = {
   compare: 'revision comparisons',
   deploy: 'deploys',
+  deployBesideSlots: 'deploys to targets that name their Runners',
+  deployFromRelease: 'deploys from a released tag',
   measure: 'measures',
   resolve: 'revision resolves',
   versions: 'version reads',
@@ -326,6 +333,17 @@ const noRunnerWords: Record<NoRunner, string> = {
     "only its requester's personal Runner runs its repository's deploy command, and its Run has no requester"
 }
 
+/** Why a deploy waits when none of the `runners` its Deploy Target names is online and still `serves` its repository. */
+export const namedRunnersOfflineWords = (
+  target: string,
+  runners: readonly { readonly name: string; readonly serves: boolean }[]
+) => {
+  const named = runners.map(({ name, serves }) => `"${name}"${serves ? '' : ' (no longer serves the repository)'}`)
+  const none = runners.every(runner => runner.serves) ? 'none is online' : 'none that serves its repository is online'
+
+  return `only the Runners Deploy Target "${target}" names deploy to it, and ${none}: ${listed(named)}`
+}
+
 const kitmanOf = (runner: Pick<LackingRunner, 'version'>) =>
   runner.version === undefined ? 'kitman of unknown version' : `kitman ${runner.version}`
 
@@ -338,6 +356,8 @@ const lackWords = (runner: LackingRunner) => {
       return `runs ${kitmanOf(runner)}, which does not run ${capabilityWords[runner.lack.capability]}`
     case 'agent_steps':
       return 'takes no agent Steps'
+    case 'platform':
+      return `runs no ${projectPlatformNames[runner.lack.platform]} projects`
     case 'harness':
       return runner.lack.harnesses.length === 0
         ? 'has no default Harness'

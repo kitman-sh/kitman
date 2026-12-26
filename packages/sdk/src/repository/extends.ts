@@ -16,7 +16,14 @@ import {
 } from '../build/fetch'
 import { isRelativeSpecifier, locateInCheckout } from './checkout'
 import { repositoryConfigFile } from './discover'
-import type { RepositoryCheck, RepositoryConfigFile, RepositoryProfile, RepositorySandbox } from './schema'
+import {
+  repositoryAccessKey,
+  type RepositoryAccess,
+  type RepositoryCheck,
+  type RepositoryConfigFile,
+  type RepositoryProfile,
+  type RepositorySandbox
+} from './schema'
 
 /** Where an extends entry's files come from: the repository's checkout, or a fetched npm package or git source. */
 export type ExtendsEntry =
@@ -251,6 +258,13 @@ type Layer = Omit<RepositoryConfigFile, 'extends'>
 const union = <A>(first: ReadonlyArray<A> | undefined, second: ReadonlyArray<A> | undefined) =>
   first === undefined && second === undefined ? undefined : [...new Set([...(first ?? []), ...(second ?? [])])]
 
+/** `top`'s entries, then those of `below` for another repository or command. */
+const overlayRepositories = (top: readonly RepositoryAccess[], below: readonly RepositoryAccess[]) => {
+  const own = new Set(top.map(repositoryAccessKey))
+
+  return [...top, ...below.filter(entry => !own.has(repositoryAccessKey(entry)))]
+}
+
 const withoutRemoved = (checks: NonNullable<Layer['checks']>) => {
   const kept: Record<string, RepositoryCheck> = {}
 
@@ -263,6 +277,8 @@ const withoutRemoved = (checks: NonNullable<Layer['checks']>) => {
 const overlaySandbox = (top: RepositorySandbox, below: RepositorySandbox): RepositorySandbox => {
   const { image, dockerfile } = top.image === undefined && top.dockerfile === undefined ? below : top
   const platform = top.platform ?? below.platform
+  const registry = top.registry ?? below.registry
+  const webSearch = top.webSearch ?? below.webSearch
   const topServices = top.services ?? []
 
   const services =
@@ -277,7 +293,9 @@ const overlaySandbox = (top: RepositorySandbox, below: RepositorySandbox): Repos
     ...(image === undefined ? undefined : { image }),
     ...(dockerfile === undefined ? undefined : { dockerfile }),
     ...(platform === undefined ? undefined : { platform }),
-    ...(services === undefined ? undefined : { services })
+    ...(services === undefined ? undefined : { services }),
+    ...(registry === undefined ? undefined : { registry }),
+    ...(webSearch === undefined ? undefined : { webSearch })
   }
 }
 
@@ -293,6 +311,12 @@ const overlay = (top: Layer, below: RepositoryProfile): RepositoryProfile => {
 
   const constraints = union(top.constraints, below.constraints)
   const network = union(top.network, below.network)
+  const signOff = top.signOff ?? below.signOff
+
+  const repositories =
+    top.repositories === undefined && below.repositories === undefined
+      ? undefined
+      : overlayRepositories(top.repositories ?? [], below.repositories ?? [])
 
   const sandbox =
     top.sandbox === undefined && below.sandbox === undefined
@@ -304,6 +328,8 @@ const overlay = (top: Layer, below: RepositoryProfile): RepositoryProfile => {
     ...(commands === undefined ? undefined : { commands }),
     ...(constraints === undefined ? undefined : { constraints }),
     ...(network === undefined ? undefined : { network }),
+    ...(repositories === undefined ? undefined : { repositories }),
+    ...(signOff === undefined ? undefined : { signOff }),
     ...(sandbox === undefined ? undefined : { sandbox })
   }
 }
@@ -314,9 +340,13 @@ export type RepositoryProfileSources = {
   readonly commands: Readonly<Record<string, string>>
   readonly constraints: Readonly<Record<string, string>>
   readonly network: Readonly<Record<string, string>>
+  /** By `<repository> for <command>`, in lower case. */
+  readonly repositories: Readonly<Record<string, string>>
+  /** By the setting's name. */
+  readonly settings: Readonly<Record<string, string>>
   /** By the service's kind. */
   readonly services: Readonly<Record<string, string>>
-  /** By the key: `image`, `dockerfile` or `platform`. */
+  /** By the key: `image`, `dockerfile`, `platform`, `registry` or `webSearch`. */
   readonly sandbox: Readonly<Record<string, string>>
 }
 
@@ -325,8 +355,10 @@ export type ResolvedRepositoryConfig = {
   readonly sources: RepositoryProfileSources
 }
 
+const settingsOf = (profile: RepositoryProfile) => (profile.signOff === undefined ? [] : ['signOff'])
+
 const sandboxKeys = ({ sandbox }: RepositoryProfile) =>
-  (['image', 'dockerfile', 'platform'] as const).filter(key => sandbox?.[key] !== undefined)
+  (['image', 'dockerfile', 'platform', 'registry', 'webSearch'] as const).filter(key => sandbox?.[key] !== undefined)
 
 const sourcesOf = (profile: RepositoryProfile, source: string): RepositoryProfileSources => {
   const all = (keys: readonly string[]) => Object.fromEntries(keys.map(key => [key, source]))
@@ -336,6 +368,8 @@ const sourcesOf = (profile: RepositoryProfile, source: string): RepositoryProfil
     commands: all(Object.keys(profile.commands ?? {})),
     constraints: all(profile.constraints ?? []),
     network: all(profile.network ?? []),
+    repositories: all((profile.repositories ?? []).map(repositoryAccessKey)),
+    settings: all(settingsOf(profile)),
     services: all((profile.sandbox?.services ?? []).map(service => service.kind)),
     sandbox: all(sandboxKeys(profile))
   }
@@ -360,6 +394,8 @@ const sourcesIn = (
     commands: pick('commands', Object.keys(profile.commands ?? {})),
     constraints: pick('constraints', profile.constraints ?? []),
     network: pick('network', profile.network ?? []),
+    repositories: pick('repositories', (profile.repositories ?? []).map(repositoryAccessKey)),
+    settings: pick('settings', settingsOf(profile)),
     services: pick(
       'services',
       (profile.sandbox?.services ?? []).map(service => service.kind)

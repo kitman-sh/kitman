@@ -7,6 +7,10 @@ export type EngineFiles = {
   readonly versions: string
   /** smolvm's machines, images and database, apart from any smolvm the user runs. */
   readonly state: string
+  /** The only directory whose image archives the Engine boots. */
+  readonly images: string
+  /** The Harnesses mounted in its Environments, a directory per version, and the `kitman` program. */
+  readonly harnesses: string
   /** The Unix socket the Engine's API answers on. */
   readonly socket: string
 }
@@ -16,6 +20,8 @@ export const engineFilesIn = (directory: string): EngineFiles => ({
   directory,
   versions: `${directory}/versions`,
   state: `${directory}/state`,
+  images: `${directory}/images`,
+  harnesses: `${directory}/harnesses`,
   socket: `${directory}/engine.sock`
 })
 

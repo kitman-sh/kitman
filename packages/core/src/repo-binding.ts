@@ -50,6 +50,97 @@ export const RepoBindingCredentialRef = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('ssh_agent') })
 ])
 
+/** What a Runner asks a forge credential for: `push` only for a Work Unit with a write checkout. */
+export const ForgeAccessPurpose = Schema.Literals(['fetch', 'push'])
+
+export type ForgeAccessPurpose = (typeof ForgeAccessPurpose)['Type']
+
+/** What a token a person enters for a repository is for: a Runner's git transfers, or an agent's reads of its forge. */
+export const RepoTokenPurposes = ['fetch', 'push', 'agent'] as const
+
+export const RepoTokenPurpose = Schema.Literals(RepoTokenPurposes)
+
+export type RepoTokenPurpose = (typeof RepoTokenPurpose)['Type']
+
+/** Each permission of a fine-grained GitLab token that a purpose needs, as GitLab's token page names it. */
+export const gitlabPermissionLabels = {
+  download_code: 'Code: Download',
+  push_code: 'Code: Push',
+  read_project: 'Project: Read',
+  read_merge_request: 'Merge Request: Read',
+  create_work_item: 'Work Item: Create'
+} as const
+
+/** The one permission on its person's account a fine-grained token needs, for GitLab to tell it what it may do. */
+export const gitlabTokenReadsItself = {
+  permission: 'read_personal_access_token',
+  label: 'Personal Access Token: Read'
+} as const
+
+/** The permission of a fine-grained token, made or entered, that each git transfer needs. */
+export const gitlabTransferPermissions = {
+  fetch: 'download_code',
+  push: 'push_code'
+} as const satisfies Record<ForgeAccessPurpose, keyof typeof gitlabPermissionLabels>
+
+/**
+ * What an entered token must hold for each purpose: the `permissions` of a fine-grained token, from GitLab 19.2, or the
+ * `scope` of a project access token on an older one, which limits no token to what an agent may do.
+ */
+export const enteredTokenNeeds = {
+  fetch: { permissions: [gitlabTransferPermissions.fetch], scope: 'read_repository' },
+  push: { permissions: [gitlabTransferPermissions.push], scope: 'write_repository' },
+  agent: {
+    permissions: ['read_project', gitlabTransferPermissions.fetch, 'read_merge_request', 'create_work_item'],
+    scope: undefined
+  }
+} as const satisfies Record<
+  RepoTokenPurpose,
+  { permissions: readonly (keyof typeof gitlabPermissionLabels)[]; scope: string | undefined }
+>
+
+/** The command that enters a repository's token, as a person runs it. */
+export const repoTokenSetCommand = (repository: string, purpose: string) =>
+  `<command> | kitman repo token set ${repository} --purpose ${purpose}`
+
+export const repoTokenPurposeRefused = 'A token is for fetch, push or agent'
+
+/**
+ * What a Runner's transfers of a GitLab repository use: a token Kitman makes for each, one a person `entered` for each
+ * purpose, or the `connection`'s own until `endsAt`. `missing`: those for `purposes` fail until a person enters one.
+ */
+export const RunnerAccess = Schema.Union([
+  Schema.Struct({ state: Schema.Literals(['made', 'entered']) }),
+  Schema.Struct({ state: Schema.Literal('missing'), purposes: Schema.Array(ForgeAccessPurpose) }),
+  Schema.Struct({ state: Schema.Literal('connection'), endsAt: Timestamp })
+])
+
+export type RunnerAccess = (typeof RunnerAccess)['Type']
+
+/** A token entered for a repository, as anyone who may enter one sees it: never the token. */
+export const RepoTokenSummary = Schema.Struct({
+  purpose: RepoTokenPurpose,
+  enteredByUserId: Id,
+  enteredAt: Timestamp,
+  /** Absent for a token that has no end. */
+  endsAt: Schema.optionalKey(Timestamp)
+})
+
+export type RepoTokenSummary = (typeof RepoTokenSummary)['Type']
+
+export const RepoTokenList = Schema.Struct({ items: Schema.Array(RepoTokenSummary) })
+
+export type RepoTokenList = (typeof RepoTokenList)['Type']
+
+export const repoTokenSetRefused = 'A token is 1 to 4096 characters without spaces'
+
+/** Enters a repository's token for one purpose; a refusal never quotes the token. */
+export const RepoTokenSet = Schema.Struct({
+  token: Schema.String.check(Schema.isPattern(new RegExp('^[\\x21-\\x7e]+$', 'u')), Schema.isMaxLength(4096))
+})
+
+export type RepoTokenSet = (typeof RepoTokenSet)['Type']
+
 export const RepoBinding = Schema.Struct({
   id: Id,
   workspaceId: Id,
@@ -74,6 +165,8 @@ export const RepoBinding = Schema.Struct({
       message: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(240)))
     })
   ),
+  /** Absent for other forges, a repository no connection reaches, and until Kitman has read its GitLab's version. */
+  runnerAccess: Schema.optionalKey(RunnerAccess),
   createdAt: Timestamp,
   updatedAt: Timestamp
 })

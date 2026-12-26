@@ -27,16 +27,19 @@ import type {
   MeasureSpec,
   ResolveSpec,
   DeploySpec,
+  ReleasedDeploy,
   VersionsSpec,
   CompareSpec,
   TrainSpec,
   CommandLaunched,
+  CommandRepository,
   ControlCommand,
   RunClosureKind,
   RunEvent,
   RunMessage,
   RunMessagePayload
 } from '@kitman/core'
+import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { organizations, teams } from './better-auth'
 import { missions, repoBindings, runnerReplicas, runs, stepAttempts, tasks } from './kitman'
 import { events } from './trigger-dispatch'
@@ -172,6 +175,10 @@ export const workUnits = pgTable(
     /** Releases in a row whose program crashed; a release without a crash resets it. */
     consecutiveCrashes: integer('consecutive_crashes').default(0).notNull(),
     settledAt: timestamp('settled_at'),
+    /** The cause on its own host its Runner reported failing it for: a retry fails the same way until a person fixes it. */
+    hostCause: text('host_cause').$type<RunnerHostCause>(),
+    /** The Runner that held it when it failed for `host_cause`. */
+    hostRunnerId: text('host_runner_id'),
     /** The next quota reset that gives an agent Step a choice back, when idle Runners are woken for it. */
     wakeAt: timestamp('wake_at'),
     /** The index in `StoredClaimRanks`. */
@@ -838,8 +845,13 @@ export const runVerifications = pgTable(
     resolveJson: jsonb('resolve_json').$type<ResolveSpec>(),
     /** A `deploy` Step's tag, which it deploys with the repository's `deploy` command in place of checks. */
     deployJson: jsonb('deploy_json').$type<DeploySpec>(),
-    /** When a Runner that may not run the deploy script found it; from then only the Run owner's personal Runner is offered it. */
+    /**
+     * When a Runner that may not run the deploy script found it; from then only the Run owner's personal Runner is offered
+     * it, unless its Deploy Target names Runners.
+     */
     deployScriptFoundAt: timestamp('deploy_script_found_at'),
+    /** What a deploy to a target that names Runners runs from, its tags at the commits their Releases recorded; null for any other. */
+    releasedJson: jsonb('released_json').$type<ReleasedDeploy>(),
     /** A `versions` Step's request, which reads the repository's tags for the next version in place of checks. */
     versionsJson: jsonb('versions_json').$type<VersionsSpec>(),
     /** A `compare` Step's revisions, whose histories it reads in place of checks. */
@@ -848,6 +860,8 @@ export const runVerifications = pgTable(
     trainJson: jsonb('train_json').$type<TrainSpec>(),
     /** A `command` Step's request, which runs one Repository Command in place of checks. */
     commandJson: jsonb('command_json').$type<CommandLaunched>(),
+    /** The further repositories its command may use, as the default branch's Repository Profile lists them. */
+    repositoriesJson: jsonb('repositories_json').$type<readonly CommandRepository[]>(),
     /** A check whose evidence at the tree failed runs again, and its new evidence replaces the failure. */
     rerunFailed: boolean('rerun_failed').default(false).notNull(),
     status: text('status').$type<'waiting' | 'completed' | 'failed' | 'canceled'>().default('waiting').notNull(),

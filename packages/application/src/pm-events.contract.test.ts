@@ -204,6 +204,15 @@ contract('Events a PM drives on, recorded on Postgres', () => {
 
           yield* missions.update({ workspaceId, projectId: standalone.id, status: 'active', actor })
           yield* missions.update({ workspaceId, projectId: standalone.id, leadId: bob, actor })
+          // As a PM moves it, for the person it acts for.
+          yield* missions.update({
+            workspaceId,
+            projectId: standalone.id,
+            targetDate: '2027-01-10',
+            actor: { type: 'agent', id: 'run:pm-1', onBehalfOf: bob }
+          })
+          yield* missions.update({ workspaceId, projectId: standalone.id, targetDate: '2027-01-10', actor })
+          yield* missions.update({ workspaceId, projectId: standalone.id, targetDate: null, actor })
 
           const first = yield* visions.create({ workspaceId, name: 'First', actor })
           const second = yield* visions.create({ workspaceId, name: 'Second', actor })
@@ -223,6 +232,7 @@ contract('Events a PM drives on, recorded on Postgres', () => {
       const changes = yield* recorded(workspaceId, [
         'mission.status_changed',
         'mission.lead_changed',
+        'mission.target_date_changed',
         'mission.vision_changed',
         'vision.status_changed',
         'vision.owner_changed'
@@ -235,6 +245,8 @@ contract('Events a PM drives on, recorded on Postgres', () => {
           { missionId: ids.missionId }
         ],
         ['mission.lead_changed', { missionId: ids.missionId, from: ada, to: bob }, { missionId: ids.missionId }],
+        ['mission.target_date_changed', { missionId: ids.missionId, to: '2027-01-10' }, { missionId: ids.missionId }],
+        ['mission.target_date_changed', { missionId: ids.missionId, from: '2027-01-10' }, { missionId: ids.missionId }],
         ['vision.status_changed', { visionId: ids.first, from: 'planned', to: 'active' }, { visionId: ids.first }],
         ['vision.owner_changed', { visionId: ids.first, from: ada, to: bob }, { visionId: ids.first }],
         [

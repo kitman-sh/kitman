@@ -1,0 +1,3 @@
+# Without a PAM session or a terminal of its own, sudo becomes Docker instead of staying its parent.
+Defaults!/usr/local/sbin/kitman-environment !pam_session, !pam_setcred, !use_pty
+kitman ALL=(root) NOPASSWD: /usr/local/sbin/kitman-environment ""

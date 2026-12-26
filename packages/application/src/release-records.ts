@@ -1021,7 +1021,7 @@ export const releaseDetail = (db: Transaction, reader: ReleaseReader, releaseId:
 const targetViewLimit = 20
 
 /**
- * A repository's Deploy Targets, if the reader may see it, in its order and then any other a Deploy named: each with
+ * A repository's Deploy Targets, if the reader may see it, in its order and then any other with a Deploy or Runners: each with
  * the Release it runs and since when, the Releases published after that one which have not reached it with their
  * ChangeRequests and Tasks, and its Deploys newest first.
  */
@@ -1106,6 +1106,7 @@ export const deployTargetsView = (db: Transaction, reader: ReleaseReader, repoBi
     const targets = listed.map(({ target, runningRelease, waiting, history }): DeployTargetView => ({
       target: target.target,
       listed: target.listed,
+      ...(target.runners === undefined ? undefined : { runners: target.runners }),
       ...(target.running === undefined ? undefined : { running: target.running }),
       ...(runningRelease === undefined ? undefined : { runningRelease: shownRelease(runningRelease, binding) }),
       waiting: waiting.slice(0, targetViewLimit).map(row => {
@@ -1415,6 +1416,8 @@ export const repoBindingFor = (
           sql`lower(${repoBindings.name}) = lower(${repository.name})`
         )
       )
+      // A removed binding may stand beside the active one.
+      .orderBy(desc(sql`${repoBindings.status} = 'active'`))
       .limit(1),
     ([binding]) => binding
   )

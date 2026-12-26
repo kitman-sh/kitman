@@ -1,6 +1,6 @@
 import { claimRankOf, compareClaimOrder, type ClaimTurn, type RunnerCapability } from '@kitman/core/run-queue'
 import { currentDate } from '@kitman/core/time'
-import type { WorkUnitClaimInput } from '@kitman/core'
+import type { ProjectPlatform, WorkUnitClaimInput } from '@kitman/core'
 import type { ResourcePool } from '@kitman/core/resource-class'
 import { kitVersions, runs, runVerifications, stepAttempts, workUnits, type WorkUnitKind } from '@kitman/db'
 import { and, asc, eq, getTableName, inArray, isNotNull, isNull, like, lte, or, sql, type SQL } from 'drizzle-orm'
@@ -21,6 +21,7 @@ import { offeredFinishedJudgement, offeredStep, requireStepLease } from './agent
 import { offeredOrchestration } from './lifecycle'
 import { stepHarnesses } from './queue'
 import {
+  asksBesideSlots,
   claimOrderBy,
   claimOverdueRecorded,
   claimOverdueSince,
@@ -51,6 +52,8 @@ type Claimant = TeamReach & {
   readonly personalOwnerUserId?: string
   readonly harnesses: readonly string[]
   readonly defaultHarness?: string
+  /** Which of them start in `srt`, where the Runner reports it. */
+  readonly harnessesInSrt?: readonly string[]
   readonly sandboxBackends: readonly string[]
   /** The Runner benchmarks a measure. */
   readonly measures: boolean
@@ -68,6 +71,8 @@ type Claimant = TeamReach & {
   readonly readsProfiles?: boolean
   /** The Runner runs `exclusive` work alone. */
   readonly isolates?: boolean
+  /** The platforms whose projects the Runner runs; Linux alone when it reports none. */
+  readonly projectPlatforms?: readonly ProjectPlatform[]
   /** The Runner applies a merged change. */
   readonly appliesChanges?: boolean
   readonly now?: Date
@@ -84,7 +89,7 @@ export interface WorkWaitingOnRunner {
   readonly why: string
 }
 
-type VerificationCapability = Exclude<RunnerCapability, 'applyChange'>
+type VerificationCapability = Exclude<RunnerCapability, 'applyChange' | 'deployBesideSlots' | 'deployFromRelease'>
 
 const VerificationCapabilities: readonly VerificationCapability[] = [
   'compare',
@@ -152,7 +157,8 @@ export interface ClaimOrderStore {
    * comes first, whatever the kind, and a completed Run's Judgement after all that moves a Run forward. A lease the
    * claim already holds, from a retry, is the only kind: claiming anything else would take a second Work Unit for the
    * slot, and it comes back whatever pool it is in. With `heldOnly` there is no other. With `resolveOnly` the only work
-   * is a `resolveRevisions` Step. Claim by it with `claimInOrder`.
+   * is a `resolveRevisions` Step, and with `deployOnly` a deploy to a target that names the Runner. Claim by it with
+   * `claimInOrder`.
    */
   readonly claimOrder: (
     input: Claimant &
@@ -161,6 +167,8 @@ export interface ClaimOrderStore {
         readonly idempotencyKey: string
         readonly heldOnly?: boolean | undefined
         readonly resolveOnly?: boolean | undefined
+        readonly deployOnly?: boolean | undefined
+        readonly capacitySlot?: string | undefined
       }
   ) => Effect.Effect<ClaimOrder, Error>
   /**
@@ -243,7 +251,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
 
       const turn = yield* replicaClaimTurn(db, input.runnerReplicaId, input.pool)
 
-      if (input.resolveOnly === true)
+      if (asksBesideSlots(input))
         return { kinds: (yield* oldest(db, now, turn, offeredVerification(db, input, now))).map(head => head.kind) }
 
       const [[orchestration, step, verification], judgement] = yield* Effect.all([
@@ -337,13 +345,14 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
               .limit(20)
 
       const waiting = [
-        ...steps.map(({ harnesses, sandbox, appliesChange, inRepository, ...step }) => ({
+        ...steps.map(({ harnesses, sandbox, appliesChange, inRepository, stepPlatform, ...step }) => ({
           ...step,
           need: {
             kind: 'agent_step',
             harnesses: harnesses ?? [null],
             sandbox,
-            capabilities: agentStepCapabilities({ appliesChange, inRepository })
+            capabilities: agentStepCapabilities({ appliesChange, inRepository }),
+            projectPlatform: stepPlatform
           } satisfies WorkNeed
         })),
         ...verifications.map(row => ({ ...row, need: verificationNeed(row) }))

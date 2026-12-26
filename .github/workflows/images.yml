@@ -16,8 +16,54 @@ concurrency:
   group: images-${{ github.ref }}
 
 jobs:
-  image:
+  # First, because the Runner binaries in the api image name it by its digest.
+  environment:
     if: github.repository == 'kitman-sh/kitman'
+    runs-on: ubuntu-24.04
+    outputs:
+      image: ${{ steps.publish.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up arm64 emulation and a multi-platform builder
+        run: |
+          docker run --privileged --rm tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install arm64
+          docker buildx create --name kitman --driver docker-container --use --bootstrap
+
+      - name: Log in to ghcr.io
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build and push by digest
+        id: publish
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          scripts/platform-images.sh publish ghcr.io/kitman-sh/environment digests \
+            --label "org.opencontainers.image.source=https://github.com/kitman-sh/kitman" \
+            --label "org.opencontainers.image.version=${VERSION}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}"
+          echo "image=$(cat digests/environment)" >>"$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-environment
+          path: digests/environment
+          if-no-files-found: error
+          retention-days: 1
+
+      # Its part of the platform release manifest, which scripts/platform-release.ts writes.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: environment-artifacts
+          path: digests/environment-artifacts.json
+          if-no-files-found: error
+
+  image:
+    needs: environment
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -48,12 +94,14 @@ jobs:
           DOCKERFILE: apps/${{ matrix.dockerfile }}/Dockerfile
           TARGET: ${{ matrix.target }}
           VERSION: ${{ github.ref_name }}
+          ENVIRONMENT_IMAGE: ${{ needs.environment.outputs.image }}
         run: |
           image="ghcr.io/kitman-sh/${COMPONENT}"
           docker buildx build --platform linux/amd64,linux/arm64 \
             --output "type=image,name=${image},push-by-digest=true,name-canonical=true,push=true" \
             --metadata-file metadata.json \
             --build-arg "KITMAN_VERSION=${VERSION}" --build-arg "KITMAN_COMMIT=${GITHUB_SHA}" \
+            --build-arg "KITMAN_ENVIRONMENT_IMAGE=${ENVIRONMENT_IMAGE}" \
             --label "org.opencontainers.image.source=https://github.com/kitman-sh/kitman" \
             --label "org.opencontainers.image.version=${VERSION}" \
             --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
@@ -93,7 +141,7 @@ jobs:
           pattern: digest-*
           path: digests
           merge-multiple: true
-      - run: scripts/image-smoke.sh "$(cat digests/api)" "$(cat digests/worker)" "$(cat digests/web)" "$(cat digests/migrate)"
+      - run: scripts/image-smoke.sh "$(cat digests/api)" "$(cat digests/worker)" "$(cat digests/web)" "$(cat digests/migrate)" "$(cat digests/environment)"
 
   publish:
     needs: smoke
@@ -113,7 +161,7 @@ jobs:
         env:
           VERSION: ${{ github.ref_name }}
         run: |
-          for component in api worker web migrate; do
+          for component in api worker web migrate environment; do
             image="ghcr.io/kitman-sh/${component}"
             tags=(--tag "${image}:${VERSION}")
             # A release candidate never moves latest.

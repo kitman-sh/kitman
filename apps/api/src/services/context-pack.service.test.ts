@@ -130,7 +130,11 @@ const repoBindingRow = (
   status: 'active',
   webhookJson: null,
   encryptedWebhookSecretJson: null,
+  runnerFetchTokenRefusedAt: null,
+  runnerPushTokenRefusedAt: null,
   deployTargetsJson: [],
+  deployTargetRunnersJson: {},
+  projectPlatform: null,
   createdAt: toDate(0),
   updatedAt: toDate(0),
   ...overrides

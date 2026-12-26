@@ -1,0 +1,33 @@
+#!/bin/sh
+# Answers the Environment's name lookups, and runs Docker, for as long as the Environment runs.
+set -eu
+
+# Not an address of 127.0.0.0/8: Docker gives its containers public resolvers in place of one.
+ip address replace 198.18.0.1/32 dev lo
+dnsmasq --conf-file=/etc/kitman/dnsmasq.conf
+# smolvm writes its own resolver over the image's file at the first start, and at each command unless it finds a link.
+# Where the image runs as a container, Docker mounts the file, so it cannot be replaced, and answers the lookups itself.
+if ! mountpoint -q /etc/resolv.conf; then
+  ln -sf kitman/resolv.conf /etc/resolv.conf.next
+  mv -fT /etc/resolv.conf.next /etc/resolv.conf
+fi
+
+# Left by a VM that ended without stopping Docker, whose pid another process may have now.
+rm -f /run/docker.pid /run/docker/containerd/containerd.pid
+
+# A cgroup that holds processes cannot give its controllers to the ones below it, where Docker puts containers.
+if [ -f /sys/fs/cgroup/cgroup.controllers ]; then
+  mkdir -p /sys/fs/cgroup/init
+  tries=0
+  until {
+    xargs -rn1 </sys/fs/cgroup/cgroup.procs >/sys/fs/cgroup/init/cgroup.procs 2>/dev/null || :
+    sed -e 's/ / +/g' -e 's/^/+/' </sys/fs/cgroup/cgroup.controllers >/sys/fs/cgroup/cgroup.subtree_control
+  }; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 100 ] || { echo 'kitman-environment: cannot share the cgroup controllers with Docker' >&2; exit 1; }
+  done
+fi
+
+mount --make-rshared /
+
+exec dockerd

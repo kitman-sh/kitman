@@ -217,6 +217,9 @@ const authorityResources = new Set([
   'PairingCode',
   'Secret',
   'NetworkHost',
+  'Policy',
+  'RegistryConnection',
+  'RepoToken',
   'GithubConnection',
   'GitlabConnection',
   'ForgeWithToken'
@@ -228,6 +231,8 @@ const authorityVerbs = new Set([
   'join',
   'add',
   'remove',
+  'block',
+  'unblock',
   'mint',
   'redeem',
   'set',
@@ -332,6 +337,22 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['workspaces'],
     summary:
       "An agent's idea for Kitman, from its Run input.runId, kept as a draft in this Workspace: nothing leaves. Only agents draft; a person who may read that Run reads it and may send it as their own Feedback."
+  },
+  {
+    name: 'prepareFeedbackBug',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['feedback', 'prepareBug'],
+    tags: ['workspaces'],
+    summary:
+      "An agent's Kitman bug from the evidence of input.runIds, prepared from its Run input.runId as a draft in this Workspace holding exactly the payload a person's send carries: nothing leaves. Ask a person to send it with feedback.confirmQuestion."
+  },
+  {
+    name: 'confirmFeedbackQuestion',
+    parameters: ['workspaceId', 'draftId', 'input'],
+    namespacePath: ['feedback', 'confirmQuestion'],
+    tags: ['workspaces'],
+    summary:
+      "Asks input.to, one person who can see the preparing Run, a human-only feedback_confirm Question on that Run showing the prepared bug's exact payload, with Send and Don't send. Only their Send makes Kitman send it, once, as their own Feedback; its question.settled carries the Feedback id."
   },
   {
     name: 'listFeedbackDrafts',
@@ -598,7 +619,8 @@ const operationSpecs: readonly OperationSpec[] = [
     parameters: ['workspaceId', 'pairingId'],
     namespacePath: ['workspaces', 'pairingCodes', 'status'],
     tags: ['workspaces'],
-    summary: 'Whether a Pairing Code you minted is still waiting for its machine, was redeemed, or expired.'
+    summary:
+      'Whether a Pairing Code you minted is still waiting for its machine, was redeemed, or expired, and how far the machine says it is.'
   },
   {
     name: 'redeemPairingCode',
@@ -607,6 +629,14 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['workspaces'],
     summary:
       "Redeem a Pairing Code once: for the credentials kitman login stores, or for a targeted code, the Runner the machine's public key now holds."
+  },
+  {
+    name: 'reportPairingProgress',
+    parameters: ['input'],
+    namespacePath: ['pairingCodes', 'report'],
+    tags: ['workspaces'],
+    summary:
+      'Report the step a joining machine has reached, or why it stopped, with its Pairing Code: while the code is unexpired, and for 30 minutes after it was redeemed.'
   },
   {
     name: 'startGithubConnection',
@@ -1630,7 +1660,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['networkHosts', 'list'],
     tags: ['network-hosts'],
     summary:
-      "The hosts the Workspace's Teams let their agent Steps and checks reach besides Kitman's defaults, or only options.teamId's. A repository names its own in its kitman.config.ts."
+      "The hosts the Workspace and its Teams let their agent Steps and checks reach besides Kitman's defaults (effect allow), and those they block (effect block); or only those of the Workspace itself (options.level 'workspace') or options.teamId, and of options.effect. A Run's (options.runId) are listed only by its id, and stay listed once it settles. A repository names its own in its kitman.config.ts."
   },
   {
     name: 'addNetworkHost',
@@ -1638,14 +1668,62 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['networkHosts', 'add'],
     tags: ['network-hosts'],
     summary:
-      "Lets a Team's (scope.teamId) agent Steps and checks reach a host: `example.com`, `example.com:8443` or `*.example.com`. Never opens the network. Audited."
+      "Lets the Workspace's (scope.level 'workspace'), a Team's (scope.teamId) or one Run's (scope.runId) agent Steps and checks reach a host: `example.com`, `example.com:8443` or `*.example.com`. With scope.effect 'block' it blocks the host for them instead, and nothing below can open it; a Run cannot block. A Run's host reaches its Child Runs too and ends when it settles, until it is resumed. Never opens the network. Only a person may, never an agent; the Workspace's takes an owner or admin, and a Run's a person who may answer its Questions. Audited."
   },
   {
     name: 'removeNetworkHost',
     parameters: ['workspaceId', 'host', 'scope'],
     namespacePath: ['networkHosts', 'remove'],
     tags: ['network-hosts'],
-    summary: 'Takes a host away from a Team (scope.teamId). Audited.'
+    summary:
+      "Takes an allowed host away from the Workspace (scope.level 'workspace'), a Team (scope.teamId) or a Run (scope.runId), or with scope.effect 'block' lifts its block. Only a person may, never an agent. Audited."
+  },
+  {
+    name: 'listPolicies',
+    parameters: ['workspaceId', 'scope'],
+    namespacePath: ['policies', 'list'],
+    tags: ['policies'],
+    summary:
+      "Each level that blocks a policy, such as `webSearch`, for the Workspace (scope.level 'workspace'), a Team (scope.teamId) or a Run (scope.runId): its own block and those above it, highest first. A policy no level blocks is allowed. A repository blocks its own in its kitman.config.ts, which this does not list."
+  },
+  {
+    name: 'blockPolicy',
+    parameters: ['workspaceId', 'policy', 'scope'],
+    namespacePath: ['policies', 'block'],
+    tags: ['policies'],
+    summary:
+      "Blocks a policy, such as `webSearch`, for the Runs of the Workspace (scope.level 'workspace'), a Team (scope.teamId) or a Run (scope.runId), from each one's next Step on. No level below can lift it. Only a person may, never an agent; the Workspace's takes an owner or admin, a Run's who may answer its Questions. Audited."
+  },
+  {
+    name: 'unblockPolicy',
+    parameters: ['workspaceId', 'policy', 'scope'],
+    namespacePath: ['policies', 'unblock'],
+    tags: ['policies'],
+    summary:
+      "Lifts the block the Workspace (scope.level 'workspace'), a Team (scope.teamId) or a Run (scope.runId) set itself, and no other level's. Only a person may, never an agent. Audited."
+  },
+  {
+    name: 'listRegistryConnections',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['registryConnections', 'list'],
+    tags: ['registry-connections'],
+    summary:
+      "The Workspace's Registry Connections, or one Team's with options.teamId: name, host, path prefix, user name, who set each and when. Credentials are never returned."
+  },
+  {
+    name: 'addRegistryConnection',
+    parameters: ['workspaceId', 'name', 'input'],
+    namespacePath: ['registryConnections', 'add'],
+    tags: ['registry-connections'],
+    summary:
+      "Adds or replaces a push credential for one container registry, for a Team (input.teamId) or the Workspace, once the registry lets it push to input.repository, or else to input.pathPrefix. A Team's takes a member of the Team or an owner or admin; the Workspace's an owner or admin. Audited without the credential."
+  },
+  {
+    name: 'removeRegistryConnection',
+    parameters: ['workspaceId', 'name', ['options', false]],
+    namespacePath: ['registryConnections', 'remove'],
+    tags: ['registry-connections'],
+    summary: "Removes a Team's Registry Connection (options.teamId) or the Workspace's. Audited."
   },
   {
     name: 'listClaims',
@@ -1842,6 +1920,29 @@ const operationSpecs: readonly OperationSpec[] = [
     summary: 'Unbind a repository from the Workspace, deleting the webhook Kitman made for it.'
   },
   {
+    name: 'listRepoTokens',
+    parameters: ['workspaceId', 'repoBindingId'],
+    namespacePath: ['repoBindings', 'tokens', 'list'],
+    tags: ['repo-bindings'],
+    summary:
+      "The tokens entered for a GitLab repository's Runners where Kitman cannot make them: each one's purpose, who entered it, when, and when it ends. Tokens are never returned. Only a person may, never an agent."
+  },
+  {
+    name: 'setRepoToken',
+    parameters: ['workspaceId', 'repoBindingId', 'purpose', 'input'],
+    namespacePath: ['repoBindings', 'tokens', 'set'],
+    tags: ['repo-bindings'],
+    summary:
+      "Enters a GitLab repository's token (input.token) for one purpose, fetch, push or agent, or replaces it, once GitLab says that it has not ended, reaches that project only and holds what the purpose needs. Only a person may, never an agent. Audited without the token."
+  },
+  {
+    name: 'removeRepoToken',
+    parameters: ['workspaceId', 'repoBindingId', 'purpose'],
+    namespacePath: ['repoBindings', 'tokens', 'remove'],
+    tags: ['repo-bindings'],
+    summary: "Forgets a GitLab repository's token for one purpose. Only a person may, never an agent. Audited."
+  },
+  {
     name: 'moveRepoBinding',
     parameters: ['workspaceId', 'repoBindingId', 'input'],
     namespacePath: ['repoBindings', 'move'],
@@ -1943,7 +2044,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['deployTargets', 'get'],
     tags: ['deploys'],
     summary:
-      "A repository's Deploy Targets: `order`, its ordered list as set, and `targets`, those it lists in that order and then any other a Deploy named, each with `listed`, `running` (the `tag`, `revision` and `since` of its latest `deployed` or `rolled_back` Deploy; absent until one) and its `latest` Deploy. Not found for a repository you may not see."
+      "A repository's Deploy Targets: `order`, its ordered list as set, and `targets`, those it lists in that order and then any other with a Deploy or Runners, each with `listed`, `runners` (the `id` and `name` of the only Runners that deploy to it; absent when it names none), `running` (the `tag`, `revision` and `since` of its latest `deployed` or `rolled_back` Deploy; absent until one) and its `latest` Deploy. Not found for a repository you may not see."
   },
   {
     name: 'getDeployTargetsView',
@@ -1960,6 +2061,14 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['deploys'],
     summary:
       "Sets a repository's ordered list of Deploy Targets, such as `['staging', 'production']`, which views and promotion read; it gives back what `deployTargets.get` does. A Deploy may still name a target the list leaves out."
+  },
+  {
+    name: 'setDeployTargetRunners',
+    parameters: ['workspaceId', 'repoBindingId', 'target', 'runners'],
+    namespacePath: ['deployTargets', 'setRunners'],
+    tags: ['deploys'],
+    summary:
+      "Names, as a Workspace owner or admin, the only Runners that deploy to a Deploy Target, by id, whoever starts the Run; it gives back what `deployTargets.get` does. Each runs one such deploy at a time beside its other work, and a target one at a time; while none is online the deploy waits and the Workspace's owners and admins are told. With `[]`, the personal Runner of whoever started the Run deploys to it, as before. A Runner must be of the Workspace and serve the repository; a personal one is named only by its owner, unless its role is `deploy`."
   },
   {
     name: 'getChangeRequest',
@@ -2402,6 +2511,14 @@ const operationSpecs: readonly OperationSpec[] = [
       'Answer the Run’s only open Question, or the one `question` names when several are open. An answer outside the offered options is refused and changes nothing.'
   },
   {
+    name: 'rateQuestion',
+    parameters: ['questionId', 'input'],
+    namespacePath: ['questions', 'rate'],
+    tags: ['runs'],
+    summary:
+      'Rate an answered PM interruption, a Question a PM asked or handed on, as yours to decide (`mine: true`) or not; only its addressee may, and may change it.'
+  },
+  {
     name: 'listRunActions',
     parameters: ['runId'],
     namespacePath: ['runs', 'actions'],
@@ -2656,7 +2773,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['runners', 'updateSettings'],
     tags: ['runners'],
     summary:
-      "Change a Runner's concurrency (1 or more), verification concurrency (auto or 1 or more), priority (normal or background), sandbox (srt, docker or host), Docker image, check hosts or check images; each change is recorded. A personal Runner's owner, or a Workspace admin. `host` takes the machine's own consent.",
+      "Change a Runner's concurrency (1 or more), verification concurrency (auto or 1 or more), priority (normal or background), sandbox (srt, docker, vm or host), a sandbox for checks alone (checkSandbox; null follows sandbox), Docker image, check hosts, check images, or how much of its machine it may use: memoryGib and cpuCores (each auto or a number from 1; they change nothing about what it starts yet), or previousHarnesses (the Harnesses whose previous pinned version its Environments get); each change is recorded. A personal Runner's owner, or a Workspace admin. `host` takes the machine's own consent.",
     approvalPolicy: {
       mode: 'pause',
       category: 'authority',
@@ -2669,6 +2786,14 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['runners', 'settingsHistory'],
     tags: ['runners'],
     summary: "Each change to a Runner's settings, newest first: who made it, when, and the old and new value."
+  },
+  {
+    name: 'listRunnerSizes',
+    parameters: ['runnerId'],
+    namespacePath: ['runners', 'sizes'],
+    tags: ['runners'],
+    summary:
+      'What a Runner expects work to need, by repository and kind of work or check: how many sizes it learned from, the expected memory, cores and duration, and the highest seen. Only repositories you may read.'
   },
   {
     name: 'setRunnerDefaultHarness',
@@ -2983,7 +3108,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['memories', 'create'],
     tags: ['memories'],
     summary:
-      'Write Memory about a scope, or a Vision or Mission by `visionId` or `missionId`: accepted at once for its reviewers, otherwise proposed.'
+      'Write Memory about a scope, or a Vision or Mission by `visionId` or `missionId`: accepted at once for its reviewers, otherwise proposed, or `already_proposed` with nothing stored when an open proposal about that Vision or Mission says the same.'
   },
   {
     name: 'proposeMemory',

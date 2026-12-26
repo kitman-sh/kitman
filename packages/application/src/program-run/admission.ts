@@ -14,7 +14,9 @@ import {
   type RunResourceRef,
   ReleaseTriggerProjectValue,
   releasesOn,
-  safeFailureSummary
+  runActorId,
+  safeFailureSummary,
+  windowsRunRefusal
 } from '@kitman/core'
 import { type LoopRole, LoopRoles } from '@kitman/core/kit-declarations'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -63,6 +65,7 @@ import { resolveCarriedInstalls } from '../kit.store'
 import { runFromRow } from '../run.service'
 import { secretsWithoutValue } from '../secret.store'
 import { seedIntentIn } from '../oversight'
+import { sendSteer } from '../steering'
 import { defaultedInput, loopInputProblem } from '../input-defaults'
 import { releaseSetChildStart } from '../release-set-child'
 import { type ProgramLease, type StoreContext, requireGranted, unsettledStatuses } from './shared'
@@ -113,6 +116,8 @@ export interface AdmissionStore {
     readonly retries?: string
     /** For a Build start, the Runs in its own ancestry that may still be active. */
     readonly buildExcept?: readonly string[]
+    /** Its Input is one an agent or a program gave another Run, so a person who starts it did not choose what it says. */
+    readonly inputNotTheirs?: boolean
   }) => Effect.Effect<Run, Error>
   /** Admits a Child Run whose result resolves `deferredName`; a replay gets back the child it already admitted. */
   readonly admitChild: (
@@ -124,6 +129,10 @@ export interface AdmissionStore {
       readonly deferredName: string
       /** Constraints its Intent starts with besides its parent's, spelled as `parseConstraint` reads them. */
       readonly constraints?: readonly string[]
+      /** Why the child was started, such as `pm:takeover`. */
+      readonly purpose?: string
+      /** What the child's first agent Step reads as a steer from its parent. */
+      readonly steer?: string
       /**
        * The caller named the Loop by id alone, with none of its schemas: admission checks the Input against the Loop's
        * Input schema, and refuses a Loop that needs a capability the parent was not granted.
@@ -239,12 +248,17 @@ export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore =>
         Effect.gen(function* () {
           const parent = input.retries === undefined ? undefined : yield* retryParentIn(tx, input.retries)
 
-          if (parent === undefined) return yield* admitIn(tx, input)
+          const requested: AdmitInput =
+            input.actor.actorType === 'human' && input.inputNotTheirs !== true
+              ? { ...input, inputGivenBy: input.requestedByUserId }
+              : input
+
+          if (parent === undefined) return yield* admitIn(tx, requested)
 
           // A person starts it, so admissions held refuse it as they refuse any new Run.
           yield* refuseNewRunIn(tx)
 
-          return yield* admitIn(tx, { ...input, parent })
+          return yield* admitIn(tx, { ...requested, parent })
         })
       )
       .pipe(noticed),
@@ -286,6 +300,7 @@ export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore =>
             requestedByUserId: requestedBy,
             ...(taskId === null ? undefined : { taskId }),
             ...(child.constraints === undefined ? undefined : { constraints: child.constraints }),
+            ...(child.purpose === undefined ? undefined : { purpose: child.purpose }),
             parent: {
               runId: parent.id,
               deferredName: child.deferredName,
@@ -294,6 +309,8 @@ export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore =>
               ...(child.byId === true ? { byId: true } : undefined)
             }
           })
+
+          if (child.steer !== undefined) yield* steerStarted(tx, run.id, parent.id, child.steer)
 
           return { runId: run.id, parentRunId: parent.id }
         })
@@ -320,6 +337,18 @@ export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore =>
       })
     )
 })
+
+/** Steers a Run just admitted, as an agent of the Run that started it. */
+export const steerStarted = (tx: Transaction, runId: string, startedByRunId: string, text: string) =>
+  Effect.gen(function* () {
+    yield* sendSteer(tx, {
+      runId,
+      text,
+      sender: { actorType: 'agent', actorId: runActorId(startedByRunId) },
+      idempotencyKey: `started:${runId}`,
+      now: yield* currentDate
+    })
+  })
 
 /**
  * Refuses a Child Run on a Task that has an unsettled Run outside the child's own ancestry, such as one pickup
@@ -438,6 +467,8 @@ type AdmitInput = Parameters<AdmissionStore['admit']>[0] & {
    * exceeds the starting Run's grant.
    */
   readonly startedBy?: { readonly runId: string; readonly startKey: string; readonly granted: readonly string[] }
+  /** The person who chose the Input; absent when an agent, a program or an Event gave it. */
+  readonly inputGivenBy?: string
   /** The Loop as the caller already resolved it in this transaction. */
   readonly resolved?: NonNullable<Effect.Success<ReturnType<typeof resolveProgramLoop>>>
 }
@@ -573,6 +604,12 @@ export const usualRepoBinding = (
     )
   })
 
+export const repoBindingNotFound = (repoBindingId: string) =>
+  new ApplicationError('repo_binding_not_found', `RepoBinding "${repoBindingId}" is not active in the Workspace`)
+
+export const changeRequestNotFound = (changeRequestId: string) =>
+  new ApplicationError('change_request_not_found', `ChangeRequest ${changeRequestId} is not in this Workspace`)
+
 /**
  * The active repository the Input names, else the parent's, else that of the ChangeRequest it names, else the Task's,
  * else the Team's default, else the one the Task's or Team's earlier Runs suggest.
@@ -601,11 +638,7 @@ export const repoBindingFor = (
     if (RuntimeType.isString(named)) {
       const [binding] = yield* active(eq(repoBindings.id, named))
 
-      if (binding === undefined)
-        return yield* new ApplicationError(
-          'repo_binding_not_found',
-          `RepoBinding "${named}" is not active in the Workspace`
-        )
+      if (binding === undefined) return yield* repoBindingNotFound(named)
 
       return binding
     }
@@ -659,7 +692,7 @@ export const repoBindingFor = (
 type RunReader = TeamReaderValue & { readonly teamId: string | null }
 
 /** The Workspace's Task `taskId`, refused as not found in a private Team neither `reader`'s person nor its Run is in. */
-const workspaceTask = (tx: Transaction, workspaceId: string, taskId: string, reader?: RunReader) =>
+export const workspaceTask = (tx: Transaction, workspaceId: string, taskId: string, reader?: RunReader) =>
   Effect.gen(function* () {
     const [task] = yield* tx
       .select({ id: tasks.id, teamId: tasks.teamId })
@@ -872,6 +905,7 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
 
     const requester = {
       requestedByUserId: scoped.requestedByUserId,
+      ...(scoped.inputGivenBy === undefined ? undefined : { inputGivenBy: scoped.inputGivenBy }),
       ...(overridden.length === 0
         ? undefined
         : {
@@ -976,6 +1010,12 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
     const granted = manifest.capabilities.filter(capability => bound === undefined || bound.includes(capability))
 
     const repoBinding = yield* repoBindingFor(tx, input)
+
+    // A Run that checks nothing out only names its repository, so any Runner takes its Steps.
+    const projectPlatform = manifest.checkout === 'none' ? null : (repoBinding?.projectPlatform ?? null)
+
+    if (projectPlatform === 'windows')
+      return yield* new ApplicationError('project_platform_unsupported', windowsRunRefusal)
 
     const named = namedChangeRequest(input.input)
 
@@ -1199,7 +1239,7 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
         ...(repoBinding === undefined ? undefined : { repoBindingId: repoBinding.id }),
         branch: ownBranch,
         ...(base.baseBranch === undefined ? undefined : { baseBranch: base.baseBranch }),
-        ...(repoBinding === undefined ? undefined : { baseBranchLayer: base.layer }),
+        ...(repoBinding === undefined ? undefined : { baseBranchLayer: base.layer, projectPlatform }),
         ...(workBranch === undefined ? undefined : { headRevision: `origin/${workBranch.branch}` }),
         ...startRevisionOf(input.input),
         // A Run landing an epic works on the epic branch as it is on the forge, and never force-pushes it.
@@ -1320,7 +1360,7 @@ const appliedOnto = (input: JsonValue) => {
 }
 
 /** A Loop Input's `changeRequestId` names the ChangeRequest a write Run works on. */
-const namedChangeRequest = (
+export const namedChangeRequest = (
   input: JsonValue,
   field: 'changeRequestId' | 'mergedChangeRequestId' = 'changeRequestId'
 ) => {
@@ -1361,11 +1401,7 @@ const changeRequestContinuation = (
   Effect.gen(function* () {
     const open = yield* changeRequestOn(tx, workspaceId, changeRequestId, repoBindingId)
 
-    if (open === undefined)
-      return yield* new ApplicationError(
-        'change_request_not_found',
-        `ChangeRequest ${changeRequestId} is not in this Workspace`
-      )
+    if (open === undefined) return yield* changeRequestNotFound(changeRequestId)
 
     if (open.status !== 'open')
       return yield* new ApplicationError(
@@ -1449,11 +1485,7 @@ const mergedTargetOf = (
   Effect.gen(function* () {
     const merged = yield* changeRequestOn(tx, workspaceId, changeRequestId, repoBindingId)
 
-    if (merged === undefined)
-      return yield* new ApplicationError(
-        'change_request_not_found',
-        `ChangeRequest ${changeRequestId} is not in this Workspace`
-      )
+    if (merged === undefined) return yield* changeRequestNotFound(changeRequestId)
 
     // The revert's Steps read only a ChangeRequest of the Run's Team.
     if (merged.teamId !== (teamId ?? null))

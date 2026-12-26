@@ -1,11 +1,12 @@
 import type { KitBuild, buildKit } from '@kitman-sh/sdk/build'
 import type {
+  RepositoryBuildCommand,
   RepositoryCheck,
   RepositoryCommand,
   RepositoryPlatform,
   RepositoryStartCommand
 } from '@kitman-sh/sdk/repository'
-import type { ResolvedRepositoryConfig } from '@kitman-sh/sdk/repository/evaluate'
+import type { repositoryAccessKey, ResolvedRepositoryConfig } from '@kitman-sh/sdk/repository/evaluate'
 import * as Console from 'effect/Console'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
@@ -71,12 +72,16 @@ const nearestConfig = (start: string, stopAt: string | undefined) =>
     }
   })
 
-const commandLine = (command: RepositoryCommand | RepositoryStartCommand | RepositoryCheck) => {
+const commandLine = (
+  command: RepositoryCommand | RepositoryStartCommand | RepositoryBuildCommand | RepositoryCheck
+) => {
   if (Predicate.isString(command)) return command
 
   const details = [
     ...('directory' in command && command.directory !== undefined ? [`in ${command.directory}`] : []),
     ...('url' in command ? [`at ${command.url}`] : []),
+    ...('platforms' in command && command.platforms !== undefined ? [`for ${command.platforms.join(' and ')}`] : []),
+    ...('emulate' in command && command.emulate === true ? ['under emulation where needed'] : []),
     ...('pipeline' in command && command.pipeline === true ? ['the pipeline'] : []),
     ...('readsTarget' in command && command.readsTarget === true ? ['reads its target'] : []),
     ...('tier' in command && command.tier !== undefined ? [`${command.tier} tier`] : []),
@@ -95,7 +100,7 @@ const section = (heading: string, lines: readonly string[]) =>
 const repositoryLines = (
   file: string,
   { profile, sources }: ResolvedRepositoryConfig,
-  platform: RepositoryPlatform
+  { platform, accessKey }: { readonly platform: RepositoryPlatform; readonly accessKey: typeof repositoryAccessKey }
 ) => {
   const from = (source: string | undefined) => (source === undefined ? '' : `  from ${source}`)
   const { image, dockerfile } = profile.sandbox ?? {}
@@ -122,14 +127,33 @@ const repositoryLines = (
       'Network hosts:',
       (profile.network ?? []).map(host => `${host}${from(sources.network[host])}`)
     ),
+    ...((profile.repositories ?? []).length === 0
+      ? []
+      : section(
+          'Further repositories:',
+          (profile.repositories ?? []).map(
+            entry =>
+              `${entry.repository}  ${entry.access} for ${entry.command}${from(sources.repositories[accessKey(entry)])}`
+          )
+        )),
+    ...(profile.signOff === undefined
+      ? []
+      : [`Signs off Kitman's commits: ${profile.signOff ? 'yes' : 'no'}${from(sources.settings.signOff)}`]),
     ...(image === undefined ? [] : [`Image: ${image}${from(sources.sandbox.image)}`]),
     ...(dockerfile === undefined ? [] : [`Dockerfile: ${dockerfile}${from(sources.sandbox.dockerfile)}`]),
     `Platform: ${platform}${sources.sandbox.platform === undefined ? '  by default' : from(sources.sandbox.platform)}`,
+    ...(profile.sandbox?.webSearch === undefined
+      ? []
+      : [`Web search: ${profile.sandbox.webSearch}${from(sources.sandbox.webSearch)}`]),
     ...section(
       'Sandbox services:',
       (profile.sandbox?.services ?? []).map(
         service => `${service.kind} for ${service.checks.join(', ')}${from(sources.services[service.kind])}`
       )
+    ),
+    ...section(
+      'Sandbox registry:',
+      profile.sandbox?.registry === undefined ? [] : [`${profile.sandbox.registry}${from(sources.sandbox.registry)}`]
     )
   ]
 }
@@ -231,6 +255,9 @@ export const validateCommand = (
 
     return yield* print(
       { kind: 'repository', file: located.config, profile: resolved.profile, sources: resolved.sources },
-      repositoryLines(located.file, resolved, evaluator.profilePlatform(resolved.profile))
+      repositoryLines(located.file, resolved, {
+        platform: evaluator.profilePlatform(resolved.profile),
+        accessKey: evaluator.repositoryAccessKey
+      })
     )
   })

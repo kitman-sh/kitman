@@ -2,6 +2,7 @@ import { describe, expect, it } from '@effect/vitest'
 import { makeCompression } from '@kitman/core/compression'
 import { digestSha256 } from '@kitman/core/crypto'
 import { decodeJsonStringSync } from '@kitman/core/json'
+import { macosIsolationNotice } from '@kitman/core/project-platform'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
@@ -420,6 +421,41 @@ describe('kitman run', () => {
         expect(yield* logged).toContain(
           'Input: taskId from the Run; prerelease from its Mission, for milestone-done; rounds from its Team'
         )
+      })
+    )
+  )
+
+  it.live("says once that a macOS project's Run is isolated more weakly than in a VM", () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi({
+          'GET /v1/runs/run-1/intent': noIntent,
+          'GET /v1/runs/run-1/drift': noDrift,
+          'GET /v1/runs/run-1/overview': () =>
+            Response.json({
+              run: teamlessRun,
+              display: { state: 'running', retried: false },
+              header: { loopTitle: 'Build', isolationNotice: macosIsolationNotice },
+              graph: { columns: [], needs: [] },
+              steps: [],
+              questions: [],
+              children: [],
+              activities: [],
+              artifacts: [],
+              findings: [],
+              events: [],
+              evidence: [],
+              steers: [],
+              waiting: [],
+              closures: []
+            })
+        })
+
+        yield* kitman(['run', 'show', 'run-1'], api.fetch, new Map())
+
+        expect((yield* logged).split('weaker isolation than a VM')).toHaveLength(2)
       })
     )
   )

@@ -117,6 +117,52 @@ describe('which online Runner claims an agent Step', () => {
   })
 })
 
+describe('the platform a project needs', () => {
+  const inTeam = { ...teamless, teamId: 'team-1' }
+  const macosStep = { ...codexStep, harnesses: ['pi'], projectPlatform: 'macos' } as const
+  const linux = personal('ada', { projectPlatforms: ['linux'] })
+  const mac = personal('bob', { projectPlatforms: ['macos', 'linux'] })
+
+  test('is named as why none fits when only Linux Runners are online for a macOS project', () => {
+    expect(unrunnable([linux, personal('eve')], inTeam, macosStep)?.why).toBe(
+      'Runner "ada-laptop" runs no macOS projects; Runner "eve-laptop" runs no macOS projects'
+    )
+    expect(unrunnable([linux, mac], inTeam, macosStep)).toBeUndefined()
+  })
+
+  test('leaves out a Linux project only where a Runner reports platforms without it', () => {
+    const step = { ...macosStep, projectPlatform: 'linux' } as const
+
+    expect(unrunnable([personal('ada')], inTeam, step)).toBeUndefined()
+    expect(unrunnable([personal('ada', { projectPlatforms: ['macos'] })], inTeam, step)?.why).toBe(
+      'Runner "ada-laptop" runs no Linux projects'
+    )
+  })
+
+  test('leaves a Harness that cannot run in srt out of a macOS project, which always runs there', () => {
+    const codexMac = personal('bob', { harnesses: ['codex'], projectPlatforms: ['macos', 'linux'] })
+
+    expect(unrunnable([codexMac], inTeam, { ...codexStep, projectPlatform: 'macos' })?.why).toBe(
+      'Runner "bob-laptop" has none of its Harnesses (codex)'
+    )
+    expect(unrunnable([codexMac], inTeam, { ...codexStep, projectPlatform: 'linux' })).toBeUndefined()
+  })
+
+  test('leaves out a Harness the Mac reports does not start in srt', () => {
+    const failing = personal('bob', { projectPlatforms: ['macos', 'linux'], harnessesInSrt: [] })
+
+    expect(unrunnable([failing], inTeam, macosStep)?.why).toBe('Runner "bob-laptop" has none of its Harnesses (pi)')
+    expect(unrunnable([failing], inTeam, { ...macosStep, projectPlatform: 'linux' })).toBeUndefined()
+  })
+
+  test('puts srt before an Agent that requires docker for a macOS project, and no other', () => {
+    const docker = { ...macosStep, sandbox: 'docker' } as const
+
+    expect(unrunnable([mac], inTeam, docker)).toBeUndefined()
+    expect(unrunnable([mac], inTeam, { ...docker, projectPlatform: 'linux' })?.why).toContain('docker')
+  })
+})
+
 describe('why no online Runner can run a Work Unit', () => {
   const verification = {
     deploy: true,
@@ -128,7 +174,9 @@ describe('why no online Runner can run a Work Unit', () => {
     command: false,
     profile: false,
     resourceClass: 'compute' as const,
-    requestedByUserId: null
+    requestedByUserId: null,
+    verificationPlatform: null,
+    namedDeploy: null
   }
 
   test('a command, or a verify Kitman selects checks for, waits for a Runner that reads the Repository Profile', () => {
@@ -214,6 +262,34 @@ describe('why no online Runner can run a Work Unit', () => {
     expect(unrunnable([personal('ada', { deploy: true })], teamless, verificationNeed(verification))?.why).toBe(
       "only its requester's personal Runner runs its repository's deploy command, and its Run has no requester"
     )
+  })
+
+  test('a deploy to a target that names Runners waits for one of those, whichever Teams they serve', () => {
+    const named = verificationNeed({
+      ...verification,
+      namedDeploy: { target: 'fleet', runners: [{ id: 'bob-laptop', name: 'bob-laptop', serves: true }] }
+    })
+
+    const able = { deploy: true, deployBesideSlots: true, deployFromRelease: true, profile: true }
+
+    expect(unrunnable([personal('ada', able)], teamless, named)?.why).toBe(
+      'only the Runners Deploy Target "fleet" names deploy to it, and none is online: "bob-laptop"'
+    )
+    expect(unrunnable([personal('bob', able)], teamless, named)).toBeUndefined()
+    expect(unrunnable([personal('bob', { deploy: true, profile: true })], teamless, named)?.why).toContain(
+      'Runner "bob-laptop"'
+    )
+    expect(unrunnable([personal('bob', { ...able, deployFromRelease: false })], teamless, named)?.why).toContain(
+      'does not run deploys from a released tag'
+    )
+  })
+
+  test('a Runner with the role `deploy` runs nothing but deploys, so other work never waits for it', () => {
+    const machine: OnlineRunner = { ...personal('ada', { profile: true, command: true }), role: 'deploy' }
+    const command = verificationNeed({ ...verification, deploy: false, deployScriptFound: false, command: true })
+
+    expect(servesRun([machine], teamless)).toBe(false)
+    expect(ableRunners([machine], { ...teamless, heldIn: null }, command)).toEqual([])
   })
 
   test('a shared Runner without docker cannot run an open Loop, where a personal Runner can', () => {

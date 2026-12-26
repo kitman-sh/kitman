@@ -2432,6 +2432,158 @@ describe('transcript relay', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
+    describe('in Code Mode', () => {
+      // As OpenCode 2.6.7 writes an `execute` part: nothing of what a running script calls, then a list of it.
+      const script = (code: string, state: Record<string, JsonValue> = { status: 'running', metadata: {} }) => ({
+        type: 'tool',
+        id: 'call_1',
+        name: 'execute',
+        executed: false,
+        state: { input: { code }, ...state }
+      })
+
+      const ended = (toolCalls: JsonValue, output = 'Blue') =>
+        script('return 1', {
+          status: 'completed',
+          content: [{ type: 'text', text: output }],
+          metadata: { toolCalls, truncated: false }
+        })
+
+      const eventsOf = (part: JsonValue, sandbox = false) =>
+        Effect.gen(function* () {
+          const { wrote, wrotePart, store } = yield* opencodeV2Session()
+          const sent: TranscriptAppendEntry[] = []
+          const relay = relayFor(sent)
+
+          wrote('msg_1', 1, { ...closedAt, content: [] })
+          wrotePart('msg_1', 0, part)
+          yield* relay.read(
+            sandbox ? { ...store, confinedTo: store.database.slice(0, store.database.lastIndexOf('/')) } : store
+          )
+
+          return { relay, events: sent.map(({ event }) => event) }
+        })
+
+      it.effect('says a script runs until it ends, and never that it asks, whatever its text names', () =>
+        Effect.gen(function* () {
+          const { wrote, wrotePart, store } = yield* opencodeV2Session()
+          const relay = relayFor([])
+
+          expect(yield* relay.scriptRunning).toBe(false)
+
+          wrote('msg_1', 1, { time: { created: 1 }, content: [] })
+          wrotePart('msg_1', 0, script('// tools.kitman.ask\nawait tools.kitman.ask({ prompt: "Which?" })'))
+          yield* relay.read(store)
+
+          expect(yield* relay.scriptRunning).toBe(true)
+          expect(yield* relay.asking).toBe(false)
+          yield* TestClock.adjust('1 hour')
+          expect(yield* relay.stalledFor(20 * 60_000)).toBe(true)
+
+          wrotePart('msg_1', 0, ended([{ tool: 'kitman.ask', status: 'completed', input: { prompt: 'Which?' } }]))
+          wrote('msg_1', 1, { time: { created: 1 }, content: [] })
+          yield* relay.read(store)
+
+          expect(yield* relay.scriptRunning).toBe(false)
+          expect(yield* relay.asking).toBe(false)
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.effect('says no script runs once its message closed without its end, as a killed one leaves it', () =>
+        Effect.gen(function* () {
+          const { wrote, wrotePart, store } = yield* opencodeV2Session()
+          const sent: TranscriptAppendEntry[] = []
+          const relay = relayFor(sent)
+
+          wrote('msg_1', 1, { time: { created: 1 }, content: [] })
+          wrotePart('msg_1', 0, script('await tools.kitman.ask({ prompt: "Which?" })'))
+          yield* relay.read(store)
+          expect(yield* relay.scriptRunning).toBe(true)
+
+          wrote('msg_2', 2, { ...closedAt, content: [{ type: 'text', text: 'On again' }] })
+          yield* relay.read(store)
+
+          expect(yield* relay.scriptRunning).toBe(false)
+          expect(kinds(sent)).toEqual(['tool_call', 'message'])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.live.each([
+        ['on the host', false],
+        ['through the confined reader', true]
+      ] as const)('records the Kitman calls a script made once it ends, %s', ([, sandbox]) =>
+        Effect.gen(function* () {
+          const { relay, events } = yield* eventsOf(
+            ended([
+              { tool: 'read', status: 'completed', input: { path: 'a.txt' } },
+              { tool: 'kitman.ask', status: 'completed', input: { prompt: 'Which colour?' } },
+              { tool: 'kitman.submit_output', status: 'error', input: { output: { x: 1 } } },
+              { tool: 'kitman.step_brief', status: 'interrupted' }
+            ]),
+            sandbox
+          )
+
+          expect(events).toEqual([
+            { kind: 'tool_call', callId: 'call_1', name: 'execute', arguments: { code: 'return 1' } },
+            { kind: 'tool_call', callId: '1.call_1', name: 'kitman_ask', arguments: { prompt: 'Which colour?' } },
+            { kind: 'question', text: 'Which colour?' },
+            { kind: 'tool_result', callId: '1.call_1', output: '' },
+            { kind: 'tool_call', callId: '2.call_1', name: 'kitman_submit_output', arguments: { output: { x: 1 } } },
+            { kind: 'tool_result', callId: '2.call_1', output: 'error', isError: true },
+            { kind: 'tool_call', callId: '3.call_1', name: 'kitman_step_brief', arguments: null },
+            { kind: 'tool_result', callId: '3.call_1', output: 'interrupted', isError: true },
+            { kind: 'tool_result', callId: 'call_1', output: 'Blue' }
+          ])
+          expect(yield* relay.asking).toBe(false)
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.effect('leaves out a listed call of another shape, and any list that is none', () =>
+        Effect.gen(function* () {
+          const { events } = yield* eventsOf(
+            ended([
+              null,
+              'kitman.ask',
+              { tool: 'kitman.ask' },
+              { tool: 3, status: 'completed' },
+              { tool: 'kitman.ask', status: 'waiting', input: { prompt: 'Forged' } },
+              { tool: 'kitman.ask', status: 'completed', input: 'Forged' },
+              { tool: 'kitman.ask', status: 'completed', input: { prompt: 'Which?' } }
+            ])
+          )
+
+          expect(events.filter(event => event.kind === 'question')).toEqual([{ kind: 'question', text: 'Which?' }])
+          expect(events.filter(event => event.kind === 'tool_call')).toHaveLength(2)
+
+          for (const list of [null, 'kitman.ask', { tool: 'kitman.ask' }])
+            expect((yield* eventsOf(ended(list))).events.map(event => event.kind)).toEqual(['tool_call', 'tool_result'])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.effect('takes no more from a long list of calls than from any line, each with its end, and the script’s', () =>
+        Effect.gen(function* () {
+          const { relay, events } = yield* eventsOf(
+            ended(
+              Array.from({ length: 5000 }, () => ({
+                tool: 'kitman.ask',
+                status: 'running',
+                input: { prompt: 'Again?' }
+              }))
+            )
+          )
+
+          expect(events.length).toBeLessThanOrEqual(1024)
+          expect(events.length).toBeGreaterThan(1000)
+          expect(events.at(-1)).toEqual({ kind: 'tool_result', callId: 'call_1', output: 'Blue' })
+          expect(events.filter(event => event.kind === 'tool_result')).toHaveLength(
+            events.filter(event => event.kind === 'tool_call').length
+          )
+          expect(yield* relay.asking).toBe(false)
+          expect(yield* relay.scriptRunning).toBe(false)
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+    })
+
     it.effect('is not stalled while a subagent works, though its parent writes nothing until it returns', () =>
       Effect.gen(function* () {
         const { sessions, writesOf, rowOf } = yield* liveOpencode

@@ -21,18 +21,8 @@ import { secretReferencesIn } from '@kitman/core/secret'
 import { decodeJsonStringOption, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import * as Option from 'effect/Option'
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- asks whether this machine has OpenCode 2.x, at collection
-import { execFileSync } from 'node:child_process'
 import * as Schema from 'effect/Schema'
-
-/** OpenCode 2.x, where the machine has it, which a test runs on its own store. */
-const realOpenCode2 = (() => {
-  try {
-    return /\bv?2\./.test(execFileSync('opencode', ['--version'], { encoding: 'utf8', timeout: 30_000 }))
-  } catch {
-    return false
-  }
-})()
+import { realOpenCode2 } from './real-opencode.test-support'
 
 /** A stand-in for OpenCode 2.x whose store, beside the operator's `auth.json`, exports `stored` and takes each import. */
 const openCode2Exporting = (home: string, stored: JsonValue) =>
@@ -1449,6 +1439,7 @@ describe('stepSandboxPolicy', () => {
       readDeniedPaths: ['~'],
       readAllowedPaths: ['/work/[1]', '/work/plain'],
       network: { hosts: [] },
+      blockedHosts: [],
       environment: {}
     })
 

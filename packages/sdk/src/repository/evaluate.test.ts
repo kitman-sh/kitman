@@ -1,5 +1,6 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
+import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
@@ -80,6 +81,14 @@ describe('defineRepository', () => {
     expect(config.commands?.start).toEqual({ command: 'go run .', url: 'http://localhost:8080' })
   })
 
+  it('types a build command with the platforms it builds images for', () => {
+    const config = repository.defineRepository({
+      commands: { build: { command: 'make images', platforms: ['linux/arm64'], emulate: true }, seed: 'make seed' }
+    })
+
+    expect(config.commands?.build).toEqual({ command: 'make images', platforms: ['linux/arm64'], emulate: true })
+  })
+
   it('exports at runtime what the evaluator supplies as @kitman-sh/sdk/repository', () => {
     expect(Object.keys(repository).sort()).toEqual([...sdkModuleExports].sort())
   })
@@ -102,7 +111,7 @@ describe('evaluateRepositoryConfig', () => {
           '  commands: { setup: "go mod download", start: { command: "go run .", url: "http://localhost:8080" }, seed: "go run ./seed" },',
           '  constraints: [`Reserved commands: ${reservedCommandNames.join(", ")}`],',
           '  network: hosts,',
-          '  sandbox: { services: [{ kind: "postgres", checks: ["test"] }] }',
+          '  sandbox: { services: [{ kind: "postgres", checks: ["test"] }], registry: "images" }',
           '})',
           ''
         ].join('\n'),
@@ -122,7 +131,7 @@ describe('evaluateRepositoryConfig', () => {
         },
         constraints: ['Reserved commands: setup, start, after-merge, deploy'],
         network: ['proxy.golang.org'],
-        sandbox: { services: [{ kind: 'postgres', checks: ['test'] }] }
+        sandbox: { services: [{ kind: 'postgres', checks: ['test'] }], registry: 'images' }
       })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
@@ -218,7 +227,7 @@ describe('evaluateRepositoryConfig', () => {
     ['awaits forever', 'await new Promise(() => {})\nexport default defineRepository({})', /never settles/],
     [
       'exhausts its memory',
-      "const held = []\nfor (;;) held.push('x'.repeat(1_000_000) + held.length)\nexport default defineRepository({})",
+      'const held = []\nfor (;;) held.push(new Array(100_000).fill(held.length))\nexport default defineRepository({})',
       /out of memory|did not finish/
     ],
     ['has no default export', 'export const config = defineRepository({})', /no default export/],
@@ -276,7 +285,7 @@ describe('evaluateRepositoryConfig', () => {
           'const config = {',
           '  checks: { test: { command: "go test ./...", retries: 2 }, lint: 3, "unit.api": { command: "go test", directory: 3 } },',
           '  commands: { start: { command: "go run ." }, seed: { command: "go run ./seed", cwd: "seed" }, "after-merge": 4 },',
-          '  sandbox: { services: [{ kind: "mysql", checks: ["test"] }] },',
+          '  sandbox: { services: [{ kind: "mysql", checks: ["test"] }], registry: "registry.gitlab.com/acme" },',
           '  network: ["not a host"],',
           '  constraints: undefined,',
           '  colour: "red",',
@@ -302,6 +311,7 @@ describe('evaluateRepositoryConfig', () => {
           'commands.seed.cwd: is not a key Kitman knows',
           expect.stringMatching(/^commands\["after-merge"\]: Expected/),
           expect.stringMatching(/^sandbox\.services\[0\]\.kind: Expected "postgres"/),
+          expect.stringMatching(/^sandbox\.registry: A Registry Connection name is/),
           expect.stringMatching(/^network\[0\]: /)
         ])
       )
@@ -402,6 +412,86 @@ describe('evaluateRepositoryConfig', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live('reads a build command with the platforms it builds images for', () =>
+    Effect.gen(function* () {
+      const root = yield* checkout({
+        'kitman.config.ts':
+          sdkImport +
+          'export default defineRepository({ commands: { build: { command: "make images", directory: "ops", platforms: ["linux/amd64", "linux/arm64"], emulate: true } } })'
+      })
+
+      expect(yield* evaluateRepositoryConfig(root, 'kitman.config.ts')).toEqual({
+        commands: {
+          build: {
+            command: 'make images',
+            directory: 'ops',
+            platforms: ['linux/amd64', 'linux/arm64'],
+            emulate: true
+          }
+        }
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live.each([['"make"'], ['{ command: "make", directory: "app" }']])(
+    'reads a build without platforms, %s, as an ordinary command',
+    ([build]) =>
+      Effect.gen(function* () {
+        const evaluated = (name: string) =>
+          Effect.gen(function* () {
+            const root = yield* checkout({
+              'kitman.config.ts': `${sdkImport}export default defineRepository({ commands: { ${name}: ${build} } })`
+            })
+
+            return (yield* evaluateRepositoryConfig(root, 'kitman.config.ts')).commands?.[name]
+          })
+
+        expect(yield* evaluated('build')).toEqual(yield* evaluated('seed'))
+        expect(repository.reservedCommandNames).not.toContain('build')
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live.each<readonly [string, string, string]>([
+    [
+      'an empty list of platforms',
+      'build: { command: "make images", platforms: [] }',
+      'commands.build.platforms: Expected a value with a length of at least 1'
+    ],
+    [
+      'an unknown platform',
+      'build: { command: "make images", platforms: ["linux/amd64", "windows/amd64"] }',
+      'commands.build.platforms[1]: Expected "linux/amd64" | "linux/arm64"'
+    ],
+    [
+      'emulation that is not a boolean',
+      'build: { command: "make images", platforms: ["linux/amd64"], emulate: "yes" }',
+      'commands.build.emulate: Expected boolean'
+    ],
+    [
+      'an unknown key beside platforms',
+      'build: { command: "make images", platforms: ["linux/amd64"], registry: "ghcr.io" }',
+      'commands.build.registry: is not a key Kitman knows'
+    ],
+    [
+      'emulation without platforms',
+      'build: { command: "make images", emulate: true }',
+      'commands.build.emulate: Expected platforms beside it'
+    ],
+    [
+      'platforms on another command',
+      'seed: { command: "make seed", platforms: ["linux/amd64"] }',
+      'commands.seed.platforms: is not a key Kitman knows'
+    ]
+  ])('refuses %s, naming its key path', ([, command, reason]) =>
+    Effect.gen(function* () {
+      const error = yield* failure({
+        'kitman.config.ts': `${sdkImport}export default defineRepository({ commands: { ${command} } })`
+      })
+
+      expect(error.reason).toBe(reason)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('fails when another command carries a URL', () =>
     Effect.gen(function* () {
       const error = yield* failure({
@@ -411,6 +501,81 @@ describe('evaluateRepositoryConfig', () => {
       })
 
       expect(error.reason).toMatch(/commands\.seed/)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+describe('further repositories', () => {
+  const evaluated = (body: string, files: Readonly<Record<string, string>> = {}) =>
+    checkout({ 'kitman.config.ts': `${sdkImport}export default defineRepository(${body})`, ...files }).pipe(
+      Effect.flatMap(root => evaluateRepositoryConfig(root, 'kitman.config.ts'))
+    )
+
+  it.live('names the repositories one command may read or push to', () =>
+    Effect.gen(function* () {
+      const repositories = [
+        { repository: 'acme/site', access: 'push', command: 'export' },
+        { repository: 'gitlab.com/acme/tools/lint', access: 'read', command: 'deploy' }
+      ]
+
+      const profile = yield* evaluated(
+        `{ commands: { export: 'make export', deploy: 'make deploy' }, repositories: ${encodeUnknownJsonStringSync(repositories)} }`
+      )
+
+      expect(profile.repositories).toEqual(repositories)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('takes a command the config inherits, and its own entry over an inherited one', () =>
+    Effect.gen(function* () {
+      const profile = yield* evaluated(
+        "{ extends: ['./shared'], repositories: [{ repository: 'acme/site', access: 'read', command: 'export' }] }",
+        {
+          'shared/kitman.config.ts': `${sdkImport}export default defineRepository({ commands: { export: 'make export' }, repositories: [{ repository: 'acme/site', access: 'push', command: 'export' }, { repository: 'acme/docs', access: 'push', command: 'export' }] })`
+        }
+      )
+
+      expect(profile.repositories).toEqual([
+        { repository: 'acme/site', access: 'read', command: 'export' },
+        { repository: 'acme/docs', access: 'push', command: 'export' }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live.each<readonly [string, string, RegExp]>([
+    [
+      'a command the config does not define',
+      "{ commands: { build: 'make' }, repositories: [{ repository: 'acme/site', access: 'push', command: 'export' }] }",
+      /repositories: acme\/site names the command export, which the config does not define/u
+    ],
+    [
+      'a check in place of a command',
+      "{ checks: { test: 'make test' }, repositories: [{ repository: 'acme/site', access: 'read', command: 'test' }] }",
+      /names the command test, which the config does not define/u
+    ],
+    [
+      'a command agent Steps and checks run',
+      "{ commands: { setup: 'make setup' }, repositories: [{ repository: 'acme/site', access: 'read', command: 'setup' }] }",
+      /repositories\[0\]\.command: Kitman runs setup for agent Steps and checks/u
+    ],
+    [
+      'the same repository twice for one command',
+      "{ commands: { export: 'make' }, repositories: [{ repository: 'acme/site', access: 'read', command: 'export' }, { repository: 'acme/site', access: 'push', command: 'export' }] }",
+      /repositories: names acme\/site for export twice/u
+    ],
+    [
+      'a URL',
+      "{ commands: { export: 'make' }, repositories: [{ repository: 'https://github.com/acme/site.git', access: 'read', command: 'export' }] }",
+      /repositories\[0\]\.repository: Expected owner\/name/u
+    ],
+    [
+      'another access',
+      "{ commands: { export: 'make' }, repositories: [{ repository: 'acme/site', access: 'write', command: 'export' }] }",
+      /repositories\[0\]\.access: Expected "read" \| "push"/u
+    ]
+  ])('refuses %s', ([, body, reason]) =>
+    Effect.gen(function* () {
+      expect((yield* Effect.flip(evaluated(body))).message).toMatch(reason)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

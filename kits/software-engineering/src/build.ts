@@ -39,6 +39,7 @@ import {
   unsettledItems
 } from './change-request-body'
 import { currentCriteria, reanswered, sameCriteria } from './current-criteria'
+import { deliverable } from './deliverable'
 import { epicOf, ownDeliveryTarget } from './delivery'
 import { implemented, proofsOf, type Implemented } from './implemented'
 import { landed } from './landed'
@@ -59,7 +60,7 @@ export class BuildTargetMissing extends Schema.TaggedError<BuildTargetMissing>()
   message: Schema.String
 }) {}
 
-/** Build cannot prove a gain: Hillclimb commits a benchmark first and measures each change against it. */
+/** Another Loop does this work: Hillclimb measures a gain, and Research answers a question that asks for no change. */
 export class BuildOutcomeRefused extends Schema.TaggedError<BuildOutcomeRefused>()('BuildOutcomeRefused', {
   message: Schema.String
 }) {}
@@ -393,7 +394,8 @@ const gated = ({
     ...(scope === undefined ? undefined : { review: scope }),
     ...(before._tag === 'Reproduced' ? { reproducing: before.check.name } : undefined),
     ...(change.documented === undefined ? undefined : { documented: change.documented.map(check => check.name) }),
-    ...(change.rollback === undefined ? undefined : { rollback: change.rollback.name })
+    ...(change.rollback === undefined ? undefined : { rollback: change.rollback.name }),
+    ...(last.conclusion === undefined ? undefined : { conclusion: last.conclusion })
   })
 
   const stopped = stoppedAs[last._tag]
@@ -428,6 +430,8 @@ const gated = ({
   const unsettled = [
     ...new Set([
       ...reasons,
+      // The investigation gate settles on the conclusion alone, but this one ships with a change.
+      ...notRun,
       ...brokenChecks(last.head).map(check => failsOn('head', check, last.head.tree)),
       ...scopeItems,
       ...last.conflicts,
@@ -447,6 +451,7 @@ const gated = ({
 
   const body = changeRequestBody({
     summary: change.summary,
+    ...(last.conclusion === undefined ? undefined : { conclusion: last.conclusion }),
     head: last.head,
     claims,
     unsettled,
@@ -484,6 +489,7 @@ const gated = ({
       stopped,
       criteria,
       ...(afterMerge.length === 0 ? undefined : { afterMerge }),
+      ...(last.conclusion === undefined ? undefined : { conclusion: last.conclusion }),
       ...(notRun.length === 0 ? undefined : { notRun }),
       ...(findings.length === 0 ? undefined : { findings }),
       ...(last.outOfScope.length === 0 ? undefined : { outOfScopeFindings: last.outOfScope }),
@@ -580,7 +586,7 @@ const outputOf = (
  */
 const build = defineLoop({
   id: 'build',
-  version: '4.7.0',
+  version: '4.9.0',
   title: 'Build',
   intent: 'task',
   reviewsScope: true,
@@ -617,6 +623,16 @@ const build = defineLoop({
           message:
             'Build cannot prove a performance gain; start Hillclimb, which commits a benchmark and keeps only the changes Kitman measures faster'
         })
+
+      // An open ChangeRequest already shows that the Task asks for a change.
+      if (input.outcome === 'investigation' && (yield* runContext).continuing === undefined) {
+        const asked = yield* deliverable({ words: input.words, domain: input.domain })
+
+        if (asked.deliverable === 'answer')
+          return yield* new BuildOutcomeRefused({
+            message: `Build lands a change to the repository, and this investigation asks only for an answer (${asked.reason}); start Research, which answers it in a reviewed report`
+          })
+      }
 
       yield* writeBack('write-back:started', { milestone: 'started' })
 
@@ -688,18 +704,21 @@ const build = defineLoop({
         suggested: change.checks ?? [],
         extra: proven.length === 0 ? undefined : proven,
         ...(reproducing === undefined ? undefined : { reproducing }),
+        ...(change.conclusion === undefined ? undefined : { conclusion: change.conclusion }),
         deliveredBy: input.changeRequestId
       }
 
-      // A later rally runs the reproducing check as the last one bound it.
-      const rallyingFrom = ({ reproducing: bound }: Rallied) =>
-        bound === undefined
-          ? rallying
+      // A later rally runs the reproducing check, and has the conclusion reviewed, as the last one left them.
+      const rallyingFrom = ({ reproducing: bound, conclusion }: Rallied) => ({
+        ...rallying,
+        ...(conclusion === undefined ? undefined : { conclusion }),
+        ...(bound === undefined
+          ? undefined
           : {
-              ...rallying,
               reproducing: bound,
               extra: rallying.extra?.map(check => (check.name === bound.name ? bound : check))
-            }
+            })
+      })
 
       const judging = (answers: readonly CriterionAnswer[], on: readonly string[] | undefined) => ({
         unmetCriteria: answeredAs(answers, cases, 'not_met', split),
@@ -716,6 +735,7 @@ const build = defineLoop({
           summary: change.summary,
           claims: change.claims,
           criteria: firstAnswers,
+          ...(change.conclusion === undefined ? undefined : { conclusion: change.conclusion }),
           ...splitOutput(),
           revision: head.revision,
           tree: head.tree,

@@ -37,9 +37,7 @@ describe('Settings › Agent boundaries', () => {
     const { wrapper, requests } = await mountBoundaries()
 
     expect(wrapper.text()).toContain('kitman.config.ts')
-    expect(requests.filter(path => path.includes('/network-hosts'))).toEqual([
-      '/v1/workspaces/ws-1/network-hosts?teamId=team-1'
-    ])
-    expect(requests.filter(path => /verifications|constraints|repo-bindings/u.test(path))).toEqual([])
+    expect(requests.filter(path => path.includes('/network-hosts'))).toEqual(['/v1/workspaces/ws-1/network-hosts'])
+    expect(requests.filter(path => /verifications|constraints/u.test(path))).toEqual([])
   })
 })

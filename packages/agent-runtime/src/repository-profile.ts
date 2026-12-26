@@ -1,8 +1,18 @@
-import { AfterMergeCommand, CheckName, ProfileChecks, RepositoryCheck, type AgentStepWorkUnit } from '@kitman/core'
+import {
+  AfterMergeCommand,
+  CheckName,
+  ProfileChecks,
+  RepositoryCheck,
+  withPolicyBlock,
+  type AgentStepWorkUnit,
+  type BlockedPolicies,
+  type ProfileConstraints
+} from '@kitman/core'
 import type { RepositoryProfile } from '@kitman-sh/sdk/repository'
 import {
   evaluateRepositoryConfig,
   findRepositoryConfig,
+  repositoryConfigFile,
   RepositoryConfigInvalid,
   resolveRepositoryConfig
 } from '@kitman-sh/sdk/repository/evaluate'
@@ -145,7 +155,7 @@ export const profileChecks = (read: ReadRepository) =>
   })
 
 /** Where a Run's Repository Profile is read: the head of its base branch, `baseline`, or the default branch's. */
-type ProfileSource = {
+export type ProfileSource = {
   readonly runId: string
   readonly id: string
   readonly baseline?: string | undefined
@@ -155,8 +165,38 @@ type ProfileSource = {
 /** Where a Repository Profile was read: the head of `branch`, at `revision` when git could name it. */
 export type ReadAt = { readonly branch: string; readonly revision?: string }
 
-const remoteBranch = (revision: string) =>
+export const remoteBranch = (revision: string) =>
   revision.startsWith('origin/') ? revision.slice('origin/'.length) : revision
+
+/** The Repository Profile at `baseRevision`, the head of `branch`, read in a clean checkout of its own. */
+export const profileAtHeadOf = (
+  source: ProfileSource,
+  checkouts: RunCheckouts,
+  branch: string,
+  baseRevision: string | undefined
+) =>
+  Effect.scoped(
+    Effect.flatMap(
+      checkouts.checkout(
+        {
+          runId: source.runId,
+          id: `${source.id}-profile`,
+          ...(baseRevision === undefined ? undefined : { baseRevision })
+        },
+        source.repoBinding,
+        undefined,
+        { seed: false, removeOnClose: true }
+      ),
+      worktree =>
+        Effect.all({
+          read: readRepositoryProfile(worktree, source.repoBinding.pathPrefix),
+          at: runCommand('git', ['-C', worktree, 'rev-parse', 'HEAD']).pipe(
+            Effect.map((revision): ReadAt => ({ branch, revision: revision.trim() })),
+            Effect.orElseSucceed((): ReadAt => ({ branch }))
+          )
+        })
+    )
+  )
 
 /**
  * The Repository Profile at the Run's base branch head, the default branch's when its branch is gone, with where it was
@@ -166,29 +206,7 @@ export const profileAtBaseWhere = (source: ProfileSource, checkouts: RunCheckout
   Effect.gen(function* () {
     const defaultBranch = source.repoBinding.defaultTargetBranch
 
-    const readAt = (branch: string, baseRevision?: string) =>
-      Effect.scoped(
-        Effect.flatMap(
-          checkouts.checkout(
-            {
-              runId: source.runId,
-              id: `${source.id}-profile`,
-              ...(baseRevision === undefined ? undefined : { baseRevision })
-            },
-            source.repoBinding,
-            undefined,
-            { seed: false, removeOnClose: true }
-          ),
-          worktree =>
-            Effect.all({
-              read: readRepositoryProfile(worktree, source.repoBinding.pathPrefix),
-              at: runCommand('git', ['-C', worktree, 'rev-parse', 'HEAD']).pipe(
-                Effect.map((revision): ReadAt => ({ branch, revision: revision.trim() })),
-                Effect.orElseSucceed((): ReadAt => ({ branch }))
-              )
-            })
-        )
-      )
+    const readAt = (branch: string, baseRevision?: string) => profileAtHeadOf(source, checkouts, branch, baseRevision)
 
     const atBase = yield* Effect.exit(
       readAt(source.baseline === undefined ? defaultBranch : remoteBranch(source.baseline), source.baseline)
@@ -262,7 +280,8 @@ export const readLocalChecks = (checkout: string, pathPrefix: string) =>
         })),
         setup: yield* profileCommand(read, 'setup'),
         network: [],
-        postgresChecks: undefined
+        postgresChecks: undefined,
+        platform: 'linux' as const
       }
     }
 
@@ -284,7 +303,8 @@ export const readLocalChecks = (checkout: string, pathPrefix: string) =>
       })),
       setup: yield* profileCommand(read, 'setup'),
       network: profileNetwork(read.profile),
-      postgresChecks: postgresChecks(read.profile)
+      postgresChecks: postgresChecks(read.profile),
+      platform: profilePlatform(read.profile)
     }
   })
 
@@ -297,16 +317,47 @@ export const profileNetwork = (profile: RepositoryProfile) => [
   ...new Set((profile.network ?? []).map(host => host.toLowerCase()))
 ]
 
+/** The further repositories a `kitman.config.ts` lists for the command `name`; conventional tasks list none. */
+export const profileRepositories = (read: Option.Option<ReadRepository>, name: string) =>
+  (configProfile(read)?.profile.repositories ?? []).filter(entry => entry.command === name)
+
 /** The work with `network` added to the hosts Kitman allowed it. */
 export const withHosts = <W extends { readonly hosts?: readonly string[] | undefined }>(
   work: W,
   network: readonly string[]
 ): W => (network.length === 0 ? work : { ...work, hosts: [...new Set([...(work.hosts ?? []), ...network])] })
 
+/** The work with what the Profile's repository blocks added to what Kitman blocked for it. */
+export const withProfilePolicies = <W extends { readonly policies?: BlockedPolicies | undefined }>(
+  work: W,
+  profile: RepositoryProfile
+): W =>
+  profile.sandbox?.webSearch === 'blocked'
+    ? { ...work, policies: withPolicyBlock(work.policies, 'webSearch', 'repository') }
+    : work
+
 /** A Profile's standing constraints as Kitman holds a Run to them: trimmed, each once. */
 export const profileConstraints = (profile: RepositoryProfile) => [
   ...new Set((profile.constraints ?? []).map(constraint => constraint.trim()).filter(constraint => constraint !== ''))
 ]
+
+/** What the Run takes of what was read at its base branch head; without a `kitman.config.ts` it is a Linux project. */
+export const profileAtHead = (read: Option.Option<ReadRepository>, branch: string): ProfileConstraints => {
+  const config = configProfile(read)
+
+  return {
+    file: config?.file ?? repositoryConfigFile,
+    constraints: config === undefined ? [] : profileConstraints(config.profile),
+    platform: config === undefined ? 'linux' : profilePlatform(config.profile),
+    branch
+  }
+}
+
+/** The platform a Profile's project needs. */
+const profilePlatform = (profile: RepositoryProfile) => profile.sandbox?.platform ?? 'linux'
+
+/** Whether Kitman signs off the commits it makes in the repository; only a repository that asks gets the line. */
+export const profileSignsOff = (profile: RepositoryProfile) => profile.signOff === true
 
 /** The checks a Profile's `sandbox.services` give a Postgres. */
 export const postgresChecks = (profile: RepositoryProfile) => [
@@ -348,6 +399,9 @@ export const repositoryCommand = (read: Option.Option<ReadRepository>, name: str
   Effect.gen(function* () {
     return Option.isNone(read) ? undefined : yield* profileCommand(read.value, name)
   })
+
+/** A Repository Command's command line, and the directory from the checkout's root it runs in. */
+export type RepositoryCommandLine = NonNullable<Effect.Success<ReturnType<typeof repositoryCommand>>>
 
 /** The repository's `setup` command, which prepares any checkout in its place; none leaves each checkout to its own. */
 export const setupCommand = (read: Option.Option<ReadRepository>) =>

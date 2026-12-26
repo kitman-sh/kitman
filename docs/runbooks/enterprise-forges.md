@@ -10,7 +10,7 @@ GitHub.com and GitLab.com can also connect in one click when the deployment regi
 
 ### Self-managed GitLab token
 
-Under **Settings → Repository connections**, choose GitLab with a personal access token and enter the instance's host. **Create the token on GitLab** opens that instance's `/-/user_settings/personal_access_tokens` page with the name `Kitman` and the `api` scope filled in. Create the token there and paste it into the connection. `api` covers everything Kitman does with the token, webhooks included. A group or project access token with the `api` scope works the same way.
+Under **Settings → Repository connections**, choose GitLab with a personal access token and enter the instance's host. **Create the token on GitLab** opens that instance's `/-/user_settings/personal_access_tokens` page with the name `Kitman` and the `api` scope filled in. Create the token there and paste it into the connection. `api` covers everything Kitman does with the token, webhooks included. A group or project access token with the `api` scope works the same way. On GitLab 19.2 or newer the token's user must also be allowed to make personal access tokens, which Kitman [makes for each Runner's transfers](../operations/forge-apps.md#gitlab-oauth-application-sign-in-and-connect-gitlabcom). On an older GitLab, [enter a token for each repository](../operations/forge-apps.md#where-kitman-cannot-make-a-token).
 
 ### Webhooks Kitman manages
 

@@ -39,6 +39,16 @@ import {
   WithdrawMissionProposalStep
 } from './pm-proposals'
 import { PmConversationGroundsStep } from './pm-conversation'
+import { DiagnosisGroundsStep, NarrowTaskStep, ProposeLessonStep, StopIdleRunStep } from './pm-nonconvergence'
+import { MissionHealth, MissionStandingStep, MissionWorkStep } from './mission-standing'
+import { MoveTargetDateStep } from './target-date'
+import {
+  BlockOnFeedbackStep,
+  ConfirmKitmanBugStep,
+  FileKitmanBugStep,
+  SendKitmanBugStep,
+  UnparkTasksStep
+} from './kitman-bugs'
 
 export { childRuns, pauseChild, resumeChild, startChild, stopChild } from './child-runs'
 
@@ -76,6 +86,68 @@ export {
   PmConversationSubject,
   VisionConversation
 } from './pm-conversation'
+
+export {
+  MissionHealth,
+  missionStanding,
+  MissionStanding,
+  MissionStandingStep,
+  missionWork,
+  MissionWork,
+  MissionWorkStep,
+  MissionWorkTask
+} from './mission-standing'
+
+export {
+  moveTargetDate,
+  moveTargetDateOption,
+  MoveTargetDateRequest,
+  MoveTargetDateStep,
+  TargetDateMove,
+  TargetDateMoved,
+  TargetDateNotMoved
+} from './target-date'
+
+export {
+  diagnosisGrounds,
+  DiagnosisGrounds,
+  DiagnosisGroundsStep,
+  IdleRunStop,
+  Lesson,
+  LessonProposed,
+  narrowTask,
+  NarrowTaskRequest,
+  NarrowTaskStep,
+  proposeLesson,
+  ProposeLessonRequest,
+  ProposeLessonStep,
+  PurposedRun,
+  stopIdleRun,
+  StopIdleRunStep,
+  TaskNarrowed
+} from './pm-nonconvergence'
+
+export {
+  fileKitmanBug,
+  FileKitmanBugRequest,
+  FileKitmanBugStep,
+  KitmanBugFiled,
+  KitmanBugSending,
+  sendKitmanBug,
+  SendKitmanBugRequest,
+  SendKitmanBugStep,
+  BlockedOnFeedback,
+  confirmKitmanBug,
+  ConfirmKitmanBugRequest,
+  ConfirmKitmanBugStep,
+  blockOnFeedback,
+  BlockOnFeedbackRequest,
+  BlockOnFeedbackStep,
+  unparkTasks,
+  UnparkTasksRequest,
+  UnparkTasksStep,
+  TasksUnparked
+} from './kitman-bugs'
 
 /** The Run's ChangeRequest, from its branch to its base branch. */
 export const ChangeRequestRequest = Schema.Struct({
@@ -773,8 +845,6 @@ export const ProposeResult = Schema.Struct({
   task: Schema.optionalKey(Schema.Struct({ id: Schema.String, active: Schema.Boolean }))
 })
 
-const Health = Schema.Literals(['on_track', 'at_risk', 'off_track'])
-
 export const ProjectActivityRequest = Schema.Struct({ missionId: Schema.String })
 
 /**
@@ -784,7 +854,7 @@ export const ProjectActivityRequest = Schema.Struct({ missionId: Schema.String }
 export const ProjectActivityResult = Schema.Struct({
   mission: Schema.Struct({ id: Schema.String, name: Schema.String }),
   /** The latest Update's health; left out while the Mission has none. */
-  health: Schema.optional(Health),
+  health: Schema.optional(MissionHealth),
   /** When the latest Update was posted; left out while there is none. */
   since: Schema.optional(Schema.String),
   runs: Schema.Array(
@@ -810,17 +880,19 @@ export type ProjectActivityResult = typeof ProjectActivityResult.Type
 /**
  * A draft Mission Update for the first of the Mission's lead, its Vision's owner and the person the Run acts for who
  * can see it. The Step's name keys it: called again under that name it is the same draft, posted or not; under a new
- * name it replaces the Run's unposted draft.
+ * name it replaces the Run's unposted draft. With `draftKey`, which only the Mission's PM Run or pm-mission Child Run may
+ * give, that key keys it in place of the Run and the Step, so a PM Run started later finds the same draft.
  */
 export const DraftUpdateRequest = Schema.Struct({
   missionId: Schema.String,
-  health: Health,
+  health: MissionHealth,
   note: Schema.String,
   writtenFrom: Schema.Struct({
     runs: Schema.Int,
     taskChanges: Schema.Int,
     since: Schema.optional(Schema.String)
-  })
+  }),
+  draftKey: Schema.optionalKey(Schema.String)
 })
 
 export type DraftUpdateRequest = typeof DraftUpdateRequest.Type
@@ -1608,7 +1680,11 @@ export const PmMission = Schema.Struct({
   /** The Child Run of the PM driving the Mission now. */
   pmChildRunId: Schema.optionalKey(Schema.String),
   /** The Proposal the Mission was made from. */
-  proposalId: Schema.optionalKey(Schema.String)
+  proposalId: Schema.optionalKey(Schema.String),
+  /** The revision of that Proposal a person accepted. */
+  proposalRevision: Schema.optionalKey(Schema.Int),
+  /** The latest top-level Plan Run any PM Run started for the Mission, also before it changed Vision, with purpose `pm:plan`. */
+  planRunId: Schema.optionalKey(Schema.String)
 })
 
 export type PmMission = typeof PmMission.Type
@@ -1639,6 +1715,27 @@ export const ListMissionsStep = defineStep({
 
 export const MissionWithPermissions = Schema.Struct({
   ...PmMission.fields,
+  /** The Mission's own branch its Tasks merge into, when it has one. */
+  targetBranch: Schema.optionalKey(Schema.String),
+  /** Its done Tasks over all of them, canceled and duplicate ones left out. */
+  progress: Schema.optionalKey(Schema.Struct({ completed: Schema.Int, total: Schema.Int })),
+  /** When Release runs for its work, as the Mission's or else the Workspace's setting says. */
+  releaseTrigger: Schema.optionalKey(ReleaseTrigger),
+  /**
+   * Once every Task is done, the repositories the Run's Delivery Owner may see where its Tasks' work merged into its own
+   * branch, directly or through a Milestone's, each with when Release runs there, as those Tasks' Team's setting adds,
+   * what already delivers that branch there, a Land Run of it that has not settled, and the open ChangeRequest from it.
+   */
+  branchRepositories: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        repoBindingId: Schema.String,
+        releaseTrigger: Schema.optionalKey(ReleaseTrigger),
+        openDelivery: Schema.optionalKey(Schema.String),
+        changeRequestId: Schema.optionalKey(Schema.String)
+      })
+    )
+  ),
   may: Schema.Struct({ updateTargetDate: Schema.Boolean, moveGateToPickup: Schema.Boolean })
 })
 
@@ -1716,7 +1813,9 @@ export const ReleaseMissionPmStep = defineStep({
 export const RetryRunRequest = Schema.Struct({
   runId: Schema.String,
   /** Why, as the Run page shows it: "Retried by <Run>: <reason>". */
-  reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))
+  reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
+  /** The failed attempt it retries; refused once the Run is on another attempt or no longer failed. */
+  attempt: Schema.optionalKey(Schema.Int)
 })
 
 /** The retried Run and the attempt the retry started. */
@@ -1730,7 +1829,7 @@ export const RetryRunStep = defineStep({
   capability: undefined,
   request: RetryRunRequest,
   result: RetriedRun,
-  double: request => Effect.succeed({ runId: request.runId, attempt: 2 })
+  double: request => Effect.succeed({ runId: request.runId, attempt: (request.attempt ?? 1) + 1 })
 })
 
 export const PmRunOfRequest = Schema.Struct({ runId: Schema.String, missionId: Schema.String })
@@ -1883,8 +1982,27 @@ export const StartGateStep = defineStep({
   double: request => Effect.succeed(GateStarted.make({ taskId: `gate:${request.missionId}`, stateId: 'pickup' }))
 })
 
+/** `activated`: it moved from planned to active now; false when it was active already. */
+export const MissionActivation = Schema.Struct({ missionId: Schema.String, activated: Schema.Boolean })
+
+export type MissionActivation = typeof MissionActivation.Type
+
+export const ActivateMissionStep = defineStep({
+  id: 'activateMission',
+  kind: 'activate_mission',
+  capability: undefined,
+  request: Schema.Struct({ missionId: Schema.String }),
+  result: MissionActivation,
+  double: request => Effect.succeed({ missionId: request.missionId, activated: true })
+})
+
 /** A Task of the Mission to park in Backlog. */
-export const ParkTaskRequest = Schema.Struct({ taskId: Schema.String, missionId: Schema.String })
+export const ParkTaskRequest = Schema.Struct({
+  taskId: Schema.String,
+  missionId: Schema.String,
+  /** Why it is parked, posted on its thread. */
+  note: Schema.optionalKey(Schema.String)
+})
 
 /** The Task parked, and the Backlog state it is in now. */
 export const TaskParked = Schema.Struct({ taskId: Schema.String, stateId: Schema.String })
@@ -1934,6 +2052,12 @@ export const CaughtUpFailure = Schema.Struct({
   failedChildRunId: Schema.optionalKey(Schema.String),
   failedChildErrorClass: Schema.optionalKey(Schema.String),
   failureSummary: Schema.optionalKey(Schema.String),
+  /** The cause on its Runner's own host that failed it, such as `disk_full`, with that Runner. */
+  hostCause: Schema.optionalKey(Schema.String),
+  runnerId: Schema.optionalKey(Schema.String),
+  runnerName: Schema.optionalKey(Schema.String),
+  /** Someone who may read the PM's Run may not read this one, so the PM names it nowhere. */
+  restricted: Schema.optionalKey(Schema.Literal(true)),
   occurredAt: Schema.String
 })
 
@@ -1973,12 +2097,15 @@ export const MissionCatchUpStep = defineStep({
 
 export const FailureStandingRequest = Schema.Struct({
   runId: Schema.String,
-  attempt: Schema.Int,
-  /** When that attempt failed, as its `run.failed` says. */
+  /** Left out for a Release, whose `release.finished` names none. */
+  attempt: Schema.optionalKey(Schema.Int),
+  /** When that attempt failed, as its `run.failed` or `release.finished` says. */
   failedAt: Schema.String,
   missionId: Schema.String,
   /** The Step the calling Run asks about it under: once it has asked, the failure stays needed, so the answer is carried out. */
-  askedAs: Schema.optionalKey(Schema.String)
+  askedAs: Schema.optionalKey(Schema.String),
+  /** The `action` Steps the calling Run journals once it dealt with it: once it took one, also on the Loop version before, the failure stays needed, so a replay contradicts none. */
+  actedAs: Schema.optionalKey(Schema.Array(Schema.String))
 })
 
 /**
@@ -2072,6 +2199,9 @@ export const hostSteps = [
   ReadEventsStep,
   ListMissionsStep,
   GetMissionStep,
+  MissionStandingStep,
+  MissionWorkStep,
+  MoveTargetDateStep,
   RecoverRunStep,
   ClaimMissionPmStep,
   ReleaseMissionPmStep,
@@ -2090,7 +2220,17 @@ export const hostSteps = [
   RecordProposalRoundStep,
   PmConversationGroundsStep,
   StartGateStep,
+  ActivateMissionStep,
   ParkTaskStep,
+  DiagnosisGroundsStep,
+  NarrowTaskStep,
+  StopIdleRunStep,
+  ProposeLessonStep,
+  FileKitmanBugStep,
+  SendKitmanBugStep,
+  ConfirmKitmanBugStep,
+  BlockOnFeedbackStep,
+  UnparkTasksStep,
   ReleaseBacklogStep,
   OpenQuestionStep,
   StartChildStep,
@@ -2396,9 +2536,15 @@ export const recoverRun = (name: string, request: typeof RecoverRunRequest.Type)
  * Retries a failed or stopped Run its Delivery Owner may see, resuming it from its checkpoints as runs.resume does. Its
  * new attempt records the calling Run as the one that retried it, with `reason`; it keeps its purpose. Journaled by
  * `name`, so a replay retries nothing twice. A Run in another Workspace or a Team its Delivery Owner cannot see fails
- * with `not_found`, and one that is neither failed nor stopped with `run_not_resumable`.
+ * with `not_found`, and one that is neither failed nor stopped with `run_not_resumable`. With `attempt`, it retries only
+ * that failed attempt: a Run since retried, or no longer failed, fails with `run_not_resumable`.
  */
-export const retryRun = (name: string, runId: string, reason: string) => RetryRunStep.step(name, { runId, reason })
+export const retryRun = (name: string, runId: string, reason: string, options?: { readonly attempt?: number }) =>
+  RetryRunStep.step(name, {
+    runId,
+    reason,
+    ...(options?.attempt === undefined ? undefined : { attempt: options.attempt })
+  })
 
 /**
  * Whether `runId` is a PM Run of the Mission or of its Vision, any that ever drove it, or a Child Run of one: `{ pm }`.
@@ -2445,9 +2591,11 @@ export const missionCatchUp = (name: string, missionId: string) => MissionCatchU
 
 /**
  * Whether a failed or partial Run of the Mission still needs its PM, read when the Step runs: always once the calling
- * Run asked about it under `askedAs`; otherwise not when its Task is Done or canceled, a later Run of its Loop on its
- * Task, or any on its ChangeRequest, is running or succeeded, or it failed before the calling Run moved to the Loop
- * version it runs. A Mission, or a Run the Delivery Owner may not see or of another Mission, fails with `not_found`.
+ * Run asked about it under `askedAs`, or journaled an `action` named in `actedAs`; otherwise not when its Task is Done
+ * or canceled, a later Run of its Loop on its Task, or any on its ChangeRequest, is running or succeeded, or it failed
+ * before the calling Run moved to the Loop version it runs. A Mission or a Run the Delivery Owner may not see, or a Run
+ * whose Task is in another Mission, fails with `not_found`; once that Task is Done or canceled, the Run is answered as
+ * `task_done` or `task_canceled` instead.
  */
 export const failureStanding = (name: string, failure: typeof FailureStandingRequest.Type) =>
   FailureStandingStep.step(name, failure)
@@ -2461,13 +2609,21 @@ export const failureStanding = (name: string, failure: typeof FailureStandingReq
 export const startGate = (name: string, missionId: string) => StartGateStep.step(name, { missionId })
 
 /**
- * Moves a Task of the Mission to its Team's first Backlog state as an agent of the Run; only the Mission's
- * PM Run or pm-mission Child Run may. Fails with `not_the_pm` from any other Run, `not_found` for a Task outside the
+ * Sets a planned Mission active as the Run's Delivery Owner, recording its `mission.status_changed`; an active one is
+ * left (`activated: false`). It fails with `mission_not_planned` in any other status, `mission_has_no_gate` without a
+ * gate Task, and not_found when the Delivery Owner cannot see it.
+ */
+export const activateMission = (name: string, missionId: string) => ActivateMissionStep.step(name, { missionId })
+
+/**
+ * Moves a Task of the Mission to its Team's first Backlog state as an agent of the Run, with the Label
+ * "Parked by PM", which Kitman takes off once anyone moves the Task out of Backlog, and `note` on its thread; only the
+ * Mission's PM Run or pm-mission Child Run may. Fails with `not_the_pm` from any other Run, `not_found` for a Task outside the
  * Mission or one its Delivery Owner cannot see, `task_closed` for a completed, canceled or duplicate Task, and
  * `no_backlog_state` when its Team has none.
  */
-export const parkTask = (name: string, taskId: string, missionId: string) =>
-  ParkTaskStep.step(name, { taskId, missionId })
+export const parkTask = (name: string, taskId: string, missionId: string, note?: string) =>
+  ParkTaskStep.step(name, { taskId, missionId, ...(note === undefined ? undefined : { note }) })
 
 /**
  * Moves each Backlog Task of the Mission whose blockers are all completed to its Team's pickup state as an agent of

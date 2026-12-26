@@ -41,6 +41,8 @@ Build needs a repository: the Task's own, else its Team's default, which can be 
 
 Research answers an Investigation Task's question. A researcher Agent investigates against primary sources, attaches a report to the Run with its citations, and posts the report's summary to the Task's timeline. The Run finishing moves the Task to In Review, so you read the report and decide what to build.
 
+When an Investigation asks for a change to the repository, such as a research note kept there, start it with Build. Build lands the change once its checks and reviews pass, and records the conclusion and its sources in the ChangeRequest. Given an Investigation that only asks a question, Build stops after one short read of the Task and names Research.
+
 ## Waiting on other Tasks
 
 A Task with an open blocker stays in **Ready for agents** and shows what it is waiting on, such as "Waiting on KIT-158". It starts by itself once its last blocker is done, owned by whoever would have owned it when it was moved there: you, if you or a tool or Run acting for you moved it, else its assignee, else its creator. If it has none of these, it stays there and its Team gets a **Start** item in the Inbox.

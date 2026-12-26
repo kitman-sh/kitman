@@ -275,10 +275,17 @@ const callsTo = (core: FakeCore, method: string) =>
 
 const launched = (core: FakeCore) => callsTo(core, 'terminal.run')[0] ?? {}
 
-const launchedArgv = (core: FakeCore) => {
+const terminalArgv = (core: FakeCore) => {
   const argv = launched(core).argv
 
   return Array.isArray(argv) ? argv.map(String) : []
+}
+
+/** The launched argv, inside the wrapper that gives the Step a herdr-core of its own. */
+const launchedArgv = (core: FakeCore) => {
+  const argv = terminalArgv(core)
+
+  return argv[0] === 'env' && argv[1]?.startsWith('HC_SESSION=') === true ? argv.slice(3) : argv
 }
 
 const environmentWrapped = (argv: readonly string[]) =>
@@ -1143,6 +1150,22 @@ describe('herdr-core Agent Backend', () => {
       yield* core.report('t1', 'working')
 
       expect(yield* Fiber.join(attempt)).toMatchObject({ status: 'failed', reason: 'timeout' })
+    })
+  )
+
+  it.live('launches the harness without web search when a policy blocks it for the Step, and with it otherwise', () =>
+    Effect.gen(function* () {
+      const argvWith = (launch: Partial<AgentBackendRequest['launch']>) =>
+        Effect.gen(function* () {
+          const core = fakeCore()
+          yield* execute(core, withLaunch({ brief: { ...brief, harness: 'codex' }, ...launch }))
+
+          return argvOf(core)
+        })
+
+      expect(yield* argvWith({ policies: { webSearch: { level: 'team' } } })).toContain('web_search="disabled"')
+      expect(yield* argvWith({ policies: {} })).not.toContain('web_search="disabled"')
+      expect(yield* argvWith({})).not.toContain('web_search="disabled"')
     })
   )
 
@@ -2050,6 +2073,35 @@ describe('herdr-core Agent Backend', () => {
     })
   )
 
+  it.live.each(['host', 'srt', 'docker'] as const)(
+    'sets the Step’s own herdr-core session in its command on %s, as the core sets its own in the terminal',
+    backend =>
+      Effect.gen(function* () {
+        const core = fakeCore()
+        const { containers } = fakeContainers()
+
+        yield* execute(
+          core,
+          withLaunch(
+            { brief: { ...brief, harness: 'claude' } },
+            { sandbox: { backend, policy: srtPolicy({ hosts: ['kitman.test'] }) } }
+          ),
+          containers
+        )
+
+        const [command, session, socket] = terminalArgv(core)
+
+        expect(command).toBe('env')
+        expect(session).toMatch(/^HC_SESSION=kitman-step-[0-9a-f]{8}-[0-9a-f]{12}$/u)
+        expect(socket).toBe('HC_SOCKET=')
+
+        if (backend === 'srt') expect(keptNames(core)).toEqual(expect.arrayContaining(['HC_SESSION', 'HC_SOCKET']))
+
+        if (backend === 'docker')
+          expect(launchedArgv(core)).toEqual(expect.arrayContaining(['HC_SESSION', 'HC_SOCKET']))
+      })
+  )
+
   it.live('starts the fresh pane in a scope of its own', () =>
     Effect.gen(function* () {
       const core = fakeCore()
@@ -2474,7 +2526,9 @@ describe('herdr-core Agent Backend in docker', () => {
         [verifyQueueUrlVariable]: 'http://127.0.0.1:43123',
         [verifyQueueTokenVariable]: 'attempt-token-1'
       })
-      expect(queue.grants).toEqual([{ attemptId: 'attempt-1', workspace: '/runner/worktree/task-1', sandboxed: false }])
+      expect(queue.grants).toEqual([
+        { attemptId: 'attempt-1', workspace: '/runner/worktree/task-1', sandboxed: false, blockedHosts: [] }
+      ])
       expect(queue.revoked()).toEqual(['attempt-token-1'])
     })
   )
@@ -2490,7 +2544,11 @@ describe('herdr-core Agent Backend in docker', () => {
         const attempt = yield* Effect.forkChild(
           AgentBackend.use(agents =>
             agents.execute(
-              request({ sharedRunner: true, sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) } })
+              request({
+                sharedRunner: true,
+                projectPlatform: 'macos',
+                sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) }
+              })
             )
           ).pipe(
             Effect.provide(
@@ -2518,7 +2576,13 @@ describe('herdr-core Agent Backend in docker', () => {
 
         expect(settings).toMatchObject({ network: { allowedDomains: expect.arrayContaining(['127.0.0.1:43123']) } })
         expect(queue.grants).toEqual([
-          { attemptId: 'attempt-1', workspace: '/runner/worktree/task-1', sandboxed: true }
+          {
+            attemptId: 'attempt-1',
+            workspace: '/runner/worktree/task-1',
+            sandboxed: true,
+            blockedHosts: [],
+            projectPlatform: 'macos'
+          }
         ])
 
         yield* core.report('t1', 'done')
@@ -2568,7 +2632,9 @@ describe('herdr-core Agent Backend in docker', () => {
         source: socket?.slice(0, -'/queue.sock'.length),
         target: '/kitman/verify'
       })
-      expect(queue.grants).toEqual([{ attemptId: 'attempt-1', workspace: '/runner/worktree/task-1', sandboxed: true }])
+      expect(queue.grants).toEqual([
+        { attemptId: 'attempt-1', workspace: '/runner/worktree/task-1', sandboxed: true, blockedHosts: [] }
+      ])
       expect(queue.revoked()).toEqual(['attempt-token-1'])
     })
   )
@@ -2799,6 +2865,32 @@ describe('herdr-core Agent Backend in docker', () => {
       expect(runs(docker.calls)).toHaveLength(1)
       expect(runs(docker.calls)[0]?.network).toBeUndefined()
       expect(runs(docker.calls)[0]?.env).not.toHaveProperty('HTTPS_PROXY')
+    })
+  )
+
+  it.live('sends an Agent with an open network through a proxy that refuses what is blocked', () =>
+    Effect.gen(function* () {
+      const docker = fakeContainers()
+
+      yield* execute(
+        fakeCore(),
+        request({
+          sharedRunner: true,
+          sandbox: {
+            backend: 'docker',
+            policy: { ...srtPolicy('open'), blockedHosts: ['evil.example', '*.wide.example'] }
+          }
+        }),
+        docker.containers
+      )
+
+      const [proxy, agent] = runs(docker.calls)
+
+      expect(proxy?.command.slice(-2)).toEqual(['*', 'evil.example,*.wide.example'])
+      expect(agent).toMatchObject({
+        network: 'kitman-agent-net-attempt-1',
+        env: { HTTPS_PROXY: 'http://kitman-egress:3128' }
+      })
     })
   )
 

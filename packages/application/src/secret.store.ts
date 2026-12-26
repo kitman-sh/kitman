@@ -10,7 +10,7 @@ import {
 } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { currentDate } from '@kitman/core/time'
-import { auditEvents, teams, runSecretDeliveries, runs, secrets } from '@kitman/db'
+import { auditEvents, registryConnections, repoTokens, teams, runSecretDeliveries, runs, secrets } from '@kitman/db'
 import { and, asc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -116,7 +116,7 @@ export interface SecretStoreValue {
   readonly redactor: (runId: string) => Effect.Effect<Redact, Error>
   /** As `redactor`, for text cut from the end of a longer one, such as what a program wrote last. */
   readonly cutRedactor: (runId: string) => Effect.Effect<(text: string) => string, Error>
-  /** Re-wraps every data key that the keyring's first key does not wrap; returns how many it re-wrapped. */
+  /** Re-wraps every data key that the keyring's first key does not wrap, Registry Connections' too; returns how many. */
   readonly rewrapAll: Effect.Effect<number, Error>
 }
 
@@ -406,7 +406,7 @@ export const SecretStoreLive = Layer.effect(
         let rewrapped = 0
         const wrapping = yield* keyring.wrappingKeyId
 
-        for (const table of [secrets, runSecretDeliveries]) {
+        for (const table of [secrets, runSecretDeliveries, registryConnections, repoTokens]) {
           // A data key already under the first key needs nothing, so a release with no rotation reads no row.
           for (const row of yield* db.select().from(table).where(ne(table.keyId, wrapping))) {
             const next = yield* keyring.rewrap(row)

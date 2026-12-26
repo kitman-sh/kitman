@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from '@effect/vitest'
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- stands in for the Engine's service on its Unix socket
+import { createServer } from 'node:http'
 import { hostname } from 'node:os'
 // The CLI loads it on first use, which would run while the test clock moves.
 import {
@@ -16,19 +18,31 @@ import {
   type HerdrCoreValue,
   updateHerdrCore
 } from '@kitman/agent-runtime/herdr-core-connection'
+import type { KvmAccess } from '@kitman/agent-runtime/kvm-host'
 import { makeFakeHerdrCore } from '@kitman/agent-runtime/herdr-core-connection.test-support'
 import { makeRealWork } from '@kitman/agent-runtime/real-work.test-support'
-import { type AgentStepWorkUnit, type RunnerPriority, type VerificationWorkUnit } from '@kitman/core'
-import { decodeJsonStringSync, encodeJsonStringSync } from '@kitman/core/json'
-import type { RunnerRpcClient } from '@kitman/live/rpc/runner-client'
+import { unixSocketsAllowed } from '@kitman/agent-runtime/unix-sockets.test-support'
+import {
+  type AgentStepWorkUnit,
+  type RunnerPriority,
+  type RunnerSettings,
+  type VerificationWorkUnit
+} from '@kitman/core'
+import { decodeJsonStringSync, encodeJsonStringSync, encodeUnknownJsonStringSync } from '@kitman/core/json'
+import type { JsonValue } from '@kitman/core/runtime-type'
+import { makeRunnerRpcClient, type RunnerRpcClient } from '@kitman/live/rpc/runner-client'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
+import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as PlatformError from 'effect/PlatformError'
+import * as Predicate from 'effect/Predicate'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
+import { RpcClient, RpcSerialization } from 'effect/rpc'
+import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import * as TestClock from 'effect/testing/TestClock'
 import { readAuthStore, storeAgentCredential, writeAuthStore } from './auth'
@@ -37,8 +51,10 @@ import {
   OpenRunnerRpc,
   RunnerDockerDaemon,
   RunnerHostPressureReader,
+  RunnerKvmDevice,
   RunnerProcCgroupFile,
   RunnerMachine,
+  RunnerMachineSizeReader,
   type RunnerMachineValue,
   RunnerStepContainers,
   RunningKitmanVersion,
@@ -46,6 +62,7 @@ import {
   SandboxHostProbe
 } from './commands'
 import { RunnerRpcError, UpdateAvailable } from '@kitman/live/rpc/runner'
+import { OpenRunnerEngine } from './runner-engine'
 import { OpenHerdrCore, UpdateHerdrCore } from './runner-startup'
 import { CliError } from './errors'
 import { ServiceManager } from './init'
@@ -62,6 +79,7 @@ import {
   runnerRelease,
   unconnectable,
   withFetch,
+  withUnreadable,
   writeText
 } from './test-support'
 
@@ -85,15 +103,19 @@ const personalRunner = {
   updatedAt: at
 }
 
-const defaultSettings = {
+const defaultSettings: Omit<RunnerSettings, 'failedWorkspaceRetentionHours'> = {
   ioConcurrency: 1,
   computeConcurrency: 1,
   priority: 'normal',
   sandbox: 'srt',
+  checkSandbox: null,
   dockerImage: null,
   checkHosts: [],
   checkDockerImage: null,
-  checkRegistryImage: null
+  checkRegistryImage: null,
+  memoryGib: 'auto',
+  cpuCores: 'auto',
+  previousHarnesses: []
 }
 
 /** Kitman answering the Runner's heartbeat with these settings. */
@@ -756,6 +778,74 @@ describe('kitman runner start', () => {
     )
   )
 
+  const updatedUnits = [
+    { unit: 'starts this Runner', execStart: '/usr/bin/kitman runner start runner-1', mainPid: 1, restarts: true },
+    { unit: 'runs another program', execStart: '/usr/bin/ssh-agent -D', mainPid: 1, restarts: false },
+    { unit: 'runs this process by a script', execStart: '/opt/start.sh', mainPid: process.pid, restarts: true }
+  ]
+
+  for (const { unit, execStart, mainPid, restarts } of updatedUnits)
+    it.effect(`updated under systemd, it ${restarts ? 'restarts' : 'leaves'} the unit of its name, which ${unit}`, () =>
+      cliTest(
+        home =>
+          Effect.gen(function* () {
+            const unitName = 'kitman-runner-runner-1.service'
+            const release = runnerRelease(apiUrl, 'v2.0.0')
+            const kitman = fakeKitman(route => outdated(route) ?? release.answer(route.replace(/^GET /u, '')))
+            const services = fakeServiceManager('linux')
+            services.shown.set(unitName, `MainPID=${mainPid}\n`)
+            yield* storeRunnerCredential
+            yield* makeDir(`${home}/.local/bin`, { recursive: true })
+            yield* makeDir(`${home}/.config/systemd/user`, { recursive: true })
+            yield* writeText(`${home}/.config/systemd/user/${unitName}`, `[Service]\nExecStart=${execStart}\n`)
+
+            const { failure } = yield* runAdvancing(
+              start(kitman.fetch).pipe(
+                Effect.provideService(ContainerMarkers, []),
+                Effect.provideService(ServiceManager, services.manager)
+              )
+            )
+
+            expect(failure).toContain('Updated to kitman v2.0.0')
+            expect(services.calls.includes(`systemctl --user restart ${unitName}`)).toBe(restarts)
+          }),
+        { INVOCATION_ID: 'invocation' }
+      )
+    )
+
+  it.effect.each([
+    { unit: 'that systemd loaded from another directory and runs another program', elsewhere: true },
+    { unit: 'it cannot read', elsewhere: false }
+  ])('updated under systemd, it leaves a unit of its name $unit', ({ elsewhere }) =>
+    cliTest(
+      home =>
+        Effect.gen(function* () {
+          const unitName = 'kitman-runner-runner-1.service'
+          const directory = `${home}/${elsewhere ? 'system' : '.config/systemd/user'}`
+          const release = runnerRelease(apiUrl, 'v2.0.0')
+          const kitman = fakeKitman(route => outdated(route) ?? release.answer(route.replace(/^GET /u, '')))
+          const services = fakeServiceManager('linux')
+          services.shown.set(unitName, `FragmentPath=${directory}/${unitName}\nMainPID=1\n`)
+          yield* storeRunnerCredential
+          yield* makeDir(`${home}/.local/bin`, { recursive: true })
+          yield* makeDir(directory, { recursive: true })
+          yield* writeText(`${directory}/${unitName}`, '[Service]\nExecStart=/usr/bin/ssh-agent -D\n')
+
+          const { failure } = yield* runAdvancing(
+            start(kitman.fetch).pipe(
+              Effect.provideService(ContainerMarkers, []),
+              Effect.provideService(ServiceManager, services.manager),
+              elsewhere ? effect => effect : withUnreadable(`${directory}/${unitName}`)
+            )
+          )
+
+          expect(failure).toContain('Updated to kitman v2.0.0')
+          expect(services.calls).not.toContain(`systemctl --user restart ${unitName}`)
+        }),
+      { INVOCATION_ID: 'invocation' }
+    )
+  )
+
   it.effect('in a container, reports update_required for the newer release Kitman offers it and keeps claiming', () =>
     cliTest(home =>
       Effect.gen(function* () {
@@ -1186,6 +1276,7 @@ const fakeRunnerRpc = (
       settledRuns: () => Effect.succeed([]),
       settledRunStates: () => Effect.succeed([]),
       reportSteer: () => Effect.void,
+      reportSizes: () => Effect.void,
       appendTranscript: () => Effect.void,
       createCheckpointFile: unexpected('createCheckpointFile'),
       checkpointFileParts: unexpected('checkpointFileParts'),
@@ -1194,7 +1285,10 @@ const fakeRunnerRpc = (
       resumeCheckpoint: () => Effect.undefined,
       settledCheckpoints: Effect.succeed([]),
       forgetCheckpoints: () => Effect.void,
-      gitCredential: () => Effect.undefined,
+      commandRepositories: unexpected('commandRepositories'),
+      forgeAccess: () => Effect.undefined,
+      repositoryFetchAccess: () => Effect.undefined,
+      checkpointCleanupAccess: () => Effect.undefined,
       listen
     }
 
@@ -1915,6 +2009,12 @@ describe('kitman runner start on herdr-core', () => {
         definition: (home: string) =>
           installedBeforeSlices(home).replace('Description=Kitman Runner runner-1', 'Description=My Runner'),
         fragment: (home: string) => `${home}/.config/systemd/user/${unitName}`
+      },
+      {
+        unit: 'that starts it by a script',
+        definition: (home: string) =>
+          installedBeforeSlices(home).replace(/^ExecStart=.*$/mu, 'ExecStart=/opt/start-runner.sh'),
+        fragment: (home: string) => `${home}/.config/systemd/user/${unitName}`
       }
     ]
 
@@ -2349,6 +2449,366 @@ const heartbeatProblems = (calls: readonly Call[]) =>
     route === 'POST /v1/runners/runner-1/heartbeat' && Schema.is(ReportedProblems)(body) ? [body.problems] : []
   )
 
+describe('a Runner whose access to KVM changes while it runs', () => {
+  const NamedProblem = Schema.Struct({ code: Schema.String, message: Schema.String })
+
+  const kvmProblems = (problems: readonly unknown[]) =>
+    problems.filter(Schema.is(NamedProblem)).filter(problem => problem.code === 'no_kvm')
+
+  for (const { set, settings, usesVm } of [
+    { set: 'its sandbox set to vm', settings: { sandbox: 'vm' }, usesVm: true },
+    { set: 'its checks alone set to vm', settings: { checkSandbox: 'vm' }, usesVm: true },
+    { set: 'neither set to vm', settings: {}, usesVm: false }
+  ] as const)
+    it.effect(
+      usesVm
+        ? `with ${set}, reports no_kvm at the next heartbeat after access is lost, and no more once it returns`
+        : `with ${set}, reports nothing`,
+      () =>
+        cliTest(() =>
+          Effect.gen(function* () {
+            let access: KvmAccess = { kind: 'open' }
+            const kitman = fakeKitman(withSettings(() => settings))
+            yield* storeRunnerCredential
+            const rpc = yield* fakeRunnerRpc(undefined)
+
+            const runner = yield* Effect.forkChild(
+              start(kitman.fetch, rpc.open).pipe(
+                onCore(makeFakeHerdrCore()),
+                // The Runner starts all the same, and still opens the device.
+                Effect.provideService(OpenRunnerEngine, () =>
+                  Effect.fail(new CliError({ message: 'its files are unreadable' }))
+                ),
+                Effect.provideService(RunnerKvmDevice, Effect.succeed({ open: Effect.sync(() => access) }))
+              )
+            )
+
+            /** The no_kvm Problems of the next heartbeat; none is under way once the Runner settled. */
+            const next = Effect.gen(function* () {
+              const seen = heartbeatProblems(kitman.calls).length
+
+              for (let seconds = 0; seconds <= 60; seconds += 1) {
+                yield* settle
+                const reported = heartbeatProblems(kitman.calls)[seen]
+
+                if (reported !== undefined) return kvmProblems(reported)
+                yield* TestClock.adjust('1 second')
+              }
+
+              return yield* Effect.die('no heartbeat came')
+            })
+
+            // The one it starts with, then one of its replica's.
+            yield* next
+            yield* next
+            yield* settle
+            const before = heartbeatProblems(kitman.calls).flatMap(kvmProblems)
+            access = { kind: 'refused', holder: { owner: 'root', group: 'kvm', mode: '0660' } }
+            const lost = yield* next
+            yield* settle
+            access = { kind: 'open' }
+            const returned = yield* next
+            yield* Fiber.interrupt(runner)
+
+            expect(before).toEqual([])
+            expect(lost).toEqual(
+              usesVm ? [expect.objectContaining({ message: expect.stringContaining('no longer') })] : []
+            )
+            expect(returned).toEqual([])
+          })
+        )
+    )
+})
+
+describe('a Runner set to vm that cannot run it', () => {
+  const noKvm = Effect.provideService(
+    RunnerKvmDevice,
+    Effect.succeed({ open: Effect.succeed<KvmAccess>({ kind: 'missing' }) })
+  )
+
+  const sandboxMissing = { code: 'sandbox_missing', message: expect.stringMatching(/`vm`.*KVM/u) }
+
+  const kvmMissing = {
+    backend: 'vm',
+    missing: expect.arrayContaining([expect.stringContaining('KVM')])
+  }
+
+  const heartbeatsOf = (calls: readonly Call[]) =>
+    calls.flatMap(call => (call.route === 'POST /v1/runners/runner-1/heartbeat' ? [call.body] : []))
+
+  const runnerWith = (runner: typeof personalRunner | typeof sharedRunner, settings: Partial<typeof defaultSettings>) =>
+    fakeKitman(route =>
+      route === 'POST /v1/runners/runner-1/heartbeat'
+        ? Response.json({ ...runner, settings: { ...defaultSettings, ...settings } })
+        : undefined
+    )
+
+  for (const { runs, runner, settings, applied } of [
+    { runs: 'agents and checks', runner: personalRunner, settings: { sandbox: 'vm' }, applied: { sandbox: 'srt' } },
+    {
+      runs: 'checks alone',
+      runner: personalRunner,
+      settings: { checkSandbox: 'vm' },
+      applied: { sandbox: 'srt', checkSandbox: 'srt' }
+    },
+    {
+      runs: 'the agents and checks of a shared Runner',
+      runner: sharedRunner,
+      settings: { sandbox: 'vm' },
+      applied: { sandbox: 'srt' }
+    }
+  ] as const)
+    it.live(`falls back to srt without KVM for ${runs}, and reports sandbox_missing naming KVM`, () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const kitman = runnerWith(runner, settings)
+          yield* storeRunnerCredential
+          yield* failureMessage(start(kitman.fetch).pipe(onCore(makeFakeHerdrCore()), noKvm))
+
+          const heartbeat = heartbeatsOf(kitman.calls)[1]
+
+          expect(heartbeat).toMatchObject({
+            problems: expect.arrayContaining([
+              expect.objectContaining(sandboxMissing),
+              expect.objectContaining({ code: 'no_kvm' })
+            ]),
+            appliedSettings: applied,
+            capabilities: {
+              sandboxBackends: ['srt'],
+              sandboxUnavailable: [expect.objectContaining({ backend: 'docker' }), kvmMissing],
+              runs: { stepKinds: expect.any(Array), sandboxBackends: ['srt'] }
+            }
+          })
+        })
+      )
+    )
+
+  it.live('stops with every Problem when it has no sandbox to fall back to', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const kitman = runnerWith(personalRunner, { sandbox: 'vm' })
+        yield* storeRunnerCredential
+
+        yield* failureMessage(start(kitman.fetch, undefined, () => Effect.succeed(false)).pipe(noKvm))
+
+        expect(kitman.calls).toHaveLength(2)
+        expect(kitman.calls[1]?.body).toMatchObject({
+          problems: [expect.objectContaining(sandboxMissing), expect.objectContaining({ code: 'no_kvm' })]
+        })
+      })
+    )
+  )
+
+  it.live('with nothing set, reports the settings and backends it did before vm', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const kitman = runnerWith(personalRunner, {})
+        yield* storeRunnerCredential
+        yield* failureMessage(start(kitman.fetch).pipe(noKvm))
+
+        const heartbeat = heartbeatsOf(kitman.calls)[1]
+
+        expect(heartbeat).toMatchObject({
+          problems: [],
+          appliedSettings: { sandbox: 'srt' },
+          capabilities: { executionBackends: ['host'], sandboxBackends: ['srt'], runs: { sandboxBackends: ['srt'] } }
+        })
+        expect(encodeUnknownJsonStringSync(heartbeat)).not.toMatch(/checkSandbox|"vm"|KVM/u)
+      })
+    )
+  )
+
+  it.effect('takes a change to vm while it runs, keeping its sandbox and reporting what is missing', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        let settings: Partial<typeof defaultSettings> = {}
+
+        const kitman = fakeKitman(route =>
+          route === 'POST /v1/runners/runner-1/heartbeat'
+            ? Response.json({ ...personalRunner, settings: { ...defaultSettings, ...settings } })
+            : undefined
+        )
+
+        yield* storeRunnerCredential
+        const rpc = yield* fakeRunnerRpc(undefined)
+
+        const runner = yield* Effect.forkChild(start(kitman.fetch, rpc.open).pipe(onCore(makeFakeHerdrCore()), noKvm))
+
+        /** The first heartbeat that says `text`, or none, `within` so many more. */
+        const heartbeatSaying = (says: (text: string) => boolean, within = 3) =>
+          Effect.gen(function* () {
+            const seen = heartbeatsOf(kitman.calls).length
+
+            for (let seconds = 0; seconds <= 60; seconds += 1) {
+              yield* settle
+              const sent = heartbeatsOf(kitman.calls).slice(seen, seen + within)
+              const found = sent.find(body => body !== undefined && says(encodeUnknownJsonStringSync(body)))
+
+              if (found !== undefined || sent.length === within) return found
+              yield* TestClock.adjust('1 second')
+            }
+
+            return yield* Effect.die('no heartbeat came')
+          })
+
+        const missing = (text: string) => text.includes('sandbox_missing') && text.includes('KVM')
+
+        expect(yield* heartbeatSaying(missing)).toBeUndefined()
+        settings = { checkSandbox: 'vm' }
+
+        expect(yield* heartbeatSaying(missing)).toMatchObject({
+          appliedSettings: { sandbox: 'srt', checkSandbox: 'srt' },
+          problems: expect.arrayContaining([
+            expect.objectContaining(sandboxMissing),
+            expect.objectContaining({ code: 'no_kvm' })
+          ])
+        })
+
+        settings = {}
+
+        expect(yield* heartbeatSaying(text => !missing(text) && !text.includes('no_kvm'))).toBeDefined()
+        yield* Fiber.interrupt(runner)
+      })
+    )
+  )
+
+  describe('what it may use of its machine', () => {
+    const gib = 1024 ** 3
+    const machine = { cores: 24, memoryBytes: 64 * gib, machineCores: 24, machineMemoryBytes: 64 * gib }
+
+    /** Starts a Runner on a 64 GiB machine where others and its own slice use so much; `beat` is its next heartbeat. */
+    const running = (kitman: ReturnType<typeof fakeKitman>, used: { othersGib: number; runnerGib: number }) =>
+      Effect.gen(function* () {
+        yield* storeRunnerCredential
+        const rpc = yield* fakeRunnerRpc(undefined)
+
+        const fiber = yield* Effect.forkChild(
+          start(kitman.fetch, rpc.open).pipe(
+            onCore(makeFakeHerdrCore()),
+            Effect.provideService(RunnerMachineSizeReader, () => machine),
+            Effect.provideService(RunnerHostPressureReader, () => ({
+              memory: {
+                totalBytes: 64 * gib,
+                availableBytes: (64 - used.othersGib - used.runnerGib) * gib,
+                swapTotalBytes: 0,
+                swapFreeBytes: 0
+              },
+              runnerMemoryBytes: used.runnerGib * gib
+            }))
+          )
+        )
+
+        const beat = Effect.gen(function* () {
+          const seen = heartbeatsOf(kitman.calls).length
+
+          for (let seconds = 0; seconds <= 60; seconds += 1) {
+            yield* settle
+            const sent = heartbeatsOf(kitman.calls)[seen]
+
+            if (sent !== undefined) return sent
+            yield* TestClock.adjust('1 second')
+          }
+
+          return yield* Effect.die('no heartbeat came')
+        })
+
+        return { beat, stop: Fiber.interrupt(fiber) }
+      })
+
+    it.effect('on auto, falls by the 10 GiB another process takes in the next heartbeat, and rises again after', () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const used = { othersGib: 4, runnerGib: 1 }
+          const runner = yield* running(fakeKitman(withSettings(() => ({}))), used)
+          const reports = (memoryGib: number) => ({ appliedSettings: { memoryGib } })
+
+          // Its first heartbeat, before it knows its settings, reports none.
+          yield* runner.beat
+          expect(yield* runner.beat).toMatchObject(reports(53.6))
+
+          used.othersGib += 10
+          expect(yield* runner.beat).toMatchObject(reports(43.6))
+
+          // Its own Environments take 20 GiB, which counts as no one else's.
+          used.runnerGib += 20
+          expect(yield* runner.beat).toMatchObject({
+            appliedSettings: { memoryGib: 43.6, othersUse: { memoryGib: 14 } }
+          })
+
+          used.othersGib -= 10
+          expect(yield* runner.beat).toMatchObject(reports(53.6))
+          yield* runner.stop
+        })
+      )
+    )
+
+    it.effect('takes a number at its next heartbeat, never above its machine, and offers the same slots', () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          let settings: Partial<typeof defaultSettings> = {}
+          const kitman = fakeKitman((route, nth) => withSettings(() => settings)(route, nth))
+          const runner = yield* running(kitman, { othersGib: 60, runnerGib: 1 })
+
+          yield* runner.beat
+          yield* runner.beat
+          settings = { memoryGib: 100, cpuCores: 2 }
+          yield* runner.beat
+
+          expect(yield* runner.beat).toMatchObject({ appliedSettings: { memoryGib: 64, cpuCores: 2 } })
+          yield* runner.stop
+          expect(new Set(replicaCapacities(kitman.calls))).toEqual(new Set([1]))
+        })
+      )
+    )
+
+    it.effect('reports none to a control plane from before these settings, which would refuse them', () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const { memoryGib: _memory, cpuCores: _cores, ...before } = defaultSettings
+
+          const kitman = fakeKitman(route =>
+            route === 'POST /v1/runners/runner-1/heartbeat'
+              ? Response.json({ ...personalRunner, settings: before })
+              : undefined
+          )
+
+          const runner = yield* running(kitman, { othersGib: 4, runnerGib: 1 })
+
+          for (let beats = 0; beats < 3; beats += 1)
+            expect(encodeUnknownJsonStringSync(yield* runner.beat)).not.toMatch(/memoryGib|cpuCores|othersUse/u)
+          yield* runner.stop
+        })
+      )
+    )
+  })
+
+  it.live('names the sandboxes and settings it reads on every heartbeat, so Kitman sends it vm and its room', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const kitman = fakeKitman()
+        const sent: (string | null)[] = []
+
+        const recording = fakeFetch((url, init) => {
+          const request = new Request(url, init)
+
+          if (request.url.endsWith('/runners/runner-1/heartbeat'))
+            sent.push(
+              request.headers.get('x-kitman-runner-sandboxes'),
+              request.headers.get('x-kitman-runner-settings')?.includes('memoryGib,cpuCores') === true ? 'room' : null
+            )
+
+          return kitman.fetch(request)
+        })
+
+        yield* storeRunnerCredential
+        yield* failureMessage(start(recording))
+
+        expect(sent).toEqual(['host,srt,docker,vm', 'room', 'host,srt,docker,vm', 'room'])
+      })
+    )
+  )
+})
+
 describe('kitman runner start updates herdr-core', () => {
   for (const { kind, answer, session } of [
     { kind: 'personal', answer: undefined, session: 'unset' },
@@ -2359,6 +2819,9 @@ describe('kitman runner start updates herdr-core', () => {
       () =>
         cliTest(home =>
           Effect.gen(function* () {
+            // A check has an `HC_SESSION` of its own.
+            vi.stubEnv('HC_SESSION', undefined)
+            yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()))
             const updatedAtConnect: boolean[] = []
             const kitman = fakeKitman(answer)
             yield* stubHerdrCore(home, `echo '{"now":"hc 0.1.15","release":"0.1.15","updated":true}'`)
@@ -2515,6 +2978,145 @@ const cpuContendedByOthers = () => {
   }
 }
 
+const Success = Schema.TaggedStruct('Success', { value: Schema.Json })
+
+const Answer = Schema.TaggedStruct('Exit', { requestId: Schema.Union([Schema.String, Schema.Finite]), exit: Success })
+
+type SentRequest = { readonly tag: string; readonly payload: unknown }
+
+/** The Runner's own RPC client over a wire that records each request in `sent` and answers those `answers` names. */
+const recordedRunnerRpc = (
+  answers: ReadonlyMap<string, JsonValue>,
+  sent: SentRequest[]
+): (typeof OpenRunnerRpc)['Service'] => {
+  const protocol = RpcClient.Protocol.make(respond =>
+    Effect.succeed({
+      send: (clientId, request) =>
+        Effect.suspend(() => {
+          if (!Predicate.isTagged(request, 'Request')) return Effect.void
+
+          sent.push({ tag: request.tag, payload: request.payload })
+          const value = answers.get(request.tag)
+
+          return value === undefined
+            ? Effect.void
+            : respond(clientId, Answer.make({ requestId: request.id, exit: Success.make({ value }) }))
+        }),
+      supportsAck: false,
+      supportsTransferables: false,
+      codecFor: RpcSerialization.json.codecFor
+    })
+  )
+
+  return ({ runnerId, bearer }) =>
+    makeRunnerRpcClient({ runnerId, bearer, protocol: Layer.effect(RpcClient.Protocol)(protocol) })
+}
+
+describe('the git transfers of a Runner that belong to no Work Unit', () => {
+  it.effect("asks to fetch for its probe and to push for its cleanup, and never for its connection's credential", () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* storeRunnerCredential
+        const origin = `${home}/origin.git`
+        const ref = 'refs/kitman/checkpoints/run-1/attempt-1'
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+        const git = (...args: string[]) => spawner.string(ChildProcess.make('git', args))
+
+        const author = ['-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test']
+
+        yield* git('init', '--quiet', '--initial-branch', 'main', `${home}/seed`)
+        yield* git('-C', `${home}/seed`, ...author, 'commit', '--quiet', '--allow-empty', '-m', 'init')
+        yield* git('clone', '--quiet', '--bare', `${home}/seed`, origin)
+        yield* git('-C', origin, 'update-ref', ref, 'refs/heads/main')
+
+        const binding = (id: string, teamId: string) => ({
+          id,
+          workspaceId: 'ws-1',
+          teamId,
+          provider: 'github',
+          host: 'github.com',
+          owner: 'acme',
+          name: id,
+          repositoryUrl: origin,
+          defaultTargetBranch: 'main',
+          credentialRefs: [],
+          status: 'active',
+          createdAt: at,
+          updatedAt: at
+        })
+
+        const runner = {
+          ...personalRunner,
+          ownership: { kind: 'personal', ownerUserId: 'user-1', teamAccess: 'selected' },
+          teamGrantIds: ['team-1']
+        }
+
+        const kitman = fakeKitman(route => {
+          if (route === 'POST /v1/runners/runner-1/heartbeat') return Response.json(runner)
+
+          return route === 'GET /v1/workspaces/ws-1/repo-bindings'
+            ? Response.json({ items: [binding('repo-served', 'team-1'), binding('repo-other-team', 'team-2')] })
+            : undefined
+        })
+
+        const { id, provider, host, owner, name, repositoryUrl, defaultTargetBranch } = binding(
+          'repo-settled',
+          'team-1'
+        )
+
+        const sent: SentRequest[] = []
+
+        const open = recordedRunnerRpc(
+          new Map<string, JsonValue>([
+            ['SettledRuns', []],
+            ['SettledRunStates', []],
+            [
+              'SettledCheckpoints',
+              [
+                {
+                  stepAttemptId: 'attempt-1',
+                  ref,
+                  repoBinding: { id, provider, host, owner, name, repositoryUrl, defaultTargetBranch }
+                }
+              ]
+            ],
+            ['ForgetCheckpoints', null],
+            ['RepositoryFetchAccess', null],
+            ['CheckpointCleanupAccess', null]
+          ]),
+          sent
+        )
+
+        const running = yield* Effect.forkChild(start(kitman.fetch, open))
+        const sentTo = (tag: string) => sent.flatMap(call => (call.tag === tag ? [call.payload] : []))
+
+        const probed = () =>
+          kitman.calls.some(
+            call =>
+              call.route === 'POST /v1/runners/runner-1/heartbeat' &&
+              JSON.stringify(call.body).includes('"repoBindingId":"repo-served"')
+          )
+
+        for (let seconds = 0; seconds < 120 && (sentTo('ForgetCheckpoints').length === 0 || !probed()); seconds += 1) {
+          yield* settle
+          yield* TestClock.adjust('1 second')
+        }
+
+        yield* Fiber.interrupt(running)
+
+        expect(probed()).toBe(true)
+        expect(yield* git('-C', origin, 'for-each-ref', 'refs/kitman')).toBe('')
+        expect(sentTo('ForgetCheckpoints')[0]).toEqual({ stepAttemptIds: ['attempt-1'] })
+        expect(sentTo('RepositoryFetchAccess')).toContainEqual({ repoBindingId: 'repo-served' })
+        expect(sentTo('RepositoryFetchAccess')).not.toContainEqual({ repoBindingId: 'repo-other-team' })
+        expect(sentTo('CheckpointCleanupAccess')).toContainEqual({ repoBindingId: 'repo-settled' })
+        expect(sentTo('CheckpointCleanupAccess')).not.toContainEqual({ repoBindingId: 'repo-served' })
+        expect(sentTo('GitCredential')).toEqual([])
+      })
+    )
+  )
+})
+
 describe('the active Work Units a replica reports', () => {
   it.effect('leaves out a resolveRevisions Step, which holds none of the capacity reported beside them', () =>
     cliTest(() =>
@@ -2540,9 +3142,9 @@ describe('the active Work Units a replica reports', () => {
                 return workUnit === undefined ? Effect.never : Effect.succeed({ workUnit })
               }),
             // Both stay in their clone, so both run for the rest of the test.
-            gitCredential: repoBindingId =>
+            forgeAccess: ({ lease }) =>
               Effect.andThen(
-                Effect.sync(() => cloning.add(repoBindingId)),
+                Effect.sync(() => cloning.add(lease.workUnitId)),
                 Effect.never
               )
           }))
@@ -2568,7 +3170,7 @@ describe('the active Work Units a replica reports', () => {
 
         yield* Fiber.interrupt(runner)
 
-        expect([...cloning].toSorted()).toEqual(['repo-check', 'repo-pin'])
+        expect([...cloning].toSorted()).toEqual(['check', 'pin'])
         expect(reports().length).toBeGreaterThan(before)
         expect(reports().at(-1)?.body).toMatchObject({
           capacity: { ioConcurrency: 1, computeConcurrency: 1 },
@@ -2724,6 +3326,160 @@ const fakeRootDocker = () => {
   }
 }
 
+describe('kitman runner start for a Runner with the role deploy', () => {
+  const deployRunner = () =>
+    fakeKitman(route =>
+      route === 'POST /v1/runners/runner-1/heartbeat'
+        ? Response.json({
+            ...personalRunner,
+            ownership: { kind: 'workspace', teamAccess: 'all' },
+            role: 'deploy',
+            settings: { ...defaultSettings, sandbox: 'vm' }
+          })
+        : undefined
+    )
+
+  it.effect('looks only for deploys, on a machine with no sandbox, Harness, KVM or herdr-core', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* storeRunnerCredential
+        const kitman = deployRunner()
+        const rpc = yield* fakeRunnerRpc(undefined)
+        const claims: Parameters<RunnerRpcClient['claim']>[0][] = []
+
+        const open: (typeof OpenRunnerRpc)['Service'] = () =>
+          Effect.map(rpc.open(), client => ({
+            ...client,
+            claim: input =>
+              Effect.as(
+                Effect.sync(() => claims.push(input)),
+                {}
+              )
+          }))
+
+        const untouched = (what: string) => Effect.die(new Error(`a deploy Runner used ${what}`))
+
+        const runner = yield* Effect.forkChild(
+          start(kitman.fetch, open, () => Effect.succeed(false)).pipe(
+            Effect.provideService(UpdateHerdrCore, () => untouched('herdr-core')),
+            Effect.provideService(OpenRunnerEngine, () => untouched('the Engine'))
+          )
+        )
+
+        for (let seconds = 0; seconds < 90; seconds += 1) {
+          yield* settle
+          yield* TestClock.adjust('1 second')
+        }
+
+        yield* Fiber.interrupt(runner)
+
+        expect(claims.length).toBeGreaterThan(0)
+        expect(claims.every(claim => claim.deployOnly === true && claim.capacitySlot === 'deploy-1')).toBe(true)
+        const beats = kitman.calls.filter(call => call.route === 'POST /v1/runners/runner-1/heartbeat').slice(1)
+        expect(beats.length).toBeGreaterThan(1)
+
+        for (const beat of beats)
+          expect(beat.body).toMatchObject({
+            problems: [],
+            capabilities: {
+              harnesses: [],
+              deploy: true,
+              command: true,
+              deployBesideSlots: true,
+              deployFromRelease: true
+            }
+          })
+      })
+    )
+  )
+
+  it.live('takes the deploys of macOS projects on a Mac with neither srt nor a Harness', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* storeRunnerCredential
+        const { platform } = process
+        const setPlatform = (value: string) => Effect.sync(() => Object.defineProperty(process, 'platform', { value }))
+        yield* Effect.acquireRelease(setPlatform('darwin'), () => setPlatform(platform))
+        const kitman = deployRunner()
+
+        yield* failureMessage(start(kitman.fetch, undefined, () => Effect.succeed(false)))
+
+        expect(
+          kitman.calls.filter(call => call.route === 'POST /v1/runners/runner-1/heartbeat')[1]?.body
+        ).toMatchObject({
+          capabilities: { harnesses: [], projectPlatforms: ['macos', 'linux'] }
+        })
+      })
+    )
+  )
+
+  it.live('runs the deploy on its host, though it is shared and has no sandbox', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* storeRunnerCredential
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+        const seed = `${home}/seed`
+        const origin = `${home}/origin.git`
+
+        const git = (...args: string[]) =>
+          spawner.string(
+            ChildProcess.make('git', ['-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', ...args])
+          )
+
+        yield* makeDir(seed)
+        yield* makeDir(`${seed}/.kitman`)
+        yield* writeText(`${seed}/.kitman/deploy`, `#!/bin/sh\necho "$1" > "${home}/deployed"\n`, { mode: 0o755 })
+        yield* writeText(
+          `${seed}/kitman.config.ts`,
+          "import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository({ commands: { deploy: '.kitman/deploy' } })\n"
+        )
+        yield* git('init', '-b', 'main', seed)
+        yield* git('-C', seed, 'add', '--all')
+        yield* git('-C', seed, 'commit', '-m', 'main')
+        yield* git('-C', seed, 'tag', 'v2')
+        yield* git('clone', '--bare', seed, origin)
+
+        const deploy: VerificationWorkUnit = {
+          ...verification('deploy', 'deploy-1'),
+          resourceClass: 'exclusive',
+          repoBinding: {
+            id: 'repo-1',
+            provider: 'github',
+            host: 'github.com',
+            owner: 'acme',
+            name: 'platform',
+            repositoryUrl: origin,
+            defaultTargetBranch: 'main'
+          },
+          revision: 'origin/main',
+          checks: [],
+          deploy: { tag: 'v2', runsScript: true }
+        }
+
+        const rpc = yield* fakeRunnerRpc(undefined)
+        let offered = false
+
+        const open: (typeof OpenRunnerRpc)['Service'] = () =>
+          Effect.map(rpc.open(), client => ({
+            ...client,
+            claim: () =>
+              Effect.suspend(() => {
+                if (offered) return Effect.never
+                offered = true
+
+                return Effect.succeed({ workUnit: deploy })
+              })
+          }))
+
+        yield* Effect.forkChild(start(deployRunner().fetch, open, () => Effect.succeed(false)))
+
+        expect((yield* rpc.completed).outcome).toMatchObject({ evidence: { deployed: { status: 'deployed' } } })
+        expect((yield* readText(`${home}/deployed`)).trim()).toBe('v2')
+      })
+    )
+  )
+})
+
 describe('kitman runner start under host CPU pressure', () => {
   it.effect('claims resolveRevisions Steps beside its slots while other processes contend for the host CPU', () =>
     cliTest(() =>
@@ -2759,6 +3515,7 @@ describe('kitman runner start under host CPU pressure', () => {
         expect(resolving()).toMatchObject([{ capacitySlot: 'resolve-1' }])
         expect(claims.flatMap(claim => (claim.resolveOnly === true ? [] : [claim.capacitySlot])).toSorted()).toEqual([
           'compute-1',
+          'deploy-1',
           'io-1'
         ])
       })
@@ -2921,6 +3678,122 @@ describe('kitman runner start under host CPU pressure', () => {
         yield* Fiber.interrupt(runner)
 
         expect(heldBack).toEqual({ forItsOwnCheck: false, forOtherProcesses: true })
+      })
+    )
+  )
+})
+
+describe('kitman runner start without HOME', () => {
+  it.live('starts with KITMAN_HOME and XDG_CONFIG_HOME alone', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* storeRunnerCredential
+        const rpc = yield* fakeRunnerRpc(undefined)
+        const opened = yield* Deferred.make<void>()
+
+        const runner = yield* Effect.forkChild(
+          start(fakeKitman().fetch, () => Effect.andThen(Deferred.succeed(opened, undefined), rpc.open())).pipe(
+            onCore(makeFakeHerdrCore()),
+            Effect.provideService(ServiceManager, fakeServiceManager('linux').manager),
+            Effect.provideService(
+              ConfigProvider.ConfigProvider,
+              ConfigProvider.fromEnvRecord({ XDG_CONFIG_HOME: home, KITMAN_HOME: `${home}/.kitman` })
+            )
+          )
+        )
+
+        yield* Effect.raceFirst(Deferred.await(opened), Fiber.join(runner)).pipe(Effect.timeout('20 seconds'))
+        yield* Fiber.interrupt(runner)
+        expect(yield* Deferred.isDone(opened)).toBe(true)
+      })
+    )
+  )
+})
+
+describe.skipIf(!unixSocketsAllowed)('kitman runner start with an installed Engine', () => {
+  it.live('measures the Environments of its installed Engine, whoever made them, and sends Kitman each size', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        const engine = `${home}/.kitman/runner/data/engines/runner-1`
+        yield* storeRunnerCredential
+        yield* makeDir(`${home}/.config/systemd/user`, { recursive: true })
+        yield* makeDir(engine, { recursive: true })
+        yield* writeText(
+          `${home}/.config/systemd/user/kitman-engine-runner-1.service`,
+          `[Service]\nWorkingDirectory=${engine}\n`
+        )
+
+        const machine = {
+          name: 'env-1',
+          state: 'running',
+          labels: {
+            'kitman.runner': 'runner-1',
+            'kitman.kind': 'agent',
+            'kitman.run': 'run-1',
+            'kitman.work-unit': 'unit-1'
+          }
+        }
+
+        let machines = [machine]
+
+        yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            createServer(({ url = '' }, response) => {
+              response.setHeader('content-type', 'application/json')
+              response.end(
+                encodeJsonStringSync(
+                  url.endsWith('/metrics')
+                    ? { state: 'running', cpuMillis: 40, memoryMb: 321 }
+                    : url.endsWith('/machines')
+                      ? { machines }
+                      : machine
+                )
+              )
+            }).listen(`${engine}/engine.sock`)
+          ),
+          server => Effect.sync(() => server.close())
+        )
+
+        const rpc = yield* fakeRunnerRpc(undefined)
+        const taken = yield* Deferred.make<Parameters<RunnerRpcClient['reportSizes']>[0]>()
+
+        const taking = () =>
+          Effect.map(rpc.open(), client => ({
+            ...client,
+            reportSizes: (input: Parameters<RunnerRpcClient['reportSizes']>[0]) =>
+              Effect.asVoid(Deferred.succeed(taken, input))
+          }))
+
+        const runner = yield* Effect.forkChild(
+          start(fakeKitman().fetch, taking).pipe(
+            onCore(makeFakeHerdrCore()),
+            Effect.provideService(ServiceManager, fakeServiceManager('linux').manager)
+          )
+        )
+
+        const kept = readText(`${home}/.kitman/runner/data/sizes/runner-1.json`).pipe(Effect.orElseSucceed(() => ''))
+
+        const sizes = yield* kept.pipe(
+          Effect.repeat({
+            until: text => text.includes('"peakMemoryMib":321'),
+            schedule: Schedule.spaced('100 millis'),
+            times: 400
+          })
+        )
+
+        machines = []
+
+        const sent = yield* Effect.raceFirst(Deferred.await(taken), Fiber.join(runner)).pipe(
+          Effect.timeout('20 seconds')
+        )
+
+        yield* Fiber.interrupt(runner)
+
+        expect(sizes).toContain('"environment":"env-1"')
+        expect(sizes).toContain('"peakMemoryMib":321')
+        expect(sent).toMatchObject({
+          sizes: [{ environment: 'env-1', workUnitId: 'unit-1', work: { kind: 'agent' }, peakMemoryMib: 321 }]
+        })
       })
     )
   )

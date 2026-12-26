@@ -7,11 +7,14 @@ import { RepoBindingProvider } from './repo-binding'
 import { HarnessHoldReasons, LoopStepOutput, StepBrief } from './loop'
 import { AttemptTokens } from './tokens'
 import { AgentSandboxNetwork } from './agent-sandbox-policy'
-import { NetworkHost } from './network-host'
+import { BlockedNetworkHost, NetworkHost } from './network-host'
+import { BlockedPolicies } from './policy'
+import { ProjectPlatform } from './project-platform'
 import { ResourceClass, ResourcePool } from './resource-class'
 import { CheckTests } from './test-report'
 import { SecretHosts, SecretName, SecretScope } from './secret'
 import { RunContext } from './run-context'
+import { RunnerHostCause } from './runner-host-cause'
 
 /** The authoritative lease fields shared by every externally executed WorkUnit kind. */
 const WorkUnitLease = Schema.Struct({
@@ -76,6 +79,9 @@ export const LoopCheckout = Schema.Union([Schema.Literal('none'), Schema.Literal
 
 /** Kitman's public storage origin, which Run File uploads go to; every sandbox allows its host. */
 const StorageOrigin = Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048)))
+
+/** Hosts the Run's Workspace and Team block, which its sandbox refuses on an open network too. */
+const BlockedHosts = Schema.optionalKey(Schema.Array(BlockedNetworkHost))
 
 /**
  * Whose a Step's Secret is, which names its reference, the hosts that reference may be swapped for its value at, and
@@ -174,8 +180,13 @@ export const AgentStepWorkUnit = Schema.Struct({
   baseline: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
   /** The Agent's own network; the Runner adds the defaults. */
   network: Schema.optionalKey(AgentSandboxNetwork),
-  /** Hosts the Run's Team and RepoBinding allow; the Runner adds them unless the Agent opens the network. */
+  /** Hosts the Run's Workspace, Team and RepoBinding allow; the Runner adds them unless the Agent opens the network. */
   hosts: Schema.optionalKey(Schema.Array(NetworkHost)),
+  blockedHosts: BlockedHosts,
+  /** What the Run's Workspace, its Team, the Run or the Agent blocks; the Runner adds the repository's. */
+  policies: Schema.optionalKey(BlockedPolicies),
+  /** The platform the repository's project needs, once Kitman knows it. */
+  projectPlatform: Schema.optionalKey(ProjectPlatform),
   /** The SandboxBackend the Agent requires. */
   sandbox: Schema.optionalKey(Schema.Literal('docker')),
   /** The values of the Secrets the Step names, for its sandbox's environment. */
@@ -221,6 +232,7 @@ export const OrchestrationWorkUnit = Schema.Struct({
   journal: RunJournal,
   /** The hosts the Loop declares besides Kitman, or `open`. */
   network: Schema.optionalKey(AgentSandboxNetwork),
+  blockedHosts: BlockedHosts,
   storageOrigin: StorageOrigin,
   /** The Runner spawns the Run's bundle with this Loop id and credential. */
   program: Schema.Struct({
@@ -229,8 +241,11 @@ export const OrchestrationWorkUnit = Schema.Struct({
   })
 })
 
-/** What a Kit's process reads on stdin; its Loop id and credential come in its environment instead. */
-export const ProgramWorkUnit = OrchestrationWorkUnit.mapFields(Struct.omit(['program']))
+/**
+ * What a Kit's process reads on stdin; its Loop id and credential come in its environment instead. Blocked hosts are left
+ * out: a Kit built against an older SDK refuses a Work Unit with a field it does not know.
+ */
+export const ProgramWorkUnit = OrchestrationWorkUnit.mapFields(Struct.omit(['program', 'blockedHosts']))
 
 export type ProgramWorkUnit = (typeof ProgramWorkUnit)['Type']
 
@@ -324,12 +339,15 @@ export const ProfileChecks = Schema.Struct({
   revision: Schema.optionalKey(FullCommitSha)
 })
 
-/** The standing constraints of the Repository Profile a Runner read at the Run's base branch head, from `file`. */
+/** What a Run takes of the Repository Profile a Runner read at its base branch head, from `file`: its standing constraints and platform. */
 export const ProfileConstraints = Schema.Struct({
   file: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
   constraints: Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1_000))).check(
     Schema.isMaxLength(100)
-  )
+  ),
+  /** The platform its project needs, and the branch whose head it was read at; left out by a Runner from before it said so. */
+  platform: Schema.optionalKey(ProjectPlatform),
+  branch: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255)))
 })
 
 /** The constraints the Run was held to only once its Runner read them. */
@@ -346,7 +364,11 @@ export const ResolvedChecks = Schema.Union([
     secretValues: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
     secretDestinations: Schema.optionalKey(Schema.Record(Schema.String, SecretDestination))
   }),
-  Schema.Struct({ refused: Schema.String })
+  Schema.Struct({
+    refused: Schema.String,
+    /** The base branch declares no checks and the verification was given none, so its Step fails with this as its code. */
+    failureClass: Schema.optionalKey(Schema.Literal('NoChecks'))
+  })
 ])
 
 const MetricName = Schema.String.check(
@@ -417,11 +439,29 @@ export const DeploySpec = Schema.Struct({
   previousTag: Schema.optionalKey(ReleaseTag)
 })
 
-/** A deploy as a Runner is given it: only the Run owner's personal Runner is told it `runsScript`. */
+/** A released tag, and the commit it named when Kitman recorded its Release. */
+export const ReleasedTag = Schema.Struct({ tag: ReleaseTag, revision: FullCommitSha })
+
+export type ReleasedTag = (typeof ReleasedTag)['Type']
+
+/**
+ * What a deploy to a target that names Runners runs from: the tag it deploys, and the one its `deploy` command and
+ * script come from, which is the same or a newer one a person chose.
+ */
+export const ReleasedDeploy = Schema.Struct({ deployed: ReleasedTag, script: ReleasedTag })
+
+export type ReleasedDeploy = (typeof ReleasedDeploy)['Type']
+
+/**
+ * A deploy as a Runner is given it: only one its Deploy Target names, or the Run owner's personal Runner when it names
+ * none, is told it `runsScript`.
+ */
 export const DeployWork = Schema.Struct({
   ...DeploySpec.fields,
   /** Any other Runner answers none without the script, and hands the deploy back when it finds one. */
-  runsScript: Schema.optionalKey(Schema.Literal(true))
+  runsScript: Schema.optionalKey(Schema.Literal(true)),
+  /** For a target that names Runners; any other runs the base branch head's command. */
+  released: Schema.optionalKey(ReleasedDeploy)
 })
 
 /**
@@ -659,7 +699,9 @@ export const CommandWork = Schema.Struct({
   secretValues: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   secretDestinations: Schema.optionalKey(Schema.Record(Schema.String, SecretDestination)),
   /** The `deploy` command to a Runner that may not run it: missing without its file, else handed back as found. */
-  findsOnly: Schema.optionalKey(Schema.Literal(true))
+  findsOnly: Schema.optionalKey(Schema.Literal(true)),
+  /** The `deploy` command to a target that names Runners comes from here, not the base branch. */
+  released: Schema.optionalKey(ReleasedDeploy)
 })
 
 /** The most of a command's output its result holds as its last line and its tail. */
@@ -702,6 +744,8 @@ export const VerificationWorkUnit = Schema.Struct({
   stepKey: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
   lease: WorkUnitLease,
   repoBinding: WorkUnitRepoBinding,
+  /** The platform the repository's project needs, once Kitman knows it. */
+  projectPlatform: Schema.optionalKey(ProjectPlatform),
   revision: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
   baseline: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
   checks: Schema.Array(SelectedCheck).check(Schema.isMaxLength(50)),
@@ -718,8 +762,9 @@ export const VerificationWorkUnit = Schema.Struct({
    * log for each check at the head, at the baseline and run again. All of them when left out.
    */
   checkFiles: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-  /** Hosts the Run's Team and RepoBinding allow, which the check's sandbox adds. */
+  /** Hosts the Run's Workspace, Team and RepoBinding allow, which the check's sandbox adds. */
   hosts: Schema.optionalKey(Schema.Array(NetworkHost)),
+  blockedHosts: BlockedHosts,
   storageOrigin: StorageOrigin
 })
 
@@ -749,7 +794,9 @@ export const WorkUnitClaimInput = Schema.Struct({
   /** `true` to take back only a lease this idempotency key already holds, and no new work. */
   heldOnly: Schema.optionalKey(Schema.Boolean),
   /** `true` to take only a `resolveRevisions` Step, which holds none of the Runner's slots. */
-  resolveOnly: Schema.optionalKey(Schema.Boolean)
+  resolveOnly: Schema.optionalKey(Schema.Boolean),
+  /** `true` to take only a deploy to a target that names the Runner, which holds none of its slots. */
+  deployOnly: Schema.optionalKey(Schema.Boolean)
 })
 
 /** Canonical lease-renewal payload for any externally executed Work Unit. */
@@ -789,9 +836,17 @@ export const programCrashOutputChars = 4000
 
 /**
  * The error class a failed Step names as its code: a conflict only a person or a rebase settles, herdr-core refusing
- * the Step's pane, or a check that stalled with no progress — the last two are the Runner's infrastructure.
+ * the Step's pane, a check that stalled with no progress — these two are the Runner's infrastructure — a verify with
+ * nothing to run as the base branch declares no checks, or a deploy that started nothing, as its released tags do not
+ * allow it.
  */
-export const WorkUnitFailureClass = Schema.Literals(['BranchConflict', 'HerdrCoreRpcError', 'CheckStalled'])
+export const WorkUnitFailureClass = Schema.Literals([
+  'BranchConflict',
+  'HerdrCoreRpcError',
+  'CheckStalled',
+  'NoChecks',
+  'DeployRefused'
+])
 
 export type WorkUnitFailureClass = (typeof WorkUnitFailureClass)['Type']
 
@@ -802,7 +857,9 @@ export const ProgramCrash = Schema.Struct({
   /** `output` starts partway through what the program wrote. */
   outputCut: Schema.optionalKey(Schema.Boolean),
   /** The error class behind the failure, carried into the Step's failure code if retries run out. */
-  failureClass: Schema.optionalKey(WorkUnitFailureClass)
+  failureClass: Schema.optionalKey(WorkUnitFailureClass),
+  /** The cause on the Runner's own host, as the Runner found it. */
+  hostCause: Schema.optionalKey(RunnerHostCause)
 })
 
 export type ProgramCrash = typeof ProgramCrash.Type
@@ -1005,6 +1062,8 @@ export const WorkUnitOutcome = Schema.Struct({
   /** The model an agent Step's Harness ran, as its session named it. */
   ranModel: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
   failureSummary: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000))),
+  /** A failure's cause on the Runner's own host, as the Runner found it, such as its disk being full. */
+  hostCause: Schema.optionalKey(RunnerHostCause),
   /** The error class a failed Step failed with, when it tells why without reading its summary. */
   failureClass: Schema.optionalKey(WorkUnitFailureClass)
 })

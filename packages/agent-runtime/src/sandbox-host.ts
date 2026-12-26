@@ -1,4 +1,4 @@
-import type { RunnerExecutionBackend, RunnerSandboxUnavailable } from '@kitman/core'
+import type { ProjectPlatform, RunnerExecutionBackend, RunnerSandboxUnavailable, RunnerVmWork } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import { ChildProcessSpawner } from 'effect/process'
 import { runCommand } from './command'
@@ -78,6 +78,78 @@ export const probeSandboxHost = (
       ]
     } satisfies SandboxHost
   })
+
+/** The platforms whose projects a Runner on this host runs: a macOS project needs a Mac that has `srt`. */
+export const hostProjectPlatforms = (
+  backends: readonly RunnerExecutionBackend[],
+  platform: NodeJS.Platform = process.platform
+): readonly ProjectPlatform[] => (platform === 'darwin' && backends.includes('srt') ? ['macos', 'linux'] : ['linux'])
+
+/** The host's platforms, without macOS while none of the Runner's Harnesses starts in `srt`. */
+export const runnerProjectPlatforms = (
+  backends: readonly RunnerExecutionBackend[],
+  harnessesInSrt: readonly string[],
+  platform?: NodeJS.Platform
+) => hostProjectPlatforms(backends, platform).filter(project => project !== 'macos' || harnessesInSrt.length > 0)
+
+/** The platforms whose projects a Runner with the role `deploy` deploys: it runs them on this host, never in `srt`. */
+export const deployProjectPlatforms = (platform: NodeJS.Platform = process.platform): readonly ProjectPlatform[] =>
+  platform === 'darwin' ? ['macos', 'linux'] : ['linux']
+
+/** Whether a project's work runs in `srt` on this host whatever its settings say, as a macOS project's does on a Mac. */
+export const alwaysInSrt = (
+  projectPlatform: ProjectPlatform | undefined,
+  platform: NodeJS.Platform = process.platform
+) => platform === 'darwin' && projectPlatform === 'macos'
+
+/** Where an agent Step runs: as its project needs, else as its Agent requires, else as the Runner is set. */
+export const stepSandbox = (
+  work: { readonly projectPlatform?: ProjectPlatform; readonly sandbox?: 'docker' },
+  setting: RunnerExecutionBackend,
+  platform?: NodeJS.Platform
+): RunnerExecutionBackend => (alwaysInSrt(work.projectPlatform, platform) ? 'srt' : (work.sandbox ?? setting))
+
+/** The work this kitman can run in VMs: none yet. */
+const vmRunnable: readonly RunnerVmWork[] = []
+
+/** Whether this machine starts VMs: `untested` until the Runner's start tries one, `no_engine` with nothing to try it on. */
+export type KvmReadiness = 'ready' | 'broken' | 'no_engine' | 'untested'
+
+const kvmMissing: Record<KvmReadiness, readonly string[]> = {
+  ready: [],
+  broken: ['KVM starts no VMs on this machine, as its `no_kvm` Problem explains'],
+  no_engine: ['the Runner has no Engine to start VMs with'],
+  untested: ['the Runner has not started a test VM, which it does when it starts']
+}
+
+/** The work that runs in VMs, and what the rest of the `work` set to use them lacks. */
+export type VmSupport = { readonly runs: readonly RunnerVmWork[]; readonly missing: readonly string[] }
+
+export const vmSupport = (input: {
+  readonly work: readonly RunnerVmWork[]
+  readonly kvm: KvmReadiness
+  readonly runnable?: readonly RunnerVmWork[]
+}): VmSupport => {
+  const { work, kvm, runnable = vmRunnable } = input
+
+  if (work.length === 0) return { runs: [], missing: [] }
+  const unable = work.filter(kind => !runnable.includes(kind))
+
+  return {
+    runs: kvm === 'ready' ? work.filter(kind => runnable.includes(kind)) : [],
+    missing: [
+      ...kvmMissing[kvm],
+      ...(unable.length === 0 ? [] : [`this version of kitman cannot run ${unable.join(' and ')} in VMs yet`])
+    ]
+  }
+}
+
+/** `host` as `kind` of work finds it, with `vm` where that work runs in it. */
+export const withVm = (host: SandboxHost, vm: VmSupport, kind: RunnerVmWork): SandboxHost => ({
+  backends: vm.runs.includes(kind) ? [...host.backends, 'vm'] : host.backends,
+  unavailable:
+    vm.missing.length === 0 ? host.unavailable : [...host.unavailable, { backend: 'vm', missing: vm.missing }]
+})
 
 /** Probes by running the command on this host. */
 export const commandHostProbe = Effect.map(

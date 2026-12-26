@@ -12,6 +12,7 @@ export {
   LiveBranchesStep,
   MergedChangeRequestStep,
   MissionPmHeldBy,
+  TargetDateNotMoved,
   nextEventsDeferredName,
   ProposalStep,
   ReadEventsStep,
@@ -19,6 +20,9 @@ export {
   RecordMeasureStep,
   RecordRevertStep,
   RecoverRunStep,
+  NarrowTaskStep,
+  ProposeLessonStep,
+  ConfirmKitmanBugStep,
   RetryRunStep,
   PmAnswerStep,
   HandOnStep,
@@ -31,10 +35,15 @@ export {
   WithdrawMissionProposalStep,
   GateStarted,
   MissionConversation,
-  type KitmanHostStep
+  type KitmanHostStep,
+  type LessonProposed
 } from '../loop/activities'
 
 export { OpenQuestionStep } from '../loop/open-question'
+
+export { StartChildStep } from '../loop/child-runs'
+
+export { StartRunStep } from '../loop/started-runs'
 
 export { conversationDeferred } from '../loop/converse'
 

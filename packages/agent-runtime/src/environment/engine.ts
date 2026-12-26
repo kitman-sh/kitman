@@ -1,0 +1,221 @@
+import * as Context from 'effect/Context'
+import * as Data from 'effect/Data'
+import type * as Effect from 'effect/Effect'
+import * as Schema from 'effect/Schema'
+import type * as Stream from 'effect/Stream'
+
+/** How long an operation keeps trying to reach an Engine that does not answer, such as while its service restarts. */
+export const engineRetryTime = '60 seconds'
+
+/** Memory in whole GiB: a VM given 3300 to 3328 MiB never boots. */
+export const GiB = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1024 })).pipe(Schema.brand('GiB'))
+
+export type GiB = typeof GiB.Type
+
+/**
+ * What an Environment is for. `preparation` makes a snapshot or an image, and `other` is work that may have no
+ * repository, Run or Work Unit, such as a KVM check.
+ */
+export const EnvironmentKind = Schema.Literals([
+  'agent',
+  'check',
+  'measure',
+  'command',
+  'after_merge',
+  'program',
+  'preparation',
+  'other'
+])
+
+export type EnvironmentKind = typeof EnvironmentKind.Type
+
+/**
+ * What an Environment boots: an image in a registry named by its digest, never by a tag alone, or the absolute path of a
+ * `docker save` archive in the Engine's `images` directory.
+ */
+export const EnvironmentImage = Schema.String.check(
+  Schema.isPattern(/^(?:[^\s@/][^\s@]*@sha256:[a-f0-9]{64}|\/.+\.tar)$/u)
+).pipe(Schema.brand('EnvironmentImage'))
+
+export type EnvironmentImage = typeof EnvironmentImage.Type
+
+/** The Work Unit an Environment serves, and what for. */
+export type EnvironmentWork =
+  | {
+      readonly kind: Exclude<EnvironmentKind, 'other'>
+      readonly runId: string
+      readonly workUnitId: string
+      /** `undefined` only for a Run without a repository. */
+      readonly repoBindingId: string | undefined
+    }
+  | {
+      readonly kind: 'other'
+      readonly runId?: string
+      readonly workUnitId?: string
+      readonly repoBindingId?: string
+    }
+
+/**
+ * A directory of this machine that an Environment reads at `target`. Nothing in it can change it, not even root. The
+ * pinned Engine starts no VM with more than 7.
+ */
+export type EnvironmentMount = { readonly source: string; readonly target: EnvironmentPath }
+
+export type EnvironmentSpec = {
+  /** The Runner whose Environment it is. */
+  readonly runnerId: string
+  readonly work: EnvironmentWork
+  /** Its own entrypoint runs when the Environment starts. */
+  readonly image: EnvironmentImage
+  readonly cpus: number
+  readonly memory: GiB
+  readonly mounts?: readonly EnvironmentMount[]
+  /** Added to the image's environment, for every command. */
+  readonly env?: Readonly<Record<string, string>>
+}
+
+/** `stopped` is an Environment whose VM ended without being asked to. */
+export type EnvironmentState = 'created' | 'running' | 'paused' | 'stopped'
+
+export type Environment = {
+  readonly id: string
+  readonly runnerId: string
+  readonly work: EnvironmentWork
+  readonly state: EnvironmentState
+  /** Left out when it has none. */
+  readonly mounts?: readonly EnvironmentMount[]
+}
+
+/** The labels an Environment must all have; an absent one matches any. */
+export type EnvironmentLabels = {
+  readonly runnerId?: string
+  readonly runId?: string
+  readonly workUnitId?: string
+  readonly repoBindingId?: string
+  readonly kind?: EnvironmentKind
+}
+
+export type CommandSpec = {
+  readonly command: readonly [string, ...string[]]
+  /** Its setup's or check's name, when it runs one. */
+  readonly name?: string
+  /** The image's working directory by default. */
+  readonly cwd?: string
+  /** Added to the image's environment, over the Environment's own. */
+  readonly env?: Readonly<Record<string, string>>
+}
+
+/** A command in an Environment. Its two ids are enough to follow it, from any process. */
+export type Command = { readonly environment: string; readonly id: string; readonly name?: string }
+
+export type CommandExit = {
+  /** As a shell gives it: 128 and the signal's number for a command a signal ended. */
+  readonly exitCode: number
+  /** The signal that ended it, such as `SIGKILL`. */
+  readonly signal?: string
+}
+
+export type CommandEvent = Data.TaggedEnum<{
+  Output: {
+    /** Stdout and stderr, interleaved as written. */
+    readonly bytes: Uint8Array
+    /** The offset to follow from to get what comes after `bytes`. */
+    readonly next: number
+  }
+  /** The last event, once everything the command wrote before it ended has been read. */
+  Exited: { readonly exit: CommandExit }
+}>
+
+export const CommandEvent = Data.taggedEnum<CommandEvent>()
+
+/** How a command ended that was cut off before it could say, as with its VM. */
+export const cutOff: CommandExit = { exitCode: 137, signal: 'SIGKILL' }
+
+export type EnvironmentUsage = {
+  /** Processor time used since the Environment first started. */
+  readonly cpuMillis: number
+  /** The part of `cpuMillis` used before the last pause: what a VM that starts anew counts on from. */
+  readonly pausedCpuMillis: number
+  /** Memory in use now, in MiB. */
+  readonly memoryMib: number
+}
+
+/** The absolute path of a file in an Environment. */
+export type EnvironmentPath = `/${string}`
+
+/** The Engine did not answer for `engineRetryTime`, or took too long over one request. */
+export class EngineUnavailable extends Data.TaggedError('EngineUnavailable')<{ readonly reason: string }> {
+  override get message() {
+    return `The Engine does not answer: ${this.reason}`
+  }
+}
+
+/** The Engine answered, but would not or could not do what it was asked. */
+export class EngineRefused extends Data.TaggedError('EngineRefused')<{
+  readonly operation: string
+  readonly reason: string
+}> {
+  override get message() {
+    return `The Engine could not ${this.operation}: ${this.reason}`
+  }
+}
+
+/** The Environment's VM has ended, or was removed, and what ran in it with it. */
+export class EnvironmentLost extends Data.TaggedError('EnvironmentLost')<{ readonly environment: string }> {
+  override get message() {
+    return `Environment ${this.environment} is gone`
+  }
+}
+
+export class EnvironmentFileMissing extends Data.TaggedError('EnvironmentFileMissing')<{
+  readonly environment: string
+  readonly path: string
+}> {
+  override get message() {
+    return `Environment ${this.environment} has no file ${this.path}`
+  }
+}
+
+export type EngineError = EngineUnavailable | EngineRefused | EnvironmentLost
+
+/** Runs a Runner's Environments. Every operation is safe to repeat, and waits out a restart of the Engine. */
+export type EngineValue = {
+  /** Makes an Environment that has yet to start. It reaches no network. */
+  readonly create: (spec: EnvironmentSpec) => Effect.Effect<Environment, EngineUnavailable | EngineRefused>
+  /** Boots an Environment and returns once it is ready for work: for Kitman's own image, once its Docker answers. */
+  readonly start: (environment: string) => Effect.Effect<void, EngineError>
+  /** Saves everything running in an Environment and gives its memory and processors back. */
+  readonly pause: (environment: string) => Effect.Effect<void, EngineError>
+  /** Carries on a paused Environment where it was. */
+  readonly resume: (environment: string) => Effect.Effect<void, EngineError>
+  /** Deletes an Environment and all in it, whatever its state; one already gone is no error. */
+  readonly remove: (environment: string) => Effect.Effect<void, EngineUnavailable | EngineRefused>
+  readonly list: (labels: EnvironmentLabels) => Effect.Effect<readonly Environment[], EngineUnavailable | EngineRefused>
+  /** Starts a command, which runs on whatever happens to the Engine or this process, and returns once it runs. */
+  readonly run: (environment: string, spec: CommandSpec) => Effect.Effect<Command, EngineError>
+  /** A command's output from byte `from`, 0 by default, as it is written, then how it exited. */
+  readonly follow: (command: Command, options?: { readonly from?: number }) => Stream.Stream<CommandEvent, EngineError>
+  readonly readFile: (
+    environment: string,
+    path: EnvironmentPath
+  ) => Effect.Effect<Uint8Array, EngineError | EnvironmentFileMissing>
+  /** Writes a whole file, making its directories. */
+  readonly writeFile: (
+    environment: string,
+    path: EnvironmentPath,
+    bytes: Uint8Array
+  ) => Effect.Effect<void, EngineError>
+  readonly sample: (environment: string) => Effect.Effect<EnvironmentUsage, EngineError>
+  /** Gives an Environment to another Work Unit: its labels become `work`'s. */
+  readonly assign: (environment: string, work: EnvironmentWork) => Effect.Effect<void, EngineError>
+}
+
+export class Engine extends Context.Service<Engine, EngineValue>()('Engine') {}
+
+/** Whether an Environment has all of `labels`. */
+export const hasLabels = ({ runnerId, work }: Environment, labels: EnvironmentLabels) =>
+  (labels.runnerId === undefined || labels.runnerId === runnerId) &&
+  (labels.runId === undefined || labels.runId === work.runId) &&
+  (labels.workUnitId === undefined || labels.workUnitId === work.workUnitId) &&
+  (labels.repoBindingId === undefined || labels.repoBindingId === work.repoBindingId) &&
+  (labels.kind === undefined || labels.kind === work.kind)

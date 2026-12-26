@@ -17,7 +17,7 @@ import {
   resolveExtended,
   type ResolvedRepositoryConfig
 } from './extends'
-import { RepositoryConfigFile } from './schema'
+import { RepositoryConfigFile, undefinedCommandAccess } from './schema'
 import { scanImports, scriptLanguages, transpile } from './transpile'
 
 export { configDeclaration, findRepositoryConfig, repositoryConfigFile } from './discover'
@@ -28,7 +28,7 @@ export type { RepositoryProfileSources, ResolvedRepositoryConfig } from './exten
 
 export { repositorySdkModule } from './sandbox'
 
-export { profilePlatform } from './schema'
+export { profilePlatform, repositoryAccessKey } from './schema'
 
 const moduleLimit = 256
 
@@ -309,6 +309,10 @@ export const resolveRepositoryConfig = (root: string, file: string) =>
       { root: checkout, file: entry, source: undefined, label: path.relative(checkout, entry) },
       []
     ).pipe(Effect.mapError(fail))
+
+    const undefinedAccess = undefinedCommandAccess(resolved.profile)
+
+    if (undefinedAccess !== undefined) return yield* fail(undefinedAccess)
 
     const dockerfile = resolved.profile.sandbox?.dockerfile
 

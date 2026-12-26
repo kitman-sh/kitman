@@ -22,6 +22,7 @@ For Effect API questions, inspect the installed version and the pinned source ch
 - Root `bun run test` runs vitest under Bun everywhere, as CI does: `vitest` alone starts under whatever `node` is, and `vitest.config.ts` refuses that at the root. For a focused root run use `bun run test:vitest <path>`. It also stops Bun loading a root `.env` into the workers, so the real-Postgres tests only ever use a `POSTGRES_URL` set in the shell: point that at a disposable database, because they drop tables. A workspace's own `test` script still runs under Node on a machine with real Node, so a pass there does not speak for the release gate.
 - `bun run test:affected` runs only the tests that import, through any workspace, a module changed since the merge base with origin's default branch, uncommitted changes included. It covers each suite of `bun run test`: Vitest and `bun test` follow the imports with `--changed`, and [`scripts/test-affected.ts`](../../scripts/test-affected.ts) lists the files a suite reads without importing them, which run that suite whole. It runs everything for a change to a `package.json`, `bun.lock`, `tsconfig.base.json` or `vitest.config.ts`, and when it finds no merge base. It doesn't see a file a Vitest test reads through the filesystem, such as the `.vue` source `ConnectGitlab.test.ts` reads with `readFileSync` or the SQL and snapshots the migration-history tests read, so after editing one, run the test that reads it with `bun run test:vitest <path>`. A module that a package's index re-exports affects every test that imports the index. A Build's verify runs it as `test`'s `affected` command, against `KITMAN_BASE_REVISION`; the gate runs `bun run test`.
 - Without `POSTGRES_URL` the real-Postgres tests skip, and `bun run test` says so at the end of its output. With it, `bun run test` migrates that database first. `kitman.config.ts` asks a Runner for a disposable Postgres in `sandbox.services`, so a Build's checks run them, as CI does; a Runner that cannot start one fails the verification instead. It names `test` as the check that uses it, so a `test` failure whose tests pass at the baseline runs once more on a fresh one before it is charged.
+- `bun run test:environments` holds the pinned Engine to `engineSuite` with real VMs, run as the service `kitman runner engine install` writes, and fails where it cannot start one. It needs KVM, a systemd user manager, unprivileged user namespaces, `openssl`, `herdr-core`, Docker and the network; it downloads the Engine, and the pinned Harnesses, once, into `$XDG_CACHE_HOME/kitman-test-environments`, and its images each time, and builds [Kitman's own Environment image](#the-environment-image) with Docker. Once every case has passed, it writes `environment-suite.json` beside the pin, which a unit test compares with it; [raising the Engine's version](#raising-the-engines-version) says how to use that. A failed or skipped case, or a machine without KVM or Docker, ends it with a non-zero exit code and writes nothing. `bun run test` runs the same tests, all but the one that times a VM, records nothing, and skips them on a machine that cannot start VMs. Other packages test against `makeInMemoryEngine`, which the same suite holds to the same behavior.
 
 
 - Root `bun run lint` includes code lint, Vue template lint, and formatting checks. Formatting currently covers `apps`, `packages`, `scripts`, and selected root configuration files, not root Markdown or `docs`.
@@ -30,6 +31,29 @@ For Effect API questions, inspect the installed version and the pinned source ch
 - `bun test ./scripts/busy-machine.test.ts` runs the tests that once failed on a busy machine, with their core shared or with their processes, file calls and Web Crypto answering late. It takes about four and a half minutes and no gate runs it, because it loads the machine. Run it after changing one of those tests or how it moves the test clock.
 - `bun scripts/benchmark-outline.ts` fails when reading the shipped Loops' outlines takes 2 seconds of CPU time or 20 seconds or more. No gate runs it, because contention on a busy Runner slows the read. Run it after changing the outline reader or a shipped Loop.
 - For documentation-only changes, check relative links, heading anchors, and `git diff --check`; application builds and tests are unnecessary unless executable examples or behavior changed.
+
+## Raising the Engine's version
+
+Kitman runs one version of smolvm, pinned with the sha256 of each architecture's archive in [`engine-release.ts`](../../packages/agent-runtime/src/environment/engine-release.ts). A version may only be pinned once `bun run test:environments` has passed on it. [`environment-suite.json`](../../packages/agent-runtime/src/environment/environment-suite.json) records that, and `environment-suite.test.ts` fails, with or without KVM, while the version or a hash differs from the record.
+
+1. Read smolvm's release notes since the pinned version, for changes to its HTTP API, its mediated egress and its checkpoints.
+2. In `engine-release.ts`, set the version and both hashes, from the release's own checksums.
+3. Run `bun run test:environments` on a Linux machine with KVM. It takes a few minutes and downloads the new version.
+4. Commit `environment-suite.json` with the pin. Never edit it by hand: when a case fails, keep the old version, or change Kitman for the new one and run it again.
+
+The record names the one architecture the suite ran on. The other architecture's archive is only held to its hash when it is installed.
+
+If smolvm stops being released or can no longer be used, the way out is microsandbox: it passed the same first tests ([ADR-0125](../adr/0125-run-every-run-in-a-microvm-of-its-own.md)). It would replace smolvm behind the `Engine` interface and be held to the same suite; Kitman never keeps two Engines.
+
+## Raising a Harness's version
+
+A Runner fetches Claude Code, Codex, Pi, OpenCode and Antigravity for its Environments at the versions pinned in [`harness-releases.ts`](../../packages/agent-runtime/src/environment/harness-releases.ts), each with a `current` and a `previous` one.
+
+1. Read the maker's release notes since the pinned version, for changes to its archive, its arguments and the setting that switches off its updates.
+2. Move `current` to `previous`, and set the new version and the sha256 of its x64 and arm64 archives. Compare each hash with the digest the maker's release page gives.
+3. Run `bun run test:environments`. It runs every Harness from its mount and has Codex, Pi and OpenCode fix a test with a fake model. Only the archives of the machine's own architecture are downloaded, and of the previous versions only Codex's.
+
+An Environment's Harnesses and `kitman` share one mount, because the pinned smolvm starts no VM with more than 7.
 
 ## Benchmark
 
@@ -92,6 +116,15 @@ Every number covers one window: from the batch's start until the last Verificati
 A batch is a valid sample when every Verification ran each requested check, whether the check passed or failed, and every fake Harness was live from its start until the last Verification finished. Otherwise it prints what went wrong under "Not a valid sample", reports `"valid":0` in the JSON and exits non-zero. Stopping it, with Ctrl-C or SIGTERM, ends its scope and removes its work directory under `$XDG_CACHE_HOME/kitman-benchmark/runner`. A Postgres a check started is removed by the check. One left after SIGKILL is removed when a later check on the machine starts its Postgres, or by a Runner within 2 minutes.
 
 It leaves out what it does not run: Kitman's API, so the RPC calls the Runner makes are answered in memory and their serialization and network cost is missing; herdr-core, the real Harness and its `kitman mcp` processes; srt and docker sandboxes, since it runs checks on the host as a personal Runner does; uploads of logs and checkpoints; and baseline checks, since each Verification's baseline is its head.
+
+## The Environment image
+
+[`docker/environment`](../../docker/environment/Dockerfile) is the image of a project that names none. [`scripts/platform-images.sh`](../../scripts/platform-images.sh) builds it:
+
+- `scripts/platform-images.sh archive <file.tar>` builds it for this machine as an archive. A Runner from a checkout boots the one at the path `kitman runner engine status` shows, and `bun run test:environments` builds its own.
+- `scripts/platform-images.sh publish <repository> <directory>` builds it for amd64 and arm64 and pushes it by digest. [The Images workflow](../../.github/workflows/images.yml) runs it first for a release tag, and gives the digest to the API image's build, which compiles it into the Runner binaries through `released-environment-image.ts`. It also writes the `environment` artifacts, for both architectures, that `scripts/platform-release.ts` needs in its build metadata, as it does those of the other components.
+
+An image that has `kitman-environment-ready` on its `PATH` is started only once that program exits with 0; the Engine runs it before any work.
 
 ## Docs index
 
@@ -184,6 +217,6 @@ A Workspace's storage ledger row in [`workspace-storage.ts`](../../packages/appl
 
 Read a row's ids without a lock to find what comes earlier, as [`requireRunLease`](../../packages/application/src/program-run/shared.ts) and `answerQuestion` do. Real-Postgres tests in `program-run.store.contract.test.ts` and `verification.store.contract.test.ts` hold one of these locks and take the next under a short `lock_timeout`. They cover every step except steers and the Harness Hold. Sweeping expired holds is a transaction of its own, so it locks no other row, and so is waking Runners at quota resets, which locks only Work Units. `claim-order.contract.test.ts` does the same for the replica's lock.
 
-A Workspace's Mission completion lock, the advisory lock in [`mission-completion.ts`](../../packages/tasks/src/infrastructure/mission-completion.ts), comes after the Task and Release rows a transaction writes and before any Mission row it writes. Every evaluation of a Mission's done-when, and every change that can make one hold, takes it before reading, so the second of two such transactions sees the first's commit. It takes the Workspace's Event waits lock first, which a Task change already holds from Event admission and recording `mission.completed` needs. A Task change or a ChangeRequest's delivery change takes it just before commit, a Mission edit of its status or gate Task, or a Milestone's deletion after its Tasks are re-planned, before it saves.
+A Workspace's Mission completion lock, the advisory lock in [`mission-completion.ts`](../../packages/tasks/src/infrastructure/mission-completion.ts), comes after the Task and Release rows a transaction writes and before any Mission row it writes. Every evaluation of a Mission's done-when, and every change that can make one hold, takes it before reading, so the second of two such transactions sees the first's commit. It takes the Workspace's Event waits lock first, which a Task change already holds from Event admission and recording `mission.completed` needs. A Task change or a ChangeRequest's delivery change takes it just before commit, a Mission edit of its status, gate Task, lead or target date, or a Milestone's deletion after its Tasks are re-planned, before it saves. A PM setting a Mission active takes both before its own Run, so it never holds that Run while an Event's delivery holds the Event waits lock and waits on it.
 
 Writing a live event takes the global live events commit lock, which every other live writer then waits on until COMMIT. Write live events last: queue the write with `beforeCommit` from [`@kitman/db/pg`](../../packages/db/src/pg.ts), as the tasks outbox does, so a caller's transaction that runs a command doesn't hold the lock for its own later work. What a before-commit effect queues in turn runs after everything already queued.

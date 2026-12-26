@@ -68,6 +68,21 @@ describe('gateChangeAt', () => {
     })
   )
 
+  it.effect('leaves a change of the further repositories a command may use to a person', () =>
+    Effect.gen(function* () {
+      const using = (access: string) =>
+        `import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository({ commands: { export: 'make export' }, repositories: [{ repository: 'acme/site', access: '${access}', command: 'export' }] })\n`
+
+      const gate = yield* gateOf(['kitman.config.ts'], {
+        'kitman.config.ts': using('read'),
+        [`${head}:kitman.config.ts`]: using('push')
+      })
+
+      expect(gate).toContain('let commands use further repositories')
+      expect(gate).toContain('only a person approves it, even in full auto')
+    })
+  )
+
   it.effect("names a nested repository config, but not a Kit's kitman.config.ts", () =>
     Effect.gen(function* () {
       expect(

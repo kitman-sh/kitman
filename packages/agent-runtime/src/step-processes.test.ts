@@ -17,12 +17,14 @@ import { processAlive, startDetachedGrandchild, stopProcess } from './detached-p
 import {
   makeStepProcesses,
   psProcessTable,
+  scanProcMarked,
   stepProcessEnvironment,
   stepProcessesUncontained,
   systemdScopes,
   systemProcessTable,
   workUnitProcessEnvironment,
   type ProcessTable,
+  type ProcFiles,
   type StepProcess
 } from './step-processes'
 import { runLocalChecks } from './verification-executor'
@@ -91,6 +93,123 @@ const herdrCoreRuns =
     )
   ))
 
+/**
+ * A `/proc` whose files of a process are those of its last look, one look at its environment after the other. An
+ * `undefined` environment is refused.
+ */
+const fakeProc = (
+  processes: Readonly<
+    Record<
+      string,
+      readonly { readonly environ: string | undefined; readonly cmdline: string; readonly startCode: number }[]
+    >
+  >,
+  stat = 'S 1 1 1 0 -1 4194304'
+) => {
+  const looks = new Map<string, number>()
+
+  const files: ProcFiles = {
+    entries: () => ['self', ...Object.keys(processes)],
+    read: path => {
+      const [pid = '', file] = path.split('/').slice(2)
+      const shown = processes[pid] ?? []
+
+      if (file === 'environ') looks.set(pid, (looks.get(pid) ?? 0) + 1)
+      const look = shown[Math.min(looks.get(pid) ?? 1, shown.length) - 1]
+
+      if (file === 'stat') {
+        const fieldsBetween = '0 '.repeat(16)
+
+        return new TextEncoder().encode(`${pid} (a (name) of its own) ${stat} ${fieldsBetween}${look?.startCode} 0`)
+      }
+
+      const text = file === 'environ' ? look?.environ : look?.cmdline
+
+      return text === undefined ? undefined : new TextEncoder().encode(text)
+    }
+  }
+
+  return { files, looks }
+}
+
+describe('Looking for processes in /proc', () => {
+  const marker = { name: 'KITMAN_WORK_UNIT', value: 'check-1' }
+  const starting = { environ: '', cmdline: '', startCode: 0 }
+
+  const started = {
+    environ: 'HOME=/\0KITMAN_WORK_UNIT=work-1:check-1\0',
+    cmdline: 'sleep\x00300\0',
+    startCode: 94897072840704
+  }
+
+  const bareProcess = { ...started, environ: '' }
+
+  it.effect('finds a process that was still starting at the first look', () =>
+    Effect.gen(function* () {
+      const { files } = fakeProc({ 7: [starting, starting, started], 8: [started] })
+      const found = yield* scanProcMarked(files, [marker])
+
+      expect(found.toSorted((one, other) => one.pid - other.pid)).toEqual([
+        { pid: 7, command: 'sleep 300' },
+        { pid: 8, command: 'sleep 300' }
+      ])
+    })
+  )
+
+  it.live('finds a process that shows its command line before its environment while starting', () =>
+    Effect.gen(function* () {
+      const commandShown = { ...starting, cmdline: started.cmdline }
+      const { files } = fakeProc({ 7: [commandShown, commandShown, commandShown, started] })
+
+      expect(yield* scanProcMarked(files, [marker])).toEqual([{ pid: 7, command: 'sleep 300' }])
+    })
+  )
+
+  it.live('finds a process that refuses its environment while starting', () =>
+    Effect.gen(function* () {
+      const refused = { ...starting, environ: undefined }
+      const { files } = fakeProc({ 7: [refused, refused, started] })
+
+      expect(yield* scanProcMarked(files, [marker])).toEqual([{ pid: 7, command: 'sleep 300' }])
+    })
+  )
+
+  it.live('finds a process that finished starting between two reads', () =>
+    Effect.gen(function* () {
+      const { files } = fakeProc({ 7: [bareProcess, started], 8: [{ ...started, environ: undefined }, started] })
+
+      expect(yield* scanProcMarked(files, [marker])).toEqual([
+        { pid: 7, command: 'sleep 300' },
+        { pid: 8, command: 'sleep 300' }
+      ])
+    })
+  )
+
+  it.live('stops looking at one that never finishes starting', () =>
+    Effect.gen(function* () {
+      const { files, looks } = fakeProc({ 7: [starting] })
+
+      expect(yield* scanProcMarked(files, [marker])).toEqual([])
+      expect(looks.get('7')).toBe(11)
+    })
+  )
+
+  it.live('does not wait for a process with no environment, one of another user, a zombie or a kernel thread', () =>
+    Effect.gen(function* () {
+      const bare = fakeProc({ 7: [bareProcess] })
+      // Linux shows a `start_code` of 1 to a user who may not inspect the process.
+      const anotherUsers = fakeProc({ 7: [{ ...started, environ: undefined, startCode: 1 }] })
+      const zombie = fakeProc({ 7: [starting] }, 'Z 1 1 1 0 -1 4194304')
+      const kernelThread = fakeProc({ 7: [starting] }, 'S 2 0 0 0 -1 2129984')
+
+      for (const { files, looks } of [bare, anotherUsers, zombie, kernelThread]) {
+        expect(yield* scanProcMarked(files, [marker])).toEqual([])
+        expect(looks.get('7')).toBe(2)
+      }
+    })
+  )
+})
+
 describe('Step processes', () => {
   it.live('stops scanning immediately on round 0 when no matching processes are found', () =>
     Effect.gen(function* () {
@@ -112,13 +231,13 @@ describe('Step processes', () => {
     Effect.gen(function* () {
       const { table, signals } = fakeTable(
         [
-          { pid: 21, command: 'bun run test', env: workUnitProcessEnvironment('work-1', {}) },
+          { pid: 21, command: 'bun run test', env: workUnitProcessEnvironment('runner-1', 'work-1', {}) },
           {
             pid: 22,
             command: 'bun fixtures/npm-registry.ts',
-            env: workUnitProcessEnvironment('work-1', { KITMAN_WORK_UNIT: 'outer' })
+            env: workUnitProcessEnvironment('runner-1', 'work-1', { KITMAN_WORK_UNIT: 'outer' })
           },
-          { pid: 23, command: 'bun run test', env: workUnitProcessEnvironment('work-2', {}) }
+          { pid: 23, command: 'bun run test', env: workUnitProcessEnvironment('runner-1', 'work-2', {}) }
         ],
         []
       )
@@ -132,8 +251,8 @@ describe('Step processes', () => {
     Effect.gen(function* () {
       const { table, exit } = fakeTable(
         [
-          { pid: 21, command: 'bun run test', env: workUnitProcessEnvironment('work-1', {}) },
-          { pid: 23, command: 'bun run test', env: workUnitProcessEnvironment('work-2', {}) }
+          { pid: 21, command: 'bun run test', env: workUnitProcessEnvironment('runner-1', 'work-1', {}) },
+          { pid: 23, command: 'bun run test', env: workUnitProcessEnvironment('runner-1', 'work-2', {}) }
         ],
         []
       )
@@ -192,6 +311,101 @@ describe('Step processes', () => {
         yield* Effect.sleep(20)
         expect(removed.slice(3)).toEqual(['kitman.step-attempt.attempt-2'])
       })
+  )
+
+  it.live(
+    'leaves the containers of a running attempt when its reports try again what a crashed Runner’s attempts left',
+    () =>
+      Effect.gen(function* () {
+        const { table } = fakeTable([], [])
+        const removed: string[] = []
+
+        // Docker refuses part of what the Runner's start removes, such as a volume a container outside Kitman uses.
+        const containers: StepContainers = {
+          environment: (runnerId, attemptId) => Effect.succeed({ DOCKER_HOST: `unix:///${runnerId}/${attemptId}` }),
+          checkEnvironment: () => Effect.succeed({}),
+          remove: label =>
+            Effect.sync(() => {
+              removed.push(label)
+
+              return label !== 'kitman.step-runner.runner-1'
+            })
+        }
+
+        const processes = makeStepProcesses(table, { ...options, containers })
+
+        yield* processes.reapRunner('runner-1')
+        removed.length = 0
+
+        // A Step starts, and what it creates through Docker carries the Runner's label too.
+        yield* Effect.scoped(processes.dockerEnvironment('runner-1', 'attempt-1'))
+
+        // The Runner's heartbeats while the Step runs.
+        yield* processes.problems
+        yield* Effect.sleep(20)
+        yield* processes.problems
+        yield* Effect.sleep(20)
+
+        expect(removed).not.toContain('kitman.step-runner.runner-1')
+      })
+  )
+
+  it.live('stops removing what a crashed Runner’s attempts left before a new attempt can create anything', () =>
+    Effect.gen(function* () {
+      const { table } = fakeTable([], [])
+      const removed: string[] = []
+      const events: string[] = []
+      const runnerLabel = 'kitman.step-runner.runner-1'
+      let hangs = false
+
+      const containers: StepContainers = {
+        environment: (runnerId, attemptId) =>
+          Effect.sync(() => {
+            events.push('environment')
+
+            return { DOCKER_HOST: `unix:///${runnerId}/${attemptId}` }
+          }),
+        checkEnvironment: () => Effect.succeed({}),
+        remove: label =>
+          Effect.suspend(() => {
+            removed.push(label)
+
+            if (!hangs) return Effect.succeed(false)
+
+            if (label !== runnerLabel) return Effect.succeed(true)
+
+            events.push('removing')
+
+            return Effect.onInterrupt(Effect.never, () => Effect.sync(() => events.push('stopped')))
+          })
+      }
+
+      const processes = makeStepProcesses(table, { ...options, containers })
+
+      yield* processes.reapRunner('runner-1')
+      yield* Effect.scoped(processes.dockerEnvironment('runner-1', 'attempt-1'))
+      yield* processes.reapAttempt('runner-1', 'attempt-1')
+      events.length = 0
+      removed.length = 0
+      hangs = true
+
+      // An idle Runner's heartbeat starts removing again, and a Step is claimed before Docker answers.
+      yield* processes.problems
+      yield* Effect.sleep(20)
+      yield* Effect.scoped(processes.dockerEnvironment('runner-1', 'attempt-2')).pipe(Effect.timeout('1 second'))
+      expect(events).toEqual(['removing', 'stopped', 'environment'])
+
+      // The rest is still removed, and the Runner's label waits for the attempt's end.
+      yield* Effect.sleep(20)
+      yield* processes.problems
+      yield* Effect.sleep(20)
+      expect(removed).toEqual([runnerLabel, 'kitman.step-attempt.attempt-1'])
+
+      yield* processes.reapAttempt('runner-1', 'attempt-2')
+      yield* processes.problems
+      yield* Effect.sleep(20)
+      expect(removed.slice(2)).toEqual(['kitman.step-attempt.attempt-2', runnerLabel])
+    })
   )
 
   it.live('reports without waiting for a Docker that does not answer, and asks it again only once it has', () =>
@@ -307,10 +521,13 @@ describe('Step processes', () => {
     Effect.gen(function* () {
       const outer = stepProcessEnvironment('runner-1', 'attempt-1', {})
 
-      expect(stepProcessEnvironment('runner-2', 'attempt-2', outer)).toEqual({
+      const inner = stepProcessEnvironment('runner-2', 'attempt-2', outer)
+
+      expect(inner).toMatchObject({
         KITMAN_STEP_RUNNER: 'runner-1:runner-2',
         KITMAN_STEP_ATTEMPT: 'attempt-1:attempt-2'
       })
+      expect(inner.HC_SESSION).not.toBe(outer.HC_SESSION)
 
       const { table, signals } = fakeTable(
         [
@@ -527,7 +744,7 @@ describe('Step processes', () => {
             repositoryHost: undefined,
             budget: verificationBudget({ computeConcurrency: 1 }),
             systemdScope: { scoped: true, runnerId },
-            reapProcesses: id => Effect.asVoid(processes.reapAttempt(runnerId, id))
+            processes: { runnerId, reap: id => Effect.asVoid(processes.reapAttempt(runnerId, id)) }
           })
 
           const pid = Number(yield* fs.readFileString(`${checkout}/left.pid`))

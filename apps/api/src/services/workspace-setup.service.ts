@@ -68,6 +68,7 @@ export const WorkspaceSetupServiceLive = Layer.effect(
                       eq(runners.workspaceId, workspaceId),
                       eq(runners.scopeKind, 'personal'),
                       eq(runners.ownerUserId, person),
+                      isNull(runners.role),
                       eq(runners.status, 'active'),
                       gte(runners.lastHeartbeatAt, fresh)
                     )

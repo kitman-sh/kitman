@@ -543,6 +543,13 @@ export const runnerRpcLayer = Effect.gen(function* () {
 
         return yield* call(append(runner.actor, runner.runnerId, input), entryRefused)
       }),
+    ReportSizes: ({ sizes }, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const reportSizes = yield* required(runners.reportSizes)
+
+        return yield* call(reportSizes(runner.actor, runner.runnerId, sizes))
+      }),
     CreateCheckpointFile: ({ lease, format, ...file }, { client }) =>
       Effect.gen(function* () {
         const { store, scope } = yield* checkpointFilesOf(client.id, lease)
@@ -608,6 +615,34 @@ export const runnerRpcLayer = Effect.gen(function* () {
         const forget = yield* required(runners.forgetCheckpoints)
 
         return yield* call(forget(runner.actor, runner.runnerId, stepAttemptIds))
+      }),
+    CommandRepositories: (request, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const record = yield* required(runners.commandRepositories)
+
+        return yield* call(record(runner.actor, runner.runnerId, request))
+      }),
+    ForgeAccess: (request, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const access = yield* required(runners.forgeAccess)
+
+        return yield* call(access(runner.actor, runner.runnerId, request))
+      }),
+    RepositoryFetchAccess: ({ repoBindingId }, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const access = yield* required(runners.repositoryFetchAccess)
+
+        return yield* call(access(runner.actor, runner.runnerId, repoBindingId))
+      }),
+    CheckpointCleanupAccess: ({ repoBindingId }, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const access = yield* required(runners.checkpointCleanupAccess)
+
+        return yield* call(access(runner.actor, runner.runnerId, repoBindingId))
       }),
     GitCredential: ({ repoBindingId }, { client }) =>
       Effect.gen(function* () {

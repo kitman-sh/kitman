@@ -20,14 +20,16 @@ import {
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { guard } from '@kitman/core/schema'
 import { currentDate, toDate } from '@kitman/core/time'
-import { deploys, releases, repoBindings, teamDeliverySettings } from '@kitman/db'
+import { deploys, releases, repoBindings, runners, teamDeliverySettings } from '@kitman/db'
 import { readableTeam, TeamReader } from '@kitman/db/team-reader'
 import { announceTaskDelivery } from '@kitman/tasks/infrastructure'
 import { and, asc, desc, eq, inArray, isNull, notInArray, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import { ApplicationError } from './errors'
 import { storeEventIn } from './event.service'
 import type { Transaction } from './program-journal'
 import { usualRepoBinding } from './program-run/admission'
+import { runnerServesRepository } from './runner-eligibility'
 
 type DeployRow = typeof deploys.$inferSelect
 
@@ -41,6 +43,8 @@ export type DeployFacts = {
   readonly tag: string
   /** Left out, the revision of the Release of `tag` Kitman recorded, if any. */
   readonly revision?: string | undefined
+  /** The released tag that supplied the deploy script, on a target that names Runners. */
+  readonly scriptTag?: string | undefined
   readonly status: DeployStatus
   readonly detail?: string | undefined
   readonly runId?: string | undefined
@@ -139,6 +143,7 @@ export const recordDeployIn = (tx: Transaction, facts: DeployFacts) =>
         target: facts.target,
         tag: facts.tag,
         revision: revision ?? null,
+        scriptTag: facts.scriptTag ?? null,
         status: facts.status,
         detail: facts.detail === undefined ? null : facts.detail.slice(0, detailLimit),
         source: facts.runId === undefined ? 'event' : 'run',
@@ -340,6 +345,7 @@ const shownDeploy = (row: DeployRow, repository: string, reader?: DeployReader):
     target: row.target,
     tag: row.tag,
     ...(row.revision === null ? undefined : { revision: row.revision }),
+    ...(row.scriptTag === null ? undefined : { scriptTag: row.scriptTag }),
     status: row.status,
     ...(row.detail === null || hidden ? undefined : { detail: row.detail }),
     source: row.source,
@@ -525,9 +531,20 @@ export const latestDeploysOfTags = (
     return latest
   })
 
+const runnerNames = (db: Transaction, runnerIds: readonly string[]) =>
+  runnerIds.length === 0
+    ? Effect.succeed(new Map<string, string>())
+    : Effect.map(
+        db
+          .select({ id: runners.id, name: runners.name })
+          .from(runners)
+          .where(inArray(runners.id, [...runnerIds])),
+        rows => new Map(rows.map(row => [row.id, row.name]))
+      )
+
 /**
- * A repository's Deploy Targets, if the reader may see it: those it lists in its order, then any others a Deploy named,
- * by name, each with what it runs and its latest Deploy.
+ * A repository's Deploy Targets, if the reader may see it: those it lists in its order, then any others with a Deploy or
+ * Runners, by name, each with the Runners it names, what it runs and its latest Deploy.
  */
 export const deployTargetsOf = (db: Transaction, reader: DeployReader, repoBindingId: string) =>
   Effect.gen(function* () {
@@ -542,14 +559,21 @@ export const deployTargetsOf = (db: Transaction, reader: DeployReader, repoBindi
     )
 
     const order = binding.deployTargetsJson
+    const named = new Map(Object.entries(binding.deployTargetRunnersJson))
+    const names = yield* runnerNames(db, [...named.values()].flat())
+    const known = new Set([...latest.keys(), ...named.keys()])
 
-    const targets = orderedDeployTargets(order, [...latest.keys()]).map((target): DeployTargetState => {
+    const targets = orderedDeployTargets(order, [...known]).map((target): DeployTargetState => {
       const runs = running.get(target)
       const last = latest.get(target)
+      const runnerIds = named.get(target)
 
       return {
         target,
         listed: order.includes(target),
+        ...(runnerIds === undefined
+          ? undefined
+          : { runners: runnerIds.map(runnerId => ({ id: runnerId, name: names.get(runnerId) ?? runnerId })) }),
         ...(runs === undefined ? undefined : { running: runningOf(runs) }),
         ...(last === undefined ? undefined : { latest: shownDeploy(last, repository, reader) })
       }
@@ -575,6 +599,87 @@ export const setDeployTargetsIn = (
       .set({ deployTargetsJson: [...new Set(targets)] })
       .where(eq(repoBindings.id, binding.id))
     yield* announceTaskDelivery(db, binding.workspaceId)
+
+    return yield* deployTargetsOf(db, reader, binding.id)
+  })
+
+/** Runner `runnerId` as a Deploy Target of `binding` may newly name it, or why it may not. */
+const nameableRunner = (db: Transaction, binding: BindingRow, runnerId: string, userId: string | undefined) =>
+  Effect.gen(function* () {
+    const [runner] = yield* db
+      .select({
+        name: runners.name,
+        role: runners.role,
+        status: runners.status,
+        scopeKind: runners.scopeKind,
+        ownerUserId: runners.ownerUserId,
+        serves: sql<boolean>`${runnerServesRepository(runnerId, repoBindings)}`
+      })
+      .from(runners)
+      .innerJoin(repoBindings, eq(repoBindings.id, binding.id))
+      .where(and(eq(runners.id, runnerId), eq(runners.workspaceId, binding.workspaceId)))
+      .limit(1)
+
+    const refused = (code: string, message: string) => new ApplicationError(code, message)
+
+    if (runner === undefined || runner.status !== 'active')
+      return yield* refused('deploy_runner_unknown', `No Runner "${runnerId}" is registered in this Workspace`)
+
+    if (!runner.serves)
+      return yield* refused(
+        'deploy_runner_out_of_reach',
+        `Runner "${runner.name}" does not serve ${repositoryName(binding)}: let it serve the repository's Team first`
+      )
+
+    if (runner.scopeKind === 'personal' && runner.role !== 'deploy' && runner.ownerUserId !== userId)
+      return yield* refused(
+        'deploy_runner_personal',
+        `Runner "${runner.name}" is personal, so only its owner may name it, unless its role is deploy`
+      )
+  })
+
+/**
+ * Sets the only Runners that deploy to a repository's Deploy Target, for a Workspace owner or admin `userId`; with none,
+ * it deploys as one that never named any. Undefined when the reader may not see the repository.
+ */
+export const setDeployTargetRunnersIn = (
+  db: Transaction,
+  reader: DeployReader,
+  set: {
+    readonly repoBindingId: string
+    readonly target: string
+    readonly runnerIds: readonly string[]
+    readonly userId: string | undefined
+  }
+) =>
+  Effect.gen(function* () {
+    // Held until the update, so another target set meanwhile is not lost.
+    yield* db
+      .select({ id: repoBindings.id })
+      .from(repoBindings)
+      .where(and(eq(repoBindings.id, set.repoBindingId), eq(repoBindings.workspaceId, reader.workspaceId)))
+      .for('update')
+
+    const binding = yield* visibleBinding(db, reader, set.repoBindingId)
+
+    if (binding === undefined) return undefined
+    const runnerIds = [...new Set(set.runnerIds)]
+    const named = new Map(Object.entries(binding.deployTargetRunnersJson))
+    const before = named.get(set.target) ?? []
+
+    yield* Effect.forEach(
+      runnerIds.filter(runnerId => !before.includes(runnerId)),
+      runnerId => nameableRunner(db, binding, runnerId, set.userId),
+      { discard: true }
+    )
+
+    if (runnerIds.length === 0) named.delete(set.target)
+    else named.set(set.target, runnerIds)
+
+    yield* db
+      .update(repoBindings)
+      .set({ deployTargetRunnersJson: Object.fromEntries(named) })
+      .where(eq(repoBindings.id, binding.id))
 
     return yield* deployTargetsOf(db, reader, binding.id)
   })
