@@ -61,7 +61,8 @@ export const suites: readonly Suite[] = [
       'scripts/environment-suite-fixture.test.ts',
       'packages/agent-runtime/src/environment/*'
     ]
-  }
+  },
+  { run: 'bun run test:project-type-hosts', reads: ['docs/research/environments/project-types{.md,/*.json}'] }
 ]
 
 /** Files that change how every test runs, which no test imports. */

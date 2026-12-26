@@ -126,6 +126,10 @@ It leaves out what it does not run: Kitman's API, so the RPC calls the Runner ma
 
 An image that has `kitman-environment-ready` on its `PATH` is started only once that program exits with 0; the Engine runs it before any work.
 
+## Addresses of project types
+
+[`scripts/project-type-hosts.ts`](../../scripts/project-type-hosts.ts) finds which addresses a type of project needs to install, test and build in that image. `bun scripts/project-type-hosts.ts <type>` runs the project [`scripts/project-types.ts`](../../scripts/project-types.ts) names for the type in fresh VMs, and writes its file in `docs/research/environments/project-types` and [the page of all types](../research/environments/project-types.md). It needs what `bun run test:environments` needs to start a VM, and takes 10 to 20 minutes. With `page` for the type it only writes the page, as after a change to its text. To add a type, add its project there; the script stops at an address that has no class there yet. `bun run test:project-type-hosts` fails while the page differs from its files.
+
 ## Docs index
 
 The CLI and Code Mode search a docs index built from `apps/web/content/docs` and the SDK's Kit, Agent and Loop types, generated into `apps/mcp/src/docs/docs-index.generated.ts`. After changing either, regenerate it with `bun apps/mcp/scripts/generate-docs-index.ts`; `docs-search.test.ts` fails while it is out of date. The web app renders the same guides at `/knowledge/docs/<slug>`, and a section's link is its heading's id there.
