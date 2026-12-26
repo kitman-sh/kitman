@@ -131,6 +131,7 @@ import { runSandboxCommand, type SandboxCommand, type SandboxSecretRegistry } fr
 import { decodeJsonStringOption, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { isJsonObject, type JsonValue } from '@kitman/core/runtime-type'
 import { inheritedEnvironment, srtCacheEnvironment, srtInheritedEnv, type SrtCommand } from './srt-sandbox'
+import { stepHerdrCoreEnvironment } from './step-herdr-core'
 import { reapByEnvironment, stepScopeUnit, workUnitProcessEnvironment, type ReapProcesses } from './step-processes'
 import { openWorkspacePackageCache, runnerPackageCacheEnvironment } from './package-cache'
 import { programLease, rpcRunFiles, uploadRunFile } from '@kitman-sh/sdk/program'
@@ -2852,7 +2853,11 @@ export const verificationExecutor =
           Effect.gen(function* () {
             const placedDocker = runsScript && input.hostDocker !== undefined ? yield* input.hostDocker(work.id) : {}
 
-            const env = { ...threadBudgetEnvironment(threadBudget), ...placedDocker }
+            const env = {
+              ...threadBudgetEnvironment(threadBudget),
+              ...placedDocker,
+              ...stepHerdrCoreEnvironment(work.id)
+            }
 
             return yield* deployTag(
               work,

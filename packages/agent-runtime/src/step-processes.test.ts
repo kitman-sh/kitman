@@ -521,10 +521,13 @@ describe('Step processes', () => {
     Effect.gen(function* () {
       const outer = stepProcessEnvironment('runner-1', 'attempt-1', {})
 
-      expect(stepProcessEnvironment('runner-2', 'attempt-2', outer)).toEqual({
+      const inner = stepProcessEnvironment('runner-2', 'attempt-2', outer)
+
+      expect(inner).toMatchObject({
         KITMAN_STEP_RUNNER: 'runner-1:runner-2',
         KITMAN_STEP_ATTEMPT: 'attempt-1:attempt-2'
       })
+      expect(inner.HC_SESSION).not.toBe(outer.HC_SESSION)
 
       const { table, signals } = fakeTable(
         [

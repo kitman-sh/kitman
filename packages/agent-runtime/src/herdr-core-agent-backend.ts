@@ -100,6 +100,7 @@ import {
   type StepSecretRegistry
 } from './step-secrets'
 import { secretReference } from '@kitman/core/secret'
+import { withStepHerdrCore } from './step-herdr-core'
 import { StepProcesses, stepProcessEnvironment, type StepProcessesValue } from './step-processes'
 import { reservedSecretRefusal } from './reserved-secrets'
 import { threadBudgetEnvironment } from './thread-budget'
@@ -1195,7 +1196,12 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
     // Each launch takes a scope of its own: a systemd scope's name cannot be used again while it is still collected.
     const launchTerminal = Effect.flatMap(
-      options.stepProcesses.contain(request.runnerId, attempt.id, command.success.argv, pool),
+      options.stepProcesses.contain(
+        request.runnerId,
+        attempt.id,
+        withStepHerdrCore(attempt.id, command.success.argv),
+        pool
+      ),
       argv =>
         call(run(argv), connection =>
           Effect.flatMap(connection.list({ labels: { 'kitman.attempt': attempt.id }, all: true }), ([started]) =>

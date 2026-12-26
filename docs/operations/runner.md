@@ -655,6 +655,13 @@ herdr-core runs its core and terminal holders as systemd services, outside the s
 keep that caller's environment. So a herdr-core session an agent starts for itself, such as one to try a Runner by hand,
 is stopped with its programs by the environment.
 
+Each Step and check has a herdr-core session of its own, so `herdr-core server stop` in one ends neither the Runner's
+terminals nor its owner's. `HC_SESSION` is `kitman-step-` and the first 16 hex digits of the sha256 of the StepAttempt's,
+Work Unit's or check's id, and `HC_SOCKET`, which would win over it, is blank. No server runs in it until something there
+uses herdr-core. When the attempt or check ends, the Runner runs `herdr-core server stop` in that session before it stops
+the processes, which also ends programs the environment does not find. A process that unsets `HC_SESSION` still reaches the
+default session.
+
 A Step's temp files go with its attempt's config directory, `kitman-harness-*` in the Runner's temp directory: Claude
 Code keeps its own, otherwise `/tmp/claude-<uid>/<workspace>`, there through `CLAUDE_CODE_TMPDIR`. Kitman MCP's Code
 Mode gives each sandbox sidecar a temp directory of its own, `kitman-code-mode-sidecar-*`, and removes it with the

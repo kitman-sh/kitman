@@ -3337,6 +3337,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       programProcessExecutor,
       removeRunnerTerminals,
       makeStepProcesses,
+      stopStepHerdrCore,
       workspaceRetention,
       ensureRunnerDataDir,
       openWorkspacePackageCache,
@@ -3608,7 +3609,12 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     const hostDocker = stepContainers.checkEnvironment
 
-    const stepProcessesBase = makeStepProcesses(yield* systemProcessTable, { scopes, containers: stepContainers })
+    const stepProcessesBase = makeStepProcesses(yield* systemProcessTable, {
+      scopes,
+      containers: stepContainers,
+      stopHerdrCore: yield* stopStepHerdrCore
+    })
+
     const reapedAttempts = new Set<string>()
 
     const stepProcesses: typeof stepProcessesBase = {
