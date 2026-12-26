@@ -233,6 +233,7 @@ export const kitmanErrorClasses = [
   'StepToolRequestError',
   'StorageQuotaExceeded',
   'TagTaken',
+  'TargetDateMoveRefused',
   'TargetUnreadable',
   'TaskBatchFailed',
   'TaskChanged',

@@ -34,7 +34,10 @@ export type PmAsk = {
   readonly humanOnly?: true
   /** The Mission a Question about its Task or Run is in, so its lead is asked first. */
   readonly missionId?: string
-  /** The Mission's target date it is about; with `mayMove` a later date answers it too, besides its options. */
+  /**
+   * The Mission's target date it is about; with `mayMove` a later date answers it too, besides its options, and only a
+   * person may answer it.
+   */
   readonly deadline?: { readonly targetDate: string; readonly mayMove: boolean }
 }
 

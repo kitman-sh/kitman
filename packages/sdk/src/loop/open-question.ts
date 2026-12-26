@@ -6,6 +6,7 @@ import {
   recommendationProblem,
   splitQuestionOptions
 } from '@kitman/core/question-recommendation'
+import { isDate } from '@kitman/core/schema'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -21,8 +22,11 @@ const PmQuestionRequest = Schema.Struct({
   reason: Schema.String,
   /** The Mission it is about, whose lead it goes to first; the asking Run's Mission when left out. */
   missionId: Schema.optionalKey(Schema.String),
-  /** The target date of that Mission it is about; with `mayMove` a later date answers it too, besides its options. */
-  deadline: Schema.optionalKey(Schema.Struct({ targetDate: Schema.String, mayMove: Schema.Boolean }))
+  /**
+   * The target date of that Mission it is about, as YYYY-MM-DD; with `mayMove` a later date answers it too, besides
+   * its options, and only a person may answer it.
+   */
+  deadline: Schema.optionalKey(Schema.Struct({ targetDate: Schema.String.check(isDate), mayMove: Schema.Boolean }))
 })
 
 export const OpenQuestionRequest = Schema.Struct({

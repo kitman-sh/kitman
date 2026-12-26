@@ -22068,6 +22068,37 @@ contract('ProgramRunStore journal against Postgres', () => {
               })
             )
 
+            it.live('counts a Question canceled before anyone answered as never asked', () =>
+              Effect.gen(function* () {
+                const driven = yield* askedAbout()
+
+                yield* run(
+                  withDb(db =>
+                    db.update(questions).set({ status: 'cancelled' }).where(eq(questions.id, driven.questionId))
+                  )
+                )
+                expect(yield* standingOf(driven)).not.toHaveProperty('deadlineAsked')
+              })
+            )
+
+            it.live('takes an answer from no agent when it may move the target date', () =>
+              Effect.gen(function* () {
+                const { questionId } = yield* askedAbout()
+
+                const byAgent = withStore(store =>
+                  store.answerQuestion({
+                    questionId,
+                    value: offered,
+                    answeredByUserId: lead,
+                    byAgent: true,
+                    idempotencyKey: createId()
+                  })
+                )
+
+                expect(yield* failure(byAgent)).toBe('HumanOnly')
+              })
+            )
+
             it.live('takes an offered option or a later date, and no other words', () =>
               Effect.gen(function* () {
                 const driven = yield* askedAbout()
@@ -22099,6 +22130,7 @@ contract('ProgramRunStore journal against Postgres', () => {
                       workspaceId,
                       missionId: driven.missionId,
                       targetDate: '2030-01-20',
+                      targetDateAsked: asked,
                       actsFor: lead
                     }
                   ]

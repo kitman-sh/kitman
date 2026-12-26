@@ -2,7 +2,7 @@ import { isLoopSafeText } from '@kitman/core'
 import { notAppliedPrefix, notAppliedReason, targetDateAnswered } from '@kitman/core/target-date-answer'
 import { currentDate } from '@kitman/core/time'
 import { missions, questions } from '@kitman/db'
-import { and, desc, eq, isNotNull, isNull } from 'drizzle-orm'
+import { and, desc, eq, isNotNull, isNull, ne } from 'drizzle-orm'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
@@ -24,6 +24,8 @@ export type TargetDateChange = {
   readonly workspaceId: string
   readonly missionId: string
   readonly targetDate: string
+  /** The target date the Question was about, which the change must still find. */
+  readonly targetDateAsked: string
   readonly actsFor: string
 }
 
@@ -41,13 +43,19 @@ export interface TargetDateStore {
   ) => Effect.Effect<TargetDateMove, Error>
 }
 
-/** Whether a PM asked about this target date of the Mission before, whatever came of its Question. */
+/** Whether a PM asked about this target date of the Mission before, in a Question still open or that was answered. */
 export const deadlineAskedIn = (tx: Transaction, missionId: string, targetDate: string) =>
   Effect.map(
     tx
       .select({ id: questions.id })
       .from(questions)
-      .where(and(eq(questions.pmMissionId, missionId), eq(questions.pmTargetDate, targetDate)))
+      .where(
+        and(
+          eq(questions.pmMissionId, missionId),
+          eq(questions.pmTargetDate, targetDate),
+          ne(questions.status, 'cancelled')
+        )
+      )
       .limit(1),
     ([asked]) => asked !== undefined
   )
@@ -104,7 +112,8 @@ const plannedMove = (
       )
       .limit(1)
 
-    if (question === undefined) return yield* new ApplicationNotFoundError('Question not found')
+    if (question === undefined || question.pmTargetDate === null)
+      return yield* new ApplicationNotFoundError('Question not found')
 
     const targetDate =
       question.status === 'answered' && question.answerJson?.answeredByUserId !== undefined
@@ -144,7 +153,14 @@ const plannedMove = (
       return refusal('the person this PM acts for no longer leads the Mission, nor administers the Workspace')
 
     return PlannedMove.Change({
-      change: { runId: run.id, workspaceId: run.workspaceId, missionId, targetDate, actsFor: reader.person }
+      change: {
+        runId: run.id,
+        workspaceId: run.workspaceId,
+        missionId,
+        targetDate,
+        targetDateAsked: question.pmTargetDate,
+        actsFor: reader.person
+      }
     })
   })
 

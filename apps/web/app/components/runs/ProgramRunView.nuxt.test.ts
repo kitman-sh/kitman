@@ -750,8 +750,29 @@ describe('ProgramRunView with a Child Run’s open Question', () => {
 
     expect(timeline.text()).toContain('Answered: 8,000')
     expect(timeline.get('[data-question-not-applied]').text()).toBe('Not applied: Bob leads the Mission now')
+    expect(timeline.text()).not.toContain('Answer it above')
 
     wrapper.unmount()
+  })
+
+  test('offers no answer in the Timeline to a settled Question', async () => {
+    const answer = { value: '8,000', answeredAt: timelineAt, idempotencyKey: 'key' }
+
+    for (const settled of [{ status: 'answered' as const, answer }, { status: 'cancelled' as const }]) {
+      const ended: RunShow = {
+        ...shown,
+        run: { ...shown.run, id: `run-${settled.status}` },
+        questions: [{ ...childQuestion, runId: `run-${settled.status}`, ...settled }]
+      }
+
+      const { wrapper } = await mountParent(ended, `/runs/run-${settled.status}?tab=timeline`)
+      const timeline = wrapper.get('[aria-labelledby="run-timeline-heading"]')
+
+      expect(timeline.text()).toContain(settled.status === 'answered' ? 'Answered: 8,000' : 'Closed without an answer')
+      expect(timeline.text()).not.toContain('Answer it above')
+
+      wrapper.unmount()
+    }
   })
 
   test('answers it from the Timeline while the Run is paused', async () => {

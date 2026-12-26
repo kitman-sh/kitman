@@ -5537,15 +5537,13 @@ export const RunnerServiceLive = Layer.effect(
                 workspaceId: change.workspaceId,
                 projectId: MissionId.make(change.missionId),
                 targetDate: change.targetDate,
+                targetDateAsked: change.targetDateAsked,
                 actor: { type: 'agent', id: `run:${change.runId}`, onBehalfOf: change.actsFor }
               })
               .pipe(
                 Effect.retry({ while: Predicate.isTagged('ProjectChanged'), times: 3 }),
                 Effect.as(undefined),
-                // Another edit in between says nothing of the change, so the Step is tried again.
-                Effect.catchIf(Predicate.not(Predicate.isTagged('ProjectChanged')), refused =>
-                  Effect.succeed(refused.message)
-                ),
+                Effect.catch(refused => Effect.succeed(refused.message)),
                 Effect.provideService(TeamReader, { person: change.actsFor })
               )
           )

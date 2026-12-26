@@ -5668,7 +5668,8 @@
                 "type": "object",
                 "properties": {
                   "targetDate": {
-                    "type": "string"
+                    "type": "string",
+                    "format": "date"
                   },
                   "mayMove": {
                     "type": "boolean"

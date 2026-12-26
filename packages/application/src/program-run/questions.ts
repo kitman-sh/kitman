@@ -711,7 +711,12 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
           const answerSchema = yield* declaredSchema(question)
 
           const addressee = yield* addresseeOf(tx, run, question)
-          const classed = humanOnlyClass({ declared: question.humanOnly })
+
+          const classed = humanOnlyClass({
+            // The answer may move the Mission's target date, on a person's authority alone.
+            declared: question.humanOnly === true || question.pm?.deadline?.mayMove === true
+          })
+
           // Only a person settles a human-only Question, so its default is never offered.
           const fallback = classed.humanOnly ? undefined : question.default
 

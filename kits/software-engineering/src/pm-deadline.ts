@@ -6,8 +6,7 @@ import {
   moveTargetDateOption,
   QuestionSettled,
   questionSettledEvent,
-  type RecordedEvent,
-  TargetDateNotMoved
+  type RecordedEvent
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
@@ -73,7 +72,7 @@ export const askAboutDeadline = (missionId: string, standing: MissionStanding, a
       prompt: [
         `The target date ${targetDate} of Mission ${mission.name} is at risk: ${risk.reason}. How should it go on?`,
         mayMove
-          ? `To move the target date to another day, answer with that date, such as ${moveTo}.`
+          ? `To move the target date to a later day, answer with that date, such as ${moveTo}.`
           : "The PM cannot move the target date, as the person it acts for may not. The Mission's lead can move it on the Mission page."
       ].join('\n\n'),
       options: [
@@ -116,25 +115,35 @@ export const askAboutDeadline = (missionId: string, standing: MissionStanding, a
     })
   })
 
-/** Moves the target date as the Question's answer says, journaling `target_date_moved` or `target_date_not_moved`. */
+/**
+ * Moves the target date as the Question's answer says, journaling `target_date_moved` or `target_date_not_moved`, or
+ * `target_date_move_failed` when Kitman refused this Run the Step itself, which records nothing on the Question.
+ */
 export const applyMove = (missionId: string, questionId: string, at: string) =>
   Effect.gen(function* () {
     const moved = yield* moveTargetDate(`move_target_date:${questionId}`, { missionId, questionId }).pipe(
-      Effect.catchTag('StepFailed', failed => Effect.succeed(TargetDateNotMoved.make({ reason: failed.reason })))
+      Effect.map(move =>
+        move._tag === 'Moved'
+          ? {
+              kind: 'target_date_moved',
+              reason: `Moved the target date to ${move.targetDate} on the answer to Question ${questionId}`
+            }
+          : { kind: 'target_date_not_moved', reason: `Not applied: ${move.reason}` }
+      ),
+      Effect.catchTag('StepFailed', failed =>
+        Effect.succeed({
+          kind: 'target_date_move_failed',
+          reason: `This Run could not carry out the answer to Question ${questionId}: ${failed.reason}`
+        })
+      )
     )
 
-    const kind = moved._tag === 'Moved' ? 'target_date_moved' : 'target_date_not_moved'
-
-    yield* action(`${kind}:${questionId}`, {
+    yield* action(`${moved.kind}:${questionId}`, {
       v: 1,
       at,
-      kind,
+      kind: moved.kind,
       subject: { type: 'mission', id: missionId },
-      reason: clipped(
-        moved._tag === 'Moved'
-          ? `Moved the target date to ${moved.targetDate} on the answer to Question ${questionId}`
-          : `Not applied: ${moved.reason}`
-      )
+      reason: clipped(moved.reason)
     })
   })
 

@@ -19,6 +19,7 @@ import {
   TaskId,
   PlannedVersionNotAllowed,
   LeadTransferNotAllowed,
+  TargetDateMoveRefused,
   Mission,
   MissionChanged,
   MissionId,
@@ -381,7 +382,12 @@ export class MissionCommands extends Context.Service<
       input: InWorkspace & ByActor & typeof MissionCreate.Type
     ) => Effect.Effect<MissionView, MemberNotInWorkspace | GateTaskNotAllowed | GateTaskNotInMission | GateInMilestone>
     readonly update: (
-      input: OfProject & ByActor & typeof MissionEdit.Type
+      input: OfProject &
+        ByActor &
+        typeof MissionEdit.Type & {
+          /** Refuses the edit unless this is still the target date and the actor is its lead or a Workspace admin. */
+          readonly targetDateAsked?: string
+        }
     ) => Effect.Effect<
       MissionView,
       | ProjectError
@@ -395,6 +401,7 @@ export class MissionCommands extends Context.Service<
       | MissionNotDone
       | MissionNotActive
       | LeadTransferNotAllowed
+      | TargetDateMoveRefused
     >
     readonly addMember: (
       input: OfProject & ByActor & typeof Member.Type
@@ -898,6 +905,23 @@ export const MissionCommandsLive = Layer.effect(
         return yield* new LeadTransferNotAllowed({ projectId: project.id })
       })
 
+    const refuseTargetDateMove = (
+      input: ByActor & { readonly workspaceId: string; readonly targetDateAsked?: string },
+      project: Mission
+    ) =>
+      Effect.gen(function* () {
+        if (input.targetDateAsked === undefined) return
+
+        if (project.targetDate !== input.targetDateAsked)
+          return yield* new TargetDateMoveRefused({ projectId: project.id, cause: 'target_date_changed' })
+
+        const person = input.actor.type === 'human' ? input.actor.id : input.actor.onBehalfOf
+        const admins = yield* directory.adminsOf(input.workspaceId)
+
+        if (person === undefined || (person !== project.leadId && !admins.includes(UserId.make(person))))
+          return yield* new TargetDateMoveRefused({ projectId: project.id, cause: 'not_allowed' })
+      })
+
     const viewOf = (project: Mission) =>
       Effect.map(viewsIn(missions, teams, visions, tasks, project.workspaceId, [project]), view => view(project))
 
@@ -1079,6 +1103,7 @@ export const MissionCommandsLive = Layer.effect(
 
               yield* refuseStranger(input.workspaceId, input.leadId)
               yield* refuseLeadTransfer(input, current)
+              yield* refuseTargetDateMove(input, current)
 
               if (input.plannedVersion !== undefined) yield* refuseUnplannable(input, current)
 

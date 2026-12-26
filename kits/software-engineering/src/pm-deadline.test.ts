@@ -149,7 +149,7 @@ describe("a Mission's target date at risk", () => {
         step: question,
         prompt: [
           'The target date 2026-12-20 of Mission Launch is at risk: 2 open Tasks at the median lead time finish on 2026-12-21, past its target date 2026-12-20. How should it go on?',
-          'To move the target date to another day, answer with that date, such as 2026-12-28.'
+          'To move the target date to a later day, answer with that date, such as 2026-12-28.'
         ].join('\n\n'),
         options: [cutScope, keepGoing, 'Move the target date to 2026-12-28'],
         optionDescriptions: expect.any(Object),
@@ -317,6 +317,19 @@ describe("the lead's answer about the target date", () => {
 
     expect(actionsOf(ran).at(-1)).toEqual(['target_date_not_moved', `Not applied: ${reason}`])
     expect(ran.openedQuestions).toHaveLength(1)
+  })
+
+  it('is not journaled as not applied when Kitman refuses this Run the Step, which leaves it to the next PM Run', async () => {
+    const ran = await run({
+      standings: () => late(),
+      recordedEvents: [quiet(101), answered(102, moveOption), completed],
+      hostSteps: { [moveStep]: scriptedFailure('Another Run is the PM of the Mission') }
+    })
+
+    expect(actionsOf(ran).at(-1)).toEqual([
+      'target_date_move_failed',
+      `This Run could not carry out the answer to Question ${questionId}: Another Run is the PM of the Mission`
+    ])
   })
 
   it('is carried out by the next PM Run when the one that asked ended first', async () => {
