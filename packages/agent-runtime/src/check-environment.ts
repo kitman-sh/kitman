@@ -1,13 +1,21 @@
 import { environmentNetworkHosts, missingDirectoryOutput } from '@kitman/core'
+import { networkHostsOverlap } from '@kitman/core/network-host'
 import * as Data from 'effect/Data'
-import type * as Duration from 'effect/Duration'
+import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
+import * as Schedule from 'effect/Schedule'
 import * as Scope from 'effect/Scope'
 import * as Stream from 'effect/Stream'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { isKeepableCheckFile } from './check-files'
+import {
+  type CheckPostgres,
+  checkPostgresContainer,
+  CheckPostgresImage,
+  CheckPostgresUnavailable
+} from './check-postgres-container'
 import type { StallBound } from './check-stall'
 import { applyPatch, type Git, gitAlone, gitAt, gitIn, lfsObjectsOf, packCommits } from './checkout-git'
 import { preparing } from './checks-under-way'
@@ -72,6 +80,8 @@ export type CheckEnvironmentSpec = {
   /** What they may connect to. */
   readonly network: Parameters<typeof environmentNetworkHosts>[0]
   readonly budget?: VerificationBudget | undefined
+  /** How long the Environment's Docker may take to answer; 60 seconds by default. */
+  readonly dockerReadyWithin?: Duration.Input | undefined
   readonly repository: CheckRepository
 }
 
@@ -92,6 +102,8 @@ export type EnvironmentCall = {
   /** Its size is measured under this. */
   readonly name?: string | undefined
   readonly env: Readonly<Record<string, string>>
+  /** Waits for the Environment's Docker first, and removes what the script leaves in it. */
+  readonly usesDocker: boolean
   /** Marks the script's processes; with `reaped`, what is left of them is stopped once it ends. */
   readonly processesId: string
   readonly reaped: boolean
@@ -307,9 +319,9 @@ while left=$(marked "$1") && [ -n "$left" ]; do
   sleep 0.1
 done`
 
-/** Adds up the CPU ticks of what `$1` started and of every container in the Environment's Docker. */
+/** Adds up the CPU ticks of what `$1` started and of every container in the Environment's Docker but `$2`. */
 const cpuTicks = `${markedProcesses}
-{ marked "$1"; grep -l '::/docker/' /proc/[0-9]*/cgroup 2>/dev/null | cut -d/ -f3; } | sort -u | while read -r pid; do
+{ marked "$1"; grep '::/docker/' /proc/[0-9]*/cgroup 2>/dev/null | grep -vF "/docker/$2" | cut -d/ -f3; } | sort -u | while read -r pid; do
   sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null
 done | awk '{ used += $12 + $13 + $14 + $15 } END { print used + 0 }'`
 
@@ -319,6 +331,33 @@ find "$1/files" -mindepth 1 -maxdepth 1 -type f -readable -printf '%s %f\\0' 2>/
 
 /** A file a check leaves is read whole into memory, so a larger one stays behind. */
 const largestFile = 256 * 1024 * 1024
+
+/** What a script can leave in Docker, how it is listed, and how it is removed; a container holds what comes after it. */
+const dockerKinds = [
+  { list: 'docker ps --all --quiet --no-trunc', remove: ['rm', '--force', '--volumes'] },
+  { list: 'docker network ls --quiet --no-trunc', remove: ['network', 'rm'] },
+  { list: 'docker volume ls --quiet', remove: ['volume', 'rm'] },
+  {
+    list: "docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -v '<none>' || :",
+    remove: ['image', 'rm', '--force']
+  }
+] as const
+
+const dockerTimeout = '2 minutes'
+
+/** Go's words for a name that is not listed, which the Engine does not look up. */
+const refusedLookup = /"https?:\/\/[^"\s]+": dial tcp: lookup (\S+)(?: on \S+)?: no such host/gu
+
+/** Names the registries Docker could not pull from because they are not among `hosts`; `undefined` without any. */
+export const refusedPull = (output: string, hosts: readonly string[]) => {
+  const refused = [...new Set([...output.matchAll(refusedLookup)].flatMap(([, host]) => host ?? []))].filter(
+    host => !hosts.some(listed => networkHostsOverlap(listed, host))
+  )
+
+  return refused.length === 0
+    ? undefined
+    : `Docker was refused ${refused.join(', ')}: the checks may not connect there. Add what the image's registry needs to \`network\` in kitman.config.ts.`
+}
 
 const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`
 
@@ -418,6 +457,14 @@ export type CheckEnvironment = {
   readonly bringChange: (
     worktree: string
   ) => Effect.Effect<void, CheckEnvironmentLost | ChangeNotBroughtBack | HostError, HostServices>
+  /** A Postgres of its own for the checkout `id`, in the Environment's Docker until the scope closes. */
+  readonly postgres: (
+    id: string
+  ) => Effect.Effect<
+    CheckPostgres,
+    CheckPostgresUnavailable | CheckEnvironmentLost | HostError,
+    HostServices | Scope.Scope
+  >
 }
 
 type HostError = Effect.Error<ReturnType<typeof gitAlone>>
@@ -446,7 +493,9 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
     const { engine } = spec
     const scope = yield* Effect.scope
     const checkouts = new Map<string, { readonly directory: `/${string}`; readonly revision: string }>()
+    const hosts = environmentNetworkHosts(spec.network)
     let made = 0
+    let postgresId: string | undefined
 
     /** Follows a command of the Environment to its end. */
     const observed = (environment: string, command: CommandSpec, options: Parameters<typeof observeCommand>[1] = {}) =>
@@ -543,7 +592,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
             work: { workUnitId, ...work },
             image,
             ...environmentSize(spec.budget),
-            hosts: environmentNetworkHosts(spec.network)
+            hosts
           })
         ),
         environment =>
@@ -632,6 +681,53 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
     const patchTooLarge = (size: string) =>
       new ChangeNotBroughtBack({ reason: `its patch is ${size}, and Kitman takes at most 100 MiB` })
 
+    const docker = (environment: string, args: readonly string[], timeout: Duration.Input = dockerTimeout) =>
+      observed(environment, { command: ['docker', ...args] }).pipe(
+        Effect.timeoutOrElse({ duration: timeout, orElse: () => Effect.succeed(timedOut) })
+      )
+
+    /** Waits until the Environment's Docker answers: a check may have ended it, and an image may start it late. */
+    const dockerReady = (environment: string) =>
+      Effect.suspend(() => {
+        const within = Duration.fromInputUnsafe(spec.dockerReadyWithin ?? '60 seconds')
+        let refused = ''
+
+        return docker(environment, ['info', '--format', '{{.ServerVersion}}']).pipe(
+          Effect.tap(({ output }) => Effect.sync(() => (refused = output.trim().slice(-400)))),
+          Effect.repeat({ until: ({ exitCode }) => exitCode === 0, schedule: Schedule.spaced('200 millis') }),
+          Effect.timeoutOrElse({
+            duration: within,
+            orElse: () =>
+              new CheckEnvironmentLost({
+                reason: `its Docker did not answer within ${Duration.format(within)}${refused === '' ? '' : `: ${refused}`}`
+              })
+          }),
+          Effect.asVoid
+        )
+      })
+
+    /** What Docker holds of each of `dockerKinds`; `undefined` for a kind it does not list. */
+    const heldByDocker = (environment: string) =>
+      Effect.forEach(dockerKinds, ({ list }) =>
+        observed(environment, { command: ['sh', '-c', list] }).pipe(
+          Effect.timeoutOrElse({ duration: dockerTimeout, orElse: () => Effect.succeed(timedOut) }),
+          Effect.map(({ exitCode, output }) => (exitCode === 0 ? output.split('\n').filter(Boolean) : undefined))
+        )
+      )
+
+    /** Removes what Docker did not hold `before`, so the head's containers never meet the baseline's checks. */
+    const emptyDocker = (environment: string, before: Effect.Success<ReturnType<typeof heldByDocker>>) =>
+      Effect.gen(function* () {
+        const after = yield* heldByDocker(environment)
+
+        for (const [index, { remove }] of dockerKinds.entries()) {
+          const had = before[index]
+          const left = had === undefined ? [] : (after[index] ?? []).filter(id => !had.includes(id))
+
+          if (left.length > 0) yield* docker(environment, [...remove, ...left])
+        }
+      })
+
     const checks: CheckEnvironment = {
       startChange: worktree =>
         onChange(worktree, startChange, reason => new ChangeNotStarted({ reason })).pipe(Effect.asVoid, preparing),
@@ -660,6 +756,44 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
             )
           )
         }).pipe(preparing),
+      postgres: id =>
+        Effect.gen(function* () {
+          const environment = yield* opened
+          yield* dockerReady(environment)
+
+          const inside = (args: readonly string[], timeout: Duration.Input) =>
+            docker(environment, args, timeout).pipe(
+              Effect.filterOrFail(
+                ({ exitCode }) => exitCode === 0,
+                ({ exitCode, output }) =>
+                  new CheckPostgresUnavailable({
+                    reason: [
+                      `docker ${args[0]} failed${exitCode === undefined ? '' : ` with exit code ${exitCode}`}: ${output.trim().slice(-500)}`,
+                      refusedPull(output, hosts)
+                    ]
+                      .filter(Boolean)
+                      .join('\n')
+                  })
+              ),
+              Effect.map(({ output }) => output)
+            )
+
+          // On its own, as a container's start cannot be interrupted.
+          if ((yield* docker(environment, ['image', 'inspect', CheckPostgresImage])).exitCode !== 0)
+            yield* inside(['pull', '--quiet', CheckPostgresImage], '30 minutes')
+
+          const postgres = yield* checkPostgresContainer({ docker: inside, id })
+
+          yield* Effect.acquireRelease(
+            Effect.map(
+              inside(['inspect', '--format', '{{.Id}}', postgres.container], dockerTimeout),
+              found => (postgresId = found.trim())
+            ),
+            () => Effect.sync(() => (postgresId = undefined))
+          )
+
+          return postgres
+        }).pipe(preparing),
       checkOut: worktree =>
         Effect.gen(function* () {
           const environment = yield* opened
@@ -679,7 +813,10 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           const scratch = `${root}/run-${made}` as const
           const directory = path.relative(worktree, call.cwd)
 
-          const ran = yield* observed(
+          if (call.usesDocker) yield* dockerReady(environment)
+          const held = call.usesDocker ? yield* heldByDocker(environment) : undefined
+
+          const ended = yield* observed(
             environment,
             {
               command: [
@@ -703,7 +840,9 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
                   : {
                       after: call.stall.after,
                       ...(call.stall.every === undefined ? undefined : { every: call.stall.every }),
-                      cpuTime: own(environment, cpuTicks, call.processesId).pipe(
+                      cpuTime: Effect.suspend(() =>
+                        own(environment, cpuTicks, call.processesId, postgresId ?? 'none')
+                      ).pipe(
                         Effect.map(Number),
                         Effect.orElseSucceed(() => undefined)
                       )
@@ -711,11 +850,18 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
             }
           ).pipe(Effect.timeoutOrElse({ duration: call.timeout, orElse: () => Effect.succeed(timedOut) }))
 
+          const refused = ended.exitCode === 0 ? undefined : refusedPull(ended.output, hosts)
+          const ran = refused === undefined ? ended : { ...ended, output: `${ended.output.trimEnd()}\n${refused}\n` }
+
+          if (refused !== undefined) yield* call.onOutput?.(new TextEncoder().encode(`\n${refused}\n`)) ?? Effect.void
+
           if (call.reaped) {
             yield* own(environment, reap, call.processesId)
             yield* copyFiles(environment, scratch, call.filesDir)
             yield* own(environment, 'rm -rf "$1" 2>/dev/null || :', scratch)
           }
+
+          if (held !== undefined) yield* emptyDocker(environment, held)
 
           return ran
         }).pipe(preparing)

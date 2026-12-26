@@ -72,6 +72,8 @@ export * from './check-docker'
 
 export * from './check-postgres'
 
+export * from './check-postgres-container'
+
 export * from './process-identity'
 
 export * from './herdr-capabilities'
