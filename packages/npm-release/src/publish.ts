@@ -61,9 +61,12 @@ const isPublished = (registry: string, name: string, version: string) =>
     )
   )
 
+/** npm shows a version only minutes after it accepted it, and until then refuses the same version as "staged". */
+const isStaged = (error: PublishFailed) => error.reason.includes('Cannot publish over previously staged version')
+
 /**
  * Publishes each tarball whose version `registry` does not have yet, so a rerun of a release skips what it published
- * before. Any other failure fails it.
+ * before, also while npm does not show it yet. Any other failure fails it.
  */
 export const publishTarballs = <R>(input: {
   readonly tarballs: readonly string[]
@@ -80,7 +83,13 @@ export const publishTarballs = <R>(input: {
         if (yield* isPublished(input.registry, name, version))
           return yield* Console.log(`${name}@${version} is already on ${input.registry}; skipping it`)
 
-        yield* input.publish(tarball, manifest)
+        yield* input
+          .publish(tarball, manifest)
+          .pipe(
+            Effect.catchIf(isStaged, () =>
+              Console.log(`${input.registry} already accepted ${name}@${version} and will show it soon; skipping it`)
+            )
+          )
       }),
     { discard: true }
   )

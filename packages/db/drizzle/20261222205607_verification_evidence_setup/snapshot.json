@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "3041e8e7-cd52-49dc-bfa1-98ed306d42ab",
+  "prevIds": [
+    "1f52a1ab-c6a2-4cb6-9fa7-8d7e1e702a1d"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "verification_evidence",
+        "setup_digest"
+      ],
+      "writes": [
+        "s|col|public.verification_evidence.setup_digest",
+        "n|col|public.verification_evidence.setup_digest",
+        "e|col|public.verification_evidence.setup_digest"
+      ],
+      "reads": [
+        "n|tbl|public.verification_evidence",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "verification_evidence",
+        "name": "setup_digest",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

@@ -4,8 +4,9 @@ import { createId } from '@kitman/core'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { isString } from '@kitman/core/runtime-type'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { integrations, members, organizations, teams, repoBindings, users } from '@kitman/db'
+import { integrations, members, organizations, repoBindings, users } from '@kitman/db'
 import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
+import { seedTeam } from '@kitman/db/test-tasks'
 import { KitmanEffectClient } from '@kitman-sh/sdk/effect'
 import { eq } from 'drizzle-orm'
 import * as ConfigProvider from 'effect/ConfigProvider'
@@ -262,7 +263,7 @@ contract('GitLab connections on real PostgreSQL', () => {
             yield* client
               .insert(members)
               .values({ id: `${ada}-member`, organizationId: workspaceId, userId: ada, role: 'owner', createdAt: now })
-            yield* client.insert(teams).values({ id: teamId, organizationId: workspaceId, name: 'App', createdAt: now })
+            yield* seedTeam(client, { workspaceId, teamId, key: 'APP', name: 'App' })
           })
         )
 

@@ -119,12 +119,19 @@ describe('the Run File viewer', () => {
 
     await mountViewer([preview], preview.id)
 
-    await vi.waitFor(() => expect(dialog()?.querySelector('iframe')?.getAttribute('srcdoc')).toBe(page))
+    await vi.waitFor(() => expect(dialog()?.querySelector('iframe')).toBeTruthy())
 
     const frame = dialog()?.querySelector('iframe')
+    const sent = vi.fn<(message: string, target: string) => void>()
 
+    Object.defineProperty(frame, 'contentWindow', { value: { postMessage: sent } })
+    frame?.dispatchEvent(new Event('load'))
+    // The file's own page loads in the frame next, and is not sent again.
+    frame?.dispatchEvent(new Event('load'))
+
+    expect(sent.mock.calls).toEqual([[page, '*']])
     expect(frame?.getAttribute('sandbox')).toBe('allow-scripts')
-    expect(frame?.hasAttribute('src')).toBe(false)
+    expect(frame?.getAttribute('src')).toBe('/html-preview')
     expect(fetched).toHaveBeenCalledWith('https://storage.test/rf_timeline-preview.html', expect.anything())
   })
 

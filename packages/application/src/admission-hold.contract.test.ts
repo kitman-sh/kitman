@@ -291,7 +291,7 @@ const releaseDue = (
 }
 
 contract('holding Run admissions on a control plane', () => {
-  beforeAll(() => Effect.runPromise(seed), 120_000)
+  beforeAll(() => Effect.runPromise(seed))
   afterEach(() => Effect.runPromise(release))
   afterAll(() => runtime.dispose())
 

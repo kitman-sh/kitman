@@ -1,6 +1,14 @@
 import * as Effect from 'effect/Effect'
+import * as Schema from 'effect/Schema'
 import { describe, expect, it } from 'vitest'
-import { canonicalFailure, FeedbackRefused, refuseCredentials } from './kitman-feedback'
+import {
+  canonicalFailure,
+  cataloguedPayload,
+  FeedbackRefused,
+  refuseCredentials,
+  SentFeedback,
+  type FeedbackPayload
+} from './kitman-feedback'
 
 describe('canonicalFailure', () => {
   const failure = (runId: string, errorClass: 'StepFailed' | 'unknown') =>
@@ -31,6 +39,52 @@ describe('canonicalFailure', () => {
 
 const refusal = (text: string) =>
   Effect.runSync(Effect.flip(refuseCredentials(text)).pipe(Effect.orElseSucceed(() => undefined)))
+
+describe('cataloguedPayload', () => {
+  const runId = '01a251db-1bcf-7230-b510-66a226bb6b98'
+
+  const stored = (errorClass: string) =>
+    // SAFETY: a payload as filed before the catalog retired an error class it names.
+    ({
+      kind: 'bug',
+      evidence: {
+        kitmanVersion: '0.12.3',
+        failures: [
+          { runId, stepKind: 'verify', harnessKind: 'none', errorClass },
+          { runId, stepKind: 'ask', harnessKind: 'none', errorClass: 'StepFailed' }
+        ]
+      },
+      kitmanVersion: '0.12.3',
+      hosting: 'cloud'
+    }) as FeedbackPayload
+
+  const sent = (payload: FeedbackPayload) =>
+    Schema.is(SentFeedback)({
+      id: 'f',
+      kind: 'bug',
+      payload,
+      status: 'received',
+      createdAt: '2026-12-12T00:00:00.000Z'
+    })
+
+  it('reads an error class the catalog retired as unknown, so its sender can still read it back', () => {
+    const retired = stored('StandingConstraintNotFound')
+
+    expect(sent(retired)).toBe(false)
+    expect(sent(cataloguedPayload(retired))).toBe(true)
+    expect(cataloguedPayload(retired).evidence?.failures.map(failure => failure.errorClass)).toEqual([
+      'unknown',
+      'StepFailed'
+    ])
+  })
+
+  it('keeps a payload whose error classes the catalog names, and one with no evidence', () => {
+    const idea = { kind: 'idea', text: 'Pin a Loop', kitmanVersion: '0.12.3', hosting: 'cloud' } as const
+
+    expect(cataloguedPayload(stored('StepFailed'))).toEqual(stored('StepFailed'))
+    expect(cataloguedPayload(idea)).toBe(idea)
+  })
+})
 
 describe('refuseCredentials', () => {
   it('refuses a credential-shaped string naming its line, never the value', () => {

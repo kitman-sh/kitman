@@ -9,7 +9,7 @@ const contract = testPostgresUrl === undefined ? describe.skip : describe
 const migration = '20261209113502_event_wait_kind'
 
 contract('telling nextEvents reads apart from waitFor waits', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect('marks only waits under a next_events/ name as reads, whatever Event or filter a waitFor names', () =>
       Effect.gen(function* () {
         const sql = yield* PgClient.PgClient

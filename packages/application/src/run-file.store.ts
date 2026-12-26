@@ -1,5 +1,6 @@
 import {
   createId,
+  formatBytes,
   isStoredCompressed,
   redactCredentials,
   RunFileRefused,
@@ -24,18 +25,22 @@ import {
   type RunFileMaker,
   type RunFilePurpose
 } from '@kitman/db'
+import { runReadByEveryReaderOf } from '@kitman/db/team-reader'
 import { and, asc, count, eq, inArray, isNull, notInArray, sql } from 'drizzle-orm'
+import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
-import type * as Stream from 'effect/Stream'
+import * as Stream from 'effect/Stream'
 import { KitmanDb, type KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { ObjectStorage, type PresignedPart, type PresignedUrl, type UploadedPart } from './object-storage'
 import type { Transaction } from './program-journal'
 import { requireLease, requireStepLease, requireVerificationLease, type ProgramLease } from './program-run.store'
+import { readPageSections, type PageSections } from './page-sections'
+import { runFileNotKept } from './run-file-not-kept'
 import { announceRunFile, discardUploads } from './run-file-uploads'
 import {
   queryCheckTestFailures,
@@ -138,6 +143,8 @@ export type RunFileSlotInput = {
   readonly contentBytes?: number | undefined
 }
 
+export type RunFilePage = ({ readonly page: true } & PageSections) | { readonly page: false }
+
 export interface RunFileStoreValue {
   /** Takes an upload slot; the same name and digest again answers the file already kept under it. */
   readonly slot: (scope: RunFileScope, input: RunFileSlotInput) => Effect.Effect<RunFileSlot, RunFileRefused | Error>
@@ -160,6 +167,11 @@ export interface RunFileStoreValue {
     run: RunFileRun,
     input: { readonly fileId: string; readonly by: string; readonly note?: string }
   ) => Effect.Effect<RunFileView, Error>
+  /**
+   * An available file of a Run under the same root Run as `run`, which every reader of `run` may read. One that is no
+   * longer kept fails with why; any other id fails as not found.
+   */
+  readonly underRoot: (run: RunFileRun, fileId: string) => Effect.Effect<RunFileView, Error>
   /** Presigns a GET of each available file; any other id fails as not found. */
   readonly urls: (
     run: RunFileRun,
@@ -175,6 +187,8 @@ export interface RunFileStoreValue {
     run: RunFileRun,
     input: { readonly fileId: string }
   ) => Effect.Effect<{ readonly file: RunFileView; readonly stream: Stream.Stream<Uint8Array, Error> }, Error>
+  /** The sections of an available HTML file of the Run or a Run below it; a file of another type is no page. */
+  readonly pageSections: (run: RunFileRun, input: { readonly fileId: string }) => Effect.Effect<RunFilePage, Error>
   /** Fails unless the scope's lease is still live: an agent's StepAttempt still waiting on an unexpired lease. */
   readonly requireLive: (scope: RunFileScope) => Effect.Effect<void, Error>
   /** Searches available text Run Files across Runs in a Workspace by literal text or regex. */
@@ -353,6 +367,15 @@ const readable = (run: RunFileRun, step: string | undefined) =>
     step === undefined ? undefined : eq(runFiles.step, step)
   )
 
+const rootOf = (runId: AnyPgColumn) => sql`(
+  WITH RECURSIVE above(id, parent_run_id) AS (
+    SELECT start.id, start.parent_run_id FROM ${runs} start WHERE start.id = ${runId}
+    UNION
+    SELECT parent.id, parent.parent_run_id FROM ${runs} parent JOIN above ON parent.id = above.parent_run_id
+  )
+  SELECT above.id FROM above WHERE above.parent_run_id IS NULL
+)`
+
 /** The evidence files a Workspace's quota counts, by where they are. */
 const runFileBreakdown = (tx: Transaction, workspaceId: string) =>
   Effect.map(
@@ -410,6 +433,51 @@ const evidenceFileCount = (tx: Transaction | KitmanDbValue, run: RunFileRun) =>
 const runNotFound = () => new ApplicationNotFoundError('Run not found')
 
 const fileNotFound = () => new ApplicationNotFoundError('Run File not found')
+
+const maxPageBytes = 32 * 1024 * 1024
+
+/** Whether `runId` is `run` or a Run below it. */
+const isWithin = (db: KitmanDbValue, run: RunFileRun, runId: string) =>
+  Effect.map(
+    db
+      .select({ id: runs.id })
+      .from(runs)
+      .where(
+        and(
+          eq(runs.id, run.runId),
+          eq(runs.workspaceId, run.workspaceId),
+          sql`${runs.id} IN (
+            WITH RECURSIVE lineage AS (
+              SELECT held.id, held.parent_run_id FROM ${runs} held WHERE held.id = ${runId}
+              UNION
+              SELECT parent.id, parent.parent_run_id FROM ${runs} parent JOIN lineage ON parent.id = lineage.parent_run_id
+            )
+            SELECT id FROM lineage
+          )`
+        )
+      )
+      .limit(1),
+    found => found.length > 0
+  )
+
+const pageTooLarge = (file: RunFileRow) =>
+  new ApplicationError(
+    'run_file_page_too_large',
+    `Run File "${file.name}" is over ${formatBytes(maxPageBytes)}, the largest page whose sections Kitman reads`
+  )
+
+/** Holds a page to its cap as it is read, since an encoded file's `contentBytes` is only what its maker declared. */
+const withinPageCap = (file: RunFileRow, bytes: Stream.Stream<Uint8Array, Error>) =>
+  bytes.pipe(
+    Stream.mapAccumEffect(
+      () => 0,
+      (read, chunk) => {
+        const total = read + chunk.byteLength
+
+        return total > maxPageBytes ? Effect.fail(pageTooLarge(file)) : Effect.succeed([total, [chunk]] as const)
+      }
+    )
+  )
 
 const requireStepAttemptLease = (
   tx: Transaction,
@@ -888,6 +956,39 @@ export const runFileStoreLayer = (limits: RunFileLimits) =>
               return toView(removed, remover?.name ?? null)
             })
           ),
+        underRoot: (run, fileId) =>
+          Effect.gen(function* () {
+            const reading = alias(runs, 'reading_run')
+            const keeping = alias(runs, 'keeping_run')
+
+            const [found] = yield* db
+              .select({ file: runFiles })
+              .from(runFiles)
+              .innerJoin(keeping, eq(keeping.id, runFiles.runId))
+              .innerJoin(reading, and(eq(reading.id, run.runId), eq(reading.workspaceId, run.workspaceId)))
+              .where(
+                and(
+                  eq(runFiles.id, fileId),
+                  eq(runFiles.workspaceId, run.workspaceId),
+                  eq(runFiles.purpose, 'evidence'),
+                  runReadByEveryReaderOf('keeping_run', { runId: reading.id, teamId: reading.teamId }),
+                  sql`${rootOf(keeping.id)} = ${rootOf(reading.id)}`
+                )
+              )
+              .limit(1)
+
+            if (found === undefined) return yield* fileNotFound()
+            const { file } = found
+
+            if (file.status === 'available') return toView(file, null)
+
+            return yield* new ApplicationError(
+              'run_file_unavailable',
+              file.status === 'uploading'
+                ? 'The upload of the file has not finished.'
+                : (runFileNotKept(file, 'the file') ?? 'Kitman no longer holds the file.')
+            )
+          }),
         urls: (run, ids) =>
           Effect.gen(function* () {
             const wanted = [...new Set(ids)]
@@ -966,6 +1067,41 @@ export const runFileStoreLayer = (limits: RunFileLimits) =>
             return {
               file: toView(row, null),
               stream: streamRunFileBytes(objects, compression, row)
+            }
+          }),
+        pageSections: (run, { fileId }) =>
+          Effect.gen(function* () {
+            const [row] = yield* db
+              .select()
+              .from(runFiles)
+              .where(
+                and(
+                  eq(runFiles.workspaceId, run.workspaceId),
+                  eq(runFiles.id, fileId),
+                  eq(runFiles.purpose, 'evidence')
+                )
+              )
+              .limit(1)
+
+            if (row === undefined || !(yield* isWithin(db, run, row.runId)))
+              return yield* new ApplicationError(
+                'run_file_not_found',
+                `Neither this Run nor a Run below it has a Run File "${fileId}"`
+              )
+
+            if (row.status !== 'available')
+              return yield* new ApplicationError(
+                'run_file_unavailable',
+                runFileNotKept(row, `Run File "${row.name}"`) ?? `Kitman holds no copy of Run File "${row.name}".`
+              )
+
+            if (row.kind !== 'html') return { page: false }
+
+            if (contentBytesOf(row) > maxPageBytes) return yield* pageTooLarge(row)
+
+            return {
+              page: true,
+              ...(yield* readPageSections(withinPageCap(row, streamRunFileBytes(objects, compression, row))))
             }
           }),
         requireLive: scope => db.transaction(tx => Effect.asVoid(requireScope(tx, scope))),

@@ -54,7 +54,13 @@ export * from './personal-development-profile'
 
 export * from './repo-binding'
 
+export * from './further-repository'
+
+export * from './resource-class'
+
 export * from './runner'
+
+export * from './runner-size'
 
 export * from './release-channel'
 
@@ -87,6 +93,12 @@ export * from './change-request'
 export * from './release'
 
 export * from './deploy'
+
+export * from './accepted-deploy'
+
+export * from './deploy-files'
+
+export * from './deploy-review'
 
 export * from './revert'
 
@@ -210,6 +222,8 @@ export * from './release-outcome'
 
 export * from './run-queue'
 
+export * from './room-plan'
+
 export * from './step-fallback'
 
 export * from './run-graph'
@@ -227,6 +241,14 @@ export * from './kit-declarations'
 export * from './secret'
 
 export * from './network-host'
+
+export * from './policy'
+
+export * from './pinned-image'
+
+export * from './project-platform'
+
+export * from './registry-connection'
 
 export * from './kit'
 

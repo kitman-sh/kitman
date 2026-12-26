@@ -225,7 +225,7 @@ function mintSharedPairing() {
                       <span class="kitman-plan-sub">{{ runnerReach(runner, { workspaceName, teamNames, me: signedInUserId }) }}</span>
                       <span class="kitman-plan-sub">kitman {{ runner.version ?? 'version not reported' }}, {{ runnerReleaseChannel(runner).channel }} channel</span>
                       <template v-if="runner.state.kind === 'needs_attention'">
-                        <span v-for="problem in runner.state.problems" :key="problem.code" class="kitman-plan-sub text-error">{{ problem.message }} {{ problem.fix }}</span>
+                        <span v-for="problem in runner.state.problems" :key="`${problem.code}:${problem.runnerReplicaId ?? ''}`" class="kitman-plan-sub text-error">{{ problem.message }} {{ problem.fix }}</span>
                       </template>
                       <span class="kitman-plan-sub kitman-runner-phone">{{ load.label }}</span>
                       <span class="kitman-plan-sub kitman-runner-narrow">{{ runnerTools(runner) }}</span>

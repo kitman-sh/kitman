@@ -8,10 +8,11 @@ import {
 } from '@kitman-sh/sdk/loop'
 import * as Schema from 'effect/Schema'
 import * as Struct from 'effect/Struct'
+import { Conclusion } from './conclusion'
 import { DeliveryFields } from './delivery'
 import { OutOfScopeFinding, outOfScopeCase } from './out-of-scope'
 import { ReviewedScope } from './reviewed-scope'
-import { ShepherdOutput } from './shepherd-output'
+import { ConductorOutput } from './conductor-output'
 import { TaskSplitEntry, taskSplitAskedField, taskSplitField } from './task-split'
 import { ShortStatement } from './text-limits'
 
@@ -57,7 +58,7 @@ export const BuildInput = Schema.Struct({
   }),
   land: Schema.optional(Schema.Boolean).annotate({
     description:
-      'Sees the ChangeRequest through to merge with Shepherd once it opens; false leaves it open for a person.'
+      'Sees the ChangeRequest through to merge with Conductor once it opens; false leaves it open for a person.'
   }),
   changeRequestId: Schema.optional(Schema.String).annotate({
     description:
@@ -135,6 +136,9 @@ export const ChangeBuilt = Schema.Struct({
   criteria: Schema.Array(CriterionAnswer).annotate({
     description: 'Each Acceptance Criterion with whether the change meets it, after merge, or not, and what shows it.'
   }),
+  conclusion: Schema.optional(Conclusion).annotate({
+    description: 'What an investigation found, with its sources, as the last fix left it; absent for any other Outcome.'
+  }),
   notRun: Schema.optional(Schema.Array(Schema.String)).annotate({
     description: 'Why each head test verify never ran is unverified; absent when it ran them all.'
   }),
@@ -166,8 +170,8 @@ export const ChangeBuilt = Schema.Struct({
   approval: Schema.optional(ApproveChangeRequestResult).annotate({
     description: "Whether the last Review's approval was recorded, or why not, when nothing was left unsettled."
   }),
-  landed: Schema.optional(ShepherdOutput).annotate({
-    description: 'What Shepherd did with the ChangeRequest, when the Build was told to land it.'
+  landed: Schema.optional(ConductorOutput).annotate({
+    description: 'What Conductor did with the ChangeRequest, when the Build was told to land it.'
   }),
   showTasks: Schema.optional(
     Schema.Array(Schema.Struct({ criterion: Schema.String, taskId: Schema.String, taskKey: Schema.String }))
@@ -177,7 +181,7 @@ export const ChangeBuilt = Schema.Struct({
   }),
   split: splitField,
   next: Schema.Struct({ changeRequestId: Schema.String }).annotate({
-    description: 'The input its Shepherd and Review offers start from.'
+    description: 'The input its Conductor and Review offers start from.'
   }),
   deliversTo: Schema.optional(ResolvedDeliveryTarget).annotate({
     description: "Where the Run's delivery landed and the layer it came from."
@@ -198,6 +202,9 @@ export const NothingToDo = Schema.Struct({
   }),
   criteria: Schema.Array(CriterionAnswer).annotate({
     description: "The implementer's answer to each Acceptance Criterion."
+  }),
+  conclusion: Schema.optional(Conclusion).annotate({
+    description: 'What an investigation found, with its sources; absent for any other Outcome.'
   }),
   revision: Schema.String.annotate({ description: 'The head, which is the base.' }),
   tree: Schema.String.annotate({ description: 'The tree of that head.' }),

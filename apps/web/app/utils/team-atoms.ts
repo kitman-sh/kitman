@@ -2,12 +2,14 @@ import { Atom } from '@effect/atom-vue'
 import type {
   MilestoneMapping,
   TeamCreate,
+  TeamList,
   TeamUpdate,
   TriageRuleDraft,
   WorkflowStateAdd,
   WorkflowStateOrder,
   WorkflowStateUpdate
 } from '@kitman-sh/sdk/effect'
+import * as Effect from 'effect/Effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
 import { withApi, kitmanRuntime } from './kitman-atoms'
 import { taskKeys } from './task-atoms'
@@ -19,8 +21,11 @@ export const teamKeys = {
   triageRules: (teamId: string) => `triage-rules:${teamId}`
 }
 
+/** The Workspace's Teams; none for an empty id. */
 export const teamsAtom = Atom.family((workspaceId: string) =>
-  kitmanRuntime.atom(withApi(api => api.listTeams(workspaceId))).pipe(Atom.withReactivity([teamKeys.list(workspaceId)]))
+  kitmanRuntime
+    .atom(workspaceId === '' ? Effect.succeed<TeamList>({ items: [] }) : withApi(api => api.listTeams(workspaceId)))
+    .pipe(Atom.withReactivity([teamKeys.list(workspaceId)]))
 )
 
 /** The Teams page's list, read again when a Task changes so its open Task counts stay current. */
@@ -30,10 +35,11 @@ export const teamDirectoryAtom = Atom.family((workspaceId: string) =>
     .pipe(Atom.withReactivity([teamKeys.list(workspaceId), taskKeys.anyTask(workspaceId)]))
 )
 
+/** A Team; it waits while the id is empty, as before one is chosen. */
 export const teamAtom = Atom.family((workspaceId: string) =>
   Atom.family((teamId: string) =>
     kitmanRuntime
-      .atom(withApi(api => api.getTeam(workspaceId, teamId)))
+      .atom(teamId === '' ? Effect.never : withApi(api => api.getTeam(workspaceId, teamId)))
       .pipe(Atom.withReactivity([teamKeys.team(teamId)]))
   )
 )

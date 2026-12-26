@@ -124,7 +124,7 @@ export const liveStep = (columns: readonly (readonly RunGraphNode[])[]) => {
 
 const kindLines: Record<RunGraphNode['kind'], string> = {
   agent: 'Agent Step',
-  check: 'Check: runs the repository’s approved verifications',
+  check: 'Check: runs the repository’s checks',
   question: 'Question for a person',
   child: 'Child Run',
   wait: 'Wait for a time or an event',

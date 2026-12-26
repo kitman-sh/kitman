@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { PairingCode, PairingTarget } from '@kitman/core'
+import { LiveEventTypes } from '@kitman/core/browser'
 import { formatKitmanDate } from '~~/shared/types/date-format'
 import { harnessName, sandboxName } from '~~/shared/types/runner-access'
 import { kitmanRequest } from '~/utils/browser-request'
@@ -82,6 +83,14 @@ useRunScopeLive({
   refresh
 })
 
+useScopeLive({
+  workspaceId,
+  scope: () =>
+    me.value === undefined ? undefined : { kind: 'user', workspaceId: workspaceId.value, userId: me.value },
+  changed: event => event.type === LiveEventTypes.PairingReported,
+  refresh
+})
+
 async function copy() {
   if (pairing.value === null) return
 
@@ -116,7 +125,7 @@ onMounted(mint)
 
     <template v-else-if="!(failure && pairing === null)">
       <p v-if="target === undefined" class="text-sm">
-        Paste this into a terminal on the Linux machine that should run your Agents. It installs what is missing, signs
+        Paste this into a terminal on the Linux or macOS machine that should run your Agents. It installs what is missing, signs
         the machine in as you and keeps its Runner running.
       </p>
       <p v-else class="text-sm">

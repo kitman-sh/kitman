@@ -169,7 +169,7 @@ describe('stepFacts', () => {
           id: 'implementer',
           harness: 'claude',
           model: 'claude-opus-5-5',
-          runner: { id: 'r-1', name: 'mk-desktop' }
+          runner: { id: 'r-1', name: 'build-box' }
         }
       }),
       { revision: 'c04d7b9' },
@@ -179,7 +179,7 @@ describe('stepFacts', () => {
     expect(facts).toEqual([
       { label: 'Agent', value: 'implementer' },
       { label: 'Harness', value: 'claude · claude-opus-5-5' },
-      { label: 'Runner', value: 'mk-desktop' },
+      { label: 'Runner', value: 'build-box' },
       { label: 'Started', at: at(2) },
       { label: 'Ended', at: at(11, 12) },
       { label: 'Duration', value: '9m 12s' },

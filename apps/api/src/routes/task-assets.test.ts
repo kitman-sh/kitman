@@ -10,6 +10,7 @@ import type {
 import { StorageQuotaExceeded } from '@kitman/application'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
+import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
 import { describe, expect, it } from '@effect/vitest'
 import { createApp } from '../app'
 import type { ActorContext } from '../auth/actor-context'
@@ -113,28 +114,67 @@ function streamingBody(
 }
 
 describe('Task asset routes', () => {
-  it.effect('rejects local presigned asset routes without actor auth', () =>
-    Effect.gen(function* () {
-      const app = yield* createTestAppWithAuth(Context.empty(), {
-        getSession: () => Promise.resolve(null),
-        getAgentSession: () => Promise.resolve(null)
-      })
+  // Over a real server: `app.handle` never shows a body Elysia has read first.
+  it.live('takes a file of any type at its address, from a CLI or a Runner that sends no login with it', () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const uploads: string[] = []
 
-      const unauthorizedResponse = yield* Effect.promise(() =>
-        app.handle(
-          new Request('http://localhost/v1/_local-assets/upload-token', {
-            method: 'PUT',
-            headers: { 'content-type': 'text/plain' },
-            body: 'hello world'
-          })
+        const context = Context.empty().pipe(
+          Context.add(
+            AssetStorageService,
+            AssetStorageService.of({
+              provider: 'local',
+              bucket: 'local',
+              maxBytes: 1000,
+              presignSeconds: 900,
+              createUploadUrl: () => Effect.fail(new TestFailure({ message: 'not used' })),
+              createDownloadUrl: () => Effect.fail(new TestFailure({ message: 'not used' })),
+              digest: () => Effect.fail(new TestFailure({ message: 'not used' })),
+              deleteObject: () => Effect.fail(new TestFailure({ message: 'not used' })),
+              putLocalObject: ({ body, contentType }) =>
+                Effect.promise(() => new Response(body).text()).pipe(
+                  Effect.map(text => {
+                    uploads.push(`${contentType} ${text}`)
+
+                    return { etag: '"etag"' }
+                  })
+                ),
+              getLocalObject: () => Effect.fail(new TestFailure({ message: 'not used' }))
+            })
+          )
         )
-      )
 
-      expect(unauthorizedResponse.status).toBe(401)
-      yield* Effect.promise(() =>
-        expect(unauthorizedResponse.json()).resolves.toMatchObject({ error: { code: 'UNAUTHENTICATED' } })
-      )
-    })
+        const app = yield* createTestAppWithAuth(context, {
+          getSession: () => Promise.resolve(null),
+          getAgentSession: () => Promise.resolve(null)
+        })
+
+        const server = yield* Effect.acquireRelease(
+          Effect.sync(() => app.listen({ port: 0, hostname: '127.0.0.1' })),
+          server => Effect.promise(() => Promise.resolve(server.stop(true)))
+        )
+
+        const files = [
+          ['text/plain', 'hello'],
+          ['application/json', '{"a":1}'],
+          ['application/x-www-form-urlencoded', 'a=1'],
+          ['application/octet-stream', 'bytes']
+        ] as const
+
+        for (const [contentType, body] of files) {
+          const response = yield* HttpClient.execute(
+            HttpClientRequest.put(new URL('/v1/_local-assets/upload-token', server.server?.url)).pipe(
+              HttpClientRequest.bodyText(body, contentType)
+            )
+          )
+
+          expect(response.status).toBe(204)
+        }
+
+        expect(uploads).toEqual(files.map(file => file.join(' ')))
+      })
+    ).pipe(Effect.provide(FetchHttpClient.layer))
   )
 
   it.effect('does not pull an invalid local upload body before token validation', () =>

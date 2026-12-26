@@ -7,6 +7,8 @@ import {
   ForgeConnectionWrite,
   ChangeRequestProviderIntegrationMetadata,
   ChangeRequestProviderWebhookReceipt,
+  gitlabRepositoryTokenPageUrl,
+  githubTokenPageUrl,
   gitlabTokenPageUrl,
   ProviderChangeRequestWebhookEvent
 } from './integration'
@@ -234,5 +236,28 @@ describe('gitlabTokenPageUrl', () => {
     expect(`${url.origin}${url.pathname}`).toBe('https://gitlab.example.com/-/user_settings/personal_access_tokens')
     expect(url.searchParams.get('name')).toBe('Kitman')
     expect(url.searchParams.get('scopes')).toBe('api')
+  })
+})
+
+describe('githubTokenPageUrl', () => {
+  test("opens GitHub's new token page named Kitman with the repo and workflow scopes", () => {
+    const url = new URL(githubTokenPageUrl('github.com'))
+
+    expect(`${url.origin}${url.pathname}`).toBe('https://github.com/settings/tokens/new')
+    expect(url.searchParams.get('description')).toBe('Kitman')
+    expect(url.searchParams.get('scopes')).toBe('repo,workflow')
+  })
+})
+
+describe('gitlabRepositoryTokenPageUrl', () => {
+  const repository = { owner: 'acme/tools', name: 'api' }
+
+  test("opens the project's own access tokens, or where a person makes a fine-grained one", () => {
+    expect(gitlabRepositoryTokenPageUrl('gitlab.example.com', repository, false)).toBe(
+      'https://gitlab.example.com/acme/tools/api/-/settings/access_tokens'
+    )
+    expect(gitlabRepositoryTokenPageUrl('gitlab.example.com', repository, true)).toBe(
+      'https://gitlab.example.com/-/user_settings/personal_access_tokens/granular/new'
+    )
   })
 })

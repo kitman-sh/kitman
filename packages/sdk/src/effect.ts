@@ -130,6 +130,7 @@ import type {
   RunnerWorkspaceAttachmentList,
   RunnerDefaultHarnessInput,
   RunnerSettingsHistory,
+  RunnerSizes,
   RunnerSettingsUpdate,
   RunnerRescope,
   RunnerUpdate,
@@ -168,12 +169,17 @@ import type {
   TeamDeliverySettingsUpdate,
   RepoBindingList,
   RepositoryReadiness,
+  RepoTokenList,
+  RepoTokenPurpose,
+  RepoTokenSet,
+  RepoTokenSummary,
   Memory,
   MemoryEdit,
   MemoryListQuery,
   MemoryPropose,
   MemoryTransitionResult,
   MemoryWithdrawal,
+  MemoryWritten,
   Proposal,
   ProposalCheck,
   ProposalComment,
@@ -206,6 +212,7 @@ import type {
   RunActionTake,
   RunActionTaken,
   RunAnswer,
+  QuestionRating,
   RunCloseInput,
   RunDrift,
   RunDriftDismiss,
@@ -219,8 +226,6 @@ import type {
   RunFileUrlsRequest,
   RunFileView,
   RunIntent,
-  StandingConstraint,
-  StandingConstraintList,
   RunIntentAmend,
   RunRecoverInput,
   RunConversation,
@@ -257,12 +262,17 @@ import type {
   LoopInputDefaultUpdate,
   AutomaticStartList,
   ProgramAgentList,
-  RepositoryCheck,
-  ApprovedVerification,
-  ApprovedVerificationList,
+  SecretDeployTarget,
   SecretList,
   NetworkHostList,
   NetworkHostSummary,
+  PolicyBlockList,
+  PolicyBlockSummary,
+  PolicyName,
+  PolicyScope,
+  RegistryConnectionAdd,
+  RegistryConnectionList,
+  RegistryConnectionSummary,
   ResourceClaimList,
   ClaimRelease,
   ClaimHoldInput,
@@ -317,8 +327,10 @@ import type {
   QuestionAnswerCreate,
   PairingCode,
   PairingMint,
+  PairingProgress,
   PairingRedeem,
   PairingRedemption,
+  PairingReport,
   PairingStatus,
   ForgeConnection,
   ForgeTokenConnect,
@@ -355,6 +367,10 @@ import type {
   FeedbackDraftDiscarded,
   FeedbackDraftEdit,
   FeedbackDraftIdea,
+  FeedbackBugPrepare,
+  FeedbackConfirmQuestion,
+  FeedbackConfirmRequest,
+  PreparedBug,
   FeedbackDraftList,
   FeedbackDraftListQuery,
   SentFeedback,
@@ -390,6 +406,10 @@ export type {
   RepoBindingCreate,
   RepoBindingList,
   RepositoryReadiness,
+  RepoTokenList,
+  RepoTokenPurpose,
+  RepoTokenSet,
+  RepoTokenSummary,
   Follow,
   FollowCreate,
   FollowDelete,
@@ -637,6 +657,8 @@ export type PmShow = {
     readonly releasedTasks: number
     readonly perTask: (PmTokens & { readonly incomplete: boolean }) | 'none yet'
   }
+  /** Questions the PM asked or handed on to a person; `mine` of the `rated` ones its addressee rated theirs to decide. Absent from an older server. */
+  readonly interruptions?: { readonly asked: number; readonly rated: number; readonly mine: number }
 }
 
 export type PmShowOptions = { readonly cursor?: string; readonly limit?: number }
@@ -690,8 +712,22 @@ export type UseWorkspaceResult = { readonly ok: boolean }
 /** A Team's Secrets; without one, the Workspace's. */
 export type SecretScopeOptions = { readonly teamId?: string }
 
-/** Where a network host applies: a Team, or a RepoBinding. */
-export type NetworkHostScopeOptions = { readonly teamId: string } | { readonly repoBindingId: string }
+/** One of a scope's Secrets; one set for a Deploy Target is named with it. */
+export type SecretRefOptions = SecretScopeOptions & { readonly deployTarget?: SecretDeployTarget }
+
+/** The level a network host applies at, and whether it is allowed there, as when left out, or blocked; a Run only allows. */
+export type NetworkHostScopeOptions =
+  | { readonly level: 'workspace'; readonly effect?: 'allow' | 'block' }
+  | { readonly teamId: string; readonly effect?: 'allow' | 'block' }
+  | { readonly runId: string; readonly effect?: 'allow' }
+
+/** Narrows a listing of network hosts to one level and one effect; a Run's are listed only by its `runId`. */
+export type NetworkHostListOptions = {
+  readonly level?: 'workspace'
+  readonly teamId?: string
+  readonly runId?: string
+  readonly effect?: 'allow' | 'block'
+}
 
 /** A Team's layer; without one, the Workspace's. */
 export type KitScopeOptions = { readonly teamId?: string }
@@ -1071,6 +1107,26 @@ export class KitmanEffectClient {
     })
   }
 
+  prepareFeedbackBug(workspaceId: string, input: FeedbackBugPrepare): Effect.Effect<PreparedBug, KitmanClientError> {
+    return this.request('prepareFeedbackBug', `/workspaces/${segment(workspaceId)}/feedback/bugs/prepared`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  confirmFeedbackQuestion(
+    workspaceId: string,
+    draftId: string,
+    input: FeedbackConfirmRequest
+  ): Effect.Effect<FeedbackConfirmQuestion, KitmanClientError> {
+    return this.request(
+      'confirmFeedbackQuestion',
+      `/workspaces/${segment(workspaceId)}/feedback/bugs/prepared/${segment(draftId)}/question`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
   listFeedbackDrafts(
     workspaceId: string,
     options: FeedbackDraftListQuery = {}
@@ -1184,6 +1240,14 @@ export class KitmanEffectClient {
 
   redeemPairingCode(input: PairingRedeem): Effect.Effect<PairingRedemption, KitmanClientError> {
     return this.request('redeemPairingCode', '/pairing-codes/redeem', {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  reportPairingProgress(input: PairingReport): Effect.Effect<PairingProgress, KitmanClientError> {
+    return this.request('reportPairingProgress', '/pairing-codes/report', {
       method: 'POST',
       headers: this.headers(true),
       body: JSON.stringify(input)
@@ -2545,18 +2609,18 @@ export class KitmanEffectClient {
   deleteSecret(
     workspaceId: string,
     name: string,
-    options: SecretScopeOptions = {}
+    options: SecretRefOptions = {}
   ): Effect.Effect<{ readonly removed: string }, KitmanClientError> {
     return this.request(
       'deleteSecret',
-      `/workspaces/${segment(workspaceId)}/secrets/${segment(name)}${secretScopeQuery(options)}`,
+      `/workspaces/${segment(workspaceId)}/secrets/${segment(name)}${secretRefQuery(options)}`,
       { method: 'DELETE', headers: this.headers() }
     )
   }
 
   listNetworkHosts(
     workspaceId: string,
-    options: { readonly teamId?: string; readonly repoBindingId?: string } = {}
+    options: NetworkHostListOptions = {}
   ): Effect.Effect<NetworkHostList, KitmanClientError> {
     return this.request(
       'listNetworkHosts',
@@ -2585,6 +2649,71 @@ export class KitmanEffectClient {
     return this.request(
       'removeNetworkHost',
       `/workspaces/${segment(workspaceId)}/network-hosts/${segment(host)}${networkHostQuery(scope)}`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  listPolicies(workspaceId: string, scope: PolicyScope): Effect.Effect<PolicyBlockList, KitmanClientError> {
+    return this.request('listPolicies', `/workspaces/${segment(workspaceId)}/policies${policyQuery(scope)}`, {
+      headers: this.headers()
+    })
+  }
+
+  blockPolicy(
+    workspaceId: string,
+    policy: PolicyName,
+    scope: PolicyScope
+  ): Effect.Effect<PolicyBlockSummary, KitmanClientError> {
+    return this.request('blockPolicy', `/workspaces/${segment(workspaceId)}/policies/${segment(policy)}`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(scope)
+    })
+  }
+
+  unblockPolicy(
+    workspaceId: string,
+    policy: PolicyName,
+    scope: PolicyScope
+  ): Effect.Effect<{ readonly unblocked: PolicyName }, KitmanClientError> {
+    return this.request(
+      'unblockPolicy',
+      `/workspaces/${segment(workspaceId)}/policies/${segment(policy)}${policyQuery(scope)}`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  listRegistryConnections(
+    workspaceId: string,
+    options: SecretScopeOptions = {}
+  ): Effect.Effect<RegistryConnectionList, KitmanClientError> {
+    return this.request(
+      'listRegistryConnections',
+      `/workspaces/${segment(workspaceId)}/registry-connections${secretScopeQuery(options)}`,
+      { headers: this.headers() }
+    )
+  }
+
+  addRegistryConnection(
+    workspaceId: string,
+    name: string,
+    input: RegistryConnectionAdd
+  ): Effect.Effect<RegistryConnectionSummary, KitmanClientError> {
+    return this.request(
+      'addRegistryConnection',
+      `/workspaces/${segment(workspaceId)}/registry-connections/${segment(name)}`,
+      { method: 'PUT', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  removeRegistryConnection(
+    workspaceId: string,
+    name: string,
+    options: SecretScopeOptions = {}
+  ): Effect.Effect<{ readonly removed: string }, KitmanClientError> {
+    return this.request(
+      'removeRegistryConnection',
+      `/workspaces/${segment(workspaceId)}/registry-connections/${segment(name)}${secretScopeQuery(options)}`,
       { method: 'DELETE', headers: this.headers() }
     )
   }
@@ -2809,79 +2938,6 @@ export class KitmanEffectClient {
     )
   }
 
-  listApprovedVerifications(
-    workspaceId: string,
-    repoBindingId: string
-  ): Effect.Effect<ApprovedVerificationList, KitmanClientError> {
-    return this.request(
-      'listApprovedVerifications',
-      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/verifications`,
-      { headers: this.headers() }
-    )
-  }
-
-  /** A `command` kind is run only by a `command` Step that names it, never by `verify`. */
-  approveVerification(
-    workspaceId: string,
-    repoBindingId: string,
-    check: RepositoryCheck & { readonly kind?: 'check' | 'command' }
-  ): Effect.Effect<ApprovedVerification, KitmanClientError> {
-    const { name, ...body } = check
-
-    return this.request(
-      'approveVerification',
-      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/verifications/${segment(name)}`,
-      { method: 'PUT', headers: this.headers(true), body: JSON.stringify(body) }
-    )
-  }
-
-  removeVerification(
-    workspaceId: string,
-    repoBindingId: string,
-    name: string
-  ): Effect.Effect<{ readonly removed: string }, KitmanClientError> {
-    return this.request(
-      'removeVerification',
-      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/verifications/${segment(name)}`,
-      { method: 'DELETE', headers: this.headers() }
-    )
-  }
-
-  listStandingConstraints(
-    workspaceId: string,
-    repoBindingId: string
-  ): Effect.Effect<StandingConstraintList, KitmanClientError> {
-    return this.request(
-      'listStandingConstraints',
-      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/constraints`,
-      { headers: this.headers() }
-    )
-  }
-
-  addStandingConstraint(
-    workspaceId: string,
-    repoBindingId: string,
-    text: string
-  ): Effect.Effect<StandingConstraint, KitmanClientError> {
-    return this.request(
-      'addStandingConstraint',
-      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/constraints`,
-      { method: 'POST', headers: this.headers(true), body: JSON.stringify({ text }) }
-    )
-  }
-
-  removeStandingConstraint(
-    workspaceId: string,
-    repoBindingId: string,
-    constraintId: string
-  ): Effect.Effect<{ readonly removed: string }, KitmanClientError> {
-    return this.request(
-      'removeStandingConstraint',
-      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/constraints/${segment(constraintId)}`,
-      { method: 'DELETE', headers: this.headers() }
-    )
-  }
-
   listRepoBindings(workspaceId: string): Effect.Effect<RepoBindingList, KitmanClientError> {
     return this.request('listRepoBindings', `/workspaces/${segment(workspaceId)}/repo-bindings`, {
       headers: this.headers()
@@ -2912,6 +2968,39 @@ export class KitmanEffectClient {
     return this.request(
       'removeRepoBinding',
       `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  listRepoTokens(workspaceId: string, repoBindingId: string): Effect.Effect<RepoTokenList, KitmanClientError> {
+    return this.request(
+      'listRepoTokens',
+      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/tokens`,
+      { headers: this.headers() }
+    )
+  }
+
+  setRepoToken(
+    workspaceId: string,
+    repoBindingId: string,
+    purpose: RepoTokenPurpose,
+    input: RepoTokenSet
+  ): Effect.Effect<RepoTokenSummary, KitmanClientError> {
+    return this.request(
+      'setRepoToken',
+      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/tokens/${segment(purpose)}`,
+      { method: 'PUT', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  removeRepoToken(
+    workspaceId: string,
+    repoBindingId: string,
+    purpose: RepoTokenPurpose
+  ): Effect.Effect<{ readonly removed: RepoTokenPurpose }, KitmanClientError> {
+    return this.request(
+      'removeRepoToken',
+      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/tokens/${segment(purpose)}`,
       { method: 'DELETE', headers: this.headers() }
     )
   }
@@ -2952,11 +3041,11 @@ export class KitmanEffectClient {
     workspaceId: string,
     name: string,
     input: OwnerChange,
-    options: SecretScopeOptions = {}
+    options: SecretRefOptions = {}
   ): Effect.Effect<OwnerMoved, KitmanClientError> {
     return this.request(
       'moveSecret',
-      `/workspaces/${segment(workspaceId)}/secrets/${segment(name)}/owner${secretScopeQuery(options)}`,
+      `/workspaces/${segment(workspaceId)}/secrets/${segment(name)}/owner${secretRefQuery(options)}`,
       { method: 'PATCH', headers: this.headers(true), body: JSON.stringify(input) }
     )
   }
@@ -3078,6 +3167,20 @@ export class KitmanEffectClient {
     )
   }
 
+  /** Names the only Runners that deploy to a target, by id; with none, it deploys as one that never named any. */
+  setDeployTargetRunners(
+    workspaceId: string,
+    repoBindingId: string,
+    target: string,
+    runners: readonly string[]
+  ): Effect.Effect<DeployTargets, KitmanClientError> {
+    return this.request(
+      'setDeployTargetRunners',
+      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/deploy-target-runners`,
+      { method: 'PUT', headers: this.headers(true), body: JSON.stringify({ target, runners }) }
+    )
+  }
+
   getChangeRequest(changeRequestId: string): Effect.Effect<ChangeRequest, KitmanClientError> {
     return this.request('getChangeRequest', `/change-requests/${segment(changeRequestId)}`, { headers: this.headers() })
   }
@@ -3106,7 +3209,7 @@ export class KitmanEffectClient {
     })
   }
 
-  /** Records a review; an independent approval is what readiness and Shepherd's approval wait need. */
+  /** Records a review; an independent approval is what readiness and Conductor's approval wait need. */
   recordChangeRequestReview(
     changeRequestId: string,
     input: ChangeRequestReviewInput
@@ -4024,6 +4127,14 @@ export class KitmanEffectClient {
     })
   }
 
+  rateQuestion(questionId: string, input: QuestionRating): Effect.Effect<Question, KitmanClientError> {
+    return this.request('rateQuestion', `/questions/${segment(questionId)}/rating`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
   listRunActions(runId: string): Effect.Effect<RunActionList, KitmanClientError> {
     return this.request('listRunActions', `/runs/${segment(runId)}/actions`, { headers: this.headers() })
   }
@@ -4103,6 +4214,12 @@ export class KitmanEffectClient {
 
   listRunnerSettingsHistory(runnerId: string): Effect.Effect<RunnerSettingsHistory, KitmanClientError> {
     return this.request('listRunnerSettingsHistory', `/runners/${segment(runnerId)}/settings/history`, {
+      headers: this.headers()
+    })
+  }
+
+  listRunnerSizes(runnerId: string): Effect.Effect<RunnerSizes, KitmanClientError> {
+    return this.request('listRunnerSizes', `/runners/${segment(runnerId)}/sizes`, {
       headers: this.headers()
     })
   }
@@ -4544,7 +4661,7 @@ export class KitmanEffectClient {
     return this.request('getMemory', `/memories/${segment(memoryId)}`, { headers: this.headers() })
   }
 
-  createMemory(workspaceId: string, input: MemoryPropose): Effect.Effect<Memory, KitmanClientError> {
+  createMemory(workspaceId: string, input: MemoryPropose): Effect.Effect<MemoryWritten, KitmanClientError> {
     return this.request('createMemory', `/workspaces/${segment(workspaceId)}/memories`, {
       method: 'POST',
       headers: this.headers(true),
@@ -4552,7 +4669,7 @@ export class KitmanEffectClient {
     })
   }
 
-  proposeMemory(workspaceId: string, input: MemoryPropose): Effect.Effect<Memory, KitmanClientError> {
+  proposeMemory(workspaceId: string, input: MemoryPropose): Effect.Effect<MemoryWritten, KitmanClientError> {
     return this.request('proposeMemory', `/workspaces/${segment(workspaceId)}/memories/propose`, {
       method: 'POST',
       headers: this.headers(true),
@@ -5279,18 +5396,39 @@ function contextPackQuery(options: ContextPackLatestOptions): string {
   return search.size === 0 ? '' : `?${search.toString()}`
 }
 
-function networkHostQuery(options: { readonly teamId?: string; readonly repoBindingId?: string }): string {
+function policyQuery(scope: PolicyScope): string {
+  return `?${new URLSearchParams({ ...scope }).toString()}`
+}
+
+function networkHostQuery(options: NetworkHostListOptions): string {
   const search = new URLSearchParams()
+
+  if (options.level !== undefined) search.set('level', options.level)
 
   if (options.teamId !== undefined) search.set('teamId', options.teamId)
 
-  if (options.repoBindingId !== undefined) search.set('repoBindingId', options.repoBindingId)
+  if (options.runId !== undefined) search.set('runId', options.runId)
+
+  if (options.effect !== undefined) search.set('effect', options.effect)
 
   return search.size === 0 ? '' : `?${search.toString()}`
 }
 
 function secretScopeQuery(options: SecretScopeOptions | KitScopeOptions): string {
   return options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+}
+
+function secretRefQuery({ teamId, deployTarget }: SecretRefOptions): string {
+  const search = new URLSearchParams()
+
+  if (teamId !== undefined) search.set('teamId', teamId)
+
+  if (deployTarget !== undefined) {
+    search.set('repoBindingId', deployTarget.repoBindingId)
+    search.set('deployTarget', deployTarget.target)
+  }
+
+  return search.size === 0 ? '' : `?${search.toString()}`
 }
 
 function kitPreviewQuery(query: { readonly name: string; readonly version?: string }): string {

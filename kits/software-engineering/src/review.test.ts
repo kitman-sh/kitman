@@ -899,6 +899,22 @@ describe('review', () => {
       })
     ))
 
+  it('tells each reviewer when the checks still run beside the review', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(review, { input: { ...range, verifying: true }, outputs: panel() })
+        const told = "Kitman runs the repository's checks on this head while you review"
+
+        expect(run.agentLaunches).toHaveLength(2)
+
+        for (const launch of run.agentLaunches) expect(launch.prompt).toContain(told)
+
+        const after = yield* testLoop(review, { input: range, outputs: panel() })
+
+        for (const launch of after.agentLaunches) expect(launch.prompt).not.toContain(told)
+      })
+    ))
+
   it('tells each reviewer which tests verify never ran, to treat as unverified', () =>
     Effect.runPromise(
       Effect.gen(function* () {
@@ -1501,8 +1517,8 @@ describe('review', () => {
       Effect.runPromise(
         Effect.gen(function* () {
           for (const reason of [
-            'The repository has no approved verifications; approve some with kitman verify add',
-            'The repository has no approved verifications; approve some with kitman verify add'
+            'kitman.config.ts declares no checks; add some to its checks',
+            'The repository has no kitman.config.ts and no conventional checks'
           ]) {
             const unverifiable = approvals({ approved: true, reviewId: 'review-1' })
 
@@ -3794,12 +3810,12 @@ describe('built of Steps', () => {
       output: { ...later, failing: ['lint'] }
     },
     {
-      caller: 'Shepherd, of the files a catch-up left',
+      caller: 'Conductor, of the files a catch-up left',
       input: { files: ['src/new.ts'], since: 'caught-up' },
       output: unscoped
     },
     {
-      caller: 'Shepherd, since an approved head',
+      caller: 'Conductor, since an approved head',
       input: { approved: 'approved-head', notRun: ['test skipped 1 new test'] },
       output: unscoped
     },

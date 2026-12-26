@@ -28,7 +28,8 @@ const pmShown = {
     unreportedAttempts: 0,
     releasedTasks: 2,
     perTask: { input: '500', output: '50', cached: '5', incomplete: false }
-  }
+  },
+  interruptions: { asked: 1, rated: 1, mine: 0 }
 }
 
 const team = { id: 'team-1', key: 'KIT', name: 'Kitman' }
@@ -345,6 +346,7 @@ describe('the head of a Mission page', () => {
     expect(panel.text()).toContain('running')
     expect(panel.text()).toContain('Run run-pm-1')
     expect(panel.text()).toContain('1,000 input, 100 output, 10 cached')
+    expect(panel.text()).toContain('PM interruptions1 asked, 1 rated, 0 of 1 yours')
     expect(panel.text()).toContain('500 input, 50 output, 5 cached')
     expect(panel.get('ol[aria-label="PM actions, newest first"]').text()).toContain(
       'Retried once after AgentBackendRefusal in implement'
@@ -944,15 +946,14 @@ describe("a Mission page's Vision", () => {
 
       expect(wrapper.find('#project-removed-visions').exists()).toBe(true)
 
-      await readAgainAnswering(404)
+      for (const status of [404, 503]) {
+        await readAgainAnswering(status)
 
-      expect(wrapper.find('#project-removed-visions').exists()).toBe(false)
-      expect(wrapper.text()).not.toContain('Growth')
-
-      await readAgainAnswering(503)
-
-      expect(wrapper.find('#project-removed-visions').exists()).toBe(false)
-      expect(wrapper.text()).not.toContain('Growth')
+        await vi.waitFor(() => {
+          expect(wrapper.find('#project-removed-visions').exists()).toBe(false)
+          expect(wrapper.text()).not.toContain('Growth')
+        })
+      }
     } finally {
       removedVisionLinks = []
       projectStatus = 200

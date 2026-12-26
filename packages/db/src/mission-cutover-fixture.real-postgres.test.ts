@@ -10,7 +10,7 @@ const contract = testPostgresUrl === undefined ? describe.skip : describe
 const latest = '20261207104805_mission_rename'
 
 contract('pre-cutover seed and resolution harness', () => {
-  layer(databaseBefore(latest), { timeout: 120_000 })(it => {
+  layer(databaseBefore(latest))(it => {
     it.effect(
       "resolves the Team's release trigger, the Project-layer default and the disabled project-update start",
       () =>

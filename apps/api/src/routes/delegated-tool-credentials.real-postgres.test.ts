@@ -286,20 +286,18 @@ contract('Delegated tools and the kitman_api grant', () => {
         const tool = yield* delegatedAgent(person.userId, ['kitman_list_accessible_teams'])
 
         const granted = yield* request('/v1/auth/agent/grant-capability', {
-          headers: { cookie: person.cookie },
+          headers: { origin: apiUrl, cookie: person.cookie },
           body: { agent_id: tool.agentId, capabilities: ['kitman_api'] }
         })
 
-        expect(granted.status).toBe(400)
-        expect(yield* text(granted)).toContain('invalid_capabilities')
+        expect(granted.status).toBe(404)
 
         const requested = yield* request('/v1/auth/agent/request-capability', {
           headers: { authorization: yield* bearer(tool, []) },
           body: { capabilities: ['kitman_api'] }
         })
 
-        expect(requested.status).toBe(400)
-        expect(yield* text(requested)).toContain('invalid_capabilities')
+        expect(requested.status).toBe(404)
 
         const agentKeys = yield* keyPair
         const hostKey = yield* Effect.promise(() => importJWK(tool.privateKeyJwk, 'EdDSA'))
@@ -320,8 +318,7 @@ contract('Delegated tools and the kitman_api grant', () => {
           body: { name: 'Another tool', mode: 'delegated', capabilities: ['kitman_api'] }
         })
 
-        expect(registered.status).toBe(400)
-        expect(yield* text(registered)).toContain('invalid_capabilities')
+        expect(registered.status).toBe(404)
 
         expect(yield* grantsOf(tool.agentId, 'kitman_api')).toEqual([])
       }),
@@ -337,7 +334,7 @@ contract('Delegated tools and the kitman_api grant', () => {
 
         const setup = (publicKey: JsonObject) =>
           request('/v1/delegated-tool-credentials', {
-            headers: { cookie: person.cookie },
+            headers: { origin: apiUrl, cookie: person.cookie },
             body: { toolName: 'OpenCode', publicKey, capabilityNames: ['kitman_get_task'] }
           })
 
@@ -374,7 +371,7 @@ contract('Delegated tools and the kitman_api grant', () => {
         expect((yield* setup(keys.privateKeyJwk)).status).toBe(400)
 
         const unknown = yield* request('/v1/delegated-tool-credentials', {
-          headers: { cookie: person.cookie },
+          headers: { origin: apiUrl, cookie: person.cookie },
           body: { toolName: 'OpenCode', publicKey: keys.publicKeyJwk, capabilityNames: ['kitman_api'] }
         })
 
@@ -401,7 +398,7 @@ contract('Delegated tools and the kitman_api grant', () => {
 
         const issued = yield* json<Issued>(
           yield* request('/v1/delegated-tool-credentials', {
-            headers: { cookie: person.cookie },
+            headers: { origin: apiUrl, cookie: person.cookie },
             body: { toolName: 'OpenCode', publicKey: keys.publicKeyJwk, capabilityNames: ['kitman_get_task'] }
           })
         )
@@ -445,7 +442,7 @@ contract('Delegated tools and the kitman_api grant', () => {
             () =>
               Effect.flatMap(
                 request('/v1/delegated-tool-credentials', {
-                  headers: { cookie: person.cookie },
+                  headers: { origin: apiUrl, cookie: person.cookie },
                   body: { toolName: 'OpenCode', publicKey: keys.publicKeyJwk, capabilityNames: [...capabilityNames] }
                 }),
                 response => json<Issued>(response)

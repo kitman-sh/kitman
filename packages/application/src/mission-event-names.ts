@@ -40,6 +40,7 @@ export const kitmanRecordedPmEvents: ReadonlyMap<string, KitmanRecorded> = new M
   recordedBy('mission.status_changed', 'task_management'),
   recordedBy('mission.vision_changed', 'task_management'),
   recordedBy('mission.lead_changed', 'task_management'),
+  recordedBy('mission.target_date_changed', 'task_management'),
   recordedBy('vision.status_changed', 'task_management'),
   recordedBy('vision.owner_changed', 'task_management'),
   recordedBy('vision.mission_accepted', 'task_management'),

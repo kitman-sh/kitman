@@ -4,7 +4,7 @@ import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import VisionsPage from '~/pages/visions/index.vue'
 import VisionRoutePage from '~/pages/visions/[id].vue'
 import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
-import { afterEach, describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
 import { measureChart, visionAtom, visionMeasuresAtom } from '~/utils/visions'
 import VisionPage from './VisionPage.vue'
@@ -32,7 +32,8 @@ const pmShown = {
     unreportedAttempts: 0,
     releasedTasks: 2,
     perTask: { input: '500', output: '50', cached: '5', incomplete: false }
-  }
+  },
+  interruptions: { asked: 3, rated: 2, mine: 1 }
 }
 
 const growth: Vision = {
@@ -273,6 +274,7 @@ describe('a Vision page', () => {
     expect(panel.text()).toContain('running')
     expect(panel.text()).toContain('Run run-pm-1')
     expect(panel.text()).toContain('1,000 input, 100 output, 10 cached')
+    expect(panel.text()).toContain('PM interruptions3 asked, 2 rated, 1 of 2 yours')
     expect(panel.text()).toContain('500 input, 50 output, 5 cached')
     expect(panel.get('ol[aria-label="PM actions, newest first"]').text()).toContain(
       'Retried once after AgentBackendRefusal in implement'
@@ -446,15 +448,14 @@ describe('a Vision page', () => {
 
     expect(wrapper.find('#vision-removed-links').exists()).toBe(true)
 
-    await readAgainAnswering(wrapper, 404)
+    for (const status of [404, 503]) {
+      await readAgainAnswering(wrapper, status)
 
-    expect(wrapper.find('#vision-removed-links').exists()).toBe(false)
-    expect(wrapper.text()).toContain('The Vision could not be read')
-
-    await readAgainAnswering(wrapper, 503)
-
-    expect(wrapper.find('#vision-removed-links').exists()).toBe(false)
-    expect(wrapper.text()).toContain('The Vision could not be read')
+      await vi.waitFor(() => {
+        expect(wrapper.find('#vision-removed-links').exists()).toBe(false)
+        expect(wrapper.text()).toContain('The Vision could not be read')
+      })
+    }
   })
 
   test('shows no removed links from a Vision as last read, when reading it again failed', async () => {
@@ -590,9 +591,11 @@ describe('the Vision routes', () => {
       wrapper.registry.refresh(visionMeasuresAtom('ws-1')('growth'))
       await flushPromises()
 
-      expect(wrapper.find('ul[aria-label="Measures"]').exists()).toBe(false)
-      expect(wrapper.find('input#measure-value-users').exists()).toBe(false)
-      expect(wrapper.text()).toContain('The measures could not be read')
+      await vi.waitFor(() => {
+        expect(wrapper.find('ul[aria-label="Measures"]').exists()).toBe(false)
+        expect(wrapper.find('input#measure-value-users').exists()).toBe(false)
+        expect(wrapper.text()).toContain('The measures could not be read')
+      })
     }
   })
 })

@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Hands a release tag to the private repository that deploys the hosted service, as the Deploy Loop's run Step does:
+#   .kitman/deploy <tag> [previous-tag]
+# The Runner user's git config names that repository:
+#   git config --global kitman.deployRepo <url>
+# Its `deploy` script gets the same arguments; its exit code and last line are this script's.
+set -euo pipefail
+
+: "${1:?usage: .kitman/deploy <tag> [previous-tag]}"
+
+fail() { echo "kitman-deploy: failed $1"; exit 1; }
+
+repo="$(git config --get kitman.deployRepo)" || fail "this Runner's git config has no kitman.deployRepo"
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+git clone --quiet --depth 1 "$repo" "$work/deploy" || fail "could not clone kitman.deployRepo"
+
+status=0
+"$work/deploy/deploy" "$@" || status=$?
+exit "$status"

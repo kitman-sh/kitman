@@ -7,6 +7,7 @@ import { boundChange, boundOutput, type DriftReport } from '../domain/drift'
 import type { Intent } from '../domain/intent'
 import type { JudgeOutput } from '../domain/judgement'
 import { CorrectionsLive } from './corrections'
+import { JudgeUnlaunchable } from './errors'
 import { Judgements, JudgementsLive } from './judgements'
 import {
   DriftStore,
@@ -93,6 +94,7 @@ const harness = (input: {
   readonly boundaries: readonly Boundary[]
   readonly fact?: Partial<RunFact>
   readonly runnerOnline?: boolean
+  readonly unlaunchable?: string
   readonly intent?: Intent
 }) => {
   let judgements: JudgementRecord[] = []
@@ -100,6 +102,7 @@ const harness = (input: {
   const alignments: Alignment[] = []
   const notified: string[] = []
   const briefs: string[] = []
+  let routes = 0
 
   const layer = JudgementsLive.pipe(
     Layer.provide(CorrectionsLive),
@@ -143,11 +146,20 @@ const harness = (input: {
           appendNext: () => Effect.die('not appended')
         }),
         Layer.succeed(JudgeLauncher)({
-          eligibleRunnerOnline: () => Effect.succeed(input.runnerOnline ?? true),
-          launch: brief =>
-            Effect.sync(() => ({
-              stepAttemptId: `judge-${briefs.push(`${brief.instruction}\n\n${brief.untrustedEvidence}`)}`
-            })),
+          route: () =>
+            input.unlaunchable === undefined
+              ? Effect.sync(() => {
+                  routes += 1
+
+                  return {
+                    eligibleRunnerOnline: Effect.succeed(input.runnerOnline ?? true),
+                    launch: brief =>
+                      Effect.sync(() => ({
+                        stepAttemptId: `judge-${briefs.push(`${brief.instruction}\n\n${brief.untrustedEvidence}`)}`
+                      }))
+                  }
+                })
+              : Effect.fail(new JudgeUnlaunchable({ message: input.unlaunchable })),
           withdraw: () => Effect.succeed(true)
         }),
         Layer.succeed(OwnerNotifications)({
@@ -176,7 +188,15 @@ const harness = (input: {
         )
     })
 
-  return { judgementsOf, finishAndJudge, judgements: () => judgements, alignments, notified, briefs }
+  return {
+    judgementsOf,
+    finishAndJudge,
+    judgements: () => judgements,
+    alignments,
+    notified,
+    briefs,
+    routes: () => routes
+  }
 }
 
 const allMet: JudgeOutput = { constraints: [], goal: 'met', doneWhen: [{ item: 1, verdict: 'met' }] }
@@ -306,6 +326,53 @@ describe('Judgements', () => {
       expect(judged.alignments).toMatchObject([
         { verdict: 'unverified', reasons: ['The final Judgement was skipped: No eligible Runner could take it'] }
       ])
+    })
+  )
+
+  describe('the judge Agent routes only to Harnesses that cannot run a Judgement', () => {
+    const unlaunchable = 'No Harness can run the tool-less judge Step: its Kit’s pin (kit-pin) chose only antigravity'
+
+    it.effect('skips the final Judgement, naming the rule that chose them', () =>
+      Effect.gen(function* () {
+        const judged = harness({ boundaries: [writeBoundary(0)], unlaunchable })
+
+        yield* judged.judgementsOf(service => service.runFinished(runId))
+
+        expect(judged.judgements()).toMatchObject([{ final: true, status: 'skipped', skipReason: unlaunchable }])
+        expect(judged.alignments).toMatchObject([
+          { verdict: 'unverified', reasons: [`The final Judgement was skipped: ${unlaunchable}`] }
+        ])
+      })
+    )
+
+    it.effect("skips a boundary's Judgement without failing the Step that reached it", () =>
+      Effect.gen(function* () {
+        const judged = harness({
+          boundaries: [writeBoundary(0)],
+          fact: { settled: false, completed: false },
+          intent: {
+            ...intent,
+            constraints: [{ id: 'c2', text: 'Keep it polite', kind: 'semantic', severity: 'block', source: 'launch' }]
+          },
+          unlaunchable
+        })
+
+        yield* judged.judgementsOf(service => service.boundaryReached(runId))
+
+        expect(judged.judgements()).toMatchObject([{ final: false, status: 'skipped', skipReason: unlaunchable }])
+        expect(judged.briefs).toEqual([])
+      })
+    )
+  })
+
+  it.effect('routes the judge once to check and launch a final Judgement', () =>
+    Effect.gen(function* () {
+      const judged = harness({ boundaries: [writeBoundary(0)] })
+
+      yield* judged.judgementsOf(service => service.runFinished(runId))
+
+      expect(judged.briefs).toHaveLength(1)
+      expect(judged.routes()).toBe(1)
     })
   )
 

@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { closesScope, releasesOn, releaseVersion, resolveReleaseTrigger, withMissionFallback } from './release-trigger'
+import * as Schema from 'effect/Schema'
+import {
+  closesScope,
+  releasesOn,
+  ReleaseTriggerUpdate,
+  releaseVersion,
+  resolveReleaseTrigger,
+  withMissionFallback
+} from './release-trigger'
 
 describe('resolveReleaseTrigger', () => {
   it('takes the most specific layer that sets one', () => {
@@ -36,13 +44,27 @@ describe('withMissionFallback', () => {
     expect(releasesOn(withMissionFallback({ trigger: 'mission', layer: 'team' }, false))).toBe('merge')
   })
 
-  it('keeps the trigger for a Task in a Project, under manual, and when the Run set its own', () => {
+  it('keeps the trigger for a Task in a Project, under manual or drain, and when the Run set its own', () => {
     expect(withMissionFallback({ trigger: 'milestone', layer: 'team' }, true)).toEqual({
       trigger: 'milestone',
       layer: 'team'
     })
     expect(releasesOn(withMissionFallback({ trigger: 'manual', layer: 'workspace' }, false))).toBe('manual')
+    expect(releasesOn(withMissionFallback({ trigger: 'drain', layer: 'workspace' }, false))).toBe('drain')
     expect(releasesOn(withMissionFallback({ trigger: 'milestone', layer: 'run' }, false))).toBe('milestone')
+  })
+})
+
+describe('ReleaseTriggerUpdate', () => {
+  const takes = Schema.is(ReleaseTriggerUpdate)
+
+  it('takes a longest wait with drain only, from a minute to a week', () => {
+    expect(takes({ trigger: 'drain' })).toBe(true)
+    expect(takes({ trigger: 'drain', maxWaitMinutes: 30 })).toBe(true)
+    expect(takes({ trigger: 'merge', maxWaitMinutes: 30 })).toBe(false)
+    expect(takes({ trigger: null, maxWaitMinutes: 30 })).toBe(false)
+    expect(takes({ trigger: 'drain', maxWaitMinutes: 0 })).toBe(false)
+    expect(takes({ trigger: 'drain', maxWaitMinutes: 10_081 })).toBe(false)
   })
 })
 

@@ -1,3 +1,4 @@
+import type { LiveScope } from '@kitman/core'
 import type { ManagedLiveSubscription } from '@kitman/live'
 import type { Ref } from 'vue'
 import { isRunLiveChange, isRunnerEligibilityChange, runLiveScope } from '~/utils/run-timeline'
@@ -5,9 +6,10 @@ import { isRunLiveChange, isRunnerEligibilityChange, runLiveScope } from '~/util
 type RunLiveEvent = Parameters<typeof isRunLiveChange>[0]
 
 /** A subscription starts at the head, so `attached` reads what changed before it. */
-export function useRunScopeLive(input: {
+export function useScopeLive(input: {
   readonly workspaceId: Ref<string>
-  readonly teamId: Ref<string | undefined>
+  /** Follows nothing while undefined. */
+  readonly scope: () => LiveScope | undefined
   readonly changed: (event: RunLiveEvent) => boolean
   readonly refresh: (events: readonly RunLiveEvent[]) => void
   readonly attached?: () => void
@@ -19,15 +21,15 @@ export function useRunScopeLive(input: {
   })
 
   watchEffect(onCleanup => {
-    if (!live.isTransportReady.value || !input.workspaceId.value) return
-    const workspaceId = input.workspaceId.value
-    const teamId = input.teamId.value
+    const scope = input.scope()
+
+    if (!live.isTransportReady.value || !input.workspaceId.value || scope === undefined) return
     let closed = false
     let subscription: ManagedLiveSubscription | undefined
 
     void live
       .subscribe(
-        { scope: runLiveScope(workspaceId, teamId) },
+        { scope },
         {
           deliver: async event => {
             if (input.changed(event)) input.refresh([event])
@@ -56,6 +58,14 @@ export function useRunScopeLive(input: {
   })
 
   return { live: computed(() => live.isTransportReady.value) }
+}
+
+/** Follows a Team's Runs, or the Workspace's without one. */
+export function useRunScopeLive({
+  teamId,
+  ...input
+}: Omit<Parameters<typeof useScopeLive>[0], 'scope'> & { readonly teamId: Ref<string | undefined> }) {
+  return useScopeLive({ ...input, scope: () => runLiveScope(input.workspaceId.value, teamId.value) })
 }
 
 /** Calls `refresh` when a live change reaches one of `runIds`, or the status of a Run of one of `newRunsOf`'s Tasks. */

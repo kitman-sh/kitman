@@ -123,12 +123,14 @@ function parseActorContext<CandidateType>(candidate: CandidateType): ActorContex
 
     if (agentId === undefined) return null
     const runnerId = nonEmptyStringProperty(candidate, 'runnerId')
+    const ownerUserId = nonEmptyStringProperty(candidate, 'ownerUserId')
 
     return {
       actorType,
       actorId,
       agentId,
       ...(runnerId === undefined ? undefined : { runnerId }),
+      ...(ownerUserId === undefined ? undefined : { ownerUserId }),
       ...optionalActorProperties(candidate)
     }
   }

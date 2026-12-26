@@ -2,7 +2,16 @@ import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { createId } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { auditEvents, organizations, teams, secrets } from '@kitman/db'
+import {
+  auditEvents,
+  integrations,
+  organizations,
+  registryConnections,
+  repoBindings,
+  repoTokens,
+  secrets,
+  teams
+} from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { and, eq } from 'drizzle-orm'
@@ -12,9 +21,10 @@ import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Redacted from 'effect/Redacted'
 import { KitmanDb, KitmanDbLive } from './db'
 import { ApplicationError } from './errors'
+import { registryConnectionContext } from './registry-connection.store'
 import { SecretKeyring, secretKeyringFrom } from './secret-keyring'
 import { newTestKey, oldTestKey } from './secret-keyring.fixture'
-import { secretContext, SecretStore, SecretStoreLive } from './secret.store'
+import { secretContext, SecretStore, SecretStoreLive, type SecretStoreValue } from './secret.store'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
@@ -84,7 +94,7 @@ contract('Secrets against Postgres', () => {
         SecretKeyring.use(ring =>
           ring.open(
             { ciphertext: row?.ciphertext ?? '', wrappedKey: row?.wrappedKey ?? '', keyId: row?.keyId ?? '' },
-            secretContext({ workspaceId, teamId, name: row?.name ?? '' })
+            secretContext({ workspaceId, teamId, name: row?.name ?? '', deployRepoBindingId: null, deployTarget: null })
           )
         ).pipe(Effect.map(Redacted.value))
       )
@@ -95,7 +105,14 @@ contract('Secrets against Postgres', () => {
   // The keys are this run's own, so nothing else can open or re-wrap these rows.
   afterAll(() =>
     runtime
-      .runPromise(KitmanDb.use(db => db.delete(secrets).where(eq(secrets.workspaceId, workspaceId))))
+      .runPromise(
+        KitmanDb.use(db =>
+          Effect.andThen(
+            db.delete(secrets).where(eq(secrets.workspaceId, workspaceId)),
+            db.delete(registryConnections).where(eq(registryConnections.workspaceId, workspaceId))
+          )
+        )
+      )
       .then(() => runtime.dispose())
   )
 
@@ -203,6 +220,90 @@ contract('Secrets against Postgres', () => {
     })
   )
 
+  describe('of a Deploy Target', () => {
+    const npm = { repoBindingId: `${id}-deploys`, target: 'npm' }
+    const production = { ...npm, target: 'production' }
+    const forTargets = { workspaceId, name: 'DEPLOY_TOKEN' }
+
+    beforeAll(() => {
+      const now = toDate(wallClockMillis())
+
+      return runtime.runPromise(
+        KitmanDb.use(db =>
+          db.insert(repoBindings).values({
+            id: npm.repoBindingId,
+            workspaceId,
+            provider: 'gitlab',
+            host: 'gitlab.com',
+            owner: 'acme',
+            name: 'deploys',
+            defaultTargetBranch: 'main',
+            createdAt: now,
+            updatedAt: now
+          })
+        )
+      )
+    })
+
+    it.live('keeps one value a target beside the unmarked one, and deletes only the one named', () =>
+      Effect.gen(function* () {
+        const set = (deployTarget?: typeof npm) =>
+          run(
+            SecretStore.use(store =>
+              store.set({
+                ...forTargets,
+                value: Redacted.make(value),
+                actor: admin,
+                ...(deployTarget === undefined ? undefined : { deployTarget })
+              })
+            )
+          )
+
+        const targets = run(SecretStore.use(store => store.list({ workspaceId }))).pipe(
+          Effect.map(listed =>
+            listed
+              .filter(secret => secret.name === forTargets.name)
+              .map(secret => secret.deployTarget?.target ?? 'none')
+              .sort()
+          )
+        )
+
+        yield* set()
+        yield* set(npm)
+        yield* set(npm)
+        expect(yield* set(production)).toMatchObject({ deployTarget: production, hosts: [] })
+        expect(yield* targets).toEqual(['none', 'npm', 'production'])
+
+        yield* run(SecretStore.use(store => store.remove({ ...forTargets, deployTarget: npm, actor: admin })))
+        expect(yield* targets).toEqual(['none', 'production'])
+        expect(
+          yield* refusal(SecretStore.use(store => store.remove({ ...forTargets, deployTarget: npm, actor: admin })))
+        ).toBe('not_found')
+      })
+    )
+
+    it.live(
+      "lets only an owner or admin set or delete one, a Team's too, and refuses hosts and unknown repositories",
+      () =>
+        Effect.gen(function* () {
+          const mine = { ...forTargets, teamId, deployTarget: npm }
+
+          const refused = (input: Partial<Parameters<SecretStoreValue['set']>[0]>) =>
+            refusal(
+              SecretStore.use(store => store.set({ ...mine, value: Redacted.make(value), actor: admin, ...input }))
+            )
+
+          expect(yield* refused({ actor: member })).toBe('forbidden')
+          expect(yield* refused({ hosts: ['registry.npmjs.org'] })).toBe('secret_hosts_refused')
+          expect(yield* refused({ deployTarget: { ...npm, repoBindingId: 'elsewhere' } })).toBe('not_found')
+
+          yield* run(SecretStore.use(store => store.set({ ...mine, value: Redacted.make(value), actor: admin })))
+          expect(yield* refusal(SecretStore.use(store => store.remove({ ...mine, actor: member })))).toBe('forbidden')
+          yield* run(SecretStore.use(store => store.remove({ ...mine, actor: admin })))
+        })
+    )
+  })
+
   it.live('re-wraps every data key under a new first key, after which the old key can go', () =>
     Effect.gen(function* () {
       const rotated = runtimeWith(`${newKey},${oldKey}`)
@@ -218,6 +319,131 @@ contract('Secrets against Postgres', () => {
 
         expect(yield* opened(onlyNew, row)).toBe(value)
       } finally {
+        yield* Effect.promise(() => Promise.all([rotated.dispose(), onlyNew.dispose()]))
+      }
+    })
+  )
+
+  it.live("re-wraps a Registry Connection's data key with the Secrets'", () =>
+    Effect.gen(function* () {
+      const connection = { workspaceId, teamId, name: 'images', host: 'registry.example.com' }
+
+      yield* run(
+        Effect.gen(function* () {
+          const ring = yield* SecretKeyring
+          const db = yield* KitmanDb
+
+          yield* db.insert(registryConnections).values({
+            ...connection,
+            ...(yield* ring.seal(Redacted.make(value), registryConnectionContext(connection))),
+            id: `${id}-registry`,
+            username: 'deployer',
+            setByActorType: member.actorType,
+            setByActorId: member.actorId,
+            setAt: toDate(wallClockMillis())
+          })
+        })
+      )
+
+      const rotated = runtimeWith(`${newKey},${oldKey}`)
+      const onlyNew = runtimeWith(newKey)
+
+      try {
+        yield* Effect.promise(() => rotated.runPromise(SecretStore.use(store => store.rewrapAll)))
+
+        const reopened = yield* Effect.promise(() =>
+          onlyNew.runPromise(
+            Effect.gen(function* () {
+              const ring = yield* SecretKeyring
+              const db = yield* KitmanDb
+
+              const [row] = yield* db
+                .select()
+                .from(registryConnections)
+                .where(eq(registryConnections.id, `${id}-registry`))
+
+              return row === undefined ? undefined : yield* ring.open(row, registryConnectionContext(row))
+            }).pipe(Effect.map(credential => credential && Redacted.value(credential)))
+          )
+        )
+
+        expect(reopened).toBe(value)
+      } finally {
+        yield* Effect.promise(() => Promise.all([rotated.dispose(), onlyNew.dispose()]))
+      }
+    })
+  )
+
+  it.live("re-wraps an entered repository token's data key with the Secrets'", () =>
+    Effect.gen(function* () {
+      const now = toDate(wallClockMillis())
+      const [connectionId, repoBindingId, tokenId] = [`${id}-gitlab`, `${id}-repo`, `${id}-token`] as const
+
+      yield* run(
+        Effect.gen(function* () {
+          const ring = yield* SecretKeyring
+          const db = yield* KitmanDb
+
+          yield* db.insert(integrations).values({
+            id: connectionId,
+            workspaceId,
+            provider: 'gitlab',
+            status: 'connected',
+            createdAt: now,
+            updatedAt: now
+          })
+          yield* db.insert(repoBindings).values({
+            id: repoBindingId,
+            workspaceId,
+            provider: 'gitlab',
+            host: 'gitlab.example',
+            owner: 'acme',
+            name: 'app',
+            defaultTargetBranch: 'main',
+            createdAt: now,
+            updatedAt: now
+          })
+          yield* db.insert(repoTokens).values({
+            ...(yield* ring.seal(Redacted.make(value), tokenId)),
+            id: tokenId,
+            workspaceId,
+            connectionId,
+            repoBindingId,
+            purpose: 'fetch',
+            enteredByUserId: member.actorId,
+            enteredAt: now
+          })
+        })
+      )
+
+      const rotated = runtimeWith(`${newKey},${oldKey}`)
+      const onlyNew = runtimeWith(newKey)
+
+      try {
+        yield* Effect.promise(() => rotated.runPromise(SecretStore.use(store => store.rewrapAll)))
+
+        const reopened = yield* Effect.promise(() =>
+          onlyNew.runPromise(
+            Effect.gen(function* () {
+              const ring = yield* SecretKeyring
+              const db = yield* KitmanDb
+              const [row] = yield* db.select().from(repoTokens).where(eq(repoTokens.id, tokenId))
+
+              return row === undefined ? undefined : Redacted.value(yield* ring.open(row, tokenId))
+            })
+          )
+        )
+
+        expect(reopened).toBe(value)
+      } finally {
+        yield* run(
+          KitmanDb.use(db =>
+            Effect.andThen(
+              db.delete(repoBindings).where(eq(repoBindings.id, repoBindingId)),
+              db.delete(integrations).where(eq(integrations.id, connectionId))
+            )
+          )
+        )
         yield* Effect.promise(() => Promise.all([rotated.dispose(), onlyNew.dispose()]))
       }
     })
@@ -313,7 +539,13 @@ contract('Secrets against Postgres', () => {
             SecretKeyring.use(ring =>
               ring.open(
                 { ciphertext: row?.ciphertext ?? '', wrappedKey: row?.wrappedKey ?? '', keyId: row?.keyId ?? '' },
-                secretContext({ workspaceId, teamId: null, name: 'RACED' })
+                secretContext({
+                  workspaceId,
+                  teamId: null,
+                  name: 'RACED',
+                  deployRepoBindingId: null,
+                  deployTarget: null
+                })
               )
             ).pipe(Effect.map(Redacted.value))
           )

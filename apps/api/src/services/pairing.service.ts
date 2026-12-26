@@ -1,17 +1,20 @@
 import {
   createId,
+  LiveEventTypes,
   type PairingCode,
+  type PairingProgress,
   type PairingRedeem,
   type PairingRedemption,
+  type PairingReport,
   type PairingStatus,
-  type PairingTarget,
-  type RunnerCredentialProvisionInput
+  type PairingTarget
 } from '@kitman/core'
 import { digestSha256, randomBase64Url } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { currentDate, toDate, toIso } from '@kitman/core/time'
-import { pairingCodes, runners } from '@kitman/db'
-import { and, eq, gt, isNull } from 'drizzle-orm'
+import { liveEventFanoutChannel, liveEvents, liveEventsCommitLock, pairingCodes, runners } from '@kitman/db'
+import { beforeCommit } from '@kitman/db/pg'
+import { and, eq, gt, isNull, or, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -19,7 +22,7 @@ import type { ActorContext } from '../auth/actor-context'
 import { BetterAuthService, createCliOAuthClientValues } from '../auth/auth'
 import { BadRequestError, ForbiddenError, HttpError, InternalError, NotFoundError, toApiError } from '../http-error'
 import { AppConfig } from '../infra/config'
-import { Db } from '../infra/db'
+import { Db, type DbValue } from '../infra/db'
 import { recordAuditEvent } from './audit.service'
 import { assertRunnerCredentialPublicKey, isWorkspaceOwnerOrAdminRole, RunnerService } from './runner.service'
 import { WorkspaceAccessService } from './workspace-access.service'
@@ -28,6 +31,8 @@ export interface PairingServiceValue {
   /** A code that signs its person in, or with `target`, one that pairs that Runner. */
   readonly mint: (actor: ActorContext, workspaceId: string, target?: PairingTarget) => Effect.Effect<PairingCode, Error>
   readonly redeem: (input: PairingRedeem) => Effect.Effect<PairingRedemption, Error>
+  /** Replaces what the code's machine last reported; the code alone allows it, as no Runner may exist yet. */
+  readonly report: (input: PairingReport) => Effect.Effect<PairingProgress, Error>
   /** Only the person who minted the code may see whether it was redeemed. */
   readonly status: (actor: ActorContext, workspaceId: string, pairingId: string) => Effect.Effect<PairingStatus, Error>
 }
@@ -36,10 +41,47 @@ export class PairingService extends Context.Service<PairingService, PairingServi
 
 const PairingCodeLifetimeMs = 10 * 60 * 1000
 
+const ReportsAfterRedeemMs = 30 * 60 * 1000
+
 const hashOf = (code: string) => digestSha256(code, 'base64url')
 
 export const pairingCommand = (apiUrl: string, code: string) =>
   `curl -fsSL ${new URL('/v1/pairing/install.sh', apiUrl)} | sh -s -- ${code}`
+
+/** Tells the web of the person who minted the code, and no one else's, to read its status again. */
+const announceReport = (
+  tx: Pick<DbValue, 'insert' | 'execute'>,
+  code: { readonly id: string; readonly userId: string; readonly workspaceId: string }
+) =>
+  beforeCommit(
+    Effect.gen(function* () {
+      yield* tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${liveEventsCommitLock}, 0))`)
+
+      const announced = tx
+        .insert(liveEvents)
+        .values({
+          id: createId(),
+          workspaceId: code.workspaceId,
+          recipientUserId: code.userId,
+          type: LiveEventTypes.PairingReported,
+          source: 'kitman.pairing',
+          subject: `pairing_code:${code.id}`,
+          dataJson: {
+            kind: 'pairing',
+            operation: 'step_changed',
+            workspaceId: code.workspaceId,
+            pairingId: code.id
+          }
+        })
+        .returning({ id: liveEvents.id })
+
+      yield* tx.execute(
+        sql`with announced as ${announced}
+            select pg_notify(${liveEventFanoutChannel}, json_build_object('eventId', announced.id, 'workspaceId', ${code.workspaceId}::text)::text)
+            from announced`
+      )
+    }).pipe(Effect.orDie)
+  )
 
 export const PairingServiceLive = Layer.effect(
   PairingService,
@@ -163,15 +205,15 @@ export const PairingServiceLive = Layer.effect(
 
     const registered = (runnerId: string) =>
       Effect.map(
-        db.select({ id: runners.id }).from(runners).where(eq(runners.id, runnerId)).limit(1),
-        rows => rows.length > 0
+        db.select({ name: runners.name, role: runners.role }).from(runners).where(eq(runners.id, runnerId)).limit(1),
+        rows => rows[0]
       )
 
     /** Registers or re-keys the code's Runner as the person who minted it, with the machine's new key. */
     const pairRunner = (
       spent: { readonly id: string; readonly userId: string; readonly workspaceId: string },
       target: PairingTarget,
-      publicKey: RunnerCredentialProvisionInput['publicKey'] | undefined
+      { publicKey, role: asked }: Pick<PairingRedeem, 'publicKey' | 'role'>
     ) =>
       Effect.gen(function* () {
         if (publicKey === undefined)
@@ -182,7 +224,15 @@ export const PairingServiceLive = Layer.effect(
         // A shared Runner takes its code's id, so a retry re-keys the Runner an earlier attempt registered.
         const runnerId = target.kind === 'runner' ? target.runnerId : spent.id
 
-        if (target.kind === 'shared' && !(yield* registered(runnerId)))
+        const existing = yield* registered(runnerId)
+        const role = existing === undefined && target.kind === 'shared' ? (target.role ?? asked) : existing?.role
+
+        if (existing !== undefined && asked !== undefined && role !== asked)
+          return yield* new BadRequestError(
+            `${existing.name} does not have the role ${asked}; pair this machine with a code for a new Runner instead`
+          )
+
+        if (target.kind === 'shared' && existing === undefined)
           yield* runnerService.register(
             minter,
             spent.workspaceId,
@@ -190,7 +240,8 @@ export const PairingServiceLive = Layer.effect(
               name: target.name,
               ownership: target.ownership ?? { kind: 'workspace', teamAccess: 'selected' },
               ...(target.labels === undefined ? undefined : { labels: target.labels }),
-              ...(target.teamId === undefined ? undefined : { teamId: target.teamId })
+              ...(target.teamId === undefined ? undefined : { teamId: target.teamId }),
+              ...(role ? { role } : undefined)
             },
             runnerId
           )
@@ -214,7 +265,8 @@ export const PairingServiceLive = Layer.effect(
           runnerId,
           workspaceId: spent.workspaceId,
           agentIdentityId: provisioned.agentIdentityId,
-          credentialHostId: provisioned.credentialHostId
+          credentialHostId: provisioned.credentialHostId,
+          ...(role ? { role } : undefined)
         }
       })
 
@@ -246,7 +298,7 @@ export const PairingServiceLive = Layer.effect(
 
         if (spent.target !== null)
           // A pairing that fails here leaves its code unspent, so the same command can be run again.
-          return yield* pairRunner(spent, spent.target, input.publicKey).pipe(
+          return yield* pairRunner(spent, spent.target, input).pipe(
             Effect.onError(() =>
               Effect.ignore(db.update(pairingCodes).set({ redeemedAt: null }).where(eq(pairingCodes.codeHash, hash)))
             ),
@@ -266,13 +318,51 @@ export const PairingServiceLive = Layer.effect(
         }
       })
 
+    const report: PairingServiceValue['report'] = ({ code, ...reached }) =>
+      Effect.gen(function* () {
+        const hash = hashOf(code)
+        const now = yield* currentDate
+        const progress: PairingProgress = { ...reached, at: toIso(now) }
+
+        const recorded = yield* db.transaction(tx =>
+          Effect.gen(function* () {
+            const [row] = yield* tx
+              .update(pairingCodes)
+              .set({ progressJson: progress })
+              .where(
+                and(
+                  eq(pairingCodes.codeHash, hash),
+                  or(
+                    gt(pairingCodes.expiresAt, now),
+                    gt(pairingCodes.redeemedAt, toDate(now.getTime() - ReportsAfterRedeemMs))
+                  )
+                )
+              )
+              .returning({
+                id: pairingCodes.id,
+                userId: pairingCodes.userId,
+                workspaceId: pairingCodes.workspaceId
+              })
+
+            if (row !== undefined) yield* announceReport(tx, row)
+
+            return row !== undefined
+          })
+        )
+
+        if (!recorded) return yield* Effect.flatMap(refusal(hash), Effect.fail)
+
+        return progress
+      })
+
     const status: PairingServiceValue['status'] = (actor, workspaceId, pairingId) =>
       Effect.gen(function* () {
         const [row] = yield* db
           .select({
             userId: pairingCodes.userId,
             expiresAt: pairingCodes.expiresAt,
-            redeemedAt: pairingCodes.redeemedAt
+            redeemedAt: pairingCodes.redeemedAt,
+            progress: pairingCodes.progressJson
           })
           .from(pairingCodes)
           .where(and(eq(pairingCodes.id, pairingId), eq(pairingCodes.workspaceId, workspaceId)))
@@ -281,11 +371,16 @@ export const PairingServiceLive = Layer.effect(
         if (row === undefined || actor.actorType !== 'human' || row.userId !== actor.userId)
           return yield* new NotFoundError('No such Pairing Code')
 
-        if (row.redeemedAt !== null) return { state: 'redeemed' as const, redeemedAt: toIso(row.redeemedAt) }
+        const progress = row.progress === null ? undefined : { progress: row.progress }
 
-        return { state: row.expiresAt > (yield* currentDate) ? ('waiting' as const) : ('expired' as const) }
+        if (row.redeemedAt !== null)
+          return { state: 'redeemed' as const, redeemedAt: toIso(row.redeemedAt), ...progress }
+
+        return row.expiresAt > (yield* currentDate)
+          ? { state: 'waiting' as const, ...progress }
+          : { state: 'expired' as const }
       })
 
-    return PairingService.of({ mint, redeem, status })
+    return PairingService.of({ mint, redeem, report, status })
   })
 )

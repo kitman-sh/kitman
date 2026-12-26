@@ -17,6 +17,7 @@ import { ApplicationError } from '../errors'
 import { correlates, lockLeasedEventWaits } from '../event-waits'
 import { visibleEvents } from '../event-visibility'
 import { deliveryOwnerOf } from '../notifications'
+import { steerQueuedSince } from '../steering'
 import { startReadPmTurnsIn } from './pm-turn'
 import { type ProgramLease, type StoreContext, requireRunLease } from './shared'
 
@@ -39,6 +40,8 @@ export type EventBatch = {
   readonly more?: true
   /** With `more`, the last Event the batch takes in, which each read on with it passes on. */
   readonly through?: number
+  /** Asked for with `steered`: a steer waits for the Run's next agent Step. */
+  readonly steered?: true
 }
 
 export type EventRead = {
@@ -51,6 +54,11 @@ export type EventRead = {
   readonly through?: number
   /** With it, a read that finds nothing registers `deferredName` as a wait that the next matching Event settles. */
   readonly wait?: { readonly deferredName: string; readonly until?: Date }
+  /**
+   * The batch says `steered` while a steer waits for the Run's next agent Step; a read with `wait` then waits for
+   * nothing, and a steer settles its wait too.
+   */
+  readonly steered?: boolean
 }
 
 export interface EventReadsStore {
@@ -129,6 +137,11 @@ export const eventReadsStore = ({ db }: StoreContext): EventReadsStore => ({
               .orderBy(asc(events.sequence))
               .limit(limit)
 
+          const steered =
+            read.steered === true && (yield* steerQueuedSince(tx, run.id, toDate(0))) !== undefined
+              ? { steered: true as const }
+              : undefined
+
           const reader = { person: deliveryOwnerOf(run) }
           const found: ReadEvent[] = []
           let bytes = 0
@@ -169,7 +182,7 @@ export const eventReadsStore = ({ db }: StoreContext): EventReadsStore => ({
                 if (found.length > 0 && bytes + size > eventBatchMaxBytes)
                   return {
                     runId: run.id,
-                    batch: { events: found, cursor, more: true as const, through } satisfies EventBatch
+                    batch: { events: found, cursor, more: true as const, through, ...steered } satisfies EventBatch
                   }
 
                 found.push(readEvent)
@@ -182,12 +195,17 @@ export const eventReadsStore = ({ db }: StoreContext): EventReadsStore => ({
             if (rows.length < limit || (read.max !== undefined && found.length >= read.max)) break
           }
 
-          if (found.length > 0) return { runId: run.id, batch: { events: found, cursor } satisfies EventBatch }
+          if (found.length > 0)
+            return { runId: run.id, batch: { events: found, cursor, ...steered } satisfies EventBatch }
 
           const now = yield* currentDate
 
-          if (read.wait === undefined || (read.wait.until !== undefined && read.wait.until <= now))
-            return { runId: run.id, batch: { events: [], cursor } satisfies EventBatch }
+          if (
+            read.wait === undefined ||
+            steered !== undefined ||
+            (read.wait.until !== undefined && read.wait.until <= now)
+          )
+            return { runId: run.id, batch: { events: [], cursor, ...steered } satisfies EventBatch }
 
           yield* tx
             .insert(runEventWaits)
@@ -198,7 +216,12 @@ export const eventReadsStore = ({ db }: StoreContext): EventReadsStore => ({
               kind: 'next_events',
               eventType: nextEventsWait,
               // The cursor past what this read scanned, so only an Event a fresh read would return wakes it.
-              filterJson: { types: [...read.types], correlate: { ...read.correlate }, after: cursor },
+              filterJson: {
+                types: [...read.types],
+                correlate: { ...read.correlate },
+                after: cursor,
+                ...(read.steered === true ? { steered: true } : undefined)
+              },
               startedAt: now,
               timeoutAt: read.wait.until ?? toDate(now.getTime() + foreverMillis)
             })

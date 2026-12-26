@@ -21,16 +21,52 @@ const secret = {
   setAt: '2026-10-13T00:00:00.000Z'
 }
 
+const markedSecret = {
+  name: 'NPM_TOKEN',
+  scope: 'workspace',
+  hosts: [],
+  deployTarget: { repoBindingId: 'repo-1', target: 'npm' },
+  setByActorType: 'human',
+  setByActorId: 'user-1',
+  setAt: '2026-10-13T00:00:00.000Z'
+}
+
+const repoBinding = {
+  id: 'repo-1',
+  workspaceId: 'workspace-1',
+  provider: 'gitlab',
+  host: 'gitlab.example.com',
+  owner: 'acme',
+  name: 'app',
+  repositoryUrl: 'https://gitlab.example.com/acme/app',
+  defaultBranch: 'main',
+  visibility: 'private',
+  status: 'active',
+  credentialRefs: [],
+  createdAt: '2026-10-13T00:00:00.000Z',
+  updatedAt: '2026-10-13T00:00:00.000Z'
+}
+
 const fakeApi = () => {
   const requests: Recorded[] = []
 
-  const routes = new Map<string, () => Response>([
+  const routes = new Map<string, (url: URL) => Response>([
     [
       'GET /v1/workspaces/workspace-1/teams',
       () =>
         Response.json({ items: [{ id: 'team-1', key: 'PLATFORM', name: 'Platform', memberCount: 1, isMember: true }] })
     ],
-    ['GET /v1/workspaces/workspace-1/secrets', () => Response.json({ items: [secret] })],
+    [
+      'GET /v1/workspaces/workspace-1/secrets',
+      url => Response.json({ items: url.searchParams.has('teamId') ? [secret] : [markedSecret] })
+    ],
+    ['GET /v1/workspaces/workspace-1/repo-bindings', () => Response.json({ items: [repoBinding] })],
+    ['PUT /v1/workspaces/workspace-1/secrets/NPM_TOKEN', () => Response.json(markedSecret)],
+    ['DELETE /v1/workspaces/workspace-1/secrets/NPM_TOKEN', () => Response.json({ removed: 'NPM_TOKEN' })],
+    [
+      'PATCH /v1/workspaces/workspace-1/secrets/NPM_TOKEN/owner',
+      () => Response.json({ kind: 'secret', id: 'NPM_TOKEN', owner: 'team', teamId: 'team-1', changed: true })
+    ],
     ['PUT /v1/workspaces/workspace-1/secrets/GRAFANA_TOKEN', () => Response.json(secret)],
     ['DELETE /v1/workspaces/workspace-1/secrets/GRAFANA_TOKEN', () => Response.json({ removed: 'GRAFANA_TOKEN' })]
   ])
@@ -40,7 +76,9 @@ const fakeApi = () => {
     const body = jsonBody(init)
     requests.push({ method, url, ...(body === undefined ? undefined : { body }) })
 
-    return routes.get(`${method} ${new URL(url).pathname}`)?.() ?? new Response('not found', { status: 404 })
+    return (
+      routes.get(`${method} ${new URL(url).pathname}`)?.(new URL(url)) ?? new Response('not found', { status: 404 })
+    )
   })
 
   return { fetch, requests }
@@ -120,6 +158,67 @@ describe('kitman secret', () => {
             body: { value: 'glsa_secret' }
           }
         ])
+      })
+    )
+  )
+
+  it.live('marks a Secret for a Deploy Target of a repository, and names it the same way to delete or move it', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        const api = fakeApi()
+        const marked = ['--deploy-target', 'npm', '--repository', 'acme/app']
+
+        yield* kitman(['secret', 'set', 'NPM_TOKEN', ...marked], api.fetch, 'npm_secret')
+        yield* kitman(['secret', 'list'], api.fetch)
+        yield* kitman(['secret', 'move', 'NPM_TOKEN', ...marked, '--to', 'platform'], api.fetch)
+        yield* kitman(['secret', 'delete', 'NPM_TOKEN', ...marked], api.fetch)
+
+        const ref = 'repoBindingId=repo-1&deployTarget=npm'
+
+        expect(api.requests.filter(request => /\/secrets\/NPM_TOKEN/.test(request.url))).toEqual([
+          {
+            method: 'PUT',
+            url: `${apiUrl}/v1/workspaces/workspace-1/secrets/NPM_TOKEN`,
+            body: { value: 'npm_secret', deployTarget: { repoBindingId: 'repo-1', target: 'npm' } }
+          },
+          {
+            method: 'PATCH',
+            url: `${apiUrl}/v1/workspaces/workspace-1/secrets/NPM_TOKEN/owner?${ref}`,
+            body: { team: 'team-1' }
+          },
+          { method: 'DELETE', url: `${apiUrl}/v1/workspaces/workspace-1/secrets/NPM_TOKEN?${ref}` }
+        ])
+
+        const output = yield* logged
+
+        expect(output).toContain('Set NPM_TOKEN for deploys of acme/app to npm')
+        expect(output).not.toContain('warning')
+        expect(output).toContain('NPM_TOKEN  workspace  deploys of acme/app to npm  set by user-1')
+        expect(output).toContain('Deleted NPM_TOKEN from deploys of acme/app to npm')
+      })
+    )
+  )
+
+  it.live('refuses hosts for a Secret of a Deploy Target, and a repository without a target', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        const api = fakeApi()
+
+        expect(
+          yield* failureMessage(
+            kitman(
+              ['secret', 'set', 'NPM_TOKEN', '--deploy-target', 'npm', '--host', 'registry.npmjs.org'],
+              api.fetch,
+              'npm_secret'
+            )
+          )
+        ).toBe('A Secret for a Deploy Target takes no --host: its deploy gets the value itself')
+        expect(
+          yield* failureMessage(kitman(['secret', 'delete', 'NPM_TOKEN', '--repository', 'acme/app'], api.fetch))
+        ).toBe('--repository goes with --deploy-target <target>')
+        expect(api.requests).toEqual([])
       })
     )
   )

@@ -442,7 +442,8 @@ export const external = step('external', {
                   body: entry.detail,
                   acceptanceCriteria: [],
                   blockedBy: [],
-                  outcome: 'performance' as const
+                  outcome: 'performance' as const,
+                  priority: 'none' as const
                 }
               ]
             : []
@@ -643,7 +644,7 @@ const fixRounds = 2
  */
 export default defineLoop({
   id: 'hillclimb',
-  version: '2.0.0',
+  version: '2.1.0',
   title: 'Hillclimb',
   intent: 'task',
   description: 'Improves a measured number one verified step at a time, keeping only the steps that prove a gain.',

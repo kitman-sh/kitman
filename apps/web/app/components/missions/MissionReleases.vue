@@ -81,6 +81,12 @@ const delivered = (repository: MissionRepository) =>
     ? []
     : [repository.delivering]
 
+/** Who builds on an integration branch, and what it was made from, around its name. */
+const integrationWords = (integration: NonNullable<MissionRepository['integrationBranches']>[number]) => ({
+  before: `${integration.taskKey === undefined ? 'A plan' : `${integration.taskKey}'s plan`} builds on `,
+  after: `, made from ${integration.baseBranch}${integration.baseRevision === undefined ? '' : ` at ${integration.baseRevision.slice(0, 9)}`}, not yet delivered into it.`
+})
+
 const latestRunWords = (run: NonNullable<MissionRepository['latestRun']>) =>
   !run.failed
     ? ''
@@ -201,6 +207,11 @@ watch([scope, when], () => {
           />
         </template>
       </p>
+      <ul v-if="repository.integrationBranches?.length" class="text-sm [overflow-wrap:anywhere]" data-integration-branches>
+        <li v-for="integration in repository.integrationBranches" :key="integration.runId">
+          {{ integrationWords(integration).before }}<NuxtLink :to="`/runs/${encodeURIComponent(integration.runId)}`" class="font-mono underline">{{ integration.branch }}</NuxtLink>{{ integrationWords(integration).after }}
+        </li>
+      </ul>
       <div>
         <p class="text-sm text-muted">
           {{ repository.unreleased.length === 0 ? `Nothing merged into ${repository.branch} waits for a Release.` : `Merged into ${repository.branch}, not yet released:` }}

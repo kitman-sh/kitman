@@ -87,7 +87,7 @@ const landingOf = (
 }
 
 /** The repository a Run works in: its own, else the one its Input names, as a Run with no checkout has. */
-const inRepository = (repoBindingId: string) =>
+export const inRepository = (repoBindingId: string) =>
   or(
     eq(runs.repoBindingId, repoBindingId),
     and(isNull(runs.repoBindingId), sql`${runs.inputJson}->>'repoBindingId' = ${repoBindingId}`)
@@ -104,7 +104,7 @@ const defaultBranchOf = (tx: Transaction, repoBindingId: string) =>
   )
 
 /**
- * A Run still working the ChangeRequest: on its branch, naming it in its Input, as Shepherd does, or landing its source
+ * A Run still working the ChangeRequest: on its branch, naming it in its Input, as Conductor does, or landing its source
  * into its target, as Release does with `land`.
  */
 const workedOn = (tx: Transaction, changeRequest: typeof changeRequests.$inferSelect) =>

@@ -38,7 +38,7 @@ const renamed = (row: JsonObject) =>
   )
 
 contract('renaming Packages to Kits', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect('keeps every deployed version, install, record, resource, Run pin and digest under the Kit tables', () =>
       Effect.gen(function* () {
         const sql = yield* PgClient.PgClient

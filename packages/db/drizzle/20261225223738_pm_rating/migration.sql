@@ -1,0 +1,1 @@
+ALTER TABLE "questions" ADD COLUMN "pm_rated_mine" boolean;

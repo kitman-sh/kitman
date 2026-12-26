@@ -1,5 +1,6 @@
 import {
   EpicDelivery,
+  macosIsolationNotice,
   ReleaseScope,
   ResolvedDeliveryTarget,
   ResolvedReleaseTrigger,
@@ -7,7 +8,7 @@ import {
 } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
-import { changeRequests, missions, repoBindings, type runs, tasks, users } from '@kitman/db'
+import { changeRequests, missions, repoBindings, runIntegrationBranches, type runs, tasks, users } from '@kitman/db'
 import { readableMission, readableTeam, TeamReader } from '@kitman/db/team-reader'
 import { and, desc, eq, inArray } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -82,7 +83,7 @@ const readableScope = (db: KitmanDb['Service'], scope: ReleaseScope) =>
       : { ...scope, tasks: tasksShown }
   })
 
-/** A Loop whose Output reports the release trigger it used, as Shepherd's and Release's do. */
+/** A Loop whose Output reports the release trigger it used, as Conductor's and Release's do. */
 const reportsReleaseWhen = (manifest: JsonValue | undefined) => {
   const output = RuntimeType.isJsonObject(manifest) ? manifest.output : undefined
   const properties = RuntimeType.isJsonObject(output) ? output.properties : undefined
@@ -124,7 +125,7 @@ export const runHeaderOf = (db: KitmanDb['Service'], run: typeof runs.$inferSele
     const requestedBy = run.triggerJson.metadata?.requestedByUserId
     const { branch, repoBindingId } = run
 
-    const { manifestOf, changeRequested, requested, repository } = yield* Effect.all(
+    const { manifestOf, changeRequested, requested, repository, integrations } = yield* Effect.all(
       {
         manifestOf: runManifests(db, [run]),
         changeRequested:
@@ -140,13 +141,30 @@ export const runHeaderOf = (db: KitmanDb['Service'], run: typeof runs.$inferSele
           ? db.select({ name: users.name }).from(users).where(eq(users.id, requestedBy)).limit(1)
           : Effect.succeed([]),
         repository:
-          repoBindingId === null || run.baseBranchLayer === null || run.baseBranch !== null
+          repoBindingId === null ||
+          (run.projectPlatform !== null && (run.baseBranchLayer === null || run.baseBranch !== null))
             ? Effect.succeed([])
             : db
-                .select({ defaultBranch: repoBindings.defaultTargetBranch })
+                .select({
+                  defaultBranch: repoBindings.defaultTargetBranch,
+                  projectPlatform: repoBindings.projectPlatform
+                })
                 .from(repoBindings)
                 .where(eq(repoBindings.id, repoBindingId))
-                .limit(1)
+                .limit(1),
+        integrations: db
+          .select({
+            repoBindingId: runIntegrationBranches.repoBindingId,
+            owner: repoBindings.owner,
+            name: repoBindings.name,
+            branch: runIntegrationBranches.branch,
+            baseBranch: runIntegrationBranches.baseBranch,
+            baseRevision: runIntegrationBranches.baseRevision
+          })
+          .from(runIntegrationBranches)
+          .innerJoin(repoBindings, eq(repoBindings.id, runIntegrationBranches.repoBindingId))
+          .where(eq(runIntegrationBranches.runId, run.id))
+          .orderBy(repoBindings.owner, repoBindings.name)
       },
       { concurrency: 'unbounded' }
     )
@@ -155,6 +173,8 @@ export const runHeaderOf = (db: KitmanDb['Service'], run: typeof runs.$inferSele
     const [changeRequest] = changeRequested
     const [requester] = requested
     const baseBranch = run.baseBranch ?? repository[0]?.defaultBranch
+    const checksOut = !RuntimeType.isJsonObject(manifest) || manifest.checkout !== 'none'
+    const projectPlatform = run.projectPlatform ?? (checksOut ? repository[0]?.projectPlatform : undefined)
 
     return {
       loopTitle:
@@ -163,6 +183,16 @@ export const runHeaderOf = (db: KitmanDb['Service'], run: typeof runs.$inferSele
       ...(run.baseBranchLayer === null || baseBranch === undefined
         ? undefined
         : { baseBranch: { branch: baseBranch, layer: run.baseBranchLayer } }),
+      ...(integrations.length === 0
+        ? undefined
+        : {
+            integrationBranches: integrations.map(({ owner, name, baseRevision, ...integration }) => ({
+              ...integration,
+              repository: `${owner}/${name}`,
+              ...(baseRevision === null ? undefined : { baseRevision })
+            }))
+          }),
+      ...(projectPlatform === 'macos' ? { isolationNotice: macosIsolationNotice } : undefined),
       ...(changeRequest === undefined ? undefined : { changeRequest }),
       ...(run.inputSourcesJson === null || run.inputSourcesJson.length === 0
         ? undefined

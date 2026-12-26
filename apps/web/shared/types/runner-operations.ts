@@ -72,8 +72,9 @@ export function runnerUpdateOffer(runner: Runner) {
       }
     case 'automatic':
       return {
-        text: `${runner.name} updates from kitman ${update.from} to ${update.version} once its work in flight finishes, or after 30 minutes.`,
-        updateNow: false
+        text: `${runner.name} keeps taking work and updates from kitman ${update.from} to ${update.version} at a moment when no Step runs on it. While queued Runs keep it busy, that moment can take long to come.`,
+        updateNow: false,
+        switchNow: true
       }
   }
 }

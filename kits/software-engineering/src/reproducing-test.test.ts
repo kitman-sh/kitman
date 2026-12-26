@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'bun:test'
+import { beforeEach, describe, expect, it } from 'bun:test'
 import type { VerifyResult } from '@kitman-sh/sdk/loop'
 import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import { boundCheck, boundTest, changedCheck, rebound, relocated, runningCheck } from './reproducing-test'
+import { NotSetUp, RanAgain, RerunFailed } from './set-up'
 
 const bound = (command: string) => boundTest({ name: 'a', command })
 
@@ -229,7 +230,11 @@ describe('a reproducing check run where it is written', () => {
     ]
   })
 
-  const runs: (readonly [string, string])[] = []
+  let runs: (readonly [string, string])[] = []
+
+  beforeEach(() => {
+    runs = []
+  })
 
   const run = (runsNone: (ran: typeof check) => boolean) => (attempt: 'first' | 'again', ran: typeof check) =>
     Effect.sync(() => {
@@ -241,16 +246,17 @@ describe('a reproducing check run where it is written', () => {
   const asked = (command: string) => (name: string) =>
     name === 'relocate' ? Effect.succeed({ command, workingDirectory: '.' }) : Effect.die('asked to ' + name)
 
-  it('is kept, run once, when its test runs', async () => {
-    runs.length = 0
+  const unasked = (prompt: string) => Effect.die('asked a person ' + prompt)
 
+  it('is kept, run once, when its test runs', async () => {
     expect(
       await Effect.runPromise(
         runningCheck(
           's',
           check,
           () => Effect.die('asked'),
-          run(() => false)
+          run(() => false),
+          unasked
         )
       )
     ).toEqual(check)
@@ -258,8 +264,6 @@ describe('a reproducing check run where it is written', () => {
   })
 
   it('is kept, not re-bound, when the workspace is back at the base tree, where its test never was', async () => {
-    runs.length = 0
-
     expect(
       await Effect.runPromise(
         runningCheck(
@@ -271,7 +275,8 @@ describe('a reproducing check run where it is written', () => {
               runs.push([attempt, ran.command])
 
               return { ...result(ran, true), unchanged: true }
-            })
+            }),
+          unasked
         )
       )
     ).toEqual(check)
@@ -279,15 +284,14 @@ describe('a reproducing check run where it is written', () => {
   })
 
   it('is re-bound by the agent when its test ran no more, and run again where it is now', async () => {
-    runs.length = 0
-
     expect(
       await Effect.runPromise(
         runningCheck(
           's',
           check,
           asked(moved.command),
-          run(ran => ran.command === check.command)
+          run(ran => ran.command === check.command),
+          unasked
         )
       )
     ).toEqual(moved)
@@ -303,8 +307,10 @@ describe('a reproducing check run where it is written', () => {
         'fixed',
         check,
         'the workspace',
+        result(check, true),
         asked(moved.command),
-        run(() => true)
+        run(() => true),
+        unasked
       )
     )
 
@@ -316,15 +322,15 @@ describe('a reproducing check run where it is written', () => {
   })
 
   it('is refused when re-bound to no single test, before it runs again', async () => {
-    runs.length = 0
-
     const exit = await Effect.runPromiseExit(
       relocated(
         'fixed',
         check,
         'the workspace',
+        result(check, true),
         asked('bun test src/b.test.ts'),
-        run(() => true)
+        run(() => true),
+        unasked
       )
     )
 
@@ -332,5 +338,215 @@ describe('a reproducing check run where it is written', () => {
       reason: expect.stringContaining('does not name one test file and filter on one exact title')
     })
     expect(runs).toEqual([])
+  })
+
+  describe('when its test runner is missing (KIT-1238)', () => {
+    const missingRunner = 'bash: line 1: vitest: command not found'
+
+    const unstarted = (ran: typeof check): VerifyResult => {
+      const found = result(ran, true)
+
+      return {
+        ...found,
+        passed: false,
+        checks: found.checks.map(entry => ({
+          ...entry,
+          status: 'failed' as const,
+          outputTail: missingRunner,
+          couldNotStart: true
+        }))
+      }
+    }
+
+    /** The check run in a checkout a person sets up on their `onRequest`th request, or stops at the first when undefined. */
+    const running = async (onRequest: number | undefined) => {
+      const prompts: string[] = []
+
+      const exit = await Effect.runPromiseExit(
+        runningCheck(
+          'implemented',
+          check,
+          () => Effect.die('asked an agent to relocate a test that did not move'),
+          (attempt, ran) =>
+            Effect.sync(() => {
+              runs.push([attempt, ran.command])
+
+              return unstarted(ran)
+            }),
+          (prompt, ran) =>
+            Effect.sync(() => {
+              prompts.push(prompt)
+
+              if (onRequest === undefined) return new NotSetUp()
+
+              return new RanAgain({ verified: prompts.length < onRequest ? unstarted(ran) : result(ran, false) })
+            })
+        )
+      )
+
+      return { exit, prompts }
+    }
+
+    it('fails as a setup problem, saying what is missing and how to fix it, without running it again', async () => {
+      const { exit, prompts } = await running(undefined)
+      const failure = Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined
+
+      expect(failure).toMatchObject({ step: 'implemented', code: 'check_not_started' })
+      expect(String(failure)).toContain(missingRunner)
+      expect(String(failure)).toContain('kitman.config.ts')
+      expect(String(failure)).not.toContain('moved or is gone')
+      expect(runs).toEqual([['first', check.command]])
+      expect(prompts).toEqual([expect.stringContaining('kitman.config.ts')])
+    })
+
+    it.each([1, 3])('is kept once the person has set the checkout up, asked %i times', async times => {
+      const { exit, prompts } = await running(times)
+
+      expect(Exit.isSuccess(exit) && exit.value).toEqual(check)
+      expect(prompts).toHaveLength(times)
+      expect(runs).toEqual([['first', check.command]])
+    })
+
+    it('is asked about again, with why, when its setup fails, and stops with that reason', async () => {
+      const setupFailed = '`npm ci --prefix web` failed, so nothing could run in the checkout: ENOLOCK'
+      const prompts: string[] = []
+
+      const exit = await Effect.runPromiseExit(
+        runningCheck(
+          'implemented',
+          check,
+          () => Effect.die('asked an agent to relocate a test that did not move'),
+          (_, ran) => Effect.succeed(unstarted(ran)),
+          prompt =>
+            Effect.sync(() => {
+              prompts.push(prompt)
+
+              return prompts.length === 1 ? new RerunFailed({ reason: setupFailed }) : new NotSetUp()
+            })
+        )
+      )
+
+      expect(prompts[0]).not.toContain(setupFailed)
+      expect(prompts[1]).toContain(setupFailed)
+      expect(prompts[1]).toContain(missingRunner)
+      expect(Exit.isFailure(exit) ? String(Cause.squash(exit.cause)) : '').toContain(setupFailed)
+    })
+
+    it.each([
+      "Error: Cannot find module 'vitest/config'",
+      'Error: Failed to load custom Reporter from missing-reporter',
+      'mise ERROR Config files in web/mise.toml are not trusted.'
+    ])(
+      'says what is missing, though a long stack trace follows it, and that the checks verified with it run: %s',
+      async missing => {
+        const outputTail = [
+          'x'.repeat(600),
+          missing,
+          'Require stack:',
+          ...Array.from({ length: 40 }, (_, line) => `    at load (node:internal/modules/cjs/loader:${line})`)
+        ].join('\n')
+
+        const found = unstarted(check)
+        const prompts: string[] = []
+
+        await Effect.runPromiseExit(
+          relocated(
+            'reviewed',
+            check,
+            'the head',
+            { ...found, checks: found.checks.map(entry => ({ ...entry, outputTail })) },
+            asked(moved.command),
+            run(() => true),
+            prompt =>
+              Effect.sync(() => {
+                prompts.push(prompt)
+
+                return new NotSetUp()
+              })
+          )
+        )
+
+        expect(prompts[0]).toContain(missing)
+        expect(prompts[0]).not.toContain('loader:39')
+        expect(prompts[0]).toContain('the checks verified with it')
+        expect(prompts[0]).not.toContain('only the check runs')
+      }
+    )
+
+    it.each([
+      ['a package runner', '$ '],
+      ['a workspace script', '@acme/web test: > ']
+    ])('says what is missing, not the title %s echoes, though warnings part them', async (_, echo) => {
+      const missing = 'sh: 1: vitest: not found'
+
+      const outputTail = [
+        `${echo}vitest run a.test.ts -t 'answers 404 when a user is not found'`,
+        ...Array.from({ length: 12 }, (_, line) => `npm warn deprecated package-${line}@1.0.0: no longer supported`),
+        missing
+      ].join('\n')
+
+      const found = unstarted(check)
+      const prompts: string[] = []
+
+      await Effect.runPromiseExit(
+        relocated(
+          'reviewed',
+          check,
+          'the head',
+          { ...found, checks: found.checks.map(entry => ({ ...entry, outputTail })) },
+          asked(moved.command),
+          run(() => true),
+          prompt =>
+            Effect.sync(() => {
+              prompts.push(prompt)
+
+              return new NotSetUp()
+            })
+        )
+      )
+
+      expect(prompts[0]).toContain(missing)
+    })
+
+    it('has its test re-bound when, once set up, the runner finds it moved', async () => {
+      const found = await Effect.runPromise(
+        relocated(
+          'reviewed',
+          check,
+          'the head',
+          unstarted(check),
+          asked(moved.command),
+          run(() => false),
+          (_, ran) => Effect.succeed(new RanAgain({ verified: result(ran, true) }))
+        )
+      )
+
+      expect(found.check).toEqual(moved)
+      expect(runs).toEqual([['again', moved.command]])
+    })
+
+    it('is asked about once re-bound, when the command it was re-bound to cannot start', async () => {
+      const setUpFor: string[] = []
+
+      const exit = await Effect.runPromiseExit(
+        relocated(
+          'reviewed',
+          check,
+          'the head',
+          result(check, true),
+          asked(moved.command),
+          (_, ran) => Effect.succeed(unstarted(ran)),
+          (_, ran) =>
+            Effect.sync(() => {
+              setUpFor.push(ran.command)
+
+              return new NotSetUp()
+            })
+        )
+      )
+
+      expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toMatchObject({ code: 'check_not_started' })
+      expect(setUpFor).toEqual([moved.command])
+    })
   })
 })

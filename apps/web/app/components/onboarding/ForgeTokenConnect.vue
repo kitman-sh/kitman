@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ForgeKind } from '@kitman/core'
-import { ForgeLabels, gitlabTokenPageUrl } from '@kitman/core/browser'
-import { forgeTokenChoices, forgeTokenErrors } from '~/utils/forge-settings'
+import { ForgeLabels } from '@kitman/core/browser'
+import { forgeAddressFor, forgeTokenChoices, forgeTokenErrors, forgeTokenPage } from '~/utils/forge-settings'
 
 const emit = defineEmits<{ connected: [] }>()
 
@@ -21,17 +21,14 @@ const errors = computed(() => (submitted.value ? forgeTokenErrors(draft) : {}))
 
 const example = computed(() => forgeTokenChoices.find(choice => choice.value === draft.provider)?.example)
 
-const gitlabTokenPage = computed(() => {
-  const host = URL.parse(draft.baseUrl.trim())?.hostname
+const tokenPage = computed(() => forgeTokenPage(draft.provider, draft.baseUrl))
 
-  if (draft.provider !== 'gitlab' || !host) return undefined
-
-  try {
-    return gitlabTokenPageUrl(host)
-  } catch {
-    return undefined
+watch(
+  () => draft.provider,
+  provider => {
+    draft.baseUrl = forgeAddressFor(provider, draft.baseUrl)
   }
-})
+)
 
 const failure = ref('')
 
@@ -94,11 +91,11 @@ async function connect() {
       />
     </UFormField>
     <UButton
-      v-if="gitlabTokenPage"
-      :to="gitlabTokenPage"
+      v-if="tokenPage"
+      :to="tokenPage.url"
       target="_blank"
       external
-      label="Create the token on GitLab"
+      :label="tokenPage.label"
       icon="i-lucide-external-link"
       color="neutral"
       variant="link"

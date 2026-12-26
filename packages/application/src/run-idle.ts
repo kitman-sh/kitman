@@ -1,9 +1,10 @@
-import { runIdleEvent } from '@kitman/core'
+import { runIdleEvent, type RunActorRef } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
 import {
   questions,
   runClaimWaits,
   runConversations,
+  runEvents,
   runEventWaits,
   runJournalClocks,
   runs,
@@ -12,14 +13,17 @@ import {
   workUnits
 } from '@kitman/db'
 import { gatherBeforeCommit, type Gathering } from '@kitman/db/pg'
-import { and, eq, exists, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
+import { and, eq, exists, gt, inArray, isNotNull, isNull, like, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import { Notifications } from '@kitman/tasks/application'
 import { storeEventIn } from './event.service'
 import { intakeIn } from './program-events'
-import type { Transaction } from './program-journal'
+import { ApplicationError, ApplicationNotFoundError, refuseClosed } from './errors'
+import { insertOrchestration, type Transaction } from './program-journal'
+import { programDigest } from './program-run/admission'
+import { recordControlEvent } from './run-pause'
 import { runEvent, runSubjectsIn } from './run-events'
 
 const child = alias(runs, 'awaited_child')
@@ -191,4 +195,94 @@ const idleChecks: Gathering<Ended> = {
 export const occupationEnded = (tx: Transaction, runId: string, until: Date) =>
   Effect.flatMap(Effect.serviceOption(Notifications), notifications =>
     gatherBeforeCommit(idleChecks, { tx, runId, until, notifications })
+  )
+
+/** Offers an idle Run's program afresh, replacing an orchestration Work Unit whose lease was released or ran out. */
+export const recoverIn = (tx: Transaction, runId: string, reason: string, actor: RunActorRef) =>
+  Effect.gen(function* () {
+    const [run] = yield* tx.select().from(runs).where(eq(runs.id, runId)).for('no key update').limit(1)
+
+    if (run === undefined) return yield* new ApplicationNotFoundError('Run not found')
+
+    if (programDigest(run) === null)
+      return yield* new ApplicationError('not_a_program_run', 'Only a program Run can be recovered')
+    yield* refuseClosed(run)
+
+    if (run.status !== 'running')
+      return yield* new ApplicationError(
+        'run_not_recoverable',
+        `A ${run.status} Run is not idle; resume it to retry its unfinished Steps`
+      )
+
+    if (run.pausedAt !== null)
+      return yield* new ApplicationError('run_not_recoverable', 'A paused Run is not idle; resume it instead')
+
+    const now = yield* currentDate
+
+    if (run.idleReportedAt === null || (yield* occupiedIn(tx, runId, now))) return { outcome: 'not_idle' as const, run }
+
+    yield* tx
+      .update(workUnits)
+      .set({ status: 'canceled', settledAt: now, updatedAt: now })
+      .where(
+        and(eq(workUnits.runId, runId), sql`${workUnits.kind} = 'orchestration'`, sql`${workUnits.status} = 'active'`)
+      )
+    yield* insertOrchestration(tx, run, now)
+
+    const [recovered] = yield* tx
+      .update(runs)
+      .set({ idleReportedAt: null, resumeRequested: false, updatedAt: now })
+      .where(eq(runs.id, runId))
+      .returning()
+
+    yield* recordControlEvent(tx, run, 'run.recovered', actor, now, reason)
+    yield* tx.execute(
+      sql`SELECT pg_notify('kitman_work_signal_fanout', json_build_object('workspaceId', ${run.workspaceId}::text)::text)`
+    )
+
+    return { outcome: 'recovered' as const, run: recovered ?? run }
+  })
+
+/** Whether `recoverIn` would find the Run idle now: running, unpaused, open, reported idle and occupied by nothing. */
+export const idleNowIn = (tx: Transaction, runId: string) =>
+  Effect.gen(function* () {
+    const [run] = yield* tx
+      .select({
+        status: runs.status,
+        pausedAt: runs.pausedAt,
+        idleReportedAt: runs.idleReportedAt,
+        latestClosureJson: runs.latestClosureJson
+      })
+      .from(runs)
+      .where(eq(runs.id, runId))
+      .for('no key update')
+      .limit(1)
+
+    if (
+      run === undefined ||
+      run.status !== 'running' ||
+      run.pausedAt !== null ||
+      run.latestClosureJson !== null ||
+      run.idleReportedAt === null
+    )
+      return false
+
+    return !(yield* occupiedIn(tx, runId, yield* currentDate))
+  })
+
+/** The Runs the Run's record says recovered it with `reason`, as `recoverIn` records them. */
+export const runsThatRecoveredIn = (tx: Pick<Transaction, 'select'>, runId: string, reason: string) =>
+  Effect.map(
+    tx
+      .select({ actorId: sql<string>`${runEvents.actorJson} ->> 'actorId'` })
+      .from(runEvents)
+      .where(
+        and(
+          eq(runEvents.streamId, runId),
+          eq(runEvents.type, 'run.recovered'),
+          sql`${runEvents.dataJson} -> 'value' ->> 'reason' = ${reason}`,
+          like(sql`${runEvents.actorJson} ->> 'actorId'`, 'run:%')
+        )
+      ),
+    rows => rows.map(row => row.actorId.slice('run:'.length))
   )

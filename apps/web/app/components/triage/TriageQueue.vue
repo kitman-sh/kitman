@@ -214,10 +214,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           />
           <UEmpty
             v-if="items.length === 0"
-            icon="i-lucide-inbox"
             :title="showSnoozed ? 'Nothing waiting or snoozed' : 'Triage is clear'"
             description="Tasks from Events, other Teams and Runs nobody launched land here first, to be accepted, declined or snoozed."
-          />
+          >
+            <template #leading><CommonKitman class="kitman-empty-dog dream-breath" asleep /></template>
+          </UEmpty>
           <section v-else aria-labelledby="triage-waiting">
             <h2 id="triage-waiting" class="kitman-task-group">
               <UIcon name="i-lucide-funnel" class="size-4 text-muted" aria-hidden="true" />

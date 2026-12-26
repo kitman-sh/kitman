@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "ae6ce5e8-6d27-4b39-a171-90648f3a2eb9",
+  "prevIds": [
+    "2671f95e-a9e7-4a39-bfab-76d2a6964558"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "questions",
+        "pm_rated_mine"
+      ],
+      "writes": [
+        "s|col|public.questions.pm_rated_mine",
+        "n|col|public.questions.pm_rated_mine",
+        "e|col|public.questions.pm_rated_mine"
+      ],
+      "reads": [
+        "n|tbl|public.questions",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "questions",
+        "name": "pm_rated_mine",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

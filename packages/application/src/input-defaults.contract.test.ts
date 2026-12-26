@@ -3,7 +3,17 @@ import { canonicalSha256, createId, type TriggerIngress } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import type { JsonObject } from '@kitman/core/runtime-type'
-import { members, organizations, missions as projects, runs, tasks, teams, users } from '@kitman/db'
+import {
+  loopInputDefaults,
+  members,
+  missionMembers,
+  missions as projects,
+  organizations,
+  runs,
+  tasks,
+  teams,
+  users
+} from '@kitman/db'
 import { TeamReader } from '@kitman/db/team-reader'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
@@ -52,6 +62,16 @@ const privateTeam = `${id}-team-private`
 
 const privateLoop = `${id}-private-loop`
 
+const planLoop = `${id}-plan`
+
+const memberId = `${id}-member`
+
+const privateProject = `${id}-project-private`
+
+const otherWorkspaceId = `${id}-other-workspace`
+
+const otherProject = `${id}-other-project`
+
 const manifest = (prerelease: JsonObject) => ({
   id: loop,
   title: 'Release',
@@ -79,6 +99,37 @@ const manifest = (prerelease: JsonObject) => ({
     { name: 'release-due', event: 'release.due', input: { releaseScope: 'releaseScope' } }
   ]
 })
+
+const planManifest = {
+  id: planLoop,
+  title: 'Plan',
+  capabilities: [],
+  checkout: 'none',
+  input: {
+    type: 'object',
+    properties: {
+      taskId: { type: 'string' },
+      missionId: { type: 'string' },
+      approval: { type: 'string' },
+      releaseScope: { type: 'object' }
+    },
+    required: ['approval']
+  },
+  when: [
+    {
+      name: 'plan-asked',
+      event: 'plan.asked',
+      input: { taskId: 'taskId', missionId: 'missionId' },
+      values: { approval: 'kit' }
+    },
+    {
+      name: 'release-due',
+      event: 'release.due',
+      input: { releaseScope: 'releaseScope', missionId: 'missionId' },
+      optIn: true
+    }
+  ]
+}
 
 const releaseManifest = manifest({ type: 'string', pattern: '^[a-z]+$' })
 
@@ -117,6 +168,41 @@ const seed = Effect.gen(function* () {
   }
 
   yield* deploy(releaseManifest, 'v1')
+  yield* deployedLoop({
+    workspaceId,
+    digest: digestSha256(`${id}:plan`, 'hex'),
+    loopSlug: planLoop,
+    manifest: planManifest,
+    bundle: 'plan',
+    deployedForUserId: ownerId
+  })
+
+  yield* db.insert(users).values({ id: memberId, name: 'Member', email: `${memberId}@example.com` })
+  yield* db.insert(members).values({
+    id: `${memberId}-member`,
+    organizationId: workspaceId,
+    userId: memberId,
+    role: 'member',
+    createdAt: now
+  })
+  yield* db
+    .insert(projects)
+    .values({ id: privateProject, workspaceId, name: privateProject, status: 'active', visibility: 'private' })
+  yield* db.insert(missionMembers).values({ missionId: privateProject, userId: memberId })
+
+  yield* db
+    .insert(organizations)
+    .values({ id: otherWorkspaceId, name: otherWorkspaceId, slug: otherWorkspaceId, createdAt: now })
+  yield* db
+    .insert(projects)
+    .values({ id: otherProject, workspaceId: otherWorkspaceId, name: otherProject, status: 'active' })
+  yield* db.insert(loopInputDefaults).values({
+    workspaceId: otherWorkspaceId,
+    missionId: otherProject,
+    loopSlug: planLoop,
+    valuesJson: { approval: 'other' },
+    changedByUserId: ownerId
+  })
 
   yield* seedTeam(db, { workspaceId, teamId: privateTeam, key: 'IDP' })
   yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, privateTeam))
@@ -245,7 +331,7 @@ contract('Input Defaults reach the Runs of a Loop in their Workspace, Team or Pr
   const setDefault = (
     scope: Omit<InputDefaultScope, 'workspaceId'>,
     values: JsonObject,
-    options: { readonly when?: string; readonly off?: boolean } = {}
+    options: { readonly loop?: string; readonly when?: string; readonly off?: boolean } = {}
   ) =>
     run(
       Effect.flatMap(KitmanDb, db =>
@@ -463,20 +549,20 @@ contract('Input Defaults reach the Runs of a Loop in their Workspace, Team or Pr
 
   it.live("a person's start that names a Project's Release scope takes no Release Trigger from that Project", () =>
     Effect.gen(function* () {
-      const shepherd = `${id}-shepherd`
+      const conductor = `${id}-conductor`
 
       yield* run(
         deployedLoop({
           workspaceId,
-          digest: digestSha256(`${id}:shepherd`, 'hex'),
-          loopSlug: shepherd,
+          digest: digestSha256(`${id}:conductor`, 'hex'),
+          loopSlug: conductor,
           manifest: {
-            id: shepherd,
+            id: conductor,
             capabilities: [],
             checkout: 'none',
             input: { type: 'object', properties: { releaseScope: { type: 'object' } } }
           },
-          bundle: 'shepherd',
+          bundle: 'conductor',
           deployedForUserId: ownerId
         })
       )
@@ -491,7 +577,7 @@ contract('Input Defaults reach the Runs of a Loop in their Workspace, Team or Pr
           store.admit({
             workspaceId,
             teamId: teamA,
-            loop: shepherd,
+            loop: conductor,
             input: { releaseScope: { kind: 'mission', missionId: projectA, tasks: [] } },
             actor: { actorType: 'human', actorId: ownerId },
             requestedByUserId: ownerId
@@ -539,7 +625,17 @@ contract('Input Defaults reach the Runs of a Loop in their Workspace, Team or Pr
       yield* setDefault({ projectId: projectB }, { prerelease: 'rc' }, { when: 'milestone-done' })
 
       const fields = yield* run(
-        Effect.flatMap(KitmanDb, db => defaultedFields(db, { workspaceId, teamId: teamA, taskId: taskB, loop }))
+        Effect.flatMap(KitmanDb, db =>
+          defaultedFields(db, {
+            workspaceId,
+            teamId: teamA,
+            taskId: taskB,
+            loop,
+            schema: releaseManifest.input,
+            input: {},
+            requestedByUserId: ownerId
+          })
+        )
       )
 
       expect([...fields]).toEqual(['rounds'])
@@ -767,4 +863,231 @@ contract('Input Defaults reach the Runs of a Loop in their Workspace, Team or Pr
       yield* setDefault({ projectId: projectA }, {}, { when: 'project-done' })
     })
   )
+
+  describe('for a Run whose Input names a Mission', () => {
+    const setPlanDefault = (
+      scope: Omit<InputDefaultScope, 'workspaceId'>,
+      values: JsonObject,
+      options: { readonly when?: string; readonly off?: boolean } = {}
+    ) => setDefault(scope, values, { ...options, loop: planLoop })
+
+    const planned = (
+      input: JsonObject,
+      options: { readonly taskId?: string; readonly requestedByUserId?: string; readonly loop?: string } = {}
+    ) =>
+      run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.admit({
+            workspaceId,
+            teamId: teamA,
+            loop: planLoop,
+            input,
+            actor: { actorType: 'human', actorId: ownerId },
+            requestedByUserId: ownerId,
+            ...options
+          })
+        )
+      ).pipe(Effect.flatMap(admitted => runRow(admitted.id)))
+
+    const approvalFrom = (layer: string) => expect.arrayContaining([{ field: 'approval', layer }])
+
+    beforeAll(() =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          yield* setPlanDefault({ projectId: projectA }, { approval: 'mission-a' })
+          yield* setPlanDefault({ projectId: projectB }, { approval: 'mission-b' })
+          yield* setPlanDefault({ projectId: privateProject }, { approval: 'private' })
+        })
+      )
+    )
+
+    it.live("a Run with no Task takes the named Mission's default, recorded with the Mission layer", () =>
+      Effect.gen(function* () {
+        const started = yield* planned({ missionId: projectA })
+
+        expect(started?.input).toEqual({ missionId: projectA, approval: 'mission-a' })
+        expect(started?.sources).toHaveLength(2)
+        expect(started?.sources).toEqual(
+          expect.arrayContaining([
+            { field: 'missionId', layer: 'run' },
+            { field: 'approval', layer: 'mission' }
+          ])
+        )
+      })
+    )
+
+    it.live("the named Mission's default wins over the one of the Task's Mission", () =>
+      Effect.gen(function* () {
+        const started = yield* planned({ missionId: projectB }, { taskId: taskA })
+
+        expect(started?.input).toMatchObject({ approval: 'mission-b' })
+        expect(started?.sources).toEqual(approvalFrom('mission'))
+        expect((yield* planned({}, { taskId: taskA }))?.input).toMatchObject({ approval: 'mission-a' })
+      })
+    )
+
+    it.live('a Mission of another Workspace gives no default, like one that does not exist', () =>
+      Effect.gen(function* () {
+        const missing = `${id}-no-project`
+        const unknown = yield* planned({ missionId: missing }, { taskId: taskA })
+        const other = yield* planned({ missionId: otherProject }, { taskId: taskA })
+
+        expect(unknown?.input).toEqual({ missionId: missing })
+        expect(other?.input).toEqual({ missionId: otherProject })
+        expect(other?.sources).toEqual(unknown?.sources)
+      })
+    )
+
+    it.live('a private Mission gives its default to a member alone, and looks missing to anyone else', () =>
+      Effect.gen(function* () {
+        const missing = `${id}-no-project`
+        const unknown = yield* planned({ missionId: missing })
+        const outsider = yield* planned({ missionId: privateProject })
+
+        expect(outsider?.input).toEqual({ missionId: privateProject })
+        expect(outsider?.sources).toEqual(unknown?.sources)
+
+        const member = yield* planned({ missionId: privateProject }, { requestedByUserId: memberId })
+
+        expect(member?.input).toMatchObject({ approval: 'private' })
+      })
+    )
+
+    it.live("a required field counts as given by the named Mission's default only for a requester who sees it", () =>
+      Effect.gen(function* () {
+        const fields = (missionId: string, requestedByUserId: string) =>
+          run(
+            Effect.flatMap(KitmanDb, db =>
+              defaultedFields(db, {
+                workspaceId,
+                teamId: teamA,
+                loop: planLoop,
+                schema: planManifest.input,
+                input: { missionId },
+                requestedByUserId
+              })
+            )
+          )
+
+        expect([...(yield* fields(projectA, ownerId))]).toEqual(['approval'])
+        expect([...(yield* fields(privateProject, memberId))]).toEqual(['approval'])
+        expect([...(yield* fields(privateProject, ownerId))]).toEqual([])
+      })
+    )
+
+    it.live("a Child Run called with `missionId` takes that Mission's default for a field its parent left out", () =>
+      Effect.gen(function* () {
+        const parent = yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.admit({
+              workspaceId,
+              teamId: teamA,
+              taskId: taskA,
+              loop,
+              input: { taskId: taskA },
+              actor: { actorType: 'human', actorId: ownerId },
+              requestedByUserId: ownerId
+            })
+          )
+        )
+
+        const child = (input: JsonObject, deferredName: string) =>
+          run(
+            Effect.flatMap(KitmanDb, db =>
+              db.transaction(tx =>
+                admitIn(tx, {
+                  workspaceId,
+                  teamId: teamA,
+                  taskId: taskA,
+                  loop: planLoop,
+                  input,
+                  actor: { actorType: 'agent', actorId: parent.id },
+                  requestedByUserId: ownerId,
+                  parent: { runId: parent.id, deferredName, granted: [], byId: true }
+                })
+              )
+            )
+          ).pipe(Effect.flatMap(admitted => runRow(admitted.id)))
+
+        const left = yield* child({ missionId: projectB }, 'call/left')
+
+        expect(left?.input).toEqual({ missionId: projectB, approval: 'mission-b' })
+        expect(left?.sources).toEqual(approvalFrom('mission'))
+        expect((yield* child({ missionId: projectB, approval: 'parent' }, 'call/given'))?.input).toMatchObject({
+          approval: 'parent'
+        })
+      })
+    )
+
+    it.live("a Loop that does not declare `missionId` still takes its Task's Mission's default", () =>
+      Effect.gen(function* () {
+        yield* setDefault({ projectId: projectA }, { prerelease: 'a' })
+        yield* setDefault({ projectId: projectB }, { prerelease: 'b' })
+
+        const started = yield* planned({ taskId: taskA, missionId: projectB }, { taskId: taskA, loop })
+
+        expect(started?.input).toMatchObject({ prerelease: 'a' })
+        expect(started?.sources).toEqual(expect.arrayContaining([{ field: 'prerelease', layer: 'mission' }]))
+
+        yield* setDefault({ projectId: projectA }, {})
+        yield* setDefault({ projectId: projectB }, {})
+      })
+    )
+
+    it.live('a `missionId` that comes from an Input Default does not choose the Mission', () =>
+      Effect.gen(function* () {
+        yield* setPlanDefault({ teamId: teamA }, { missionId: projectB })
+
+        expect((yield* planned({}, { taskId: taskA }))?.input).toEqual({ missionId: projectB, approval: 'mission-a' })
+        expect((yield* planned({}))?.input).toEqual({ missionId: projectB })
+
+        yield* setPlanDefault({ teamId: teamA }, {})
+      })
+    )
+
+    it.live('a When Clause the named Mission turned off starts nothing, whatever the Mission of the Task sets', () =>
+      Effect.gen(function* () {
+        yield* setPlanDefault({ projectId: projectB }, {}, { when: 'plan-asked', off: true })
+
+        expect(yield* ingest('plan.asked', teamA, taskA, { missionId: projectB })).toEqual([
+          { loop: planLoop, rejection: 'When Clause plan-asked is off for its Mission' }
+        ])
+        expect(yield* ingest('plan.asked', teamA, taskB, { missionId: projectA })).toEqual([
+          { loop: planLoop, runId: expect.any(String) }
+        ])
+
+        yield* setPlanDefault({ projectId: projectB }, {}, { when: 'plan-asked' })
+      })
+    )
+
+    it.live('a `release.due` Event takes the Mission its Release scope ships, not the `missionId` it binds', () =>
+      Effect.gen(function* () {
+        const switchReleaseDue = (on: boolean) =>
+          run(
+            Effect.flatMap(KitmanDb, db =>
+              db.transaction(tx =>
+                setTeamWhenClause(tx, {
+                  workspaceId,
+                  teamId: teamA,
+                  loop: planLoop,
+                  event: 'release.due',
+                  on,
+                  userId: ownerId
+                })
+              )
+            )
+          )
+
+        yield* switchReleaseDue(true)
+        const starts = yield* ingest('release.due', teamA, projectA, { missionId: projectB })
+        yield* switchReleaseDue(false)
+
+        const started = starts.find(start => start.loop === planLoop)
+
+        if (started === undefined || !('runId' in started)) return yield* Effect.die('Plan did not start')
+
+        expect((yield* runRow(started.runId))?.input).toMatchObject({ missionId: projectB, approval: 'mission-a' })
+      })
+    )
+  })
 })

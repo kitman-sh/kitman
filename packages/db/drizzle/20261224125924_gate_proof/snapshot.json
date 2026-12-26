@@ -1,0 +1,115 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "72e1f8d3-b482-4aec-851b-a391b176c4dc",
+  "prevIds": [
+    "559bf2a2-cfc6-4f99-8ef5-5aa5144ededd"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_verifications",
+        "target_head"
+      ],
+      "writes": [
+        "s|col|public.run_verifications.target_head",
+        "n|col|public.run_verifications.target_head",
+        "e|col|public.run_verifications.target_head"
+      ],
+      "reads": [
+        "n|tbl|public.run_verifications",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_verifications",
+        "proof_json"
+      ],
+      "writes": [
+        "s|col|public.run_verifications.proof_json",
+        "n|col|public.run_verifications.proof_json",
+        "e|col|public.run_verifications.proof_json"
+      ],
+      "reads": [
+        "n|tbl|public.run_verifications",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "verification_evidence",
+        "target_head"
+      ],
+      "writes": [
+        "s|col|public.verification_evidence.target_head",
+        "n|col|public.verification_evidence.target_head",
+        "e|col|public.verification_evidence.target_head"
+      ],
+      "reads": [
+        "n|tbl|public.verification_evidence",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_verifications",
+        "name": "target_head",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_verifications",
+        "name": "proof_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "verification_evidence",
+        "name": "target_head",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

@@ -41,7 +41,7 @@ const Answer = Schema.Struct({
   changed: Schema.Boolean,
   /** The ChangeRequest's title, when it changed files. */
   title: Schema.optional(Schema.String),
-  /** Checks to run when the repository has none approved. */
+  /** Checks to run when the repository resolves none. */
   checks: Schema.optional(Schema.Array(SuggestedCheck))
 })
 
@@ -66,7 +66,7 @@ const prompt = (words: string) =>
     implementAdaptation,
     'It is an errand: a rename, a bump, regenerated fixtures, an answer to a question. Do it directly, run the tests of what you touch, and commit nothing you were not asked for.',
     'If it turns out to be a feature (several parts, design choices, or more than an hour of work), change nothing and answer too_big with why: a Build will do it with a full review. If something stops you, answer blocked with what.',
-    'Answer with a summary for the person who asked, whether you changed files, a ChangeRequest title if you did, and checks to run if the repository has none approved.'
+    'Answer with a summary for the person who asked, whether you changed files, a ChangeRequest title if you did, and checks to run if the repository declares none, in a kitman.config.ts or as conventional tasks.'
   ].join('\n\n')
 
 export class Done extends Schema.TaggedClass<Done>()('Done', {

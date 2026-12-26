@@ -11,6 +11,7 @@ import {
 } from '@kitman/core'
 import { storableText } from '@kitman/core/json'
 import { awaitsRetry, JournalChildFailed, journalFailure } from '@kitman/core/run-journal'
+import type { ClaimTurn } from '@kitman/core/run-queue'
 import { currentDate } from '@kitman/core/time'
 import {
   kitVersions,
@@ -39,7 +40,7 @@ import { buildEndedIn } from '../catalog-measures'
 import { deployFinishedIn, releaseFinishedIn } from '../release-events'
 import { readyAfterRunIn } from '../change-request-ready-after'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
-import { notifySettled, resolveRun } from '../notifications'
+import { notifySettled, resolveDeployApprovalWait, resolveRun } from '../notifications'
 import { resolveAskedApproval, waitedChangeRequest } from '../event-waits'
 import { declaredNetwork, runManifest } from '../loop-catalog'
 import { resolveDeferred, settleChild, type Transaction } from '../program-journal'
@@ -58,9 +59,10 @@ import {
   heartbeatLease,
   leaseWorkUnit,
   maxProgramCrashes,
-  replicaHasRoom,
+  heldOrOffered,
   noLease,
   releaseLease,
+  releaseUnstartedLease,
   requireLease,
   requireRunLease,
   lockParent,
@@ -76,11 +78,14 @@ import {
 import { readJournal } from './journal'
 import { cancelOpenQuestionsIn } from './questions'
 import { queuedWork } from './queue'
-import { lockExpiredAgentSteps, retryIfAbandoned } from './agent-steps'
+import { lockExpiredAgentSteps, releaseUnstartedStep, retryIfAbandoned } from './agent-steps'
 import { expireVerificationLease, lockExpiredVerifications } from './verifications'
 
 /** A claimed orchestration Work Unit; `kitLoop` names the Run's Loop, whose bundle the Runner spawns. */
-export type ClaimedOrchestration = Omit<OrchestrationWorkUnit, 'program'> & { readonly kitLoop: string }
+export type ClaimedOrchestration = Omit<OrchestrationWorkUnit, 'program' | 'blockedHosts'> & {
+  readonly kitLoop: string
+  readonly workspaceId: string
+}
 
 export interface LifecycleStore {
   readonly claimOrchestration: (input: {
@@ -103,6 +108,8 @@ export interface LifecycleStore {
     readonly leaseDurationSeconds?: number
     /** Takes back only a lease this claim already holds, never offered work. */
     readonly heldOnly?: boolean
+    /** The turn the claim's order was read on: it fails with `ClaimTurnPassed` once the replica is on another. */
+    readonly turn?: ClaimTurn | undefined
     readonly now?: Date
   }) => Effect.Effect<ClaimedOrchestration | undefined, Error>
   readonly workUnit: (workUnitId: string) => Effect.Effect<
@@ -136,6 +143,8 @@ export interface LifecycleStore {
     lease: ProgramLease,
     crashed?: ProgramCrash
   ) => Effect.Effect<{ readonly exhausted: boolean; readonly failureSummary?: string }, Error>
+  /** Gives back work of any kind that never started under the lease: it is offered again as if never claimed. */
+  readonly releaseUnstarted: (lease: ProgramLease, kind: WorkUnitKind) => Effect.Effect<void, Error>
   /**
    * Offers again the work whose Runner stopped renewing its lease: an agent Step is retried as a new attempt, a
    * verification's attempt is counted, and an orchestration lease is cleared. Each write wakes the replicas.
@@ -442,22 +451,26 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
 
             return yield* db.transaction(tx =>
               Effect.gen(function* () {
-                const [held] = yield* tx.select().from(workUnits).where(heldWhere).limit(1)
-
-                const [offered] =
-                  held === undefined &&
-                  input.heldOnly !== true &&
-                  (yield* replicaHasRoom(tx, input.runnerReplicaId, now))
-                    ? yield* tx
+                const { held, offered } = yield* heldOrOffered(tx, { ...input, pool: 'io' }, now, {
+                  held: Effect.suspend(() =>
+                    Effect.map(tx.select().from(workUnits).where(heldWhere).limit(1), ([unit]) => unit)
+                  ),
+                  offered: turn =>
+                    Effect.map(
+                      tx
                         .select()
                         .from(workUnits)
                         .where(offeredWhere(tx))
-                        .orderBy(...claimOrderBy(now))
+                        .orderBy(...claimOrderBy(now, turn))
                         .for('update', { skipLocked: true })
-                        .limit(1)
-                    : [undefined]
+                        .limit(1),
+                      ([unit]) => unit
+                    )
+                })
 
-                const unit = held ?? (offered === undefined ? undefined : yield* leaseWorkUnit(tx, offered, input, now))
+                const unit =
+                  held ??
+                  (offered === undefined ? undefined : yield* leaseWorkUnit(tx, offered, { ...input, pool: 'io' }, now))
 
                 if (unit === undefined) return undefined
 
@@ -489,6 +502,7 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
                   runId: unit.runId,
                   loopDigest: digest,
                   kitLoop: run.loopId,
+                  workspaceId: run.workspaceId,
                   input: run.inputJson,
                   ...(run.contextJson === null ? undefined : { context: run.contextJson }),
                   granted: run.grantedCapabilities ?? [],
@@ -541,6 +555,16 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
         if (released.refused !== undefined) return { exhausted: true, failureSummary: released.refused }
 
         return { exhausted: true, failureSummary: yield* crashSummary(released.runId, crashed) }
+      }),
+    releaseUnstarted: (lease, kind) =>
+      Effect.gen(function* () {
+        const { runId } = yield* db.transaction(tx =>
+          kind === 'agent_step' ? releaseUnstartedStep(tx, lease) : releaseUnstartedLease(tx, lease, kind)
+        )
+
+        // Its own transaction, after the Work Unit's, as in `release`.
+        if (kind === 'orchestration')
+          yield* db.transaction(tx => Effect.flatMap(currentDate, now => occupationEnded(tx, runId, now))).pipe(noticed)
       }),
     waiting: runId => Effect.map(waitingOf([runId]), waiting => waiting.get(runId) ?? []),
     waitingOf,
@@ -646,7 +670,7 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
  * settling Step or verification holds its row and then takes its Run, so taking them the other way round deadlocked a
  * stop that met a finishing Step. A Child Run's parent comes first.
  */
-const lockRunAfterItsSteps = (tx: Transaction, runId: string) =>
+export const lockRunAfterItsSteps = (tx: Transaction, runId: string) =>
   Effect.gen(function* () {
     const [child] = yield* tx.select({ parentRunId: runs.parentRunId }).from(runs).where(eq(runs.id, runId)).limit(1)
     yield* lockParent(tx, child?.parentRunId ?? null)
@@ -790,7 +814,8 @@ const stopLaunchesIn = (
 
     const { run } = yield* requireRunLease(tx, lease)
     const now = yield* currentDate
-    const canceled = [...attempts, ...verifications].map(row => row.id)
+    const verificationIds = verifications.map(row => row.id)
+    const canceled = [...attempts.map(row => row.id), ...verificationIds]
 
     if (attempts.length > 0)
       yield* tx
@@ -807,12 +832,7 @@ const stopLaunchesIn = (
       yield* tx
         .update(runVerifications)
         .set({ status: 'canceled', failureSummary: reason, completedAt: now, updatedAt: now })
-        .where(
-          inArray(
-            runVerifications.id,
-            verifications.map(row => row.id)
-          )
-        )
+        .where(inArray(runVerifications.id, verificationIds))
 
     yield* Effect.forEach(attempts, attempt => failPendingSteers(tx, attempt.id), { discard: true })
 
@@ -847,15 +867,14 @@ const stopLaunchesIn = (
         and(
           eq(questions.runId, run.id),
           eq(questions.status, 'open'),
-          attempts.length === 0
-            ? inArray(questions.deferredName, deferredNames)
-            : or(
-                inArray(questions.deferredName, deferredNames),
-                inArray(
-                  questions.stepAttemptId,
-                  attempts.map(row => row.id)
-                )
-              )
+          or(
+            inArray(questions.deferredName, deferredNames),
+            inArray(
+              questions.stepAttemptId,
+              attempts.map(row => row.id)
+            ),
+            inArray(questions.approvesDeployId, verificationIds)
+          )
         )
       )
       .returning({ waitId: questions.waitId })
@@ -863,6 +882,7 @@ const stopLaunchesIn = (
     yield* Effect.forEach(withdrawn, question => resolveRun(run.id, ['question_waiting'], question.waitId), {
       discard: true
     })
+    yield* Effect.forEach(verificationIds, resolveDeployApprovalWait, { discard: true })
     yield* dropClaimWaitsIn(tx, run, deferredNames)
     yield* tx
       .delete(runConversations)

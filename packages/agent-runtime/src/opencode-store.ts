@@ -1,6 +1,7 @@
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
+import { AttemptTokens } from '@kitman/core/tokens'
 import * as Clock from 'effect/Clock'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
@@ -289,6 +290,10 @@ const lastModelOf = (db: DatabaseSync, v2: boolean, sessionId: string) => {
   return RuntimeType.isString(row?.model) ? row.model : null
 }
 
+/** The session bound first and, at any depth, its subagents' sessions, which name their parent. */
+const sessionTree =
+  'with recursive sessions(id) as (select ? union select session_v2.id from session_v2 join sessions on session_v2.parent_id = sessions.id)'
+
 /**
  * Changes with every write to the session or its subagents' sessions, including those that give the Transcript nothing
  * yet: a subagent's tool writes nothing to its parent until it returns.
@@ -297,11 +302,50 @@ const extentOf = (db: DatabaseSync, sessionId: string) =>
   Number(
     db
       .prepare(
-        `with recursive sessions(id) as (select ? union select session_v2.id from session_v2 join sessions on session_v2.parent_id = sessions.id)
-         select coalesce(max(time_updated), 0) as extent from session_message where session_id in sessions`
+        `${sessionTree} select coalesce(max(time_updated), 0) as extent from session_message where session_id in sessions`
       )
       .get(sessionId)?.extent
   )
+
+/**
+ * What the messages the session and its subagents' sessions began from `since` on say their model calls spent. A
+ * compaction is a call of its own, which no assistant message counts. A count that is no whole number, or takes its
+ * total past what Kitman stores, is left out. OpenCode writes zeros for a call whose usage it never got, so nothing but
+ * zeros is `none`.
+ */
+const tokensOf = (db: DatabaseSync, since: number, sessionId: string): AttemptTokens => {
+  const rows = db
+    .prepare(
+      `${sessionTree} select ${unlessLong("json_extract(data, '$.tokens')")} as tokens from session_message where session_id in sessions and time_created >= ? and ((type = 'assistant' and json_extract(data, '$.time.completed') is not null) or (type = 'compaction' and json_extract(data, '$.status') = 'completed'))`
+    )
+    .iterate(sessionId, since)
+
+  const total = { input: 0, output: 0, cached: 0 }
+
+  const add = (kind: keyof typeof total, count: JsonValue | undefined) => {
+    if (
+      RuntimeType.isNumber(count) &&
+      count > 0 &&
+      Number.isInteger(count) &&
+      Number.isSafeInteger(total[kind] + count)
+    )
+      total[kind] += count
+  }
+
+  for (const row of rows) {
+    const tokens = RuntimeType.isString(row.tokens) ? decoded(row.tokens) : undefined
+
+    if (!RuntimeType.isJsonObject(tokens)) continue
+    const cache = RuntimeType.isJsonObject(tokens.cache) ? tokens.cache : {}
+    add('input', tokens.input)
+    add('input', cache.write)
+    add('output', tokens.output)
+    add('output', tokens.reasoning)
+    add('cached', cache.read)
+  }
+
+  return total.input + total.output + total.cached === 0 ? 'none' : total
+}
 
 type Reading<Input, Output> = {
   readonly output: Schema.Codec<Output, unknown>
@@ -350,6 +394,9 @@ const readings = {
   lastModel: reading(Schema.NullOr(Schema.String), (db, { v2 }: { readonly v2: boolean }, sessionId) =>
     lastModelOf(db, v2, sessionId)
   ),
+  tokens: reading(AttemptTokens, (db, { since }: { readonly since: number }, sessionId) =>
+    tokensOf(db, since, sessionId)
+  ),
   extent: reading(Schema.Finite, (db, _input: Record<string, never>, sessionId) => extentOf(db, sessionId))
 }
 
@@ -371,6 +418,7 @@ const FrameSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('extent'), extent: Schema.Finite }),
   Schema.Struct({ kind: Schema.Literal('error'), error: Parsed }),
   Schema.Struct({ kind: Schema.Literal('model'), model: Schema.NullOr(Schema.String) }),
+  Schema.Struct({ kind: Schema.Literal('tokens'), tokens: AttemptTokens }),
   Schema.Struct({ kind: Schema.Literal('unsaid'), reason: Schema.String }),
   Schema.Struct({ kind: Schema.Literal('messages'), messages: Schema.Array(OpencodeV2MessageSchema) }),
   Schema.Struct({ kind: Schema.Literal('open'), parts: Schema.Array(PartSchema) }),
@@ -382,16 +430,24 @@ export type OpencodeFrame = typeof FrameSchema.Type
 // SAFETY: every frame decodes from JSON, which is all `lookAtOpencode` hands it.
 const decodedFrame = Schema.decodeEffect(FrameSchema as Schema.Codec<OpencodeFrame, unknown>)
 
-export type OpencodeLook = {
-  /** Finds the session as `newestSession` does; otherwise the store's session is of `kind`. */
+/** Finds the session as `newestSession` does; otherwise the store's session is of `kind`. */
+export type OpencodeSought = {
   readonly find?: { readonly worktree: string; readonly startedAt: number }
   readonly kind?: typeof SessionKindSchema.Type
+}
+
+/** Asks for only what the session's messages from then on spent. */
+type OpencodeTokensLook = { readonly tokensSince: number }
+
+type OpencodeTranscriptLook = {
   readonly closedTo: number
   /** The extent at which what the last message said was read. */
   readonly saidAt: number | null
   readonly open: readonly string[]
   readonly recordedTo: number
 }
+
+export type OpencodeLook = OpencodeSought & (OpencodeTokensLook | OpencodeTranscriptLook)
 
 /** A failed query for the last message spares the transcript read with it, and the other query. */
 const unlessFailed = (frame: () => OpencodeFrame): OpencodeFrame => {
@@ -418,6 +474,12 @@ function* framesOf(db: DatabaseSync, look: OpencodeLook, sessionId: string): Gen
 
   if (session === undefined) return
   const { id } = session
+
+  if ('tokensSince' in look) {
+    yield { kind: 'tokens', tokens: session.kind === 'opencode_v2' ? tokensOf(db, look.tokensSince, id) : 'none' }
+
+    return
+  }
 
   if (session.kind === 'opencode_v2') {
     const extent = extentOf(db, id)

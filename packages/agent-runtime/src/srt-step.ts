@@ -38,12 +38,25 @@ export const secretFilter =
     return Promise.resolve({ action: 'deny', status: 403, mark: 'secret-refused', reason: decision.reason })
   }
 
-/** srt's config for Kitman's srt settings, parsed as srt's CLI parses a settings file, with the secret filter. */
-export const stepSandboxConfig = (settings: SrtSettings, registryFile: string) => {
+/**
+ * srt's config for Kitman's srt settings, parsed as srt's CLI parses a settings file, with the secret filter. TLS to
+ * `unopenedHosts` passes through as the sandbox sent it, still only where the settings' allowlist lets it.
+ */
+export const stepSandboxConfig = (
+  settings: SrtSettings,
+  registryFile: string,
+  unopenedHosts: readonly string[] = []
+) => {
   const parsed = SandboxRuntimeConfigSchema.safeParse({
     ...settings,
-    // A tunnel the filter cannot see into would carry a reference past it unrefused and unrecorded.
-    network: { ...settings.network, tlsTerminate: {}, refuseOpaqueTunnels: true }
+    network: {
+      ...settings.network,
+      ...(unopenedHosts.length === 0
+        ? // A tunnel the filter cannot see into would carry a reference past it unrefused and unrecorded.
+          { tlsTerminate: {}, refuseOpaqueTunnels: true }
+        : // srt refuses every opaque tunnel or none; one that carries a reference past the filter carries no value.
+          { tlsTerminate: { excludeDomains: [...unopenedHosts] }, refuseOpaqueTunnels: false })
+    }
   })
 
   return parsed.success
@@ -83,19 +96,22 @@ const argument = (args: readonly string[], flag: string) => {
 }
 
 /**
- * `srt-step --settings <file> --secrets <registry> -- <command>`: srt around `command`, with TLS terminated in this
- * process, outside the sandbox, so `secretFilter` swaps the Step's references for their values on the way out.
+ * `srt-step --settings <file> --secrets <registry> [--unopened <host>,...] -- <command>`: srt around `command`, with TLS
+ * terminated in this process, outside the sandbox, so `secretFilter` swaps the Step's references for their values on the
+ * way out. TLS to the `--unopened` hosts is not terminated.
  */
 // oxlint-disable-next-line effecttsgo/async-function -- as above
 export const runSrtStep = async (args: readonly string[]) => {
   const separator = args.indexOf('--')
-  const settingsFile = argument(args, '--settings')
-  const registryFile = argument(args, '--secrets')
+  const options = separator === -1 ? args : args.slice(0, separator)
+  const settingsFile = argument(options, '--settings')
+  const registryFile = argument(options, '--secrets')
+  const unopenedHosts = argument(options, '--unopened')?.split(',') ?? []
   const command = separator === -1 ? [] : args.slice(separator + 1)
 
   if (settingsFile === undefined || registryFile === undefined || command.length === 0) {
     // oxlint-disable-next-line effecttsgo/global-console -- as above
-    console.error('Usage: srt-step --settings <file> --secrets <registry> -- <command>')
+    console.error('Usage: srt-step --settings <file> --secrets <registry> [--unopened <host>,...] -- <command>')
     process.exit(2)
   }
 
@@ -105,7 +121,8 @@ export const runSrtStep = async (args: readonly string[]) => {
 
   const { SandboxManager } = await import('@anthropic-ai/sandbox-runtime')
   // SAFETY: the Runner wrote this file from srtSettings, and stepSandboxConfig parses it with srt's own schema.
-  const config = stepSandboxConfig(JSON.parse(readFileSync(settingsFile, 'utf8')) as SrtSettings, registryFile)
+  const settings = JSON.parse(readFileSync(settingsFile, 'utf8')) as SrtSettings
+  const config = stepSandboxConfig(settings, registryFile, unopenedHosts)
 
   if (!config.success) {
     // oxlint-disable-next-line effecttsgo/global-console -- as above

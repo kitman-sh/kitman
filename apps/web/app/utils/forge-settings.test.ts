@@ -1,6 +1,6 @@
 import type { ForgeConnection } from '@kitman/core'
 import { describe, expect, test } from 'vitest'
-import { forgeSettingsRows, forgeTokenErrors } from './forge-settings'
+import { forgeAddressFor, forgeSettingsRows, forgeTokenErrors, forgeTokenPage } from './forge-settings'
 
 const gitlabCom: ForgeConnection = {
   id: 'fc-1',
@@ -59,10 +59,10 @@ describe('the Forges settings rows', () => {
       detail: 'acme · webhooks healthy',
       status: { label: 'Connected', color: 'success' }
     })
-    expect(rows.map(row => row.title)).toEqual(['GitLab.com', 'GitHub', 'Another forge'])
+    expect(rows.map(row => row.title)).toEqual(['GitLab.com', 'GitHub', 'With an access token'])
     expect(rows[1]).toMatchObject({ detail: "One click with Kitman's GitHub App", action: 'github' })
     expect(rows[2]).toMatchObject({
-      detail: 'Forgejo, Gitea, Bitbucket, Azure DevOps, Gitee. Connect with an address and an access token.',
+      detail: 'GitHub, GitLab, Forgejo, Gitea, Bitbucket, Azure DevOps or Gitee, on their own site or your server.',
       action: 'token'
     })
   })
@@ -122,6 +122,13 @@ describe('the Forges settings rows', () => {
       const [row] = forgeSettingsRows([{ ...unverifiedCodeberg, bindingWebhooks: 'missing' }], none)
 
       expect(row?.webhookWarning?.fix).toBe('see-repositories')
+      expect(row?.webhookWarning?.message).toContain('Tasks will not move on its events')
+    })
+
+    test('says GitLab without webhooks, as from localhost, is asked every 15 minutes instead', () => {
+      const [row] = forgeSettingsRows([{ ...gitlabCom, webhookActive: false, bindingWebhooks: 'missing' }], none)
+
+      expect(row?.webhookWarning?.message).toContain('looks at their open ChangeRequests every 15 minutes')
     })
 
     test('waits for the listing to say, and never shows on a verified, disconnected, webhook-less or GitHub connection', () => {
@@ -136,7 +143,7 @@ describe('the Forges settings rows', () => {
 
       expect(enterprise?.webhookWarning).toBeUndefined()
       expect(enterprise?.note).toBe(
-        "Kitman makes webhooks only through its GitHub App, so Task automation from this server's events is unavailable."
+        'Kitman makes webhooks only through a GitHub App. Here it looks at open ChangeRequests every 15 minutes, so their Tasks move a little later, and no Loop starts on an event from GitHub.'
       )
     })
   })
@@ -145,7 +152,7 @@ describe('the Forges settings rows', () => {
     const rows = forgeSettingsRows([{ ...gitlabCom, status: 'degraded' }], { github: false, gitlab: true })
 
     expect(rows[0]?.status).toEqual({ label: 'Needs attention', color: 'warning' })
-    expect(rows.map(row => row.title)).toEqual(['GitLab.com', 'Another forge'])
+    expect(rows.map(row => row.title)).toEqual(['GitLab.com', 'With an access token'])
   })
 })
 
@@ -154,6 +161,23 @@ describe('the access-token form', () => {
 
   test('accepts a provider, an https address and a token', () => {
     expect(forgeTokenErrors(valid)).toEqual({})
+  })
+
+  test("fills in GitHub's or GitLab's own address, and leaves one the person typed", () => {
+    expect(forgeAddressFor('github', '')).toBe('https://github.com')
+    expect(forgeAddressFor('gitlab', 'https://github.com')).toBe('https://gitlab.com')
+    expect(forgeAddressFor('forgejo', 'https://gitlab.com')).toBe('')
+    expect(forgeAddressFor('github', 'https://github.example.com')).toBe('https://github.example.com')
+  })
+
+  test("leads to GitHub's and GitLab's page for a new token", () => {
+    expect(forgeTokenPage('github', 'https://github.com')).toEqual({
+      label: 'Create the token on GitHub',
+      url: 'https://github.com/settings/tokens/new?description=Kitman&scopes=repo%2Cworkflow'
+    })
+    expect(forgeTokenPage('gitlab', 'https://gitlab.example.com')?.url).toContain('https://gitlab.example.com/-/')
+    expect(forgeTokenPage('gitlab', 'gitlab')).toBeUndefined()
+    expect(forgeTokenPage('forgejo', 'https://codeberg.org')).toBeUndefined()
   })
 
   test('names what is missing, field by field', () => {

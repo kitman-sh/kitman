@@ -4,7 +4,7 @@ import type { TeamTask } from '@kitman-sh/sdk/effect'
 import * as Exit from 'effect/Exit'
 import { failureCode, failureMessage } from '~/utils/kitman-atoms'
 import { previewTaskRunAtom, startTaskRunAtom } from '~/utils/task-atoms'
-import { launchNext, taskLaunch, type LaunchFilled } from '~/utils/task-runs'
+import { launchNext, startedNotice, taskLaunch, type LaunchFilled } from '~/utils/task-runs'
 
 /** Without `loop`, the Run starts the Task Type's default Loop. */
 export type TaskLaunchAsk = { readonly task: TeamTask; readonly loop?: string; readonly preview: RunStartPreview }
@@ -63,10 +63,20 @@ export function useTaskRunStart(workspaceId: () => string) {
 
     ask.value = undefined
     toast.add({
-      title: `${title} started for ${task.key}`,
+      ...startedNotice(title, task.key, exit.value),
       color: 'success',
       icon: 'i-lucide-play',
-      actions: [{ label: 'Open the Run', to: `/runs/${encodeURIComponent(exit.value.run.id)}` }]
+      actions: [
+        { label: 'Open the Run', to: `/runs/${encodeURIComponent(exit.value.run.id)}` },
+        ...(exit.value.reused === true
+          ? [
+              {
+                label: 'Start a fresh one',
+                onClick: () => void sendSaying(task, loop, title, { ...filled, fresh: true })
+              }
+            ]
+          : [])
+      ]
     })
 
     return undefined

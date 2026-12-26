@@ -8,6 +8,7 @@ import {
   inputDefaultProblems,
   InputLayerProjectValue,
   inputSourceLayerWords,
+  launchInputSchema,
   releaseDueEvent,
   ReleaseScopeProjectFields,
   resolveInputDefaults,
@@ -16,8 +17,8 @@ import {
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import { formerWhenClauseName, whenClauseName } from '@kitman/core/kit-declarations'
-import { loopInputDefaults, tasks, teams } from '@kitman/db'
-import { readableTeam, TeamReader } from '@kitman/db/team-reader'
+import { loopInputDefaults, missions, tasks, teams } from '@kitman/db'
+import { readableMission, readableTeam, TeamReader } from '@kitman/db/team-reader'
 import { and, asc, eq, isNull, or, sql } from 'drizzle-orm'
 import { Compile } from 'typebox/schema'
 import * as Effect from 'effect/Effect'
@@ -141,24 +142,56 @@ export const releaseScopeOf = (input: JsonObject) => {
 export const recordedReleaseDue = (event: { readonly eventType: string; readonly sourceKind: string } | undefined) =>
   event?.eventType === releaseDueEvent && event.sourceKind === 'domain'
 
-/** A Run's Project: its Task's, else, for a `release.due` Event Kitman recorded, the one its Release scope ships. */
-const missionOf = (
-  tx: Reader,
-  workspaceId: string,
-  taskId: string | undefined,
-  input: JsonObject,
-  event: { readonly eventType: string; readonly sourceKind: string } | undefined
-) =>
-  taskId === undefined
-    ? Effect.succeed(recordedReleaseDue(event) ? releaseScopeOf(input)?.projectId : undefined)
-    : Effect.map(
-        tx
-          .select({ projectId: tasks.missionId })
-          .from(tasks)
-          .where(and(eq(tasks.id, taskId), eq(tasks.workspaceId, workspaceId)))
-          .limit(1),
-        ([task]) => task?.projectId ?? undefined
-      )
+/** What names a Run's Mission: its own Input before any default, its Task, and the Event that started it. */
+type MissionSource = {
+  readonly workspaceId: string
+  readonly taskId?: string | undefined
+  readonly requestedByUserId: string | undefined
+  readonly event?: { readonly eventType: string; readonly sourceKind: string } | undefined
+}
+
+/** The Mission a Run's own Input names in a `missionId` its Loop declares; a `release.due` Event's Run names none. */
+const namedMission = (run: MissionSource, schema: JsonObject, own: JsonObject) =>
+  run.event?.eventType !== releaseDueEvent &&
+  'missionId' in launchInputSchema(schema).properties &&
+  RuntimeType.isString(own.missionId)
+    ? own.missionId
+    : undefined
+
+/**
+ * A Run's Project: the one its own Input names, or none when its requester may not see that one; else its Task's; else,
+ * for a `release.due` Event Kitman recorded, the one its Release scope ships.
+ */
+const missionOf = (tx: Reader, run: MissionSource, schema: JsonObject, own: JsonObject) =>
+  Effect.gen(function* () {
+    const named = namedMission(run, schema, own)
+
+    if (named !== undefined) {
+      const [mission] = yield* tx
+        .select({ id: missions.id })
+        .from(missions)
+        .where(
+          and(
+            eq(missions.id, named),
+            eq(missions.workspaceId, run.workspaceId),
+            readableMission(missions.id, { person: run.requestedByUserId })
+          )
+        )
+        .limit(1)
+
+      return mission?.id
+    }
+
+    if (run.taskId === undefined) return recordedReleaseDue(run.event) ? releaseScopeOf(own)?.projectId : undefined
+
+    const [task] = yield* tx
+      .select({ projectId: tasks.missionId })
+      .from(tasks)
+      .where(and(eq(tasks.id, run.taskId), eq(tasks.workspaceId, run.workspaceId)))
+      .limit(1)
+
+    return task?.projectId ?? undefined
+  })
 
 /**
  * A Run's Input with every layer's Input Default under its own, and the layer each field came from. Refuses a start
@@ -166,17 +199,13 @@ const missionOf = (
  */
 export const defaultedInput = (
   tx: Reader,
-  run: {
-    readonly workspaceId: string
+  run: MissionSource & {
     readonly teamId?: string | undefined
-    readonly taskId?: string | undefined
     readonly loop: string
     readonly manifest: JsonValue
     readonly input: JsonValue
     /** The When Clause that started the Run, the values the Kit gives its Runs, and the name it once went by. */
     readonly when?: { readonly name: string; readonly values: JsonObject; readonly formerly?: string } | undefined
-    /** The Event that started the Run, when one did. */
-    readonly event?: { readonly eventType: string; readonly sourceKind: string } | undefined
   }
 ) =>
   Effect.gen(function* () {
@@ -184,7 +213,7 @@ export const defaultedInput = (
 
     if (!RuntimeType.isJsonObject(run.input) || schema === undefined) return { input: run.input, sources: [] }
 
-    const projectId = yield* missionOf(tx, run.workspaceId, run.taskId, run.input, run.event)
+    const projectId = yield* missionOf(tx, run, schema, run.input)
     const when = run.when?.name
 
     const defaults = withFormerWhenClause(
@@ -226,15 +255,16 @@ export const defaultedInput = (
 /** The Input fields a Loop-wide Input Default sets for a Run a person starts here, so it need not give them. */
 export const defaultedFields = (
   db: Reader,
-  run: {
-    readonly workspaceId: string
+  run: Omit<MissionSource, 'event'> & {
     readonly teamId?: string | undefined
-    readonly taskId?: string | undefined
     readonly loop: string
+    readonly schema: JsonObject
+    /** The Run's own Input, before any default. */
+    readonly input: JsonObject
   }
 ) =>
   Effect.gen(function* () {
-    const projectId = yield* missionOf(db, run.workspaceId, run.taskId, {}, undefined)
+    const projectId = yield* missionOf(db, run, run.schema, run.input)
     const defaults = yield* inputDefaultsFor(db, { ...run, projectId }, run.loop)
 
     return new Set(defaults.flatMap(set => (set.when === undefined ? Object.keys(set.values) : [])))

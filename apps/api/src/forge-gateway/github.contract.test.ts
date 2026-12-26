@@ -680,6 +680,19 @@ describe('GitHub raw calls the forges gateway makes', () => {
     })
   )
 
+  it.effect('reads whether a branch has a merge queue', () =>
+    Effect.gen(function* () {
+      const queue = (mergeQueue: { readonly id: string } | null) =>
+        documented('POST', 'https://api.github.com/graphql', 200, { data: { repository: { mergeQueue } } })
+
+      const { client: github, sent } = client(fixtures, [queue({ id: 'MQ_1' }), queue(null)])
+
+      expect(yield* github.hasMergeQueue('main')).toBe(true)
+      expect(yield* github.hasMergeQueue('release/1.x')).toBe(false)
+      expect(sent[0]?.body).toMatchObject({ variables: { branch: 'main' } })
+    })
+  )
+
   it.effect('enqueues a ChangeRequest at its head and finds it queued', () =>
     Effect.gen(function* () {
       const target = { number: '136', nodeId: 'PR_kwDOVCTdtM8AAAABJCMFHg', targetBranch: 'main', sourceSha: head }

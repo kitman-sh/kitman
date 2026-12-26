@@ -9,7 +9,7 @@ const contract = testPostgresUrl === undefined ? describe.skip : describe
 const migration = '20261025105347_own_identity_per_runner'
 
 contract('Own identity per Runner migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect(
       'gives a Runner on the disabled shared personal identity its own active one, and leaves a provisioned Runner be',
       () =>
@@ -30,7 +30,7 @@ contract('Own identity per Runner migration', () => {
           yield* sql`INSERT INTO personal_agent_identity_defaults (id, workspace_id, user_id, purpose, agent_identity_id, created_at, updated_at)
             VALUES ('default', 'acme', 'ada', 'personal_development_v1', 'shared', now(), now())`
           yield* sql`INSERT INTO runners (id, workspace_id, agent_identity_id, scope_kind, owner_user_id, project_access_mode, credential_host_id, name, capabilities_json, created_by_user_id, created_at, updated_at, credential_provisioned_at) VALUES
-            ('laptop', 'acme', 'shared', 'personal', 'ada', 'all', NULL, 'mk-desktop', '{}', 'ada', now(), now(), NULL),
+            ('laptop', 'acme', 'shared', 'personal', 'ada', 'all', NULL, 'build-box', '{}', 'ada', now(), now(), NULL),
             ('server-runner', 'acme', 'server', 'workspace', NULL, 'all', 'server-host', 'Server', '{}', 'ada', now(), now(), now())`
 
           yield* (yield* Migrations).apply(migration)

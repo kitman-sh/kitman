@@ -2,7 +2,7 @@
   "name": "@kitman-sh/software-engineering",
   "version": "0.0.0-dev",
   "private": true,
-  "description": "Everything for building software: Loops, their Agents, the skills they use and the Ponytail plugin.",
+  "description": "Loops for building software: plan, build, review, release, tidy.",
   "type": "module",
   "exports": {
     ".": "./kitman.config.ts"

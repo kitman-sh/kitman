@@ -135,6 +135,10 @@ const Input = Schema.Struct({
     description:
       'The checks that fail on this head and are not known to fail on the base, which the implementer is already told.'
   }),
+  verifying: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "The caller verifies this head beside the review and gives the implementer what fails, so the reviewers are told the checks' results are not in."
+  }),
   notRun: Schema.optional(Schema.Array(Schema.String)).annotate({
     description: "Why each head test verify never ran is unverified; a ChangeRequest's head is verified here too."
   }),
@@ -1269,6 +1273,11 @@ const promptFor = (
     'Give `summary`: one sentence on whether it can merge and what matters most.',
     'Report each problem as a finding: its severity; the file path from the repository root; the line; and the detail. When it is one instance of a class of bug, name every other instance in the diff in its detail. Report nothing you have not checked in the code.',
     "Rely on Kitman's `verify` Step evidence (and `check_output`) instead of re-running the repository's test suite; only run a targeted check when reproducing a specific finding not covered by the gate.",
+    ...(input.verifying === true
+      ? [
+          "Kitman runs the repository's checks on this head while you review, so their results are not in yet: do not wait for them or run them yourself, and do not say that they pass. The implementer gets each one that fails together with your findings, so do not report a failing check as a finding."
+        ]
+      : []),
     severityPrompt,
     exhaustivePrompt(fixRound(input) ? 'the fix' : 'the change'),
     "What an answer under your brief's Answers so far put out of scope is reported, not missing: do not report it as a finding.",
@@ -2218,7 +2227,7 @@ const outputOf = (
  */
 export default defineLoop({
   id: 'review',
-  version: '4.4.0',
+  version: '4.5.0',
   intent: {
     goal: 'Review the ChangeRequest or revision range it was given and return the findings.',
     doneWhen: [

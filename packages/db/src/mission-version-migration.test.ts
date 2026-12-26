@@ -21,7 +21,7 @@ const seedWorkspace = Effect.gen(function* () {
 })
 
 contract('Mission version migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect('moves the version project-name read into planned_version and converts every project-name default', () =>
       Effect.gen(function* () {
         const sql = yield* PgClient.PgClient
@@ -102,7 +102,7 @@ contract('Mission version migration', () => {
     )
   })
 
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect('refuses to run while an unsettled Run names project-name, and leaves a settled one not resumable', () =>
       Effect.gen(function* () {
         const sql = yield* PgClient.PgClient

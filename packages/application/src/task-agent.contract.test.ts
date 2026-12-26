@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { createId } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { organizations, runs, tasks, users } from '@kitman/db'
+import { organizations, runs, tasks, teams, users } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { seedTask, seedTeam } from '@kitman/db/test-tasks'
@@ -41,7 +41,14 @@ const manifest = (loop: string) => ({
   title: loop === 'build' ? 'Build' : 'Research',
   capabilities: [],
   checkout: 'none',
-  input: { type: 'object', properties: { taskId: { type: 'string' } }, required: ['taskId'] }
+  input: { type: 'object', properties: { taskId: { type: 'string' } }, required: ['taskId'] },
+  offers:
+    loop === 'build'
+      ? [{ id: 'retry', title: 'Retry', loop: 'build' }]
+      : [
+          { id: 'build', title: 'Build it', loop: 'build' },
+          { id: 'research-more', title: 'Research more', loop: 'research' }
+        ]
 })
 
 let number = 0
@@ -224,6 +231,322 @@ contract('Assigning a Task to a Loop on Postgres', () => {
       expect(refused).toMatchObject({ code: 'task_agent_active' })
       expect(refused.message).toContain(first.run.id)
       expect((yield* runsOf(taskId)).map(row => row.id)).toEqual([first.run.id])
+    })
+  )
+
+  it.live('starting a Build on a Task whose Build is unsettled returns that Run and starts no second one', () =>
+    Effect.gen(function* () {
+      const { taskId, key } = yield* bobsTask()
+      const running = yield* admitted(taskId, 'build')
+
+      const started = yield* run(
+        Effect.flatMap(RunOperations, operations =>
+          operations.start({
+            workspaceId,
+            task: key,
+            loop: 'build',
+            actor: { actorType: 'human', actorId: ada },
+            requestedByUserId: ada,
+            authorize: () => Effect.void
+          })
+        )
+      )
+
+      expect(started.run.id).toBe(running.id)
+      expect((yield* runsOf(taskId)).map(row => row.id)).toEqual([running.id])
+    })
+  )
+
+  it.live('says the Build it answers with is the one already going, and starts a second only when asked fresh', () =>
+    Effect.gen(function* () {
+      const { taskId, key } = yield* bobsTask()
+      const running = yield* admitted(taskId, 'build')
+
+      const start = (fresh: boolean) =>
+        run(
+          Effect.flatMap(RunOperations, operations =>
+            operations.start({
+              workspaceId,
+              task: key,
+              loop: 'build',
+              ...(fresh ? { fresh: true } : undefined),
+              actor: { actorType: 'human', actorId: ada },
+              requestedByUserId: ada,
+              authorize: () => Effect.void
+            })
+          )
+        )
+
+      const reused = yield* start(false)
+      const fresh = yield* start(true)
+
+      expect(reused).toMatchObject({ run: { id: running.id }, reused: true, task: { id: taskId } })
+      expect(fresh.reused).toBeUndefined()
+      expect(fresh.run.id).not.toBe(running.id)
+      expect((yield* runsOf(taskId)).map(row => row.id).toSorted()).toEqual([running.id, fresh.run.id].toSorted())
+    })
+  )
+
+  it.live('assigning the Loop whose Run is already unsettled on the Task returns that Run', () =>
+    Effect.gen(function* () {
+      const { taskId, key } = yield* bobsTask()
+      const first = yield* assign(key, 'build')
+
+      const again = yield* assign(key, 'build')
+
+      expect(again).toMatchObject({ run: { id: first.run.id }, reused: true })
+      expect((yield* runsOf(taskId)).map(row => row.id)).toEqual([first.run.id])
+    })
+  )
+
+  it.live('starting a Build returns the Task’s unsettled Build though a newer Run of another Loop is going', () =>
+    Effect.gen(function* () {
+      const { taskId, key } = yield* bobsTask()
+      const building = yield* admitted(taskId, 'build')
+
+      yield* admitted(taskId, 'research')
+
+      const started = yield* run(
+        Effect.flatMap(RunOperations, operations =>
+          operations.start({
+            workspaceId,
+            task: key,
+            loop: 'build',
+            actor: { actorType: 'human', actorId: ada },
+            requestedByUserId: ada,
+            authorize: () => Effect.void
+          })
+        )
+      )
+
+      expect(started).toMatchObject({ run: { id: building.id }, reused: true })
+      expect((yield* runsOf(taskId)).filter(row => row.loopId === 'build')).toHaveLength(1)
+    })
+  )
+
+  it.live('a review’s requested changes are refused, not handed to the Build already going', () =>
+    Effect.gen(function* () {
+      const { taskId, key } = yield* bobsTask()
+      const first = yield* assign(key, 'build')
+
+      const refused = yield* Effect.flip(assign(key, 'build', 'review-2'))
+
+      expect(refused).toMatchObject({ code: 'task_agent_active' })
+      expect((yield* runsOf(taskId)).map(row => row.id)).toEqual([first.run.id])
+    })
+  )
+
+  const startOn = (key: string, loop: string, words?: string) =>
+    run(
+      Effect.flatMap(RunOperations, operations =>
+        operations.start({
+          workspaceId,
+          task: key,
+          loop,
+          ...(words === undefined ? undefined : { words }),
+          actor: { actorType: 'human', actorId: ada },
+          requestedByUserId: ada,
+          authorize: () => Effect.void
+        })
+      )
+    )
+
+  it.live('starting another Loop than Build on a Task whose Run of it is going starts a second, as it asks', () =>
+    Effect.gen(function* () {
+      const { taskId, key } = yield* bobsTask()
+      const first = yield* admitted(taskId, 'research')
+
+      const second = yield* startOn(key, 'research', 'question B')
+
+      expect(second.reused).toBeUndefined()
+      expect(second.run.id).not.toBe(first.id)
+      expect((yield* runsOf(taskId)).filter(row => row.loopId === 'research')).toHaveLength(2)
+    })
+  )
+
+  it.live('a reused Build’s answer describes that Build, not the start that found it', () =>
+    Effect.gen(function* () {
+      const { taskId, key } = yield* bobsTask()
+      const going = yield* admitted(taskId, 'build')
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db => db.update(runs).set({ branch: 'kitman/going' }).where(eq(runs.id, going.id)))
+      )
+
+      const reused = yield* startOn(key, 'build')
+
+      expect(reused.inferred).toEqual({ branch: 'kitman/going', trackerKeys: [key] })
+    })
+  )
+
+  /** A Run of the Loop on the Task that has settled, as `status` says. */
+  const settledRun = (taskId: string, loop: string, status: 'completed' | 'failed') =>
+    Effect.gen(function* () {
+      const settled = yield* admitted(taskId, loop)
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .update(runs)
+            .set({ status, completedAt: toDate(wallClockMillis()) })
+            .where(eq(runs.id, settled.id))
+        )
+      )
+
+      return settled
+    })
+
+  const take = (runId: string, actionId: string, fresh?: true) =>
+    run(
+      Effect.flatMap(RunOperations, operations =>
+        operations.action({
+          runId,
+          actionId,
+          actor: { actorType: 'human', actorId: ada },
+          requestedByUserId: ada,
+          ...(fresh === undefined ? undefined : { fresh })
+        })
+      )
+    )
+
+  it.live('taking a settled Run’s offered Build returns the Task’s unsettled Build, and a second only when fresh', () =>
+    Effect.gen(function* () {
+      const { taskId } = yield* bobsTask()
+      const research = yield* settledRun(taskId, 'research', 'completed')
+      const going = yield* admitted(taskId, 'build')
+
+      const reused = yield* take(research.id, 'build')
+
+      expect(reused).toMatchObject({ action: 'build', run: { id: going.id }, reused: true })
+      expect((yield* runsOf(taskId)).filter(row => row.loopId === 'build')).toHaveLength(1)
+
+      const fresh = yield* take(research.id, 'build', true)
+
+      expect(fresh.reused).toBeUndefined()
+      expect(fresh.run.id).not.toBe(going.id)
+      expect((yield* runsOf(taskId)).filter(row => row.loopId === 'build')).toHaveLength(2)
+    })
+  )
+
+  it.live('retrying a failed Build while another Build is going on its Task returns that Build', () =>
+    Effect.gen(function* () {
+      const { taskId } = yield* bobsTask()
+      const failed = yield* settledRun(taskId, 'build', 'failed')
+      const going = yield* admitted(taskId, 'build')
+
+      const retried = yield* take(failed.id, 'retry')
+
+      expect(retried).toMatchObject({ run: { id: going.id }, reused: true })
+      expect((yield* runsOf(taskId)).filter(row => row.loopId === 'build')).toHaveLength(2)
+    })
+  )
+
+  it.live('an offered Loop other than Build starts beside its unsettled Run, as before', () =>
+    Effect.gen(function* () {
+      const { taskId } = yield* bobsTask()
+      const research = yield* settledRun(taskId, 'research', 'completed')
+      const going = yield* admitted(taskId, 'research')
+
+      const taken = yield* take(research.id, 'research-more')
+
+      expect(taken.reused).toBeUndefined()
+      expect(taken.run.id).not.toBe(going.id)
+    })
+  )
+
+  /** A Run of the Loop left in a private Team Ada is not in, as moving its Task out of that Team leaves it. */
+  const hiddenRun = (taskId: string, loop: string) =>
+    run(
+      Effect.gen(function* () {
+        const db = yield* KitmanDb
+        const hiddenTeamId = `${id}-hidden-${number}`
+
+        yield* seedTeam(db, { workspaceId, teamId: hiddenTeamId, key: `H${number}` })
+        yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, hiddenTeamId))
+
+        const admittedRun = yield* Effect.flatMap(ProgramRunStore, store =>
+          store.admit({
+            workspaceId,
+            teamId,
+            loop,
+            input: { taskId },
+            actor: { actorType: 'human', actorId: bob },
+            requestedByUserId: bob,
+            taskId
+          })
+        )
+
+        yield* db.update(runs).set({ teamId: hiddenTeamId }).where(eq(runs.id, admittedRun.id))
+
+        return admittedRun
+      })
+    )
+
+  it.live('does not hand back a Build in a private Team the requester is not in', () =>
+    Effect.gen(function* () {
+      const { taskId, key } = yield* bobsTask()
+
+      const hidden = yield* hiddenRun(taskId, 'build')
+
+      const refused = yield* Effect.flip(
+        run(
+          Effect.flatMap(RunOperations, operations =>
+            operations.start({
+              workspaceId,
+              task: key,
+              loop: 'build',
+              actor: { actorType: 'human', actorId: ada },
+              requestedByUserId: ada,
+              authorize: () => Effect.void
+            })
+          )
+        )
+      )
+
+      expect(refused).toMatchObject({ code: 'task_agent_active' })
+      expect(String(refused.message)).not.toContain(hidden.id)
+    })
+  )
+
+  it.live('an offered Build refuses to hand back a Build in a private Team, saying it can be taken fresh', () =>
+    Effect.gen(function* () {
+      const { taskId } = yield* bobsTask()
+      const research = yield* settledRun(taskId, 'research', 'completed')
+      const hidden = yield* hiddenRun(taskId, 'build')
+
+      const refused = yield* Effect.flip(take(research.id, 'build'))
+
+      expect(refused).toMatchObject({ code: 'task_agent_active' })
+      expect(String(refused.message)).toContain('Take it fresh')
+      expect(String(refused.message)).not.toContain(hidden.id)
+    })
+  )
+
+  it.live('assigning Build past one in a private Team says it must stop, which that route can ask', () =>
+    Effect.gen(function* () {
+      const { taskId, key } = yield* bobsTask()
+
+      yield* hiddenRun(taskId, 'build')
+
+      const refused = yield* Effect.flip(assign(key, 'build'))
+
+      expect(refused).toMatchObject({ code: 'task_agent_active' })
+      expect(String(refused.message)).toContain('It must stop before another starts.')
+      expect(String(refused.message)).not.toContain('fresh')
+    })
+  )
+
+  it.live('refusing a second agent does not name a Run in a private Team the requester is not in', () =>
+    Effect.gen(function* () {
+      const { taskId, key } = yield* bobsTask()
+
+      const hidden = yield* hiddenRun(taskId, 'build')
+
+      const refused = yield* Effect.flip(assign(key, 'research'))
+
+      expect(refused).toMatchObject({ code: 'task_agent_active' })
+      expect(String(refused.message)).not.toContain(hidden.id)
+      expect(yield* runsOf(taskId)).toEqual([expect.objectContaining({ id: hidden.id })])
     })
   )
 
