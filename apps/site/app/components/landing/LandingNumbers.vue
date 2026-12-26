@@ -46,6 +46,9 @@ dt {
 }
 
 dt a {
+  display: inline-block;
+  padding-block: 7px;
+  margin-block: -7px;
   color: var(--ink);
 }
 

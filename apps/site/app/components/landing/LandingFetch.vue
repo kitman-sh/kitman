@@ -303,7 +303,7 @@ const stops = [
   }
 
   .stops li {
-    font-size: 11.5px;
+    font-size: 12px;
     letter-spacing: -0.03em;
   }
 
