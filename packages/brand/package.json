@@ -7,9 +7,16 @@
     "./colors.css": "./src/colors.css",
     "./dog.css": "./src/dog.css",
     "./dog": "./src/dog.ts",
+    "./logo": "./src/logo.ts",
     "./components/*": "./components/*"
+  },
+  "scripts": {
+    "generate:logos": "bun scripts/generate-logos.ts"
   },
   "dependencies": {
     "vue": "^3.5.45"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "^2.6.2"
   }
 }
