@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'bun:test'
 import {
-  actionsOfJournal,
   type DiagnosisGrounds,
   type KitmanBugFiled,
   type RecordedEvent,
@@ -12,6 +11,7 @@ import * as Exit from 'effect/Exit'
 import * as Schema from 'effect/Schema'
 import pmMission from './pm-mission'
 import { PmDiagnosis } from './pm-nonconvergence'
+import { workActionsOf } from './pm-update.test-support'
 
 const missionId = 'mission-1'
 
@@ -114,7 +114,7 @@ const faulted = (blocker: KitmanBugFiled, script: Script = {}, read?: DiagnosisG
 }
 
 const actions = (ran: Ran) =>
-  actionsOfJournal(ran.journal.activities)
+  workActionsOf(ran.journal.activities)
     .filter(({ entry }) => !entry.kind.includes('.'))
     .map(({ entry }) => ({ kind: entry.kind, subject: entry.subject.id, reason: entry.reason }))
 

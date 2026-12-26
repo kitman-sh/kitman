@@ -216,6 +216,8 @@ export type ProgramStepLaunch = {
   readonly mergeTarget?: string
   /** The merged ChangeRequest's change the Runner applies to the checkout, or reverts, before any agent starts. */
   readonly applyChange?: { readonly revision: string; readonly head?: string; readonly revert?: boolean }
+  /** The Step is handed no steers: they wait for the Run's next agent Step that takes them. */
+  readonly steers?: 'leave'
   /** A Judgement's evidence: the brief puts it last, after the Output schema, as untrusted. */
   readonly untrustedEvidence?: string
   /** Dynamic model routing provenance recorded when the Step launched. */
@@ -1286,7 +1288,7 @@ export const forgeTokens = pgTable(
     externalId: text('external_id').notNull(),
     encryptedTokenJson: jsonb('encrypted_token_json').$type<EncryptedCredentialPayload>().notNull(),
     expiresAt: timestamp('expires_at').notNull(),
-    /** When Kitman last tried to revoke it and the forge did not agree. */
+    /** When the forge refused to check it or Kitman last failed to revoke it; once set, it is never given out again. */
     revokeTriedAt: timestamp('revoke_tried_at'),
     createdAt: timestamp('created_at').notNull()
   },

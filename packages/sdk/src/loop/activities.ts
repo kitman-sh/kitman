@@ -38,7 +38,8 @@ import {
   WithdrawMissionProposalStep
 } from './pm-proposals'
 import { PmConversationGroundsStep } from './pm-conversation'
-import { DiagnosisGroundsStep, NarrowTaskStep, StopIdleRunStep } from './pm-nonconvergence'
+import { DiagnosisGroundsStep, NarrowTaskStep, ProposeLessonStep, StopIdleRunStep } from './pm-nonconvergence'
+import { MissionHealth, MissionStandingStep, MissionWorkStep } from './mission-standing'
 import {
   BlockOnFeedbackStep,
   ConfirmKitmanBugStep,
@@ -85,13 +86,29 @@ export {
 } from './pm-conversation'
 
 export {
+  MissionHealth,
+  missionStanding,
+  MissionStanding,
+  MissionStandingStep,
+  missionWork,
+  MissionWork,
+  MissionWorkStep,
+  MissionWorkTask
+} from './mission-standing'
+
+export {
   diagnosisGrounds,
   DiagnosisGrounds,
   DiagnosisGroundsStep,
   IdleRunStop,
+  Lesson,
+  LessonProposed,
   narrowTask,
   NarrowTaskRequest,
   NarrowTaskStep,
+  proposeLesson,
+  ProposeLessonRequest,
+  ProposeLessonStep,
   PurposedRun,
   stopIdleRun,
   StopIdleRunStep,
@@ -799,8 +816,6 @@ export const ProposeResult = Schema.Struct({
   task: Schema.optionalKey(Schema.Struct({ id: Schema.String, active: Schema.Boolean }))
 })
 
-const Health = Schema.Literals(['on_track', 'at_risk', 'off_track'])
-
 export const ProjectActivityRequest = Schema.Struct({ missionId: Schema.String })
 
 /**
@@ -810,7 +825,7 @@ export const ProjectActivityRequest = Schema.Struct({ missionId: Schema.String }
 export const ProjectActivityResult = Schema.Struct({
   mission: Schema.Struct({ id: Schema.String, name: Schema.String }),
   /** The latest Update's health; left out while the Mission has none. */
-  health: Schema.optional(Health),
+  health: Schema.optional(MissionHealth),
   /** When the latest Update was posted; left out while there is none. */
   since: Schema.optional(Schema.String),
   runs: Schema.Array(
@@ -836,17 +851,19 @@ export type ProjectActivityResult = typeof ProjectActivityResult.Type
 /**
  * A draft Mission Update for the first of the Mission's lead, its Vision's owner and the person the Run acts for who
  * can see it. The Step's name keys it: called again under that name it is the same draft, posted or not; under a new
- * name it replaces the Run's unposted draft.
+ * name it replaces the Run's unposted draft. With `draftKey`, which only the Mission's PM Run or pm-mission Child Run may
+ * give, that key keys it in place of the Run and the Step, so a PM Run started later finds the same draft.
  */
 export const DraftUpdateRequest = Schema.Struct({
   missionId: Schema.String,
-  health: Health,
+  health: MissionHealth,
   note: Schema.String,
   writtenFrom: Schema.Struct({
     runs: Schema.Int,
     taskChanges: Schema.Int,
     since: Schema.optional(Schema.String)
-  })
+  }),
+  draftKey: Schema.optionalKey(Schema.String)
 })
 
 export type DraftUpdateRequest = typeof DraftUpdateRequest.Type
@@ -2132,6 +2149,8 @@ export const hostSteps = [
   ReadEventsStep,
   ListMissionsStep,
   GetMissionStep,
+  MissionStandingStep,
+  MissionWorkStep,
   RecoverRunStep,
   ClaimMissionPmStep,
   ReleaseMissionPmStep,
@@ -2155,6 +2174,7 @@ export const hostSteps = [
   DiagnosisGroundsStep,
   NarrowTaskStep,
   StopIdleRunStep,
+  ProposeLessonStep,
   FileKitmanBugStep,
   SendKitmanBugStep,
   ConfirmKitmanBugStep,

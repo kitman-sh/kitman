@@ -43,10 +43,26 @@ export const requireMissionPm = (tx: Transaction, runId: string, missionId: stri
   })
 
 /**
- * The leased Run, its reader, the Mission and the Task of it, locked, that `what` is done to: refused with not_the_pm
- * unless the Run is the Mission's PM Run or pm-mission Child Run; a Task outside the Mission, or a Mission the Run's
- * Delivery Owner cannot read, is not found.
+ * The leased Run, its reader and the Mission it does `what` for: refused with not_the_pm unless the Run is the Mission's
+ * PM Run or pm-mission Child Run; a Mission the Run's Delivery Owner cannot read is not found.
  */
+export const requirePmMission = (tx: Transaction, lease: ProgramLease, missionId: string, what: string) =>
+  Effect.gen(function* () {
+    const { run } = yield* requireRunLease(tx, lease)
+    const reader = yield* readerOf(tx, run)
+
+    const [mission] = reader.member
+      ? yield* visibleMissions(tx, run.workspaceId, reader.person, eq(missions.id, missionId))
+      : []
+
+    if (mission === undefined) return yield* new ApplicationNotFoundError(`Mission ${missionId} not found`)
+
+    yield* requireMissionPm(tx, run.id, missionId, what)
+
+    return { run, reader, mission }
+  })
+
+/** `requirePmMission`, with the Task of the Mission, locked, that `what` is done to; one outside it is not found. */
 export const requirePmTask = (
   tx: Transaction,
   lease: ProgramLease,
@@ -54,16 +70,7 @@ export const requirePmTask = (
   what: string
 ) =>
   Effect.gen(function* () {
-    const { run } = yield* requireRunLease(tx, lease)
-    const reader = yield* readerOf(tx, run)
-
-    const [mission] = reader.member
-      ? yield* visibleMissions(tx, run.workspaceId, reader.person, eq(missions.id, of.missionId))
-      : []
-
-    if (mission === undefined) return yield* new ApplicationNotFoundError(`Mission ${of.missionId} not found`)
-
-    yield* requireMissionPm(tx, run.id, of.missionId, what)
+    const { run, reader, mission } = yield* requirePmMission(tx, lease, of.missionId, what)
 
     const [task] = yield* tx
       .select()
@@ -124,7 +131,12 @@ export const parkTaskStore = ({ db, taskCommands, redactorFor }: StoreContext): 
         if (note !== undefined) {
           const redact = yield* redactorFor(run.id)
 
-          yield* postRunNoteOnce(tx, { run, task, content: redact(note), metadata: { runId: run.id, step } })
+          yield* postRunNoteOnce(tx, {
+            run,
+            task,
+            content: redact(note),
+            metadata: { runId: run.id, step, parked: true }
+          })
         }
 
         return { taskId: task.id, stateId: backlog.id }

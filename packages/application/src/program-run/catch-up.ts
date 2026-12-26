@@ -98,7 +98,10 @@ export interface CatchUpStore {
 }
 
 /** When, in epoch ms, the Run last read Events on the Loop version before the one it was moved to; undefined when it never moved. */
-const readUntilBeforeMove = (tx: Transaction, run: { readonly id: string; readonly kitBundleDigest: string | null }) =>
+export const readUntilBeforeMove = (
+  tx: Transaction,
+  run: { readonly id: string; readonly kitBundleDigest: string | null }
+) =>
   Effect.gen(function* () {
     if (run.kitBundleDigest === null) return undefined
 

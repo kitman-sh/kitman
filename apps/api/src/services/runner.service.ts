@@ -9,6 +9,7 @@ import { RunnerRpcProtocolVersion } from '@kitman/live/rpc/runner'
 import { kitSecretNames, SetupArchive } from '@kitman/core/kit-setup'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { ClaimTurn } from '@kitman/core/run-queue'
+import type { LessonProposed } from '@kitman-sh/sdk/program'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import {
   claimCapabilities,
@@ -223,6 +224,7 @@ import {
   type HostEffect,
   type OpenedChangeRequest,
   type ProgramLease,
+  type LessonRequest,
   type ResumedCheckpoint,
   type StepCheckpoint,
   type ClaimedAgentStep,
@@ -730,6 +732,12 @@ export interface RunnerServiceValue {
     lease: ProgramLease,
     request: { readonly step: string; readonly proposal: ProposeInput }
   ) => ReturnType<ProgramRunStoreValue['propose']>
+  readonly proposeLesson?: (
+    caller: ProgramCaller,
+    runnerId: string,
+    lease: ProgramLease,
+    lesson: LessonRequest
+  ) => Effect.Effect<LessonProposed, Error>
   /** A Project's activity since its latest Update, read as the person the program's Run acts for. */
   readonly readProject?: (
     caller: ProgramCaller,
@@ -744,8 +752,10 @@ export interface RunnerServiceValue {
     lease: ProgramLease,
     request: {
       readonly projectId: string
-      /** The Step that drafts it, which keys its replay. */
+      /** The Step that drafts it, which keys its replay unless `draftKey` does. */
       readonly step: string
+      /** Keys it across the PM Runs of the Mission, which only its PM may. */
+      readonly draftKey?: string
       readonly health: 'on_track' | 'at_risk' | 'off_track'
       readonly note: string
       readonly writtenFrom: { readonly runs: number; readonly taskChanges: number; readonly since?: string }
@@ -5466,6 +5476,13 @@ export const RunnerServiceLive = Layer.effect(
             proposing.readableAs
           )
         }),
+      proposeLesson: (caller, runnerId, lease, lesson) =>
+        Effect.gen(function* () {
+          if (proposing === undefined) return yield* new BadRequestError('Lessons are not available')
+          const programs = yield* authorizeProgramLease(caller, runnerId, lease)
+
+          return yield* programs.proposeLesson(lease, lesson, proposing.proposeLesson)
+        }),
       readProject: (caller, runnerId, lease, projectId) =>
         Effect.gen(function* () {
           if (proposing === undefined) return yield* new BadRequestError('Project reads are not available')
@@ -5481,7 +5498,10 @@ export const RunnerServiceLive = Layer.effect(
 
           if (note === '') return yield* new BadRequestError('A draft Update needs a note')
 
-          return yield* programs.draftUpdate(lease, run =>
+          const { step, draftKey } = request
+          const keyed = { missionId: request.projectId, step, ...(draftKey === undefined ? undefined : { draftKey }) }
+
+          return yield* programs.draftUpdate(lease, keyed, run =>
             Effect.map(
               projectCommands.draftUpdate({
                 workspaceId: run.workspaceId,
@@ -5489,7 +5509,7 @@ export const RunnerServiceLive = Layer.effect(
                 actor: { type: 'agent', id: `run:${run.id}` },
                 agent: run.loopId,
                 deliveryOwnerId: UserId.make(run.actsFor),
-                draftKey: `run:${run.id}:${request.step}`,
+                draftKey: run.draftKey,
                 health: request.health,
                 note,
                 writtenFrom: request.writtenFrom,

@@ -88,6 +88,30 @@ const programHeaders = {
   'x-kitman-rpc-protocol': '1'
 }
 
+const missionStanding = {
+  at: '2026-12-10T10:00:00.000Z',
+  status: 'active',
+  targetDate: '2026-12-20',
+  openTasks: 2,
+  parked: [{ id: 'task-1', key: 'KIT-1' }],
+  leadTimes: { teams: 7_200_000 },
+  reported: { updateId: 'update-1', health: 'on_track' }
+} as const
+
+const missionWork = {
+  tasks: [
+    {
+      id: 'task-1',
+      key: 'KIT-1',
+      title: 'Save drafts',
+      stateCategory: 'completed',
+      delivery: 'released',
+      releaseTags: ['1.2.0']
+    }
+  ],
+  milestones: [{ id: 'milestone-1', name: 'Beta' }]
+} as const
+
 const stuckTask = {
   task: {
     id: 'task-1',
@@ -874,7 +898,8 @@ describe('Runner RPC group', () => {
               missionId: 'project-1',
               health: 'on_track',
               note: 'n',
-              writtenFrom: { runs: 1, taskChanges: 2, since: '2026-01-01' }
+              writtenFrom: { runs: 1, taskChanges: 2, since: '2026-01-01' },
+              draftKey: '7:milestone.closed'
             },
             reaches: [
               'draftUpdate',
@@ -883,7 +908,8 @@ describe('Runner RPC group', () => {
                 step: 's',
                 health: 'on_track',
                 note: 'n',
-                writtenFrom: { runs: 1, taskChanges: 2, since: '2026-01-01' }
+                writtenFrom: { runs: 1, taskChanges: 2, since: '2026-01-01' },
+                draftKey: '7:milestone.closed'
               }
             ],
             answer: { id: 'update-1' },
@@ -1002,6 +1028,18 @@ describe('Runner RPC group', () => {
             reaches: ['listMissions', { visionId: 'vision-1' }],
             answer: { missions: [{ id: 'mission-1', name: 'Ship', status: 'active', gateReady: false }], cursor: 7 },
             result: { missions: [{ id: 'mission-1', name: 'Ship', status: 'active', gateReady: false }], cursor: 7 }
+          },
+          missionStanding: {
+            request: { missionId: 'mission-1' },
+            reaches: ['missionStanding', 'mission-1'],
+            answer: missionStanding,
+            result: missionStanding
+          },
+          missionWork: {
+            request: { missionId: 'mission-1' },
+            reaches: ['missionWork', 'mission-1'],
+            answer: missionWork,
+            result: missionWork
           },
           getMission: {
             request: { missionId: 'mission-1' },
@@ -1190,6 +1228,15 @@ describe('Runner RPC group', () => {
             reaches: ['stopIdleRun', { missionId: 'mission-1', runId: 'run-2', reason: 'Nothing moves it' }],
             answer: { outcome: 'stopped' },
             result: { outcome: 'stopped' }
+          },
+          proposeLesson: {
+            request: { missionId: 'mission-1', about: 'vision', text: 'Build one export at a time.' },
+            reaches: [
+              'proposeLesson',
+              { step: 's', missionId: 'mission-1', about: 'vision', text: 'Build one export at a time.' }
+            ],
+            answer: { status: 'proposed', memoryId: 'memory-1' },
+            result: { status: 'proposed', memoryId: 'memory-1' }
           },
           fileKitmanBug: {
             request: {
@@ -1406,6 +1453,7 @@ describe('Runner RPC group', () => {
           readTranscripts: answering('readTranscripts', 3),
           propose: answering('propose', 3),
           readProject: answering('readProject', 3),
+          proposeLesson: answering('proposeLesson', 3),
           draftUpdate: answering('draftUpdate', 3),
           recordMeasure: answering('recordMeasure', 3),
           // SAFETY: test double; each method records what it was given and answers the case's answer.

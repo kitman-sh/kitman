@@ -2,8 +2,10 @@ import {
   action,
   type DiagnosisGrounds,
   diagnosisGrounds,
+  Lesson,
   narrowTask,
   parkTask,
+  proposeLesson,
   type QuestionSettled,
   startChild,
   startRun,
@@ -93,7 +95,10 @@ export const AskDiagnosis = Schema.TaggedStruct('Ask', {
 })
 
 export const PmDiagnosis = Schema.Struct({
-  diagnosis: Schema.Union([NarrowDiagnosis, ParkDiagnosis, KitmanFaultDiagnosis, AskDiagnosis])
+  diagnosis: Schema.Union([NarrowDiagnosis, ParkDiagnosis, KitmanFaultDiagnosis, AskDiagnosis]),
+  lesson: Schema.optional(Lesson).annotate({
+    description: 'What later work on the Mission, or its Vision, should know, as Memory its reviewers accept or reject.'
+  })
 })
 
 export type PmDiagnosis = typeof PmDiagnosis.Type
@@ -486,6 +491,7 @@ export const diagnosePrompt = ({ needed, runId, why, idle }: Stuck, grounds: Dia
       '- KitmanFault: Kitman itself failed the Runs, not their work; name the Runs that show it and the cause you suspect.',
       `- Ask: a person decides. Its options are among "${narrowOption}", "${takeOverOption}" and "${parkOption}", and you recommend one of them and say why.`,
       'Ask with kind mission_scope, never Narrow, when the Task can only go on by dropping a criterion, moving work out of the Mission, splitting off work under one of its out-of-scope cases or changing its Promise.',
+      'With any of these you may return a lesson: one thing later work should know that no standing order in your brief says, about the mission, or about the vision when it holds for its other Missions too. It is proposed for a person to accept, so state it as a standing order that stands on its own, and name no secret and nothing withheld in it.',
       `Follow the standing orders in your brief over these defaults: where one forbids parking this Task, ${narrowed === undefined ? 'return Ask or Narrow instead of Park' : 'return Ask, not Narrow or Park'}.`
     ].join('\n')
   ].join('\n\n')
@@ -571,6 +577,47 @@ const ask = (stuck: Stuck, { task }: DiagnosisGrounds, asking: Asking, asked: As
     yield* carryOut(stuck, { _tag: 'Park', note: `The PM could not ask how it goes on: ${refused}. ${reason}` })
   })
 
+const proposedAs = (step: string, missionId: string, lesson: Lesson) =>
+  proposeLesson(step, { missionId, ...lesson }).pipe(
+    Effect.catchTag('StepFailed', ({ code, reason }) =>
+      Effect.succeed({ status: 'refused' as const, code, why: reason })
+    )
+  )
+
+/**
+ * Proposes the diagnosis's lesson for its reviewers, about the Mission when people who may not read the Mission see its
+ * Vision; a refusal is journaled and holds nothing else back.
+ */
+const propose = (stuck: Stuck, lesson: Lesson) =>
+  Effect.gen(function* () {
+    const { key, missionId } = stuck
+    const first = yield* proposedAs(`lesson:${key}`, missionId, lesson)
+    const narrower = first.status === 'refused' && first.code === 'vision_seen_more_widely'
+
+    const proposed = narrower
+      ? yield* proposedAs(`lesson_mission:${key}`, missionId, { ...lesson, about: 'mission' })
+      : first
+
+    const about = narrower || lesson.about === 'mission' ? `Mission ${missionId}` : `the Vision of Mission ${missionId}`
+
+    switch (proposed.status) {
+      case 'proposed':
+        return yield* journal(
+          stuck,
+          'lesson_proposed',
+          `Proposed a lesson about ${about} as Memory ${proposed.memoryId}, for its reviewers`
+        )
+      case 'already_proposed':
+        return yield* journal(
+          stuck,
+          'lesson_already_proposed',
+          `Proposed nothing: the same lesson about ${about} already waits for its reviewers`
+        )
+      case 'refused':
+        return yield* journal(stuck, 'lesson_not_proposed', `Kitman refused the lesson about ${about}: ${proposed.why}`)
+    }
+  })
+
 /** Every criterion stays with the Task, for a rebuild that only changes its steer. */
 const unchanged = ({ task }: DiagnosisGrounds, steer: string): Narrowing => ({
   keep: substantive(task.acceptanceCriteria),
@@ -583,6 +630,7 @@ const unchanged = ({ task }: DiagnosisGrounds, steer: string): Narrowing => ({
  * returns: one narrowed rebuild ever, then a take-over or parking; a Kitman fault parks it behind a blocker Task; a
  * decision that is the lead's, a change of the Mission's scope among them, is asked. A diagnosis that fails is asked too, as a standing order
  * may forbid parking the Task, and so is a withheld Task or Run, which no agent of a Run others read may look into.
+ * A lesson it returns is proposed as Memory first.
  */
 export const diagnose = (reported: Stuck, asked: DiagnosisQuestions) =>
   Effect.gen(function* () {
@@ -603,7 +651,7 @@ export const diagnose = (reported: Stuck, asked: DiagnosisQuestions) =>
       }
     })
 
-    const { diagnosis } = withheld
+    const { diagnosis, lesson } = withheld
       ? failed('not everyone who reads this Run may read its Team')
       : yield* pm(`diagnose:${key}`, {
           prompt: diagnosePrompt(stuck, grounds),
@@ -614,6 +662,8 @@ export const diagnose = (reported: Stuck, asked: DiagnosisQuestions) =>
             OutputInvalid: invalid => Effect.succeed(failed(invalid.message))
           })
         )
+
+    if (lesson !== undefined) yield* propose(stuck, lesson)
 
     switch (diagnosis._tag) {
       case 'Park':

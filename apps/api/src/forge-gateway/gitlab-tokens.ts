@@ -74,6 +74,12 @@ export interface ProjectTokenInput {
   readonly expiresOn: string
 }
 
+/**
+ * `gone` is revoked, expired or deleted. `refused` means GitLab would not say, as after a reconnect as another account:
+ * the token may still work.
+ */
+export type ProjectTokenState = 'active' | 'gone' | 'refused'
+
 /** GitLab ends a token at midnight UTC of a day it names, tomorrow at the soonest. */
 export const tokenExpiry = (now: Date) => {
   const expiresAt = toDate((Math.floor((now.getTime() + tokenExpiryMargin) / dayMs) + 1) * dayMs)
@@ -177,20 +183,21 @@ export const gitlabProjectTokens = (provider: ForgeProvider) => {
 
         return { id, token: made.token }
       }),
-    /**
-     * Whether the token is still good to give out: not once it is revoked, has expired or is gone, or when GitLab
-     * refuses to say, as after a reconnect as another account. Fails when GitLab cannot answer.
-     */
-    usable: (id: string) =>
+    /** What GitLab says of the token; fails when GitLab cannot answer. */
+    state: (id: string) =>
       read(TokenState, 'GitLab token check', () =>
         provider
           .request<unknown>('GET', `/personal_access_tokens/${encodeURIComponent(id)}`)
           .catch((cause: unknown) =>
-            cause instanceof ForgeApiError && cause.status < 500 && cause.status !== 429
-              ? { data: { active: false } }
-              : Promise.reject(cause)
+            cause instanceof ForgeApiError && cause.status === 404 ? { data: { active: false } } : Promise.reject(cause)
           )
-      ).pipe(Effect.map(({ active }) => active)),
+      ).pipe(
+        Effect.map(({ active }): ProjectTokenState => (active ? 'active' : 'gone')),
+        Effect.catchIf(
+          error => error instanceof BadRequestError,
+          () => Effect.succeed<ProjectTokenState>('refused')
+        )
+      ),
     /** Revokes the token, or finds that GitLab no longer has it. */
     revoke
   }

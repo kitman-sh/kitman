@@ -874,4 +874,18 @@ describe('GitLab OAuth token refresh', () => {
       expect(updates).toHaveLength(0)
     })
   )
+
+  it.effect('fails as unavailable, keeping the connection, when GitLab cannot be reached', () =>
+    Effect.gen(function* () {
+      const { connections, updates } = yield* service(oauthConnection('1970-01-01T00:04:00.000Z'))
+      const gitlab = withFakeFetch(() => Promise.reject(new TypeError('connection refused')))
+
+      const failure = yield* Effect.flip(
+        connections.access(oauthConnection('1970-01-01T00:04:00.000Z')).pipe(gitlab.provide)
+      )
+
+      expect(failure).toMatchObject({ status: 503, code: 'forge_unavailable' })
+      expect(updates).toHaveLength(0)
+    })
+  )
 })
