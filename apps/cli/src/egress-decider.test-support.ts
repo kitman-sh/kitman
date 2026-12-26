@@ -1,6 +1,6 @@
 import { listening, portOf } from '@kitman/agent-runtime/half-close.test-support'
 import * as Effect from 'effect/Effect'
-import { createServer, type Socket } from 'node:net'
+import { connect, createServer, type Socket } from 'node:net'
 
 /** One connection out of a VM, as smolvm names it to what decides on it. */
 export type EgressFlow = {
@@ -83,3 +83,17 @@ export const egressDecider = egressDeciderBy(({ socket }) => {
   socket.resume()
   socket.end(Buffer.concat([Buffer.from([redirect]), Buffer.from(`${deciderAnswer}\n`)]))
 })
+
+/** Takes the connections of mediated VMs to `destination` to `port` of this machine, and refuses every other one. */
+export const egressDeciderTo = ({ destination, port }: { readonly destination: string; readonly port: number }) =>
+  egressDeciderBy(({ flow, firstBytes, socket }) => {
+    if (flow.destination !== destination) return void socket.end(Buffer.from([deny]))
+
+    const upstream = connect(port, '127.0.0.1')
+    upstream.on('error', () => socket.destroy())
+    socket.on('close', () => upstream.destroy())
+    socket.write(Buffer.from([redirect]))
+    upstream.write(firstBytes)
+    socket.pipe(upstream)
+    upstream.pipe(socket)
+  })

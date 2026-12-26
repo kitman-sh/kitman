@@ -3,7 +3,7 @@ import { expect } from '@effect/vitest'
 import { runCommand } from '@kitman/agent-runtime/command'
 import { startDockerSecretProxy } from '@kitman/agent-runtime/docker-secret-proxy'
 import { Engine, EnvironmentImage, GiB } from '@kitman/agent-runtime/environment/engine'
-import { type EngineFiles, engineFilesIn } from '@kitman/agent-runtime/environment/engine-files'
+import { type EngineFiles, engineFilesIn, engineProgram } from '@kitman/agent-runtime/environment/engine-files'
 import { engineAnswers } from '@kitman/agent-runtime/environment/engine-health'
 import { engineLayer } from '@kitman/agent-runtime/environment/engine-http'
 import { installEngineVersion } from '@kitman/agent-runtime/environment/engine-install'
@@ -32,9 +32,12 @@ import * as Schedule from 'effect/Schedule'
 import { createSocket } from 'node:dgram'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- the upstream is a real TLS server
 import { createServer as createHttpsServer } from 'node:https'
-import { deciderAnswer, egressDecider } from './egress-decider.test-support'
+import { deciderAnswer, egressDecider, egressDeciderTo } from './egress-decider.test-support'
 import { CliError } from './errors'
+import { fakeModelServer } from './fake-model-server.test-support'
+import { harnessArchive, type HarnessUnderTest, harnessesUnderTest } from './harnesses.test-support'
 import { type EgressBinding, mediatedMachines } from './mediated-machines.test-support'
+import { herdrCoreProgram, ownHerdrCore } from './own-herdr-core.test-support'
 import { inOwnNetwork, ownNetworkObstacle, ownNetworkScript } from './own-network.test-support'
 import { engineUnit, freePort } from './runner-engine'
 import { secretProxyDecider } from './secret-proxy-decider.test-support'
@@ -64,8 +67,23 @@ const dockerObstacle =
     )
   ))
 
+const terminalObstacle =
+  obstacle ??
+  (await Effect.runPromise(
+    herdrCoreProgram.pipe(
+      Effect.as(undefined),
+      Effect.catch(({ message }) => Effect.succeed(message))
+    )
+  ))
+
 const lookupObstacle =
   dockerObstacle ?? (await Effect.runPromise(ownNetworkObstacle.pipe(Effect.provide(BunServices.layer))))
+
+/** Where downloads are kept between runs. */
+const downloads = Config.String('XDG_CACHE_HOME').pipe(
+  Config.orElse(() => Config.map(Config.String('HOME'), home => `${home}/.cache`)),
+  Config.map(cache => `${cache}/kitman-test-environments`)
+)
 
 /**
  * The pinned Engine run as the service `kitman runner engine install` writes, for these tests alone. With `startedBy`,
@@ -76,17 +94,13 @@ const engineService = Effect.fnUntraced(function* (
 ) {
   const fs = yield* FileSystem.FileSystem
 
-  const cache = yield* Config.String('XDG_CACHE_HOME').pipe(
-    Config.orElse(() => Config.map(Config.String('HOME'), home => `${home}/.cache`))
-  )
-
   const runtime = yield* Config.String('XDG_RUNTIME_DIR')
   const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kenv-' })
 
   // The download is kept between runs, apart from any archive with another hash; its machines and images are not.
   const files = {
     ...engineFilesIn(directory),
-    versions: `${cache}/kitman-test-environments/${pinnedEngine.archives[process.arch]?.sha256}`
+    versions: `${yield* downloads}/${pinnedEngine.archives[process.arch]?.sha256}`
   }
 
   const runnerId = `test-${SecureRandom.uuidV4Unsafe().slice(0, 8)}`
@@ -158,6 +172,20 @@ const realEngine = Layer.unwrap(
     )
   })
 ).pipe(Layer.provide(BunServices.layer))
+
+/** Kitman's own Environment image, built here once for the Engine under test. */
+const kitmanImage = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
+  const files = yield* EngineFilesUnderTest
+  const archive = environmentImageArchive(files)
+
+  if (!(yield* fs.exists(archive)))
+    yield* runCommand(`${import.meta.dirname}/../../../scripts/platform-images.sh`, ['archive', archive], {
+      timeout: '10 minutes'
+    })
+
+  return yield* defaultEnvironmentImage(files)
+})
 
 /** Waits for the image's own Docker, makes an image from files the Environment has, and runs it on Docker's network. */
 const dockerRun = `i=0
@@ -343,6 +371,115 @@ for server in "" "$gateway" 1.1.1.1 8.8.8.8; do
 done
 wait`
 
+const modelAddress = '192.0.2.20:80'
+
+const modelKey = 'kitman-planted-model-key-5b1e'
+
+const runsTheTest = 'sh test.sh'
+
+const fixesTheTest = `sed -i s/helo/hello/ greeting.sh && ${runsTheTest}`
+
+/** Makes a repository in the home directory whose one test fails. */
+const failingRepository = `mkdir ~/repository && cd ~/repository && git init -q
+echo 'echo helo' >greeting.sh
+echo 'if [ "$(sh greeting.sh)" = hello ]; then echo greeting passed; else echo greeting failed; exit 1; fi' >test.sh
+! ${runsTheTest}`
+
+/** An Environment of Kitman's image with `harness` unpacked and set up, which reaches only a fake model server. */
+const machineWithHarness = Effect.fnUntraced(function* (harness: HarnessUnderTest) {
+  const machines = yield* Machines
+
+  const { port, requests } = yield* fakeModelServer({
+    shell: harness.shell,
+    commands: [runsTheTest, fixesTheTest],
+    archive: yield* harnessArchive(harness, `${yield* downloads}/harnesses`)
+  })
+
+  const { address } = yield* egressDeciderTo({ destination: modelAddress, port })
+  const machine = yield* machines.create(yield* kitmanImage, { allowedHosts: [], cpus: 2, memoryMb: 2048 })
+  yield* machines.start(machine, { address, token: 'd'.repeat(64), mediated: true })
+
+  const { path, content } = harness.settings(`http://${modelAddress}/v1`)
+  yield* machines.shell(
+    machine,
+    `mkdir -p ~/harness "$(dirname ~/${path})" && curl -fsS http://${modelAddress}/archive | tar -xz -C ~/harness
+cat >~/${path} <<'EOF'
+${content}
+EOF`
+  )
+
+  return {
+    requests,
+    shell: (script: string) => machines.shell(machine, script),
+    /** What `harness` prints when it is run with `args` in the repository, signed in with the key in its environment. */
+    run: (args: string) =>
+      machines.shell(
+        machine,
+        `cd ~/repository && OPENAI_API_KEY=${modelKey} ~/harness/${harness.program} ${args} </dev/null 2>&1`
+      )
+  }
+})
+
+/** Fills its terminal's screen with the terminal's size, and how many lines were typed with the last in capitals. */
+const fullScreenProgram = `stty -echo
+lines=0 last=
+draw() { printf '\\033[?1049h\\033[H\\033[2J[%s] %s:%s.' "$(stty size)" "$lines" "$last"; }
+trap draw WINCH
+draw
+while :; do
+  if read -r -t 1 line; then
+    lines=$((lines + 1))
+    last=$(echo "$line" | tr a-z A-Z)
+    draw
+  fi
+done`
+
+const guestHerdrCore = '/root/.local/bin/herdr-core'
+
+const smallWindow = { cols: 80, rows: 24 }
+
+/** A full-screen program in a terminal of an Environment's own herdr-core, reached from this machine's. */
+const terminalInEnvironment = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
+  const engine = yield* Engine
+  const files = yield* EngineFilesUnderTest
+
+  const { id } = yield* Effect.acquireRelease(
+    engine.create({
+      runnerId: 'runner-1',
+      work: { kind: 'other' },
+      image: images.alpine,
+      cpus: 1,
+      memory: GiB.make(1)
+    }),
+    environment => Effect.orDie(engine.remove(environment.id))
+  )
+
+  yield* engine.start(id)
+  yield* engine.writeFile(id, guestHerdrCore, yield* fs.readFile(yield* herdrCoreProgram))
+
+  // Started by a connection from outside instead, the core and its terminals would end with that connection.
+  const started = yield* engine.run(id, {
+    command: ['sh', '-c', `chmod +x ${guestHerdrCore} && ${guestHerdrCore} ls --json`]
+  })
+
+  yield* readCommandOutput(started).pipe(
+    Effect.filterOrFail(
+      ({ exit }) => exit?.exitCode === 0,
+      ({ output }) => new CliError({ message: `herdr-core did not start in the Environment: ${output}` })
+    )
+  )
+
+  const core = yield* ownHerdrCore
+  const smolvm = engineProgram(files, pinnedEngine.version)
+  yield* core.addMachine(
+    'environment',
+    `'${smolvm}' machine exec --state-dir '${files.state}' --name ${id} -i -- sh -c`
+  )
+
+  return { engine, id, core, terminal: yield* core.start('environment', ['sh', '-c', fullScreenProgram]) }
+})
+
 /** What mise finds a checkout to name, of tools it could not have fetched. */
 const versionFiles = `mkdir -p /tmp/checkout && cd /tmp/checkout
 echo 26.15.1 >.nvmrc
@@ -371,19 +508,12 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
           skip(dockerObstacle !== undefined, dockerObstacle)
 
           const engine = yield* Engine
-          const files = yield* EngineFilesUnderTest
-
-          yield* runCommand(
-            `${import.meta.dirname}/../../../scripts/platform-images.sh`,
-            ['archive', environmentImageArchive(files)],
-            { timeout: '10 minutes' }
-          )
 
           const { id } = yield* Effect.acquireRelease(
             engine.create({
               runnerId: 'runner-1',
               work: { kind: 'other' },
-              image: yield* defaultEnvironmentImage(files),
+              image: yield* kitmanImage,
               cpus: 2,
               memory: GiB.make(2)
             }),
@@ -666,6 +796,95 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
         }).pipe(Effect.provide(BunServices.layer)),
       { timeout: 180_000 }
     )
+
+    for (const harness of harnessesUnderTest)
+      it.effect(
+        `has ${harness.name} ${harness.version} fix a failing test in an Environment with an API key and a fake model`,
+        ({ skip }) =>
+          Effect.gen(function* () {
+            skip(dockerObstacle !== undefined, dockerObstacle)
+
+            const { requests, run, shell } = yield* machineWithHarness(harness)
+            yield* shell(failingRepository)
+
+            expect(yield* run('--version')).toContain(harness.version)
+            yield* run(`${harness.args} 'Fix the failing test'`)
+
+            const last = requests.findLast(({ toolOutputs }) => toolOutputs.length > 0)
+            expect(last?.toolOutputs).toEqual([
+              expect.stringContaining('greeting failed'),
+              expect.stringContaining('greeting passed')
+            ])
+            expect(new Set(requests.map(({ authorization }) => authorization))).toEqual(new Set([`Bearer ${modelKey}`]))
+            expect(yield* shell(`cd ~/repository && ${runsTheTest}`)).toBe('greeting passed\n')
+          }).pipe(Effect.provide(BunServices.layer)),
+        { timeout: 900_000 }
+      )
+
+    it.effect(
+      'runs a full-screen terminal under herdr-core in an Environment, to attach to, type into, resize and detach from',
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(terminalObstacle !== undefined, terminalObstacle)
+
+          const { core, terminal } = yield* terminalInEnvironment
+          const window = yield* core.attach(terminal, smallWindow, '[24 80] 0:.')
+
+          yield* window.type('hello\r')
+          yield* window.shows('[24 80] 1:HELLO.')
+          yield* window.resize({ cols: 120, rows: 40 })
+          yield* window.shows('[40 120] 1:HELLO.')
+          expect(yield* window.detach).toBe(0)
+
+          yield* core.attach(terminal, smallWindow, '[24 80] 1:HELLO.')
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 180_000 }
+    )
+
+    const interruptions: readonly {
+      readonly name: string
+      readonly interrupt: (
+        given: Effect.Success<typeof terminalInEnvironment>
+      ) => Effect.Effect<unknown, Error, EngineUnderTest | BunServices.BunServices>
+    }[] = [
+      { name: "a restart of the machine's herdr-core", interrupt: ({ core }) => core.restart },
+      {
+        name: 'a restart of the Engine',
+        interrupt: ({ engine }) =>
+          Effect.gen(function* () {
+            yield* (yield* EngineUnderTest).restart
+            yield* engine.list({})
+          })
+      },
+      {
+        name: 'a pause of its VM',
+        interrupt: ({ engine, id }) => Effect.andThen(engine.pause(id), engine.resume(id))
+      }
+    ]
+
+    for (const { name, interrupt } of interruptions)
+      it.effect(
+        `keeps a herdr-core terminal in an Environment through ${name}, to attach to and type into again`,
+        ({ skip }) =>
+          Effect.gen(function* () {
+            skip(terminalObstacle !== undefined, terminalObstacle)
+
+            const given = yield* terminalInEnvironment
+            const { core, terminal } = given
+            const before = yield* core.attach(terminal, smallWindow, '[24 80] 0:.')
+            yield* before.type('before\r')
+            yield* before.shows('[24 80] 1:BEFORE.')
+            expect(yield* before.detach).toBe(0)
+
+            yield* interrupt(given)
+
+            const after = yield* core.attach(terminal, smallWindow, '[24 80] 1:BEFORE.')
+            yield* after.type('after\r')
+            yield* after.shows('[24 80] 2:AFTER.')
+            expect(yield* after.detach).toBe(0)
+          }).pipe(Effect.provide(BunServices.layer)),
+        { timeout: 180_000 }
+      )
 
     // A machine busy with every other test can take longer, so only `test:environments` measures it.
     if (required)
