@@ -6,6 +6,7 @@ import { drainWaitRunLabel, otherRunsWords, queueWords } from '@kitman/core/run-
 import { type JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type {
+  AcceptedDeploy,
   DeliveryTargetSetting,
   ReleaseTriggerSetting,
   Release,
@@ -105,6 +106,7 @@ import {
   releaseTasks,
   RepoTokenPurposes,
   repoTokenSetCommand,
+  repositoryOnForgeText,
   servesRepository
 } from '@kitman/core'
 import {
@@ -224,6 +226,13 @@ import {
 } from './runner-settings'
 import { holdsUpdateDrain, RequiredRetryAfter, type RunnerUpdated, runnerUpdater } from './runner-update'
 
+import {
+  acceptedDeploys,
+  dockerRootWarning,
+  isKeptToDeploys,
+  keepToDeploys,
+  runnerDeploysCommand
+} from './accepted-deploys'
 import {
   apiUrlFromEnv,
   DefaultApiUrl,
@@ -2666,6 +2675,8 @@ function runnerCommand(args: readonly string[]) {
       return
     }
 
+    if (command.action === 'deploys') return yield* runnerDeploysCommand(command.args, command.flags.json === true)
+
     if (command.action === 'start') {
       if (command.flags.backend !== undefined)
         return yield* new CliError({ message: 'runner start accepts only a Runner identity' })
@@ -2950,17 +2961,19 @@ function runnerCommand(args: readonly string[]) {
         ...(command.flags.team === undefined ? undefined : { teamId: command.flags.team }),
         ...(role === undefined ? undefined : { role }),
         capabilities: runtime
-          ? runtime.herdrRunnerCapabilities(
-              role === undefined
-                ? { harnesses: yield* runtime.detectHarnesses }
-                : {
-                    harnesses: { harnesses: [], unavailable: [] },
-                    projectPlatforms: runtime.deployProjectPlatforms()
-                  }
-            )
+          ? role === undefined
+            ? runtime.herdrRunnerCapabilities({ harnesses: yield* runtime.detectHarnesses })
+            : runtime.deployRunnerCapabilities()
           : loopRunnerCapabilities(),
         labels: herdr ? ['kitman-runner', 'kitman-loop', 'herdr'] : ['kitman-runner', 'kitman-loop']
       })
+
+      if (role === 'deploy') {
+        yield* keepToDeploys(response.runner.id)
+        const warning = yield* dockerRootWarning
+
+        if (warning !== undefined) yield* Console.error(warning)
+      }
 
       const setup = response.setup
 
@@ -3457,6 +3470,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       runnerStepAttemptFromAgentStep,
       runningKindOf,
       isNamedDeploy,
+      deployRefusal,
       renewedLeaseSeconds,
       runInClass,
       resourceClassOf,
@@ -3522,8 +3536,14 @@ function startCanonicalHerdrRunnerCommand(input: {
     yield* rememberReleaseChannel(input.runnerId, runner.releaseChannel)
 
     const personal = runner.ownership.kind === 'personal'
-    // It runs deploys on its host, and no agents, checks or programs.
-    const deploysOnly = runner.role === 'deploy'
+    const keptToDeploys = yield* isKeptToDeploys(input.runnerId)
+    // It runs deploys on its host, and no agents, checks or programs, also once Kitman no longer says so.
+    const deploysOnly = keptToDeploys || runner.role === 'deploy'
+
+    if (deploysOnly && !keptToDeploys)
+      yield* keepToDeploys(input.runnerId).pipe(
+        Effect.catch(error => Effect.logWarning('runner_deploy_role_not_kept', error.message))
+      )
 
     const machineSize =
       (yield* RunnerMachineSizeReader) ??
@@ -3861,6 +3881,31 @@ function startCanonicalHerdrRunnerCommand(input: {
     const projectPlatformsNow = () =>
       deploysOnly ? deployProjectPlatforms() : runnerProjectPlatforms(host.backends, harnessesInSrtNow())
 
+    let accepted: readonly AcceptedDeploy[] = []
+
+    /** Reads what its machine accepts now, none while the file cannot be trusted; gives the reason it cannot. */
+    const readAcceptedDeploys = acceptedDeploys.pipe(
+      Effect.match({
+        onSuccess: (deploys): string | undefined => {
+          accepted = deploys
+
+          return undefined
+        },
+        onFailure: error => {
+          accepted = []
+
+          return error.message
+        }
+      }),
+      Effect.tap(problem =>
+        problem === undefined ? Effect.void : Effect.logWarning('runner_accepted_deploys_unread', problem)
+      ),
+      Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.provideService(Path.Path, path)
+    )
+
+    yield* readAcceptedDeploys
+
     const capabilitiesNow = () => {
       const harnesses = live.sandbox === 'srt' && live.inSrt !== undefined ? live.inSrt.detection : detected
 
@@ -3868,7 +3913,9 @@ function startCanonicalHerdrRunnerCommand(input: {
         harnesses,
         reached,
         fullAccess,
-        sandbox: hostNow('agents'),
+        // A deploy runs on the machine itself, whatever sandboxes it has.
+        ...(deploysOnly ? undefined : { sandbox: hostNow('agents') }),
+        ...(deploysOnly || accepted.length > 0 ? { acceptedDeploys: accepted } : undefined),
         shared: !personal,
         agentSandbox: live.sandbox,
         projectPlatforms: projectPlatformsNow(),
@@ -4733,7 +4780,14 @@ function startCanonicalHerdrRunnerCommand(input: {
               finished: (_workUnitId, leaseId) => Effect.sync(() => void activeWork.delete(leaseId)),
               heartbeatReplica: () =>
                 Effect.flatMap(
-                  Effect.all([stepProcesses.problems, diskProblems, claims.problems, refreshVmProblem, measureOthers]),
+                  Effect.all([
+                    stepProcesses.problems,
+                    diskProblems,
+                    claims.problems,
+                    refreshVmProblem,
+                    measureOthers,
+                    readAcceptedDeploys
+                  ]),
                   ([unreaped, disk, stalled]) =>
                     controlPlane.client.heartbeatRunner(input.runnerId, {
                       ...reported,
@@ -4807,6 +4861,23 @@ function startCanonicalHerdrRunnerCommand(input: {
           // A failure on a full disk is the host's, whatever the work printed, so the Runner looks once it fails.
           const onHost = onRunnerHost(hostDisks)
 
+          /** Asks this machine's own consent as the work is about to start, so a revoked one no longer counts. */
+          const executeAccepted = (work: WorkUnit): ReturnType<WorkExecutor['execute']> =>
+            Effect.gen(function* () {
+              const unread = yield* readAcceptedDeploys
+              const refused = deployRefusal(work, { deploysOnly, accepted })
+
+              if (refused === undefined) return yield* executeWork(work)
+              const refusal = unread === undefined ? refused : `${refused} It reads none: ${unread}`
+              yield* Effect.logWarning('runner_work_refused', { workUnitId: work.id, refusal })
+
+              return {
+                status: 'failed' as const,
+                failureSummary: refusal,
+                ...(work.kind === 'agent_step' ? { harnessStarted: false as const } : undefined)
+              }
+            })
+
           const executeWork = (work: WorkUnit): ReturnType<WorkExecutor['execute']> => {
             switch (work.kind) {
               case 'orchestration':
@@ -4862,7 +4933,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                     runningWork.set(work.id, { kind: runningKindOf(work), resourceClass: resourceClassOf(work) })
                     activeRunCounts.set(work.runId, (activeRunCounts.get(work.runId) ?? 0) + 1)
                   }),
-                  () => executeWork(work),
+                  () => executeAccepted(work),
                   () =>
                     Effect.suspend(() => {
                       runningWork.delete(work.id)
@@ -8668,6 +8739,9 @@ function runnerRow(runner: Runner) {
       .join('; '),
     executionBackends: runner.capabilities.executionBackends?.join(',') ?? '',
     sandboxes: runner.capabilities.sandboxBackends.join(','),
+    acceptedDeploys: runner.capabilities.acceptedDeploys
+      ?.map(deploy => `${repositoryOnForgeText(deploy)} to ${deploy.target}`)
+      .join(', '),
     labels: runner.labels.join(','),
     ownership: ownership.kind,
     teamAccess: ownership.kind === 'team' ? undefined : ownership.teamAccess,

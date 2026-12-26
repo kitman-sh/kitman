@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { TeamSelectorItem, Runner } from '@kitman/core'
+import { repositoryOnForgeText } from '@kitman/core/accepted-deploy'
 import {
   executionMeaning,
   harnessName,
@@ -432,8 +433,21 @@ async function remove() {
           <div>
             <dt>Sandbox</dt>
             <dd>
-              <p v-for="backend in runner.capabilities.sandboxBackends" :key="backend">{{ sandboxMeaning(backend) }}</p>
-              <p v-if="runner.capabilities.sandboxBackends.length === 0">None. Agents' commands are not isolated from the machine.</p>
+              <template v-if="runner.role !== 'deploy'">
+                <p v-for="backend in runner.capabilities.sandboxBackends" :key="backend">{{ sandboxMeaning(backend) }}</p>
+              </template>
+              <p v-if="runner.role === 'deploy'">None. Its deploys run on the machine itself, with everything its user can reach.</p>
+              <p v-else-if="runner.capabilities.sandboxBackends.length === 0">None. Agents' commands are not isolated from the machine.</p>
+            </dd>
+          </div>
+          <div v-if="runner.capabilities.acceptedDeploys !== undefined">
+            <dt>Deploys its machine accepts</dt>
+            <dd>
+              <p v-for="deploy in runner.capabilities.acceptedDeploys" :key="`${repositoryOnForgeText(deploy)} ${deploy.target}`" class="break-words">
+                {{ repositoryOnForgeText(deploy) }} to {{ deploy.target }}
+              </p>
+              <p v-if="runner.capabilities.acceptedDeploys.length === 0">None, so it refuses every deploy.</p>
+              <p>Change them on the machine, with <code>kitman runner deploys</code>.</p>
             </dd>
           </div>
         </dl>

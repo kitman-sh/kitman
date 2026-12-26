@@ -66,6 +66,13 @@ describe('Runner panel', () => {
     expect(harnessSource).toContain('color="warning"')
   })
 
+  test('shows the deploys the machine accepts without offering to change them, and calls no deploy Runner sandboxed', () => {
+    expect(panel).toContain('v-for="deploy in runner.capabilities.acceptedDeploys"')
+    expect(panel).toContain('with <code>kitman runner deploys</code>')
+    expect(panel).not.toMatch(/acceptedDeploys[^\n]*mutate/u)
+    expect(panel).toMatch(/<p v-if="runner\.role === 'deploy'">None\. Its deploys run on the machine itself/u)
+  })
+
   test('renames and removes the Runner', () => {
     expect(panel).toContain('mutations.rename.mutateAsync({ runnerId: props.runner.id, name: trimmed })')
     expect(panel).toContain('mutations.remove.mutateAsync({ runnerId: props.runner.id })')

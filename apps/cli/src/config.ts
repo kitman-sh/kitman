@@ -184,6 +184,12 @@ export const bundleCacheDir = configFile('bundles')
 /** The release channel a Runner's Workspace followed at its last heartbeat. */
 export const runnerReleaseChannelPath = (runnerId: string) => configFile(`runner-release-channels/${runnerId}`)
 
+/** The deploys this machine accepts; Kitman can only read what its Runner reports of it. */
+export const acceptedDeploysPath = configFile('accepted-deploys.json')
+
+/** Present for a Runner that this machine keeps to deploys, whatever role Kitman says it has. */
+export const deployOnlyRunnerPath = (runnerId: string) => configFile(`deploy-only-runners/${runnerId}`)
+
 /** The team config in the working directory. */
 export const localConfigPath = Path.Path.pipe(Effect.map(path => path.resolve('.kitman/config.json')))
 
@@ -215,7 +221,7 @@ export function writeUserAuth<AuthType>(auth: AuthType, path?: string) {
 }
 
 /** The file's JSON value, or undefined when the file does not exist. */
-function readJsonFile(path: string) {
+export function readJsonFile(path: string) {
   return Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const text = yield* fs.readFileString(path)
@@ -233,8 +239,8 @@ function writeJsonFile<ValueType>(path: string, value: ValueType) {
   })
 }
 
-/** Writes credentials through a private temp file and an atomic rename; refuses symlinked directories. */
-function writePrivateJsonFile<ValueType>(path: string, value: ValueType) {
+/** Writes a file only its user may read or change, by an atomic rename; refuses symlinked directories. */
+export function writePrivateJsonFile<ValueType>(path: string, value: ValueType) {
   return Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const pathService = yield* Path.Path
@@ -249,7 +255,7 @@ function writePrivateJsonFile<ValueType>(path: string, value: ValueType) {
     const info = yield* fs.stat(directory)
 
     if (isSymbolicLink || info.type !== 'Directory')
-      return yield* new CliError({ message: `Refusing to write credentials outside a private directory: ${directory}` })
+      return yield* new CliError({ message: `Refusing to write outside a private directory: ${directory}` })
 
     yield* fs.chmod(directory, 0o700)
     const tempPath = pathService.join(directory, `.auth-${createId()}.tmp`)

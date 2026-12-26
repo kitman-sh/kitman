@@ -1,7 +1,9 @@
 import { describe, expect, it } from '@effect/vitest'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import type { RunnerPriority } from '@kitman/core'
+import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { runCommand } from './command'
 import {
@@ -11,6 +13,7 @@ import {
   dockerEndpointOf,
   type DockerProbe,
   makeRunnerContainers,
+  reachedRootDockerSocket,
   type RunnerContainerOptions,
   runnerContainerPlacement,
   runnerServiceOutsideSlice,
@@ -353,5 +356,33 @@ describe("A Runner's Docker containers", () => {
 
         expect(yield* containers.target).toEqual({ socket: undefined, cgroupParent: undefined })
       })
+  )
+})
+
+describe('The Docker socket that makes a user root', () => {
+  it.live('is one this user may write to, and none it may not or that is missing', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const directory = yield* fs.makeTempDirectoryScoped()
+      const socket = `${directory}/docker.sock`
+      const missing = `${directory}/missing.sock`
+      const noConfiguredDocker = ConfigProvider.fromEnvRecord({ HOME: directory, DOCKER_HOST: `unix://${missing}` })
+
+      const reached = (usual: readonly string[], platform: NodeJS.Platform = 'linux') =>
+        reachedRootDockerSocket(usual, platform).pipe(
+          Effect.provideService(ConfigProvider.ConfigProvider, noConfiguredDocker)
+        )
+
+      yield* fs.writeFileString(socket, '')
+
+      expect(yield* reached([missing, socket])).toBe(socket)
+      expect(yield* reached([missing])).toBeUndefined()
+
+      if (process.getuid?.() === 0) return
+
+      expect(yield* reached([socket], 'darwin')).toBeUndefined()
+      yield* fs.chmod(socket, 0o400)
+      expect(yield* reached([socket])).toBeUndefined()
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })
