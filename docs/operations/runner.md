@@ -602,6 +602,11 @@ checkout's `node_modules` changes neither the cache nor another checkout. On a f
 copies share their disk blocks. A check or script that replaces `BUN_OPTIONS` on the `host` sandbox gets Bun's hardlinks
 back.
 
+Where the filesystem has reflinks, a checkout also starts from a copy of an earlier install with the same lockfile, kept
+in `bases` in the Runner's data directory. Only what the default branch holds is kept there, never a branch's own install.
+When there is none for the default branch's lockfile, the next verification that has to install makes it, in a checkout of
+that branch, and takes that much longer once.
+
 `KITMAN_RUNNER_CACHE_MAX_GIB` caps all the caches together, at 15 GiB by default. The Runner removes the oldest packages
 once they exceed it and no work is running.
 

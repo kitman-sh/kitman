@@ -1,3 +1,4 @@
+import * as Cause from 'effect/Cause'
 import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
@@ -222,6 +223,8 @@ export const warmBases = (input: {
   const platform = input.platform ?? process.platform
   const repoPermits = new Map<string, Semaphore.Semaphore>()
   const inUse = new Map<string, number>()
+  // Trunk bases being made now, and those that could not be, each at one commit of the default branch.
+  const triedTrunks = new Set<string>()
   let cowSupportCache: boolean | undefined
 
   const baseKey = (repoBindingId: string, lockfileHash: string) => `${repoBindingId}/${lockfileHash}`
@@ -546,6 +549,54 @@ export const warmBases = (input: {
       })
     )
 
+  /**
+   * Makes the warm base of `trunk`'s own lockfile where there is none: a branch's install is never saved, so a repository
+   * whose verifications all run at branches would have no base. `install` gives a checkout of its own, installed as
+   * `setupKey` says, or none where the default branch is set up another way. One caller makes it while the others go on without, and a commit it failed at is not tried again.
+   */
+  const ensureTrunkBase = <E, R>(options: {
+    readonly repository: string
+    readonly repoBindingId: string
+    readonly trunk: string
+    readonly setupKey: string
+    readonly install: Effect.Effect<string | undefined, E, R>
+  }) =>
+    Effect.gen(function* () {
+      if (!(yield* cowSupported)) return
+      const { repository, repoBindingId, trunk, setupKey } = options
+      const lockfileHash = yield* lockfileHashAtRevision(repository, trunk)
+
+      if (lockfileHash === undefined) return
+
+      const made = Effect.map(readBaseMeta(repoBindingId, lockfileHash), base => base?.meta.setupKey === setupKey)
+
+      if (yield* made) return
+      const commit = (yield* gitIn(repository)('rev-parse', trunk)).trim()
+      const attempt = `${repoBindingId}/${commit}/${setupKey}`
+
+      if (triedTrunks.has(attempt)) return
+      triedTrunks.add(attempt)
+
+      yield* Effect.gen(function* () {
+        const worktree = yield* options.install
+
+        if (worktree === undefined) return false
+        yield* saveBase({ repoBindingId, worktree, trunk, setupKey })
+
+        return yield* made
+      }).pipe(
+        Effect.scoped,
+        // Kept only where it failed: a base since evicted, or one whose maker was canceled, is made again.
+        Effect.onExit(exit =>
+          Effect.sync(() => {
+            const failed = Exit.isSuccess(exit) ? !exit.value : !Cause.hasInterrupts(exit.cause)
+
+            if (!failed) triedTrunks.delete(attempt)
+          })
+        )
+      )
+    })
+
   /** Evicts the globally least-recently-used unused warm base across all repositories. */
   const evictOldest = Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
@@ -621,6 +672,7 @@ export const warmBases = (input: {
     listAllBases,
     seedWorktree,
     saveBase,
+    ensureTrunkBase,
     evictOldest,
     clearUnusable,
     pruneStale
