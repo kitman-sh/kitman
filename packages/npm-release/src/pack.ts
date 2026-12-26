@@ -78,6 +78,8 @@ export const publicPackages: readonly (Published & { readonly name: PublicPackag
       'egress-proxy.ts': 'packages/agent-runtime/src/egress-proxy.ts',
       'tcp-forwarder.ts': 'packages/agent-runtime/src/tcp-forwarder.ts',
       'half-close-relay.ts': 'packages/agent-runtime/src/half-close-relay.ts',
+      'unresolved-dependencies.ts': 'packages/agent-runtime/src/unresolved-dependencies.ts',
+      'jsonc.ts': 'packages/agent-runtime/src/jsonc.ts',
       'opencode-reader.main.ts': 'packages/npm-release/assets/opencode-reader.main.ts'
     },
     types: false

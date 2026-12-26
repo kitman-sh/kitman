@@ -1,5 +1,3 @@
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- traverses node_modules synchronously without per-package Effect fibers
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import {
   checkTests,
   failedTestOfLine,
@@ -93,6 +91,8 @@ import {
   type CheckHistory,
   type StallBound
 } from './check-stall'
+import { checkEnvironment, readingLockfile, setupScript, type CheckEnvironment } from './check-environment'
+import { isKeepableCheckFile } from './check-files'
 import { deployTag } from './deploy-script'
 import { refusedToStart, releasedDeployCommand, setupFailed, type NotStarted } from './released-deploy'
 import {
@@ -130,10 +130,12 @@ import { loopbackSocketForwarder, srtLoopbackTunnel } from './loopback-tunnel'
 import { gitAlone, gitAt, gitIn, mergeInto, stageAll } from './checkout-git'
 import { runProcess, commandEnvironment, type OutputSink, type ProcessResult } from './command'
 import type { DockerSandbox } from './docker-sandbox'
+import type { EngineValue, EnvironmentImage } from './environment/engine'
+import type { EngineFiles } from './environment/engine-files'
+import { setupCommandName } from './environment/reported-size'
 import { blockedHostNames, runnerStateSandboxPolicy, type RunnerStatePaths } from './herdr-executor'
 import { runSandboxCommand, type SandboxCommand, type SandboxSecretRegistry } from './sandbox-command'
-import { decodeJsonStringOption, encodeUnknownJsonStringSync } from '@kitman/core/json'
-import { isJsonObject, type JsonValue } from '@kitman/core/runtime-type'
+import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { inheritedEnvironment, srtCacheEnvironment, srtInheritedEnv, type SrtCommand } from './srt-sandbox'
 import { stepHerdrCoreEnvironment } from './step-herdr-core'
 import {
@@ -154,8 +156,8 @@ import {
 } from './resource-budget'
 import { reservedSecretRefusal } from './reserved-secrets'
 import { threadBudgetCollision, threadBudgetEnvironment } from './thread-budget'
-import { jsonFromJsonc } from './jsonc'
-import { setupSteps, type SetupStep } from './repository-conventions'
+import { forcedInstall, setupSteps, type SetupStep } from './repository-conventions'
+import { unreadableLockfile, unresolvedDependencies } from './unresolved-dependencies'
 import {
   checksSource,
   configProfile,
@@ -212,10 +214,28 @@ export type VerificationSandbox = {
   | { readonly backend: undefined }
 )
 
+/** Runs a Verification's checks in an Environment of their own, and what cannot run there yet `otherwise`. */
+export type EnvironmentSandbox = {
+  readonly backend: 'vm'
+  readonly apiUrl: string
+  /** Hosts beyond Kitman, the registries and the git host that the Runner's owner lets checks reach. */
+  readonly hosts?: readonly string[]
+  readonly engine: EngineValue
+  readonly files: EngineFiles
+  readonly runnerId: string
+  /** By digest, or an archive in the Engine's `images` directory; Kitman's own image by default. */
+  readonly image?: EnvironmentImage
+  readonly otherwise: VerificationSandbox | undefined
+}
+
+/** Where what cannot run in an Environment runs. */
+const outsideEnvironment = (sandbox: VerificationSandbox | EnvironmentSandbox | undefined) =>
+  sandbox?.backend === 'vm' ? sandbox.otherwise : sandbox
+
 /** A sandbox checks can run in. Who holds a `VerificationSandbox` with no backend has to refuse, never run on the host. */
 export type RunnableSandbox = Exclude<VerificationSandbox, { readonly backend: undefined }>
 
-const checkTimeout = '30 minutes'
+const checkTimeout = Duration.minutes(30)
 
 /** The capability procedures a check's files are kept through, under its verification's lease. */
 export type CheckRunFiles = Pick<RunnerRpcClient, 'createRunFile' | 'runFileParts' | 'completeRunFile'>
@@ -242,6 +262,8 @@ type CheckDaemon = CheckDocker & {
  */
 type CheckCall = {
   readonly command: string
+  /** What an Environment measures its size under. */
+  readonly name?: string
   readonly cwd: string
   readonly filesDir: string
   /** Added to the check's environment. */
@@ -447,11 +469,14 @@ const checkGitEnvironment = { GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMP
 /** The environment that sends a host check's Docker clients through the Runner's Docker proxy, open for the scope. */
 export type HostDocker = (checkId: string) => Effect.Effect<Readonly<Record<string, string>>, never, Scope.Scope>
 
+/** The Environment a Verification's checks run in. */
+type OpenedEnvironment = { readonly backend: 'vm'; readonly environment: CheckEnvironment }
+
 const checkRunner =
   (
     work: SandboxedWork,
     processes: WorkProcesses,
-    sandbox: RunnableSandbox | undefined,
+    sandbox: RunnableSandbox | OpenedEnvironment | undefined,
     cache: string,
     inherited: Readonly<Record<string, string>>,
     threadBudget: number | undefined,
@@ -464,6 +489,7 @@ const checkRunner =
   (checkout: string) =>
   ({
     command,
+    name,
     cwd,
     filesDir,
     env: added,
@@ -486,14 +512,15 @@ const checkRunner =
         const ownTmp = declaredTmp === undefined ? checkTmp : undefined
         const processesId = reaped ? `check-${SecureRandom.uuidV4Unsafe()}` : work.id
 
-        if (reaped) yield* Effect.addFinalizer(() => processes.reap(processesId))
+        if (reaped && sandbox?.backend !== 'vm') yield* Effect.addFinalizer(() => processes.reap(processesId))
 
         const gitEnvironment = runnerGitConfig === true ? { GIT_TERMINAL_PROMPT: '0' } : checkGitEnvironment
         const onHost = sandbox === undefined
         const hostEnv = onHost ? hostCheckEnvironment(docker) : undefined
 
         const existingNodeOptions =
-          declared['NODE_OPTIONS'] ?? (onHost ? hostEnv?.['NODE_OPTIONS'] : inherited['NODE_OPTIONS'])
+          declared['NODE_OPTIONS'] ??
+          (onHost ? hostEnv?.['NODE_OPTIONS'] : sandbox.backend === 'vm' ? undefined : inherited['NODE_OPTIONS'])
 
         const budgetEnv =
           budget !== undefined
@@ -527,6 +554,20 @@ const checkRunner =
                   ? undefined
                   : { outsideCpuTime: spawning(dockerContainerCpuTime(docker.container)) })
               }
+
+        if (sandbox?.backend === 'vm')
+          return yield* sandbox.environment.run(checkout, {
+            command,
+            cwd,
+            name,
+            env: { ...env, KITMAN_CHECK_SANDBOX: 'vm' },
+            processesId,
+            reaped,
+            filesDir,
+            timeout,
+            onOutput,
+            stall
+          })
 
         const asCheck = checksUnderWay?.running ?? (process => process)
 
@@ -674,31 +715,6 @@ const redactedCopy = (from: string, to: string, options: { readonly normalizeLog
     )
   })
 
-const keptCheckFileContentTypes = new Set([
-  'image/png',
-  'image/jpeg',
-  'image/webp',
-  'image/gif',
-  'video/webm',
-  'video/mp4',
-  'text/html',
-  'text/plain',
-  'text/x-log',
-  'application/xml',
-  'text/xml',
-  'application/json',
-  'application/x-ndjson',
-  'text/csv',
-  'application/pdf',
-  'application/zip',
-  'application/gzip',
-  'application/zstd',
-  'application/x-tar'
-])
-
-/** File types a check can keep as Run Files, including JUnit XML and structured JSON/NDJSON/CSV results. */
-const isKeepableCheckFile = (name: string) => keptCheckFileContentTypes.has(runFileContentType(name))
-
 /**
  * Keeps, as Run Files under the verification's lease, each check's redacted output as `<check>.log` and what it left
  * in its `KITMAN_RUN_FILES_DIR` (including JUnit XML and structured check results), the baseline's names prefixed so
@@ -830,6 +846,8 @@ const checkoutPostgres = (services: CheckServices) =>
 type CheckServices = {
   readonly id: string
   readonly backend: VerificationSandbox['backend'] | undefined
+  /** Where the checks run instead of `backend`, when they have an Environment. */
+  readonly environment?: CheckEnvironment | undefined
   readonly platform: NodeJS.Platform
   readonly postgres: StartCheckPostgres | undefined
   readonly docker: StartCheckDocker | undefined
@@ -837,6 +855,8 @@ type CheckServices = {
   readonly network: CheckDockerNetwork
   /** The checks the Repository Profile gives a Postgres; none without one. */
   readonly postgresChecks?: readonly string[]
+  /** How long each check may run; 30 minutes by default. */
+  readonly checkTimeout?: Duration.Input | undefined
   readonly secrets?: CheckSecrets
   /** How long its checks have taken on this Runner, which bounds how long one may make no progress. */
   readonly history?: { readonly of: CheckHistory; readonly repository: string }
@@ -960,117 +980,6 @@ class InstallFailed extends Data.TaggedError('InstallFailed')<{ readonly command
   }
 }
 
-const declaredNames = (manifest: JsonValue | undefined, fields: readonly string[]) => {
-  if (!isJsonObject(manifest)) return []
-  const optional = isJsonObject(manifest.optionalDependencies) ? Object.keys(manifest.optionalDependencies) : []
-
-  return fields.flatMap(field => {
-    const declared = manifest[field]
-
-    return isJsonObject(declared) ? Object.keys(declared).filter(name => !optional.includes(name)) : []
-  })
-}
-
-/**
- * What does not resolve, from each workspace `bun.lock` names through every installed package's own dependencies, as
- * `<workspace dir or package> cannot resolve <name>`. Each package resolves from its real path, as Node does, so a link
- * missing inside Bun's isolated store (`node_modules/.bun`) is found too.
- */
-const unresolvedDependencies = (worktree: string) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-    const path = yield* Path.Path
-    const lockfile = path.join(worktree, 'bun.lock')
-
-    if (!(yield* fs.exists(lockfile))) return []
-    const parsed = Option.getOrUndefined(decodeJsonStringOption(jsonFromJsonc(yield* fs.readFileString(lockfile))))
-
-    if (!isJsonObject(parsed))
-      return yield* new InstallFailed({ command: 'reading bun.lock', output: 'bun.lock is not valid JSONC' })
-
-    const workspaces = isJsonObject(parsed.workspaces) ? parsed.workspaces : {}
-    const store = path.join(worktree, 'node_modules', '.bun')
-    const within = (root: string, dir: string) => !path.relative(root, dir).startsWith('..')
-
-    // A clean install links a stored package's dependencies beside it, so Bun's hoisted fallback above doesn't count.
-    const linkedWithin = (dir: string) =>
-      within(store, dir) ? path.join(store, path.relative(store, dir).split(path.sep)[0] ?? '') : worktree
-
-    const located = (start: string, name: string, root: string): string | undefined => {
-      let dir = start
-
-      for (;;) {
-        const candidate = path.join(dir, 'node_modules', name)
-
-        try {
-          if (existsSync(path.join(candidate, 'package.json'))) return realpathSync(candidate)
-        } catch {
-          // Ignore unreadable entries and continue walking upward.
-        }
-
-        const parent = path.dirname(dir)
-
-        if (dir === root || parent === dir || !within(root, parent)) return undefined
-        dir = parent
-      }
-    }
-
-    const manifestAt = (dir: string): JsonValue | undefined => {
-      try {
-        return Option.getOrUndefined(decodeJsonStringOption(readFileSync(path.join(dir, 'package.json'), 'utf8')))
-      } catch {
-        return undefined
-      }
-    }
-
-    const unresolved: string[] = []
-    const visited = new Set<string>()
-    let due: { readonly from: string; readonly label: string; readonly names: readonly string[] }[] = []
-
-    for (const [dir, workspace] of Object.entries(workspaces))
-      due.push({
-        from: path.join(worktree, dir),
-        label: dir === '' ? '.' : dir,
-        names: declaredNames(workspace, ['dependencies', 'devDependencies'])
-      })
-
-    let checked = 0
-
-    while (due.length > 0) {
-      const next: typeof due = []
-
-      for (const { from, label, names } of due) {
-        const root = linkedWithin(from)
-
-        for (const name of names) {
-          const found = located(from, name, root)
-
-          if (found === undefined) {
-            unresolved.push(`${label} cannot resolve ${name}`)
-            continue
-          }
-
-          if (visited.has(found)) continue
-
-          visited.add(found)
-          next.push({
-            from: found,
-            label: name,
-            names: declaredNames(manifestAt(found), ['dependencies'])
-          })
-
-          checked += 1
-
-          if (checked % 256 === 0) yield* Effect.yieldNow
-        }
-      }
-
-      due = next
-    }
-
-    return unresolved.toSorted()
-  })
-
 /**
  * Prepares a fresh checkout, which starts with none of its dependencies: with the repository's `setup` command, or
  * without one with what the checkout's own devcontainer or lockfiles give. A Bun install that left a workspace's
@@ -1104,15 +1013,62 @@ const installStep = <E, R>(
         if (installed.exitCode !== 0)
           return yield* new InstallFailed({ command, output: redactedOutputTail(installed.output, 2_000) })
 
-        return yield* unresolvedDependencies(worktree)
+        const finding = unresolvedDependencies(worktree)
+        let found = finding.next()
+
+        while (found.done !== true) {
+          yield* Effect.yieldNow
+          found = finding.next()
+        }
+
+        return found.value ?? (yield* new InstallFailed({ command: readingLockfile, output: unreadableLockfile }))
       })
 
-    if ((yield* installWith(install)).length === 0 || !install.startsWith('bun install')) return
-    const forced = `${install} --force`
+    const forced = forcedInstall(install)
+
+    if ((yield* installWith(install)).length === 0 || forced === undefined) return
     const unresolved = yield* installWith(forced)
 
     if (unresolved.length > 0) return yield* new InstallFailed({ command: forced, output: unresolved.join('; ') })
   })
+
+/**
+ * Prepares `worktree` for `checks`: in an Environment as one named command, which first installs the tools that the
+ * checkout's version files name.
+ */
+const setUp = <E, R>(
+  worktree: string,
+  run: (call: CheckCall) => Effect.Effect<ProcessResult, E, R>,
+  setup: SetupStep | undefined,
+  checks: VerificationWorkUnit['checks'],
+  environment: CheckEnvironment | undefined
+) =>
+  Effect.gen(function* () {
+    if (environment === undefined) return yield* installIn(worktree, run, setup)
+    yield* environment.checkOut(worktree)
+    const steps = yield* setupSteps(worktree, setup)
+
+    const { command, commands, failed } = setupScript(
+      steps,
+      checks.map(check => check.workingDirectory ?? '.')
+    )
+
+    const filesDir = yield* tempDirectoryScoped(yield* FileSystem.FileSystem, { prefix: 'kitman-check-files-' })
+
+    const ran = yield* run({
+      name: setupCommandName,
+      command,
+      cwd: worktree,
+      filesDir,
+      timeout: Duration.times(checkTimeout, commands)
+    })
+
+    if (ran.exitCode !== 0)
+      return yield* new InstallFailed({
+        command: failed(ran.exitCode),
+        output: redactedOutputTail(ran.output, 2_000)
+      })
+  }).pipe(Effect.scoped)
 
 /** At most this many failing lines of a check's output are read for the tests they name. */
 const failingLinesRead = 1_000
@@ -1217,10 +1173,12 @@ const runCheck = <E, R>(
     const cwd = path.join(worktree, check.workingDirectory ?? '.')
 
     // A check can name a directory only its head has; elsewhere it cannot start, as a shell reports a missing command.
-    const isDirectory = yield* fs.stat(cwd).pipe(
-      Effect.map(info => info.type === 'Directory'),
-      Effect.orElseSucceed(() => false)
-    )
+    const isDirectory =
+      services.environment !== undefined ||
+      (yield* fs.stat(cwd).pipe(
+        Effect.map(info => info.type === 'Directory'),
+        Effect.orElseSucceed(() => false)
+      ))
 
     const held = yield* heldSecrets(check, services.secrets)
 
@@ -1235,6 +1193,7 @@ const runCheck = <E, R>(
         ? { exitCode: 1, output: held.failed }
         : isDirectory
           ? yield* run({
+              name: check.name,
               command: check.command,
               cwd,
               filesDir,
@@ -1244,6 +1203,7 @@ const runCheck = <E, R>(
               ...(check.pipeline === true ? { docker: yield* pipelineDaemon(services, check.name) } : undefined),
               onOutput: chunk => sink.writeAll(chunk),
               reaped: true,
+              ...(services.checkTimeout === undefined ? undefined : { timeout: services.checkTimeout }),
               ...(stallAfter === undefined ? undefined : { stallAfter })
             })
           : { exitCode: 127, output: missingDirectoryOutput(check.workingDirectory ?? '.') }
@@ -1405,7 +1365,7 @@ const runChecks = <E, R>(
     const exactSeeded = seeded?.seeded === true && seeded.exact && seeded.setupKey === setupKey
 
     if (!exactSeeded) {
-      yield* installIn(worktree, run, setup)
+      yield* setUp(worktree, run, setup, due, services.environment)
 
       if (warmBase !== undefined) {
         const { bases, repository, repoBindingId, trunk } = warmBase
@@ -2812,7 +2772,8 @@ export const verificationExecutor =
     /** Where commands, measures and checks run; given the project's platform as its base branch states it. */
     readonly sandbox?:
       | VerificationSandbox
-      | ((projectPlatform: ProjectPlatform | undefined) => VerificationSandbox | undefined)
+      | EnvironmentSandbox
+      | ((projectPlatform: ProjectPlatform | undefined) => VerificationSandbox | EnvironmentSandbox | undefined)
     /** The platforms whose projects the Runner runs; it fails the work of any other. */
     readonly projectPlatforms?: readonly ProjectPlatform[]
     readonly runFiles?: { readonly client: CheckRunFiles; readonly storage: HttpClient.HttpClient }
@@ -2827,6 +2788,8 @@ export const verificationExecutor =
     readonly docker?: StartCheckDocker
     /** Runs a repository's deploy script with this process's environment when the deploy says it `runsScript`. */
     readonly runsDeployScripts?: boolean
+    /** How long each check may run; 30 minutes by default. */
+    readonly checkTimeout?: Duration.Input
     /** How long a deploy script may run; `deployTimeout` by default. */
     readonly deployTimeout?: Duration.Input
     /** Which of the Secrets a command holds were deleted or replaced since they were delivered, as its heartbeat asks. */
@@ -2856,9 +2819,14 @@ export const verificationExecutor =
     Effect.gen(function* () {
       // Asked again for each platform and each time, as the Runner's settings may change while it verifies.
       const sandboxFor = (projectPlatform: ProjectPlatform | undefined) =>
-        Effect.suspend(() =>
-          runnableSandbox(Predicate.isFunction(input.sandbox) ? input.sandbox(projectPlatform) : input.sandbox)
-        )
+        Effect.gen(function* () {
+          const chosen = Predicate.isFunction(input.sandbox) ? input.sandbox(projectPlatform) : input.sandbox
+
+          return chosen?.backend === 'vm' ? chosen : yield* runnableSandbox(chosen)
+        })
+
+      const sandboxOutside = (projectPlatform: ProjectPlatform | undefined) =>
+        Effect.flatMap(sandboxFor(projectPlatform), chosen => runnableSandbox(outsideEnvironment(chosen)))
 
       yield* sandboxFor(work.projectPlatform)
 
@@ -2875,7 +2843,11 @@ export const verificationExecutor =
       const inherited = yield* inheritedEnvironment(srtInheritedEnv)
 
       // A check or command may also reach the hosts the base branch's Repository Profile names.
-      const hostedRunner = (network: readonly string[], sandbox: RunnableSandbox | undefined, sharesPackages = true) =>
+      const hostedRunner = (
+        network: readonly string[],
+        sandbox: RunnableSandbox | OpenedEnvironment | undefined,
+        sharesPackages = true
+      ) =>
         checkRunner(
           withHosts(work, network),
           processes,
@@ -3019,7 +2991,7 @@ export const verificationExecutor =
                     : { head: ranAt, commanded: { status: 'missing' } }
                 } satisfies WorkUnitOutcome
 
-              const sandbox = yield* sandboxFor(declared.platform)
+              const sandbox = yield* sandboxOutside(declared.platform)
               const sandboxed = sandbox !== undefined
 
               const revocations =
@@ -3105,7 +3077,7 @@ export const verificationExecutor =
                 work,
                 work.measure,
                 checkouts,
-                hostedRunner(atBase.network, yield* sandboxFor(atBase.constraints.platform))
+                hostedRunner(atBase.network, yield* sandboxOutside(atBase.constraints.platform))
               )
 
               const outcome: WorkUnitOutcome =
@@ -3136,8 +3108,23 @@ export const verificationExecutor =
 
             const { checks: given } = resolved
             const checkedWork = withHosts(work, atBase.network ?? [])
-            const sandbox = yield* sandboxFor(atBase.constraints.platform)
-            const runChecksIn = hostedRunner(atBase.network ?? [], sandbox)
+            const chosen = yield* sandboxFor(atBase.constraints.platform)
+
+            const inEnvironment =
+              chosen?.backend === 'vm' &&
+              !given.some(
+                check =>
+                  check.pipeline === true ||
+                  (check.secrets ?? []).length > 0 ||
+                  atBase.postgresChecks?.includes(check.name) === true
+              )
+                ? chosen
+                : undefined
+
+            const sandbox = inEnvironment === undefined ? yield* runnableSandbox(outsideEnvironment(chosen)) : undefined
+
+            // A warm base holds what an install left on this machine.
+            const seed = inEnvironment === undefined
 
             const checkSecrets: CheckSecrets = {
               values: resolved.secretValues ?? {},
@@ -3159,7 +3146,9 @@ export const verificationExecutor =
 
             const head = yield* checkouts.checkout(
               { runId: work.runId, id: work.id, baseRevision: work.revision },
-              work.repoBinding
+              work.repoBinding,
+              undefined,
+              { seed }
             )
 
             const baselineAt = (baseRevision?: string) =>
@@ -3171,7 +3160,7 @@ export const verificationExecutor =
                 },
                 work.repoBinding,
                 undefined,
-                { removeOnClose: true }
+                { removeOnClose: true, seed }
               )
 
             // A pipeline reports its head alone; the agent that fixes a failure compares it with the target itself.
@@ -3194,6 +3183,37 @@ export const verificationExecutor =
                 work.repoBinding.defaultTargetBranch
               )
 
+            const environment =
+              inEnvironment === undefined
+                ? undefined
+                : yield* checkEnvironment({
+                    ...inEnvironment,
+                    work: { id: work.id, runId: work.runId, repoBindingId: work.repoBinding.id },
+                    network: {
+                      apiUrl: inEnvironment.apiUrl,
+                      storageOrigin: checkedWork.storageOrigin,
+                      repoBindingHost: work.repoBinding.host,
+                      hosts: [...(inEnvironment.hosts ?? []), ...(checkedWork.hosts ?? [])],
+                      blocked: blockedHostNames(checkedWork)
+                    },
+                    budget: input.budget,
+                    repository: {
+                      clone: repositoryClone(input.rootDir, work.repoBinding.id),
+                      worktrees: [head, baseline],
+                      branches: [
+                        work.repoBinding.defaultTargetBranch,
+                        ...(work.baseline?.startsWith('origin/') === true
+                          ? [work.baseline.slice('origin/'.length)]
+                          : [])
+                      ]
+                    }
+                  })
+
+            const runChecksIn = hostedRunner(
+              atBase.network ?? [],
+              environment === undefined ? sandbox : { backend: 'vm', environment }
+            )
+
             const headTree = yield* treeOf(head)
             const baselineTree = yield* treeOf(baseline)
             const trees = headTree === baselineTree ? [headTree] : [headTree, baselineTree]
@@ -3212,6 +3232,8 @@ export const verificationExecutor =
             const services = (id: string): CheckServices => ({
               id,
               backend: sandbox?.backend,
+              environment,
+              checkTimeout: input.checkTimeout,
               platform: (sandbox?.backend === 'srt' ? sandbox.platform : undefined) ?? process.platform,
               postgres: input.postgres,
               docker: input.docker,
@@ -3261,7 +3283,7 @@ export const verificationExecutor =
                   : { ...call, env: { KITMAN_BASE_REVISION: baselineRevision, ...call.env } }
               )
 
-            const warmBaseContext: WarmBaseSource = {
+            const machineWarmBase: WarmBaseSource = {
               repository: repositoryClone(input.rootDir, work.repoBinding.id),
               repoBindingId: work.repoBinding.id,
               trunk: headRef(work.repoBinding.defaultTargetBranch),
@@ -3286,6 +3308,8 @@ export const verificationExecutor =
                   return trunk
                 })
             }
+
+            const warmBaseContext = seed ? machineWarmBase : undefined
 
             const firstHead = yield* runChecks(
               head,
@@ -3375,7 +3399,7 @@ export const verificationExecutor =
                   { runId: work.runId, id: `${work.id}-rerun`, baseRevision: headRevision },
                   work.repoBinding,
                   undefined,
-                  { removeOnClose: true }
+                  { removeOnClose: true, seed }
                 )
 
                 if (check.pipeline === true)
@@ -3388,7 +3412,7 @@ export const verificationExecutor =
                 const run = runHeadChecksIn(worktree)
                 const fresh = services(`${work.id}-rerun-${attempt}`)
 
-                yield* installIn(worktree, run, atBase.setup)
+                yield* setUp(worktree, run, atBase.setup, [check], environment)
 
                 const postgres = yield* startedCheckPostgres(worktree, fresh, run, [check])
 

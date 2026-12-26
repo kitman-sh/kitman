@@ -136,6 +136,25 @@ export const gitAlone = repositoryGit(Effect.succeed({}))
 /** Git over a repository of the Runner's own, such as its clone, where no agent or check may write. */
 export const gitIn = (directory: string) => repositoryGit(Effect.succeed({ cwd: directory }))
 
+/** Writes a pack of `commits` and all they reach in the Runner's `clone`, its files' names starting with `prefix`. */
+export const packCommits = (clone: string, commits: readonly string[], prefix: string, timeout: Duration.Input) =>
+  runCommand('git', [...settings, 'pack-objects', '--quiet', '--revs', '--delta-base-offset', prefix], {
+    cwd: clone,
+    env: environmentOf('rev-list'),
+    bytes: [...commits, ''].join('\n'),
+    timeout
+  })
+
+/** The ids of the Git LFS objects that `commit` names in the Runner's `clone`; none without Git LFS on this machine. */
+export const lfsObjectsOf = (clone: string, commit: string) =>
+  runCommand('git', [...settings, 'lfs', 'ls-files', '--long', commit], {
+    cwd: clone,
+    env: environmentOf('ls-tree')
+  }).pipe(
+    Effect.map(listed => listed.match(/^[a-f0-9]{64}(?= )/gmu) ?? []),
+    Effect.orElseSucceed((): readonly string[] => [])
+  )
+
 type Settled = { readonly gitDir: string; readonly commonDir: string }
 
 /** Where the repository of each checkout is, noted before anyone but the Runner could write to the checkout. */
