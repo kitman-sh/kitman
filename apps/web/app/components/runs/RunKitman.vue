@@ -5,18 +5,18 @@ import type { RunDisplayState } from '@kitman/core'
 /** Kitman beside a Run's facts: doing the Loop's trick while it works, and holding the ball while it needs you. */
 const { state, loopId } = defineProps<{ readonly state: RunDisplayState; readonly loopId: string }>()
 
-const tricks: Readonly<Record<string, TrickLoop>> = {
-  research: 'Research',
-  firewatch: 'Firewatch',
-  tidy: 'Tidy',
-  hillclimb: 'Hillclimb',
-  sweep: 'Sweep',
-  revert: 'Revert',
-  review: 'Review',
-  hindsight: 'Hindsight'
-}
+const tricks = new Map<string, TrickLoop>([
+  ['research', 'Research'],
+  ['firewatch', 'Firewatch'],
+  ['tidy', 'Tidy'],
+  ['hillclimb', 'Hillclimb'],
+  ['sweep', 'Sweep'],
+  ['revert', 'Revert'],
+  ['review', 'Review'],
+  ['hindsight', 'Hindsight']
+])
 
-const trick = computed(() => tricks[loopId])
+const trick = computed(() => tricks.get(loopId))
 </script>
 
 <template>

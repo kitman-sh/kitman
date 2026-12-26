@@ -21,4 +21,4 @@ useHead({
 })
 </script>
 
-<template><!-- Only the tab changes. --></template>
+<template><slot /></template>
