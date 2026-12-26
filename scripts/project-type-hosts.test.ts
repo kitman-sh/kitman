@@ -13,7 +13,8 @@ import {
   writeResult
 } from './project-type-table'
 
-type Needs = Partial<Record<StepName, (reaches: (host: string) => boolean) => boolean>>
+/** Whether each step passes in an Environment, which are counted from 1. */
+type Needs = Partial<Record<StepName, (reaches: (host: string) => boolean, environment: number) => boolean>>
 
 const addresses = new Map<string, AddressFacts>([
   ['registry.test', { class: 'registries and their file hosts' }],
@@ -27,9 +28,14 @@ const addresses = new Map<string, AddressFacts>([
 /** Finds the hosts of a project whose steps pass when `needs` says so, and counts its Environments. */
 const find = (
   needs: Needs,
-  options: { readonly breaks?: (environment: number, step: StepName) => boolean; readonly says?: string } = {}
+  options: {
+    readonly breaks?: (environment: number, step: StepName) => boolean
+    readonly says?: (refused: readonly string[]) => string
+    /** Takes the last list of each Environment. */
+    readonly lists?: (readonly string[])[]
+  } = {}
 ) => {
-  const lists: (readonly string[])[] = []
+  const lists = options.lists ?? []
 
   const fresh = Effect.sync(() => {
     const environment = lists.push([])
@@ -52,7 +58,7 @@ const find = (
             return listed
           }
 
-          const passed = needs[step]?.(reaches) === true && options.breaks?.(environment, step) !== true
+          const passed = needs[step]?.(reaches, environment) === true && options.breaks?.(environment, step) !== true
 
           return {
             exitCode: passed ? 0 : 1,
@@ -60,7 +66,7 @@ const find = (
             contacted,
             refused,
             closed: [],
-            output: passed ? 'ok' : (options.says ?? 'failed: reset')
+            output: passed ? 'ok' : (options.says?.(refused) ?? 'failed: reset')
           }
         })
     }
@@ -144,6 +150,11 @@ test.each([
     'GET https://tools.test/a failed'
   ],
   [
+    'no failure of another address that a line names first',
+    'ERROR: Get "https://tools.test/a": reset\ncould not confirm https://api.test/1 is https://tools.test/a: reset',
+    'ERROR: Get "https://tools.test/a": reset'
+  ],
+  [
     'the closed connection when no failure names the address, and no URL alone',
     'error: failed to download a: ConnectionClosed\nhttps://tools.test/assertion-error.tgz\nerror: see the log',
     'error: failed to download a: ConnectionClosed'
@@ -154,14 +165,86 @@ test.each([
     'npm error Exit'
   ]
 ])('quotes %s', (_, says, failure) =>
-  Effect.runPromise(find({ install: reaches => reaches('tools.test') }, { says })).then(({ needed }) => {
+  Effect.runPromise(find({ install: reaches => reaches('tools.test') }, { says: () => says })).then(({ needed }) => {
     expect(needed[0]?.failure).toBe(failure)
   })
 )
 
-test('runs nothing after an install that cannot pass', () =>
-  Effect.runPromise(find({ install: () => false, test: () => true })).then(({ steps }) => {
-    expect(steps.map(({ step }) => step)).toEqual(['install'])
+test('keeps what a step that cannot pass reached, so that it says why it cannot', () =>
+  Effect.runPromise(
+    find(
+      {
+        install: reaches => reaches('registry.test'),
+        test: reaches => {
+          reaches('tools.test')
+
+          return false
+        }
+      },
+      {
+        says: refused =>
+          [...refused.map(host => `connection refused ${host}`), 'error: libglib-2.0.so.0 is missing'].join('\n')
+      }
+    )
+  ).then(({ needed, steps }) => {
+    expect(needed).toEqual([
+      { address: 'registry.test', step: 'install', failure: 'connection refused registry.test' },
+      { address: 'tools.test', step: 'test', failure: 'connection refused tools.test' }
+    ])
+    expect(steps.map(({ step, cannot }) => [step, cannot])).toEqual([
+      ['install', undefined],
+      ['test', 'error: libglib-2.0.so.0 is missing']
+    ])
+  }))
+
+test('does not give a refused address for usage data as why a step cannot pass', () =>
+  Effect.runPromise(
+    find(
+      {
+        install: reaches => {
+          reaches('usage.test')
+
+          return false
+        }
+      },
+      { says: refused => [...refused.map(host => `connection refused ${host}`), 'error: no compiler'].join('\n') }
+    )
+  ).then(({ steps }) => {
+    expect(steps[0]?.cannot).toBe('error: no compiler')
+  }))
+
+test('runs nothing after an install that cannot pass, and keeps what it reached', () =>
+  Effect.runPromise(
+    find(
+      {
+        install: reaches => {
+          reaches('registry.test')
+
+          return false
+        },
+        test: () => true
+      },
+      { says: refused => (refused.length === 0 ? 'error: no compiler' : 'connection refused') }
+    )
+  ).then(({ needed, steps }) => {
+    expect(needed.map(({ address, step }) => [address, step])).toEqual([['registry.test', 'install']])
+    expect(steps.map(({ step, cannot }) => [step, cannot])).toEqual([['install', 'error: no compiler']])
+  }))
+
+test('gives no reason for a step that cannot pass when its last run was refused what it had reached', () =>
+  Effect.runPromise(
+    Effect.flip(
+      find({
+        install: () => true,
+        test: (reaches, environment) => {
+          if (environment !== 2) reaches('tools.test')
+
+          return false
+        }
+      })
+    )
+  ).then(({ message }) => {
+    expect(message).toContain('test failed and was refused tools.test')
   }))
 
 test('does not take a failure for a need when the address was not refused', () =>
@@ -179,12 +262,23 @@ test('does not take a failure for a need when the address was not refused', () =
     expect(message).toContain('test')
   }))
 
-test('names every address without a class before it spends time on them', () =>
-  Effect.runPromise(
-    Effect.flip(find({ install: reaches => reaches('new-a.test'), test: reaches => reaches('new-b.test') }))
+test('stops at the addresses without a class that a failing step was refused, and opens none', () => {
+  const lists: (readonly string[])[] = []
+
+  return Effect.runPromise(
+    Effect.flip(
+      find(
+        {
+          install: reaches => reaches('tools.test') && [reaches('new-a.test'), reaches('new-b.test')].every(Boolean)
+        },
+        { lists }
+      )
+    )
   ).then(({ message }) => {
     expect(message).toContain('new-a.test, new-b.test')
-  }))
+    expect(lists).toEqual([['registry.test', 'unused.test', 'tools.test']])
+  })
+})
 
 test('the page is the one its files give, and has every type', () =>
   Effect.gen(function* () {
@@ -233,6 +327,13 @@ test('a page marks uploads, wildcards and usage data, and says why a step cannot
           uploads: { how: 'anyone may push', source: 'https://push.test/docs' },
           neededBy: 'install',
           failure: 'reset'
+        },
+        {
+          address: 'versions.test',
+          class: 'toolchain downloads',
+          countsUse: { how: 'it counts users', source: 'https://versions.test/docs' },
+          neededBy: 'install',
+          failure: 'reset'
         }
       ],
       notes: ['A note.']
@@ -241,10 +342,13 @@ test('a page marks uploads, wildcards and usage data, and says why a step cannot
     const page = yield* fs.readFileString(`${directory}/project-types.md`)
 
     expect(yield* readResults(directory)).toHaveLength(1)
-    expect(page).toContain('| Example | passes, 3 s | cannot pass | not run | `*.push.test` (uploads) |')
+    expect(page).toContain(
+      '| Example | passes, 3 s | cannot pass | not run | `*.push.test` (uploads), `versions.test` (counts use) |'
+    )
     expect(page).toContain(
       '| `*.push.test` | registries and their file hosts | install | `reset` | **takes uploads**: [anyone may push](https://push.test/docs); wildcard: one per region |'
     )
+    expect(page).toContain('**counts use**: [it counts users](https://versions.test/docs)')
     expect(page).toContain('The test step cannot pass. It says: `no browser`')
     expect(page).toContain('`usage.test` in install (**usage data**)')
     expect(page).toContain('closed these in test, for the reason given: a (no_name).')

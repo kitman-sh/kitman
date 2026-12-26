@@ -153,7 +153,16 @@ export const knownAddresses: ReadonlyMap<string, AddressFacts> = new Map<string,
       }
     }
   ],
-  ['mise-versions.jdx.dev', toolchain],
+  [
+    'mise-versions.jdx.dev',
+    {
+      ...toolchain,
+      countsUse: {
+        how: 'it logs the IP address, path and User-Agent of each request for up to 35 days, and makes usage counts of them',
+        source: 'https://github.com/jdx/mise/blob/v2026.12.17/settings.toml#L5627-L5632'
+      }
+    }
+  ],
   ['telemetry.nuxt.com', { class: 'usage data' }],
   ['bun.report', { class: 'usage data' }]
 ])
