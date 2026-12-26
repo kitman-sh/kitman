@@ -44,7 +44,7 @@ const front = computed(() => route.path.replace(/\/$/u, '') === '/docs')
         <NuxtLink to="/changelog">Changelog</NuxtLink>
         <a :href="site.repo" aria-label="Kitman on GitHub"><GithubMark /></a>
       </nav>
-      <a :href="site.app" class="button open">Open app</a>
+      <NuxtLink to="/docs/start/first-fetch" class="button open">Get started</NuxtLink>
       <button ref="button" type="button" class="menu" aria-label="Pages" :aria-expanded="menu" aria-controls="pages" @click="menu = !menu">
         <SiteIcon :name="menu ? 'close' : 'menu'" :size="22" />
       </button>

@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { site } from '#shared/site'
 import { ideas, trailHeight, useThrow } from '~/composables/useThrow'
 
 const stage = useTemplateRef<HTMLElement>('stage')
@@ -38,7 +37,7 @@ const pick = (idea: string) => {
       <div class="intro">
         <p>One backlog for people and coding agents. The work runs on your own machine. You decide what ships.</p>
         <div class="actions">
-          <a :href="site.app" class="button">Get started</a>
+          <NuxtLink to="/docs/start/first-fetch" class="button">Get started</NuxtLink>
           <NuxtLink to="/film" class="button button-white"><SiteIcon name="play" :size="16" />Watch the film</NuxtLink>
         </div>
       </div>

@@ -1,13 +1,9 @@
-<script setup lang="ts">
-import { site } from '#shared/site'
-</script>
-
 <template>
   <section class="close clip">
     <div class="wrap stack">
       <h2 class="display">Go on.<br />Throw something<BallDot /></h2>
-      <a :href="site.app" class="button">Get started</a>
-      <p>Free while in beta. Bring your own agents.</p>
+      <NuxtLink to="/docs/start/first-fetch" class="button">Get started</NuxtLink>
+      <p>Free on your own server. Hosted by us: coming soon.</p>
       <KitmanDog class="wag blink" />
     </div>
   </section>

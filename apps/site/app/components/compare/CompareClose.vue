@@ -1,7 +1,3 @@
-<script setup lang="ts">
-import { site } from '#shared/site'
-</script>
-
 <template>
   <section class="clip">
     <div class="wrap">
@@ -9,8 +5,8 @@ import { site } from '#shared/site'
         <h2 class="display headline">Give it one task<BallDot /></h2>
         <p class="says">A small one. See what comes back.</p>
         <div class="actions">
-          <a :href="site.app" class="button">Open app</a>
-          <NuxtLink to="/docs/start/first-fetch" class="button button-white">Your first fetch</NuxtLink>
+          <NuxtLink to="/docs/start/first-fetch" class="button">Your first fetch</NuxtLink>
+          <NuxtLink to="/pricing" class="button button-white">Pick a home</NuxtLink>
         </div>
       </div>
       <KitmanDog class="wag blink" ground="var(--butter)" />

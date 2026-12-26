@@ -34,7 +34,7 @@ export default defineRepository({
         <li>
           <h3>Set up Kitman</h3>
           <p>
-            Sign in, connect your code, and paste the command it shows you.
+            Start it on your own server, sign in, connect your code, and paste the command it shows you.
             <NuxtLink to="/docs/start/first-fetch">Your first fetch</NuxtLink> has it all.
           </p>
         </li>

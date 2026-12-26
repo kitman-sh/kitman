@@ -15,8 +15,12 @@ import { site } from '#shared/site'
         <PricingQuestion question="Who pays for the models?" open>
           You do, as you do today. Agents use the subscriptions and API keys already on your machine.
         </PricingQuestion>
-        <PricingQuestion question="What happens after the beta?">
-          That isn’t decided: not the price, and not the date. When it is, this page says so.
+        <PricingQuestion question="When can you host it for me?">
+          Soon. The date and the price aren’t decided. When they are, this page says so first.
+        </PricingQuestion>
+        <PricingQuestion question="Should I wait for that?">
+          No need. It’s the same app on your own server, and
+          <NuxtLink to="/docs/run/self-hosting">the guide</NuxtLink> gets you there.
         </PricingQuestion>
         <PricingQuestion question="Does my code leave my machine?">
           Agents work on your machine and talk to the model you picked. Kitman keeps Tasks, evidence and transcripts,
@@ -27,7 +31,7 @@ import { site } from '#shared/site'
           competes with Kitman’s. <a :href="`${site.repo}/blob/master/LICENSE.md`">The license</a> is one page.
         </PricingQuestion>
         <PricingQuestion question="Can I run it at work?">
-          Yes, for free. <NuxtLink to="/docs/run/self-hosting">The self-hosting guide</NuxtLink> has what you need.
+          Yes, for free, and for as many people as you like.
         </PricingQuestion>
       </div>
     </div>

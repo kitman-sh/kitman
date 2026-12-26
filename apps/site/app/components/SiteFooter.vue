@@ -8,7 +8,7 @@ const columns = [
       { text: 'Kits', to: '/kits' },
       { text: 'Pricing', to: '/pricing' },
       { text: 'Changelog', to: '/changelog' },
-      { text: 'Open app', href: site.app }
+      { text: 'Self-hosting', to: '/docs/run/self-hosting' }
     ]
   },
   {

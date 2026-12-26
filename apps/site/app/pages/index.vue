@@ -17,6 +17,7 @@ usePage({
     <LandingTeach />
     <LandingAgents />
     <LandingNumbers />
+    <LandingHomes />
     <LandingClose />
   </div>
 </template>

@@ -107,7 +107,7 @@ export const conductorRows: readonly Row[] = [
   },
   {
     topic: 'Price',
-    kitman: { text: 'Free while it’s in beta.', to: '/pricing' },
+    kitman: { text: 'Free on your own server. Hosted by us: coming soon.', to: '/pricing' },
     other: [
       { text: 'The app is free.', ...conductorFaq },
       { text: 'The cloud needs a Pro, Teams or Enterprise plan.', ...cloudFaq }
@@ -197,7 +197,7 @@ export const stayWithVibe: readonly Claim[] = [
 ]
 
 export const leaveVibe: readonly Ours[] = [
-  { text: 'You want a hosted board again, for the whole team.', to: '/docs/use/tasks' },
+  { text: 'You want one board for people and agents.', to: '/docs/use/tasks' },
   { text: 'You want to throw a Task and get a pull request back.', to: '/docs/start/first-fetch' },
   { text: 'You want other agents to review before you do.', to: '/docs/use/review' },
   { text: 'You want a sandbox on by default.', to: '/docs/run/sandbox' },

@@ -35,7 +35,7 @@ watch(
       <NuxtLink v-for="link in links" :key="link.to" :to="link.to" class="link">{{ link.text }}</NuxtLink>
       <a :href="site.repo" class="link" aria-label="Kitman on GitHub"><GithubMark /></a>
     </nav>
-    <a :href="site.app" class="button open">Open app</a>
+    <NuxtLink to="/docs/start/first-fetch" class="button open">Get started</NuxtLink>
     <button ref="button" type="button" class="menu" aria-label="Menu" :aria-expanded="open" aria-controls="menu" @click="open = !open">
       <SiteIcon :name="open ? 'close' : 'menu'" :size="24" />
     </button>
