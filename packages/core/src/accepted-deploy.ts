@@ -50,6 +50,29 @@ export const repositoryOnForgeText = ({ host, path }: RepositoryOnForge) => `${h
 export const acceptedDeployText = ({ variables = [], ...deploy }: AcceptedDeploy) =>
   `${repositoryOnForgeText(deploy)} to ${deploy.target}${variables.length === 0 ? '' : ` with ${variables.join(', ')}`}`
 
+const isAcceptedDeploy = Schema.is(AcceptedDeploy)
+
+/** Deploys of a repository to `target` as a machine accepts them; undefined when an invalid name keeps every machine from it. */
+export const acceptableDeploy = (
+  { host, owner, name }: { readonly host: string; readonly owner: string; readonly name: string },
+  target: string
+): AcceptedDeploy | undefined => {
+  const deploy = { host: host.toLowerCase(), path: `${owner}/${name}`, target }
+
+  return isAcceptedDeploy(deploy) ? deploy : undefined
+}
+
+/** The command that has the machine it runs on accept deploys of `repository`, as `<host>/<path>`, that set `variables`. */
+export const acceptDeployCommand = (deploy: {
+  readonly repository: string
+  readonly target: string
+  readonly variables: readonly string[]
+}) =>
+  [
+    `kitman runner deploys accept ${deploy.repository} ${deploy.target}`,
+    ...(deploy.variables.length === 0 ? [] : [`--allow ${deploy.variables.join(',')}`])
+  ].join(' ')
+
 const isRepositoryOnForge = Schema.is(RepositoryOnForge)
 
 const repositoryOnForge = (host = '', path = ''): RepositoryOnForge | undefined => {

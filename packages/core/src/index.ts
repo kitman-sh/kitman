@@ -98,6 +98,8 @@ export * from './accepted-deploy'
 
 export * from './deploy-files'
 
+export * from './deploy-review'
+
 export * from './revert'
 
 export * from './change-request-review'
