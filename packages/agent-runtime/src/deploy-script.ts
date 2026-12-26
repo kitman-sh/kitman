@@ -1,8 +1,10 @@
 import {
   deployCommandName,
+  redactCredentials,
   redactedOutputTail,
   type DeployOutcome,
   type DeployWork,
+  type FurtherRepository,
   type VerificationWorkUnit
 } from '@kitman/core'
 import type * as Duration from 'effect/Duration'
@@ -10,7 +12,7 @@ import * as Effect from 'effect/Effect'
 import * as Path from 'effect/Path'
 import { runCommand, runProcess, shellOutputTailChars } from './command'
 import type { runCheckouts } from './agent-step-executor'
-import { readRepositoryProfile, repositoryCommand } from './repository-profile'
+import { profileRepositories, readRepositoryProfile, repositoryCommand } from './repository-profile'
 
 const deployCommandRan = 'The deploy command'
 
@@ -48,6 +50,14 @@ const statusOfExit = (exitCode: number | undefined, output: string): DeployOutco
   }
 }
 
+/** What a deploy command's further repositories add to its environment, and how their credentials leave its output. */
+type Reached = {
+  readonly env: Readonly<Record<string, string>>
+  readonly redact: (output: string) => string
+}
+
+const unreached: Reached = { env: {}, redact: output => output }
+
 const headOf = (checkout: string) =>
   Effect.map(
     Effect.all([
@@ -73,14 +83,16 @@ export const deployDetail = (output: string, exitCode: number | undefined, ran =
 /**
  * Runs the base branch's Repository Profile's `deploy` command with the tag and previous tag as its arguments, with the
  * Runner's own environment and `env`. A Runner that may not run it (`mayRun` false) hands the deploy back when it
- * finds one; a repository without one deploys none.
+ * finds one; a repository without one deploys none. `reach` gives the command the further repositories its Profile
+ * lists for it; the deploy fails before the script starts when it cannot.
  */
-export const deployTag = (
+export const deployTag = <E extends { readonly message: string }, R>(
   work: VerificationWorkUnit,
   deploy: DeployWork,
   checkouts: ReturnType<typeof runCheckouts>,
   mayRun: boolean,
   env: Readonly<Record<string, string>>,
+  reach: (listed: readonly FurtherRepository[]) => Effect.Effect<Reached, E, R>,
   timeout: Duration.Input = deployTimeout
 ) =>
   Effect.gen(function* () {
@@ -93,8 +105,12 @@ export const deployTag = (
     const tags = [deploy.tag, ...(deploy.previousTag === undefined ? [] : [deploy.previousTag])]
 
     const fromProfile = yield* readRepositoryProfile(checkout, work.repoBinding.pathPrefix).pipe(
-      Effect.flatMap(read => repositoryCommand(read, deployCommandName)),
-      Effect.map(command => ({ command })),
+      Effect.flatMap(read =>
+        Effect.map(repositoryCommand(read, deployCommandName), command => ({
+          command,
+          listed: profileRepositories(read, deployCommandName)
+        }))
+      ),
       Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message }))
     )
 
@@ -111,11 +127,24 @@ export const deployTag = (
 
     if (!mayRun) return { ranAt: yield* headOf(checkout), found: true } as const
 
+    const { listed } = fromProfile
+
+    const reached =
+      listed.length === 0
+        ? unreached
+        : yield* reach(listed).pipe(
+            Effect.catch(error =>
+              Effect.succeed({ failed: redactCredentials(`deploy did not start: ${error.message}`) })
+            )
+          )
+
+    if ('failed' in reached) return { failed: reached.failed } as const
+
     return yield* runDeploy(
       ['sh', '-c', `${fromProfile.command.command} "$@"`, 'sh', ...tags],
       path.join(checkout, fromProfile.command.workingDirectory ?? '.'),
       checkout,
-      env,
+      { env: { ...env, ...reached.env }, redact: reached.redact },
       timeout,
       deployCommandRan
     )
@@ -126,7 +155,7 @@ const runDeploy = (
   argv: readonly [string, ...string[]],
   cwd: string,
   checkout: string,
-  env: Readonly<Record<string, string>>,
+  { env, redact }: Reached,
   timeout: Duration.Input,
   ran: string
 ) =>
@@ -144,7 +173,7 @@ const runDeploy = (
         })
     })
 
-    const output = result.exitCode === undefined ? printed : result.output
+    const output = redact(result.exitCode === undefined ? printed : result.output)
 
     const deployed: DeployOutcome = {
       status: statusOfExit(result.exitCode, output),

@@ -309,6 +309,10 @@ export const profileNetwork = (profile: RepositoryProfile) => [
   ...new Set((profile.network ?? []).map(host => host.toLowerCase()))
 ]
 
+/** The further repositories a `kitman.config.ts` lists for the command `name`; conventional tasks list none. */
+export const profileRepositories = (read: Option.Option<ReadRepository>, name: string) =>
+  (configProfile(read)?.profile.repositories ?? []).filter(entry => entry.command === name)
+
 /** The work with `network` added to the hosts Kitman allowed it. */
 export const withHosts = <W extends { readonly hosts?: readonly string[] | undefined }>(
   work: W,

@@ -1,3 +1,9 @@
+import {
+  furtherRepositoriesMax,
+  FurtherRepository,
+  FurtherRepositoryName,
+  furtherRepositoryNameRefused
+} from '@kitman/core/further-repository'
 import { NetworkHost, networkHostRefused } from '@kitman/core/network-host'
 import { PinnedImage } from '@kitman/core/pinned-image'
 import { ProjectPlatform } from '@kitman/core/project-platform'
@@ -140,6 +146,45 @@ export const RepositoryCommands = Schema.StructWithRest(
 
 export type RepositoryCommands = typeof RepositoryCommands.Type
 
+/** The commands Kitman also runs for agent Steps, checks and dev servers, none of which reaches a further repository. */
+const sharedCommandNames: ReadonlySet<string> = new Set(['setup', 'start', 'after-merge'])
+
+const isFurtherRepositoryName = Schema.is(FurtherRepositoryName)
+
+/** A further repository of the Workspace that one command may `read`, or read and `push` to; no other work gets it. */
+export const RepositoryAccess = Schema.Struct({
+  /** Its `owner/name`, or `host/owner/name` where two forges have one of that name. */
+  repository: Schema.String.check(
+    Schema.makeFilter(name => isFurtherRepositoryName(name) || furtherRepositoryNameRefused)
+  ),
+  access: FurtherRepository.fields.access,
+  /** The name of the command in `commands`. */
+  command: FurtherRepository.fields.command.check(
+    Schema.makeFilter(
+      name =>
+        !sharedCommandNames.has(name) ||
+        `Kitman runs ${name} for agent Steps and checks, which get no further repository; name another command`
+    )
+  )
+})
+
+export type RepositoryAccess = typeof RepositoryAccess.Type
+
+/** What tells two entries apart: one command has one access to a repository. */
+export const repositoryAccessKey = ({ repository, command }: RepositoryAccess) =>
+  `${repository.toLowerCase()} for ${command}`
+
+const RepositoryAccesses = Schema.Array(RepositoryAccess).check(
+  Schema.isMaxLength(furtherRepositoriesMax),
+  Schema.makeFilter(entries => {
+    const twice = entries.find(
+      (entry, index) => entries.findIndex(other => repositoryAccessKey(other) === repositoryAccessKey(entry)) !== index
+    )
+
+    return twice === undefined || `names ${twice.repository} for ${twice.command} twice; keep one`
+  })
+)
+
 /** A service a sandbox starts for the checks it names. */
 export const RepositoryService = Schema.Struct({
   kind: Schema.Literal('postgres'),
@@ -182,6 +227,8 @@ const profileFields = {
   ),
   /** Hosts its Steps and checks may reach beyond the default. */
   network: Schema.optionalKey(Schema.Array(RepositoryNetworkHost)),
+  /** Further repositories of the Workspace that one command each may read or push to. */
+  repositories: Schema.optionalKey(RepositoryAccesses),
   /**
    * Whether Kitman signs off the commits it makes here with a `Signed-off-by` line, for a repository that asks for a
    * Developer Certificate of Origin; it does not when left out.
@@ -197,6 +244,15 @@ const profileFields = {
 export const RepositoryProfile = Schema.Struct(profileFields)
 
 export type RepositoryProfile = typeof RepositoryProfile.Type
+
+/** Why a resolved Profile's further repositories are refused: one is for a command the Profile does not define. */
+export const undefinedCommandAccess = ({ commands, repositories = [] }: RepositoryProfile) => {
+  const entry = repositories.find(({ command }) => !Object.hasOwn(commands ?? {}, command))
+
+  return entry === undefined
+    ? undefined
+    : `repositories: ${entry.repository} names the command ${entry.command}, which the config does not define`
+}
 
 /** The system a repository's project needs. */
 export const profilePlatform = (profile: RepositoryProfile): RepositoryPlatform => profile.sandbox?.platform ?? 'linux'

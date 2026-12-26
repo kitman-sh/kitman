@@ -109,6 +109,8 @@ export const makeRunnerRpcClient = (options: ConnectionOptions) =>
       settledCheckpoints: authorized(client.SettledCheckpoints()),
       forgetCheckpoints: (stepAttemptIds: readonly string[]) =>
         authorized(client.ForgetCheckpoints({ stepAttemptIds })),
+      commandRepositories: (input: Parameters<typeof client.CommandRepositories>[0]) =>
+        authorized(client.CommandRepositories(input)),
       forgeAccess: (input: Parameters<typeof client.ForgeAccess>[0]) => authorized(client.ForgeAccess(input)),
       repositoryFetchAccess: (repoBindingId: string) => authorized(client.RepositoryFetchAccess({ repoBindingId })),
       checkpointCleanupAccess: (repoBindingId: string) => authorized(client.CheckpointCleanupAccess({ repoBindingId })),

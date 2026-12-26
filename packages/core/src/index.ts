@@ -54,6 +54,8 @@ export * from './personal-development-profile'
 
 export * from './repo-binding'
 
+export * from './further-repository'
+
 export * from './resource-class'
 
 export * from './runner'

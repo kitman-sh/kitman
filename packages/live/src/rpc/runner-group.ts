@@ -9,6 +9,9 @@ import {
   DeployTargetName,
   DeployTargetRunning,
   ForgeAccessPurpose,
+  FurtherRepositories,
+  FurtherRepositoryName,
+  HeldRepository,
   MeasurePlan,
   QuestionEvidence,
   ReportedSize,
@@ -288,11 +291,26 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
     error: RunnerRpcError
   }),
   /**
+   * The further repositories the `command` or `deploy` Step the Runner holds may use: those the Repository Profile it
+   * read at the Run's base branch head lists for that command. From then until the Step ends `ForgeAccess` answers for
+   * them. Fails, naming it, when one is not bound in the Workspace or no connection reaches it.
+   */
+  Rpc.make('CommandRepositories', {
+    payload: { lease: ProgramLease, repositories: FurtherRepositories },
+    success: Schema.Array(HeldRepository),
+    error: RunnerRpcError
+  }),
+  /**
    * A short-lived credential for git transfers of the repository of a Work Unit the Runner holds, with no more access
    * than `purpose` needs; none when no connection reaches the repository's host, and the Runner's own git auth is used.
+   * With `repository`, for that one of the command's `CommandRepositories`: a token for it alone, or a failure.
    */
   Rpc.make('ForgeAccess', {
-    payload: { lease: ProgramLease, purpose: ForgeAccessPurpose },
+    payload: {
+      lease: ProgramLease,
+      purpose: ForgeAccessPurpose,
+      repository: Schema.optionalKey(FurtherRepositoryName)
+    },
     success: Schema.UndefinedOr(GitCredential),
     error: RunnerRpcError
   }),

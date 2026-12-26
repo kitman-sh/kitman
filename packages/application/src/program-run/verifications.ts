@@ -1429,7 +1429,7 @@ const requester = (tx: Transaction, runId: string) =>
 const countAttempt = (tx: Transaction, verification: Verification, now: Date) =>
   tx
     .update(runVerifications)
-    .set({ attempt: verification.attempt + 1, updatedAt: now })
+    .set({ attempt: verification.attempt + 1, repositoriesJson: null, updatedAt: now })
     .where(eq(runVerifications.id, verification.id))
     .returning()
 

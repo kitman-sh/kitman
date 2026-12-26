@@ -93,6 +93,7 @@ import {
   type StallBound
 } from './check-stall'
 import { deployTag } from './deploy-script'
+import { openCommandRepositories, requireMerged, type CommandRepositories } from './command-repositories'
 import { readTagVersions } from './tag-versions'
 import { readCommitHistory } from './commit-history'
 import {
@@ -147,6 +148,7 @@ import {
   profileAtBaseWhere,
   profileChecks,
   profileNetwork,
+  profileRepositories,
   profileSignsOff,
   readRepositoryProfile,
   repositoryCommand,
@@ -2375,6 +2377,11 @@ const commandFileFound = (command: RunnableCommand, checkout: string) =>
       .pipe(Effect.orElseSucceed(() => false))
   })
 
+/** The further repositories the base branch's Repository Profile lists for a command, and who gives access to them. */
+type FurtherAccess = Pick<Parameters<typeof openCommandRepositories>[0], 'source' | 'listed' | 'renewEvery'> & {
+  readonly baseRevision: string | undefined
+}
+
 /** A command that could not be set up to run fails: nothing ran, so it is not interrupted. */
 const notStarted = (run: string) => (error: { readonly message: string }) =>
   Effect.succeed({ failed: redactCredentials(`${run} could not be set up to run: ${error.message}`) })
@@ -2382,16 +2389,19 @@ const notStarted = (run: string) => (error: { readonly message: string }) =>
 /**
  * Runs a `command` Step's Repository Command once in the checkout, with its arguments, environment and Secrets, and keeps
  * its redacted log as a Run File. Missing, running nothing, when the file it runs is not in the checkout. In a sandbox
- * the command holds its Secrets as references, which the sandbox's proxy swaps for values toward their hosts only.
+ * the command holds its Secrets, and the credentials of its further repositories, as references, which the sandbox's
+ * proxy swaps for values toward their hosts only.
  */
 const runApprovedCommand = <E, R>(
   work: VerificationWorkUnit,
   command: RunnableCommand,
   checkout: string,
   sandboxed: boolean,
-  run: (call: CheckCall) => Effect.Effect<ProcessResult, E, R>,
+  /** Runs a call that may also reach `hosts`. */
+  run: (hosts: readonly string[]) => (call: CheckCall) => Effect.Effect<ProcessResult, E, R>,
   runFiles: { readonly client: CheckRunFiles; readonly storage: HttpClient.HttpClient } | undefined,
-  revocations: { readonly revoked: CommandRevocations; readonly every: Duration.Input } | undefined
+  revocations: { readonly revoked: CommandRevocations; readonly every: Duration.Input } | undefined,
+  further: FurtherAccess
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
@@ -2415,19 +2425,41 @@ const runApprovedCommand = <E, R>(
 
       const referenced = sandboxed ? secretReferences(secretValues, command.secretDestinations ?? {}) : undefined
 
+      const filesDir = yield* tempDirectoryScoped(fs, { prefix: 'kitman-command-files-' })
+      const secretEnv = referenced?.references ?? secretValues
+
+      const { baseRevision, ...access } = further
+
+      if (access.listed.length > 0) yield* requireMerged(access.listed, checkout, baseRevision)
+
+      const repositories =
+        access.listed.length === 0
+          ? undefined
+          : yield* openCommandRepositories({
+              ...access,
+              work,
+              directory: filesDir,
+              sandboxed,
+              given: { ...(sandboxed ? undefined : commandEnvironment()), ...command.env, ...secretEnv }
+            })
+
+      const swapped = { ...referenced?.registry, ...repositories?.registry }
+
       const registry =
-        referenced === undefined || Object.keys(referenced.registry).length === 0
+        Object.keys(swapped).length === 0
           ? undefined
           : yield* stepSecretRegistry(
               path.join(yield* tempDirectoryScoped(fs, { prefix: 'kitman-command-secrets-' }), 'registry'),
-              referenced.registry,
-              referenced.references
+              swapped,
+              referenced?.references ?? {}
             )
 
-      if (registry !== undefined && revocations !== undefined)
+      if (registry !== undefined && revocations !== undefined && Object.keys(secretValues).length > 0)
         yield* watchRevocations(work, command, registry, revocations)
 
-      const filesDir = yield* tempDirectoryScoped(fs, { prefix: 'kitman-command-files-' })
+      if (repositories !== undefined)
+        yield* Effect.forkScoped(repositories.renewing(registry?.hold ?? (() => Effect.void)))
+
       const output = path.join(yield* tempDirectoryScoped(fs, { prefix: 'kitman-command-output-' }), 'output')
 
       return {
@@ -2435,7 +2467,8 @@ const runApprovedCommand = <E, R>(
         filesDir,
         output,
         sink: yield* fs.open(output, { flag: 'w' }),
-        secretEnv: referenced?.references ?? secretValues,
+        repositories,
+        env: { ...command.env, ...secretEnv, ...repositories?.env },
         ...(registry === undefined
           ? undefined
           : { secretRegistry: { file: registry.file, directory: registry.directory } })
@@ -2444,17 +2477,16 @@ const runApprovedCommand = <E, R>(
 
     if ('result' in prepared || 'failed' in prepared) return prepared
 
-    const { cwd, filesDir, output, sink, secretEnv, secretRegistry } = prepared
-    const redact = redactedWith(Object.values(secretValues))
+    const { cwd, filesDir, output, sink, repositories, secretRegistry } = prepared
     const { script, env } = commandScript(command.command, command.args ?? [])
     const timeoutMillis = command.timeoutMillis ?? commandTimeoutMillisDefault
     const startedAt = yield* Clock.currentTimeMillis
 
-    const ran = yield* run({
+    const ran = yield* run(repositories?.hosts ?? [])({
       command: script,
       cwd,
       filesDir,
-      env: { ...command.env, ...secretEnv, ...env },
+      env: { ...prepared.env, ...env },
       timeout: Duration.millis(timeoutMillis),
       ...(secretRegistry === undefined ? undefined : { secretRegistry }),
       onOutput: chunk => sink.writeAll(chunk)
@@ -2462,15 +2494,15 @@ const runApprovedCommand = <E, R>(
 
     const durationMs = (yield* Clock.currentTimeMillis) - startedAt
 
-    const logFileId =
-      runFiles === undefined ? undefined : yield* keepCommandLog(work, runFiles, output, Object.values(secretValues))
+    const hidden = [...Object.values(secretValues), ...(repositories?.secretValues() ?? [])]
+    const logFileId = runFiles === undefined ? undefined : yield* keepCommandLog(work, runFiles, output, hidden)
 
     if (ran.exitCode === undefined)
       return commandRan({
         failed: `${command.run} did not exit within ${Duration.format(Duration.millis(timeoutMillis))}`
       })
 
-    const redacted = redact(ran.output)
+    const redacted = redactedWith(hidden)(ran.output)
 
     return commandRan({
       result: {
@@ -2655,6 +2687,8 @@ const commandAtBase = (work: VerificationWorkUnit, command: CommandWork, checkou
             ...(line.workingDirectory === undefined ? undefined : { workingDirectory: line.workingDirectory })
           } satisfies RunnableCommand,
           network: config === undefined ? [] : profileNetwork(config.profile),
+          repositories: profileRepositories(read, command.run),
+          baseRevision: at.revision,
           signOff: config !== undefined && profileSignsOff(config.profile),
           constraints
         }
@@ -2706,6 +2740,10 @@ export const verificationExecutor =
     readonly projectPlatforms?: readonly ProjectPlatform[]
     readonly runFiles?: { readonly client: CheckRunFiles; readonly storage: HttpClient.HttpClient }
     readonly forgeAccess?: ForgeAccess
+    /** Gives a command the further repositories its Repository Profile lists for it; without it such a command fails. */
+    readonly commandRepositories?: CommandRepositories
+    /** How often a command's credentials for its further repositories are renewed; before they expire by default. */
+    readonly repositoryRenewalEvery?: Duration.Input
     /** Starts the Postgres a repository's checks may declare they need. */
     readonly postgres?: StartCheckPostgres
     /** Starts a pipeline check's own Docker daemon. */
@@ -2796,12 +2834,32 @@ export const verificationExecutor =
           Effect.gen(function* () {
             const placedDocker = runsScript && input.hostDocker !== undefined ? yield* input.hostDocker(work.id) : {}
 
+            const env = { ...threadBudgetEnvironment(threadBudget), ...placedDocker }
+
             return yield* deployTag(
               work,
               deploy,
               checkouts,
               runsScript,
-              { ...threadBudgetEnvironment(threadBudget), ...placedDocker },
+              env,
+              listed =>
+                Effect.gen(function* () {
+                  const opened = yield* openCommandRepositories({
+                    source: input.commandRepositories,
+                    renewEvery: input.repositoryRenewalEvery,
+                    work,
+                    listed,
+                    directory: yield* tempDirectoryScoped(yield* FileSystem.FileSystem, {
+                      prefix: 'kitman-deploy-repositories-'
+                    }),
+                    sandboxed: false,
+                    given: { ...commandEnvironment(), ...env }
+                  })
+
+                  yield* Effect.forkScoped(opened.renewing(() => Effect.void))
+
+                  return { env: opened.env, redact: (output: string) => redactedWith(opened.secretValues())(output) }
+                }),
               input.deployTimeout
             )
           })
@@ -2879,16 +2937,22 @@ export const verificationExecutor =
 
               // The API hands a full deploy command only to the Run owner's personal Runner, which deploys as its owner.
               const deploysAsOwner = input.runsDeployScripts === true && command.run === deployCommandName
-              const run = hostedRunner(atBase.network, sandbox)(head)
+              const run = (hosts: readonly string[]) => hostedRunner([...atBase.network, ...hosts], sandbox)(head)
 
               const commanded = yield* runApprovedCommand(
                 work,
                 command,
                 head,
                 sandboxed,
-                deploysAsOwner ? (call: CheckCall) => run({ ...call, runnerGitConfig: true }) : run,
+                deploysAsOwner ? hosts => (call: CheckCall) => run(hosts)({ ...call, runnerGitConfig: true }) : run,
                 input.runFiles,
-                revocations
+                revocations,
+                {
+                  source: input.commandRepositories,
+                  listed: atBase.repositories,
+                  baseRevision: atBase.baseRevision,
+                  renewEvery: input.repositoryRenewalEvery
+                }
               )
 
               if ('failed' in commanded)

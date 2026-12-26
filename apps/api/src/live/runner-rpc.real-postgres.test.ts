@@ -39,6 +39,7 @@ import { digestSha256 } from '@kitman/core/crypto'
 import { isUnansweredQuestion, StepOutputSubmissionResult } from '@kitman/core/loop'
 import { standardResponse } from '@kitman/core/schema'
 import { TestFailure } from '@kitman/core/test-failure'
+import { rpcCommandRepositories, runCommand, verificationExecutor } from '@kitman/agent-runtime'
 import { toDate, toIso, wallClockMillis } from '@kitman/core/time'
 import {
   agentHosts,
@@ -4324,6 +4325,545 @@ contract('Runner RPC group against Postgres', () => {
           expect(yield* Effect.exit(enter(mine, 'push', 'entered-too-late', { scope: 'write_repository' }))).toEqual(
             Exit.die(expect.objectContaining({ message: 'Repository not found' }))
           )
+        }).pipe(Effect.scoped),
+      30_000
+    )
+  })
+
+  describe('further repositories of a command', () => {
+    type Entry = { readonly repository: string; readonly access: 'read' | 'push'; readonly command: string }
+
+    /**
+     * A Run whose Workspace has `bound` repositories at `host` beside the Run's own, and the lease of its command
+     * `export`.
+     */
+    const heldCommand = (
+      name: string,
+      {
+        provider = 'github',
+        host = 'github.com',
+        authKind = 'github_app',
+        bound = ['acme/site', 'acme/docs'],
+        graceEndsAt
+      }: {
+        readonly provider?: 'github' | 'gitlab'
+        readonly host?: string
+        readonly authKind?: string
+        readonly bound?: readonly string[]
+        readonly graceEndsAt?: Date
+      } = {}
+    ) =>
+      Effect.gen(function* () {
+        const mine = yield* claimedRun(`${id}-${name}`, true)
+        const { workspaceId, runnerId, replicaId } = mine.runner
+
+        const change = <A, E>(effect: (db: Effect.Success<typeof Db>) => Effect.Effect<A, E>) =>
+          inRuntime(Effect.flatMap(Db, effect))
+
+        const bind = (repository: string, at = { provider, host }) =>
+          change(db => {
+            const now = toDate(wallClockMillis())
+            const [owner = '', repositoryName = ''] = repository.split('/')
+
+            return db.insert(repoBindings).values({
+              id: `${workspaceId}-${at.host}-${repository}`,
+              workspaceId,
+              teamId: `${workspaceId}-team`,
+              ...at,
+              owner,
+              name: repositoryName,
+              defaultTargetBranch: 'main',
+              createdAt: now,
+              updatedAt: now
+            })
+          })
+
+        yield* Effect.forEach(bound, repository => bind(repository))
+        yield* change(db => {
+          const now = toDate(wallClockMillis())
+
+          return db.insert(integrations).values({
+            id: `${workspaceId}-forge`,
+            workspaceId,
+            provider,
+            status: 'connected',
+            settingsJson: { host, authKind },
+            ...(graceEndsAt === undefined ? undefined : { runnerTokenGraceEndsAt: graceEndsAt }),
+            createdAt: now,
+            updatedAt: now
+          })
+        })
+        yield* change(db =>
+          db
+            .update(runners)
+            .set({
+              capabilitiesJson: { ...capabilities, harnesses: ['pi'], defaultHarness: 'pi', command: true }
+            })
+            .where(eq(runners.id, runnerId))
+        )
+
+        const claim = (pool: 'io' | 'compute') =>
+          Effect.gen(function* () {
+            const { workUnit } = yield* mine.as(
+              mine.rpc.Claim({
+                runnerReplicaId: replicaId,
+                capacitySlot: `slot-${pool}`,
+                pool,
+                idempotencyKey: `${runnerId}-${pool}`,
+                leaseDurationSeconds: 600
+              })
+            )
+
+            if (workUnit === undefined) return yield* new TestFailure({ message: `expected ${pool} work` })
+            const { leaseExpiresAt: _expires, lastHeartbeatAt: _heartbeat, ...lease } = workUnit.lease
+
+            return { ...lease, workUnitId: workUnit.id }
+          })
+
+        yield* inRuntime(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.startVerification(mine.lease, {
+              step: 'export',
+              deferredName: 'command/export',
+              revision: 'head-1',
+              checks: ['e2e']
+            })
+          )
+        )
+        const lease = yield* claim('compute')
+
+        yield* change(db =>
+          db
+            .update(runVerifications)
+            .set({ commandJson: { run: 'export' } })
+            .where(eq(runVerifications.id, lease.workUnitId))
+        )
+
+        type Lease = typeof lease
+
+        const agentStep = Effect.gen(function* () {
+          yield* inRuntime(
+            Effect.flatMap(ProgramRunStore, store =>
+              store.startAgentStep(mine.lease, {
+                step: 'build',
+                deferredName: 'agent_work/build',
+                role: 'implementer',
+                agentId: 'agent-implementer',
+                prompt: 'Build it',
+                outputSchema: { type: 'object' }
+              })
+            )
+          )
+          const step = yield* claim('io')
+
+          yield* change(db =>
+            db.update(stepAttempts).set({ checkout: 'write' }).where(eq(stepAttempts.id, step.workUnitId))
+          )
+
+          return step
+        })
+
+        return {
+          ...mine,
+          programLease: mine.lease,
+          lease,
+          change,
+          bind,
+          agentStep,
+          list: (repositories: readonly Entry[], held: Lease = lease) =>
+            mine.as(mine.rpc.CommandRepositories({ lease: held, repositories })),
+          ask: (repository: string, purpose: 'fetch' | 'push', held: Lease = lease) =>
+            mine.as(mine.rpc.ForgeAccess({ lease: held, purpose, repository }))
+        }
+      })
+
+    const pushTo = (repository: string): Entry => ({ repository, access: 'push', command: 'export' })
+
+    it.live(
+      'gives a command push access to its named repository and refuses any other',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldCommand('further-push')
+
+          expect(yield* refusalOf(mine.ask('acme/site', 'push'))).toMatchObject({ code: 'capability_denied' })
+
+          expect(
+            yield* mine.list([pushTo('acme/site'), { repository: 'acme/docs', access: 'push', command: 'publish' }])
+          ).toEqual([
+            {
+              repository: 'acme/site',
+              access: 'push',
+              provider: 'github',
+              host: 'github.com',
+              owner: 'acme',
+              name: 'site'
+            }
+          ])
+
+          const before = tokensAsked.length
+
+          for (const purpose of ['push', 'fetch'] as const)
+            expect(yield* mine.ask('acme/site', purpose)).toEqual({
+              username: 'x-access-token',
+              password: 'issued-token'
+            })
+          expect(tokensAsked.slice(before)).toEqual([
+            { owner: 'acme', name: 'site', contents: 'write' },
+            { owner: 'acme', name: 'site', contents: 'read' }
+          ])
+
+          for (const other of ['acme/docs', 'acme/unknown', `${mine.runner.workspaceId}-team/platform`])
+            for (const purpose of ['push', 'fetch'] as const)
+              expect(yield* refusalOf(mine.ask(other, purpose))).toMatchObject({
+                code: 'capability_denied',
+                status: 403,
+                message: expect.stringContaining(other)
+              })
+          expect(tokensAsked).toHaveLength(before + 2)
+
+          const audited = yield* mine.change(db =>
+            db
+              .select({ metadata: auditEvents.metadataJson })
+              .from(auditEvents)
+              .where(
+                and(eq(auditEvents.entityId, mine.runner.runnerId), eq(auditEvents.action, 'forge_access_refused'))
+              )
+          )
+
+          expect(audited.map(event => event.metadata)).toContainEqual({
+            runnerId: mine.runner.runnerId,
+            workUnitId: mine.lease.workUnitId,
+            purpose: 'push',
+            repository: 'acme/docs',
+            reason: 'capability_denied'
+          })
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'lets a command only fetch what it may read',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldCommand('further-read')
+          yield* mine.list([{ repository: 'github.com/Acme/Site', access: 'read', command: 'export' }])
+
+          expect(yield* mine.ask('github.com/Acme/Site', 'fetch')).toBeDefined()
+          expect(yield* refusalOf(mine.ask('github.com/Acme/Site', 'push'))).toMatchObject({
+            code: 'capability_denied'
+          })
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'refuses the same repository for an agent Step of the same Run, and for its Loop program',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldCommand('further-agent')
+          yield* mine.list([pushTo('acme/site')])
+          expect(yield* mine.ask('acme/site', 'push')).toBeDefined()
+
+          const step = yield* mine.agentStep
+          const before = tokensAsked.length
+
+          for (const held of [step, mine.programLease]) {
+            expect(yield* refusalOf(mine.list([pushTo('acme/site')], held))).toMatchObject({ code: 'not_found' })
+
+            for (const purpose of ['fetch', 'push'] as const)
+              expect(yield* refusalOf(mine.ask('acme/site', purpose, held))).toMatchObject({
+                code: 'capability_denied',
+                status: 403
+              })
+          }
+
+          expect(tokensAsked).toHaveLength(before)
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'refuses them to a verification that runs checks',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldCommand('further-checks')
+
+          yield* mine.change(db =>
+            db.update(runVerifications).set({ commandJson: null }).where(eq(runVerifications.id, mine.lease.workUnitId))
+          )
+          expect(yield* refusalOf(mine.list([pushTo('acme/site')]))).toMatchObject({ code: 'capability_denied' })
+          expect(yield* refusalOf(mine.ask('acme/site', 'fetch'))).toMatchObject({ code: 'capability_denied' })
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'gives a `deploy` Step those of the `deploy` command',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldCommand('further-deploy')
+
+          yield* mine.change(db =>
+            db
+              .update(runVerifications)
+              .set({ commandJson: null, deployJson: { tag: 'v1.0.0' } })
+              .where(eq(runVerifications.id, mine.lease.workUnitId))
+          )
+          yield* mine.list([pushTo('acme/site'), { repository: 'acme/docs', access: 'read', command: 'deploy' }])
+
+          expect(yield* mine.ask('acme/docs', 'fetch')).toBeDefined()
+          expect(yield* refusalOf(mine.ask('acme/site', 'fetch'))).toMatchObject({ code: 'capability_denied' })
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'ends the access when the command ends',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldCommand('further-ended')
+          yield* mine.list([pushTo('acme/site')])
+          expect(yield* mine.ask('acme/site', 'push')).toBeDefined()
+
+          const { workUnitId, ...lease } = mine.lease
+
+          yield* mine.as(
+            mine.rpc.Complete({
+              workUnitId,
+              lease,
+              idempotencyKey: `${workUnitId}-complete`,
+              outcome: { status: 'failed', failureSummary: 'It broke' }
+            })
+          )
+
+          const before = tokensAsked.length
+
+          for (const purpose of ['fetch', 'push'] as const)
+            expect(yield* refusalOf(mine.ask('acme/site', purpose))).toMatchObject({ code: 'stale_lease', status: 409 })
+          expect(yield* refusalOf(mine.list([pushTo('acme/site')]))).toMatchObject({ code: 'stale_lease' })
+          expect(tokensAsked).toHaveLength(before)
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'fails, naming the repository, when it is not bound here, is ambiguous or no connection reaches it',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldCommand('further-unbound')
+          const elsewhere = yield* heldCommand('further-elsewhere', { bound: ['acme/theirs'] })
+          yield* elsewhere.list([pushTo('acme/theirs')])
+
+          const refusedFor = (repository: string) =>
+            Effect.map(refusalOf(mine.list([pushTo(repository)])), refusal => {
+              expect(refusal).toMatchObject({ code: 'capability_denied' })
+
+              return refusal.message
+            })
+
+          expect(yield* refusedFor('acme/theirs')).toContain('acme/theirs')
+
+          yield* mine.bind('acme/tools', { provider: 'gitlab', host: 'gitlab.com' })
+          expect(yield* refusedFor('acme/tools')).toBe(
+            'No connection of this Workspace reaches acme/tools at gitlab.com, which the command export uses'
+          )
+
+          yield* mine.bind('acme/site', { provider: 'gitlab', host: 'gitlab.com' })
+
+          const ambiguous = yield* refusedFor('acme/site')
+
+          expect(ambiguous).toContain('github.com/acme/site')
+          expect(ambiguous).toContain('gitlab.com/acme/site')
+          expect(yield* mine.list([pushTo('github.com/acme/site')])).toHaveLength(1)
+
+          expect(
+            (yield* refusalOf(mine.list([pushTo('acme/docs'), pushTo('github.com/acme/docs')]))).message
+          ).toContain('acme/docs twice')
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'refuses one the Runner may not serve, and one unbound while the command runs',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldCommand('further-unserved')
+          const { workspaceId } = mine.runner
+          yield* mine.list([pushTo('acme/site'), pushTo('acme/docs')])
+
+          yield* mine.change(db =>
+            db
+              .update(repoBindings)
+              .set({ status: 'disabled' })
+              .where(eq(repoBindings.id, `${workspaceId}-github.com-acme/site`))
+          )
+          expect(yield* refusalOf(mine.ask('acme/site', 'push'))).toMatchObject({ code: 'capability_denied' })
+          expect(yield* mine.ask('acme/docs', 'push')).toBeDefined()
+
+          yield* mine.change(db =>
+            Effect.gen(function* () {
+              const now = toDate(wallClockMillis())
+
+              yield* db.insert(teams).values({
+                id: `${workspaceId}-other`,
+                organizationId: workspaceId,
+                name: `${workspaceId}-other`,
+                createdAt: now,
+                updatedAt: now
+              })
+              yield* db
+                .update(repoBindings)
+                .set({ teamId: `${workspaceId}-other` })
+                .where(eq(repoBindings.id, `${workspaceId}-github.com-acme/docs`))
+              yield* db.update(runners).set({ teamAccessMode: 'selected' }).where(eq(runners.id, mine.runner.runnerId))
+              yield* db.insert(runnerTeamGrants).values({
+                id: createId(),
+                runnerId: mine.runner.runnerId,
+                teamId: `${workspaceId}-team`,
+                workspaceId
+              })
+            })
+          )
+          expect(yield* refusalOf(mine.ask('acme/docs', 'push'))).toMatchObject({ code: 'capability_denied' })
+          expect((yield* refusalOf(mine.list([pushTo('acme/docs')]))).message).toContain('acme/docs')
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      "fails a command before it starts for a GitLab repository without a token of its own, never giving it the connection's, not in the 30 days either",
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldCommand('further-gitlab-older', {
+            provider: 'gitlab',
+            host: olderGitlab,
+            authKind: 'gitlab_oauth',
+            graceEndsAt: inThirtyDays()
+          })
+
+          yield* mine.change(db =>
+            db
+              .update(repoBindings)
+              .set({ host: olderGitlab })
+              .where(eq(repoBindings.id, `${mine.runner.workspaceId}-team-repo`))
+          )
+          yield* mine.list([pushTo('acme/site')])
+
+          // The Run's own repository still gets the connection's token in those days.
+          expect(yield* mine.as(mine.rpc.ForgeAccess({ lease: mine.lease, purpose: 'fetch' }))).toEqual({
+            username: 'oauth2',
+            password: 'issued-token'
+          })
+
+          const fs = yield* FileSystem.FileSystem
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-further-gitlab-' })
+          const git = (...args: string[]) => runCommand('git', ['-C', `${dir}/origin`, ...args])
+
+          yield* fs.makeDirectory(`${dir}/origin`)
+          yield* fs.writeFileString(
+            `${dir}/origin/kitman.config.ts`,
+            `import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository(${encodeUnknownJsonStringSync({ commands: { export: `touch ${dir}/ran` }, repositories: [pushTo('acme/site')] })})\n`
+          )
+          yield* git('init', '--quiet', '--initial-branch', 'main')
+          yield* git('add', '--all')
+          yield* git(
+            '-c',
+            'user.name=Kitman',
+            '-c',
+            'user.email=kitman@example.test',
+            'commit',
+            '--quiet',
+            '-m',
+            'main'
+          )
+
+          const given: (string | undefined)[] = []
+          const { workUnitId, ...lease } = mine.lease
+
+          const outcome = yield* verificationExecutor({
+            rootDir: `${dir}/runner`,
+            known: () => Effect.succeed([]),
+            commandRepositories: rpcCommandRepositories({
+              commandRepositories: input => mine.as(mine.rpc.CommandRepositories(input)),
+              forgeAccess: input =>
+                Effect.tap(mine.as(mine.rpc.ForgeAccess(input)), credential =>
+                  Effect.sync(() => void given.push(credential?.password))
+                )
+            })
+          })({
+            kind: 'verification',
+            resourceClass: 'compute',
+            workspaceId: mine.runner.workspaceId,
+            id: workUnitId,
+            teamId: `${mine.runner.workspaceId}-team`,
+            runId: mine.run.id,
+            stepKey: 'export',
+            lease: {
+              ...lease,
+              leaseExpiresAt: '2999-01-01T00:00:00.000Z',
+              lastHeartbeatAt: '2999-01-01T00:00:00.000Z'
+            },
+            repoBinding: {
+              id: `${mine.runner.workspaceId}-team-repo`,
+              provider: 'gitlab',
+              host: olderGitlab,
+              owner: 'acme',
+              name: 'platform',
+              repositoryUrl: `${dir}/origin`,
+              defaultTargetBranch: 'main'
+            },
+            revision: 'origin/main',
+            checks: [],
+            command: { run: 'export' }
+          })
+
+          expect(outcome.status).toBe('failed')
+          expect(outcome.failureSummary).toContain('export could not be set up to run: acme/site has no token')
+          expect(yield* fs.exists(`${dir}/ran`)).toBe(false)
+          expect(given).toEqual([])
+
+          for (const purpose of ['fetch', 'push'] as const) {
+            const refusal = yield* refusalOf(mine.ask('acme/site', purpose))
+
+            expect(refusal).toMatchObject({ code: 'forge_token_missing' })
+            expect(refusal.message).toContain(`kitman repo token set acme/site --purpose ${purpose}`)
+          }
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+      30_000
+    )
+
+    it.live(
+      'gives a token made for the one GitLab project',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldCommand('further-gitlab', {
+            provider: 'gitlab',
+            host: 'gitlab.com',
+            authKind: 'gitlab_oauth'
+          })
+
+          yield* mine.list([pushTo('acme/site')])
+
+          expect(yield* mine.ask('acme/site', 'push')).toEqual({
+            username: 'oauth2',
+            password: expect.stringMatching(/^made-/)
+          })
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'refuses a connection whose forge gives no token for one repository',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldCommand('further-wide', { authKind: 'access_token' })
+          yield* mine.list([pushTo('acme/site')])
+          const before = tokensAsked.length
+          const refusal = yield* refusalOf(mine.ask('acme/site', 'push'))
+
+          expect(refusal).toMatchObject({ code: 'forge_token_missing' })
+          expect(refusal.message).toContain('acme/site')
+          expect(tokensAsked).toHaveLength(before)
         }).pipe(Effect.scoped),
       30_000
     )

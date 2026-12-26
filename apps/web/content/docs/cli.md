@@ -95,6 +95,19 @@ export default defineRepository({
 
 If the repository requires a `Signed-off-by` line on every commit, such as one with a DCO check, set `signOff: true`. Kitman then signs off its own commits there as `Kitman <runner@kitman.invalid>`, from the first Step after the change is on the base branch. Without it, Kitman's commits have no such line.
 
+A command that works in another repository, such as one that exports this one to a public copy, needs that repository named for it in `repositories`, with `read` or `push`:
+
+```ts
+import { defineRepository } from '@kitman-sh/sdk/repository'
+
+export default defineRepository({
+  commands: { export: 'scripts/export.sh' },
+  repositories: [{ repository: 'acme/site', access: 'push', command: 'export' }]
+})
+```
+
+Name it as `owner/name`, or `host/owner/name` when the Workspace has that name on two forges. It must be connected to the same Workspace, in a Team your Runner serves. While that command runs, and for nothing else, git reaches `https://github.com/acme/site.git`, or the same URL on its own forge, with a token for that one repository. Use that HTTPS URL with its `.git` and the owner and name as they are on the forge; git uses no token for any other form. The command must run at a revision the base branch holds. `setup`, `start` and `after-merge` can't have one, since Kitman also runs them for agents and checks. Where Kitman cannot make a GitLab token for the repository, enter one as below, to fetch and also to push for `push`; without it the command fails before it starts.
+
 `kitman validate` checks the file and lists what it gives.
 
 Enter a GitLab token for a repository where Kitman cannot make one: a GitLab older than 19.2, or one that refuses to. Each purpose, `fetch` or `push`, takes its own token, limited to that project. On GitLab 19.2 or newer, `agent` takes one too. The token comes from stdin, and nobody can read it back. Kitman asks GitLab what it may do and refuses one that has ended, reaches another project or lacks the purpose's permission. Whoever may bind the repository may do this, but never an agent:
