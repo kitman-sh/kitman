@@ -101,7 +101,7 @@ export * from './review-queue'
 
 export * from './run-displays'
 
-export { runsBesideSlots } from './named-deploys'
+export { isDeployVerification, runsBesideSlots } from './named-deploys'
 
 export { agentWorkClaimable, attachedToWorkspace, attachedWork, runnerServesRepository } from './runner-eligibility'
 

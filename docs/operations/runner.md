@@ -568,7 +568,7 @@ slots, so agents waiting on a model never take a slot from checks, and checks ne
 | Class       | Work that has it by default                                                          | Slots it takes                                        |
 | ----------- | ------------------------------------------------------------------------------------ | ----------------------------------------------------- |
 | `io`        | Loop programs, agent Steps, and Steps that only read git, such as `resolveRevisions` | One of `ioConcurrency`                                |
-| `compute`   | `verify`, `command`, `measure` and `runDeploy` Steps                                 | One of `computeConcurrency`                           |
+| `compute`   | `verify`, `command`, `measure` and `runDeploy` Steps                                 | One of `computeConcurrency`, but none for a deploy    |
 | `exclusive` | A `verify` Step that asks to run `isolated`, and any Step declared `exclusive`       | One of `computeConcurrency`, with no other one in use |
 
 A Loop, a defined Step or a single Step can declare another class with `resourceClass`. The one nearest the Step applies.
@@ -587,7 +587,9 @@ stops. Other replicas, and other Runners on the same machine, are not held back.
 many of them were `compute`, as they were when it started and when it finished.
 
 A check an agent runs with `kitman verify` waits for a free `compute` slot of its Runner too, unless its own Step is
-`compute` and so holds one.
+`compute` and so holds one. While such checks hold slots, the process claims no work for them. Its replica heartbeat names
+the agent Step behind each held slot in `telemetry.stepChecks`, so within 10 seconds the Runner's page counts the slot as
+taken, and a Run that waits for a `compute` slot names those Steps' Runs among the ones that hold them.
 
 The classes also weigh against each other for a contended CPU. The systemd scope of an `io` Step has `CPUWeight=5`, and
 one of `compute` work 500, so a build an agent starts by itself yields to checks. Containers get `--cpu-shares` in the same
@@ -620,7 +622,15 @@ without the Secrets set for the target. A named Runner that is later removed, or
 repository, stays named but is offered none; with no other online, the deploy waits, and says so, until a Workspace owner
 or admin names another.
 
-A Runner registered with the role `deploy` keeps only that claim open. It reports no slots, starts neither Harnesses,
+A deploy to a target that names no Runner holds none of these slots either, so it does not wait behind checks. A Runner
+that reports the `unnamedDeployBesideSlots` capability claims it as capacity slot `unnamed-deploy-1`, `unnamed-deploy-2`
+and so on, with `unnamedDeployOnly: true`, and runs up to its `computeConcurrency` of them at once. Kitman offers that claim
+only such deploys, under the same rules on who may run them as before, and offers its slots none. Neither CPU pressure nor
+`exclusive` work holds it back; memory pressure, a low disk and an update do. A Runner without that capability takes these
+deploys in its `compute` slots. The Runner's page lists every deploy that runs beside the slots, and counts none of them as
+filling one ([ADR-0137](../adr/0137-run-every-deploy-beside-a-runners-slots.md)).
+
+A Runner registered with the role `deploy` keeps only the `deploy-1` claim open. It reports no slots, starts neither Harnesses,
 herdr-core nor an Engine, checks no sandbox or KVM, and runs the deploy command on its host with its own environment.
 It deploys projects of every platform its machine has, macOS ones on a Mac included. Any other named Runner runs a
 `command` Step's `deploy` where its checks run, and a `runDeploy` script on its host.
@@ -826,7 +836,7 @@ service, its Verifications and its Step scopes, and of its slice in `system.slic
 root Docker daemon. When other processes use at least half of the host's CPU time, and
 `/proc/pressure/cpu` `some` avg10 is at least 20% so tasks really wait for it, the Runner runs its `compute` work one
 at a time. The limit lifts when other processes use 30% or less, or once `some` avg10 is 5% or less and avg60 10% or
-less. CPU pressure never holds a `resolveRevisions` Step, which runs no check, or agent Steps: they mostly wait on
+less. CPU pressure never holds a deploy, a `resolveRevisions` Step, which runs no check, or agent Steps: they mostly wait on
 their model's API, and the Runner's own checks keeping every core busy is not pressure at all. The load average is not read: it counts the Runner's own work, and
 processes waiting on disk, and lags by minutes.
 

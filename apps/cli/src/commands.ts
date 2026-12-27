@@ -301,7 +301,7 @@ import { joinedUpdateFailures, servicesUpdater } from './services-update'
 import { environmentsRow } from './runner-environments'
 import { sizeRows } from './runner-sizes'
 import type { EgressLook, KvmDevice } from '@kitman/agent-runtime/kvm-host'
-import type { VerificationQueueAccess } from '@kitman/agent-runtime/local-verification-queue'
+import type { LocalVerificationQueueServer } from '@kitman/agent-runtime/local-verification-queue'
 import { runnerServiceOutsideSlice, runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import type { WorkExecutor } from '@kitman/agent-runtime/runner-replica'
 import { scaffoldKit } from './scaffold'
@@ -3607,6 +3607,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       rpcNetworkHosts,
       rpcResolveChecks,
       rpcRunnerCredentials,
+      replicaTelemetry,
       rpcStepCheckpoints,
       runCheckouts,
       runnerStepAttemptFromAgentStep,
@@ -3614,6 +3615,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       isNamedDeploy,
       deployRefusal,
       renewedLeaseSeconds,
+      runClaimedVerification,
       runInClass,
       resourceClassOf,
       superviseReplica,
@@ -4277,7 +4279,7 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     const appliedSettingsReport = () => (keepsSettings ? { appliedSettings: appliedSettings() } : undefined)
 
-    let verifyQueue: VerificationQueueAccess | undefined
+    let verifyQueue: LocalVerificationQueueServer | undefined
 
     const root = herdrCoreAgentBackendLayer({
       sandboxBackends: host.backends,
@@ -5045,8 +5047,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               execution
             )
 
-            // It never waits behind Builds, even exclusive ones.
-            return isNamedDeploy(work) ? verified : runInClass(permits, work.resourceClass)(verified)
+            return runClaimedVerification(permits, work)(verified)
           }
 
           const claims = claimWatch(signals.generation)
@@ -5146,11 +5147,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                         healthStatus: degraded ? 'degraded' : 'healthy',
                         drainState: claimHeld() ? 'draining' : 'accepting',
                         capacity: reportedCapacity(capacity),
-                        telemetry: {
-                          activeWorkUnits: [...activeWork.values()].filter(
-                            work => runningKindOf(work) !== 'resolve' && !isNamedDeploy(work)
-                          ).length
-                        }
+                        telemetry: replicaTelemetry(activeWork.values(), verifyQueue?.queue.stepsHoldingPermits() ?? [])
                       })
                       .pipe(
                         Effect.andThen(
@@ -5261,6 +5258,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             permits,
             resolvesBesideSlots: !deploysOnly,
             deploysBesideSlots: true,
+            unnamedDeploysBesideSlots: !deploysOnly,
             control,
             executor: {
               execute: work =>
@@ -9253,6 +9251,7 @@ function replicaRow(replica: RunnerReplica) {
     health: replica.healthStatus,
     drain: replica.drainState,
     activeWorkUnits: replica.telemetry.activeWorkUnits,
+    slotsOfStepChecks: replica.telemetry.stepChecks?.length ?? 0,
     ioSlots: replica.capacity.ioConcurrency,
     computeSlots: replica.capacity.computeConcurrency,
     updatedAt: replica.updatedAt
