@@ -73,7 +73,6 @@ interface CreateAppOptions<R> {
 type RequestTelemetry = {
   readonly span: TelemetrySpan
   readonly requestId: string
-  readonly operation: string
   readonly startedAt: number
 }
 
@@ -265,17 +264,17 @@ function buildApp<R>(
     requestTelemetry.delete(request)
     const durationSeconds = Math.max(0, (telemetry.now() - state.startedAt) / 1_000)
     const statusGroup = statusClass(status)
-    state.span.setAttributes({ 'http.status_class': statusGroup })
+    state.span.setAttributes({ 'http.status_class': statusGroup, operation })
     state.span.end(status >= 500 ? 'error' : 'ok')
     telemetry.counter('http_requests_total', {
       transport: 'http',
-      operation: state.operation,
+      operation,
       method: request.method,
       status_class: statusGroup
     })
     telemetry.histogram('http_request_duration_seconds', durationSeconds, {
       transport: 'http',
-      operation: state.operation,
+      operation,
       method: request.method,
       status_class: statusGroup
     })
@@ -283,7 +282,7 @@ function buildApp<R>(
       'http.request.completed',
       {
         'request.id': state.requestId,
-        operation: state.operation,
+        operation,
         status_class: statusGroup,
         duration_ms: Math.max(0, telemetry.now() - state.startedAt)
       },
@@ -376,7 +375,7 @@ function buildApp<R>(
       })
 
       attachRequestTraceContext(request, span.context)
-      requestTelemetry.set(request, { span, requestId, operation, startedAt })
+      requestTelemetry.set(request, { span, requestId, startedAt })
     })
     .onAfterHandle(({ request, route, set, response }) => {
       const status = response instanceof Response ? response.status : Number(set.status ?? 200)

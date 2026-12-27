@@ -1,7 +1,14 @@
 import { describe, expect, test } from 'vitest'
 import { goesOn, type LoopOutline, type OutlineNode } from './loop-outline'
 import { runGraph, type RunGraphStep } from './run-graph'
-import { runOutline, runOutlineText, type ReturnedRun, type RunOutlineNode, type SettledFirst } from './run-outline'
+import {
+  runOutline,
+  runOutlineInTurns,
+  runOutlineText,
+  type ReturnedRun,
+  type RunOutlineNode,
+  type SettledFirst
+} from './run-outline'
 
 const at = (minute: number) => new Date(Date.UTC(2026, 10, 23, 10, minute)).toISOString()
 
@@ -658,6 +665,93 @@ describe('runOutline', () => {
           ['branch: upcoming', ['ok', 'ask merge:${task.key}: upcoming']]
         ]
       ]
+    ])
+  })
+
+  test('list items that run side by side each hold what they can still reach', () => {
+    const reviewed = step('reviewed', 'reviewed', { defined: true, outline: [work('review')] })
+
+    const items = (steps: readonly RunGraphStep[]) =>
+      outlineOf(running, steps, [
+        {
+          kind: 'many',
+          label: 'Effect.forEach(tasks, { concurrency: 2 })',
+          nodes: [work('build:${task.key}'), branchOf({ ok: [step('ask', 'merge:${task.key}')] }), reviewed],
+          at: 'src/plan.ts:8'
+        }
+      ])[0]?.visits?.map(visit => [visit.label, drawn(visit.nodes)])
+
+    const ahead = (build: string) => [
+      `agentWork build:\${task.key} as implementer: ${build}`,
+      ['branch: upcoming', ['ok', 'ask merge:${task.key}: upcoming']],
+      ['step reviewed: upcoming', 'agentWork review as implementer: upcoming']
+    ]
+
+    expect(items([agent('build:KIT-1', 0), agent('build:KIT-2', 1)])).toEqual([
+      ['KIT-1', ahead('running')],
+      ['KIT-2', ahead('running')]
+    ])
+    expect(items([agent('build:KIT-1', 0, 2), agent('build:KIT-2', 0), agent('build:KIT-3', 3)])).toEqual([
+      [
+        'KIT-1',
+        ['agentWork build:${task.key} as implementer: succeeded', 'branch: not_taken', 'step reviewed: not_taken']
+      ],
+      ['KIT-2', ahead('running')],
+      ['KIT-3', ahead('running')]
+    ])
+  })
+
+  test('a defined Step still running in an earlier round holds what it can still reach', () => {
+    const asking = branchOf({ blocked: [step('ask', 'unblock')] })
+    const reviewed = step('reviewed', 'reviewed', { defined: true, outline: [work('review'), asking] })
+
+    const [repeat] = outlineOf(
+      running,
+      [agent('fix:1', 0, 1), agent('reviewed#1/review', 2), agent('fix:2', 3)],
+      [repeatOf('while (true)', [work('fix:${n}'), reviewed])]
+    )
+
+    expect(drawn(repeat?.visits?.[0]?.nodes.slice(1) ?? [])).toEqual([
+      [
+        'step reviewed: running',
+        'agentWork review as implementer: running',
+        ['branch: upcoming', ['blocked', 'ask unblock: upcoming']]
+      ]
+    ])
+  })
+
+  test('a defined Step is laid a turn at a time, however much of the journal is in one visit of it', () => {
+    const count = 50
+    const builds = Array.from({ length: count }, (_, index) => agent(`green/fix:${index}`, index, index + 1))
+
+    const { columns } = runGraph(running, builds)
+
+    const turns = runOutlineInTurns(
+      [step('green', 'green', { defined: true, outline: [repeatOf('while (true)', [work('fix:${n}')])] })],
+      columns.flat(),
+      running
+    )
+
+    let taken = 0
+
+    while (turns.next().done !== true) taken += 1
+
+    expect(taken).toBeGreaterThan(count)
+  })
+
+  test('Steps the outline lacks stay in the order they started, after the Step before them', () => {
+    const outline = outlineOf(
+      running,
+      [activity('own/a', 0), agent('build', 1, 2), activity('own/b', 3), activity('own/c', 4), agent('review', 5)],
+      [work('build'), work('review')]
+    )
+
+    expect(outline.map(node => node.label)).toEqual([
+      'own/a',
+      'agentWork build as implementer',
+      'own/b',
+      'own/c',
+      'agentWork review as implementer'
     ])
   })
 

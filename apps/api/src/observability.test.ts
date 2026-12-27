@@ -203,41 +203,47 @@ describe('API observability', () => {
     })
   )
 
-  it.effect('names the route in the warning for a slow request, whatever its ids, and none it does not have', () =>
-    Effect.gen(function* () {
-      const operations: unknown[] = []
+  it.effect(
+    "names the route in a slow request's warning and in its span, whatever its ids, and none it does not have",
+    () =>
+      Effect.gen(function* () {
+        const operations: unknown[] = []
 
-      const captureLogger = Logger.make(({ message, fiber }) => {
-        if (String(message).includes('http.request.slow'))
-          operations.push(fiber.getRef(References.CurrentLogAnnotations).operation)
+        const captureLogger = Logger.make(({ message, fiber }) => {
+          if (String(message).includes('http.request.slow'))
+            operations.push(fiber.getRef(References.CurrentLogAnnotations).operation)
+        })
+
+        let now = 0
+        const telemetry = new Telemetry({ serviceName: 'kitman-api', clock: () => (now += 2_000) })
+
+        const app = yield* createApp({
+          context: Context.make(Logger.CurrentLoggers, new Set([captureLogger])),
+          config,
+          // SAFETY: test double; only the members this test exercises are provided.
+          auth: auth as never,
+          telemetry
+        })
+
+        const paths = [
+          '/v1/health',
+          '/v1/runs/run-0',
+          '/v1/workspaces/workspace-0/visions/vision-0/pm',
+          '/v1/not-registered/user-0'
+        ]
+
+        for (const path of paths) yield* Effect.promise(() => app.handle(new Request(`http://localhost${path}`)))
+
+        const routes = ['/v1/health', '/v1/runs/:runId', '/v1/workspaces/:workspaceId/visions/:visionId/pm', '/unknown']
+
+        expect(operations).toEqual(routes)
+        expect(
+          telemetry
+            .snapshot()
+            .spans.filter(span => span.name === 'http.request')
+            .map(span => span.attributes.operation)
+        ).toEqual(routes)
       })
-
-      let now = 0
-
-      const app = yield* createApp({
-        context: Context.make(Logger.CurrentLoggers, new Set([captureLogger])),
-        config,
-        // SAFETY: test double; only the members this test exercises are provided.
-        auth: auth as never,
-        telemetry: new Telemetry({ serviceName: 'kitman-api', clock: () => (now += 2_000) })
-      })
-
-      const paths = [
-        '/v1/health',
-        '/v1/runs/run-0',
-        '/v1/workspaces/workspace-0/visions/vision-0/pm',
-        '/v1/not-registered/user-0'
-      ]
-
-      for (const path of paths) yield* Effect.promise(() => app.handle(new Request(`http://localhost${path}`)))
-
-      expect(operations).toEqual([
-        '/v1/health',
-        '/v1/runs/:runId',
-        '/v1/workspaces/:workspaceId/visions/:visionId/pm',
-        '/unknown'
-      ])
-    })
   )
 
   it.effect('sets security headers, gates OpenAPI when disabled, and enforces optional metrics bearer token', () =>

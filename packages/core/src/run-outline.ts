@@ -50,8 +50,8 @@ export type RunOutlineNode = {
   /** A repeat's or list's body and a defined Step's Steps, as their latest visit has them; a run-time part's fill. */
   readonly nodes?: readonly RunOutlineNode[]
   /**
-   * Each time a repeat, list or defined Step ran, oldest first. In all but the latest, a part the Run reached no Step in
-   * has nothing inside it, as a Run of many visits would hold the Loop's whole outline once for each.
+   * Each time a repeat, list or defined Step ran, oldest first. In one that is over, but for the latest, a part the Run
+   * reached no Step in has nothing inside it, as a Run of many visits would hold the Loop's whole outline once for each.
    */
   readonly visits?: readonly RunOutlineVisit[]
 }
@@ -161,8 +161,6 @@ type Draft = {
   last?: number | undefined
   first?: number | undefined
   source?: OutlineNode
-  /** No Step of the journal is at or in it. */
-  empty?: boolean
 }
 
 const outlineStateOf = (status: RunDisplayState): OutlineState => {
@@ -856,23 +854,35 @@ const overlayScope = function* (
     )
   )
 
-  const sequence = (nodes: readonly OutlineNode[], held: Held, whole: boolean): Draft[] =>
-    nodes.map(node => one(node, held, whole))
+  const sequence = function* (nodes: readonly OutlineNode[], held: Held, whole: boolean): Turns<Draft[]> {
+    const drafts: Draft[] = []
 
-  const visitDraft = (node: OutlineStep, visit: Visit, whole: boolean) => {
+    for (const node of nodes) drafts.push(yield* one(node, held, whole))
+
+    return drafts
+  }
+
+  const pathDrafts = function* (paths: readonly OutlinePath[], held: Held, whole: boolean): Turns<DraftPath[]> {
+    const drafts: DraftPath[] = []
+
+    for (const { label, nodes } of paths)
+      drafts.push({ label, taken: false, nodes: yield* sequence(nodes, held, whole) })
+
+    return drafts
+  }
+
+  const visitDraft = function* (node: OutlineStep, visit: Visit, whole: boolean): Turns<VisitDraft> {
     const recorded = visit.record === undefined ? undefined : outlineStateOf(visit.record.node.status)
 
-    const nodes = inOneGo(
-      overlayScope(
-        node.outline ?? [],
-        visit.entries,
-        visit.records,
-        scope,
-        `${prefix}${visit.name}/`,
-        scope.settled || visit.record !== undefined,
-        recorded === 'succeeded' || recorded === 'failed' ? { state: recorded } : undefined,
-        whole
-      )
+    const nodes = yield* overlayScope(
+      node.outline ?? [],
+      visit.entries,
+      visit.records,
+      scope,
+      `${prefix}${visit.name}/`,
+      scope.settled || visit.record !== undefined,
+      recorded === 'succeeded' || recorded === 'failed' ? { state: recorded } : undefined,
+      whole
     )
 
     const starts = [...visit.entries, ...visit.records, ...(visit.record === undefined ? [] : [visit.record])].map(
@@ -888,19 +898,27 @@ const overlayScope = function* (
     }
   }
 
-  const stepDraft = (
+  const stepDraft = function* (
     node: Extract<OutlineNode, { kind: 'step' | 'call' }>,
     base: Draft,
     mine: readonly Item[],
     whole: boolean
-  ): Draft => {
+  ): Turns<Draft> {
     const [oldest] = mine
     const newest = mine.at(-1)
     const times = oldest === undefined || newest === undefined ? undefined : { first: oldest.start, last: newest.start }
 
     if (isDefined(node)) {
       const visits = mine.flatMap(item => (item.visit === undefined ? [] : [item.visit]))
-      const drafts = visits.map((visit, index) => visitDraft(node, visit, whole && index === visits.length - 1))
+      const drafts: VisitDraft[] = []
+
+      for (const [index, visit] of visits.entries()) {
+        const isOver = done || visit.record !== undefined
+
+        // One a `first` kept can run on past the round it started in.
+        drafts.push(yield* visitDraft(node, visit, !isOver || (whole && index === visits.length - 1)))
+      }
+
       const latest = drafts.at(-1)
 
       return {
@@ -912,7 +930,7 @@ const overlayScope = function* (
           ? undefined
           : { steps: latest.steps, broke: latest.steps.some(step => scope.failures.has(step)) }),
         nodes:
-          latest?.nodes ?? inOneGo(overlayScope(node.outline ?? [], [], [], { ...scope, firsts: [] }, prefix, false)),
+          latest?.nodes ?? (yield* overlayScope(node.outline ?? [], [], [], { ...scope, firsts: [] }, prefix, false)),
         ...(drafts.length === 0 ? undefined : { visits: drafts.map(({ last: _last, ...visit }) => visit) }),
         ...(latest === undefined || newest === undefined ? undefined : { last: Math.max(latest.last, newest.start) })
       }
@@ -936,7 +954,7 @@ const overlayScope = function* (
     }
   }
 
-  const one = (node: OutlineNode, held: Held, whole: boolean): Draft => {
+  const one = function* (node: OutlineNode, held: Held, whole: boolean): Turns<Draft> {
     const inside = held.get(node)
 
     const base: Draft = {
@@ -947,8 +965,7 @@ const overlayScope = function* (
       source: node,
       ...(node.kind === 'runtime' ? { nodes: [] } : undefined),
       ...(node.kind === 'runtime' || ('runtime' in node && node.runtime === true) ? { runtime: true } : undefined),
-      ...(node.kind === 'call' && node.loop !== undefined ? { loop: node.loop } : undefined),
-      ...(inside === undefined ? { empty: true } : undefined)
+      ...(node.kind === 'call' && node.loop !== undefined ? { loop: node.loop } : undefined)
     }
 
     if (inside === undefined && !whole) return base
@@ -957,12 +974,12 @@ const overlayScope = function* (
     switch (node.kind) {
       case 'step':
       case 'call':
-        return stepDraft(node, base, mine, whole)
+        return yield* stepDraft(node, base, mine, whole)
       case 'branch':
         return {
           ...base,
-          ...(node.nodes === undefined ? undefined : { tried: sequence(node.nodes, held, whole) }),
-          paths: node.paths.map(path => ({ label: path.label, taken: false, nodes: sequence(path.nodes, held, whole) }))
+          ...(node.nodes === undefined ? undefined : { tried: yield* sequence(node.nodes, held, whole) }),
+          paths: yield* pathDrafts(node.paths, held, whole)
         }
       case 'all':
       case 'first': {
@@ -971,7 +988,7 @@ const overlayScope = function* (
         return {
           ...base,
           ...(settled === undefined ? undefined : { settled }),
-          paths: node.paths.map(path => ({ label: path.label, taken: false, nodes: sequence(path.nodes, held, whole) }))
+          paths: yield* pathDrafts(node.paths, held, whole)
         }
       }
 
@@ -991,18 +1008,24 @@ const overlayScope = function* (
             ? spans.map((_, index) => index < spans.length - 1)
             : overAmong(spans)
 
-        const visits = found.map((round, index) => ({
-          label: round.label,
-          nodes: sequence(node.nodes, heldBy(round.placed), whole && index === found.length - 1),
-          ...(over[index] === true ? { over: true } : undefined)
-        }))
+        const visits: NonNullable<Draft['visits']> = []
+
+        for (const [index, round] of found.entries()) {
+          yield
+          const isOver = done || node.kind === 'repeat' || over[index] === true
+
+          visits.push({
+            label: round.label,
+            state: 'upcoming',
+            nodes: yield* sequence(node.nodes, heldBy(round.placed), whole && (index === found.length - 1 || !isOver)),
+            ...(over[index] === true ? { over: true } : undefined)
+          })
+        }
 
         return {
           ...base,
-          nodes: visits.at(-1)?.nodes ?? sequence(node.nodes, new Map(), whole),
-          ...(visits.length === 0
-            ? undefined
-            : { visits: visits.map(visit => ({ ...visit, state: 'upcoming' as const })) })
+          nodes: visits.at(-1)?.nodes ?? (yield* sequence(node.nodes, new Map(), whole)),
+          ...(visits.length === 0 ? undefined : { visits })
         }
       }
 
@@ -1026,7 +1049,7 @@ const overlayScope = function* (
     .toSorted((a, b) => a.item.start - b.item.start)
 
   yield
-  const drafts = sequence(apartOutline, heldBy(placed), whole)
+  const drafts = yield* sequence(apartOutline, heldBy(placed), whole)
 
   yield
 
@@ -1051,6 +1074,8 @@ const childrenOf = (node: Draft): Draft[] => [
 ]
 
 type DraftPath = NonNullable<Draft['paths']>[number]
+
+type VisitDraft = NonNullable<Draft['visits']>[number] & { readonly last: number }
 
 type Placed = { readonly node: Draft; readonly within: Draft[] }
 
@@ -1077,20 +1102,28 @@ const isLeaf = (node: Draft) => node.kind === 'step' || node.kind === 'call' || 
 
 /** Marks the Steps the outline lacks, each after the Step that started last before it, in the sequence that is in. */
 const place = (drafts: Draft[], unlisted: readonly Entry[], prefix: string, scope: Scope) => {
-  for (const entry of unlisted.toSorted((a, b) => a.start - b.start)) {
-    const previous = positions(drafts, true).reduce<Placed | undefined>(
-      (latest, placed) =>
-        isLeaf(placed.node) &&
-        placed.node.first !== undefined &&
-        placed.node.first <= entry.start &&
-        (latest?.node.first === undefined || placed.node.first >= latest.node.first)
-          ? placed
-          : latest,
-      undefined
-    )
+  if (unlisted.length === 0) return
 
-    if (previous === undefined) drafts.unshift(leaf(entry, prefix, scope, true))
-    else previous.within.splice(previous.within.indexOf(previous.node) + 1, 0, leaf(entry, prefix, scope, true))
+  const started = positions(drafts, true)
+    .flatMap(({ node, within }) =>
+      isLeaf(node) && node.first !== undefined ? [{ node, within, first: node.first }] : []
+    )
+    .toSorted((a, b) => a.first - b.first)
+
+  let next = 0
+  let previous: Placed | undefined
+
+  for (const entry of unlisted.toSorted((a, b) => a.start - b.start)) {
+    for (let at = started[next]; at !== undefined && at.first <= entry.start; at = started[next]) {
+      previous = at
+      next += 1
+    }
+
+    const node = leaf(entry, prefix, scope, true)
+    const within: Draft[] = previous?.within ?? drafts
+
+    within.splice(previous === undefined ? 0 : within.indexOf(previous.node) + 1, 0, node)
+    previous = { node, within }
   }
 }
 
@@ -1580,7 +1613,6 @@ const strip = (node: Draft): RunOutlineNode => {
     broke: _broke,
     names: _names,
     settled: _settled,
-    empty: _empty,
     tried,
     paths,
     nodes,
