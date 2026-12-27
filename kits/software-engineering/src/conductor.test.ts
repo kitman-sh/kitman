@@ -2120,6 +2120,23 @@ describe('conductor', () => {
       })
     })
 
+    it('verifies the head as a Build round does when the forge must pass its checks before the merge', async () => {
+      const forgeRequiresChecks = { forgeChecksRequired: true }
+
+      const run = await Effect.runPromise(
+        conductorOn([{ ...green(before), ...forgeRequiresChecks }], {
+          fullAuto: true,
+          events: { 'looked/mergeable': landed['looked/mergeable'] },
+          children: { 'looked/headReviewed/approved/review': reviewed([]), 'released/release': released }
+        })
+      )
+
+      expect(output(run.result)).toMatchObject({ status: 'merged' })
+      expect(run.verifyLaunches.map(({ revision, tier }) => ({ revision, tier }))).toEqual([
+        { revision: before, tier: 'inner' }
+      ])
+    })
+
     it("approves a head with another Run's passed Review of it instead of reviewing it again, and says which", async () => {
       const run = await Effect.runPromise(
         conductorOn(
