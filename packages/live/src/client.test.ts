@@ -1468,6 +1468,39 @@ describe('createKitmanLiveClient', () => {
     })
   )
 
+  it.effect('opens no connection when the one it has drops while it is disconnected', () =>
+    Effect.gen(function* () {
+      vi.useFakeTimers()
+      let connections = 0
+      let drop = () => {}
+
+      const root: KitmanLiveWebRoot = {
+        authenticate: async () => {
+          connections += 1
+
+          return {
+            ...createWebSession({
+              subscribeWeb: () => Promise.reject(new Error('Not used here')),
+              clearPresence: () => after(5_000)
+            }),
+            onBroken: listener => (drop = () => listener(new Error('Live connection dropped')))
+          }
+        }
+      }
+
+      const client = createKitmanLiveClient({ root, auth: { ...auth, clientKind: 'web' } })
+
+      yield* Effect.promise(() => client.connect())
+      void client.disconnect()
+      drop()
+      yield* Effect.promise(() => vi.advanceTimersByTimeAsync(60_000))
+      vi.useRealTimers()
+
+      expect(client.state).toBe('disconnected')
+      expect(connections).toBe(1)
+    })
+  )
+
   it.effect('leaves no subscription behind when one is closed while it subscribes again', () =>
     Effect.gen(function* () {
       vi.useFakeTimers()

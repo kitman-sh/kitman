@@ -141,6 +141,7 @@ export class KitmanLiveClient {
 
     if (this.connectionPromise !== undefined) return this.connectionPromise
     this.setState('connecting')
+    const { disconnects } = this
 
     const connection = (async () => {
       try {
@@ -148,7 +149,7 @@ export class KitmanLiveClient {
         const session = await this.options.root.authenticate(auth)
         this.session = session
         session.onBroken?.(() => {
-          if (this.session === session) this.reconnectAfterDrop(0)
+          if (this.session === session) this.reconnectAfterDrop(0, disconnects)
         })
         // A framed web session is not caught up until every subscription has passed its gates.
         this.setState(this.isWebSession(this.session) ? 'replaying' : 'caught_up')
@@ -168,7 +169,7 @@ export class KitmanLiveClient {
   }
 
   /** Reconnects after a dropped connection, backing off while the control plane is unreachable. */
-  private reconnectAfterDrop(attempt: number, disconnects = this.disconnects) {
+  private reconnectAfterDrop(attempt: number, disconnects: number) {
     if (disconnects !== this.disconnects) return
     this.setState('degraded')
     setTimeout(
