@@ -72,6 +72,7 @@ import {
   heldByClaim,
   lapsedLease,
   claimOrderBy,
+  claimOverdueSince,
   type TeamReach,
   unsettledStatuses
 } from './shared'
@@ -461,7 +462,7 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
                         .select()
                         .from(workUnits)
                         .where(offeredWhere(tx))
-                        .orderBy(...claimOrderBy(now, turn))
+                        .orderBy(...claimOrderBy(now, turn, claimOverdueSince(now, input)))
                         .for('update', { skipLocked: true })
                         .limit(1),
                       ([unit]) => unit
