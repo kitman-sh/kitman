@@ -104,7 +104,7 @@ export type Sighting = {
   readonly startedAnew: boolean
 }
 
-const workOf = ({ kind, runId, workUnitId, repoBindingId }: EnvironmentWork): Work => ({
+export const workOf = ({ kind, runId, workUnitId, repoBindingId }: EnvironmentWork): Work => ({
   kind,
   ...(runId === undefined ? undefined : { runId }),
   ...(workUnitId === undefined ? undefined : { workUnitId }),

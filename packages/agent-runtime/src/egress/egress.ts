@@ -248,7 +248,7 @@ export const startEgress = (options: EgressOptions) =>
 
     // One that was killed leaves its socket, which nothing can listen on again.
     yield* fs.remove(files.socket, { force: true })
-    yield* serveControl(files.socket, policies)
+    yield* serveControl(files.socket, policies, { address: `127.0.0.1:${port}`, token })
 
     return { port, token }
   }).pipe(

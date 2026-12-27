@@ -85,15 +85,13 @@ describe('agentNetworkAllowlist', () => {
 describe('environmentNetworkHosts', () => {
   const check = { apiUrl: 'https://api.kitman.dev:8443', repoBindingHost: 'gitlab.com' }
 
-  it("adds what a checkout's setup fetches its tools from to a check's hosts, each a name without a port", () => {
-    expect(
-      environmentNetworkHosts({ ...check, hosts: ['*.Example.com:443', 'example.com:80', 'example.com'] })
-    ).toEqual(
+  it("adds what a checkout's setup fetches its tools from to a check's hosts, each with its port", () => {
+    expect(environmentNetworkHosts({ ...check, hosts: ['*.example.com:443', 'example.com'] })).toEqual(
       expect.arrayContaining([
-        'api.kitman.dev',
+        'api.kitman.dev:8443',
         'gitlab.com',
         'registry.npmjs.org',
-        '*.example.com',
+        '*.example.com:443',
         'example.com',
         'mise-versions.jdx.dev',
         'github.com',
@@ -106,29 +104,29 @@ describe('environmentNetworkHosts', () => {
     )
   })
 
-  it('names nothing twice, and nothing of the machine it runs on', () => {
+  it('names nothing twice, and nothing that is no network host', () => {
     const hosts = environmentNetworkHosts({
-      apiUrl: 'http://localhost:3000',
+      apiUrl: 'http://kitman-api:3000',
       repoBindingHost: 'github.com',
-      hosts: ['127.0.0.1:5432', '10.0.0.5']
+      hosts: ['[::1]:5432', 'example.com']
     })
 
     expect(hosts).toEqual([...new Set(hosts)])
+    expect(hosts).toContain('example.com')
 
-    for (const address of ['localhost', '127.0.0.1', '10.0.0.5']) expect(hosts).not.toContain(address)
+    for (const other of ['kitman-api:3000', '[::1]:5432']) expect(hosts).not.toContain(other)
   })
 
-  it('leaves out a host that is blocked even in part, as the Engine cannot refuse that part alone', () => {
+  it('leaves out a host that is blocked whole, and keeps one blocked in part, for Egress to refuse that part', () => {
     const hosts = environmentNetworkHosts({
       ...check,
       hosts: ['*.example.com', 'git.example.org'],
       blocked: ['private.example.com', 'git.example.org:22', 'nodejs.org', '*.githubusercontent.com']
     })
 
-    expect(hosts).toEqual(expect.arrayContaining(['github.com', 'gitlab.com']))
+    expect(hosts).toEqual(expect.arrayContaining(['github.com', 'gitlab.com', '*.example.com', 'git.example.org']))
 
-    for (const blocked of ['*.example.com', 'git.example.org', 'nodejs.org', 'objects.githubusercontent.com'])
-      expect(hosts).not.toContain(blocked)
+    for (const blocked of ['nodejs.org', 'objects.githubusercontent.com']) expect(hosts).not.toContain(blocked)
   })
 })
 

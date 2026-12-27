@@ -4921,6 +4921,7 @@ export const RunnerServiceLive = Layer.effect(
               ...(heldOnly ? { heldOnly: true } : undefined),
               ...(resolveOnly ? { resolveOnly } : undefined),
               ...(deployOnly ? { deployOnly } : undefined),
+              ...(input.withoutChecks === true ? { withoutChecks: true } : undefined),
               ...(input.leaseDurationSeconds === undefined
                 ? undefined
                 : { leaseDurationSeconds: input.leaseDurationSeconds })

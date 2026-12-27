@@ -4,6 +4,7 @@ import * as Latch from 'effect/Latch'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Stream from 'effect/Stream'
+import { EgressUnavailable } from '../egress/control'
 import {
   type Command,
   CommandEvent,
@@ -61,6 +62,8 @@ export const makeInMemoryEngine = (
   const ran: InMemoryCommand[] = []
   const answers = Latch.makeUnsafe(true)
   let made = 0
+  let egressRuns = true
+  let egressStarts = 1
 
   const reached = Latch.await(answers).pipe(
     Effect.timeoutOrElse({
@@ -258,7 +261,13 @@ export const makeInMemoryEngine = (
     assign: (id, work) =>
       Effect.map(held(id), found => {
         found.environment = { ...found.environment, work }
-      })
+      }),
+    egressStart: Effect.suspend(() =>
+      egressRuns
+        ? Effect.succeed(`start-${egressStarts}`)
+        : Effect.fail(new EgressUnavailable({ reason: 'it is stopped' }))
+    ),
+    forgetLeftPolicies: Effect.void
   }
 
   return {
@@ -279,6 +288,11 @@ export const makeInMemoryEngine = (
         move(found, 'stopped')
         yield* endCommands(found)
       }),
+    stopEgress: Effect.sync(() => void (egressRuns = false)),
+    startEgress: Effect.sync(() => {
+      if (!egressRuns) egressStarts += 1
+      egressRuns = true
+    }),
     /** Sets what `sample` answers for a running Environment. */
     setUsage: (environment: string, usage: Usage) =>
       Effect.sync(() => {

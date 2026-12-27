@@ -16,6 +16,7 @@ import {
   redactCredentials,
   redactedOutputTail,
   type AgentSandboxPolicy,
+  type BlockedNetworkHost,
   type CheckEvidence,
   type CheckTests,
   MeasureSample,
@@ -496,7 +497,7 @@ const originBranches = (revisions: readonly (string | undefined)[]) =>
 const openEnvironment = (
   sandbox: EnvironmentSandbox,
   kind: CheckEnvironmentSpec['work']['kind'],
-  work: SandboxedWork & { readonly runId: string },
+  work: SandboxedWork & { readonly runId: string; readonly blockedHosts?: readonly BlockedNetworkHost[] },
   budget: VerificationBudget | undefined,
   repository: CheckEnvironmentSpec['repository']
 ) =>
@@ -509,7 +510,7 @@ const openEnvironment = (
         storageOrigin: work.storageOrigin,
         repoBindingHost: work.repoBinding.host,
         hosts: [...(sandbox.hosts ?? []), ...(work.hosts ?? [])],
-        blocked: blockedHostNames(work)
+        blocked: work.blockedHosts ?? []
       },
       budget,
       repository

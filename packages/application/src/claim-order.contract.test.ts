@@ -484,6 +484,7 @@ const runner = (
       readonly isolates?: boolean
       readonly deploys?: boolean
       readonly deployOnly?: boolean
+      readonly withoutChecks?: boolean
     } = {},
     capacitySlot = slotOf(idempotencyKey)
   ) =>
@@ -493,7 +494,8 @@ const runner = (
 
       const deploying = {
         ...(takes.deploys === true ? { deploys: true, runsCommands: true } : undefined),
-        ...(takes.deployOnly === undefined ? undefined : { deployOnly: takes.deployOnly })
+        ...(takes.deployOnly === undefined ? undefined : { deployOnly: takes.deployOnly }),
+        ...(takes.withoutChecks === undefined ? undefined : { withoutChecks: takes.withoutChecks })
       }
 
       const order = store.claimOrder({
@@ -788,6 +790,18 @@ const deployingTo = (space: Workspace, target: string | undefined, createdAt = h
           ...(target === undefined ? undefined : { env: { KITMAN_DEPLOY_TARGET: target } })
         }
       })
+    )
+
+    return runId
+  })
+
+/** A Run whose command other than `deploy` waits for a Runner. */
+const commanding = (space: Workspace, createdAt: Date) =>
+  Effect.gen(function* () {
+    const runId = yield* openRun(space, createdAt)
+    yield* orchestrate(space, runId)
+    yield* program(space, (store, lease) =>
+      store.startVerification(lease, { step: 'seed', deferredName: 'command/seed', command: { run: 'seed' } })
     )
 
     return runId
@@ -1448,6 +1462,32 @@ contract('Claiming the oldest Run first', () => {
       // The same work, once the Runner has no role.
       yield* inRole(null)
       expect((yield* offered).every(unit => unit !== undefined)).toBe(true)
+    })
+  )
+
+  it.live('offers a claim without checks only what needs no Environment, and a lease on checks it already holds', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const resourceClass = 'compute'
+      const held = yield* run(verifying(space, hoursAgo(6), { resourceClass }))
+      const { claim } = runner(space)
+      const takes = { pool: 'compute', deploys: true } as const
+      const retried = createId()
+
+      expect((yield* run(claim(retried, false, takes)))?.runId).toBe(held)
+      expect((yield* run(claim(retried, false, { ...takes, withoutChecks: true })))?.runId).toBe(held)
+
+      const checks = yield* run(verifying(space, hoursAgo(5), { resourceClass }))
+      const measured = yield* run(verifying(space, hoursAgo(4), { resourceClass, measure: true }))
+      const commanded = yield* run(commanding(space, hoursAgo(3)))
+      const deployed = yield* run(deployingTo(space, undefined, hoursAgo(2)))
+      const withoutChecks = () => run(claim(createId(), false, { ...takes, withoutChecks: true }))
+
+      expect((yield* withoutChecks())?.runId).toBe(deployed)
+      expect(yield* withoutChecks()).toBeUndefined()
+
+      for (const waited of [checks, measured, commanded])
+        expect((yield* run(claim(createId(), false, takes)))?.runId).toBe(waited)
     })
   )
 
