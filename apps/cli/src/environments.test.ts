@@ -35,8 +35,16 @@ import { environmentObstacle } from '@kitman/agent-runtime/environment/environme
 import { listening, portOf } from '@kitman/agent-runtime/half-close.test-support'
 import { resolvesKit, unlinkedWorkspace, unlinkOnce } from '@kitman/agent-runtime/unlinked-workspace.test-support'
 import { kvmDevice, makeVmHost } from '@kitman/agent-runtime/kvm-host'
+import { verificationBudget } from '@kitman/agent-runtime/resource-budget'
 import { parseSecretRefusals, secretRefusalLog, writeSecretRegistry } from '@kitman/agent-runtime/secret-proxy'
-import { defaultRunnerSettings, type PinnedHarnessId, PinnedHarnessIds, type ReportedSize } from '@kitman/core'
+import {
+  autoComputeConcurrency,
+  defaultRunnerSettings,
+  type PinnedHarnessId,
+  PinnedHarnessIds,
+  type ReportedSize,
+  type WorkUnitOutcome
+} from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import * as Config from 'effect/Config'
 import * as Console from 'effect/Console'
@@ -1873,6 +1881,46 @@ timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
       return { verify, sync, sizes, left: engine.list({ runnerId }), engine, runnerId }
     })
 
+    /** The evidence of a Verification, with only whether each check took time. */
+    const untimed = ({ evidence }: Pick<WorkUnitOutcome, 'evidence'>) =>
+      [evidence?.head, evidence?.baseline].map(tree => ({
+        ...tree,
+        checks: tree?.checks.map(({ durationMs, ...check }) => ({ ...check, timed: durationMs > 0 }))
+      }))
+
+    const machineOf32Gib = { cores: 24, totalMemoryBytes: 32 * 1024 ** 3 }
+
+    /** What one Verification may use on such a machine with every setting on `auto`, for which a VM gets 5 GiB. */
+    const defaultBudget = verificationBudget({
+      ...machineOf32Gib,
+      computeConcurrency: autoComputeConcurrency(machineOf32Gib.cores, machineOf32Gib.totalMemoryBytes)
+    })
+
+    /** An origin with this checkout's last commit as `main`, and a `feature` that adds a file oxlint refuses. */
+    const kitmanOrigin = Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const url = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-linted-' })
+
+      const git = (...args: readonly string[]) =>
+        runCommand('git', ['-C', url, '-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', ...args])
+
+      const commit = (name: string, content: string) =>
+        Effect.gen(function* () {
+          yield* fs.writeFileString(`${url}/${name}`, content)
+          yield* git('add', name)
+          yield* git('commit', '--quiet', '-m', name)
+        })
+
+      yield* git('init', '--quiet', '--initial-branch', 'main')
+      yield* git('fetch', '--quiet', `${import.meta.dirname}/../../..`, 'HEAD')
+      yield* git('reset', '--quiet', '--hard', 'FETCH_HEAD')
+      yield* commit('.tool-versions', 'bun 1.5.0\n')
+      yield* git('checkout', '--quiet', '-b', 'feature')
+      yield* commit('packages/core/src/planted.ts', 'export const planted = (given: unknown) => given\n')
+
+      return { url, feature: (yield* git('rev-parse', 'HEAD')).trim() }
+    })
+
     it.effect(
       "runs a Verification's checks in an Environment of their own with the evidence srt gives them, and measures its setup and each check",
       ({ skip }) =>
@@ -1887,12 +1935,6 @@ timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
 
           const inVm = yield* verify(work)
           const inSrt = yield* verify(work, { in: 'srt' })
-
-          const untimed = (outcome: typeof inVm) =>
-            [outcome.evidence?.head, outcome.evidence?.baseline].map(tree => ({
-              ...tree,
-              checks: tree?.checks.map(({ durationMs, ...check }) => ({ ...check, timed: durationMs > 0 }))
-            }))
 
           expect(inVm.evidence?.head.checks).toMatchObject([
             { name: 'passes', status: 'passed', exitCode: 0 },
@@ -1913,6 +1955,43 @@ timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
         }).pipe(Effect.provide(BunServices.layer)),
       { timeout: 300_000 }
     )
+
+    // It installs Kitman's dependencies four times, which takes minutes, so only `test:environments` runs it.
+    if (required)
+      it.effect(
+        "lints Kitman's own repository with oxlint in an Environment of the default size, with the result srt gives",
+        ({ skip }) =>
+          Effect.gen(function* () {
+            skip(dockerObstacle !== undefined, dockerObstacle)
+            const { verify } = yield* verifications
+            const origin = yield* kitmanOrigin
+
+            const work = {
+              ...checkedWork(origin, [{ name: 'lint', command: 'bun run lint:code' }]),
+              // Another suite on this machine stops the processes of a Work Unit with the id it shares.
+              id: `lint-${SecureRandom.uuidV4Unsafe().slice(0, 8)}`
+            }
+
+            const options = { budget: defaultBudget, resolveChecks: () => Effect.succeed({ checks: work.checks }) }
+            const inVm = yield* verify(work, options)
+
+            expect(inVm.failureSummary).toBeUndefined()
+            expect(inVm.evidence).toMatchObject({
+              head: {
+                checks: [
+                  {
+                    status: 'failed',
+                    exitCode: 1,
+                    outputTail: expect.stringContaining('packages/core/src/planted.ts:1:')
+                  }
+                ]
+              },
+              baseline: { checks: [{ status: 'passed', exitCode: 0 }] }
+            })
+            expect(untimed(inVm)).toEqual(untimed(yield* verify(work, { ...options, in: 'srt' })))
+          }).pipe(Effect.provide(BunServices.layer)),
+        { timeout: 1_200_000 }
+      )
 
     it.effect(
       "gives a check in an Environment the tools only version files name and a clean checkout, and nothing of this machine's home directory",
