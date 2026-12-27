@@ -140,6 +140,7 @@ import release, {
   publish,
   Published,
   Rejected,
+  ServicesNotStarted,
   TagTaken,
   VersionTaken
 } from './release'
@@ -452,6 +453,7 @@ export {
   NotLanded,
   Published,
   Rejected,
+  ServicesNotStarted,
   TagTaken,
   VersionTaken
 }
