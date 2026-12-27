@@ -14,6 +14,8 @@ import {
   HeldRepository,
   MeasurePlan,
   QuestionEvidence,
+  ReportedEnvironmentEnd,
+  reportedEnvironmentEndsMax,
   ReportedSize,
   reportedSizesMax,
   ResolveSpec,
@@ -239,6 +241,15 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
    */
   Rpc.make('ReportSizes', {
     payload: { sizes: Schema.Array(ReportedSize).check(Schema.isMaxLength(reportedSizesMax)) },
+    success: Schema.Void,
+    error: RunnerRpcError
+  }),
+  /**
+   * How Environments of this Runner ended. Each is stored once, so resending one changes nothing. It names no lease: the
+   * Runner also deletes Environments whose Work Unit it no longer holds.
+   */
+  Rpc.make('ReportEnvironments', {
+    payload: { ends: Schema.Array(ReportedEnvironmentEnd).check(Schema.isMaxLength(reportedEnvironmentEndsMax)) },
     success: Schema.Void,
     error: RunnerRpcError
   }),

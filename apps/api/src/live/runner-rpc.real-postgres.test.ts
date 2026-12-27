@@ -20,6 +20,7 @@ import {
   RunServiceLive,
   SecretKeyringLive,
   SecretStore,
+  environmentsOf,
   sizesOf,
   type StepQuestion,
   TranscriptStoreLive,
@@ -1370,6 +1371,55 @@ contract('Runner RPC group against Postgres', () => {
       const stored = yield* inRuntime(Effect.flatMap(Db, db => sizesOf(db, { runnerId, workspaceIds: [workspaceId] })))
 
       expect(stored.items).toMatchObject([{ repository: { repoBindingId }, work: { kind: 'agent' }, sizes: 2 }])
+    }).pipe(Effect.scoped)
+  )
+
+  it.live('takes how the Environments of a Runner ended', () =>
+    Effect.gen(function* () {
+      const workUnitId = `${id}-environments`
+
+      yield* inRuntime(
+        Effect.gen(function* () {
+          const db = yield* Db
+
+          const run = yield* (yield* ProgramRunStore).admit({
+            workspaceId,
+            teamId,
+            loop: 'rpc-contract',
+            input: {},
+            actor: { actorType: 'human', actorId: 'user-1' },
+            requestedByUserId: 'user-1'
+          })
+
+          yield* db.insert(workUnits).values({
+            id: workUnitId,
+            workspaceId,
+            teamId,
+            runId: run.id,
+            kind: 'verification'
+          })
+        })
+      )
+
+      const rpc = yield* rpcClient
+      const end = { workUnitId, backend: 'vm' as const }
+
+      yield* RpcClient.withHeaders(
+        rpc.ReportEnvironments({
+          ends: [
+            { ...end, environment: 'one', end: 'ended' },
+            { ...end, environment: 'two', end: 'lost', loss: 'machine_restarted' }
+          ]
+        }),
+        headers
+      )
+
+      expect(yield* inRuntime(Effect.flatMap(Db, db => environmentsOf(db, { runnerId })))).toMatchObject({
+        runs: 1,
+        environments: 2,
+        lost: 1,
+        losses: { machine_restarted: 1, unknown: 0 }
+      })
     }).pipe(Effect.scoped)
   )
 

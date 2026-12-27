@@ -1,3 +1,4 @@
+import type { EnvironmentLoss } from '@kitman/core/runner-environment'
 import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
@@ -46,6 +47,8 @@ type Usage = Omit<EnvironmentUsage, 'pausedCpuMillis'>
 type Held = {
   readonly spec: EnvironmentSpec
   environment: Environment
+  /** Why its VM ended, once it has. */
+  loss?: EnvironmentLoss
   usage: Usage
   /** The processor time used when it was last paused. */
   pausedCpuMillis: number
@@ -289,6 +292,11 @@ export const makeInMemoryEngine = (
       Effect.map(held(id), found => {
         found.environment = { ...found.environment, work }
       }),
+    lossOf: id =>
+      held(id).pipe(
+        Effect.map(({ environment, loss }) => (environment.state === 'stopped' ? (loss ?? 'vm_exited') : undefined)),
+        Effect.catchTag('EnvironmentLost', () => Effect.succeed('unknown' as const))
+      ),
     egressStart: Effect.suspend(() =>
       egressRuns
         ? Effect.succeed(`start-${egressStarts}`)
@@ -307,11 +315,12 @@ export const makeInMemoryEngine = (
     stopService: Effect.asVoid(Latch.close(answers)),
     startService: Effect.asVoid(Latch.open(answers)),
     /** Ends an Environment's VM, and what runs in it, without the Engine being asked to. */
-    kill: (environment: string) =>
+    kill: (environment: string, loss: EnvironmentLoss = 'vm_exited') =>
       Effect.gen(function* () {
         const found = environments.get(environment)
 
         if (found === undefined) return
+        found.loss = loss
         move(found, 'stopped')
         yield* endCommands(found)
       }),

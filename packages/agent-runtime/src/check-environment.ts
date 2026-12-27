@@ -30,6 +30,7 @@ import {
   CommandEvent,
   type CommandSpec,
   type EngineError,
+  EngineRefused,
   EngineUnavailable,
   type EngineValue,
   type EnvironmentImage,
@@ -49,6 +50,8 @@ export class CheckEnvironmentLost extends Data.TaggedError('CheckEnvironmentLost
   readonly reason: string
   /** The Engine is away, so the Environment may still run the work. */
   readonly engineAway?: true
+  /** The Engine answered, and would not or could not do what the work asked. */
+  readonly engineRefused?: true
 }> {
   override get message() {
     return `The work lost its Environment: ${this.reason}`
@@ -72,7 +75,8 @@ export class ChangeNotStarted extends Data.TaggedError('ChangeNotStarted')<{ rea
 const endedBy = (error: { readonly message: string }) =>
   new CheckEnvironmentLost({
     reason: error.message,
-    ...(error instanceof EngineUnavailable ? { engineAway: true } : undefined)
+    ...(error instanceof EngineUnavailable ? { engineAway: true } : undefined),
+    ...(error instanceof EngineRefused ? { engineRefused: true } : undefined)
   })
 
 const lost = Effect.mapError(endedBy)
@@ -842,7 +846,12 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
       }).pipe(Effect.scoped)
 
     const opened = yield* Effect.gen(function* () {
-      if (spec.left !== undefined) return spec.left.environment
+      if (spec.left !== undefined) {
+        yield* environments.carryOn(spec.left.environment)
+
+        return spec.left.environment
+      }
+
       const { making, digest } = yield* lost(makingOf(spec))
       const { id: workUnitId, ...work } = spec.work
 

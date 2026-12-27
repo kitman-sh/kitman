@@ -915,6 +915,34 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
       }).pipe(Effect.provide(BunServices.layer))
     )
 
+    it.effect("says that the machine's kernel ended a VM for memory", () =>
+      Effect.gen(function* () {
+        const engine = yield* Engine
+        const machines = yield* Machines
+        const fs = yield* FileSystem.FileSystem
+        const { image } = yield* EngineUnderTest
+
+        const { id } = yield* Effect.acquireRelease(
+          engine.create({ runnerId: 'runner-1', work: { kind: 'other' }, image, cpus: 1, memory: GiB.make(1) }),
+          ({ id }) => Effect.orDie(engine.remove(id))
+        )
+
+        yield* engine.start(id)
+        const pid = yield* Effect.fromNullishOr((yield* machines.inspect(id)).pid)
+        const cgroup = (yield* fs.readFileString(`/proc/${pid}/cgroup`)).trim().replace('0::', '')
+        yield* fs.writeFileString(`/sys/fs/cgroup${cgroup}/memory.swap.max`, '0')
+        yield* fs.writeFileString(`/sys/fs/cgroup${cgroup}/memory.max`, '1M')
+
+        const loss = yield* Effect.sleep('100 millis').pipe(
+          Effect.andThen(engine.lossOf(id)),
+          Effect.repeat({ until: loss => loss !== undefined }),
+          Effect.timeout('30 seconds')
+        )
+
+        expect(loss).toBe('out_of_memory')
+      }).pipe(Effect.provide(BunServices.layer))
+    )
+
     it.effect(
       "boots Kitman's own image, built here, with Docker, Git LFS and mise ready for a normal user",
       ({ skip }) =>
