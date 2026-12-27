@@ -1,6 +1,14 @@
 import { guard } from './schema'
 import { describe, expect, test } from 'vitest'
-import { WorkUnit, WorkUnitClaimResult, WorkUnitCompletion, WorkUnitHeartbeatInput } from './work-unit'
+import {
+  isSkippedFilesCommand,
+  skippedFilesCheck,
+  wholeCheck,
+  WorkUnit,
+  WorkUnitClaimResult,
+  WorkUnitCompletion,
+  WorkUnitHeartbeatInput
+} from './work-unit'
 
 const workUnit = {
   kind: 'verification',
@@ -31,6 +39,35 @@ const workUnit = {
   revision: 'a'.repeat(40),
   checks: [{ name: 'test', command: 'bun run test' }]
 }
+
+describe('skippedFilesCheck', () => {
+  const check = {
+    name: 'test',
+    command: 'test:affected',
+    fullCommand: 'test',
+    workingDirectory: 'web',
+    readsTarget: true
+  }
+
+  test('keeps what the check is under a command of its own, which only that check has', () => {
+    const { command, ...rest } = skippedFilesCheck(check, 'digest')
+
+    expect(rest).toEqual({ name: 'test', workingDirectory: 'web', readsTarget: true })
+    expect([check.command, check.fullCommand]).not.toContain(command)
+    expect(isSkippedFilesCommand(check, command)).toBe(true)
+    expect(isSkippedFilesCommand({ ...check, command: 'test:changed' }, command)).toBe(false)
+    expect(isSkippedFilesCommand(check, check.command)).toBe(false)
+  })
+
+  test('never answers for a whole check, and stays within what evidence holds', () => {
+    const long = { ...check, command: 'x'.repeat(2_000) }
+    const { command } = skippedFilesCheck(long, 'f'.repeat(16))
+
+    expect(command.length).toBeLessThanOrEqual(2_000)
+    expect(isSkippedFilesCommand(long, command)).toBe(true)
+    expect(isSkippedFilesCommand(wholeCheck({ ...check, fullCommand: check.command }), command)).toBe(false)
+  })
+})
 
 describe('WorkUnit', () => {
   test('requires frozen repository metadata and a complete lease', () => {
