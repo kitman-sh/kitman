@@ -35,12 +35,16 @@ s=$?
 uptime >"$d/ended"
 echo "$s $(wc -c <"$d/output")" >"$d/exit.new" && mv "$d/exit.new" "$d/exit"`
 
-/** Starts the wrapper, its first argument, in a session of its own and returns once it runs. */
+/**
+ * Starts the wrapper, its first argument, and returns once it runs. It has a session of its own but in an image without
+ * `setsid`, where it must still run for Kitman to find all the image lacks.
+ */
 const start = `wrapper=$1 d=$2
 shift
-command -v setsid >/dev/null || { echo 'the image has no setsid' >&2; exit 1; }
+session=setsid
+command -v setsid >/dev/null || session=
 mkdir -p -m 700 "$d" || exit 1
-setsid sh -c "$wrapper" kitman "$@" </dev/null >/dev/null 2>&1 &
+$session sh -c "$wrapper" kitman "$@" </dev/null >/dev/null 2>&1 &
 i=0
 until [ -e "$d/id" ]; do
   i=$((i + 1))

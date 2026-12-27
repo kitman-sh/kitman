@@ -582,7 +582,7 @@ it.live('a Runner that starts deletes every kind of Environment it left of its o
   Effect.gen(function* () {
     const { engine } = yield* engineRunningHere()
 
-    const made = (runnerId: string, kind: 'check' | 'measure' | 'command' | 'after_merge' | 'agent') =>
+    const made = (runnerId: string, kind: EnvironmentKind) =>
       engine.create({
         runnerId,
         work: { kind, runId: 'run-1', workUnitId: 'unit-1', repoBindingId: 'repo-1' },
@@ -591,7 +591,9 @@ it.live('a Runner that starts deletes every kind of Environment it left of its o
         memory: GiB.make(1)
       })
 
-    yield* Effect.forEach(['check', 'measure', 'command', 'after_merge'] as const, kind => made('runner-1', kind))
+    yield* Effect.forEach(['check', 'measure', 'command', 'after_merge', 'preparation'] as const, kind =>
+      made('runner-1', kind)
+    )
     const others = [yield* made('runner-1', 'agent'), yield* made('runner-2', 'command')]
     yield* makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' }).sweep(() => Effect.succeed([]))
 

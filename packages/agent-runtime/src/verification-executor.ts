@@ -141,13 +141,14 @@ import { loopbackSocketForwarder, srtLoopbackTunnel } from './loopback-tunnel'
 import { gitAlone, gitAt, gitIn, mergeInto, stageAll } from './checkout-git'
 import { runProcess, commandEnvironment, type OutputSink, type ProcessResult } from './command'
 import type { DockerSandbox } from './docker-sandbox'
-import type { EngineValue, EnvironmentImage } from './environment/engine'
+import { type EngineValue, EnvironmentImage } from './environment/engine'
 import type { EngineFiles } from './environment/engine-files'
 import { setupCommandName } from './environment/reported-size'
 import { blockedHostNames, runnerStateSandboxPolicy, type RunnerStatePaths } from './herdr-executor'
 import { runSandboxCommand, type SandboxCommand, type SandboxSecretRegistry } from './sandbox-command'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { inheritedEnvironment, srtCacheEnvironment, srtInheritedEnv, type SrtCommand } from './srt-sandbox'
+import { type DockerNeed, type ProjectImage, projectImageName, ProjectImageRefused } from './project-image'
 import { stepHerdrCoreEnvironment } from './step-herdr-core'
 import {
   stepScopeUnit,
@@ -180,12 +181,14 @@ import {
   profileAtHead,
   profileAtBaseWhere,
   profileChecks,
+  profileImage,
   profileRepositories,
   profileSignsOff,
   readRepositoryProfile,
   repositoryCommand,
   setupCommand,
   withHosts,
+  type ReadAt,
   type RepositoryCommandLine,
   type RepositoryNetwork,
   type WithPrivateHosts
@@ -529,7 +532,7 @@ const openEnvironment = (
   followHosts: FollowNetworkHosts = hostsAtClaim,
   budget: VerificationBudget | undefined,
   repository: CheckEnvironmentSpec['repository'],
-  carriedOn?: Pick<CheckEnvironmentSpec, 'revisions' | 'left'>
+  carriedOn?: Pick<CheckEnvironmentSpec, 'revisions' | 'left' | 'project'>
 ) =>
   Effect.gen(function* () {
     const environment = yield* checkEnvironment({
@@ -1134,6 +1137,13 @@ const installStep = <E, R>(
 const directoriesOf = (commands: readonly { readonly workingDirectory?: string }[]) =>
   commands.map(({ workingDirectory = '.' }) => workingDirectory)
 
+const dockerNeedsOf = (checks: VerificationWorkUnit['checks'], postgresChecks: readonly string[] | undefined) =>
+  checks.map(({ name, command, pipeline }): DockerNeed => ({
+    name,
+    command,
+    givenDocker: pipeline === true || postgresChecks?.includes(name) === true
+  }))
+
 /**
  * Prepares `worktree` for what runs in `directories` of it: in an Environment as one named command, which first
  * installs the tools that the checkout's version files name.
@@ -1143,11 +1153,13 @@ const setUp = <E, R>(
   run: (call: CheckCall) => Effect.Effect<ProcessResult, E, R>,
   setup: SetupStep | undefined,
   directories: readonly string[],
-  environment: CheckEnvironment | undefined
+  environment: CheckEnvironment | undefined,
+  dockerNeeds: readonly DockerNeed[] = []
 ) =>
   Effect.gen(function* () {
     if (environment === undefined) return yield* installIn(worktree, run, setup)
     yield* environment.checkOut(worktree)
+    yield* environment.refuseWithoutDocker(dockerNeeds)
     yield* runSetup(worktree, run, yield* setupSteps(worktree, setup), directories)
   })
 
@@ -1477,7 +1489,14 @@ const runChecks = <E, R>(
     const exactSeeded = seeded?.seeded === true && seeded.exact && seeded.setupKey === setupKey
 
     if (!exactSeeded) {
-      yield* setUp(worktree, run, setup, directoriesOf(due), services.environment)
+      yield* setUp(
+        worktree,
+        run,
+        setup,
+        directoriesOf(due),
+        services.environment,
+        dockerNeedsOf(due, services.postgresChecks)
+      )
 
       if (warmBase !== undefined) {
         const { bases, repository, repoBindingId, trunk } = warmBase
@@ -2828,12 +2847,57 @@ const checksAtBase = (work: VerificationWorkUnit, checkouts: RunCheckouts) =>
 
     return {
       setup,
+      image: { declared: yield* profileImage(read.value), at },
       profile: { file: checksSource(read.value), checks, ...at } satisfies ProfileChecks,
       postgresChecks: postgresChecks(read.value.profile),
       network: yield* approvedNetwork(work, checkouts, read),
       constraints
     }
   }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })))
+
+/** The project's image as its base branch has it. */
+const projectImageAtBase = (
+  work: VerificationWorkUnit,
+  checkouts: RunCheckouts,
+  clone: string,
+  {
+    declared,
+    at: { branch, revision }
+  }: { readonly declared: Effect.Success<ReturnType<typeof profileImage>>; readonly at: ReadAt }
+) =>
+  Effect.gen(function* () {
+    if (declared === undefined) return undefined
+
+    if (declared.image !== undefined) return { image: EnvironmentImage.make(declared.image) } satisfies ProjectImage
+
+    const { dockerfile } = declared
+
+    if (revision === undefined)
+      return yield* new CheckEnvironmentLost({ reason: `git could not name the commit ${branch} is at` })
+
+    const git = gitIn(clone)
+    const tree = (yield* git('rev-parse', `${revision}^{tree}`)).trim()
+
+    yield* git('rev-parse', '--quiet', '--verify', `${revision}:${dockerfile}`).pipe(
+      Effect.mapError(
+        () =>
+          new ProjectImageRefused({
+            reason: `\`sandbox.dockerfile\` in kitman.config.ts names ${dockerfile}, which ${branch} does not have. Kitman builds the project's image from that branch, so merge the Dockerfile first.`
+          })
+      )
+    )
+
+    return {
+      dockerfile,
+      tree,
+      files: checkouts
+        .checkout({ runId: work.runId, id: `${work.id}-image`, baseRevision: revision }, work.repoBinding, undefined, {
+          seed: false,
+          removeOnClose: true
+        })
+        .pipe(Effect.mapError(({ message }) => new CheckEnvironmentLost({ reason: message })))
+    } satisfies ProjectImage
+  })
 
 /** What the Repository Profile at the Run's base branch head adds to a measure; a file that does not evaluate fails. */
 const measureProfileAtBase = (work: VerificationWorkUnit, checkouts: RunCheckouts) =>
@@ -3438,6 +3502,16 @@ export const verificationExecutor =
               }
             })
 
+            const ownImage =
+              inEnvironment === undefined || atBase.image === undefined
+                ? undefined
+                : yield* projectImageAtBase(
+                    work,
+                    checkouts,
+                    repositoryClone(input.rootDir, work.repoBinding.id),
+                    atBase.image
+                  )
+
             const leftBehind =
               inEnvironment === undefined
                 ? undefined
@@ -3446,6 +3520,7 @@ export const verificationExecutor =
                     network: environmentNetwork(inEnvironment, work, atBase.network ?? noRepositoryNetwork),
                     listed: yield* hostsAtClaim(work),
                     budget: input.budget,
+                    project: ownImage,
                     workUnitId: work.id
                   })
 
@@ -3503,6 +3578,7 @@ export const verificationExecutor =
                       branches: [work.repoBinding.defaultTargetBranch, ...originBranches([work.baseline])]
                     },
                     {
+                      project: ownImage,
                       left,
                       revisions: {
                         head: yield* commitOf(head),
@@ -3518,11 +3594,12 @@ export const verificationExecutor =
             const headTree = yield* treeOf(head)
             const baselineTree = yield* treeOf(baseline)
             const trees = headTree === baselineTree ? [headTree] : [headTree, baselineTree]
-            const setup = testDigest(setupKeyOf(atBase.setup))
+            const setupKey = setupKeyOf(atBase.setup)
+            const setup = testDigest(ownImage === undefined ? setupKey : `${setupKey}:${projectImageName(ownImage)}`)
 
             const sameTree = yield* commitsOfTree(work, head, headTree, resolved.greenCommits ?? [], checkouts)
 
-            // What a check showed in a checkout set up another way may not hold in this one.
+            // What a check showed in a checkout set up another way, or in another image, may not hold in this one.
             const known = (yield* input.known(work, trees, {
               ...(targetHead === undefined ? undefined : { targetHead }),
               ...(sameTree.length === 0 ? undefined : { sameTree })
@@ -3703,7 +3780,14 @@ export const verificationExecutor =
                 const run = runHeadChecksIn(worktree)
                 const fresh = services(`${work.id}-rerun-${attempt}`)
 
-                yield* setUp(worktree, run, atBase.setup, directoriesOf([check]), environment)
+                yield* setUp(
+                  worktree,
+                  run,
+                  atBase.setup,
+                  directoriesOf([check]),
+                  environment,
+                  dockerNeedsOf([check], fresh.postgresChecks)
+                )
 
                 const postgres = yield* startedCheckPostgres(worktree, fresh, run, [check])
 
@@ -3791,6 +3875,8 @@ export const verificationExecutor =
     }).pipe(
       Effect.catchTags({
         InstallFailed: error => Effect.succeed<WorkUnitOutcome>({ status: 'failed', failureSummary: error.message }),
+        ProjectImageRefused: error =>
+          Effect.succeed<WorkUnitOutcome>({ status: 'failed', failureSummary: error.message }),
         ServicesUnavailable: error =>
           Effect.succeed<WorkUnitOutcome>({
             status: 'failed',
