@@ -3366,6 +3366,72 @@ describe('plan', () => {
         })
       ))
 
+    it('revises again when a revision cuts 18 concerns to 8, one of them raised before on a ticket it changed', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const raised = (count: number, about: string) =>
+            Array.from({ length: count }, (_, index) => ({ ticket: 'api', concern: `${about} ${index + 1} is open` }))
+
+          const followRetry = ticket('deploy-job-follow-retry')
+          const revisedApi = { ...ticket('api'), body: 'What api needs, with each decision made' }
+
+          const revisedFollowRetry = {
+            ...followRetry,
+            title: 'Follow a retried deploy job',
+            body: 'Follow the job a retry starts, up to its end',
+            acceptanceCriteria: ['A retried deploy job is followed to its end']
+          }
+
+          const revised = drafted([
+            revisedApi,
+            revisedFollowRetry,
+            ticket('deploy-log-read'),
+            ticket('deploy-log-show', ['deploy-log-read']),
+            ticket('deploy-state')
+          ])
+
+          const settled = drafted([
+            { ...revisedApi, body: 'What api needs, with its limits stated' },
+            { ...revisedFollowRetry, body: 'Follow the job a retry starts, up to its end or its timeout' },
+            ...revised.tickets.slice(2)
+          ])
+
+          const { run, mission } = yield* fileLoop({
+            outputs: {
+              plan: drafted([ticket('api'), followRetry, ticket('deploy-log'), ticket('deploy-status')]),
+              'plan-review': {
+                concerns: [
+                  { ticket: 'deploy-job-follow-retry', concern: 'It does not say when following ends' },
+                  { ticket: 'deploy-log', concern: 'It leaves the log format open' },
+                  { ticket: 'deploy-status', concern: 'It leaves the state names open' },
+                  ...raised(15, 'Decision')
+                ]
+              },
+              'reviewRevised[1]/plan-review:revise': { ...revised, declined: [] },
+              'reviewRevised[1]/plan-review:recheck': {
+                concerns: [
+                  {
+                    ticket: 'deploy-job-follow-retry',
+                    concern: 'It does not say what happens at a timeout',
+                    earlier: 'c1'
+                  },
+                  { ticket: 'deploy-log-read', concern: 'It leaves the log format open', earlier: 'c2' },
+                  { ticket: 'deploy-state', concern: 'It leaves the state names open', earlier: 'c3' },
+                  ...raised(5, 'Limit')
+                ]
+              },
+              'reviewRevised[2]/plan-review:revise': { ...settled, declined: [] },
+              'reviewRevised[2]/plan-review:recheck': noConcerns,
+              'criteria-check': noneMet
+            }
+          })
+
+          expect(failure(run.result)).toBeUndefined()
+          expect(run.agentLaunches.map(launch => launch.step)).toContain('reviewRevised[2]/plan-review:revise')
+          expect(mission.requests).toHaveLength(1)
+        })
+      ))
+
     it('stops after one revision with reviewRevisions 1, though the review was converging', () =>
       Effect.runPromise(
         Effect.gen(function* () {
