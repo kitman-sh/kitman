@@ -3385,6 +3385,132 @@ describe('plan', () => {
         })
       ))
 
+    describe('from a Plan Run whose review did not converge', () => {
+      const lastRevised = { ...reworked, spec: 'Admins sign in with SSO, through the identity gateway.' }
+
+      const stillRaised = { ticket: 'api', concern: 'api bundles two domains', earlier: 'c1' }
+
+      /** What a Plan Run that did not converge kept, as Kitman would give it to a later one. */
+      const keptBy = (outputs: TestLoopScript['outputs'], input?: { readonly reviewRevisions: number }) =>
+        Effect.gen(function* () {
+          const kept: {
+            readonly kind: string
+            readonly title: string
+            readonly text: string
+            readonly data?: Schema.Json | undefined
+          }[] = []
+
+          const { run, mission } = yield* fileLoop({
+            ...(input === undefined ? undefined : { input }),
+            outputs: outputs ?? {},
+            activities: {
+              artifact: {
+                run: request => Effect.sync(() => (kept.push(request), { artifactId: request.title }))
+              }
+            }
+          })
+
+          expect(failure(run.result)).toMatchObject({ _tag: 'ReviewNotConverging' })
+          expect(mission.requests).toEqual([])
+          expect(kept.map(({ kind }) => kind)).toEqual(['plan_unsettled'])
+
+          return kept.map(({ title, text, data }) => ({
+            artifactId: 'kept',
+            title,
+            text,
+            ...(data === undefined ? undefined : { data })
+          }))[0]
+        })
+
+      const unsettled = keptBy({
+        plan: reworked,
+        'plan-review': concerns('api'),
+        'reviewRevised[1]/plan-review:revise': { ...lastRevised, declined: [] },
+        'reviewRevised[1]/plan-review:recheck': { concerns: [stillRaised] }
+      })
+
+      const continued = (artifact: Schema.Json | undefined, outputs: TestLoopScript['outputs']) =>
+        fileLoop({
+          input: { fromPlanRunId: 'plan-run-1' },
+          hostSteps: { 'unsettled-plan-of': artifact === undefined ? {} : { artifact } },
+          outputs: outputs ?? {}
+        })
+
+      it('revises the last revised plan against its open concerns, and files it only once reviewed again', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const { run, mission } = yield* continued(yield* unsettled, {
+              'reviewRevised[1]/plan-review:revise': { ...lastRevised, declined: [] },
+              'reviewRevised[1]/plan-review:recheck': noConcerns,
+              'criteria-check': noneMet
+            })
+
+            expect(Exit.isSuccess(run.result)).toBe(true)
+            expect(run.agentLaunches.map(launch => launch.step)).toEqual([
+              'reviewRevised[1]/plan-review:revise',
+              'reviewRevised[1]/plan-review:recheck',
+              'criteria-check'
+            ])
+            expect(run.agentLaunches[0]?.prompt).toContain(lastRevised.spec)
+            expect(run.agentLaunches[0]?.prompt).toContain(stillRaised.concern)
+
+            const steps = run.steps.map(({ name }) => name)
+
+            expect(steps.indexOf('file-tasks')).toBeGreaterThan(steps.indexOf('reviewRevised[1]/plan-review:recheck'))
+            expect(mission.requests).toHaveLength(1)
+          })
+        ))
+
+      it('files nothing when the reviewer still holds the concern, and keeps the plan for the next Run', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const { run, mission } = yield* continued(yield* unsettled, {
+              'reviewRevised[1]/plan-review:revise': { ...lastRevised, declined: [] },
+              'reviewRevised[1]/plan-review:recheck': { concerns: [stillRaised] }
+            })
+
+            expect(failure(run.result)).toMatchObject({ _tag: 'ReviewNotConverging', revisions: 1 })
+            expect(mission.requests).toEqual([])
+            expect(run.steps.map(({ name }) => name)).toContain('unsettled-plan')
+          })
+        ))
+
+      it('keeps the plan too when reviewRevisions spent its revisions', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const kept = yield* keptBy({ plan: reworked, 'plan-review': concerns('api') }, { reviewRevisions: 0 })
+
+            expect(kept?.text).toContain('api is too big')
+          })
+        ))
+
+      const anew = {
+        plan: reworked,
+        'plan-review': noConcerns,
+        'criteria-check': noneMet
+      }
+
+      it.each([
+        ['kept none', {}],
+        ['kept one this Plan cannot read', { artifact: { artifactId: 'a', title: 'Plan', text: 'Plan', data: {} } }],
+        ['may not be read', scriptedFailure('Run plan-run-1 not found', 'not_found')]
+      ])('plans anew, and reviews that plan, when the Run it goes on from %s', (_, read) =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const { run, mission } = yield* fileLoop({
+              input: { fromPlanRunId: 'plan-run-1' },
+              hostSteps: { 'unsettled-plan-of': read },
+              outputs: anew
+            })
+
+            expect(Exit.isSuccess(run.result)).toBe(true)
+            expect(run.agentLaunches.map(launch => launch.step)).toEqual(['plan', 'plan-review', 'criteria-check'])
+            expect(mission.requests).toHaveLength(1)
+          })
+        )
+      )
+    })
+
     it('refuses mode file with implement true, planning nothing', () =>
       Effect.runPromise(
         Effect.gen(function* () {

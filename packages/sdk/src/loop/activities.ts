@@ -26,7 +26,7 @@ import {
   StopChildStep,
   testRunEvents
 } from './child-runs'
-import { RunResultStep, StartRunStep } from './started-runs'
+import { RunArtifactStep, RunResultStep, StartRunStep } from './started-runs'
 import { OpenConversationStep } from './converse'
 import { OpenQuestionStep, settleScriptedQuestions } from './open-question'
 
@@ -54,7 +54,7 @@ export { childRuns, pauseChild, resumeChild, startChild, stopChild } from './chi
 
 export { openQuestion } from './open-question'
 
-export { runResult, startRun } from './started-runs'
+export { runArtifact, runResult, startRun } from './started-runs'
 
 export { MissionProposalRead, proposal, ProposalStep } from './mission-proposal'
 
@@ -2240,6 +2240,7 @@ export const hostSteps = [
   ChildRunsStep,
   StartRunStep,
   RunResultStep,
+  RunArtifactStep,
   OpenConversationStep
 ] as const
 

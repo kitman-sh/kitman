@@ -63,6 +63,7 @@ import {
   openQuestion,
   releaseMissionPm,
   recoverRun,
+  runArtifact,
   runResult,
   startRun,
   note,
@@ -287,7 +288,11 @@ export const hostStepsLoop = defineLoop({
         started: yield* Effect.gen(function* () {
           const started = yield* startRun('start-run', { id: 'plan' }, {})
 
-          return { started, result: yield* runResult('run-result', started.runId) }
+          return {
+            started,
+            result: yield* runResult('run-result', started.runId),
+            artifact: yield* runArtifact('run-artifact', { runId: started.runId, kind: 'plan' })
+          }
         })
       }
     })

@@ -72,6 +72,7 @@ Most of these are for other Loops, or set by Kitman.
 | `scope` | In file mode, the settled scope. |
 | `teamId` | In file mode, the Team the Tasks and the gate are filed for; a Task with no repoBindingId uses that Team's default RepoBinding. |
 | `reviewRevisions` | In file mode, how often plan review may have the plan revised: auto (the default) stops once a revision leaves no fewer concerns, or one raised before; a number caps it. |
+| `fromPlanRunId` | In file mode, a Plan Run whose plan review did not converge: this Run goes on from its last revised plan and the concerns still open, or plans anew when it cannot read them. |
 | `repoBindingId` | The Team's default RepoBinding when left out. |
 
 ::

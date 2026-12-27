@@ -69,7 +69,7 @@ describe('the shipped Loops read for their outlines', () => {
       hindsight: 8,
       land: 7,
       'land-epic': 4,
-      plan: 63,
+      plan: 65,
       'mission-update': 6,
       pm: 50,
       'pm-mission': 104,

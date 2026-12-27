@@ -1548,6 +1548,87 @@ describe('pm planning an accepted Mission', () => {
     expect(again).not.toEqual(first)
   })
 
+  const openConcern = 'api bundles two domains'
+
+  /** A PM whose Plan Run fails with `code`, its lead then answering Plan again. */
+  const replannedAfter = (code: string) => {
+    const question = `plan_again:m-1:${planRunId}`
+
+    return run({
+      input: { visionId },
+      attended: true,
+      hostSteps: {
+        ...listed(),
+        ...onAcceptance,
+        'proposal:m-1#1': revision,
+        ...withGate(planRunId, null),
+        [`replan:test-question/${question}`]: read('m-1'),
+        'proposal:m-1#2': revision,
+        ...endingAt(5)
+      },
+      answers: { [question]: 'Plan again' },
+      childSettlements: {
+        'plan:m-1#1': { status: 'failed', failure: { summary: `${code}: Still raised: ${openConcern}`, code } }
+      },
+      recordedEvents: [acceptance]
+    })
+  }
+
+  const planInputs = (ran: Awaited<ReturnType<typeof run>>) =>
+    ran.startedRuns.map(
+      ({ request }) =>
+        Schema.decodeUnknownSync(Schema.Struct({ input: Schema.Record(Schema.String, Schema.Json) }))(request).input
+    )
+
+  it('goes on from the Plan Run whose review did not converge when its lead answers Plan again', async () => {
+    const [first, again] = planInputs(await replannedAfter('ReviewNotConverging'))
+
+    expect(first).not.toHaveProperty('fromPlanRunId')
+    expect(again).toEqual({ ...first, fromPlanRunId: planRunId })
+  })
+
+  it.each(['RunnerStopped', 'PlanInputRefused', 'NeedsDecision', 'unknown'])(
+    'plans again from the accepted Proposal alone after a Plan Run failed with %s',
+    async code => {
+      const [first, again] = planInputs(await replannedAfter(code))
+
+      expect(first).toMatchObject({ mode: 'file', goal: 'A buyer can save a cart.' })
+      expect(again).toEqual(first)
+    }
+  )
+
+  it('names a review that did not converge in words, and shows the lead neither the summary nor a concern', async () => {
+    const ran = await replannedAfter('ReviewNotConverging')
+
+    expect(ran.openedQuestions.map(question => question.request.prompt)).toEqual([
+      `Planning Mission m-1 failed: its Plan Run ${planRunId} failed: its plan review did not converge, so the reviewer still held concerns about the last revised plan, which that Run shows. It stays planned. Plan it again, or will you plan it?`
+    ])
+
+    const shown = JSON.stringify([
+      ran.openedQuestions.map(question => question.request),
+      workActionsOf(ran.journal.activities)
+    ])
+
+    expect(shown).not.toContain('unknown')
+    expect(shown).not.toContain(openConcern)
+    expect(shown).not.toContain('Still raised')
+  })
+
+  it('recommends what helps after a stopped Runner, a refused Input and a review that did not converge', async () => {
+    const advised = async (code: string) =>
+      (await replannedAfter(code)).openedQuestions.map(question => question.request.pm)
+
+    expect(await advised('RunnerStopped')).toMatchObject([
+      { recommendation: 'Plan again', reason: expect.stringContaining('Its Runner stopped') }
+    ])
+    expect(await advised('PlanInputRefused')).toMatchObject([
+      { recommendation: 'I will plan it', reason: expect.stringContaining('would refuse it again') }
+    ])
+    expect(await advised('ReviewNotConverging')).toMatchObject([
+      { recommendation: 'Plan again', reason: expect.stringContaining('goes on from the last revised plan') }
+    ])
+  })
+
   it('plans nothing for an acceptance of a Mission no longer planned, however often it is read', async () => {
     const again = accepted()
 

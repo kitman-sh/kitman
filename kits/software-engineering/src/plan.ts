@@ -27,6 +27,7 @@ import {
   planReviewDecision,
   type PlanReview,
   readPlanReview,
+  runArtifact,
   planWaves,
   IntegrationBranch,
   PlanTicket,
@@ -79,6 +80,10 @@ const Input = Schema.Struct({
   reviewRevisions: Schema.optional(ReviewRevisions).annotate({
     description:
       'In file mode, how often plan review may have the plan revised: auto (the default) stops once a revision leaves no fewer concerns, or one raised before; a number caps it.'
+  }),
+  fromPlanRunId: Schema.optional(Schema.String).annotate({
+    description:
+      'In file mode, a Plan Run whose plan review did not converge: this Run goes on from its last revised plan and the concerns still open, or plans anew when it cannot read them.'
   }),
   repoBindingId: Schema.optional(Schema.String).annotate({
     description: "The Team's default RepoBinding when left out."
@@ -1619,12 +1624,45 @@ const fileModeOf = ({ implement, missionId, goal, scope, teamId }: typeof Input.
       ? Effect.fail(new PlanInputRefused({ reason: 'mode file needs missionId, goal, scope and teamId' }))
       : Effect.succeed({ missionId, goal, scope, teamId })
 
+/** The last plan of a Run whose plan review did not converge, and the concerns the reviewer still held on it. */
+const UnsettledPlan = Schema.Struct({
+  plan: FilePlan,
+  concerns: Schema.Array(HeldConcern).check(Schema.isMinLength(1))
+})
+
+type UnsettledPlan = typeof UnsettledPlan.Type
+
+const unsettledPlanKind = 'plan_unsettled'
+
+/** Keeps the plan for a later Run to go on from; without it that Run plans anew, so failing to keep it fails nothing. */
+const keepUnsettled = (unsettled: UnsettledPlan) =>
+  Schema.encodeEffect(Schema.toCodecJson(UnsettledPlan))(unsettled).pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(Schema.Json)),
+    Effect.flatMap(data =>
+      artifact('unsettled-plan', {
+        kind: unsettledPlanKind,
+        title: `Not settled: ${unsettled.plan.title}`,
+        text: documentText(unsettled.plan, unsettled.concerns),
+        data
+      })
+    ),
+    Effect.ignore
+  )
+
+/** What a Run kept with `keepUnsettled`; none when it kept none or this Run may not read it. */
+const unsettledPlanOf = (runId: string) =>
+  runArtifact('unsettled-plan-of', { runId, kind: unsettledPlanKind }).pipe(
+    Effect.flatMap(({ artifact: kept }) => Schema.decodeUnknownEffect(Schema.toCodecJson(UnsettledPlan))(kept?.data)),
+    Effect.catchTags({ StepFailed: () => Effect.undefined, SchemaError: () => Effect.undefined })
+  )
+
 /** Fails a Step's refused Question as the NeedsDecision it is. */
 const asNeedsDecision = (failed: StepFailed) => Effect.fail(needsDecisionOf(failed) ?? failed)
 
 /**
  * Plans the goal and scope with nobody to ask: every Question is refused with NeedsDecision, plan review revises until
- * it has no concerns or stops converging, and the reviewed tickets are filed with the gate into the Mission.
+ * it has no concerns or stops converging, and the reviewed tickets are filed with the gate into the Mission. Given
+ * `fromPlanRunId`, it starts by revising that Run's unsettled plan against its open concerns.
  */
 const filedUnattended = (input: typeof Input.Type) =>
   Effect.gen(function* () {
@@ -1636,21 +1674,33 @@ const filedUnattended = (input: typeof Input.Type) =>
       ...scope.out.map(item => `Out of scope: ${item}`)
     ].join('\n\n')
 
-    const first = yield* planner('plan', { prompt: fileModePrompt(goal, scope), output: FilePlan })
+    const unsettled = input.fromPlanRunId === undefined ? undefined : yield* unsettledPlanOf(input.fromPlanRunId)
 
     const revisions = input.reviewRevisions ?? 'auto'
-    let reviewed = first
-    let held: readonly HeldConcern[] = yield* firstConcerns('plan-review', { asked, text: planText(first) })
+
+    let reviewed =
+      unsettled?.plan ?? (yield* planner('plan', { prompt: fileModePrompt(goal, scope), output: FilePlan }))
+
+    let held: readonly HeldConcern[] =
+      unsettled?.concerns ?? (yield* firstConcerns('plan-review', { asked, text: planText(reviewed) }))
 
     for (let round = 1; held.length > 0; round++) {
       const spent = revisionsSpent(revisions, round - 1, held)
 
-      if (spent !== undefined) return yield* spent
+      if (spent !== undefined) {
+        yield* keepUnsettled({ plan: reviewed, concerns: held })
+
+        return yield* spent
+      }
 
       const revised = yield* reviewRevised({ plan: reviewed, concerns: held, asked, round })
       const stopped = notConverging(revisions, round, held, revised.concerns)
 
-      if (stopped !== undefined) return yield* stopped
+      if (stopped !== undefined) {
+        yield* keepUnsettled({ plan: revised.plan, concerns: revised.concerns })
+
+        return yield* stopped
+      }
 
       reviewed = revised.plan
       held = revised.concerns
@@ -1689,11 +1739,12 @@ const filedUnattended = (input: typeof Input.Type) =>
  * the plan from the user's words, or finish (ADR-0051). Nobody answering the menu files it as Tasks; started with `implement`, nobody answering
  * approves each revision and implements it. Started with mode `file`, it asks nobody: it plans the given goal and scope,
  * revises against plan review until it has no concerns, fails with ReviewNotConverging once a revision stops
- * converging, and files the tickets with the gate into the Mission.
+ * converging, keeping that plan and its open concerns for a Run given `fromPlanRunId`, and files the tickets with the
+ * gate into the Mission.
  */
 export default defineLoop({
   id: 'plan',
-  version: '5.8.0',
+  version: '5.9.0',
   intent: {
     goal: 'Plan the goal it was given into reviewed tickets, then build them, file them as Tasks or leave them, as the person chose.',
     doneWhen: [
@@ -1731,7 +1782,7 @@ export default defineLoop({
     return Effect.gen(function* () {
       if (input.mode === 'file') return yield* filedUnattended(input)
 
-      const fileModeFields = (['goal', 'scope', 'teamId', 'reviewRevisions'] as const).filter(
+      const fileModeFields = (['goal', 'scope', 'teamId', 'reviewRevisions', 'fromPlanRunId'] as const).filter(
         field => input[field] !== undefined
       )
 

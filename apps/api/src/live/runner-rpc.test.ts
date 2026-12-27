@@ -1434,6 +1434,12 @@ describe('Runner RPC group', () => {
             answer: { runId: 'run-2', loop: 'plan', status: 'completed', output: { planned: true } },
             result: { runId: 'run-2', loop: 'plan', status: 'completed', output: { planned: true } }
           },
+          runArtifact: {
+            request: { runId: 'run-2', kind: 'plan' },
+            reaches: ['runArtifact', { runId: 'run-2', kind: 'plan' }],
+            answer: { artifact: { artifactId: 'artifact-1', title: 'Plan', text: 'Ship it', data: { tickets: [] } } },
+            result: { artifact: { artifactId: 'artifact-1', title: 'Plan', text: 'Ship it', data: { tickets: [] } } }
+          },
           openConversation: {
             request: { role: 'pm', agent: 'agent-pm', prompt: 'Shape it', output: { type: 'object' } },
             reaches: [

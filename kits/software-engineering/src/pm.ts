@@ -94,12 +94,53 @@ const planAgain = 'Plan again'
 
 const planItYourself = 'I will plan it'
 
+/** The failure code of a Plan Run a new one can go on from. */
+const reviewNotConverging = 'ReviewNotConverging'
+
 type Advice = { readonly recommendation: string; readonly reason: string }
 
 const retry: Advice = {
   recommendation: planAgain,
   reason: 'A new Plan Run often succeeds where one failed, and costs nobody any time.'
 }
+
+/** Why a Plan Run failed, as the lead reads it after "its Plan Run failed", and what helps then, by failure code. */
+const planFailures: ReadonlyMap<string, { readonly why: string; readonly advice: Advice }> = new Map([
+  [
+    reviewNotConverging,
+    {
+      why: 'its plan review did not converge, so the reviewer still held concerns about the last revised plan, which that Run shows',
+      advice: {
+        recommendation: planAgain,
+        reason:
+          'A new Plan Run goes on from the last revised plan and the concerns still open, and has it reviewed again before it files anything.'
+      }
+    }
+  ],
+  [
+    'RunnerStopped',
+    {
+      why: 'its Runner stopped responding',
+      advice: {
+        recommendation: planAgain,
+        reason: 'Its Runner stopped, which says nothing against the plan, so a new Plan Run may well succeed.'
+      }
+    }
+  ],
+  ...['PlanInputRefused', 'InputInvalid'].map(
+    code =>
+      [
+        code,
+        {
+          why: 'Plan refused the Input it was given',
+          advice: {
+            recommendation: planItYourself,
+            reason: 'A new Plan Run gets the same Input from the accepted Proposal, so Plan would refuse it again.'
+          }
+        }
+      ] as const
+  )
+])
 
 const startRefused: Advice = {
   recommendation: planItYourself,
@@ -121,6 +162,13 @@ const proposalUnread: Advice = {
 const lostMission: ReadonlySet<string> = new Set(['mission_not_planned', 'not_the_pm', 'not_found'])
 
 type Accepted = { readonly missionId: string; readonly proposalId: string; readonly revision: number }
+
+type PlanFailed = {
+  readonly failure: string
+  readonly advice: Advice
+  /** The Plan Run a new one goes on from; it starts from the Proposal when left out. */
+  readonly fromPlanRunId?: string | undefined
+}
 
 /**
  * The PM Loop of a Vision or a standalone Mission: one Child Run of `pm-mission` drives each of its active Missions,
@@ -274,7 +322,7 @@ export default defineLoop({
       /** How many times this PM Run planned each Mission, which names the Steps of the next. */
       const plans = new Map<string, number>()
 
-      const asked = new Map<string, Accepted>()
+      const asked = new Map<string, { readonly accepted: Accepted; readonly fromPlanRunId: string | undefined }>()
 
       /** The Mission when it is still planned and still this PM's; none once it left, moved on or is hidden. */
       const stillPlanned = (missionId: string, name: string) =>
@@ -286,8 +334,8 @@ export default defineLoop({
           return mission?.status === 'planned' && mission.visionId === visionId ? mission : undefined
         })
 
-      // The failure reaches the Mission's readers and the lead, who may not see the Plan's Team: name codes, never its summary.
-      const planFailed = (accepted: Accepted, attempt: string, failure: string, advice: Advice) =>
+      // The failure reaches the Mission's readers and the lead, who may not see the Plan's Team: say its cause by its code, never its summary.
+      const planFailed = (accepted: Accepted, attempt: string, { failure, advice, fromPlanRunId }: PlanFailed) =>
         Effect.gen(function* () {
           if (ended !== undefined) return
 
@@ -315,14 +363,16 @@ export default defineLoop({
               `Not asked: Kitman refused its Question (${opened.refused}): ${failure}`
             )
 
-          asked.set(opened.questionId, accepted)
+          asked.set(opened.questionId, { accepted, fromPlanRunId })
         })
 
       const planSettled = (accepted: Accepted, result: RunResult) =>
         Effect.gen(function* () {
           const { runId } = result
           const attempt = `${accepted.missionId}:${runId}`
-          const failed = (failure: string, advice = retry) => planFailed(accepted, attempt, failure, advice)
+
+          const failed = (failure: string, advice = retry, fromPlanRunId?: string) =>
+            planFailed(accepted, attempt, { failure, advice, fromPlanRunId })
 
           const mission = yield* stillPlanned(accepted.missionId, `planned:${runId}`)
 
@@ -332,8 +382,17 @@ export default defineLoop({
 
           if (result.status !== 'completed') {
             const code = result.failure?.code
+            const known = code === undefined ? undefined : planFailures.get(code)
+            const ended = `its Plan Run ${runId} ${result.status}`
 
-            return yield* failed(`its Plan Run ${runId} ${result.status}${code === undefined ? '' : ` (${code})`}`)
+            if (known !== undefined)
+              return yield* failed(
+                `${ended}: ${known.why}`,
+                known.advice,
+                code === reviewNotConverging ? runId : undefined
+              )
+
+            return yield* failed(code === undefined || code === 'unknown' ? ended : `${ended} (${code})`)
           }
 
           if (mission.gateTaskId === undefined) return yield* failed(`its Plan Run ${runId} filed no gate Task`)
@@ -371,7 +430,10 @@ export default defineLoop({
           const result = yield* read.pipe(Effect.catchTag('StepFailed', () => Effect.undefined))
 
           if (result === undefined && (yield* stillPlanned(accepted.missionId, `gone:${runId}`)) !== undefined)
-            yield* planFailed(accepted, `${accepted.missionId}:${runId}`, `its Plan Run ${runId} is gone`, retry)
+            yield* planFailed(accepted, `${accepted.missionId}:${runId}`, {
+              failure: `its Plan Run ${runId} is gone`,
+              advice: retry
+            })
 
           return result
         })
@@ -387,7 +449,7 @@ export default defineLoop({
           planning.set(runId, accepted)
         })
 
-      const startPlan = (accepted: Accepted, key: string) =>
+      const startPlan = (accepted: Accepted, key: string, fromPlanRunId?: string) =>
         Effect.gen(function* () {
           const attempt = (plans.get(accepted.missionId) ?? 0) + 1
           const name = `${accepted.missionId}#${attempt}`
@@ -399,12 +461,11 @@ export default defineLoop({
           )
 
           if (revision instanceof StepFailed)
-            return yield* planFailed(
-              accepted,
-              name,
-              `Kitman could not read its accepted Proposal (${revision.code ?? 'refused'})`,
-              proposalUnread
-            )
+            return yield* planFailed(accepted, name, {
+              failure: `Kitman could not read its accepted Proposal (${revision.code ?? 'refused'})`,
+              advice: proposalUnread,
+              fromPlanRunId
+            })
 
           const { promise, scope, teamId } = revision.mission
 
@@ -416,7 +477,8 @@ export default defineLoop({
               missionId: accepted.missionId,
               goal: promise,
               scope: { in: [...scope.in], out: [...scope.out] },
-              teamId
+              teamId,
+              ...(fromPlanRunId === undefined ? undefined : { fromPlanRunId })
             },
             {
               purpose: 'pm:plan',
@@ -428,12 +490,11 @@ export default defineLoop({
           ).pipe(Effect.catchTag('StepFailed', failure => Effect.succeed(failure)))
 
           if (started instanceof StepFailed)
-            return yield* planFailed(
-              accepted,
-              name,
-              `Kitman refused to start its Plan Run (${started.code ?? 'refused'})`,
-              startRefused
-            )
+            return yield* planFailed(accepted, name, {
+              failure: `Kitman refused to start its Plan Run (${started.code ?? 'refused'})`,
+              advice: startRefused,
+              fromPlanRunId
+            })
 
           return yield* follow(accepted, started.runId)
         })
@@ -510,7 +571,7 @@ export default defineLoop({
 
                 for (const [runId, accepted] of planning) if (accepted.missionId === id) planning.delete(runId)
 
-                for (const [questionId, accepted] of asked) if (accepted.missionId === id) asked.delete(questionId)
+                for (const [questionId, { accepted }] of asked) if (accepted.missionId === id) asked.delete(questionId)
               }
 
               if (text(data.to) === visionId && !ours.has(id)) {
@@ -603,17 +664,19 @@ export default defineLoop({
               yield* outages.settled(event)
 
               const questionId = text(data.questionId) ?? ''
-              const accepted = asked.get(questionId)
-              const answer = accepted === undefined ? undefined : Option.getOrUndefined(pmAnswerOf(event, questionId))
+              const about = asked.get(questionId)
+              const answer = about === undefined ? undefined : Option.getOrUndefined(pmAnswerOf(event, questionId))
 
-              if (accepted === undefined || answer === undefined) return
+              if (about === undefined || answer === undefined) return
 
               asked.delete(questionId)
 
               if (answer.status === 'canceled' || answer.answer !== planAgain) return
 
+              const { accepted, fromPlanRunId } = about
+
               if ((yield* stillPlanned(accepted.missionId, `replan:${questionId}`)) !== undefined)
-                yield* startPlan(accepted, `plan:${accepted.missionId}:${questionId}`)
+                yield* startPlan(accepted, `plan:${accepted.missionId}:${questionId}`, fromPlanRunId)
 
               return
             }

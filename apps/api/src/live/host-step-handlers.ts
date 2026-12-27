@@ -578,6 +578,8 @@ export const hostStepHandlersFor = ({
       ),
     runResult: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.runResult(lease, request)),
+    runArtifact: (request, { lease, options }) =>
+      journal(options.clientId, lease, store => store.runArtifact(lease, request)),
     openConversation: (request, { lease, step, options }) =>
       journal(options.clientId, lease, store =>
         store.openConversation(lease, { step, deferredName: conversationDeferred(step).name, ...request })
