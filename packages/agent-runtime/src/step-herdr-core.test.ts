@@ -43,6 +43,10 @@ const readPid = (file: string) =>
     return (yield* decodeCore(yield* fs.readFileString(file))).pid
   })
 
+/** Waits for them to end: `herdr-core server stop` returns while its server is still exiting. */
+const areGone = (pids: readonly number[]) =>
+  Effect.promise(() => vi.waitFor(() => expect(pids.filter(processAlive)).toEqual([]), { timeout: 10_000 }))
+
 const sessionState = (session: string) =>
   Effect.gen(function* () {
     const stateHome = (yield* optionalEnv('XDG_STATE_HOME')) ?? `${yield* optionalEnv('HOME')}/.local/state`
@@ -231,7 +235,7 @@ describe.skipIf(!herdrCoreRuns)('the herdr-core a Step or check reaches', () => 
 
           expect(own).not.toBe(before.pid)
           expect(left).not.toBe(before.pid)
-          expect([own, left, program].filter(processAlive)).toEqual([])
+          yield* areGone([own, left, program])
           expect(yield* sessionStateExists(session)).toBe(false)
         }).pipe(
           Effect.provide(
@@ -283,7 +287,7 @@ describe.skipIf(!herdrCoreRuns)('the herdr-core a Step or check reaches', () => 
         const left = yield* readPid(`${dir}/left.json`)
         const program = yield* readPid(`${dir}/program.json`)
 
-        expect([left, program].filter(processAlive)).toEqual([])
+        yield* areGone([left, program])
         expect(yield* sessionStateExists(session)).toBe(false)
         expect(yield* fs.readFileString(`${dir}/next.session`)).not.toBe(session)
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
@@ -343,7 +347,7 @@ describe.skipIf(!herdrCoreRuns)('the herdr-core a Step or check reaches', () => 
 
         yield* processes.reapRunner(crashed)
 
-        expect(left.filter(processAlive)).toEqual([])
+        yield* areGone(left)
         expect(neighbours.filter(processAlive)).toEqual(neighbours)
         expect(yield* sessionStateExists(checkSession)).toBe(false)
       }).pipe(Effect.scoped, Effect.provide(stepProcesses)),
@@ -376,7 +380,7 @@ describe.skipIf(!herdrCoreRuns)('the herdr-core a Step or check reaches', () => 
         const left = yield* readPid(`${dir}/left.json`)
         const program = yield* readPid(`${dir}/program.json`)
 
-        expect([left, program].filter(processAlive)).toEqual([])
+        yield* areGone([left, program])
       }).pipe(Effect.scoped, Effect.provide(stepProcesses)),
     60_000
   )

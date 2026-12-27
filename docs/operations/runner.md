@@ -324,7 +324,9 @@ Inside Kitman's own image every name has the placeholder address `198.18.0.2`, f
 a resolver in the Environment, so looking a name up sends nothing out. A program
 whose host is refused sees a reset or closed connection, not a failed lookup. An
 image a project names itself has no such resolver, and the Engine's own is closed, so
-every lookup in it fails and its programs cannot reach a listed host by name.
+its `/etc/hosts` is given the listed names with that address. A listed wildcard cannot be
+in that file: programs there cannot reach its hosts by name, and neither can the
+containers of a Docker the image starts reach any listed host by name.
 
 #### Access to KVM
 
@@ -471,6 +473,14 @@ In `vm`, the checks of one Verification, and their baseline, run in an Environme
 - When a check needs that Docker and it does not answer within 60 seconds, the Environment counts as lost.
 - An Environment that does not start, or ends under a check, is logged as `runner_check_environment_lost`. The Verification
   is offered again, and no check fails for it.
+- An Environment starts from the repository's own image when the base branch's `kitman.config.ts` names one in `sandbox.image` or
+  `sandbox.dockerfile`. A Dockerfile is built in an Environment of the default image, which is deleted once the image is
+  saved. Images are kept by digest in `images/projects/<repo binding>` of the Engine's directory: a build for the same
+  base branch files uses the kept one, and a new build removes those beyond the last 3 used that were idle for an hour.
+  `images/projects/checked` keeps what each image was found to have, so it is looked at once.
+  What a check showed counts only for the image it ran in, so a change of those files has the checks run again.
+- An image that lacks what Kitman needs, needs a login, is for another CPU architecture or does not build fails the
+  Verification with the reason, and is not offered again. It names no problem of the Runner.
 - A Runner that stops or crashes leaves its Environments running. When the same Runner claims the Verification again, it
   follows the checks in the Environment from the start of their output and runs none a second time; a check that finished
   meanwhile counts, unless it ran for longer than it may. The checks keep the commits they began with. They start over
@@ -482,9 +492,10 @@ In `vm`, the checks of one Verification, and their baseline, run in an Environme
 - A check's Postgres and what its Docker held before a pipeline check carry over too.
 - At its start and every minute, a Runner deletes those of its Environments it does not use whose Verification is settled,
   is held by another Runner, which starts it over, or has gone unclaimed for 30 minutes. While Kitman does not answer it
-  deletes none of them, and logs `check_environments_not_swept`.
+  deletes none of them, and logs `check_environments_not_swept`. One left of an image's build is deleted at once.
 
-A measure, a `command` Step and a base sync's `after-merge` each get such an Environment of their own too:
+A measure, a `command` Step and a base sync's `after-merge` each get such an Environment of their own too, but always from
+the default image:
 
 - A measure prepares and samples both revisions in one Environment. Only its metrics and output leave it.
 - A `command` Step starts from a clean checkout of its revision, with the tools its version files name and nothing else

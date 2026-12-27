@@ -27,7 +27,8 @@ import {
   type EnvironmentSpec,
   type EnvironmentState,
   type EnvironmentWork,
-  hasLabels
+  hasLabels,
+  type ImageProblem
 } from './engine'
 import { commandProgress, listCommands, listedCommands, readCommand, startCommand } from './engine-commands'
 import { type EngineAnswer, type EngineRequest, requestEngine } from './engine-request'
@@ -120,6 +121,25 @@ const mediatedNetwork = {
   egressRules: [...closedNetwork.egressRules, { transport: 'tcp', action: 'redirect' }]
 } as const
 
+/**
+ * Gives the names $@ one placeholder address in an image without Kitman's own resolver, which does so for every name:
+ * smolvm looks none up, and Egress reads the name from the connection.
+ */
+const nameHosts = `[ ! -e /etc/kitman/resolv.conf ] || exit 0
+if [ -e /etc/hosts ]; then
+  while read -r address name _; do
+    if [ "$address $name" = "198.18.0.2 $1" ]; then exit 0; fi
+  done </etc/hosts
+fi
+{ echo; printf '198.18.0.2 %s\\n' "$@"; } >>/etc/hosts`
+
+/** The names of `allowed` that a hosts file can hold, which has no wildcards. */
+const exactNames = (allowed: EnvironmentNetwork['allowed']) => [
+  ...new Set(
+    allowed.map(host => host.replace(/:\d+$/u, '')).filter(name => name !== 'localhost' && !name.startsWith('*.'))
+  )
+]
+
 /** smolvm refuses a label with a longer value. */
 const longestLabel = 255
 
@@ -178,6 +198,23 @@ const environmentOf = ({ name, state, labels, mounts = [] }: Machine): Environme
   return runId === undefined || workUnitId === undefined
     ? undefined
     : { ...own, work: { kind, runId, workUnitId, repoBindingId } }
+}
+
+/** What smolvm says when the image is at fault, rather than the network, the registry's service or the machine. */
+const imageProblems: readonly (readonly [RegExp, ImageProblem])[] = [
+  [/^registry authentication failed: .*\b40[13]\b|^registry returned 40[13]\b/su, 'needs_login'],
+  [/is built for architecture '|: no \S+ build available for this machine/u, 'other_platform'],
+  [/^executable file `sh` not found/u, 'no_shell'],
+  [/^image not found in the registry|^registry host '.*' is a private or loopback address/u, 'unusable']
+]
+
+/** `refused`, with what its image did wrong when that is why. */
+const imageRefusal = (refused: EngineRefused) => {
+  const problem = imageProblems.find(([said]) => said.test(refused.reason))?.[1]
+
+  return problem === undefined
+    ? refused
+    : new EngineRefused({ operation: refused.operation, reason: refused.reason, image: problem })
 }
 
 const succeeded = ({ status }: EngineAnswer) => status >= 200 && status < 300
@@ -443,10 +480,31 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
       )
 
       if (machine.workloadError !== undefined && machine.workloadError !== null)
-        return yield* new EngineRefused({ operation, reason: `its image did not start: ${machine.workloadError}` })
+        return yield* new EngineRefused({
+          operation,
+          reason: `its image did not start: ${machine.workloadError}`,
+          image: 'unusable'
+        })
 
       yield* noteVm(environment, operation, machine)
       yield* holdingPolicyOf(environment, movePolicy(environment, operation))
+    })
+
+  const nameAllowedHosts = (environment: string, operation: string) =>
+    Effect.gen(function* () {
+      const { policy } = yield* holdingPolicyOf(
+        environment,
+        Effect.flatMap(machineOf(environment), machine => policyOf(operation, machine))
+      )
+
+      const names = exactNames(policy.allowed)
+
+      if (names.length > 0)
+        yield* execute(environment, operation, {
+          command: ['sh', '-c', nameHosts, 'sh', ...names],
+          env: {},
+          user: '0'
+        })
     })
 
   const sample = (environment: string) =>
@@ -548,7 +606,7 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
         // The name is new, so a conflict is with this very request, made before its answer was lost.
         Effect.filterOrElse(
           answered => succeeded(answered) || answered.status === 409,
-          answered => refusal(operation, answered)
+          answered => imageRefusal(refusal(operation, answered))
         )
       )
 
@@ -579,7 +637,8 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
         yield* launch(environment, operation, 'start')
         yield* execute(environment, operation, allowLargeReservations)
         yield* execute(environment, operation, awaitReady)
-      }),
+        yield* nameAllowedHosts(environment, operation)
+      }).pipe(Effect.catchTag('EngineRefused', refused => Effect.fail(imageRefusal(refused)))),
     pause: environment =>
       Effect.gen(function* () {
         if ((yield* liveMachine(environment)).state === 'paused') return
