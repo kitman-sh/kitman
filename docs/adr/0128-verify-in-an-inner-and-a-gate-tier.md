@@ -15,7 +15,8 @@ Every `verify` that named no checks ran all of them, the repository's pipeline i
 - `verify` takes `tier`: `inner`, `gate` or `all`. `all` is the default and does what `verify` did before.
 - `rallied`, and the Steps of Build before it, verify with `inner`. A pipeline check an agent names there does not run.
 - A check may give `affected`, the command an `inner` verify runs in its place, which covers only what the change affects. The Runner gives the head's checks the baseline commit in `KITMAN_BASE_REVISION`.
-- The baseline never runs `affected`: nothing is affected there, so it would pass and charge every old failure to the change. It runs the whole `command`, and only when `affected` failed or skipped a test at the head.
+- The baseline runs the whole `command` when `affected` failed at the head. Nothing is affected there, so `affected` would pass and charge every old failure to the change.
+- When `affected` passed at the head but skipped tests, the baseline is asked only whether those ran there (KIT-1578). The Runner gives the baseline's checkout a history whose last commit added the files that hold them, changing no file, and runs `affected` against the commit before it. It runs the whole `command` when a test's report names no file. That run's evidence has a key of its own, and the head's evidence holds the comparison.
 - Evidence is keyed by the command that ran. A whole check's evidence at a tree also answers for `affected` there. Evidence of `affected` never answers for the whole check.
 
 ## Consequences

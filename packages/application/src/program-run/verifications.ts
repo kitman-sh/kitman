@@ -35,6 +35,7 @@ import {
   ranNoTests,
   storableTests,
   testsNotRun,
+  testsNotRunSince,
   type TestsNotRun,
   type TreeEvidence,
   type ProgramCrash,
@@ -2312,7 +2313,11 @@ const matchVerificationChecks = (
       head,
       preExisting: head?.status === 'failed' && baseline?.status === 'failed' && !exitedUnstarted(baseline),
       ...(baseline === undefined ? undefined : { baseline: baseline.status }),
-      notRun: testsNotRun(head?.testsJson ?? undefined, baseline?.testsJson ?? undefined, ranAtHead)
+      notRun:
+        testsNotRun(head?.testsJson ?? undefined, baseline?.testsJson ?? undefined, ranAtHead) ??
+        (baselineTree === undefined
+          ? undefined
+          : testsNotRunSince(head?.testsJson ?? undefined, baselineTree, ranAtHead))
     }
   })
 }
@@ -2472,9 +2477,9 @@ export const notRunFields = (notRun: TestsNotRun | undefined) => ({
   ...(notRun === undefined || notRun.newNotRun.length === 0 ? undefined : { newNotRun: notRun.newNotRun })
 })
 
-/** Which tests stored evidence ran and skipped, once its reports name any that ran; a head's skips are read against them. */
+/** Which tests stored evidence ran and skipped, once its reports name any; a head's skips are read against them. */
 const ranTests = (tests: (typeof verificationEvidence.$inferSelect)['testsJson']) =>
-  tests !== null && tests.reports > 0 && tests.ranDigests.length > 0
+  tests !== null && tests.reports > 0 && tests.ranDigests.length + tests.skippedTests.length > 0
     ? { skippedTests: tests.skippedTests, ranDigests: tests.ranDigests }
     : undefined
 

@@ -287,8 +287,8 @@ export const tierOf = (check: Pick<RepositoryCheck, 'tier' | 'pipeline' | 'reads
 export const SelectedCheck = Schema.Struct({
   ...Struct.omit(RepositoryCheck.fields, ['tier', 'affected']),
   /**
-   * The whole check, when `command` runs only what the change affects. The baseline runs this one: nothing is affected
-   * there, so `command` would pass without showing a failure the baseline already has.
+   * The whole check, when `command` runs only what the change affects. The baseline runs this one once `command`
+   * failed: nothing is affected there, so `command` would pass without showing a failure the baseline already has.
    */
   fullCommand: Schema.optionalKey(RepositoryCheck.fields.command)
 })

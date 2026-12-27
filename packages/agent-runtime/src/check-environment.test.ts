@@ -254,6 +254,32 @@ export default defineRepository({ network: ${encodeUnknownJsonStringSync(['plain
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live('ask the baseline only of the files of the tests a passing check skipped', () =>
+    Effect.gen(function* () {
+      const file = "it's.test.ts"
+      const repository = yield* checkedOrigin({ main: { [file]: 'reads', 'other.test.ts': '' }, feature: {} })
+      const here = yield* engineRunningHere()
+
+      const junit = (body: string) =>
+        `echo '<testcase file="it&apos;s.test.ts" name="reads">${body}</testcase>' > "$KITMAN_RUN_FILES_DIR/junit.xml"`
+
+      const outcome = yield* verifying(
+        { sandbox: inVm(here.engine) },
+        checkedWork(repository, [
+          {
+            name: 'test',
+            command: `if test "$(git rev-parse HEAD)" = ${repository.feature}; then ${junit('<skipped/>')}; else ${junit('')}; git status --porcelain; git diff --name-only "$KITMAN_BASE_REVISION" HEAD; fi`,
+            fullCommand: 'echo whole'
+          }
+        ])
+      )
+
+      expect(outcome.failureSummary).toBeUndefined()
+      expect(outcome.evidence?.baseline?.checks).toMatchObject([{ status: 'passed', outputTail: `${file}\n` }])
+      expect(outcome.evidence?.head.checks[0]?.tests?.skipsSince?.skippedSinceBaseline).toEqual([`${file} > reads`])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('have the Git LFS objects the Runner fetched for their commits', () =>
     Effect.gen(function* () {
       const repository = yield* checkedOrigin(none)

@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@effect/vitest'
-import type { RepositoryCheck, SelectedCheck } from '@kitman/core'
+import { checkTests, type CheckTests, type RepositoryCheck, type SelectedCheck } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from '../db'
 import { selectChecks, verificationChecks } from './verifications'
@@ -23,7 +23,10 @@ const row = (tree: string, status: 'passed' | 'failed') => ({
 
 /** A database that holds these evidence rows, as the query for the head and baseline trees returns them. */
 const holding = (
-  rows: readonly (Omit<ReturnType<typeof row>, 'command'> & { readonly command: string })[]
+  rows: readonly (Omit<ReturnType<typeof row>, 'command' | 'testsJson'> & {
+    readonly command: string
+    readonly testsJson: CheckTests | null
+  })[]
 ): KitmanDbValue =>
   // Only `select().from().where()` is read, so the rest of the database is left out.
   Object.assign(Object.create(null), {
@@ -182,6 +185,32 @@ describe('the tier a verify runs', () => {
       expect(shared).toMatchObject({ head: { command: 'bun test --affected' }, preExisting: true })
       expect(broken).toMatchObject({ baseline: 'passed', preExisting: false })
     })
+  )
+
+  it.effect(
+    'names the tests it skipped as its Runner compared them with that baseline, without the whole check there',
+    () =>
+      Effect.gen(function* () {
+        const tests: CheckTests = {
+          ...checkTests(['<testcase classname="s.test.ts" name="reads"><skipped/></testcase>']),
+          skipsSince: { baselineTree: 'base', skippedSinceBaseline: ['s.test.ts > reads'], newNotRun: [] }
+        }
+
+        const passed = { ...affectedRow, status: 'passed' as const, testsJson: tests }
+        const [compared] = yield* evidenceOf(ranAffected, [passed])
+
+        expect(compared?.notRun).toEqual({ skippedSinceBaseline: ['s.test.ts > reads'], newNotRun: [] })
+        expect(compared).not.toHaveProperty('baseline')
+
+        const older = {
+          ...tests,
+          skipsSince: { ...tests.skipsSince, baselineTree: 'older', newNotRun: [], skippedSinceBaseline: [] }
+        }
+
+        const [uncompared] = yield* evidenceOf(ranAffected, [{ ...passed, testsJson: older }])
+
+        expect(uncompared?.notRun).toBeUndefined()
+      })
   )
 
   it.effect('takes what the whole check showed of the head, but never a part for the whole', () =>

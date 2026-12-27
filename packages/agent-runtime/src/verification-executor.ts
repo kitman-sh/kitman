@@ -12,6 +12,7 @@ import {
   runFileContentType,
   storableTests,
   testDigest,
+  testFilesAmong,
   testOutcomes,
   testsNotRun,
   isTestReportName,
@@ -38,6 +39,7 @@ import {
   type ProjectPlatform,
   type ReleasedDeploy,
   type RepositoryCheck,
+  type SelectedCheck,
   wholeCheck,
   type ResolvedChecks,
   type SecretDestination,
@@ -142,6 +144,7 @@ import { startHalfCloseDecoder } from './half-close-relay'
 import { helperScriptPath } from './helper-scripts'
 import { type FollowNetworkHosts, hostsAtClaim } from './network-host-watch'
 import { loopbackSocketForwarder, srtLoopbackTunnel } from './loopback-tunnel'
+import { addFilesLast, addFilesLastWithin } from './changed-files-history'
 import { gitAlone, gitAt, gitIn, mergeInto, stageAll } from './checkout-git'
 import { runProcess, commandEnvironment, type OutputSink, type ProcessResult } from './command'
 import type { DockerSandbox } from './docker-sandbox'
@@ -1854,6 +1857,66 @@ const withOutcomesOf = (held: RanCheck, again: RanCheck): RanCheck => {
   }
 }
 
+const skippedIn = (ran: RanCheck) =>
+  ran.statuses.size > 0 ? withStatus(ran.statuses, 'skipped') : ran.evidence.tests.skippedTests
+
+/** What the baseline is asked of a check: all it covers, only the tests the head skipped, or nothing. */
+type BaselineAsk =
+  | { readonly asks: 'whole' | 'nothing' }
+  | {
+      readonly asks: 'skipped'
+      /** The files that hold the skipped tests at the baseline; none when each is new. */
+      readonly files: readonly string[]
+      /** As the evidence names it: its command is a key of its own, as it answers for these files alone. */
+      readonly check: SelectedCheck
+      readonly runs: string
+    }
+
+/** The most a command that names the files takes, well below what a shell accepts as one argument. */
+const longestFileList = 64_000
+
+/** Asks the baseline of the `skipped` tests alone; undefined when the file of one is unknown, or there are too many. */
+const askedOfFiles = (
+  check: SelectedCheck,
+  skipped: readonly string[],
+  tracked: { readonly baseline: readonly string[]; readonly head: readonly string[] }
+): BaselineAsk | undefined => {
+  const atBaseline = testFilesAmong(tracked.baseline)
+  const atHead = testFilesAmong(tracked.head)
+  const found = skipped.map(id => ({ id, files: atBaseline(id) }))
+
+  if (found.some(({ id, files }) => files.length === 0 && atHead(id).length === 0)) return undefined
+  const files = [...new Set(found.flatMap(test => test.files))].sort()
+
+  if (files.join(' ').length > longestFileList) return undefined
+  const digest = testDigest(encodeUnknownJsonStringSync([check.command, check.workingDirectory ?? '.', files]))
+
+  return {
+    asks: 'skipped',
+    files,
+    check: {
+      ...wholeCheck(check),
+      command: `${check.command.slice(0, 1_900)} # on the files of skipped tests, ${digest}`
+    },
+    runs: check.command
+  }
+}
+
+/** Known evidence as the tests it is of; undefined when it says nothing of them. */
+const knownTests = (entry: KnownEvidence | undefined): CheckTests | undefined =>
+  entry?.skippedTests === undefined || entry.ranDigests === undefined
+    ? undefined
+    : {
+        reports: 1,
+        passed: 0,
+        failed: 0,
+        skipped: entry.skippedTests.length,
+        skippedTests: entry.skippedTests,
+        ranDigests: entry.ranDigests
+      }
+
+const noTests: CheckTests = { reports: 1, passed: 0, failed: 0, skipped: 0, skippedTests: [], ranDigests: [] }
+
 const boundOrdered = (limit: number, ...groups: readonly (readonly string[])[]) => {
   const kept = new Set<string>()
 
@@ -1935,8 +1998,7 @@ export const afterFreshService = (
           ...(rerunMissed ? { rerunFailed: true } : undefined)
         }
 
-  const firstSkippedAll =
-    first.statuses.size > 0 ? withStatus(first.statuses, 'skipped') : first.evidence.tests.skippedTests
+  const firstSkippedAll = skippedIn(first)
 
   const stillSkippedFromFirst = firstSkippedAll.filter(id => !ranInAgain(id))
   const firstCleared = firstSkippedAll.length - stillSkippedFromFirst.length
@@ -3910,34 +3972,105 @@ export const verificationExecutor =
               ran => ran.evidence.status === 'failed' && ran.onPostgres && usesServices(ran.evidence)
             )
 
+            const heldHead = checks.flatMap(check => {
+              const entry = headKnown.find(held => held.tree === headTree && sameCheck(check)(held))
+              const held = entry === undefined ? undefined : heldRun(entry)
+
+              return held === undefined ? [] : [held]
+            })
+
+            // A test one check skipped at the head ran there when another check ran it.
+            const ranAtHead = new Set([...firstHead, ...heldHead].flatMap(ran => ran.evidence.tests.ranDigests))
+
+            const ranInAnyHead = (id: string) =>
+              firstHead.some(other => {
+                const outcome = other.statuses.get(id)
+
+                return outcome === 'passed' || outcome === 'failed'
+              }) || ranAtHead.has(testDigest(id))
+
+            const trackedIn = (worktree: string) =>
+              Effect.map(gitAt(worktree)('ls-files', '-z'), listed => listed.split('\0').filter(file => file !== ''))
+
+            const trackedFiles = yield* Effect.cached(
+              Effect.all({ baseline: trackedIn(baseline), head: trackedIn(head) })
+            )
+
+            const askOfBaseline = (
+              check: SelectedCheck
+            ): Effect.Effect<BaselineAsk, Effect.Error<typeof trackedFiles>, Effect.Services<typeof trackedFiles>> =>
+              Effect.gen(function* () {
+                const ran = [...firstHead, ...heldHead].find(entry => sameCheck(entry.evidence)(check))
+
+                // A pipeline check runs there only where it failed at the head, to tell a failure the baseline shares.
+                if (check.pipeline === true) return { asks: ran?.evidence.status === 'failed' ? 'whole' : 'nothing' }
+
+                // One that ran only what the change affects shows nothing there, so the whole of it does once it failed.
+                if (check.fullCommand === undefined || ran?.evidence.status !== 'passed') return { asks: 'whole' }
+
+                const skipped = skippedIn(ran).filter(id => !ranInAnyHead(id))
+
+                if (skipped.length === 0 || ran.evidence.tests.skipsSince?.baselineTree === baselineTree)
+                  return { asks: 'nothing' }
+
+                if (known.some(entry => entry.tree === baselineTree && sameCheck(wholeCheck(check))(entry)))
+                  return { asks: 'whole' }
+
+                return askedOfFiles(check, skipped, yield* trackedFiles) ?? { asks: 'whole' }
+              })
+
+            const asked = yield* Effect.forEach(checks, check =>
+              Effect.map(askOfBaseline(check), ask => ({ check, ask }))
+            )
+
+            const askOf = (evidence: { readonly name: string; readonly command: string }) =>
+              asked.find(({ check }) => sameCheck(check)(evidence))?.ask
+
             /** The check a result at the head is of, as it runs at the baseline. */
             const atBaselineOf = (evidence: { readonly name: string; readonly command: string }) => {
+              const ask = askOf(evidence)
               const check = checks.find(sameCheck(evidence))
 
-              return check === undefined ? evidence : wholeCheck(check)
+              return ask?.asks === 'skipped' ? ask.check : check === undefined ? evidence : wholeCheck(check)
             }
 
             // The baseline's evidence of such a failure is run again, for the outcome of each of its tests.
             const rejudged = (entry: KnownEvidence) =>
               entry.tree === baselineTree && failedOnPostgres.some(ran => sameCheck(atBaselineOf(ran.evidence))(entry))
 
-            // A pipeline check runs at the baseline only where it failed at the head, to tell a failure the baseline shares.
-            // So does the whole of a check that ran only what the change affects, or skipped a test there.
-            const atBaselineToo = checks
-              .filter(check => {
-                const ran = firstHead.find(entry => sameCheck(entry.evidence)(check))
+            const askedOfSkipped = asked.flatMap(({ ask }) =>
+              ask.asks === 'skipped' && ask.files.length > 0 ? [ask] : []
+            )
 
-                if (check.pipeline === true) return ran?.evidence.status === 'failed'
+            // Those of skipped tests come last, as each changes the history of the checkout.
+            const atBaselineToo = [
+              ...asked.flatMap(({ check, ask }) => (ask.asks === 'whole' ? [wholeCheck(check)] : [])),
+              ...askedOfSkipped.map(ask => ask.check)
+            ]
 
-                return (
-                  check.fullCommand === undefined ||
-                  ran?.evidence.status !== 'passed' ||
-                  ran.evidence.tests.skippedTests.length > 0
+            const saysNothing = (entry: KnownEvidence) =>
+              entry.tree === baselineTree &&
+              knownTests(entry) === undefined &&
+              askedOfSkipped.some(ask => sameCheck(ask.check)(entry))
+
+            const runBaselineChecks = (call: CheckCall) =>
+              Effect.gen(function* () {
+                const run = runChecksIn(baseline)
+
+                const ask = askedOfSkipped.find(
+                  ({ check }) => check.name === call.name && check.command === call.command
                 )
-              })
-              .map(wholeCheck)
 
-            const baselineKnown = known.filter(entry => !rejudged(entry))
+                if (ask === undefined) return yield* run(call)
+
+                const before = yield* environment === undefined
+                  ? addFilesLast(baseline, ask.files)
+                  : addFilesLastWithin(command => run({ command, cwd: baseline, filesDir: call.filesDir }), ask.files)
+
+                return yield* run({ ...call, command: ask.runs, env: { KITMAN_BASE_REVISION: before, ...call.env } })
+              })
+
+            const baselineKnown = known.filter(entry => !rejudged(entry) && !saysNothing(entry))
 
             const baselineDue = atBaselineToo.filter(
               check => !baselineKnown.some(entry => entry.tree === baselineTree && sameCheck(check)(entry))
@@ -3951,7 +4084,7 @@ export const verificationExecutor =
                   atBaselineToo,
                   baselineTree,
                   baselineKnown,
-                  runChecksIn(baseline),
+                  runBaselineChecks,
                   keeper('baseline-'),
                   services(`${work.id}-baseline`),
                   atBase.setup,
@@ -4001,23 +4134,6 @@ export const verificationExecutor =
                   : yield* runCheck(worktree, check, run, keeper('rerun-'), fresh, postgres)
               }).pipe(Effect.scoped)
 
-            const heldHead = checks.flatMap(check => {
-              const entry = headKnown.find(held => held.tree === headTree && sameCheck(check)(held))
-              const held = entry === undefined ? undefined : heldRun(entry)
-
-              return held === undefined ? [] : [held]
-            })
-
-            // A test one check skipped at the head ran there when another check ran it.
-            const ranAtHead = new Set([...firstHead, ...heldHead].flatMap(ran => ran.evidence.tests.ranDigests))
-
-            const ranInAnyHead = (id: string) =>
-              firstHead.some(other => {
-                const outcome = other.statuses.get(id)
-
-                return outcome === 'passed' || outcome === 'failed'
-              }) || ranAtHead.has(testDigest(id))
-
             const baselineKnownPassed = (check: { readonly name: string; readonly command: string }) =>
               comparable &&
               known.some(
@@ -4063,8 +4179,7 @@ export const verificationExecutor =
                 const skippedOnHead = (() => {
                   if (!comparable || ran.evidence.tests.reports === 0) return []
 
-                  const headSkipped =
-                    ran.statuses.size > 0 ? withStatus(ran.statuses, 'skipped') : ran.evidence.tests.skippedTests
+                  const headSkipped = skippedIn(ran)
 
                   if (headSkipped.length === 0) return []
 
@@ -4132,12 +4247,47 @@ export const verificationExecutor =
                 )
               })
 
-            const ranHeadChecks = yield* Effect.forEach(firstHead, (ran, index) => settledHead(ran, index + 1))
+            /** A head check's evidence with how its skips compare with a baseline asked of them alone. */
+            const withSkipsSince = (evidence: RanCheck['evidence']): RanCheck['evidence'] => {
+              const ask = askOf(evidence)
+
+              if (ask?.asks !== 'skipped') return evidence
+              const ran = baselineRan.find(other => sameCheck(other.evidence)(ask.check))
+
+              const atBaseline =
+                ask.files.length === 0
+                  ? noTests
+                  : ran === undefined
+                    ? knownTests(known.find(entry => entry.tree === baselineTree && sameCheck(ask.check)(entry)))
+                    : storableTests(ran.evidence.tests)
+
+              const notRun = testsNotRun(storableTests(evidence.tests), atBaseline, ranAtHead)
+
+              return notRun === undefined
+                ? evidence
+                : {
+                    ...evidence,
+                    tests: {
+                      ...evidence.tests,
+                      skipsSince: {
+                        baselineTree,
+                        skippedSinceBaseline: notRun.skippedSinceBaseline.map(reportedTestId),
+                        newNotRun: notRun.newNotRun.map(reportedTestId)
+                      }
+                    }
+                  }
+            }
+
+            const ranHeadChecks = yield* Effect.forEach(firstHead, (ran, index) =>
+              Effect.map(settledHead(ran, index + 1), withSkipsSince)
+            )
 
             const recheckedHeadChecks = yield* Effect.forEach(heldHead, (held, index) =>
-              Effect.map(settledHead(held, firstHead.length + index + 1), evidence =>
-                evidence === held.evidence ? [] : [{ ...evidence, rechecked: true }]
-              )
+              Effect.map(settledHead(held, firstHead.length + index + 1), settled => {
+                const evidence = withSkipsSince(settled)
+
+                return evidence === held.evidence ? [] : [{ ...evidence, rechecked: true }]
+              })
             )
 
             const headChecks = [...ranHeadChecks, ...recheckedHeadChecks.flat()]
