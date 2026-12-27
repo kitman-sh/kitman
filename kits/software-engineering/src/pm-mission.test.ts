@@ -2668,6 +2668,22 @@ describe('pm-mission and a failed Release', () => {
     ])
   })
 
+  it("tells the lead in the Release's own words that the services did not start, whatever the PM's agent makes of it", async () => {
+    const reason =
+      'The services the checks need did not start in 3 tries, so the code at rev-1 was not tested: docker is not running'
+
+    const { ran } = await failing(
+      released({ runId: 'r-1', outcome: 'failed', failure: 'services_not_started', deploys: [] }),
+      undefined,
+      { ...failedRun, status: 'completed', output: { status: 'services_not_started', reason, revision: 'rev-1' } }
+    )
+
+    expect(workLaunchesOf(ran.agentLaunches)[0]?.prompt).toContain(reason)
+    expect(ran.openedQuestions).toHaveLength(1)
+    expect(ran.openedQuestions[0]?.request.prompt).toContain(`The Release says: ${reason}`)
+    expect(ran.openedQuestions[0]?.request.options).toEqual(['Retry the Release', handleIt])
+  })
+
   it('recommends leaving it to the lead when the PM cannot judge it', async () => {
     const recorded = releaseFailed()
 

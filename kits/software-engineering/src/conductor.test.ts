@@ -604,6 +604,39 @@ describe('conductor', () => {
     expect(attended.steps.map(step => step.name).at(-1)).toBe('released/release-gate-failed')
   })
 
+  it.each([true, false])(
+    'asks a person about a Release whose services did not start, saying so, with full auto %p',
+    async fullAuto => {
+      const reason =
+        'The services the checks need did not start in 3 tries, so the code at merged-1 was not tested: docker is not running'
+
+      const run = await Effect.runPromise(
+        conductorOn([green('h1')], {
+          fullAuto,
+          input: { merge: true },
+          answers: { 'released/ship': 'Release' },
+          events: {
+            'looked/mergeable': event('change_request.mergeable', { changeRequestId: 'cr-1', mergeable: true }),
+            'looked/approved': event('change_request.approval', {
+              changeRequestId: 'cr-1',
+              approved: true,
+              source: 'kitman'
+            })
+          },
+          children: { 'released/release': { status: 'services_not_started', reason, revision: 'merged-1' } }
+        })
+      )
+
+      // Nobody answered it, full auto included.
+      expect(Exit.isFailure(run.result)).toBe(true)
+      expect(run.steps.at(-1)?.name).toBe('released/release-failed')
+      expect(run.steps.map(step => step.name)).not.toContain('released/release-gate-failed')
+      expect(run.questions.find(question => question.step === 'released/release-failed')?.prompt).toBe(
+        `Merged at merged-1, but its Release ended services_not_started: ${reason}`
+      )
+    }
+  )
+
   it('merges only the head it was told was approved, or a catch-up of it, and stops for a person at any other', async () => {
     const run = await Effect.runPromise(
       conductorOn([green('h1')], {

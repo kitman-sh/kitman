@@ -73,7 +73,7 @@ describe('the shipped Loops read for their outlines', () => {
       'mission-update': 6,
       pm: 50,
       'pm-mission': 111,
-      release: 35,
+      release: 34,
       'release-set': 6,
       research: 8,
       review: 18,
@@ -286,6 +286,7 @@ describe('the shipped Loops read for their outlines', () => {
       new Set([
         'not_due',
         'gate_failed',
+        'services_not_started',
         'version_taken',
         'nothing_to_release',
         'drafted',

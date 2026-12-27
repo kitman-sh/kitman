@@ -79,6 +79,20 @@ When Kitman refuses to park the Task, the PM asks how the work should go on.
 
 When the Task's Team is private and someone who can read the PM's Run is not in it, no agent reads why. The PM starts one Conductor, and parks the Task when that stops too. A PM that is turned off and on again does not remember what it waited for: start a Conductor on the ChangeRequest yourself once the cause is gone.
 
+#### Who releases and deploys
+
+A Team that delivers in full auto is asked nothing about most releases, whatever its release trigger: approving a release, releasing a merge and going on to the next Deploy Target take their full-auto answer at once, before the PM has a turn. So a `manual` trigger keeps Kitman from starting a release by itself, but does not make a started one wait for a person; `gated` delivery does. In such a Team the PM mostly decides what follows a failed deploy, which has no full-auto answer.
+
+Whether the PM decides a release Question it does get follows the settings of the work, read again right before it answers:
+
+| Delivery of the Team | Release trigger that applies | Approving a release, releasing a merge, going on to the next Deploy Target, and what follows a failed deploy |
+| -------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `auto`               | any but `manual`             | The PM decides, production included                                                                          |
+| `auto`               | `manual`                     | A person decides                                                                                             |
+| `gated`              | any                          | A person decides                                                                                             |
+
+A Question about a deploy that would take live work away from its target is always a person's to decide, as is every Question of a rollback. So is a release whose settings Kitman cannot read. A release that ships the work of several Teams, in one repository or several together, is the PM's only when it is for all of those Teams, also one whose Tasks the release does not show. The reason the PM records names the setting that decided. Merging into the default branch stays a person's to decide.
+
 #### When a Task does not converge
 
 A PM diagnoses a Task whose Build fails again after its retry, or whose Run goes idle again after its recovery. Its pm agent reads the Task, its Runs and your standing orders, and each step below happens at most once for a Task, also when the PM restarts:

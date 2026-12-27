@@ -6057,6 +6057,10 @@
               "loop": {
                 "type": "string"
               },
+              "rollback": {
+                "type": "boolean",
+                "enum": [true]
+              },
               "steps": {
                 "type": "array",
                 "items": {
@@ -6149,6 +6153,53 @@
             },
             "required": ["id", "name"],
             "additionalProperties": true
+          },
+          "deliverySettings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "delivery": {
+                  "type": "string",
+                  "enum": ["gated", "auto"]
+                },
+                "releaseTrigger": {
+                  "type": "object",
+                  "properties": {
+                    "trigger": {
+                      "type": "string",
+                      "enum": ["merge", "milestone", "mission", "drain", "manual"]
+                    },
+                    "layer": {
+                      "type": "string",
+                      "enum": ["run", "mission", "team", "workspace"]
+                    },
+                    "fallback": {
+                      "type": "object",
+                      "properties": {
+                        "trigger": {
+                          "type": "string",
+                          "enum": ["merge"]
+                        },
+                        "reason": {
+                          "type": "string",
+                          "enum": ["no_mission"]
+                        }
+                      },
+                      "required": ["trigger", "reason"],
+                      "additionalProperties": true
+                    }
+                  },
+                  "required": ["trigger", "layer"],
+                  "additionalProperties": true
+                },
+                "repository": {
+                  "type": "string"
+                }
+              },
+              "required": ["releaseTrigger"],
+              "additionalProperties": true
+            }
           }
         },
         "required": ["question", "run", "mission"],

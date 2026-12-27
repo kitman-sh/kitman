@@ -22646,6 +22646,329 @@ contract('ProgramRunStore journal against Postgres', () => {
               })
           )
 
+          describe('the delivery settings the PM decides a release by', () => {
+            let teamNumber = 0
+
+            const deliveringTeam = (delivery: 'auto' | 'gated', releaseTrigger: 'merge' | 'manual' | null = null) =>
+              Effect.gen(function* () {
+                const team = `${id}-delivering-${createId()}`
+                const key = `DLV${(teamNumber += 1)}`
+
+                yield* withDb(db =>
+                  Effect.gen(function* () {
+                    yield* seedTeam(db, { workspaceId, teamId: team, key })
+                    yield* db
+                      .insert(teamDeliverySettings)
+                      .values({ teamId: team, workspaceId, delivery, releaseTrigger })
+                      .onConflictDoUpdate({
+                        target: teamDeliverySettings.teamId,
+                        set: { delivery, releaseTrigger }
+                      })
+                  })
+                )
+
+                return team
+              })
+
+            const settingsRead = (lease: ProgramLease, questionId: string) =>
+              run(withStore(store => store.pmQuestionGrounds(lease, { questionId }))).pipe(
+                Effect.map(grounds => grounds.deliverySettings)
+              )
+
+            let shippedNumber = 0
+
+            const shippedTask = (team: string) =>
+              Effect.gen(function* () {
+                const taskId = `${id}-shipped-${createId()}`
+
+                yield* withDb(db =>
+                  seedTask(db, { id: taskId, workspaceId, teamId: team, key: 'SHP', number: (shippedNumber += 1) })
+                )
+
+                return taskId
+              })
+
+            const onMerge = { trigger: 'merge', layer: 'workspace' }
+
+            it.live("are the asking Run's Team's and the Mission's, as set when the PM reads them", () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+                const team = yield* run(deliveringTeam('auto'))
+                const { question } = yield* run(workQuestion(driven.missionId, { teamId: team }))
+                const read = settingsRead(driven.childLease, question.id)
+
+                expect(yield* read).toEqual([{ delivery: 'auto', releaseTrigger: onMerge }])
+
+                yield* run(
+                  withDb(db =>
+                    db.update(missions).set({ releaseTrigger: 'manual' }).where(eq(missions.id, driven.missionId))
+                  )
+                )
+                expect(yield* read).toEqual([
+                  { delivery: 'auto', releaseTrigger: { trigger: 'manual', layer: 'mission' } }
+                ])
+
+                yield* run(
+                  withDb(db =>
+                    db
+                      .update(teamDeliverySettings)
+                      .set({ delivery: 'gated' })
+                      .where(eq(teamDeliverySettings.teamId, team))
+                  )
+                )
+                expect(yield* read).toEqual([
+                  { delivery: 'gated', releaseTrigger: { trigger: 'manual', layer: 'mission' } }
+                ])
+              })
+            )
+
+            it.live('give no delivery mode for a Run in no Team', () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+                const { work, question } = yield* run(workQuestion(driven.missionId))
+
+                yield* run(withDb(db => db.update(runs).set({ teamId: null }).where(eq(runs.id, work.id))))
+
+                expect(yield* settingsRead(driven.childLease, question.id)).toEqual([{ releaseTrigger: onMerge }])
+              })
+            )
+
+            it.live('are those of every Team a Release Set ships, for the Set and the Runs it calls', () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+                const automatic = yield* run(deliveringTeam('auto'))
+                const gated = yield* run(deliveringTeam('gated'))
+                const byHand = yield* run(deliveringTeam('auto', 'manual'))
+
+                const repositories = [
+                  {
+                    repoBindingId: 'repo-api',
+                    repository: 'acme/api',
+                    releaseScope: {
+                      tasks: [{ id: yield* run(shippedTask(automatic)) }, { id: yield* run(shippedTask(gated)) }]
+                    }
+                  },
+                  {
+                    repoBindingId: 'repo-web',
+                    releaseScope: { tasks: [{ id: yield* run(shippedTask(byHand)) }, { id: 'no-such-task' }] }
+                  },
+                  { repoBindingId: `${id}-repo`, repository: 'acme/platform' },
+                  { repoBindingId: 'no-such-repository' }
+                ]
+
+                const set = yield* run(workQuestion(driven.missionId, { teamId: automatic }))
+                const deploy = yield* run(workQuestion(driven.missionId, { teamId: automatic }))
+
+                yield* run(
+                  withDb(db =>
+                    Effect.gen(function* () {
+                      yield* db.update(runs).set({ inputJson: { repositories } }).where(eq(runs.id, set.work.id))
+                      yield* db.update(runs).set({ parentRunId: set.work.id }).where(eq(runs.id, deploy.work.id))
+                    })
+                  )
+                )
+
+                const expected = [
+                  { delivery: 'auto', releaseTrigger: onMerge },
+                  { delivery: 'auto', releaseTrigger: onMerge, repository: 'acme/api' },
+                  { delivery: 'gated', releaseTrigger: onMerge, repository: 'acme/api' },
+                  {
+                    delivery: 'auto',
+                    releaseTrigger: { trigger: 'manual', layer: 'team' },
+                    repository: 'repo-web'
+                  },
+                  { releaseTrigger: onMerge, repository: 'repo-web' },
+                  { delivery: 'gated', releaseTrigger: onMerge, repository: 'acme/platform' },
+                  { releaseTrigger: onMerge, repository: 'no-such-repository' }
+                ]
+
+                for (const { question } of [set, deploy]) {
+                  const read = yield* settingsRead(driven.childLease, question.id)
+
+                  expect(read).toHaveLength(expected.length)
+                  expect(read).toEqual(expect.arrayContaining(expected))
+                }
+              })
+            )
+
+            const giveInput = (runId: string, inputJson: JsonObject, more: Partial<typeof runs.$inferInsert> = {}) =>
+              run(
+                withDb(db =>
+                  db
+                    .update(runs)
+                    .set({ inputJson, ...more })
+                    .where(eq(runs.id, runId))
+                )
+              )
+
+            it.live('are those of every Team a Release of one repository ships, for it and the Deploy it calls', () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+                const automatic = yield* run(deliveringTeam('auto'))
+                const gated = yield* run(deliveringTeam('gated'))
+                const release = yield* run(workQuestion(driven.missionId, { teamId: automatic }))
+                const deploy = yield* run(workQuestion(driven.missionId, { teamId: automatic }))
+
+                yield* giveInput(release.work.id, {
+                  releaseScope: {
+                    missionId: driven.missionId,
+                    tasks: [{ id: yield* run(shippedTask(automatic)) }, { id: yield* run(shippedTask(gated)) }]
+                  }
+                })
+                yield* giveInput(deploy.work.id, { tag: 'v1.4.0' }, { parentRunId: release.work.id })
+
+                for (const { question } of [release, deploy])
+                  expect(yield* settingsRead(driven.childLease, question.id)).toEqual([
+                    { delivery: 'auto', releaseTrigger: onMerge },
+                    { delivery: 'gated', releaseTrigger: onMerge }
+                  ])
+              })
+            )
+
+            it.live("count a private Team's Task a release leaves out, once its work may have shipped there", () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+                const automatic = yield* run(deliveringTeam('auto'))
+                const hidden = yield* run(deliveringTeam('gated'))
+                const repoBindingId = `${id}-repo`
+                const listed = yield* run(shippedTask(automatic))
+                const left = yield* run(shippedTask(hidden))
+                const release = yield* run(workQuestion(driven.missionId, { teamId: automatic }))
+                const set = yield* run(workQuestion(driven.missionId, { teamId: automatic }))
+                const releaseScope = { missionId: driven.missionId, tasks: [{ id: listed }] }
+
+                yield* run(
+                  withDb(db =>
+                    Effect.gen(function* () {
+                      yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, hidden))
+                      yield* db
+                        .update(tasks)
+                        .set({ missionId: driven.missionId, repoBindingId })
+                        .where(inArray(tasks.id, [listed, left]))
+                    })
+                  )
+                )
+                yield* giveInput(release.work.id, { releaseScope }, { repoBindingId })
+                yield* giveInput(set.work.id, {
+                  repositories: [{ repoBindingId, repository: 'acme/platform', releaseScope }]
+                })
+
+                const own = { delivery: 'auto', releaseTrigger: onMerge }
+                const inSet = { ...own, repository: 'acme/platform' }
+
+                expect(yield* settingsRead(driven.childLease, release.question.id)).toEqual([own])
+                expect(yield* settingsRead(driven.childLease, set.question.id)).toEqual([own, inSet])
+
+                yield* run(withDb(db => db.update(tasks).set({ stateCategory: 'completed' }).where(eq(tasks.id, left))))
+
+                expect(yield* settingsRead(driven.childLease, release.question.id)).toEqual([
+                  own,
+                  { ...own, delivery: 'gated' }
+                ])
+                expect(yield* settingsRead(driven.childLease, set.question.id)).toEqual([
+                  own,
+                  inSet,
+                  { ...inSet, delivery: 'gated' }
+                ])
+              })
+            )
+
+            it.live("are the Set's Team's for a repository the Workspace owns that lists no Task", () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+                const automatic = yield* run(deliveringTeam('auto'))
+                const set = yield* run(workQuestion(driven.missionId, { teamId: automatic }))
+                const repoBindingId = `${id}-repo`
+
+                yield* run(
+                  withDb(db => db.update(repoBindings).set({ teamId: null }).where(eq(repoBindings.id, repoBindingId)))
+                )
+                yield* giveInput(set.work.id, { repositories: [{ repoBindingId, repository: 'acme/platform' }] })
+
+                expect(yield* settingsRead(driven.childLease, set.question.id)).toEqual([
+                  { delivery: 'auto', releaseTrigger: onMerge },
+                  { delivery: 'auto', releaseTrigger: onMerge, repository: 'acme/platform' }
+                ])
+              })
+            )
+
+            it.live('come with whether the Run is a rollback', () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+                const { work, question } = yield* run(workQuestion(driven.missionId))
+
+                const rollback = run(
+                  withStore(store => store.pmQuestionGrounds(driven.childLease, { questionId: question.id }))
+                ).pipe(Effect.map(grounds => grounds.run.rollback))
+
+                expect(yield* rollback).toBeUndefined()
+                yield* giveInput(work.id, { tag: 'v1.3.0', rollback: true })
+                expect(yield* rollback).toBe(true)
+              })
+            )
+          })
+
+          it.live.each([
+            ['guard/take-away', ['Deploy anyway', "Don't deploy"], "Don't deploy"],
+            ['released/ship', ['Release', 'Not now'], 'Not now']
+          ] as const)(
+            'still takes the default of %s, once handed on, when nobody answers',
+            ([step, options, declines]) =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+                const work = yield* run(admitWith({ missionId: driven.missionId }))
+                const lease = leaseOf(yield* run(claimRun(work.id)))
+
+                const question = yield* run(
+                  withStore(store =>
+                    store.putQuestion(lease, {
+                      step,
+                      prompt: 'Go on?',
+                      options: [...options],
+                      default: declines,
+                      timeoutMillis: 3_600_000,
+                      deferredName: `ask/${step}`
+                    })
+                  )
+                )
+
+                yield* run(
+                  withStore(store =>
+                    store.handOn(driven.childLease, {
+                      questionId: question.id,
+                      kind: 'irreversible',
+                      recommendation: declines,
+                      reason: "A person's to decide."
+                    })
+                  )
+                )
+
+                const dueAt = Date.parse(question.defaultAt ?? '')
+
+                yield* run(withStore(store => store.answerDueDefaults(toDate(dueAt + 1_000))))
+
+                expect((yield* run(withStore(store => store.journal(work.id)))).deferreds).toEqual({
+                  [`ask/${step}`]: journalSuccess(declines)
+                })
+              })
+          )
+
           it.live(
             'passes the turn to whom it would have gone, and hands one on, keeping handed_on_by_run_id after the PM restarts',
             () =>
