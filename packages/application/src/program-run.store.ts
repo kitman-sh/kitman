@@ -102,6 +102,7 @@ export {
   failedTestsField,
   notRunFields,
   requireVerificationLease,
+  skippedRerunField,
   verificationChecks,
   verificationChecksBatch,
   type VerificationChecksOptions,

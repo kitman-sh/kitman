@@ -6,10 +6,14 @@ import {
   parallelCommandOutput,
   parallelFailureOfLine,
   printedNotReported,
+  reportedTestId,
+  reportedTests,
   isStoredCompressed,
   runFileContentType,
+  storableTests,
   testDigest,
   testOutcomes,
+  testsNotRun,
   isTestReportName,
   verificationNetworkAllowlist,
   makeCheckLogNormalizer,
@@ -204,6 +208,12 @@ export type KnownEvidence = {
   readonly setup?: string
   /** A failure no fresh service has judged, so a check that uses one runs again at the head. */
   readonly unjudgedFailure?: boolean
+  /** Stored skipped tests from a run with JUnit reports that ran tests; lets a head detect newly skipped tests. */
+  readonly skippedTests?: readonly string[]
+  /** Stored ran test digests from a run with JUnit reports that ran tests; lets a head tell dropped skips from new ones. */
+  readonly ranDigests?: readonly string[]
+  /** The head's stored evidence with JUnit reports, whose skips are compared with a baseline that may be newer than it. */
+  readonly evidence?: CheckEvidence
 }
 
 /** What else a Runner says of the trees it asks for: the target's head, and the green commits that have the head's tree. */
@@ -1699,6 +1709,8 @@ const maxCheckFileIds = 51
 
 const maxRanDigests = 100_000
 
+const maxSkippedTests = 10_000
+
 /** A run's failed tests: by their reports' ids, and those only its output names. */
 type Failures = { readonly reported: readonly string[]; readonly printed: readonly string[] }
 
@@ -1808,44 +1820,227 @@ const bothFileIds = (shown: CheckEvidence, other: CheckEvidence) => {
   return fileIds.length === 0 ? undefined : { fileIds }
 }
 
-const judged = (evidence: RanCheck['evidence']): RanCheck['evidence'] => ({
+const asJudged = (evidence: RanCheck['evidence']): RanCheck['evidence'] => ({
   ...evidence,
   tests: { ...evidence.tests, environmentJudged: true }
 })
 
+/** The evidence Kitman holds of a check at the head, as the first run a rerun of its skipped tests is judged with. */
+const heldRun = ({ evidence }: KnownEvidence): RanCheck | undefined =>
+  evidence?.tests === undefined
+    ? undefined
+    : {
+        evidence: { ...evidence, tests: reportedTests(evidence.tests) },
+        statuses: new Map(),
+        printed: evidence.tests.failedTests ?? [],
+        onPostgres: false
+      }
+
+/** `held` with the outcome of each test `again` names, which stored evidence keeps only as digests. */
+const withOutcomesOf = (held: RanCheck, again: RanCheck): RanCheck => {
+  const { skippedRerun: _settledBefore, ...tests } = held.evidence.tests
+  const ran = new Set(tests.ranDigests)
+  const failed = new Set(tests.failedTests)
+
+  const ranBefore = [...again.statuses.keys(), ...again.printed].filter(id => ran.has(testDigest(id)))
+
+  return {
+    ...held,
+    evidence: { ...held.evidence, tests },
+    statuses: new Map([
+      ...ranBefore.map(id => [id, failed.has(id) ? 'failed' : 'passed'] as const),
+      ...tests.skippedTests.map(id => [id, 'skipped'] as const)
+    ])
+  }
+}
+
+const boundOrdered = (limit: number, ...groups: readonly (readonly string[])[]) => {
+  const kept = new Set<string>()
+
+  for (const group of groups)
+    for (const item of [...new Set(group)].sort()) {
+      if (kept.size >= limit) return [...kept].sort()
+      kept.add(item)
+    }
+
+  return [...kept].sort()
+}
+
 /**
- * A check that failed at the head, judged by its run `again` on a fresh service, on the first run's failed tests in
- * `judging`, all by default: those `again` shows passed were the environment's. Once all were, it passes, unless
- * `again` failed tests the first run did not show passing, which never ran before. A failure that named no test needs
- * `again` to pass. The run shown, and its log first, is `again` whenever any failed test cleared, else the first.
+ * A check judged by its run `again` on a fresh service, on the first run's failed tests in `judging` (all by default)
+ * and any baseline-run tests `skipped` on the first run: failed tests `again` shows passed were the environment's, and
+ * skipped tests `again` ran are cleared (or recorded in `skippedRerun` when `again` still skips or fails them). Once
+ * every failure was the environment's, it passes, unless `again` failed tests the first run did not show passing. A
+ * failure that named no test needs `again` to pass, and stands when `judging` is empty. The run shown, and its log
+ * first, is `again` whenever `first` passed or any failed test cleared, else the first.
  */
 export const afterFreshService = (
   first: RanCheck,
   again: RanCheck,
-  judging: Failures = failuresOf(first)
+  judging?: Failures,
+  skipped: readonly string[] = []
 ): RanCheck['evidence'] => {
   const failures = failuresOf(first)
-  const cleared = passedIn(again, judging)
+  const judged = judging ?? failures
+  const firstPassed = first.evidence.status === 'passed'
+  const judgesStatus = firstPassed || judging === undefined || !hasNone(judging)
+  const cleared = passedIn(again, judged)
   const remaining = without(failures, cleared)
   const newlyFailed = failedOnlyIn(again, failures)
   const passedBefore = passedIn(first, newlyFailed)
   const charged = without(newlyFailed, passedBefore)
   const againPassed = again.evidence.status === 'passed'
   // A failure left unjudged runs again at a later verify against a baseline where its tests pass.
-  const environmentJudged = hasNone(without(failures, judging))
-
-  const recovered =
-    hasNone(remaining) && hasNone(charged) && (againPassed || (!hasNone(failures) && !hasNone(newlyFailed)))
-
-  if (!recovered && hasNone(cleared))
-    return {
-      ...(environmentJudged ? judged(first.evidence) : first.evidence),
-      ...bothFileIds(first.evidence, again.evidence)
-    }
+  const environmentJudged = judgesStatus && hasNone(without(failures, judged))
 
   const ranFirst = new Set(first.evidence.tests.ranDigests)
-  const skippedTests = again.evidence.tests.skippedTests.filter(id => !ranFirst.has(testDigest(id)))
+  const ranAgain = new Set(again.evidence.tests.ranDigests)
+  const againHasReports = again.evidence.tests.reports > 0
+  const unreportedAgain = printedNotReported([...again.statuses.keys()], again.printed)
+
+  const failedPrintedInAgain = (id: string) =>
+    !again.statuses.has(id) && printedNotReported([id], unreportedAgain).length < unreportedAgain.length
+
+  const failedInAgain = (id: string) => again.statuses.get(id) === 'failed' || failedPrintedInAgain(id)
+
+  const ranInAgain = (id: string) =>
+    again.statuses.get(id) === 'passed' || failedInAgain(id) || (againHasReports && ranAgain.has(testDigest(id)))
+
+  const ranInFirst = (id: string) => {
+    const outcome = first.statuses.get(id)
+
+    return outcome === 'passed' || outcome === 'failed' || ranFirst.has(testDigest(id))
+  }
+
+  const rerunSkipped = againHasReports
+    ? [...new Set(skipped.filter(id => !ranInAgain(id) && again.statuses.get(id) === 'skipped'))]
+        .sort()
+        .slice(0, maxSkippedTests)
+    : []
+
+  const rerunFailed = failedTestsOf(skipped.filter(failedInAgain), [])
+
+  const unresolvedMissed = skipped.filter(
+    id => !ranInAgain(id) && (!againHasReports || again.statuses.get(id) !== 'skipped')
+  )
+
+  const rerunMissed = unresolvedMissed.length > 0
+
+  const skippedRerun =
+    rerunSkipped.length === 0 && rerunFailed.length === 0 && !rerunMissed
+      ? undefined
+      : {
+          ...(rerunSkipped.length === 0 ? undefined : { skippedTests: rerunSkipped }),
+          ...(rerunFailed.length === 0 ? undefined : { failedTests: rerunFailed }),
+          ...(rerunMissed ? { rerunFailed: true } : undefined)
+        }
+
+  const firstSkippedAll =
+    first.statuses.size > 0 ? withStatus(first.statuses, 'skipped') : first.evidence.tests.skippedTests
+
+  const stillSkippedFromFirst = firstSkippedAll.filter(id => !ranInAgain(id))
+  const firstCleared = firstSkippedAll.length - stillSkippedFromFirst.length
+  const ranSkippedDigests = skipped.flatMap(id => (ranInAgain(id) ? [testDigest(id)] : []))
+
+  const extraJunitPassed =
+    again.statuses.size > 0
+      ? [...again.statuses].filter(([id, status]) => status === 'passed' && !ranInFirst(id)).length
+      : againHasReports
+        ? firstSkippedAll.filter(id => ranAgain.has(testDigest(id))).length
+        : 0
+
+  const extraJunitFailed =
+    again.statuses.size > 0
+      ? [...again.statuses].filter(([id, status]) => status === 'failed' && !ranInFirst(id)).length
+      : 0
+
+  const extraPrintedFailed = unreportedAgain.length === 0 ? 0 : firstSkippedAll.filter(failedPrintedInAgain).length
+
+  const recovered = firstPassed
+    ? hasNone(charged)
+    : judgesStatus &&
+      hasNone(remaining) &&
+      hasNone(charged) &&
+      (againPassed || (!hasNone(failures) && !hasNone(newlyFailed)))
+
+  if (!firstPassed && !recovered && hasNone(cleared)) {
+    const base = environmentJudged ? asJudged(first.evidence) : first.evidence
+
+    if (skipped.length === 0)
+      return {
+        ...base,
+        ...bothFileIds(first.evidence, again.evidence)
+      }
+
+    const firstSkipped = boundOrdered(maxSkippedTests, rerunSkipped, unresolvedMissed, stillSkippedFromFirst)
+    const firstSkippedCount = Math.max(firstSkipped.length, base.tests.skipped - firstCleared)
+
+    const mergedFailed = named({
+      reported: [...failures.reported, ...charged.reported],
+      printed: [...failures.printed, ...charged.printed]
+    })
+
+    return {
+      ...base,
+      ...bothFileIds(first.evidence, again.evidence),
+      tests: {
+        ...base.tests,
+        passed: base.tests.passed + extraJunitPassed,
+        failed: base.tests.failed + extraJunitFailed + extraPrintedFailed,
+        skipped: firstSkippedCount,
+        skippedTests: firstSkipped,
+        ranDigests: boundOrdered(maxRanDigests, ranSkippedDigests, [
+          ...base.tests.ranDigests,
+          ...again.evidence.tests.ranDigests
+        ]),
+        ...(mergedFailed.length === 0 ? undefined : { failedTests: mergedFailed }),
+        ...(skippedRerun === undefined ? undefined : { skippedRerun })
+      }
+    }
+  }
+
+  // A rerun added only to recheck skipped tests that exited without naming any failed test keeps the passing first run.
+  const keepFirst = firstPassed && recovered && (!againHasReports || (!againPassed && hasNone(newlyFailed)))
+
   const { failedTests: _failedAgain, ...againTests } = again.evidence.tests
+  const { failedTests: _failedFirst, ...firstTests } = first.evidence.tests
+  const useFirstBase = keepFirst || !againHasReports
+  const testsBase = useFirstBase ? firstTests : againTests
+
+  const againSkippedAll = againHasReports
+    ? again.statuses.size > 0
+      ? withStatus(again.statuses, 'skipped')
+      : againTests.skippedTests
+    : []
+
+  const stillSkippedFromAgain = againHasReports ? againSkippedAll.filter(id => !ranInFirst(id)) : []
+  const againCleared = againSkippedAll.length - stillSkippedFromAgain.length
+
+  const allSkippedUnion = useFirstBase
+    ? []
+    : [...new Set([...stillSkippedFromAgain, ...stillSkippedFromFirst, ...rerunSkipped, ...unresolvedMissed])]
+
+  const skippedTests = useFirstBase
+    ? boundOrdered(maxSkippedTests, rerunSkipped, unresolvedMissed, stillSkippedFromFirst)
+    : boundOrdered(maxSkippedTests, rerunSkipped, unresolvedMissed, allSkippedUnion)
+
+  const skippedCount = useFirstBase
+    ? Math.max(skippedTests.length, first.evidence.tests.skipped - firstCleared)
+    : Math.max(
+        allSkippedUnion.length,
+        againTests.skipped - againCleared + (allSkippedUnion.length - stillSkippedFromAgain.length)
+      )
+
+  const extraPassedFromFirst =
+    !useFirstBase && first.statuses.size > 0
+      ? [...first.statuses].filter(([id, status]) => status === 'passed' && !ranInAgain(id)).length
+      : 0
+
+  const passedCount = useFirstBase ? firstTests.passed + extraJunitPassed : againTests.passed + extraPassedFromFirst
+
+  const failedCount = useFirstBase
+    ? firstTests.failed + extraJunitFailed + extraPrintedFailed
+    : againTests.failed + extraPrintedFailed
 
   const failedTests = recovered
     ? []
@@ -1856,31 +2051,41 @@ export const afterFreshService = (
 
   const clearedNames = named(cleared)
   const retryFailedTests = named(passedBefore)
-  const { exitCode: _exitCode, ...againEvidence } = again.evidence
+  const { exitCode: _exitCode, ...shownEvidence } = keepFirst ? first.evidence : again.evidence
+  const shownExitCode = keepFirst ? first.evidence.exitCode : again.evidence.exitCode
+  const includeEnvironmentFailure = !firstPassed || retryFailedTests.length > 0
 
   return {
-    ...againEvidence,
+    ...shownEvidence,
     status: recovered ? 'passed' : 'failed',
-    ...(again.evidence.exitCode === undefined || (recovered && !againPassed)
+    ...(shownExitCode === undefined || (!keepFirst && recovered && !againPassed)
       ? undefined
-      : { exitCode: again.evidence.exitCode }),
+      : { exitCode: shownExitCode }),
     durationMs: first.evidence.durationMs + again.evidence.durationMs,
-    ...bothFileIds(again.evidence, first.evidence),
+    ...bothFileIds(keepFirst ? first.evidence : again.evidence, keepFirst ? again.evidence : first.evidence),
     tests: {
-      ...againTests,
-      skipped: againTests.skipped - (againTests.skippedTests.length - skippedTests.length),
+      ...testsBase,
+      passed: passedCount,
+      failed: failedCount,
+      skipped: skippedCount,
       skippedTests,
-      ranDigests: [...new Set([...againTests.ranDigests, ...first.evidence.tests.ranDigests])]
-        .sort()
-        .slice(0, maxRanDigests),
+      ranDigests: boundOrdered(maxRanDigests, ranSkippedDigests, [
+        ...againTests.ranDigests,
+        ...first.evidence.tests.ranDigests
+      ]),
       ...(failedTests.length === 0 ? undefined : { failedTests }),
-      environmentFailure: {
-        ...(clearedNames.length === 0 ? undefined : { failedTests: clearedNames }),
-        ...(first.evidence.exitCode === undefined ? undefined : { exitCode: first.evidence.exitCode }),
-        outputTail: first.evidence.outputTail,
-        ...(retryFailedTests.length === 0 ? undefined : { retryFailedTests })
-      },
-      ...(environmentJudged ? { environmentJudged } : undefined)
+      ...(includeEnvironmentFailure
+        ? {
+            environmentFailure: {
+              ...(clearedNames.length === 0 ? undefined : { failedTests: clearedNames }),
+              ...(first.evidence.exitCode === undefined ? undefined : { exitCode: first.evidence.exitCode }),
+              outputTail: first.evidence.outputTail,
+              ...(retryFailedTests.length === 0 ? undefined : { retryFailedTests })
+            }
+          }
+        : undefined),
+      ...(skippedRerun === undefined ? undefined : { skippedRerun }),
+      ...(environmentJudged && (!firstPassed || !recovered) ? { environmentJudged } : undefined)
     }
   }
 }
@@ -3796,6 +4001,23 @@ export const verificationExecutor =
                   : yield* runCheck(worktree, check, run, keeper('rerun-'), fresh, postgres)
               }).pipe(Effect.scoped)
 
+            const heldHead = checks.flatMap(check => {
+              const entry = headKnown.find(held => held.tree === headTree && sameCheck(check)(held))
+              const held = entry === undefined ? undefined : heldRun(entry)
+
+              return held === undefined ? [] : [held]
+            })
+
+            // A test one check skipped at the head ran there when another check ran it.
+            const ranAtHead = new Set([...firstHead, ...heldHead].flatMap(ran => ran.evidence.tests.ranDigests))
+
+            const ranInAnyHead = (id: string) =>
+              firstHead.some(other => {
+                const outcome = other.statuses.get(id)
+
+                return outcome === 'passed' || outcome === 'failed'
+              }) || ranAtHead.has(testDigest(id))
+
             const baselineKnownPassed = (check: { readonly name: string; readonly command: string }) =>
               comparable &&
               known.some(
@@ -3803,15 +4025,22 @@ export const verificationExecutor =
                   entry.tree === baselineTree && sameCheck(atBaselineOf(check))(entry) && entry.unjudgedFailure !== true
               )
 
-            const headChecks = yield* Effect.forEach(firstHead, (ran, index) =>
+            /** A head check's evidence once what it needs run again has been; `ran` itself when that is nothing. */
+            const settledHead = (ran: RanCheck, attempt: number) =>
               Effect.gen(function* () {
                 const check = checks.find(sameCheck(ran.evidence))
                 const atBaseline = baselineRan.find(other => sameCheck(other.evidence)(atBaselineOf(ran.evidence)))
 
+                const knownBaseline = known.find(
+                  entry => entry.tree === baselineTree && sameCheck(atBaselineOf(ran.evidence))(entry)
+                )
+
                 if (check === undefined) return ran.evidence
 
                 const postgresJudgesFailure =
-                  atBaseline !== undefined && failedOnPostgres.includes(ran) && passedAtBaseline(ran, atBaseline)
+                  atBaseline !== undefined &&
+                  failedOnPostgres.some(failed => failed === ran) &&
+                  passedAtBaseline(ran, atBaseline)
 
                 const pipelineJudgesFailure =
                   check.pipeline === true &&
@@ -3831,17 +4060,87 @@ export const verificationExecutor =
                       })
                     : []
 
-                if (!judgesFailure && setupFailed.length === 0) return ran.evidence
+                const skippedOnHead = (() => {
+                  if (!comparable || ran.evidence.tests.reports === 0) return []
 
-                const again = yield* onFreshService(check, index + 1, ran.onPostgres)
+                  const headSkipped =
+                    ran.statuses.size > 0 ? withStatus(ran.statuses, 'skipped') : ran.evidence.tests.skippedTests
 
-                if (again === undefined) return ran.evidence
+                  if (headSkipped.length === 0) return []
 
-                return judgesFailure
-                  ? afterFreshService(ran, again)
-                  : afterFreshService(ran, again, { reported: setupFailed, printed: [] })
+                  if (atBaseline !== undefined) {
+                    if (atBaseline.evidence.tests.reports === 0) return []
+
+                    if (atBaseline.statuses.size > 0)
+                      return headSkipped.filter(id => {
+                        if (ranInAnyHead(id)) return false
+                        const before = atBaseline.statuses.get(id)
+
+                        return before === 'passed' || before === 'failed'
+                      })
+
+                    return (
+                      testsNotRun(
+                        storableTests(ran.evidence.tests),
+                        storableTests(atBaseline.evidence.tests),
+                        ranAtHead
+                      )?.skippedSinceBaseline.map(reportedTestId) ?? []
+                    )
+                  }
+
+                  if (knownBaseline?.skippedTests === undefined || knownBaseline.ranDigests === undefined) return []
+
+                  const skippedOnBaseline = new Set(knownBaseline.skippedTests.map(reportedTestId))
+                  const ranOnBaseline = new Set(knownBaseline.ranDigests)
+                  const baselineTruncated = knownBaseline.ranDigests.length >= maxRanDigests
+
+                  return headSkipped.filter(
+                    id =>
+                      !skippedOnBaseline.has(id) &&
+                      !ranInAnyHead(id) &&
+                      (ranOnBaseline.has(testDigest(id)) || baselineTruncated)
+                  )
+                })()
+
+                const settledBefore = new Set(ran.evidence.tests.skippedRerun?.skippedTests)
+                const unsettled = skippedOnHead.some(id => !settledBefore.has(id))
+
+                if (!judgesFailure && setupFailed.length === 0 && !unsettled) return ran.evidence
+
+                const skippedOnlyRerun = !judgesFailure && setupFailed.length === 0
+
+                const rerun = onFreshService(check, attempt, ran.onPostgres || atBaseline?.onPostgres === true)
+
+                const again = yield* skippedOnlyRerun ? rerun.pipe(Effect.orElseSucceed(() => undefined)) : rerun
+
+                if (again === undefined)
+                  return skippedOnHead.length === 0
+                    ? ran.evidence
+                    : {
+                        ...ran.evidence,
+                        tests: {
+                          ...ran.evidence.tests,
+                          skippedRerun: { ...ran.evidence.tests.skippedRerun, rerunFailed: true }
+                        }
+                      }
+
+                return afterFreshService(
+                  heldHead.includes(ran) ? withOutcomesOf(ran, again) : ran,
+                  again,
+                  judgesFailure ? undefined : { reported: setupFailed, printed: [] },
+                  skippedOnHead
+                )
               })
+
+            const ranHeadChecks = yield* Effect.forEach(firstHead, (ran, index) => settledHead(ran, index + 1))
+
+            const recheckedHeadChecks = yield* Effect.forEach(heldHead, (held, index) =>
+              Effect.map(settledHead(held, firstHead.length + index + 1), evidence =>
+                evidence === held.evidence ? [] : [{ ...evidence, rechecked: true }]
+              )
             )
+
+            const headChecks = [...ranHeadChecks, ...recheckedHeadChecks.flat()]
 
             const baselineChecks = baselineRan
               .filter(ran => !known.some(entry => entry.tree === baselineTree && sameCheck(ran.evidence)(entry)))

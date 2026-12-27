@@ -127,6 +127,7 @@ import {
   ProgramRunStore,
   failedTestsField,
   notRunFields,
+  skippedRerunField,
   verificationChecksBatch,
   worksOnRepository
 } from './program-run.store'
@@ -2472,6 +2473,7 @@ export const RunOperationsLive = Layer.effect(
                             : { fileIds: head.fileIds }),
                           ...failedTestsField(head),
                           ...notRunFields(notRun),
+                          ...skippedRerunField(head, notRun),
                           recordedAt: head.createdAt.toISOString()
                         }
                       ]
