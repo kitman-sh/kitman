@@ -9,6 +9,7 @@ import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- each test's own, as its Runner's would be
 import { makeCheckEnvironments } from './check-environments'
 import { runCommand } from './command'
+import { workUnitVariable } from './step-processes'
 import {
   Engine,
   EngineRefused,
@@ -95,7 +96,8 @@ const inEnvironment = '/var/tmp/kitman-checks'
 
 /**
  * An in-memory Engine whose commands really run, on this machine, with each Environment's checks in a directory of its
- * own. `mise` stands in for the image's: it names the tools of a `.tool-versions` and records what it installs.
+ * own, which holds its home too. `mise` stands in for the image's: it names the tools of a `.tool-versions` and records
+ * what it installs.
  * `projectImage` says what an image has that is not the default one.
  * `docker` stands in too: it keeps the names of what `create` makes, and does not answer once `docker stop` ran.
  * `save` writes a real file, and one that changed since is refused.
@@ -155,7 +157,9 @@ case "$1 $2" in
     while [ "$1" != --name ]; do shift; done
     echo "$2" | tee -a "$mine/container" ;;
   'rm --force') shift 3; drop container "$@" ;;
-  'exec '*) held container | grep -qxF -- "$2" ;;
+  'exec '*)
+    [ ! -e silent ] || ! echo "$2" | grep -qF -- "$(cat silent)" || exit 1
+    held container | grep -qxF -- "$2" ;;
   'port '*) echo "127.0.0.1:$((40000 + $(grep -c '^run ' calls)))" ;;
   'inspect '*) held container | grep -xF -- "$(last "$@")" ;;
 esac
@@ -207,8 +211,14 @@ esac
     const ofProject = (environment: string) =>
       options.projectImage !== undefined && memory.spec(environment)?.image !== kitmanTestImage
 
+    /** Every process of this machine is seen by all Environments, of other tests too: each marks its own by another name. */
+    const markerIn = (environment: string) =>
+      `${workUnitVariable}_${`${directory}_${environment}`.replaceAll(/\W/gu, '_')}`
+
     const here = (environment: string, text: string) => {
-      const placed = text.replaceAll(inEnvironment, () => `${directory}/${environment}`)
+      const placed = text
+        .replaceAll(inEnvironment, () => `${directory}/${environment}`)
+        .replaceAll(workUnitVariable, () => markerIn(environment))
 
       return ofProject(environment)
         ? placed.replaceAll(/(?<=^|[\s<])\/(?=(?:lib|lib64|etc)\/)/gmu, () => `${imageRoot}/`)
@@ -227,10 +237,13 @@ esac
               extendEnv: false,
               env: {
                 PATH: ofProject(command.environment) ? `${imageRoot}/bin` : `${directory}/bin:/usr/bin:/bin`,
-                HOME: directory,
+                HOME: `${directory}/${command.environment}/.home`,
                 KITMAN_TEST_DOCKER: `${directory}/${command.environment}/.docker`,
                 ...Object.fromEntries(
-                  Object.entries(command.env ?? {}).map(([name, value]) => [name, here(command.environment, value)])
+                  Object.entries(command.env ?? {}).map(([name, value]) => [
+                    here(command.environment, name),
+                    here(command.environment, value)
+                  ])
                 )
               },
               forceKillAfter: '1 second'
@@ -277,7 +290,10 @@ esac
 
           return environment
         }),
-      create: spec => Effect.tap(engine.create(spec), ({ id }) => Effect.orDie(fs.makeDirectory(`${directory}/${id}`))),
+      create: spec =>
+        Effect.tap(engine.create(spec), ({ id }) =>
+          Effect.orDie(fs.makeDirectory(`${directory}/${id}/.home`, { recursive: true }))
+        ),
       remove: environment =>
         Effect.andThen(
           engine.remove(environment),
@@ -315,6 +331,8 @@ esac
       ),
       /** Has Docker print `output` and fail whenever it pulls an image. */
       refusePulls: (output: string) => fs.writeFileString(`${directory}/docker/refuses`, output),
+      /** Has no Postgres answer whose container's name has `name` in it. */
+      silencePostgres: (name: string) => fs.writeFileString(`${directory}/docker/silent`, name),
       /** Ends every container without Docker being asked to. */
       forgetContainers: Effect.forEach(memory.ran, ({ environment }) =>
         fs.remove(`${directory}/${environment}/.docker/container`, { force: true })

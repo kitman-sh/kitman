@@ -210,6 +210,8 @@ export const makeCheckEnvironments = ({
       )
     ]),
     remove,
+    /** Deletes one that no work ran in, and reports no end of it. */
+    discard: deleted,
     isLeft,
     /** Says that an attempt carries on in one that `leftBy` gave, so that its loss, if one was noted, was none. */
     carryOn: (environment: string) =>

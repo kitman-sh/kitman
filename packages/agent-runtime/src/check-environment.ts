@@ -568,6 +568,9 @@ const dockerKinds = [
 
 const dockerTimeout = '2 minutes'
 
+/** How long a snapshot's Postgres may take to answer before a new one is started instead. */
+const sparePostgresTime = '10 seconds'
+
 /** Until an Environment's network is changed, a host just blocked is still reached. */
 const networkRetries = Schedule.min([Schedule.exponential('200 millis'), Schedule.spaced('10 seconds')])
 
@@ -664,8 +667,11 @@ export const setupScript = (steps: readonly SetupStep[], directories: readonly s
 export type CheckEnvironment = {
   /** Checks out anew, in the Environment, the commit a `worktree` of the Runner is at. */
   readonly checkOut: (worktree: string) => Effect.Effect<void, CheckEnvironmentFailure, HostServices>
-  /** Whether the checkout last made of `worktree` has what `setup` left in a snapshot's. */
-  readonly isPrepared: (worktree: string) => boolean
+  /**
+   * Leaves an Environment that started from a snapshot for one made from the image, which has no checkout yet. False,
+   * and nothing changes, when it started from none.
+   */
+  readonly leaveSnapshot: Effect.Effect<boolean, CheckEnvironmentFailure, HostServices>
   /** Saves the Environment to a `file` for others to start from, once `setup` ran in its only checkout. */
   readonly save: (
     file: string,
@@ -812,7 +818,6 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
     let left = spec.left?.steps ?? []
     let made = Math.max(0, ...left.map(({ number }) => number))
     let prepared = spec.left?.prepared
-    let hasPreparedCheckout = prepared !== undefined
 
     /** The snapshot's Postgres, until a checkout takes it. */
     let sparePostgres = left.some(step => step.postgres !== undefined && step.postgres.id === prepared?.postgres?.id)
@@ -924,116 +929,153 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         yield* own(environment, addRepository, `${root}/newer`, `${root}/git`)
       }).pipe(Effect.scoped)
 
-    const opened = yield* Effect.gen(function* () {
-      const newest = yield* network
-
-      if (spec.left !== undefined) {
-        const { environment } = spec.left
+    const carriedOn = (environment: string) =>
+      Effect.gen(function* () {
+        const newest = yield* network
         // The list may have changed while no Runner followed it.
         yield* lost(engine.setNetwork(environment, newest))
         yield* environments.carryOn(environment)
         yield* Effect.forkScoped(followNetwork(environment, newest))
 
         return environment
-      }
+      })
 
-      const { defaultImage, size, digest } = yield* lost(makingOf(spec, newest))
-      const { runnerId } = spec
-      const work = environmentWork(spec.work)
-      const lfsObjects = yield* lfsObjectsHeld(spec.repository)
-      lfsObjectNames = lfsObjects.map(({ name }) => name)
+    /** Makes one, from a snapshot when `startsFrom` has one for it. */
+    const newlyMade = (startsFrom: OfferedSnapshots | undefined) =>
+      Effect.gen(function* () {
+        const newest = yield* network
+        const { defaultImage, size, digest } = yield* lost(makingOf(spec, newest))
+        const { runnerId } = spec
+        const work = environmentWork(spec.work)
+        const lfsObjects = yield* lfsObjectsHeld(spec.repository)
+        lfsObjectNames = lfsObjects.map(({ name }) => name)
 
-      const { image, check } =
-        project === undefined || spec.work.id === undefined
-          ? { image: yield* defaultImage, check: () => Effect.void }
-          : yield* projectImage({
-              engine,
-              environments,
-              shell,
-              files: spec.files,
-              project,
-              needsGitLfs: lfsObjects.length > 0,
-              builder: Effect.map(defaultImage, builder => ({ runnerId, image: builder, ...size })),
-              network: newest,
-              followNetwork,
-              work: spec.work
-            })
+        const { image, check } =
+          project === undefined || spec.work.id === undefined
+            ? { image: yield* defaultImage, check: () => Effect.void }
+            : yield* projectImage({
+                engine,
+                environments,
+                shell,
+                files: spec.files,
+                project,
+                needsGitLfs: lfsObjects.length > 0,
+                builder: Effect.map(defaultImage, builder => ({ runnerId, image: builder, ...size })),
+                network: newest,
+                followNetwork,
+                work: spec.work
+              })
 
-      const like = { image, ...size }
+        const like = { image, ...size }
 
-      const using = <E, R>(made: Effect.Effect<Environment, E, R>) =>
-        environments
-          .using(
-            { workUnitId: spec.work.id, kind: spec.work.kind },
-            Effect.map(made, environment => environment.id)
-          )
-          .pipe(Effect.tap(environment => Effect.forkScoped(followNetwork(environment, newest))))
+        const using = <E, R>(made: Effect.Effect<Environment, E, R>) =>
+          environments
+            .using(
+              { workUnitId: spec.work.id, kind: spec.work.kind },
+              Effect.map(made, environment => environment.id)
+            )
+            .pipe(Effect.tap(environment => Effect.forkScoped(followNetwork(environment, newest))))
 
-      const readied = (environment: string, from?: Snapshot) =>
-        Effect.gen(function* () {
-          yield* engine.start(environment).pipe(imageFailure(project))
-          yield* check(environment)
-          yield* bringLinkProbe(environment)
-          yield* bringRepository(environment, lfsObjects, from)
+        const readied = (environment: string, from?: Snapshot) =>
+          Effect.gen(function* () {
+            yield* check(environment)
+            yield* bringLinkProbe(environment)
+            yield* bringRepository(environment, lfsObjects, from)
 
-          return environment
-        })
+            return environment
+          })
 
-      /** Undefined, once its replacement is seen to, for a snapshot no Environment comes up from. */
-      const fromSnapshot = (snapshot: Snapshot, offered: OfferedSnapshots) =>
-        Effect.gen(function* () {
-          const restored = yield* using(lost(engine.restore(snapshot.file, { runnerId, work, network: newest })))
-          yield* readied(restored, snapshot).pipe(
-            Effect.tapErrorTag('CheckEnvironmentLost', ({ engineAway }) =>
-              engineAway === true ? Effect.void : environments.remove(restored)
+        /** Undefined for a snapshot the checks cannot start from; one the Engine refuses is replaced. */
+        const fromSnapshot = (snapshot: Snapshot, offered: OfferedSnapshots) => {
+          let restored: string | undefined
+          let isStarted = false
+
+          return Effect.gen(function* () {
+            restored = yield* using(lost(engine.restore(snapshot.file, { runnerId, work, network: newest })))
+            yield* lost(engine.start(restored))
+            isStarted = true
+            yield* readied(restored, snapshot)
+
+            prepared = snapshot.postgres === undefined ? {} : { postgres: snapshot.postgres }
+            sparePostgres = snapshot.postgres
+
+            // The snapshot's checkout has the first number.
+            if (!offered.withCheckout) made = 1
+
+            return restored
+          }).pipe(
+            Effect.catchTag('CheckEnvironmentLost', error =>
+              Effect.gen(function* () {
+                if (error.engineAway === true || (yield* egressStart) === undefined) return yield* error
+
+                if (restored !== undefined) yield* environments.discard(restored)
+
+                if (isStarted)
+                  yield* Effect.logWarning('environment_snapshot_not_used', {
+                    snapshot: snapshot.directory,
+                    reason: error.reason
+                  })
+                else yield* offered.refused(snapshot, like, error.reason)
+
+                return undefined
+              })
             )
           )
+        }
 
-          prepared = snapshot.postgres === undefined ? {} : { postgres: snapshot.postgres }
-          sparePostgres = snapshot.postgres
-          hasPreparedCheckout = offered.withCheckout
+        const fromImage = Effect.gen(function* () {
+          const created = yield* using(
+            engine.create({ runnerId, work, ...like, network: newest }).pipe(imageFailure(project))
+          )
 
-          // The snapshot's checkout has the first number.
-          if (!offered.withCheckout) made = 1
+          yield* engine.start(created).pipe(imageFailure(project))
 
-          return restored
-        }).pipe(
-          Effect.catchTag('CheckEnvironmentLost', error =>
-            Effect.gen(function* () {
-              if (error.engineAway === true || (yield* egressStart) === undefined) return yield* error
-              yield* offered.refused(snapshot, like, error.reason)
+          return yield* readied(created)
+        })
 
-              return undefined
+        const snapshot = yield* startsFrom?.find(like) ?? Effect.undefined
+
+        const restored =
+          snapshot === undefined || startsFrom === undefined ? undefined : yield* fromSnapshot(snapshot, startsFrom)
+
+        const id = restored ?? (yield* fromImage)
+
+        if (spec.revisions !== undefined)
+          yield* succeeding(
+            engine.run(id, {
+              command: ['true'],
+              note: signedNote(id, {
+                opened: spec.revisions,
+                made: digest,
+                ...(prepared === undefined ? undefined : { prepared })
+              })
             })
           )
-        )
 
-      const fromImage = using(
-        engine.create({ runnerId, work, ...like, network: newest }).pipe(imageFailure(project))
-      ).pipe(Effect.flatMap(created => readied(created)))
+        return id
+      })
 
-      const { startsFrom } = spec
-      const snapshot = yield* startsFrom?.find(like) ?? Effect.undefined
+    const openedBy = <E, R>(open: Effect.Effect<string, E, R>) => open.pipe(Scope.provide(scope), Effect.cached)
 
-      const restored =
-        snapshot === undefined || startsFrom === undefined ? undefined : yield* fromSnapshot(snapshot, startsFrom)
+    let current = yield* openedBy(
+      spec.left === undefined ? newlyMade(spec.startsFrom) : carriedOn(spec.left.environment)
+    )
 
-      const id = restored ?? (yield* fromImage)
+    const opened = Effect.suspend(() => current)
 
-      if (spec.revisions !== undefined)
-        yield* succeeding(
-          engine.run(id, {
-            command: ['true'],
-            note: signedNote(id, {
-              opened: spec.revisions,
-              made: digest,
-              ...(prepared === undefined ? undefined : { prepared })
-            })
-          })
-        )
+    const leaveSnapshot = Effect.gen(function* () {
+      if (prepared === undefined) return false
+      yield* environments.remove(yield* opened)
+      left = []
+      made = 0
+      prepared = undefined
+      sparePostgres = undefined
+      checkouts.clear()
+      unreaped.clear()
+      current = yield* openedBy(newlyMade(undefined))
 
-      return id
-    }).pipe(Scope.provide(scope), Effect.cached)
+      return true
+    })
 
     const readIfThere = <E>(
       environment: string,
@@ -1206,8 +1248,15 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           const spare = sparePostgres
           sparePostgres = undefined
 
-          if (spare !== undefined && (yield* docker(environment, checkPostgresReady(spare.container))).exitCode === 0)
-            return { postgres: spare }
+          if (spare !== undefined) {
+            const answers = yield* docker(environment, checkPostgresReady(spare.container)).pipe(
+              Effect.repeat({ until: ({ exitCode }) => exitCode === 0, schedule: Schedule.spaced('250 millis') }),
+              Effect.timeoutOption(sparePostgresTime)
+            )
+
+            if (Option.isSome(answers)) return { postgres: spare }
+            yield* docker(environment, ['rm', '--force', '--volumes', spare.container])
+          }
 
           const postgres = yield* checkPostgresContainer({ docker: inside, id }).pipe(Scope.provide(kept))
           const found = yield* inside(['inspect', '--format', '{{.Id}}', postgres.container], dockerTimeout)
@@ -1293,7 +1342,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           yield* succeeding(Effect.succeed(command))
           checkouts.set(worktree, { number, revision })
         }).pipe(preparing),
-      isPrepared: worktree => hasPreparedCheckout && checkouts.get(worktree)?.number === 1,
+      leaveSnapshot: preparing(leaveSnapshot),
       save: (file, services) =>
         Effect.gen(function* () {
           const environment = yield* opened

@@ -623,7 +623,7 @@ const offeredSnapshots = (
     if (snapshots === undefined || revision === undefined) return undefined
     const repoBindingId = work.repoBinding.id
     const owner = { workspaceId: work.workspaceId, repoBindingId }
-    const base = yield* snapshotBase({ clone, revision, setup, directories, services })
+    const base = yield* snapshotBase({ clone, revision, setup, directories, services, secrets })
     const builds = at.branch === work.repoBinding.defaultTargetBranch && (kind === 'check' || !source.ownImage)
 
     const prepare = (image: EnvironmentImage, file: string) =>
@@ -635,6 +635,7 @@ const offeredSnapshots = (
 
         if (secret !== undefined)
           return yield* new SnapshotNotMade({
+            isLasting: true,
             reason: `its setup names the Secret ${secret}, and a snapshot must hold none, so its Environments all start from their image`
           })
 
@@ -665,7 +666,7 @@ const offeredSnapshots = (
         return yield* environment.save(file, { postgres: services.some(({ kind }) => kind === 'postgres') })
       }).pipe(
         Effect.scoped,
-        Effect.catchTag('InstallFailed', ({ message }) => new SnapshotNotMade({ reason: message }))
+        Effect.catchTag('InstallFailed', ({ message }) => new SnapshotNotMade({ isLasting: false, reason: message }))
       )
 
     /** Starts one from it, which has the Engine unpack it before the first check needs it. */
@@ -679,8 +680,8 @@ const offeredSnapshots = (
           Effect.flatMap(engine.start),
           Effect.scoped,
           Effect.catchTags({
-            EngineRefused: ({ message }) => new SnapshotNotMade({ reason: message }),
-            EnvironmentLost: ({ message }) => new SnapshotNotMade({ reason: message })
+            EngineRefused: ({ message }) => new SnapshotNotMade({ isLasting: false, reason: message }),
+            EnvironmentLost: ({ message }) => new SnapshotNotMade({ isLasting: false, reason: message })
           })
         )
 
@@ -1341,16 +1342,22 @@ const setUp = <E, R>(
     if (environment === undefined) return yield* installIn(worktree, run, setup)
     yield* environment.checkOut(worktree)
     yield* environment.refuseWithoutDocker(dockerNeeds)
-    const prepared = runSetup(worktree, run, yield* setupSteps(worktree, setup), directories)
-
-    yield* prepared.pipe(
-      Effect.catchIf(
-        error => error instanceof InstallFailed && environment.isPrepared(worktree),
-        // What the base branch's setup left may be why, so a checkout with none of it decides.
-        () => Effect.andThen(environment.checkOut(worktree), prepared)
-      )
-    )
+    yield* runSetup(worktree, run, yield* setupSteps(worktree, setup), directories)
   })
+
+/**
+ * Has `prepare` decide in an Environment made from the image when it fails in one that started from a snapshot: what the
+ * base branch's `setup` left in it may be why. `prepare` makes every checkout that is used after it.
+ */
+const decidedWithoutSnapshot = <A, E, R>(environment: CheckEnvironment | undefined, prepare: Effect.Effect<A, E, R>) =>
+  environment === undefined
+    ? prepare
+    : prepare.pipe(
+        Effect.catchIf(
+          error => error instanceof InstallFailed,
+          error => Effect.flatMap(environment.leaveSnapshot, isLeft => (isLeft ? prepare : Effect.fail(error)))
+        )
+      )
 
 /** Runs `steps` in the Environment `run` runs in, once it has the tools version files name for `directories`. */
 const runSetup = <E, R>(
@@ -1678,13 +1685,16 @@ const runChecks = <E, R>(
     const exactSeeded = seeded?.seeded === true && seeded.exact && seeded.setupKey === setupKey
 
     if (!exactSeeded) {
-      yield* setUp(
-        worktree,
-        run,
-        setup,
-        directoriesOf(due),
+      yield* decidedWithoutSnapshot(
         services.environment,
-        dockerNeedsOf(due, services.postgresChecks)
+        setUp(
+          worktree,
+          run,
+          setup,
+          directoriesOf(due),
+          services.environment,
+          dockerNeedsOf(due, services.postgresChecks)
+        )
       )
 
       if (warmBase !== undefined) {
@@ -2370,15 +2380,23 @@ const measureRevisions = <E, R>(
     // The measure's base gives both sides its setup command.
     const setup = yield* setupCommand(yield* readRepositoryProfile(base, work.repoBinding.pathPrefix))
 
-    for (const checkout of [base, head]) {
-      yield* setUp(checkout, runIn(checkout), setup, directoriesOf([measure.plan]), environment)
+    const unprepared = yield* decidedWithoutSnapshot(
+      environment,
+      Effect.gen(function* () {
+        for (const checkout of [base, head]) {
+          yield* setUp(checkout, runIn(checkout), setup, directoriesOf([measure.plan]), environment)
 
-      if (measure.plan.prepare === undefined) continue
-      const prepared = yield* call(checkout, measure.plan.prepare)
+          if (measure.plan.prepare === undefined) continue
+          const prepared = yield* call(checkout, measure.plan.prepare)
 
-      if (prepared.exitCode !== 0)
-        return { failed: `The prepare command failed: ${redactedOutputTail(prepared.output, 2_000)}` } as const
-    }
+          if (prepared.exitCode !== 0) return redactedOutputTail(prepared.output, 2_000)
+        }
+
+        return undefined
+      })
+    )
+
+    if (unprepared !== undefined) return { failed: `The prepare command failed: ${unprepared}` } as const
 
     const taken = {
       base: Array.of<typeof MeasureSample.Type>(),
@@ -3739,8 +3757,13 @@ export const verificationExecutor =
                 opened === undefined
                   ? Effect.void
                   : Effect.gen(function* () {
-                      yield* opened.environment.checkOut(head)
-                      yield* runSetup(head, run([]), [], directoriesOf([command]))
+                      yield* decidedWithoutSnapshot(
+                        opened.environment,
+                        Effect.andThen(
+                          opened.environment.checkOut(head),
+                          runSetup(head, run([]), [], directoriesOf([command]))
+                        )
+                      )
 
                       if (command.branch !== undefined) yield* opened.environment.startChange(head)
                     })
@@ -4229,13 +4252,16 @@ export const verificationExecutor =
                 const run = runHeadChecksIn(worktree)
                 const fresh = services(`${work.id}-rerun-${attempt}`)
 
-                yield* setUp(
-                  worktree,
-                  run,
-                  atBase.setup,
-                  directoriesOf([check]),
+                yield* decidedWithoutSnapshot(
                   environment,
-                  dockerNeedsOf([check], fresh.postgresChecks)
+                  setUp(
+                    worktree,
+                    run,
+                    atBase.setup,
+                    directoriesOf([check]),
+                    environment,
+                    dockerNeedsOf([check], fresh.postgresChecks)
+                  )
                 )
 
                 const postgres = yield* startedCheckPostgres(worktree, fresh, run, [check])

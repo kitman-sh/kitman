@@ -1,7 +1,9 @@
 import { sha256Hex } from '@kitman/core'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import type * as Context from 'effect/Context'
+import * as Clock from 'effect/Clock'
 import * as Data from 'effect/Data'
+import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
@@ -52,8 +54,14 @@ export type Snapshot = SnapshotContent & {
   readonly directory: string
 }
 
-/** The base branch has nothing a snapshot may be made of, and will not until it changes. */
-export class SnapshotNotMade extends Data.TaggedError('SnapshotNotMade')<{ readonly reason: string }> {
+/** How long a build that something passing may have failed, such as a registry that was away, is not tried again. */
+export const snapshotRetryTime = Duration.hours(1)
+
+/** No snapshot came of the base branch: `isLasting` when none will until it changes. */
+export class SnapshotNotMade extends Data.TaggedError('SnapshotNotMade')<{
+  readonly reason: string
+  readonly isLasting: boolean
+}> {
   override get message() {
     return this.reason
   }
@@ -109,10 +117,12 @@ export const snapshotBase = (base: {
   /** Where its setup and checks run, from the checkout's root. */
   readonly directories: readonly string[]
   readonly services: readonly { readonly kind: 'postgres'; readonly checks: readonly string[] }[]
+  /** The names its checks have Secrets by: `setup` may name one it did not before. */
+  readonly secrets: readonly string[]
 }) =>
   Effect.gen(function* () {
     const path = yield* Path.Path
-    const { clone, revision, setup, services } = base
+    const { clone, revision, setup, services, secrets } = base
 
     /** What git names the content of those of `files` that the commit has. */
     const named = (files: readonly string[]) =>
@@ -133,7 +143,8 @@ export const snapshotBase = (base: {
           [...read].toSorted().flatMap(at => [...miseConfigFiles, ...versionFiles].map(file => path.join(at, file)))
         )
       ),
-      services: digestOf(services.map(({ kind, checks }) => ({ kind, checks, image: CheckPostgresImage })))
+      services: digestOf(services.map(({ kind, checks }) => ({ kind, checks, image: CheckPostgresImage }))),
+      secrets: digestOf(secrets.toSorted())
     }
   })
 
@@ -188,6 +199,7 @@ export const snapshotKey = (made: {
       base.lockfiles,
       base.versions,
       base.services,
+      base.secrets,
       yield* engine.version,
       cpus()[0]?.model ?? ''
     ])
@@ -210,8 +222,8 @@ export const makeEnvironmentSnapshots = ({ directory }: { readonly directory: st
     const services = yield* Effect.context<HostServices>()
     const runners: (work: Context.Context<never>) => typeof services = () => services
     const building = new Set<string>()
-    /** What each owner's last build was of, when it would come to nothing again. */
-    const futile = new Map<string, string>()
+    /** What each owner's last build was of, when it came to nothing, and until when another is not tried. */
+    const futile = new Map<string, { readonly of: string; readonly until: number }>()
 
     const directoryOf = ({ workspaceId, repoBindingId }: SnapshotOwner) =>
       path.join(directory, workspaceId, repoBindingId)
@@ -251,7 +263,8 @@ export const makeEnvironmentSnapshots = ({ directory }: { readonly directory: st
         ),
       /**
        * Deletes what `owner` has and has `build` save another to the file it is given, in the background. Does nothing
-       * while one is being built for `owner`, or once a build of the same came to nothing.
+       * while one is being built for `owner`, or once a build of the same came to nothing: for good when that lasts, and
+       * for `snapshotRetryTime` otherwise.
        */
       build: (
         owner: SnapshotOwner,
@@ -259,14 +272,16 @@ export const makeEnvironmentSnapshots = ({ directory }: { readonly directory: st
         revision: string,
         build: (file: string) => Effect.Effect<SnapshotContent, Error, HostServices>
       ) =>
-        Effect.suspend(() => {
+        Effect.gen(function* () {
           const at = directoryOf(owner)
           const of = `${key} ${revision}`
+          const failed = futile.get(at)
+          const now = yield* Clock.currentTimeMillis
 
-          if (building.has(at) || futile.get(at) === of) return Effect.void
+          if (building.has(at) || (failed?.of === of && now < failed.until)) return
           building.add(at)
 
-          return Effect.gen(function* () {
+          yield* Effect.gen(function* () {
             yield* fs.makeDirectory(at, { recursive: true, mode: 0o700 })
 
             for (const name of yield* entriesOf(at)) yield* remove(path.join(at, name))
@@ -280,11 +295,19 @@ export const makeEnvironmentSnapshots = ({ directory }: { readonly directory: st
 
             yield* Effect.logInfo('environment_snapshot_built', { ...owner, revision })
           }).pipe(
-            Effect.catch(error => {
-              if (error instanceof SnapshotNotMade) futile.set(at, of)
+            Effect.catch(error =>
+              Effect.gen(function* () {
+                if (error instanceof SnapshotNotMade)
+                  futile.set(at, {
+                    of,
+                    until: error.isLasting
+                      ? Number.POSITIVE_INFINITY
+                      : (yield* Clock.currentTimeMillis) + Duration.toMillis(snapshotRetryTime)
+                  })
 
-              return Effect.logWarning('environment_snapshot_not_built', { ...owner, reason: error.message })
-            }),
+                yield* Effect.logWarning('environment_snapshot_not_built', { ...owner, reason: error.message })
+              })
+            ),
             Effect.catchDefect(defect => Effect.logError('environment_snapshot_not_built', defect)),
             Effect.ensuring(Effect.sync(() => building.delete(at))),
             // Nothing of the work it is built beside, which may end first.
