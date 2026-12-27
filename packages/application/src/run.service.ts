@@ -5,6 +5,7 @@ import { redactCredentials } from '@kitman/core/redaction'
 import { currentDate } from '@kitman/core/time'
 import {
   createId,
+  type LiveEventPayload,
   LiveEventTypes,
   type Run,
   type Question,
@@ -760,7 +761,7 @@ export const RunServiceLive = Layer.effect(
               runId: row.runId,
               stepAttemptId: row.id,
               stepKey: row.stepKey
-            },
+            } satisfies LiveEventPayload,
             createdAt
           })
 

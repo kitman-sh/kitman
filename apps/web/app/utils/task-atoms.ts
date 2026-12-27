@@ -16,7 +16,8 @@ import * as Effect from 'effect/Effect'
 import type * as Exit from 'effect/Exit'
 import * as Reactivity from 'effect/reactivity/Reactivity'
 import { missionsKey } from './missions'
-import { kitmanRuntime, withApi } from './kitman-atoms'
+import { innerFamily } from './inner-family'
+import { kitmanRuntime, taggedWith, withApi } from './kitman-atoms'
 import { labelsChange } from './labels'
 import { scopeKey } from './live-invalidation'
 import { applyBoardMove, withLaterCards, type BoardChange, type BoardMove } from './task-board'
@@ -87,13 +88,13 @@ export function readPages<P extends Page<unknown>, E, R>(
 
 /** How many pages of a Team's list are loaded; its atom reads them all again together. */
 export const teamTasksPagesAtom = Atom.family((_teamId: string) =>
-  Atom.family((_request: TeamTasksRequest) => Atom.make(1))
+  innerFamily((_request: TeamTasksRequest) => Atom.make(1))
 )
 
 /** A Team's Tasks for a tab or query, showing pending row changes until they land. */
 export const teamTasksAtom = Atom.family((workspaceId: string) =>
-  Atom.family((teamId: string) =>
-    Atom.family((request: TeamTasksRequest) =>
+  innerFamily((teamId: string) =>
+    innerFamily((request: TeamTasksRequest) =>
       Atom.optimistic(
         kitmanRuntime
           .atom(get =>
@@ -106,7 +107,7 @@ export const teamTasksAtom = Atom.family((workspaceId: string) =>
               )
             )
           )
-          .pipe(Atom.withReactivity([taskKeys.teamTasks(teamId), taskKeys.workspace(workspaceId)]))
+          .pipe(taggedWith([taskKeys.teamTasks(teamId), taskKeys.workspace(workspaceId)]))
       )
     )
   )
@@ -114,13 +115,13 @@ export const teamTasksAtom = Atom.family((workspaceId: string) =>
 
 /** How many pages of each board column, by state, are loaded; one not named has its first. */
 export const teamBoardPagesAtom = Atom.family((_teamId: string) =>
-  Atom.family((_request: TeamTasksRequest) => Atom.make<ReadonlyMap<string, number>>(new Map()))
+  innerFamily((_request: TeamTasksRequest) => Atom.make<ReadonlyMap<string, number>>(new Map()))
 )
 
 /** A Team's board for a tab or query, with each column's loaded pages, showing pending moves until they land. */
 export const teamBoardAtom = Atom.family((workspaceId: string) =>
-  Atom.family((teamId: string) =>
-    Atom.family((request: TeamTasksRequest) =>
+  innerFamily((teamId: string) =>
+    innerFamily((request: TeamTasksRequest) =>
       Atom.optimistic(
         kitmanRuntime
           .atom(get =>
@@ -156,7 +157,7 @@ export const teamBoardAtom = Atom.family((workspaceId: string) =>
               return withLaterCards(board, new Map(later))
             })
           )
-          .pipe(Atom.withReactivity([taskKeys.teamTasks(teamId), taskKeys.workspace(workspaceId)]))
+          .pipe(taggedWith([taskKeys.teamTasks(teamId), taskKeys.workspace(workspaceId)]))
       )
     )
   )
@@ -164,28 +165,21 @@ export const teamBoardAtom = Atom.family((workspaceId: string) =>
 
 /** A Task by its id or any key it has had, tagged with its id once read, showing pending changes until they land. */
 export const taskAtom = Atom.family((workspaceId: string) =>
-  Atom.family((ref: string) =>
+  innerFamily((ref: string) =>
     Atom.optimistic(
       kitmanRuntime
-        .atom(get =>
-          Effect.gen(function* () {
-            const task = yield* withApi(api => api.getTeamTask(workspaceId, ref))
-
-            if (task.id !== ref)
-              get.addFinalizer(
-                (yield* Reactivity.Reactivity).registerUnsafe([taskKeys.task(task.id)], () => get.refreshSelf())
-              )
-
-            return task
-          })
+        .atom(withApi(api => api.getTeamTask(workspaceId, ref)))
+        .pipe(
+          taggedWith([taskKeys.task(ref), taskKeys.workspace(workspaceId)], (task: TeamTask) => [
+            taskKeys.task(task.id)
+          ])
         )
-        .pipe(Atom.withReactivity([taskKeys.task(ref), taskKeys.workspace(workspaceId)]))
     )
   )
 )
 
 export const taskTimelineAtom = Atom.family((workspaceId: string) =>
-  Atom.family((taskId: string) =>
+  innerFamily((taskId: string) =>
     kitmanRuntime
       .atom(
         withApi(api =>
@@ -195,7 +189,7 @@ export const taskTimelineAtom = Atom.family((workspaceId: string) =>
           })
         )
       )
-      .pipe(Atom.withReactivity([taskKeys.timeline(taskId), taskKeys.task(taskId), taskKeys.workspace(workspaceId)]))
+      .pipe(taggedWith([taskKeys.timeline(taskId), taskKeys.task(taskId), taskKeys.workspace(workspaceId)]))
   )
 )
 
@@ -215,13 +209,13 @@ const myTasksRequest = {
 
 /** How many pages of one of the person's My tasks lists are loaded. */
 export const myTasksPagesAtom = Atom.family((_workspaceId: string) =>
-  Atom.family((_relation: MyTasksRelation) => Atom.make(1))
+  innerFamily((_relation: MyTasksRelation) => Atom.make(1))
 )
 
 /** One of the person's My tasks lists, showing pending row changes until they land. */
 export const myTasksAtom = Atom.family((workspaceId: string) =>
-  Atom.family((userId: string) =>
-    Atom.family((relation: MyTasksRelation) =>
+  innerFamily((userId: string) =>
+    innerFamily((relation: MyTasksRelation) =>
       Atom.optimistic(
         kitmanRuntime
           .atom(get =>
@@ -230,7 +224,7 @@ export const myTasksAtom = Atom.family((workspaceId: string) =>
             )
           )
           .pipe(
-            Atom.withReactivity([
+            taggedWith([
               relation === 'subscribed' ? taskKeys.anyTask(workspaceId) : taskKeys.mine(userId),
               taskKeys.workspace(workspaceId)
             ])
@@ -354,7 +348,7 @@ export type TaskChangeOutcome = Exit.Exit<TeamTask, KitmanClientError> | undefin
 
 /** Shows the change on `taskAtom(workspaceId)(ref)` at once and drops it if it fails. */
 export const changeTaskAtom = Atom.family((workspaceId: string) =>
-  Atom.family((ref: string) =>
+  innerFamily((ref: string) =>
     Atom.optimisticFn(taskAtom(workspaceId)(ref), {
       reducer: (current, update: TaskUpdate) => AsyncResult.map(current, task => applyTaskChange(task, update.change)),
       fn: kitmanRuntime.fn((update: TaskUpdate) =>
@@ -388,8 +382,8 @@ export const changeInList = <P extends TaskPage>(
   })
 
 export const changeTeamTasksAtom = Atom.family((workspaceId: string) =>
-  Atom.family((teamId: string) =>
-    Atom.family((request: TeamTasksRequest) => changeInList(teamTasksAtom(workspaceId)(teamId)(request)))
+  innerFamily((teamId: string) =>
+    innerFamily((request: TeamTasksRequest) => changeInList(teamTasksAtom(workspaceId)(teamId)(request)))
   )
 )
 
@@ -408,8 +402,8 @@ const sendBoardChange = (api: KitmanEffectClient, { task, state, reorder }: Boar
 
 /** Shows a card's move on the board at once and drops it if the API refuses it; the board is then read again. */
 export const moveOnBoardAtom = Atom.family((workspaceId: string) =>
-  Atom.family((teamId: string) =>
-    Atom.family((request: TeamTasksRequest) =>
+  innerFamily((teamId: string) =>
+    innerFamily((request: TeamTasksRequest) =>
       Atom.optimisticFn(teamBoardAtom(workspaceId)(teamId)(request), {
         reducer: (current, update: BoardUpdate) =>
           AsyncResult.map(current, board => applyBoardMove(board, update.move)),
@@ -422,8 +416,8 @@ export const moveOnBoardAtom = Atom.family((workspaceId: string) =>
 )
 
 export const changeMyTasksAtom = Atom.family((workspaceId: string) =>
-  Atom.family((userId: string) =>
-    Atom.family((relation: MyTasksRelation) => changeInList(myTasksAtom(workspaceId)(userId)(relation)))
+  innerFamily((userId: string) =>
+    innerFamily((relation: MyTasksRelation) => changeInList(myTasksAtom(workspaceId)(userId)(relation)))
   )
 )
 
@@ -478,10 +472,10 @@ export const repositoriesAtom = Atom.family((workspaceId: string) =>
 
 /** A Task's Runs, newest first; the Runs panel reads them again when the live channel reports a change to one. */
 export const taskRunsAtom = Atom.family((workspaceId: string) =>
-  Atom.family((taskId: string) =>
+  innerFamily((taskId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.listTaskRuns(workspaceId, taskId)))
-      .pipe(Atom.withReactivity([taskKeys.runs(taskId), taskKeys.workspace(workspaceId)]))
+      .pipe(taggedWith([taskKeys.runs(taskId), taskKeys.workspace(workspaceId)]))
   )
 )
 
@@ -503,25 +497,25 @@ export const runTitlesAtom = Atom.family((runIds: string) => {
         )
       ).pipe(Effect.map(read => new Map(read.flat())))
     )
-    .pipe(Atom.withReactivity(ids.map(runId => `run:${runId}`)))
+    .pipe(taggedWith(ids.map(runId => `run:${runId}`)))
 })
 
 /** The latest Run of each listed Task, by the Tasks' ids joined with commas; no Tasks need no request. */
 export const latestTaskRunsAtom = Atom.family((workspaceId: string) =>
-  Atom.family((taskIds: string) =>
+  innerFamily((taskIds: string) =>
     kitmanRuntime
       .atom(
         taskIds === ''
           ? Effect.succeed({ items: [] })
           : withApi(api => api.listLatestTaskRuns(workspaceId, taskIds.split(',')))
       )
-      .pipe(Atom.withReactivity([taskKeys.latestRuns(workspaceId), taskKeys.workspace(workspaceId)]))
+      .pipe(taggedWith([taskKeys.latestRuns(workspaceId), taskKeys.workspace(workspaceId)]))
   )
 )
 
 /** The Loops a Run for a Task in `teamId`, or in none when it is empty, can start. */
 export const taskLoopsAtom = Atom.family((workspaceId: string) =>
-  Atom.family((teamId: string) =>
+  innerFamily((teamId: string) =>
     kitmanRuntime.atom(withApi(api => api.listProgramLoops(workspaceId, teamId === '' ? {} : { teamId })))
   )
 )

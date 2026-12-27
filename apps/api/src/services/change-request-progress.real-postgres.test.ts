@@ -46,7 +46,7 @@ import { HostResolver } from './forge-http'
 import { CredentialEncryptionService } from './credential-encryption.service'
 import { AppConfig } from '../infra/config'
 import { LiveEventFanoutNoop } from './live-event-fanout.service'
-import { LiveEventServiceLive } from './live-event.service'
+import { LiveEventService, LiveEventServiceLive } from './live-event.service'
 import { WorkspaceAccessService } from './workspace-access.service'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
@@ -150,14 +150,14 @@ const githubFetch: typeof globalThis.fetch = Object.assign(
 )
 
 const runtime = ManagedRuntime.make(
-  Layer.mergeAll(services, database, tasks).pipe(
+  Layer.mergeAll(services, database, tasks, liveEvents).pipe(
     Layer.provideMerge(Layer.succeed(FetchHttpClient.Fetch, githubFetch)),
     // The forges' hosts resolve to a public address, never through a DNS the test may not have.
     Layer.provideMerge(Layer.succeed(HostResolver, () => Effect.succeed(['93.184.215.14'])))
   )
 )
 
-type Services = Layer.Success<typeof services> | Layer.Success<typeof database> | Layer.Success<typeof tasks>
+type Services = Layer.Success<typeof services | typeof database | typeof tasks | typeof liveEvents>
 
 const run = <A, E>(effect: Effect.Effect<A, E, Services>) => Effect.promise(() => runtime.runPromise(effect))
 
@@ -1181,6 +1181,48 @@ contract('ChangeRequest observations move their Task on Postgres', () => {
         { to: 'In Review', cause: cause('change_request_opened') },
         { to: 'Done', cause: cause('merged') }
       ])
+    })
+  )
+
+  it.effect('tells open pages of what a webhook or a review changes of a ChangeRequest', () =>
+    Effect.gen(function* () {
+      const { workspaceId, ada, task } = yield* workspace('Live')
+      const branch = `bob/${task.key.toLowerCase()}-live`
+      const actor: ActorContext = { actorType: 'human', actorId: ada, userId: ada }
+      const { currentWebHeadCursor, replayWeb } = yield* run(LiveEventService)
+
+      if (currentWebHeadCursor === undefined || replayWeb === undefined) throw new Error('No browser can follow along')
+      const afterCursor = yield* run(currentWebHeadCursor)
+
+      yield* deliver(workspaceId, pullRequest({ number: 61, branch }))
+      yield* deliver(workspaceId, pullRequest({ number: 61, branch, reviewed: true }), 'pull_request_review')
+      const [changeRequest] = yield* changeRequestOf(workspaceId, 61)
+
+      if (changeRequest === undefined) throw new Error('No ChangeRequest was attached')
+
+      yield* run(
+        Effect.flatMap(ChangeRequestService, service =>
+          service.recordReview(actor, changeRequest.id, { outcome: 'commented', summary: 'Reviewed.' })
+        )
+      )
+      yield* deliver(workspaceId, pullRequest({ number: 61, branch, merged: true }))
+
+      const page = yield* run(
+        replayWeb(actor, { scope: { kind: 'workspace', workspaceId }, afterCursor, limit: 1_000 })
+      )
+
+      const ofChangeRequest = page.events.filter(event => event.type.includes('.change_request.'))
+
+      expect(page).not.toHaveProperty('readAgain')
+      expect(ofChangeRequest.map(event => event.type)).toEqual([
+        LiveEventTypes.ChangeRequestOpened,
+        LiveEventTypes.ChangeRequestUpdated,
+        LiveEventTypes.ChangeRequestReviewRecorded,
+        LiveEventTypes.ChangeRequestMerged
+      ])
+
+      for (const { data } of ofChangeRequest)
+        expect(data).toMatchObject({ kind: 'change_request', changeRequestId: changeRequest.id })
     })
   )
 

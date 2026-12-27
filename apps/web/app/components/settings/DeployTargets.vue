@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { injectRegistry, useAtomValue } from '@effect/atom-vue'
+import { useAtomValue } from '@effect/atom-vue'
 import type { DeployTargetState, RepoBinding } from '@kitman/core'
 import { DeployTargetName } from '@kitman/core/deploy'
 import { guard } from '@kitman/core/schema'
@@ -18,8 +18,6 @@ const props = defineProps<{
   readonly canChange: boolean
 }>()
 
-const registry = injectRegistry()
-
 const repoBindingId = ref('')
 
 watch(
@@ -30,13 +28,15 @@ watch(
   { immediate: true }
 )
 
-const deployTargets = useAtomValue(() => deployTargetsAtom(props.workspaceId)(repoBindingId.value))
+const targetsAtom = () => deployTargetsAtom(props.workspaceId)(repoBindingId.value)
+
+const deployTargets = useAtomValue(targetsAtom)
 
 const view = computed(() => readView(deployTargets.value))
 
 const read = computed(() => readValue(view.value))
 
-const reload = () => registry.refresh(deployTargetsAtom(props.workspaceId)(repoBindingId.value))
+const reload = useReadInTurn(targetsAtom)
 
 const draft = ref('')
 
@@ -110,13 +110,15 @@ const removeRunner = (state: DeployTargetState, runnerId: string) =>
     runnerIds(state).filter(id => id !== runnerId)
   )
 
+const reloadRunners = useReadInTurn(runnersOfWorkspace)
+
 useRunScopeLive({
   workspaceId: computed(() => props.workspaceId),
   teamId: computed(() => undefined),
   changed: isRunnerReport,
   refresh: () => {
     reload()
-    registry.refresh(runnersOfWorkspace())
+    reloadRunners()
   }
 })
 

@@ -16,7 +16,7 @@ const declaredBy = (profile: RepositoryProfile): DeclaredProfile => ({
   })),
   commands: Object.keys(profile.commands ?? {}),
   constraints: profileConstraints(profile),
-  network: profileNetwork(profile),
+  network: profileNetwork(profile).hosts,
   postgresChecks: postgresChecks(profile)
 })
 

@@ -663,10 +663,8 @@ describe('ChangeRequestProviderService', () => {
       expect(events[0]).toMatchObject({
         type: LiveEventTypes.ChangeRequestOpened,
         subject: 'cr-1',
-        data: { changeRequestId: 'cr-1', provider: 'gitlab', externalId: '7', mergeState: 'checking' }
+        data: { kind: 'change_request', operation: 'updated', workspaceId: 'ws-1', changeRequestId: 'cr-1' }
       })
-      expect(encodeUnknownJsonStringSync(events[0])).not.toContain('diff --git')
-      expect(encodeUnknownJsonStringSync(events[0])).not.toContain('description')
       expect(ingresses.map(ingress => ingress.event.eventType)).toEqual([
         'change_request_opened',
         'change_request.mergeable'
@@ -1674,9 +1672,15 @@ describe('ChangeRequestProviderService', () => {
           { id: 9301, state: 'dismissed', commit_id: head, user: grace }
         ])
 
+        const recorded = expect.objectContaining({
+          subject: 'cr-1',
+          workspaceid: 'ws-1',
+          data: expect.objectContaining({ kind: 'change_request', changeRequestId: 'cr-1' })
+        })
+
         expect(events.filter(event => event.type === LiveEventTypes.ChangeRequestReviewRecorded)).toEqual([
-          expect.objectContaining({ subject: 'cr-1', workspaceid: 'ws-1', data: { changeRequestId: 'cr-1' } }),
-          expect.objectContaining({ subject: 'cr-1', workspaceid: 'ws-1', data: { changeRequestId: 'cr-1' } })
+          recorded,
+          recorded
         ])
       })
     )

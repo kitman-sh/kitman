@@ -1,0 +1,538 @@
+import * as BunServices from '@effect/platform-bun/BunServices'
+import { describe, expect, it } from '@effect/vitest'
+import type { VerificationWorkUnit } from '@kitman/core'
+import { Compression } from '@kitman/core/compression'
+import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
+import * as FileSystem from 'effect/FileSystem'
+import { agentStepExecutor } from './agent-step-executor'
+import { engineRunningHere } from './check-engine.test-support'
+import { CheckEnvironmentLost } from './check-environment'
+import { makeCheckEnvironments } from './check-environments'
+import { checkedOrigin, checkedWork, declaringCommands, syncWork } from './checked-origin.test-support'
+import {
+  type EngineValue,
+  EnvironmentFileTooLarge,
+  EnvironmentImage,
+  type EnvironmentKind,
+  GiB
+} from './environment/engine'
+import { engineFiles } from './environment/engine-files'
+import { afterMergeRunner, type EnvironmentSandbox, verificationExecutor } from './verification-executor'
+
+const image = EnvironmentImage.make(`registry.test/environment@sha256:${'0'.repeat(64)}`)
+
+const inVm = (engine: EngineValue): EnvironmentSandbox => ({
+  backend: 'vm',
+  apiUrl: 'https://kitman.test',
+  engine,
+  files: engineFiles('/nowhere', 'runner-1'),
+  runnerId: 'runner-1',
+  image,
+  environments: makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' }),
+  otherwise: undefined
+})
+
+const privateHost = { host: '10.0.0.4:5432', private: true } as const
+
+/** `engine`, noting what each Environment it makes is for, and the private hosts it may reach. */
+const noting = (engine: EngineValue) => {
+  const kinds: EnvironmentKind[] = []
+  const privateHosts: (readonly string[] | undefined)[] = []
+
+  const noted: EngineValue = {
+    ...engine,
+    create: spec =>
+      Effect.andThen(
+        Effect.sync(() => {
+          kinds.push(spec.work.kind)
+          privateHosts.push(spec.network?.privateHosts)
+        }),
+        engine.create(spec)
+      )
+  }
+
+  return { engine: noted, kinds, privateHosts }
+}
+
+const verifying = Effect.fnUntraced(function* (engine: EngineValue | undefined, work: VerificationWorkUnit) {
+  const fs = yield* FileSystem.FileSystem
+  const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-running-' })
+
+  return yield* verificationExecutor({
+    rootDir,
+    known: () => Effect.die('it has no checks'),
+    ...(engine === undefined ? undefined : { sandbox: inVm(engine) }),
+    runsDeployScripts: true
+  })(work)
+})
+
+const where = 'printf "%s" "${KITMAN_CHECK_SANDBOX:-host}"'
+
+/** Changes, adds and deletes a file. */
+const changesFiles = 'echo 2 >app/VERSION; echo added >added.txt; rm feature.txt'
+
+const threeChanged = ['A\tadded.txt', 'M\tapp/VERSION', 'D\tfeature.txt']
+
+/** `engine`, whose commands' patches are `patch` instead. */
+const patching = (engine: EngineValue, patch: string): EngineValue => ({
+  ...engine,
+  readFile: (environment, path, limit) =>
+    path.endsWith('/patch')
+      ? Effect.succeed(new TextEncoder().encode(patch))
+      : engine.readFile(environment, path, limit)
+})
+
+const addingFile = (path: string) =>
+  `diff --git a/${path} b/${path}\nnew file mode 100644\n--- /dev/null\n+++ b/${path}\n@@ -0,0 +1 @@\n+planted\n`
+
+// The scripts are written for the GNU tools of an Environment, and read Linux's /proc.
+describe.skipIf(process.platform !== 'linux')('a command Step in an Environment', () => {
+  const commanding = Effect.fnUntraced(function* (command: string, branch: string | undefined = 'changed') {
+    const repository = yield* checkedOrigin({
+      main: declaringCommands({ change: command }, [privateHost]),
+      feature: {}
+    })
+
+    return {
+      repository,
+      work: {
+        ...checkedWork(repository, []),
+        command: { run: 'change', ...(branch === undefined ? undefined : { branch }) }
+      } satisfies VerificationWorkUnit
+    }
+  })
+
+  it.live('runs in one of its own at its revision, and has what it changed pushed', () =>
+    Effect.gen(function* () {
+      const here = yield* engineRunningHere()
+      const { engine, kinds, privateHosts } = noting(here.engine)
+      const { repository, work } = yield* commanding(`${changesFiles}; git rev-parse HEAD; ${where}`)
+      const outcome = yield* verifying(engine, work)
+
+      expect(outcome).toMatchObject({
+        status: 'completed',
+        evidence: {
+          head: { revision: repository.feature },
+          commanded: { status: 'exited', exitCode: 0, outputTail: `${repository.feature}\nvm` },
+          pushed: yield* repository.git('rev-parse', 'changed')
+        }
+      })
+      expect(yield* repository.changed('changed')).toEqual(threeChanged)
+      expect(yield* repository.git('rev-parse', 'changed^')).toBe(repository.feature)
+      expect(kinds).toEqual(['command'])
+      expect(privateHosts).toEqual([[privateHost.host]])
+      expect(yield* here.engine.list({})).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('pushes nothing when it fails, names no branch, or changes nothing', () =>
+    Effect.gen(function* () {
+      const here = yield* engineRunningHere()
+      const before = ['feature', 'main', 'other']
+
+      const failed = yield* commanding(`${changesFiles}; exit 3`)
+      expect((yield* verifying(here.engine, failed.work)).evidence).toMatchObject({ commanded: { exitCode: 3 } })
+      expect(yield* failed.repository.branches).toEqual(before)
+
+      const kept = yield* commanding(changesFiles)
+      const { command: _command, ...unbranched } = kept.work
+      expect(
+        (yield* verifying(here.engine, { ...unbranched, command: { run: 'change' } })).evidence?.pushed
+      ).toBeUndefined()
+      expect(yield* kept.repository.branches).toEqual(before)
+
+      const same = yield* commanding('touch app/VERSION; mkdir empty')
+      expect((yield* verifying(here.engine, same.work)).evidence?.pushed).toBeUndefined()
+      expect(yield* same.repository.branches).toEqual(before)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('brings back any file git can hold, whatever the command did to its repository, and none git ignores', () =>
+    Effect.gen(function* () {
+      const here = yield* engineRunningHere()
+
+      const { repository, work } = yield* commanding(
+        [
+          'printf "\\000\\377\\001" >binary',
+          'echo run >run.sh; chmod +x run.sh',
+          'ln -s /etc/passwd link',
+          'printf crlf\\\\r\\\\n >"with space é"',
+          'rm feature.txt; mkdir feature.txt; echo in >feature.txt/in',
+          'echo "*.log" >.gitignore; echo no >no.log',
+          'git init --quiet nested; echo no >nested/file',
+          'git init --quiet committed',
+          'git -C committed -c user.name=A -c user.email=a@example.test commit --quiet --allow-empty -m nested',
+          'git add run.sh; git -c user.name=A -c user.email=a@example.test commit --quiet -m own; rm -rf .git'
+        ].join('; ')
+      )
+
+      expect((yield* verifying(here.engine, work)).failureSummary).toBeUndefined()
+      expect((yield* repository.changed('changed')).toSorted()).toEqual(
+        [
+          'A\t.gitignore',
+          'A\tbinary',
+          'A\tfeature.txt/in',
+          'A\tlink',
+          'A\trun.sh',
+          'A\t"with space \\303\\251"',
+          'D\tfeature.txt'
+        ].toSorted()
+      )
+      expect(yield* repository.git('ls-tree', 'changed', 'run.sh', 'link')).toMatch(/^120000 .*\n100755 /u)
+      expect(yield* repository.git('cat-file', '-s', 'changed:binary')).toBe('3')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('changes submodules as it would outside an Environment', () =>
+    Effect.gen(function* () {
+      const here = yield* engineRunningHere()
+
+      const { repository, work } = yield* commanding(
+        [
+          'git rm --quiet removed',
+          'rmdir deleted',
+          'rmdir file; echo file >file',
+          'git rm --quiet directory; mkdir directory; echo in >directory/in',
+          'commit() { git -C "$1" -c user.name=A -c user.email=a@example.test commit --quiet --allow-empty -m on; }',
+          'git init --quiet checked-out; commit checked-out',
+          'git init --quiet added; commit added',
+          `git update-index --add --cacheinfo 160000,${'2'.repeat(40)},staged --cacheinfo 160000,${'2'.repeat(40)},added`
+        ].join('; ')
+      )
+
+      const submodules = ['kept', 'removed', 'deleted', 'file', 'directory', 'checked-out', 'staged']
+
+      for (const name of submodules) {
+        yield* repository.git('config', '--file', '.gitmodules', `submodule.${name}.path`, name)
+        yield* repository.git('config', '--file', '.gitmodules', `submodule.${name}.url`, `https://git.test/${name}`)
+        yield* repository.git('config', '--file', '.gitmodules', `submodule.${name}.ignore`, 'all')
+        yield* repository.git('update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},${name}`)
+      }
+
+      yield* repository.git('add', '.gitmodules')
+      yield* repository.git('commit', '--quiet', '-m', 'submodules')
+      const revision = yield* repository.git('rev-parse', 'HEAD')
+
+      for (const [branch, engine] of [
+        ['inside', here.engine],
+        ['outside', undefined]
+      ] as const) {
+        const outcome = yield* verifying(engine, { ...work, revision, command: { ...work.command, branch } })
+        expect(outcome.failureSummary).toBeUndefined()
+
+        expect(
+          (yield* repository.git('diff-tree', '-r', '--abbrev=4', '--ignore-submodules=none', revision, branch))
+            .split('\n')
+            .map(line => line.replace(/^:(\d+) (\d+) \S+ (\S+) \S/u, '$1 $2 $3'))
+            .filter(line => !line.endsWith('.gitmodules'))
+        ).toEqual([
+          '000000 160000 2222\tadded',
+          '160000 000000 0000\tdeleted',
+          '160000 000000 0000\tdirectory',
+          expect.stringMatching(/^000000 100644 \w+\tdirectory\/in$/u),
+          expect.stringMatching(/^160000 100644 \w+\tfile$/u),
+          '160000 000000 0000\tremoved',
+          '160000 160000 2222\tstaged'
+        ])
+      }
+
+      expect(yield* repository.git('rev-parse', 'inside^{tree}')).toBe(
+        yield* repository.git('rev-parse', 'outside^{tree}')
+      )
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('has the tools version files name before it runs', () =>
+    Effect.gen(function* () {
+      const here = yield* engineRunningHere()
+
+      const repository = yield* checkedOrigin({
+        main: declaringCommands({ change: 'true' }),
+        feature: { '.tool-versions': 'jq 1.8.2\n' }
+      })
+
+      yield* verifying(here.engine, { ...checkedWork(repository, []), command: { run: 'change' } })
+      expect(yield* here.installed).toBe('installed jq 1.8.2\n')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  const refusedPatches: readonly [string, string, RegExp][] = [
+    ['names a path above the checkout', addingFile('../outside.txt'), /does not apply: .*\.\.\/outside\.txt/su],
+    ['names a path in the repository itself', addingFile('.git/hooks/pre-push'), /does not apply: .*\.git\/hooks/su],
+    ['does not fit', addingFile('feature.txt'), /does not apply: .*feature\.txt/su]
+  ]
+
+  it.live.each(refusedPatches)('fails, naming the reason, when its patch %s', ([, patch, reason]) =>
+    Effect.gen(function* () {
+      const here = yield* engineRunningHere()
+      const { repository, work } = yield* commanding(changesFiles)
+
+      expect(yield* verifying(patching(here.engine, patch), work)).toMatchObject({
+        status: 'failed',
+        failureSummary: expect.stringMatching(reason)
+      })
+      expect(yield* repository.branches).toEqual(['feature', 'main', 'other'])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live(
+    'fails, naming its size, when its patch is over 100 MiB',
+    () =>
+      Effect.gen(function* () {
+        const here = yield* engineRunningHere()
+        const { repository, work } = yield* commanding('head -c 90000000 /dev/urandom >large')
+
+        expect(yield* verifying(here.engine, work)).toMatchObject({
+          status: 'failed',
+          failureSummary: expect.stringMatching(/its patch is 1\d\d MiB, and Kitman takes at most 100 MiB/u)
+        })
+        expect(yield* repository.branches).toEqual(['feature', 'main', 'other'])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    60_000
+  )
+
+  it.live('fails when its patch grew over 100 MiB after it was measured', () =>
+    Effect.gen(function* () {
+      const here = yield* engineRunningHere()
+      const { repository, work } = yield* commanding(changesFiles)
+
+      const growing: EngineValue = {
+        ...here.engine,
+        readFile: (environment, path, limit) =>
+          path.endsWith('/patch')
+            ? Effect.fail(new EnvironmentFileTooLarge({ path, limit }))
+            : here.engine.readFile(environment, path, limit)
+      }
+
+      expect(yield* verifying(growing, work)).toMatchObject({
+        status: 'failed',
+        failureSummary: expect.stringMatching(/its patch is over 100 MiB/u)
+      })
+      expect(yield* repository.branches).toEqual(['feature', 'main', 'other'])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('is lost, not failed, when its Environment ends under it, and leaves none when its Runner stops', () =>
+    Effect.gen(function* () {
+      const here = yield* engineRunningHere()
+      const { work } = yield* commanding('echo started; sleep 60')
+
+      const started = (count: number) =>
+        Effect.gen(function* () {
+          while (here.memory.ran.filter(({ command }) => command.includes('echo started; sleep 60')).length < count)
+            yield* Effect.sleep('20 millis')
+        })
+
+      const lost = yield* Effect.forkChild(Effect.flip(verifying(here.engine, work)))
+      yield* started(1)
+      yield* here.memory.kill('environment-1')
+      expect(yield* Fiber.join(lost)).toEqual(new CheckEnvironmentLost({ reason: 'Environment environment-1 is gone' }))
+
+      const stopped = yield* Effect.forkChild(verifying(here.engine, work))
+      yield* started(2)
+      yield* Fiber.interrupt(stopped)
+      expect(yield* here.engine.list({})).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('makes none for a deploy, one that names Secrets, or one the repository does not have', () =>
+    Effect.gen(function* () {
+      const here = yield* engineRunningHere()
+
+      const repository = yield* checkedOrigin({
+        main: declaringCommands({ deploy: `${where}; echo; echo kitman-deploy: deployed`, smoke: where }),
+        feature: {}
+      })
+
+      const work = checkedWork(repository, [])
+
+      const deployed = yield* verifying(here.engine, { ...work, deploy: { tag: 'v1.0.0', runsScript: true } })
+      const deploying = yield* verifying(here.engine, { ...work, command: { run: 'deploy' } })
+
+      const secret = yield* verifying(here.engine, {
+        ...work,
+        command: {
+          run: 'smoke',
+          secrets: ['API_TOKEN'],
+          secretValues: { API_TOKEN: 'value' },
+          secretDestinations: { API_TOKEN: { scope: 'team', hosts: ['api.example.test'], version: 'v1' } }
+        }
+      })
+
+      expect(deployed.evidence?.deployed).toMatchObject({ status: 'deployed' })
+      expect(deploying.evidence?.commanded).toMatchObject({ outputTail: expect.stringMatching(/^host\n/u) })
+      expect(secret.evidence?.commanded).toMatchObject({ outputTail: 'host' })
+      expect((yield* verifying(here.engine, { ...work, command: { run: 'missing' } })).evidence?.commanded).toEqual({
+        status: 'missing'
+      })
+      expect(here.memory.ran).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+describe.skipIf(process.platform !== 'linux')('a measure in an Environment', () => {
+  it.live('gives both revisions one, prepared and sampled in turn, and brings back only their metrics', () =>
+    Effect.gen(function* () {
+      const here = yield* engineRunningHere()
+      const { engine, kinds } = noting(here.engine)
+      const fs = yield* FileSystem.FileSystem
+      const log = `${yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-measured-' })}/sides`
+      const repository = yield* checkedOrigin({ main: {}, feature: {} })
+      const side = `if [ -f feature.txt ]; then echo head >>${log}; else echo base >>${log}; fi`
+
+      const outcome = yield* verifying(engine, {
+        ...checkedWork(repository, []),
+        measure: {
+          base: 'origin/main',
+          plan: {
+            prepare: `${side}; echo prepared >prepared`,
+            command: `${side}; cat prepared; echo '{"queries": 7}'`,
+            warmup: 1,
+            metrics: [{ name: 'wall_ms', direction: 'lower', role: 'primary' }]
+          },
+          samples: 1,
+          calibrate: true
+        }
+      })
+
+      const sample = { queries: 7, wall_ms: expect.any(Number), cpu_ms: expect.any(Number) }
+
+      expect(outcome.failureSummary).toBeUndefined()
+      expect(outcome.evidence).toMatchObject({
+        head: { revision: repository.feature, checks: [] },
+        measurement: { base: [sample], head: [sample], baseAgain: [sample] }
+      })
+      expect((yield* fs.readFileString(log)).trim().split('\n')).toEqual(
+        'base head base head base head base base'.split(' ')
+      )
+      expect(kinds).toEqual(['measure'])
+      expect(yield* here.engine.list({})).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+describe.skipIf(process.platform !== 'linux')("a base sync's after-merge in an Environment", () => {
+  /** Leaves a file git ignores, one it does not, and a tracked one changed. */
+  const leaves = 'echo built >built.log; echo left >left.txt; echo by setup >>secret.txt'
+
+  const syncing = Effect.fnUntraced(function* (
+    afterMerge: string,
+    changed: (engine: EngineValue) => EngineValue,
+    setup = leaves
+  ) {
+    const fs = yield* FileSystem.FileSystem
+    const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-syncing-' })
+    const here = yield* engineRunningHere()
+    const { engine, kinds, privateHosts } = noting(changed(here.engine))
+    const notes: string[] = []
+
+    const repository = yield* checkedOrigin({
+      main: { ...declaringCommands({ setup, 'after-merge': afterMerge }, [privateHost]), '.gitignore': '*.log\n' },
+      feature: {}
+    })
+
+    const synced = agentStepExecutor({
+      rootDir,
+      heartbeat: () => Effect.succeed({ settled: false, cancelRequested: false, outputSubmitted: true }),
+      runAgent: (_work, _worktree, session) =>
+        Effect.as(
+          Effect.sync(() => notes.push(...(session.notes ?? []))),
+          { status: 'finished' as const }
+        ),
+      runAfterMerge: afterMergeRunner(inVm(engine))
+    })(syncWork(repository)).pipe(Effect.provide(Compression.layer))
+
+    return { repository, synced, here, kinds, notes, privateHosts }
+  })
+
+  const asItIs = (engine: EngineValue) => engine
+
+  it.live('pushes what the command changed after the merge, without what setup left', () =>
+    Effect.gen(function* () {
+      const { repository, synced, here, kinds, notes, privateHosts } = yield* syncing(
+        `grep -q built built.log && grep -q left left.txt && test "$(cat secret.txt)" = "of another Run" || exit 9
+echo more >>left.txt; ${changesFiles}; true`,
+        asItIs
+      )
+
+      expect(yield* synced).toMatchObject({ status: 'completed', cleanSync: 'merged' })
+      expect(notes).toEqual([])
+      expect(yield* repository.changed('synced')).toEqual(threeChanged)
+      expect(yield* repository.git('rev-parse', 'synced^^2')).toBe(repository.other)
+      expect(kinds).toEqual(['after_merge'])
+      expect(privateHosts).toEqual([[privateHost.host]])
+      expect(yield* here.engine.list({})).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('brings nothing back from a command that fails, and gives the agent its output', () =>
+    Effect.gen(function* () {
+      const { repository, synced, notes } = yield* syncing(
+        `fails() { ${changesFiles}; echo no; exit 3; }; fails`,
+        asItIs
+      )
+
+      expect(yield* synced).toMatchObject({ status: 'completed' })
+      expect(notes.join('\n')).toMatch(/it exited with 3.*no/su)
+      expect(yield* repository.git('rev-parse', 'synced^2')).toBe(repository.other)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('does not run in a checkout its setup left locked, and tells the agent why', () =>
+    Effect.gen(function* () {
+      const { synced, notes } = yield* syncing('echo ran >ran.txt; exit 4', asItIs, 'touch .git/index.lock')
+
+      expect(yield* synced).toMatchObject({ status: 'completed' })
+      expect(notes.join('\n')).toMatch(/it could not run.*could not be put back.*index\.lock/su)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('fails the Step, starting no agent, when its change does not come back', () =>
+    Effect.gen(function* () {
+      const { repository, synced, notes } = yield* syncing(`changes() { ${changesFiles}; }; changes`, engine =>
+        patching(engine, addingFile('../outside.txt'))
+      )
+
+      expect(yield* synced).toMatchObject({
+        status: 'failed',
+        failureSummary: expect.stringMatching(/did not come back from its Environment: .*outside\.txt/su)
+      })
+      expect(notes).toEqual([])
+      expect(yield* repository.branches).not.toContain('synced')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('is lost, starting no agent, when no Environment starts', () =>
+    Effect.gen(function* () {
+      const { synced, notes } = yield* syncing('true', engine => ({
+        ...engine,
+        start: environment => Effect.andThen(engine.remove(environment), engine.start(environment))
+      }))
+
+      expect(yield* Effect.flip(synced)).toBeInstanceOf(CheckEnvironmentLost)
+      expect(notes).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+it.live('a Runner that starts deletes every kind of Environment it left of its own, and no other', () =>
+  Effect.gen(function* () {
+    const { engine } = yield* engineRunningHere()
+
+    const made = (runnerId: string, kind: 'check' | 'measure' | 'command' | 'after_merge' | 'agent') =>
+      engine.create({
+        runnerId,
+        work: { kind, runId: 'run-1', workUnitId: 'unit-1', repoBindingId: 'repo-1' },
+        image,
+        cpus: 1,
+        memory: GiB.make(1)
+      })
+
+    yield* Effect.forEach(['check', 'measure', 'command', 'after_merge'] as const, kind => made('runner-1', kind))
+    const others = [yield* made('runner-1', 'agent'), yield* made('runner-2', 'command')]
+    yield* makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' }).sweep(() => Effect.succeed([]))
+
+    expect((yield* engine.list({})).map(({ id }) => id).toSorted()).toEqual(others.map(({ id }) => id).toSorted())
+  }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+)

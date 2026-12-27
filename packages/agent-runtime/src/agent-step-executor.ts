@@ -65,6 +65,7 @@ import {
   type Git,
   type RepositoryGit
 } from './checkout-git'
+import { ChangeNotBroughtBack, type CheckEnvironmentLost } from './check-environment'
 import { preparing } from './checks-under-way'
 import { conflictMarker, conflictRegions, reformatsMergedLines } from './conflict-resolution'
 import { appliedMessage, authorOf, changeSpan, needsNothing } from './merged-change'
@@ -94,20 +95,22 @@ import { RepoMaterializationError, repositoryUrl } from './repo-materializer'
 import { controlFailureKind, type HarnessSpend, type ReplicaSignals } from './runner-replica'
 import { tempDirectoryScoped } from './temp-directory'
 import {
+  approvedNetwork,
   configProfile,
   profileAtBase,
   profileAtBaseWhere,
   profileAtHead,
   remoteBranch,
-  profileNetwork,
   profileSignsOff,
   readRepositoryProfile,
   repositoryCommand,
   setupCommand,
   withHosts,
+  type WithPrivateHosts,
   withProfilePolicies
 } from './repository-profile'
 import { conventionFiles, type SetupStep } from './repository-conventions'
+import type { AfterMergeUnrun } from './verification-executor'
 import { stepSandbox } from './sandbox-host'
 import { repositoryConfigFile } from '@kitman-sh/sdk/repository/evaluate'
 
@@ -1466,10 +1469,13 @@ const afterMergeAtTarget = (
     )
   )
 
+/** A Step's work with what the Run's Repository Profile adds to what it may reach. */
+export type HostedStepWork = AgentStepWorkUnit & WithPrivateHosts
+
 /** A Step as the Run's Repository Profile leaves it, or why it cannot start. */
 type StepProfile =
   | {
-      readonly work: AgentStepWorkUnit
+      readonly work: HostedStepWork
       readonly constraints?: ProfileConstraints | undefined
       readonly signOff?: boolean
     }
@@ -1499,10 +1505,8 @@ const profileOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit, repoBin
       return { work: withPlatform(work, constraints), constraints }
     }
 
-    const { read, at } = yield* profileAtBaseWhere(
-      { runId: work.runId, id: work.id, baseline: work.baseline, repoBinding },
-      checkouts
-    )
+    const source = { runId: work.runId, id: work.id, baseline: work.baseline, repoBinding }
+    const { read, at } = yield* profileAtBaseWhere(source, checkouts)
 
     const config = configProfile(read)
     const constraints = profileAtHead(read, at.branch)
@@ -1512,7 +1516,7 @@ const profileOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit, repoBin
       work:
         config === undefined
           ? placed
-          : withProfilePolicies(withHosts(placed, profileNetwork(config.profile)), config.profile),
+          : withProfilePolicies(withHosts(placed, yield* approvedNetwork(source, checkouts, read)), config.profile),
       constraints,
       signOff: config !== undefined && profileSignsOff(config.profile)
     }
@@ -1876,22 +1880,27 @@ export type AfterMergeRan = { readonly exitCode: number | undefined; readonly ou
  * with the target's `setup` command or, without one, the worktree's own devcontainer or lockfiles.
  */
 export type AfterMergeRun = (
-  work: AgentStepWorkUnit,
+  work: HostedStepWork,
   worktree: string,
   command: AfterMergeCommand,
   args: readonly string[],
   setup: SetupStep | undefined
-) => Effect.Effect<AfterMergeRan, Error, FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner>
+) => Effect.Effect<
+  AfterMergeRan,
+  AfterMergeUnrun | ChangeNotBroughtBack | CheckEnvironmentLost,
+  FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
+>
 
 /** The most of a failed `after-merge` command's output the agent is given. */
 const afterMergeOutputLimit = 4000
 
 /**
  * Runs the repository's `after-merge` command on a clean merge, leaving what it changed in the worktree for the push to
- * commit after the merge. A failure puts the worktree back and is the note the agent starts with.
+ * commit after the merge. A failure puts the worktree back and is the note the agent starts with, but for a change its
+ * Environment did not give back and an Environment that was lost.
  */
 const runAfterMerge = (
-  work: AgentStepWorkUnit,
+  work: HostedStepWork,
   worktree: string,
   targetCommit: string,
   command: AfterMergeCommand,
@@ -1903,7 +1912,9 @@ const runAfterMerge = (
       run === undefined
         ? { exitCode: undefined, output: 'This Runner cannot run it.', unstarted: true }
         : yield* run(work, worktree, command, [targetCommit], setup).pipe(
-            Effect.catch(error => Effect.succeed({ exitCode: undefined, output: error.message, unstarted: true }))
+            Effect.catchTag('AfterMergeUnrun', error =>
+              Effect.succeed({ exitCode: undefined, output: error.message, unstarted: true })
+            )
           )
 
     if (ran.exitCode === 0) return undefined
@@ -2221,8 +2232,14 @@ const stepAttempt =
               afterMerge.command,
               afterMerge.setup,
               input.runAfterMerge
-            )
+            ).pipe(Effect.catchTag('ChangeNotBroughtBack', Effect.succeed))
           : undefined
+
+      if (afterMergeFailed instanceof ChangeNotBroughtBack)
+        return {
+          status: 'failed',
+          failureSummary: redactCredentials(`${afterMergeCommandName}: ${afterMergeFailed.message}`)
+        } satisfies WorkUnitOutcome
 
       // A change that applied cleanly, or was there already, leaves no agent anything to do.
       if (appliedChange !== undefined && work.branch !== undefined) return yield* deliver(work.branch)
@@ -2504,12 +2521,16 @@ const stepAttempt =
             })
 
       const webSearchBlock = hosted.work.policies?.webSearch
+      const { privateHosts = [] } = hosted.work
 
       if (relay !== undefined)
         yield* relay.record([
           { kind: 'lifecycle', state: transcript === undefined ? 'started' : 'resumed' },
           ...(webSearchBlock !== undefined && hasNoWebSearch(adapter)
             ? [{ kind: 'no_web_search' as const, harness: adapter.id, level: webSearchBlock.level }]
+            : []),
+          ...(privateHosts.length > 0 && (backend === 'srt' || backend === 'docker')
+            ? [{ kind: 'private_hosts_ignored' as const, sandbox: backend, hosts: privateHosts }]
             : [])
         ])
 

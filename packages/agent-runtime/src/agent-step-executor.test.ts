@@ -1588,7 +1588,7 @@ describe('agentStepExecutor', () => {
               yield* fs.writeFileString(`${worktree}/MIGRATION.sql`, 'regenerated\n')
 
               return { exitCode: 0, output: 'rebased\n' }
-            })
+            }).pipe(Effect.orDie)
         })(mergeStep(origin, branchHead))
 
         if (synced.status !== 'completed' || synced.revision === undefined) return yield* Effect.die('not merged')
@@ -1713,7 +1713,10 @@ describe('agentStepExecutor', () => {
               fs.writeFileString(`${worktree}/HALF.sql`, 'half\n'),
               fs.writeFileString(`${worktree}/README.md`, 'half\n'),
               fs.remove(`${worktree}/TARGET.md`)
-            ]).pipe(Effect.as({ exitCode: 1, output: 'generating\nerror: column "name" created twice\n' }))
+            ]).pipe(
+              Effect.as({ exitCode: 1, output: 'generating\nerror: column "name" created twice\n' }),
+              Effect.orDie
+            )
         })(mergeStep(origin, branchHead))
 
         if (synced.status !== 'completed' || synced.revision === undefined) return yield* Effect.die('not merged')
@@ -1805,7 +1808,8 @@ describe('agentStepExecutor', () => {
           runAfterMerge: (_work, worktree, _command, args) =>
             runCommand('git', ['-C', worktree, 'update-ref', 'refs/remotes/origin/main', branchHead]).pipe(
               Effect.andThen(Effect.sync(() => given.push(args))),
-              Effect.as({ exitCode: 0, output: '' })
+              Effect.as({ exitCode: 0, output: '' }),
+              Effect.orDie
             )
         })(mergeStep(origin, branchHead))
 
@@ -7639,6 +7643,48 @@ describe("an agent Step's network from the base branch's Repository Profile", ()
 
       expect(started).toEqual([['team.example.test', 'registry.acme.test', 'mirror.acme.test:8443']])
     }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live.each(['srt', 'docker', 'host'] as const)(
+    'keeps private hosts from the plain ones, and says on the Run where %s ignores them',
+    sandbox =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const origin = yield* forge
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+        const started: (readonly string[] | undefined)[] = []
+        const said: AgentEvent[] = []
+
+        yield* committed(origin, 'main', {
+          'kitman.config.ts': repositoryConfig(
+            "{ network: ['registry.acme.test', { host: 'db.internal', private: true }] }"
+          )
+        })
+
+        yield* agentStepExecutor({
+          rootDir,
+          heartbeat: () => Effect.succeed(submitted),
+          sandbox,
+          transcripts: (_work, entries) =>
+            Effect.sync(
+              () =>
+                void said.push(
+                  ...entries.flatMap(({ event }) => (event.kind === 'private_hosts_ignored' ? [event] : []))
+                )
+            ),
+          runAgent: hosted =>
+            Effect.sync(() => {
+              started.push(hosted.hosts)
+
+              return { status: 'finished' as const }
+            })
+        })(work(origin, { baseline: 'origin/main' }))
+
+        expect(started).toEqual([['registry.acme.test']])
+        expect(said).toEqual(
+          sandbox === 'host' ? [] : [{ kind: 'private_hosts_ignored', sandbox, hosts: ['db.internal'] }]
+        )
+      }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live(

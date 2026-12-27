@@ -33,6 +33,7 @@ import type { KvmAccess } from '@kitman/agent-runtime/kvm-host'
 import { HerdrCore, HerdrCoreIncompatible, HerdrCoreMissing } from '@kitman/agent-runtime/herdr-core-connection'
 import { makeFakeHerdrCore } from '@kitman/agent-runtime/herdr-core-connection.test-support'
 import { CliError } from './errors'
+import { RunnerEgressProblem } from './runner-egress'
 import { OpenRunnerEngine } from './runner-engine'
 import { OpenHerdrCore } from './runner-startup'
 import { ServiceManager } from './init'
@@ -2789,6 +2790,7 @@ describe('CLI commands', () => {
       /** Whether access disappears once a VM stopped. */
       readonly losesAccess?: boolean
       readonly engine?: boolean | 'unreadable' | 'broken'
+      readonly egress?: 'down'
       readonly backend?: 'herdr'
       readonly env?: Readonly<Record<string, string>>
     }) =>
@@ -2842,6 +2844,13 @@ describe('CLI commands', () => {
           ),
           Effect.provideService(ServiceManager, fakeServiceManager('linux').manager),
           Effect.provideService(RunnerKvmDevice, Effect.succeed({ open: Effect.sync(() => access) })),
+          Effect.provideService(RunnerEgressProblem, () =>
+            Effect.succeed(
+              options.egress === 'down'
+                ? { code: 'egress_down', message: 'Egress does not run.', fix: 'Restart it.' }
+                : undefined
+            )
+          ),
           Effect.provideService(OpenRunnerEngine, runnerId => {
             asked.push(runnerId)
 
@@ -2916,6 +2925,17 @@ describe('CLI commands', () => {
               { id: 'runner-1', vms: 'ready' }
             ]
           })
+        })
+      )
+    )
+
+    it.live('prints egress_down and its fix, rather than blame KVM', () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const printed = yield* doctor({ json: false, engine: 'broken', egress: 'down' })
+
+          expect(printed).toContain('runner-1): egress_down: Egress does not run.\n  fix: Restart it.')
+          expect(printed).not.toContain('no_kvm')
         })
       )
     )

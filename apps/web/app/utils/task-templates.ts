@@ -1,16 +1,17 @@
 import { Atom } from '@effect/atom-vue'
 import type { TaskTemplateCreate, TaskTemplateUpdate } from '@kitman-sh/sdk/effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
-import { kitmanRuntime, withApi } from './kitman-atoms'
+import { innerFamily } from './inner-family'
+import { kitmanRuntime, taggedWith, withApi } from './kitman-atoms'
 
 const templatesKey = (workspaceId: string) => `workspace:${workspaceId}:task-templates`
 
 /** With a Team, the templates New Task offers in it; with '', all of the Workspace's. */
 export const taskTemplatesAtom = Atom.family((workspaceId: string) =>
-  Atom.family((teamId: string) =>
+  innerFamily((teamId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.listTaskTemplates(workspaceId, teamId === '' ? {} : { teamId })))
-      .pipe(Atom.withReactivity([templatesKey(workspaceId)]))
+      .pipe(taggedWith([templatesKey(workspaceId)]))
   )
 )
 

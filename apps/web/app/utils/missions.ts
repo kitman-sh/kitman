@@ -13,7 +13,8 @@ import type {
 } from '@kitman-sh/sdk/effect'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import * as Reactivity from 'effect/reactivity/Reactivity'
-import { kitmanRuntime, withApi } from './kitman-atoms'
+import { innerFamily } from './inner-family'
+import { kitmanRuntime, taggedWith, withApi } from './kitman-atoms'
 import { releasesKey } from './releases'
 import { taskKeys } from './task-atoms'
 
@@ -195,15 +196,15 @@ const reactive = (workspaceId: string) => [
 ]
 
 export const missionsAtom = Atom.family((workspaceId: string) =>
-  kitmanRuntime.atom(withApi(api => api.listMissions(workspaceId))).pipe(Atom.withReactivity(reactive(workspaceId)))
+  kitmanRuntime.atom(withApi(api => api.listMissions(workspaceId))).pipe(taggedWith(reactive(workspaceId)))
 )
 
 /** Run changes carry no keys, so the page reads it again on `isMissionReleaseRunChange` too. */
 export const missionAtom = Atom.family((workspaceId: string) =>
-  Atom.family((projectId: string) =>
+  innerFamily((projectId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.getMission(workspaceId, projectId)))
-      .pipe(Atom.withReactivity([...reactive(workspaceId), releasesKey(workspaceId), taskKeys.latestRuns(workspaceId)]))
+      .pipe(taggedWith([...reactive(workspaceId), releasesKey(workspaceId), taskKeys.latestRuns(workspaceId)]))
   )
 )
 
@@ -224,35 +225,35 @@ export const isMissionReleaseRunChange = (
 }
 
 export const missionProgressAtom = Atom.family((workspaceId: string) =>
-  Atom.family((projectId: string) =>
+  innerFamily((projectId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.getMissionProgress(workspaceId, projectId)))
-      .pipe(Atom.withReactivity(reactive(workspaceId)))
+      .pipe(taggedWith(reactive(workspaceId)))
   )
 )
 
 export const missionTasksAtom = Atom.family((workspaceId: string) =>
-  Atom.family((projectId: string) =>
+  innerFamily((projectId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.listMissionTasks(workspaceId, projectId)))
-      .pipe(Atom.withReactivity(reactive(workspaceId)))
+      .pipe(taggedWith(reactive(workspaceId)))
   )
 )
 
 export const missionUpdatesAtom = Atom.family((workspaceId: string) =>
-  Atom.family((projectId: string) =>
+  innerFamily((projectId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.listMissionUpdates(workspaceId, projectId)))
-      .pipe(Atom.withReactivity([missionsKey(workspaceId)]))
+      .pipe(taggedWith([missionsKey(workspaceId)]))
   )
 )
 
 /** The drafts on the Mission waiting for the viewer. */
 export const missionDraftsAtom = Atom.family((workspaceId: string) =>
-  Atom.family((projectId: string) =>
+  innerFamily((projectId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.listMissionDrafts(workspaceId, projectId)))
-      .pipe(Atom.withReactivity([missionsKey(workspaceId)]))
+      .pipe(taggedWith([missionsKey(workspaceId)]))
   )
 )
 
@@ -262,11 +263,11 @@ const autoPostKey = (workspaceId: string, projectId: string) => `workspace:${wor
 
 /** Whether the Mission's PM posts its Updates without approval, and who allowed it. */
 export const missionAutoPostAtom = Atom.family((workspaceId: string) =>
-  Atom.family((projectId: string) =>
+  innerFamily((projectId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.getMissionAutoPost(workspaceId, projectId)))
       // A lead change lapses the grant, so a Mission edit reads it again.
-      .pipe(Atom.withReactivity([autoPostKey(workspaceId, projectId), missionsKey(workspaceId)]))
+      .pipe(taggedWith([autoPostKey(workspaceId, projectId), missionsKey(workspaceId)]))
   )
 )
 

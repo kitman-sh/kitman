@@ -79,8 +79,10 @@ const fixture = Effect.gen(function* () {
   yield* fs.symlink(path.join(root, 'node_modules'), path.join(repo, 'node_modules'))
 
   yield* write({
-    '.gitignore': 'node_modules\n',
-    'vitest.config.js': "export default { test: { projects: ['core', 'web'] } }\n",
+    '.gitignore': 'node_modules\n.vitest-cache\n',
+    // Its own module cache: the one in the shared node_modules is cleared by any other Vitest that starts meanwhile.
+    'vitest.config.js':
+      "export default { test: { projects: ['core', 'web'], fsModuleCachePath: `${import.meta.dirname}/.vitest-cache` } }\n",
     'core/package.json': '{ "name": "core", "type": "module" }',
     'web/package.json': '{ "name": "web", "type": "module" }',
     'core/a.ts': 'export const value = 1\n',

@@ -1,7 +1,7 @@
 import { Atom } from '@effect/atom-vue'
 import type { Label, LabelCreate, LabelUpdate } from '@kitman-sh/sdk/effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
-import { kitmanRuntime, withApi } from './kitman-atoms'
+import { kitmanRuntime, taggedWith, withApi } from './kitman-atoms'
 import { taskKeys } from './task-atoms'
 
 type Labelled = Pick<Label, 'id'>
@@ -27,7 +27,7 @@ const labelsKey = (workspaceId: string) => `workspace:${workspaceId}:labels`
 export const labelsAtom = Atom.family((workspaceId: string) =>
   kitmanRuntime
     .atom(withApi(api => api.listLabels(workspaceId)))
-    .pipe(Atom.withReactivity([labelsKey(workspaceId), taskKeys.workspace(workspaceId)]))
+    .pipe(taggedWith([labelsKey(workspaceId), taskKeys.workspace(workspaceId)]))
 )
 
 export const createLabelAtom = kitmanRuntime.fn(
