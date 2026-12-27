@@ -15,8 +15,8 @@ import { makeCheckEnvironments } from './check-environments'
 import { dockerCheckPostgres } from './check-postgres'
 import { CheckPostgresImage } from './check-postgres-container'
 import { CheckStalled, makeCheckHistory } from './check-stall'
-import { checkedOrigin, checkedWork } from './checked-origin.test-support'
-import { EngineUnavailable, EnvironmentImage, type EngineValue } from './environment/engine'
+import { checkedOrigin, checkedWork, declaringCommands } from './checked-origin.test-support'
+import { EngineUnavailable, EnvironmentImage, type EngineValue, type EnvironmentNetwork } from './environment/engine'
 import { runCommand } from './command'
 import { engineFiles } from './environment/engine-files'
 import { resolvesKit, unlinkAlways, unlinkedWorkspace, unlinkOnce } from './unlinked-workspace.test-support'
@@ -164,6 +164,81 @@ describe.skipIf(process.platform !== 'linux')("a Verification's checks in an Env
       expect(here.removed).toHaveLength(1)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
+
+  describe('of a repository with private hosts', () => {
+    const listing = (...hosts: readonly string[]) => ({
+      'kitman.config.ts': `import { defineRepository } from '@kitman-sh/sdk/repository'
+
+export default defineRepository({ network: ${encodeUnknownJsonStringSync(['plain.example.test', ...hosts.map(host => ({ host, private: true }))])} })
+`
+    })
+
+    /** What the Environment of a Verification at `baseline` may reach. */
+    const networkOf = Effect.fnUntraced(function* (
+      files: Parameters<typeof checkedOrigin>[0],
+      overrides: Partial<VerificationWorkUnit> = {}
+    ) {
+      const here = yield* engineRunningHere()
+      const networks: EnvironmentNetwork[] = []
+
+      const engine: EngineValue = {
+        ...here.engine,
+        create: spec => {
+          if (spec.network !== undefined) networks.push(spec.network)
+
+          return here.engine.create(spec)
+        }
+      }
+
+      yield* verifying(
+        { sandbox: inVm(engine), resolveChecks: ({ checks }) => Effect.succeed({ checks }) },
+        { ...checkedWork(yield* checkedOrigin(files), [sandboxed]), ...overrides }
+      )
+
+      return networks
+    })
+
+    it.live('may reach those, beside its plain hosts', () =>
+      Effect.gen(function* () {
+        const blocked = [{ host: 'db.internal', level: 'team' }] as const
+        const main = listing('DB.internal', '10.0.0.4:5432')
+
+        expect(yield* networkOf({ main, feature: {} }, { blockedHosts: blocked })).toEqual([
+          {
+            allowed: expect.arrayContaining(['plain.example.test']),
+            privateHosts: ['db.internal', '10.0.0.4:5432'],
+            blocked
+          }
+        ])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live('may reach only those the default branch lists too, whatever base the Run was given', () =>
+      Effect.gen(function* () {
+        const feature = listing('10.0.0.4:5432', '10.0.0.5:5432')
+
+        expect(
+          yield* networkOf({ main: listing('10.0.0.4:5432', '10.0.0.6:5432'), feature }, { baseline: 'origin/feature' })
+        ).toMatchObject([{ privateHosts: ['10.0.0.4:5432'] }])
+
+        const [unlisted] = yield* networkOf({ main: {}, feature }, { baseline: 'origin/feature' })
+
+        expect(unlisted?.allowed).toContain('plain.example.test')
+        expect(unlisted).not.toHaveProperty('privateHosts')
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live('leave them to no other repository, nor to a change that lists them itself', () =>
+      Effect.gen(function* () {
+        for (const files of [none, { main: {}, feature: listing('10.0.0.4:5432') }]) {
+          const [network] = yield* networkOf(files)
+
+          expect(network?.allowed).toContain('github.com')
+          expect(network).not.toHaveProperty('privateHosts')
+        }
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+  })
 
   it.live('have a clean repository with the commits they need and nothing of another Run', () =>
     Effect.gen(function* () {
@@ -940,6 +1015,27 @@ export default defineRepository({
 
         expect(names().slice(0, 4)).toEqual(['@setup', 'gated', '@setup', 'gated'])
         expect(names()).toHaveLength(6)
+        expect(here.removed).toEqual(['environment-1', 'environment-2'])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live('start over when their repository no longer lists a private host', () =>
+      Effect.gen(function* () {
+        const repository = yield* checkedOrigin({
+          main: declaringCommands({}, [{ host: '10.0.0.4:5432', private: true }]),
+          feature: {}
+        })
+
+        const { here, gated: check, open, stoppedDuring, again } = yield* underWay
+        const options: Partial<Executor> = { resolveChecks: ({ checks }) => Effect.succeed({ checks }) }
+        const verification = checkedWork(repository, [check])
+        yield* stoppedDuring('gated', verification, options)
+        yield* repository.git('checkout', '--quiet', 'main')
+        yield* repository.git('rm', '--quiet', 'kitman.config.ts')
+        yield* repository.git('commit', '--quiet', '-m', 'unlisted')
+        yield* open
+        yield* again(verification, options)
+
         expect(here.removed).toEqual(['environment-1', 'environment-2'])
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )

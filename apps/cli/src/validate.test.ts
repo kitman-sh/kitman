@@ -80,6 +80,22 @@ describe('kitman validate', () => {
     )
   )
 
+  it.live('prints each private host as one, with the config it comes from', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        yield* files(root, {
+          'kitman.config.ts': repositoryConfig("{ network: ['github.com', { host: '10.0.0.4:5432', private: true }] }")
+        })
+        yield* validate([root])
+
+        const output = yield* logged
+
+        expect(output).toContain('github.com  from kitman.config.ts')
+        expect(output).toContain('10.0.0.4:5432 (private)  from kitman.config.ts')
+      })
+    )
+  )
+
   it.live('prints the resolved value with --json', () =>
     cliTest(root =>
       Effect.gen(function* () {

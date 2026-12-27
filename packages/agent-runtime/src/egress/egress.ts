@@ -12,11 +12,11 @@ import { serveControl } from './control'
 import { type NameReading, nameIn } from './destination'
 import type { EgressFiles } from './egress-files'
 import { engineAnswer, type EnginePrelude, readPrelude } from './engine-prelude'
-import { blockedReason, type EnvironmentPolicy, policyReason, type VmId } from './policy'
+import { blockedReason, type EnvironmentPolicy, listedAsPrivate, policyReason, type VmId } from './policy'
 import { openPolicies, type Policies } from './policy-files'
 import { type Refusal, refusalLine, type RefusalReason } from './refusal'
 import { endWith, readUntil, relay } from './sockets'
-import { addressesOf, connectedToFirst, type Lookup, machineLookup } from './upstream'
+import { addressesOf, type Connect, connectedTo, connectedToFirst, type Lookup, machineLookup } from './upstream'
 
 export class EgressNotStarted extends Data.TaggedError('EgressNotStarted')<{ readonly reason: string }> {
   override get message() {
@@ -32,6 +32,8 @@ export type EgressOptions = {
   readonly report?: (refusal: Refusal) => Effect.Effect<void>
   /** How it looks a name up, if not as this machine does; a test seam. */
   readonly lookup?: Lookup
+  /** How it connects to an address it decided on; a test seam. */
+  readonly connect?: Connect
   /** The address guard's options and this machine's interfaces; test seams. */
   readonly addressGuard?: Parameters<typeof environmentAddressGuard>[0]
   readonly interfaces?: Parameters<typeof environmentAddressGuard>[1]
@@ -45,6 +47,9 @@ const preludeWithin = '5 seconds'
 /** Less than the 15 seconds smolvm waits for an answer. */
 const connectWithin = '12 seconds'
 
+/** A connection to a listed address may never name a host: its program may wait for the server to speak first. */
+const nameToListedWithin = '1 second'
+
 class ConnectionRefused extends Data.TaggedError('EgressConnectionRefused')<{
   readonly reason: RefusalReason
   readonly host?: string
@@ -54,10 +59,15 @@ const decider = (options: EgressOptions, policies: Policies, token: Uint8Array) 
   const {
     report = refusal => Console.log(refusalLine(refusal)),
     lookup = machineLookup,
+    connect = connectedTo,
     nameWithin = '10 seconds'
   } = options
 
-  const permitted = environmentAddressGuard(options.addressGuard, options.interfaces)
+  const guard = environmentAddressGuard(options.addressGuard, options.interfaces)
+
+  /** Why `policy` refuses `host` at an `address` it has, or undefined if it lets it through. */
+  const addressReason = (policy: EnvironmentPolicy, host: string, address: string, port: number) =>
+    guard(address, port, listedAsPrivate(policy, host, port)) ? blockedReason(policy, address, port) : 'private_address'
 
   /** Fails once the policy of `vm`, as it is or as it becomes, refuses `host` or the `address` connected to. */
   const refusedByPolicy = (vm: VmId, host: string, port: number, address?: string) => {
@@ -65,7 +75,7 @@ const decider = (options: EgressOptions, policies: Policies, token: Uint8Array) 
       policy === undefined
         ? 'unknown_vm'
         : (policyReason(policy, host, port) ??
-          (address === undefined ? undefined : blockedReason(policy, address, port)))
+          (address === undefined ? undefined : addressReason(policy, host, address, port)))
 
     return Effect.flatMap(policies.awaiting(vm, reasonIn), reason =>
       Effect.fail(new ConnectionRefused({ host, reason }))
@@ -79,16 +89,13 @@ const decider = (options: EgressOptions, policies: Policies, token: Uint8Array) 
       const found = yield* addressesOf(host, lookup).pipe(Effect.orElseSucceed(() => []))
 
       if (found.length === 0) return yield* refuse('not_found')
-      const reachable = found.filter(address => permitted(address, port))
+      const judged = found.map(address => ({ address, reason: addressReason(policy, host, address, port) }))
+      const reachable = judged.flatMap(({ address, reason }) => (reason === undefined ? [address] : []))
 
-      if (reachable.length === 0) return yield* refuse('private_address')
-      const unblocked = reachable.filter(address => blockedReason(policy, address, port) === undefined)
-      const [first] = reachable
+      if (reachable.length === 0)
+        return yield* refuse(judged.find(({ reason }) => reason !== 'private_address')?.reason ?? 'private_address')
 
-      if (unblocked.length === 0 && first !== undefined)
-        return yield* refuse(blockedReason(policy, first, port) ?? 'not_allowed')
-
-      return yield* connectedToFirst(unblocked, port).pipe(Effect.catch(() => refuse('unreachable')))
+      return yield* connectedToFirst(reachable, port, connect).pipe(Effect.catch(() => refuse('unreachable')))
     }).pipe(
       Effect.timeoutOrElse({
         duration: connectWithin,
@@ -97,7 +104,7 @@ const decider = (options: EgressOptions, policies: Policies, token: Uint8Array) 
     )
 
   /** Decides on one connection of a VM, and carries it until it ends. */
-  const serve = (socket: Socket, { vm, port, firstBytes, ...shown }: EnginePrelude) =>
+  const serve = (socket: Socket, { vm, address, port, firstBytes, ...shown }: EnginePrelude) =>
     Effect.gen(function* () {
       let redirected = false
 
@@ -107,20 +114,24 @@ const decider = (options: EgressOptions, policies: Policies, token: Uint8Array) 
       })
 
       /** smolvm gives at most what came in 100 ms, and passes the rest on only once it is redirected. */
-      const readOn = Effect.andThen(
-        redirect,
-        readUntil(socket, firstBytes, bytes => {
-          const name = nameIn(bytes)
+      const readOn = (within: Duration.Input) =>
+        Effect.suspend(() => {
+          let bytes = firstBytes
+          const nameless = Effect.sync(() => ({ found: 'none' as const, bytes }))
 
-          return name === 'more' ? undefined : name
+          return Effect.andThen(
+            redirect,
+            readUntil(socket, firstBytes, read => {
+              bytes = read
+              const name = nameIn(read)
+
+              return name === 'more' ? undefined : name
+            })
+          ).pipe(
+            Effect.timeoutOrElse({ duration: within, orElse: () => nameless }),
+            Effect.catchTag('StoppedSending', () => nameless)
+          )
         })
-      ).pipe(
-        Effect.timeoutOrElse({
-          duration: nameWithin,
-          orElse: () => Effect.fail(new ConnectionRefused({ reason: 'no_name' }))
-        }),
-        Effect.catchTag('StoppedSending', () => Effect.fail(new ConnectionRefused({ reason: 'no_name' })))
-      )
 
       yield* Effect.gen(function* () {
         const early: NameReading = nameIn(firstBytes)
@@ -129,18 +140,27 @@ const decider = (options: EgressOptions, policies: Policies, token: Uint8Array) 
 
         if (!timingSafeEqualBytes(shown.token, token)) return yield* refuse('wrong_token')
 
-        if (policies.get(vm) === undefined) return yield* refuse('unknown_vm')
-        const { found: name, bytes } = early === 'more' ? yield* readOn : { found: early, bytes: firstBytes }
+        const known = policies.get(vm)
 
-        if (name === 'none') return yield* new ConnectionRefused({ reason: 'no_name' })
-        const { host } = name
+        if (known === undefined) return yield* refuse('unknown_vm')
+        const within = listedAsPrivate(known, address, port) ? nameToListedWithin : nameWithin
+        const { found: name, bytes } = early === 'more' ? yield* readOn(within) : { found: early, bytes: firstBytes }
         const policy = policies.get(vm)
 
+        if (name === 'none' && (policy === undefined || !listedAsPrivate(policy, address, port)))
+          return yield* new ConnectionRefused({ reason: 'no_name' })
+
+        const host = name === 'none' ? address : name.host
+
         if (policy === undefined) return yield* new ConnectionRefused({ host, reason: 'unknown_vm' })
-        const upstream = yield* Effect.raceFirst(refusedByPolicy(vm, host, port), open(policy, host, port))
+
+        const { address: connectedAddress, socket: upstream } = yield* Effect.raceFirst(
+          refusedByPolicy(vm, host, port),
+          open(policy, host, port)
+        )
 
         yield* Effect.raceFirst(
-          refusedByPolicy(vm, host, port, upstream.remoteAddress),
+          refusedByPolicy(vm, host, port, connectedAddress),
           Effect.gen(function* () {
             yield* redirect
             upstream.write(bytes)
@@ -215,7 +235,7 @@ const privateDirectory = (directory: string) =>
 
 /**
  * Decides every connection out of the Environments whose Engine shows its token, until its scope closes: it connects
- * them itself to the names their policies list, and refuses all others.
+ * them itself to the hosts their policies list, and refuses all others.
  */
 export const startEgress = (options: EgressOptions) =>
   Effect.gen(function* () {
