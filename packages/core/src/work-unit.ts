@@ -922,7 +922,9 @@ export const CheckEvidence = Schema.Struct({
   /** The Run Files the check kept: its log and what it left in `KITMAN_RUN_FILES_DIR`. */
   fileIds: Schema.optionalKey(Schema.Array(Schema.String).check(Schema.isMaxLength(51))),
   /** What the JUnit reports the check left in `KITMAN_RUN_FILES_DIR` say; absent from older Runners. */
-  tests: Schema.optionalKey(CheckTests)
+  tests: Schema.optionalKey(CheckTests),
+  /** Evidence Kitman already held, with the tests it skipped run again; it is recorded over what Kitman held. */
+  rechecked: Schema.optionalKey(Schema.Boolean)
 })
 
 /** Checks run at one revision; `tree` is the revision's git tree id. Checks the tree already had are left out. */

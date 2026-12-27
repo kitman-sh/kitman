@@ -14,6 +14,7 @@ import {
   type ProfileChecks,
   missingDirectoryOutput,
   storableTestId,
+  testDigest,
   type TreeEvidence,
   type VerificationEvidence
 } from '@kitman/core'
@@ -4013,6 +4014,208 @@ contract('Evidence against Postgres', () => {
           })
         ])
       })
+    })
+  )
+
+  it.live('exposes skippedRerun on verify results and RunOperations.show, and records held skips run again', () =>
+    Effect.gen(function* () {
+      const { run: admitted, lease } = yield* run(orchestrate(loopSlug, { repoBindingId }))
+
+      yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.startVerification(lease, {
+            step: 'verify',
+            deferredName: 'verify/verify',
+            revision: 'head-rerun-skip',
+            checks: ['test']
+          })
+        )
+      )
+      yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
+
+      let claimed = yield* run(claimVerification)
+
+      while (claimed !== undefined && claimed.verification.runId !== admitted.id) {
+        const leftover = claimed
+        yield* run(Effect.flatMap(ProgramRunStore, store => store.releaseVerification(verificationLease(leftover))))
+        claimed = yield* run(claimVerification)
+      }
+
+      if (claimed === undefined) return yield* Effect.die('no verification claimed')
+      const verifying = verificationLease(claimed)
+
+      yield* resolvedFromProfile(verifying)
+
+      yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.completeVerification(verifying, {
+            status: 'completed',
+            evidence: {
+              head: evidence('head-rerun-skip', tree('head-rerun-skip'), [
+                {
+                  ...passed('test'),
+                  tests: {
+                    ...checkTests([
+                      '<testcase classname="s.test.ts" name="from-base"><skipped/></testcase><testcase classname="s.test.ts" name="new-skip"><skipped/></testcase><testcase classname="s.test.ts" name="passes"/>'
+                    ]),
+                    skippedRerun: {
+                      skippedTests: ['s.test.ts > from-base', 's.test.ts > new-skip'],
+                      failedTests: ['s.test.ts > failed-on-rerun']
+                    }
+                  }
+                }
+              ]),
+              baseline: evidence('main-rerun-skip', tree('main-rerun-skip'), [
+                {
+                  ...passed('test'),
+                  tests: checkTests([
+                    '<testcase classname="s.test.ts" name="from-base"/><testcase classname="s.test.ts" name="passes"/><testcase classname="s.test.ts" name="already-skipped"><skipped/></testcase>'
+                  ])
+                }
+              ])
+            }
+          })
+        )
+      )
+
+      const [resolved] = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .select()
+            .from(runJournalDeferreds)
+            .where(and(eq(runJournalDeferreds.runId, admitted.id), eq(runJournalDeferreds.name, 'verify/verify')))
+        )
+      )
+
+      const exit = yield* Effect.orDie(decodeJournalExit(resolved?.exitJson ?? null))
+
+      expect(Exit.isSuccess(exit) && exit.value).toMatchObject({
+        checks: expect.arrayContaining([
+          expect.objectContaining({
+            name: 'test',
+            skippedSinceBaseline: ['s.test.ts > from-base'],
+            newNotRun: ['s.test.ts > new-skip'],
+            skippedRerun: {
+              skippedTests: ['s.test.ts > from-base'],
+              failedTests: ['s.test.ts > failed-on-rerun']
+            }
+          })
+        ])
+      })
+
+      const shown = yield* run(Effect.flatMap(RunOperations, operations => operations.show(admitted.id)))
+
+      expect(shown.evidence.find(entry => entry.name === 'test')).toMatchObject({
+        skippedSinceBaseline: ['s.test.ts > from-base'],
+        skippedRerun: {
+          skippedTests: ['s.test.ts > from-base'],
+          failedTests: ['s.test.ts > failed-on-rerun']
+        }
+      })
+
+      const { run: nextRun, lease: nextLease } = yield* run(orchestrate(loopSlug, { repoBindingId }))
+
+      yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.startVerification(nextLease, {
+            step: 'verify',
+            deferredName: 'verify/verify',
+            revision: 'head-next',
+            checks: ['test']
+          })
+        )
+      )
+      yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(nextLease)))
+
+      let nextClaimed = yield* run(claimVerification)
+
+      while (nextClaimed !== undefined && nextClaimed.verification.runId !== nextRun.id) {
+        const leftover = nextClaimed
+        yield* run(Effect.flatMap(ProgramRunStore, store => store.releaseVerification(verificationLease(leftover))))
+        nextClaimed = yield* run(claimVerification)
+      }
+
+      if (nextClaimed === undefined) return yield* Effect.die('no verification claimed')
+      yield* resolvedFromProfile(verificationLease(nextClaimed))
+
+      const known = yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.knownEvidence(verificationLease(nextClaimed), [tree('head-rerun-skip'), tree('main-rerun-skip')])
+        )
+      )
+
+      const held = known.find(entry => entry.tree === tree('head-rerun-skip'))
+
+      expect(known.filter(entry => entry !== held)).toEqual([
+        {
+          tree: tree('main-rerun-skip'),
+          name: 'test',
+          command: 'bun run test',
+          skippedTests: ['s.test.ts > already-skipped'],
+          ranDigests: [testDigest('s.test.ts > from-base'), testDigest('s.test.ts > passes')].sort()
+        }
+      ])
+
+      // The head's comes whole, so its Runner can run the tests it skipped again and judge them with it.
+      expect(held).toEqual({
+        tree: tree('head-rerun-skip'),
+        name: 'test',
+        command: 'bun run test',
+        evidence: {
+          ...passed('test'),
+          tests: expect.objectContaining({
+            skippedTests: ['s.test.ts > from-base', 's.test.ts > new-skip'],
+            ranDigests: [testDigest('s.test.ts > passes')]
+          })
+        }
+      })
+
+      const rowAtHead = Effect.flatMap(KitmanDb, db =>
+        db
+          .select()
+          .from(verificationEvidence)
+          .where(
+            and(
+              eq(verificationEvidence.repoBindingId, repoBindingId),
+              eq(verificationEvidence.treeFingerprint, tree('head-rerun-skip'))
+            )
+          )
+      )
+
+      const [before] = yield* run(rowAtHead)
+
+      const rechecked = {
+        ...passed('test'),
+        rechecked: true,
+        tests: checkTests([
+          '<testcase classname="s.test.ts" name="from-base"/><testcase classname="s.test.ts" name="new-skip"><skipped/></testcase><testcase classname="s.test.ts" name="passes"/>'
+        ])
+      }
+
+      yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.completeVerification(verificationLease(nextClaimed), {
+            status: 'completed',
+            evidence: {
+              head: evidence('head-next', tree('head-rerun-skip'), [rechecked]),
+              baseline: evidence('main-rerun-skip', tree('main-rerun-skip'), [])
+            }
+          })
+        )
+      )
+
+      const after = yield* run(rowAtHead)
+
+      expect(after).toMatchObject([
+        { id: before?.id, createdAt: before?.createdAt, testsJson: { skippedTests: ['s.test.ts > new-skip'] } }
+      ])
+
+      const shownNext = yield* run(Effect.flatMap(RunOperations, operations => operations.show(nextRun.id)))
+      const shownTest = shownNext.evidence.find(entry => entry.name === 'test')
+
+      expect(shownTest).toMatchObject({ status: 'passed', newNotRun: ['s.test.ts > new-skip'] })
+      expect(shownTest).not.toHaveProperty('skippedSinceBaseline')
+      expect(shownTest).not.toHaveProperty('skippedRerun')
     })
   )
 
