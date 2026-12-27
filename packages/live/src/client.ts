@@ -136,6 +136,8 @@ export class KitmanLiveClient {
   private readonly legacySubscriptions = new Set<LegacyRecord>()
   private readonly webSubscriptions = new Set<WebRecord>()
   private readonly presenceSubscriptions = new Set<PresenceRecord>()
+  /** What closes each subscription that is attached for the first time, and so is not listed yet. */
+  private readonly attaching = new Set<() => Promise<void>>()
   private nextIntentId = 0
 
   constructor(private readonly options: KitmanLiveClientOptions) {}
@@ -163,6 +165,7 @@ export class KitmanLiveClient {
 
     try {
       const auth = this.options.refreshAuth === undefined ? this.options.auth : await this.options.refreshAuth()
+      signal.throwIfAborted()
       const connection: LiveConnection = { session: await this.options.root.authenticate(auth), over: false }
       signal.throwIfAborted()
       this.connection = connection
@@ -194,6 +197,8 @@ export class KitmanLiveClient {
     // A connect under way retries while the API is unreachable; closing the root ends it rather than wait forever.
     if (connecting !== undefined) this.options.root[Symbol.dispose]?.()
     await connecting?.catch(() => {})
+
+    for (const close of this.attaching) await close()
 
     for (const record of this.legacySubscriptions) await this.closeLegacy(record)
 
@@ -319,7 +324,7 @@ export class KitmanLiveClient {
         streamGeneration: 0
       }
 
-      await this.attachWeb(connection, record, webInput)
+      await this.attachFirst(this.attachWeb(connection, record, webInput), () => this.closeWeb(record))
       this.updateWebState()
 
       return {
@@ -358,7 +363,7 @@ export class KitmanLiveClient {
       maxBufferedEvents: this.options.maxBufferedEvents ?? 500
     }
 
-    await this.attachLegacy(connection, record, legacyInput)
+    await this.attachFirst(this.attachLegacy(connection, record, legacyInput), () => this.closeLegacy(record))
 
     return {
       get subscriptionId() {
@@ -408,7 +413,7 @@ export class KitmanLiveClient {
       closed: false
     }
 
-    await this.attachPresence(connection, record)
+    await this.attachFirst(this.attachPresence(connection, record), () => this.closePresence(record))
 
     return {
       get subscriptionId() {
@@ -441,6 +446,11 @@ export class KitmanLiveClient {
     return session
   }
 
+  private async attachFirst(attached: Promise<void>, close: () => Promise<void>) {
+    this.attaching.add(close)
+    await attached.finally(() => this.attaching.delete(close))
+  }
+
   // An attach either lists its subscription, in the same step as it finds the connection still up, or leaves nothing open.
   private async attachLegacy(connection: LiveConnection, record: LegacyRecord, input: LiveSubscribeInput) {
     const { session } = connection
@@ -456,6 +466,7 @@ export class KitmanLiveClient {
 
       record.remote = remote
       record.subscriptionId = remote.subscriptionId
+      assertWanted(connection, !record.closed)
       await deliverInOrder(record, remote.events, events => record.sink.deliverBatch(events))
       assertWanted(connection, !record.closed)
       this.legacySubscriptions.add(record)
@@ -629,6 +640,7 @@ export class KitmanLiveClient {
       record.remote = remote
       record.subscriptionId = remote.subscriptionId
       record.entries = remote.entries
+      assertWanted(connection, !record.closed)
 
       for (const entry of record.entries) await record.sink.deliverPresence({ type: 'upsert', entry })
       assertWanted(connection, !record.closed)

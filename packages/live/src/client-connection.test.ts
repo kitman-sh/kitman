@@ -205,7 +205,7 @@ function createApi(input: { readonly goesAway: boolean }) {
         release.set(subscriptionId, acknowledged)
 
         const frames: LiveFrame[] = log
-          .slice(positionOf(afterCursor))
+          .slice(afterCursor === undefined ? log.length : positionOf(afterCursor))
           .map(told => ({ kind: 'replay_event', subscriptionId, sequence: ++sequence, event: told }))
 
         const scannedThrough = `cursor-${log.length}`
@@ -236,7 +236,11 @@ function createApi(input: { readonly goesAway: boolean }) {
       onBroken,
       clearPresence: call,
       replay: () => Promise.reject(new Error('Not used here')),
-      ack: call,
+      ack: async ({ subscriptionId }) => {
+        await call()
+
+        if (subscriptionId !== undefined) assertOpen(subscriptionId)
+      },
       subscribe: async ({ scope, fromEventId }, sink) => ({
         ...(await subscribe(scope, told => sink.deliver(told))),
         events: log.slice(positionOf(fromEventId))
@@ -274,6 +278,27 @@ function createApi(input: { readonly goesAway: boolean }) {
   }
 }
 
+const clientOf = (kind: ClientKind, api: ReturnType<typeof createApi>) => {
+  // The longest replay fits just so, for what one connection leaves behind to be in the way of the next.
+  const maxBufferedEvents = 6
+
+  return createKitmanLiveClient(
+    kind === 'web'
+      ? {
+          auth: { token: 'token', clientKind: 'web' },
+          root: { authenticate: async () => (await api.authenticate()).web },
+          maxBufferedEvents
+        }
+      : {
+          auth: { token: 'token', clientKind: 'tui' },
+          root: { authenticate: async () => (await api.authenticate()).legacy },
+          maxBufferedEvents
+        }
+  )
+}
+
+const scopeOf = (taskId: TaskId): LiveScope => ({ kind: 'task', workspaceId: 'ws_1', teamId: 'team-1', taskId })
+
 /** Takes a client through a course, and tells what is wrong with what there is in the end. */
 const wrongAfter = (course: Course) =>
   Effect.promise(async () => {
@@ -285,31 +310,22 @@ const wrongAfter = (course: Course) =>
     let letGo: 'client' | TaskId | undefined
     let settled = false
 
-    // The longest replay fits just so, for what one connection leaves behind to be in the way of the next.
-    const maxBufferedEvents = 6
+    const client = clientOf(kind, api)
 
-    const client = createKitmanLiveClient(
-      kind === 'web'
-        ? {
-            auth: { token: 'token', clientKind: 'web' },
-            root: { authenticate: async () => (await api.authenticate()).web },
-            maxBufferedEvents
-          }
-        : {
-            auth: { token: 'token', clientKind: 'tui' },
-            root: { authenticate: async () => (await api.authenticate()).legacy },
-            maxBufferedEvents
-          }
-    )
-
-    const attach = (taskId: TaskId) => {
-      const scope: LiveScope = { kind: 'task', workspaceId: 'ws_1', teamId: 'team-1', taskId }
+    const attach = async (taskId: TaskId) => {
+      const scope = scopeOf(taskId)
+      let attached: { readonly subscriptionId: string } | undefined
 
       const see = async (ids: readonly string[]) => {
         await after(1_000)
 
         // As the terminal client does, whose delivery so fails with the connection. MCP does not.
-        if (kind === 'legacy' && taskId === 'a') await client.ack({ scope, eventId: ids.at(-1) ?? '' })
+        if (kind === 'legacy' && taskId === 'a')
+          await client.ack({
+            scope,
+            eventId: ids.at(-1) ?? '',
+            ...(attached === undefined ? undefined : { subscriptionId: attached.subscriptionId })
+          })
         received[taskId].push(...ids)
       }
 
@@ -323,7 +339,13 @@ const wrongAfter = (course: Course) =>
         deliverPresence: message => see(message.type === 'upsert' ? [message.entry.id] : [])
       }
 
-      return kind === 'presence' ? client.subscribePresence({ scope }, presenceSink) : client.subscribe({ scope }, sink)
+      const subscription = await (kind === 'presence'
+        ? client.subscribePresence({ scope }, presenceSink)
+        : client.subscribe(kind === 'web' ? { scope, afterCursor: 'cursor-0' } : { scope }, sink))
+
+      attached = subscription
+
+      return subscription
     }
 
     /** Tries again after a pause when it is refused, as every owner of a client does. */
@@ -509,6 +531,55 @@ describe('a live client and its connection', () => {
 
         expect(wrong).toEqual([])
       })
+  )
+
+  it.effect.each(clientKinds)(
+    'closes the subscription of a %s client that is let go of during its first attach, though a delivery never ends',
+    kind =>
+      Effect.gen(function* () {
+        const scope = scopeOf('a')
+        const never = () => new Promise<void>(() => {})
+
+        // While the API is asked, and while its answer is delivered.
+        for (const at of [1_500, 3_000]) {
+          vi.clearAllTimers()
+          const api = createApi({ goesAway: false })
+          const client = clientOf(kind, api)
+
+          const attached =
+            kind === 'presence'
+              ? client.subscribePresence({ scope }, { deliverPresence: never })
+              : client.subscribe({ scope }, { ...silent, deliverBatch: never })
+
+          attached.catch(() => undefined)
+          yield* Effect.promise(() => vi.advanceTimersByTimeAsync(at))
+          void client.disconnect()
+          yield* Effect.promise(() => vi.advanceTimersByTimeAsync(5_000))
+
+          expect(api.openFor('a')).toBe(0)
+        }
+      })
+  )
+
+  it.effect('opens no connection when it is let go of while its token is refreshed', () =>
+    Effect.gen(function* () {
+      vi.clearAllTimers()
+      const api = createApi({ goesAway: false })
+      const auth = { token: 'token', clientKind: 'tui' } as const
+
+      const client = createKitmanLiveClient({
+        auth,
+        refreshAuth: () => after(1_000).then(() => auth),
+        root: { authenticate: async () => (await api.authenticate()).legacy }
+      })
+
+      void client.connect().catch(() => undefined)
+      yield* Effect.promise(() => vi.advanceTimersByTimeAsync(500))
+      void client.disconnect()
+      yield* Effect.promise(() => vi.advanceTimersByTimeAsync(5_000))
+
+      expect(api.connections()).toBe(0)
+    })
   )
 
   it.effect('delivers an event after those before it, though they are still being delivered when it comes', () =>
