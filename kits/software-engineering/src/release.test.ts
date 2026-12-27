@@ -29,6 +29,7 @@ import * as Fiber from 'effect/Fiber'
 import * as Schema from 'effect/Schema'
 import { TestClock } from 'effect/testing'
 import { releaseShortfall } from '@kitman/core'
+import * as kit from '../kitman.config'
 import deployLoop from './deploy'
 import { loops } from './index'
 import land from './land'
@@ -447,6 +448,18 @@ describe('release', () => {
       expect(run.verifyLaunches.map(launch => launch.step)).toEqual(['gate/verify', 'gate/verify:2', 'gate/verify:3'])
       expect(stored).toEqual([])
       expect(released).toEqual([])
+    })
+
+    it("ends the same way when a fork's own gate fails with the Kit's ServicesNotStarted", async () => {
+      const fork = defineLoop({
+        ...kit.loops.release,
+        provide: kit.steps.gate.layer(() => Effect.fail(new kit.ServicesNotStarted({ reason, revision: 'abc123' })))
+      })
+
+      const run = await Effect.runPromise(releaseRun({ input: { revision: 'abc123' } }, fork))
+
+      expect(value(run.result)).toMatchObject({ status: 'services_not_started', reason, revision: 'abc123' })
+      expect(run.verifyLaunches).toEqual([])
     })
 
     it('tries the second run of a failed check again too, still only once when its services start', async () => {

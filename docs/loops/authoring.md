@@ -1599,7 +1599,7 @@ The Release Loop (`release`) releases a revision. It declares the `release` [rol
 
 | Step      | Does                                                                                 | Ends with                                                |
 | --------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------- |
-| `gate`    | Verifies the revision to release                                                     | `Gated`, or `GateFailed`                                 |
+| `gate`    | Verifies the revision to release                                                     | `Gated`, `GateFailed` or `ServicesNotStarted`            |
 | `cut`     | Reads the version and what it holds from the repository, with no agent               | `Cut`, `NothingToRelease`, `VersionTaken` or `NoVersion` |
 | `notes`   | The releaser writes the title and notes                                              | `Drafted`                                                |
 | `approve` | Asks the one Question; a full-auto Team answers Approve                              | `Approved`, `Edit`, or `Rejected`                        |
