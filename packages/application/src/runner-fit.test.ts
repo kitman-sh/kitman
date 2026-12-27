@@ -9,6 +9,7 @@ import {
   drainWaits,
   heldBackByHostPressure,
   servesRun,
+  takesNeed,
   unrunnable,
   verificationNeed,
   type OnlineRunner,
@@ -36,7 +37,8 @@ const personal = (owner: string, more: Partial<RunnerCapabilities> = {}): Online
   capabilities: capabilities(more),
   reach: personalReach,
   takesWork: true,
-  takesCompute: true
+  takesCompute: true,
+  takesNamedDeploys: true
 })
 
 const teamless = { teamId: null, requestedByUserId: 'ada', heldFor: null }
@@ -303,7 +305,8 @@ describe('why no online Runner can run a Work Unit', () => {
       capabilities: capabilities(),
       reach: { teams: 'every', teamless: 'any', ownRunsOnly: false },
       takesWork: true,
-      takesCompute: true
+      takesCompute: true,
+      takesNamedDeploys: true
     }
 
     const open = { kind: 'orchestration', openNetwork: true } as const
@@ -328,7 +331,8 @@ describe('why no online Runner can run a Work Unit', () => {
       }),
       reach: { teams: 'every', teamless: 'any', ownRunsOnly: false },
       takesWork: true,
-      takesCompute: true
+      takesCompute: true,
+      takesNamedDeploys: true
     }
 
     expect(unrunnable([shared], { ...teamless, teamId: 'team-1' }, { ...codexStep, harnesses: ['pi'] })?.why).toBe(
@@ -423,6 +427,33 @@ describe('which online Runners hold work back under host pressure', () => {
   test('draining under pressure it holds back every kind of work', () => {
     expect(heldBackByHostPressure([draining], work, step)).toEqual([draining])
     expect(heldBackByHostPressure([draining], work, { kind: 'orchestration', openNetwork: false })).toEqual([draining])
+  })
+
+  test('it holds back no deploy to a target that names it, which an update or a low disk still does', () => {
+    const memory = [{ code: 'memory_pressure', reading: '4% RAM free' }] as const
+
+    const deploy = {
+      kind: 'verification',
+      pool: 'compute',
+      named: { target: 'production', runners: [{ id: 'ada-laptop', name: 'ada-laptop', serves: true }] }
+    } as const
+
+    const pressured = {
+      ...personal('ada', { deployBesideSlots: true }),
+      hostPressure: memory,
+      takesWork: false,
+      takesCompute: false
+    }
+
+    expect(takesNeed(pressured, deploy)).toBe(true)
+    expect(takesNeed(pressured, check)).toBe(false)
+    expect(heldBackByHostPressure([pressured], work, deploy)).toEqual([])
+
+    const diskLow = { ...pressured, takesNamedDeploys: false, diskLow: true }
+
+    expect(takesNeed(diskLow, deploy)).toBe(false)
+    expect(heldBackByHostPressure([diskLow], work, deploy)).toEqual([])
+    expect(pausedForDiskLow([diskLow], work, deploy)).toEqual([diskLow])
   })
 
   test('none while another Runner that could run the work takes it, or for one that takes no work for another reason', () => {

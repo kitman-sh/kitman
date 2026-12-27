@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from '@effect/vitest'
-import type { ProjectPlatform, ResourceClass, ResourcePool } from '@kitman/core'
+import type { ProjectPlatform, ResourceClass, ResourcePool, RunnerCapabilities } from '@kitman/core'
 import { createId, journalSuccess, queueWords, type RunDisplayState } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { mergeTurnResource } from '@kitman/core/resource-claim'
@@ -854,7 +854,7 @@ const runsKitman = (space: Workspace, version: string) =>
   )
 
 /** Has the Workspace's Runner report `capabilities` on top of its own. */
-const reports = (space: Workspace, capabilities: { readonly measure?: boolean; readonly profile?: boolean }) =>
+const reports = (space: Workspace, capabilities: Partial<RunnerCapabilities>) =>
   Effect.flatMap(KitmanDb, db =>
     db
       .update(runners)
@@ -4485,6 +4485,52 @@ contract('Claiming the oldest Run first', () => {
           }
         ])
       })
+  )
+
+  it.live('names memory pressure for a waiting check and not for a deploy, which a low disk or an update holds', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+
+      yield* run(
+        reports(space, {
+          deploy: true,
+          deployBesideSlots: true,
+          deployFromRelease: true,
+          deploySecrets: true,
+          command: true,
+          profile: true
+        })
+      )
+      yield* run(namesRunners(space, { production: [`${space.id}-runner`] }))
+      const check = yield* run(verifying(space, hoursAgo(2), { resourceClass: 'compute' }))
+      const deploy = yield* run(deployingTo(space, 'production'))
+      const problem = { message: 'x', fix: 'x', startedAt: hoursAgo(1).toISOString() }
+      const memory = { ...problem, code: 'memory_pressure', reading: '4% RAM free' } as const
+
+      yield* updateReplica(space, { healthStatus: 'degraded', drainState: 'draining' })
+      yield* updateRunner(space, { problemsJson: [memory] })
+
+      expect((yield* run(queuedOf(check)))[0]?.hostPressure).toContain(
+        'its host is under memory pressure (4% RAM free)'
+      )
+      const [waiting] = yield* run(queuedOf(deploy))
+      expect(waiting).toBeDefined()
+      expect(waiting).not.toHaveProperty('unrunnable')
+      expect(waiting).not.toHaveProperty('hostPressure')
+
+      yield* updateRunner(space, { problemsJson: [memory, { ...problem, code: 'disk_low' }] })
+      const [heldByDisk] = yield* run(queuedOf(deploy))
+      expect(heldByDisk?.diskLow).toContain('its disk is low')
+      expect(heldByDisk).not.toHaveProperty('hostPressure')
+
+      yield* updateRunner(space, {
+        problemsJson: [memory],
+        updateDrainJson: { version: '0.176.1', since: '2026-12-26T22:50:00.000Z', until: '2026-12-26T23:20:00.000Z' }
+      })
+      const [heldByUpdate] = yield* run(queuedOf(deploy))
+      expect(heldByUpdate?.updating).toContain('is draining to update to kitman 0.176.1')
+      expect(heldByUpdate).not.toHaveProperty('hostPressure')
+    })
   )
 
   it.live('gives the slot of a Run that waits back, and queues it again for a slot once it has work', () =>

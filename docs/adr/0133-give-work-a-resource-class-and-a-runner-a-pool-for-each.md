@@ -16,7 +16,7 @@ A Runner had one `concurrency` for all its work and `verificationConcurrency` as
 - A Runner has two pools, set by `ioConcurrency` (`auto` is 12) and `computeConcurrency` (`auto` is sized by the machine's cores and memory). Neither limits the other. A claim names the pool of its slot, and each pool has its own claim turn.
 - `exclusive` work takes a compute slot. The process that claims it stops claiming `compute` work, waits for what is running to end, and then runs it alone. `io` work keeps running and is claimed as usual.
 - The systemd scope of `io` work has `CPUWeight=5`, and that of `compute` work 500. Checks in `srt` run in the Runner's own cgroup, at the default of 100. Containers get shares in the same proportion.
-- Host pressure acts on classes: memory pressure holds all claims, and CPU contention runs `compute` work one at a time.
+- Host pressure acts on classes: memory pressure holds all claims but the one for deploys to targets that name the Runner (KIT-1565), and CPU contention runs `compute` work one at a time.
 - The settings, the claim and the Work Units change shape, so the Runner's client protocol goes from 5 to 6. A Runner on 5 finishes the work it holds and is refused new work until it updates.
 - The migration turns a stored `concurrency` into `ioConcurrency`, raised to at least 8, and `verificationConcurrency` into `computeConcurrency`. A setting nobody stored stays unset, and so becomes `auto`.
 
