@@ -142,6 +142,26 @@ describe('StepAttempt MCP tools', () => {
     })
   )
 
+  it.effect('ask puts no split that also takes an answer in words', () =>
+    Effect.gen(function* () {
+      const { call, requests } = tools(() => Response.json(question('open')))
+
+      const result = yield* call('ask', {
+        ...splitAsk([{ title: 'Show it', promise: 'A person sees it.', criteria: ['It shows.'] }]),
+        freeText: true
+      })
+
+      expect(result.isError).toBe(true)
+      expect(result.content).toEqual([
+        {
+          type: 'text',
+          text: 'Question not asked. A Question with `split` takes no answer in words: leave out `freeText`.'
+        }
+      ])
+      expect(requests).toEqual([])
+    })
+  )
+
   const splitAsk = (split: JsonObject[], options: readonly string[] = ['Split', 'Build it whole']) => ({
     prompt: 'Split this Task?',
     options: [...options],

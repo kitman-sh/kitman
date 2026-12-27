@@ -23019,6 +23019,56 @@ contract('ProgramRunStore journal against Postgres', () => {
               })
           )
 
+          /** Has the Run's agent running a Step, from which it asks Questions and submits its Output. */
+          const askingStep = (runId: string, lease: ProgramLease) =>
+            Effect.gen(function* () {
+              const secret = `${id}-pm-own-step-secret`
+
+              yield* run(launchStep(lease, 'shape'))
+              yield* run(withStore(store => store.suspend(lease)))
+              const claimed = yield* run(claimStepOf(runId))
+
+              const step = {
+                attemptId: claimed.attempt.id,
+                credential: mintStepCredential(secret, {
+                  stepAttemptId: claimed.attempt.id,
+                  leaseId: claimed.unit.leaseId ?? '',
+                  fencingToken: claimed.unit.fencingToken ?? ''
+                }),
+                secret
+              }
+
+              return {
+                ask: run(
+                  RunService.use(
+                    service =>
+                      service.askFromStep?.({
+                        ...step,
+                        prompt: 'Which failures matter most?',
+                        options: ['The failing deploys', 'The flaky checks'],
+                        freeText: true,
+                        recommended: 'The failing deploys',
+                        recommendationReason: 'They hold back every release.'
+                      }) ?? Effect.die('askFromStep is not available')
+                  )
+                ),
+                read: (questionId: string) =>
+                  run(
+                    RunService.use(
+                      service =>
+                        service.stepQuestion?.({ ...step, questionId }) ?? Effect.die('stepQuestion is not available')
+                    )
+                  )
+              }
+            })
+
+          const interruptionsOf = (visionId: string) =>
+            run(
+              withStore(store => store.showPm({ workspaceId, subject: { kind: 'vision', id: visionId } })).pipe(
+                Effect.map(shown => shown.interruptions)
+              )
+            )
+
           it.live(
             'counts a Question a PM Run or its Child Run asks from its own Step as a PM interruption the person who answered it rates, but not one the PM answered for a work Run',
             () =>
@@ -23030,63 +23080,29 @@ contract('ProgramRunStore journal against Postgres', () => {
 
                 if (pmRunLease === undefined) return yield* Effect.die('the PM Run was not leased')
 
-                const secret = `${id}-pm-own-step-secret`
                 const words = 'Fix the failing deploys first, then the flaky checks.'
-
-                const interruptions = run(
-                  withStore(store =>
-                    store.showPm({ workspaceId, subject: { kind: 'vision', id: driven.visionId } })
-                  ).pipe(Effect.map(shown => shown.interruptions))
-                )
+                const interruptions = interruptionsOf(driven.visionId)
 
                 const answeredFromStep = (runId: string, lease: ProgramLease) =>
                   Effect.gen(function* () {
-                    yield* run(launchStep(lease, 'shape'))
-                    yield* run(withStore(store => store.suspend(lease)))
-                    const claimed = yield* run(claimStepOf(runId))
-
-                    const step = {
-                      attemptId: claimed.attempt.id,
-                      credential: mintStepCredential(secret, {
-                        stepAttemptId: claimed.attempt.id,
-                        leaseId: claimed.unit.leaseId ?? '',
-                        fencingToken: claimed.unit.fencingToken ?? ''
-                      }),
-                      secret
-                    }
-
-                    const asked = yield* run(
-                      RunService.use(
-                        service =>
-                          service.askFromStep?.({
-                            ...step,
-                            prompt: 'Which failures matter most?',
-                            recommended: 'The failing deploys',
-                            recommendationReason: 'They hold back every release.'
-                          }) ?? Effect.die('askFromStep is not available')
-                      )
-                    )
+                    const step = yield* askingStep(runId, lease)
+                    const asked = yield* step.ask
 
                     yield* run(
                       withStore(store =>
                         store.answerQuestion({
                           questionId: asked.id,
                           value: words,
-                          answeredByUserId: 'user-1',
+                          answeredByUserId: lead,
                           idempotencyKey: createId()
                         })
                       )
                     )
 
-                    const read = yield* run(
-                      RunService.use(
-                        service =>
-                          service.stepQuestion?.({ ...step, questionId: asked.id }) ??
-                          Effect.die('stepQuestion is not available')
-                      )
-                    )
-
-                    expect(read.answer).toMatchObject({ value: words, answeredByUserId: 'user-1' })
+                    expect((yield* step.read(asked.id)).answer).toMatchObject({ value: words, answeredByUserId: lead })
+                    expect((yield* noticesOf(runId)).filter(([, kind]) => kind === 'question_rating')).toEqual([
+                      [lead, 'question_rating', false]
+                    ])
 
                     return asked.id
                   })
@@ -23109,13 +23125,50 @@ contract('ProgramRunStore journal against Postgres', () => {
 
                 expect(yield* interruptions).toEqual({ asked: 2, rated: 0, mine: 0 })
 
+                expect(
+                  yield* failure(
+                    withStore(store => store.rateQuestion({ questionId: fromPmRun, userId: 'user-1', mine: true }))
+                  )
+                ).toBe('question_rating_not_addressee')
+
+                yield* run(withStore(store => store.rateQuestion({ questionId: fromPmRun, userId: lead, mine: true })))
                 yield* run(
-                  withStore(store => store.rateQuestion({ questionId: fromPmRun, userId: 'user-1', mine: true }))
-                )
-                yield* run(
-                  withStore(store => store.rateQuestion({ questionId: fromChildRun, userId: 'user-1', mine: false }))
+                  withStore(store => store.rateQuestion({ questionId: fromChildRun, userId: lead, mine: false }))
                 )
                 expect(yield* interruptions).toEqual({ asked: 2, rated: 2, mine: 1 })
+              })
+          )
+
+          it.live(
+            'counts a Question a PM asks again from its Step once, and none whose default is taken with nobody asked',
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission(undefined, { leasePm: true }))
+                const pmRunLease = driven.pmRunLease
+
+                if (pmRunLease === undefined) return yield* Effect.die('the PM Run was not leased')
+
+                const attended = yield* askingStep(driven.child.id, driven.childLease)
+                const replaced = yield* attended.ask
+
+                yield* attended.ask
+                expect((yield* attended.read(replaced.id)).status).toBe('cancelled')
+                expect(yield* interruptionsOf(driven.visionId)).toEqual({ asked: 1, rated: 0, mine: 0 })
+
+                yield* run(
+                  withDb(db =>
+                    db
+                      .update(runs)
+                      .set({ triggerJson: sql`jsonb_set(${runs.triggerJson}, '{event}', '"schedule.due"')` })
+                      .where(eq(runs.id, driven.pm.id))
+                  )
+                )
+                const unattended = yield* askingStep(driven.pm.id, pmRunLease)
+
+                expect((yield* unattended.ask).answer).toMatchObject({ value: 'The failing deploys', byDefault: true })
+                expect(yield* interruptionsOf(driven.visionId)).toEqual({ asked: 1, rated: 0, mine: 0 })
               })
           )
 

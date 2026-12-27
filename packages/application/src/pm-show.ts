@@ -249,7 +249,6 @@ const interruptionsIn = (
       .where(
         and(
           eq(questions.workspaceId, workspaceId),
-          isNotNull(questions.pmKind),
           or(inArray(questions.askedByRunId, attributed), inArray(questions.handedOnByRunId, attributed)),
           readableRunAs(getTableName(runs), reader),
           readableMission(aboutMission, reader)

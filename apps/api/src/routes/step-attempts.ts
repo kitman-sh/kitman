@@ -179,6 +179,8 @@ export const StepAttemptRoutes = new Elysia({ prefix: '/step-attempts/:stepAttem
               ])
             ).check(Schema.isMinLength(2), Schema.isMaxLength(10))
           ),
+          /** The person may answer in words beside the options. */
+          freeText: Schema.optionalKey(Schema.Boolean),
           recommended: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4_000))),
           recommendationReason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1_000))),
           informationOnly: Schema.optionalKey(Schema.Boolean),

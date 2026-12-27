@@ -17,6 +17,7 @@ import {
 import { needsDecisionCode, type QuestionsPolicy } from '@kitman/core/needs-decision'
 import { redactCredentials } from '@kitman/core/redaction'
 import * as RuntimeType from '@kitman/core/runtime-type'
+import { pmInterruptionOf } from '@kitman/core/pm-interruption'
 import { targetDateAnswered } from '@kitman/core/target-date-answer'
 import { currentDate, toDate } from '@kitman/core/time'
 import {
@@ -135,8 +136,8 @@ export interface QuestionsStore {
     pass: { readonly questionId: string; readonly reason: string }
   ) => Effect.Effect<Question, Error>
   /**
-   * The addressee of an answered PM interruption, a Question a PM asked or handed on, rates whether it was theirs to
-   * decide; they can change it.
+   * The person an answered PM interruption, a Question a PM asked or handed on, was put to rates whether it was theirs
+   * to decide: its addressee, or who answered one a PM's agent asked from its Step. They can change it.
    */
   readonly rateQuestion: (rating: {
     readonly questionId: string
@@ -950,7 +951,9 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
 
           if (question === undefined) return yield* new ApplicationNotFoundError('Question not found')
 
-          if (!isPmInterruption(question))
+          const interruption = pmInterruptionOf(questionFromRow(question))
+
+          if (interruption === undefined)
             return yield* new ApplicationError(
               'question_not_pm_interruption',
               'Only a Question a PM asked or handed on is rated'
@@ -959,10 +962,10 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
           if (question.status !== 'answered')
             return yield* new ApplicationError('question_not_answered', 'A PM interruption is rated once answered')
 
-          if (addresseeOfInterruption(question) !== userId)
+          if (interruption.raterId !== userId)
             return yield* new ApplicationError(
               'question_rating_not_addressee',
-              'Only the person a PM interruption was addressed to rates it'
+              "Only the person a PM interruption was addressed to, or who answered one a PM's agent asked, rates it"
             )
 
           const [rated] = yield* tx
@@ -1258,19 +1261,12 @@ const takenBy = (answer: Answer) =>
 
 type QuestionRow = typeof questions.$inferSelect
 
-/** A Question a PM asked or handed on to a person. */
-const isPmInterruption = (question: QuestionRow) =>
-  question.pmKind !== null && (question.askedByRunId !== null || question.handedOnByRunId !== null)
-
-/** Who a PM interruption was addressed to, and so who rates it: `putQuestion` and `handOn` name them first. */
-const addresseeOfInterruption = (question: QuestionRow) => question.responderPolicyJson.eligibleMemberIds[0]
-
-/** Asks the addressee of an answered PM interruption whether it was theirs to decide. */
+/** Asks the rater of an answered PM interruption whether it was theirs to decide. */
 const askForRatingIn = (tx: Transaction, question: QuestionRow) =>
   Effect.gen(function* () {
-    const addressee = addresseeOfInterruption(question)
+    const addressee = pmInterruptionOf(questionFromRow(question))?.raterId
 
-    if (!isPmInterruption(question) || addressee === undefined) return
+    if (addressee === undefined) return
 
     const [run] = yield* tx.select().from(runs).where(eq(runs.id, question.runId)).limit(1)
 
@@ -1278,6 +1274,9 @@ const askForRatingIn = (tx: Transaction, question: QuestionRow) =>
 
     yield* notify(tx, { run, kind: 'question_rating', cause: question.waitId, shown: question.stepKey, addressee })
   })
+
+/** Whether it takes any words beside its options; a deadline Question's `freeText` takes only a later target date. */
+const takesWords = (question: QuestionRow) => question.freeText && question.pmTargetDate === null
 
 const takesTargetDate = (question: QuestionRow) => question.pmTargetDate !== null && question.freeText
 
@@ -1376,6 +1375,7 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
     if (
       question.options !== null &&
       !question.options.includes(answer.value) &&
+      !takesWords(question) &&
       !movesTargetDate(question, answer.value)
     )
       return yield* new ApplicationError(

@@ -2712,7 +2712,7 @@ export const questions = pgTable(
     responderPolicyJson: jsonb('responder_policy_json').$type<Question['responderPolicy']>().notNull(),
     /** `openQuestion`'s: settling it records `question.settled` rather than resuming the Run. */
     settlesAsEvent: boolean('settles_as_event').default(false).notNull(),
-    /** A PM's Question: its kind, recommendation and reason, the PM Run that asked it and the Mission it names. */
+    /** A PM's Question: its kind, recommendation and reason, the PM Run that asked it and the Mission it names. One its agent asked from a Step has only `asked_by_run_id`. */
     pmKind: text('pm_kind').$type<NonNullable<Question['pm']>['kind']>(),
     pmRecommendation: text('pm_recommendation'),
     pmReason: text('pm_reason'),
@@ -2729,7 +2729,7 @@ export const questions = pgTable(
     answeredByRunId: text('answered_by_run_id'),
     /** The PM Run that handed it on to a person. */
     handedOnByRunId: text('handed_on_by_run_id'),
-    /** Its addressee's rating of a PM's Question: whether it was theirs to decide. */
+    /** The rating of a PM's Question by the person it was put to: whether it was theirs to decide. */
     pmRatedMine: boolean('pm_rated_mine'),
     /** Answering it approves, or requests changes on, this ChangeRequest as the person who answers. */
     approvesChangeRequestId: text('approves_change_request_id'),

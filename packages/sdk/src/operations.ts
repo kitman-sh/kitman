@@ -2517,7 +2517,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['questions', 'rate'],
     tags: ['runs'],
     summary:
-      'Rate an answered PM interruption, a Question a PM asked or handed on, as yours to decide (`mine: true`) or not; only its addressee may, and may change it.'
+      'Rate an answered PM interruption, a Question a PM asked or handed on, as yours to decide (`mine: true`) or not; only the person it was addressed to, or who answered one a PM’s agent asked from its Step, may, and may change it.'
   },
   {
     name: 'listRunActions',
