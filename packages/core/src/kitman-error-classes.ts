@@ -243,6 +243,7 @@ export const kitmanErrorClasses = [
   'SessionNotKept',
   'SizeReportFailed',
   'SkillMaterializationRefused',
+  'SnapshotNotMade',
   'SourceFetchFailed',
   'SourceResolutionFailed',
   'StateNotInTeam',

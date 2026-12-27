@@ -162,6 +162,14 @@ Where a Runner runs checks in `vm`, a Verification's virtual machine starts from
 - Version files install their tools only where the image has `mise`.
 - The Runner keeps a built image and uses it again until the base branch's files change. Checks then run again in the new image.
 
+A repository's first virtual machine starts from that image. Meanwhile the Runner prepares a snapshot of the default branch in the background: it checks the branch out, runs `setup`, starts the Postgres of `sandbox.services` and saves the running virtual machine. The next ones start from it, with the tools, packages and Postgres there already.
+
+- `setup` runs again in each, on top of the files and Docker images the default branch's left, so a change with another lockfile installs only the difference. Containers, networks, volumes and processes that `setup` left are not kept. When it fails there, it runs once more in a checkout with nothing of the snapshot's in it, and that result counts. Nothing of a change is ever saved.
+- The Runner builds a new snapshot when `setup`, a lockfile, a version file such as `mise.toml`, `sandbox.services` or the image changes on the default branch, and when its Engine or processor does. Until it is ready, and when one cannot be started from, work starts from the image as before.
+- A snapshot belongs to one repository of one Workspace on one Runner, and is never used for another.
+- It never holds a Secret. A `setup` that names one, by a `secret://` reference or by a name your checks have a Secret by, gets no snapshot, and the Runner's log says so.
+- `command` Steps and measures start from it too, in a checkout of their own without what `setup` left. A base sync's `after-merge` always starts from the image.
+
 With `extends`, the config's own keys win over inherited ones, and an `image` replaces an inherited `dockerfile`, as a `dockerfile` does an `image`. `kitman validate` prints what they resolve to and where each comes from. As with the rest of the file, a ChangeRequest that changes them needs a person's approval.
 
 A project's Steps and checks go only to a Runner that runs its `platform`:

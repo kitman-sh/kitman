@@ -12,7 +12,7 @@ import {
   reportedEnvironmentEndsMax
 } from '@kitman/core/runner-environment'
 import { CheckEnvironmentLost, type CheckEnvironmentKind, checkEnvironmentKinds } from './check-environment'
-import type { EngineValue, Environment } from './environment/engine'
+import type { EngineValue, Environment, EnvironmentKind } from './environment/engine'
 
 /** How long an Environment waits for a Runner to claim its Work Unit again. */
 export const unclaimedEnvironmentTime = Duration.minutes(30)
@@ -65,19 +65,21 @@ export const makeCheckEnvironments = ({
 }) => {
   const inUse = new Map<string, Use>()
   const leaving = new Set<string>()
-  /** The Work Units an Environment is being made for: the Engine may list one before `inUse` has it. */
-  const making = new Set<string>()
+  /** How many Environments of each kind are being made for whom: the Engine may list one before `inUse` has it. */
+  const making = new Map<string, number>()
   /** How Environments ended, until Kitman has taken it. */
   const ends = new Map<string, ReportedEnvironmentEnd>()
 
   const signatureOf = (environment: string, text: string) => hmacSha256(noteKey, `${environment}:${text}`, 'base64url')
 
-  const isUnused = ({ id, work }: Environment) =>
-    !inUse.has(id) && (work.workUnitId === undefined || !making.has(work.workUnitId))
+  const servedBy = (work: { readonly kind: EnvironmentKind; readonly workUnitId?: string | undefined }) =>
+    `${work.kind} ${work.workUnitId ?? ''}`
+
+  const isUnused = ({ id, work }: Environment) => !inUse.has(id) && !making.has(servedBy(work))
 
   /** Whether an execution that ends with `exit` leaves its Work Unit's checks running. */
-  const isLeft = (workUnitId: string, exit: Exit.Exit<unknown, unknown>) =>
-    leaving.has(workUnitId) || lossIn(exit)?.engineAway === true
+  const isLeft = (workUnitId: string | undefined, exit: Exit.Exit<unknown, unknown>) =>
+    (workUnitId !== undefined && leaving.has(workUnitId)) || lossIn(exit)?.engineAway === true
 
   /** Notes that an Environment in use ended, or was lost to its work. */
   const noteEnd = (environment: string, loss: EnvironmentLoss | undefined) =>
@@ -128,7 +130,7 @@ export const makeCheckEnvironments = ({
 
   /** Ends the use of one, unless it was removed before. */
   const release = (
-    { workUnitId, kind }: { readonly workUnitId: string; readonly kind: CheckEnvironmentKind },
+    { workUnitId, kind }: { readonly workUnitId: string | undefined; readonly kind: CheckEnvironmentKind },
     environment: string,
     exit: Exit.Exit<unknown, unknown>
   ) =>
@@ -209,23 +211,30 @@ export const makeCheckEnvironments = ({
         )
       ),
     /**
-     * Uses the Environment `acquire` gives for a Work Unit until the scope ends, which deletes it, unless it is for
-     * checks and the work is left or the Engine is away.
+     * Uses the Environment `acquire` gives, for a Work Unit unless it serves none, until the scope ends, which deletes
+     * it, unless it is for checks and the work is left or the Engine is away.
      */
     using: <E, R>(
-      work: { readonly workUnitId: string; readonly kind: CheckEnvironmentKind },
+      work: { readonly workUnitId: string | undefined; readonly kind: CheckEnvironmentKind },
       acquire: Effect.Effect<string, E, R>
     ) =>
       Effect.acquireRelease(
         Effect.suspend(() => {
-          making.add(work.workUnitId)
+          making.set(servedBy(work), (making.get(servedBy(work)) ?? 0) + 1)
 
           return acquire
         }).pipe(
           Effect.tap(environment =>
             Effect.sync(() => inUse.set(environment, { workUnitId: work.workUnitId, carriedOn: false }))
           ),
-          Effect.ensuring(Effect.sync(() => making.delete(work.workUnitId)))
+          Effect.ensuring(
+            Effect.sync(() => {
+              const others = (making.get(servedBy(work)) ?? 1) - 1
+
+              if (others === 0) making.delete(servedBy(work))
+              else making.set(servedBy(work), others)
+            })
+          )
         ),
         (environment, exit) => release(work, environment, exit)
       ),

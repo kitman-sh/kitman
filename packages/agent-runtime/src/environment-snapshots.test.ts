@@ -1,0 +1,389 @@
+import * as BunServices from '@effect/platform-bun/BunServices'
+import { describe, expect, it } from '@effect/vitest'
+import type { VerificationWorkUnit } from '@kitman/core'
+import { encodeUnknownJsonStringSync } from '@kitman/core/json'
+import type { RepositoryProfile } from '@kitman-sh/sdk/repository'
+import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
+import * as FileSystem from 'effect/FileSystem'
+import * as Layer from 'effect/Layer'
+import * as Logger from 'effect/Logger'
+import * as Schedule from 'effect/Schedule'
+import { engineRunningHere, inVm, verifying } from './check-engine.test-support'
+import { makeCheckEnvironments } from './check-environments'
+import { checkedOrigin, checkedWork } from './checked-origin.test-support'
+import { makeEnvironmentSnapshots } from './environment-snapshots'
+
+const declaring = (profile: RepositoryProfile) => ({
+  'kitman.config.ts': `import { defineRepository } from '@kitman-sh/sdk/repository'
+
+export default defineRepository(${encodeUnknownJsonStringSync(profile)})
+`
+})
+
+/** A setup that notes each lockfile it installed from in what it leaves. */
+const setup = 'mkdir -p node_modules && cat bun.lock >>node_modules/installed'
+
+const installed = {
+  name: 'installed',
+  command: 'cat node_modules/installed; git status --porcelain; git fsck --connectivity-only --no-dangling'
+}
+
+const onPostgres = { name: 'database', command: 'printf %s "$POSTGRES_URL"' }
+
+const installing = {
+  '.gitignore': 'node_modules\n',
+  'bun.lock': 'lock of main\n',
+  ...declaring({ commands: { setup } })
+}
+
+const withPostgres = declaring({
+  commands: { setup },
+  checks: { database: 'true' },
+  sandbox: { services: [{ kind: 'postgres', checks: ['database'] }] }
+})
+
+/** A Runner that keeps snapshots, and verifies one Work Unit after another. */
+const runner = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
+  const here = yield* engineRunningHere()
+  const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-snapshots-' })
+  const snapshots = yield* makeEnvironmentSnapshots({ directory })
+  let verified = 0
+
+  /** Those that are whole, which may take a while. */
+  const kept = Effect.map(fs.readDirectory(directory, { recursive: true }), names =>
+    names.filter(name => name.endsWith('/about.json'))
+  )
+
+  return {
+    here,
+    snapshots,
+    kept,
+    /** Waits until the Runner has built `count` in all, and the last can be started from. */
+    built: (count: number) =>
+      Effect.map(kept, names => here.saved.length === count && names.length > 0).pipe(
+        Effect.repeat({ until: ready => ready, schedule: Schedule.spaced('20 millis') }),
+        Effect.timeout('20 seconds')
+      ),
+    verify: (work: VerificationWorkUnit) =>
+      Effect.suspend(() => {
+        verified += 1
+
+        return verifying(
+          {
+            sandbox: inVm(here.engine, undefined, { snapshots }),
+            resolveChecks: ({ checks }) => Effect.succeed({ checks })
+          },
+          { ...work, id: `verification-${verified}` }
+        )
+      })
+  }
+})
+
+// The scripts are written for the GNU tools of an Environment.
+describe.skipIf(process.platform !== 'linux')("Environments that start from their repository's snapshot", () => {
+  it.live("start a change with another lockfile from the base branch's, and save none of it", () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin({ main: installing, feature: { 'bun.lock': 'lock of feature\n' } })
+      const { here, verify, built } = yield* runner
+      const work = checkedWork(repository, [installed])
+      const first = yield* verify(work)
+
+      expect(first.evidence?.head.checks).toMatchObject([{ outputTail: 'lock of feature\n' }])
+      yield* built(1)
+      const triedOut = here.restored.length
+      const second = yield* verify(work)
+
+      expect(here.restored).toHaveLength(triedOut + 1)
+      expect(second.evidence?.head.checks).toMatchObject([{ outputTail: 'lock of main\nlock of feature\n' }])
+      expect(second.evidence?.baseline?.checks).toMatchObject([{ outputTail: 'lock of main\n' }])
+      expect(here.saved).toHaveLength(1)
+      expect(yield* here.engine.list({})).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('move the checkout of one to the base branch as it is now, while what it was made of stays the same', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin({ main: installing, feature: {} })
+      const { here, verify, built } = yield* runner
+      yield* verify(checkedWork(repository, [installed]))
+      yield* built(1)
+
+      yield* repository.git('checkout', '--quiet', 'main')
+      yield* repository.git('rm', '--quiet', 'app/VERSION')
+      yield* repository.git('commit', '--quiet', '-m', 'without a version')
+      const moved = yield* repository.git('rev-parse', 'HEAD')
+
+      const outcome = yield* verify({
+        ...checkedWork(repository, [
+          { name: 'moved', command: 'git rev-parse HEAD origin/main; test ! -e app/VERSION' },
+          installed
+        ]),
+        revision: 'origin/main'
+      })
+
+      expect(outcome.evidence?.head.checks).toMatchObject([
+        { status: 'passed', outputTail: `${moved}\n${moved}\n` },
+        { status: 'passed', outputTail: 'lock of main\nlock of main\n' }
+      ])
+      expect(here.saved).toHaveLength(1)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('share none between two RepoBindings of one repository, nor between two Workspaces', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin({ main: installing, feature: {} })
+      const { here, verify, built } = yield* runner
+      const work = checkedWork(repository, [installed])
+      const fresh = [{ outputTail: 'lock of main\n' }]
+      yield* verify(work)
+      yield* built(1)
+
+      const others = [
+        { ...work, repoBinding: { ...work.repoBinding, id: 'repo-2' } },
+        { ...work, workspaceId: 'workspace-2' }
+      ]
+
+      for (const [index, other] of others.entries()) {
+        expect((yield* verify(other)).evidence?.head.checks).toMatchObject(fresh)
+        yield* built(index + 2)
+      }
+
+      expect(new Set(here.saved).size).toBe(3)
+      const startedBefore = here.restored.length
+
+      for (const each of [work, ...others]) yield* verify(each)
+
+      expect(here.restored).toHaveLength(startedBefore + 3)
+      expect(here.saved).toHaveLength(3)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('do the work without one that is corrupt, and have it built again', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const repository = yield* checkedOrigin({ main: installing, feature: {} })
+      const { here, kept, verify, built } = yield* runner
+      const work = checkedWork(repository, [installed])
+      yield* verify(work)
+      yield* built(1)
+      const [corrupt = ''] = here.saved
+      yield* fs.writeFileString(corrupt, 'corrupt')
+
+      expect((yield* verify(work)).evidence?.head.checks).toMatchObject([{ outputTail: 'lock of main\n' }])
+      yield* built(2)
+      expect(yield* fs.exists(corrupt)).toBe(false)
+      expect(yield* kept).toHaveLength(1)
+      expect((yield* verify(work)).evidence?.head.checks).toMatchObject([
+        { outputTail: 'lock of main\nlock of main\n' }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('are saved for no setup that names a Secret, which the Runner says', () => {
+    const said: string[] = []
+
+    return Effect.gen(function* () {
+      for (const command of ['echo "$REGISTRY_TOKEN" >token', 'echo secret://team/registry-token >token']) {
+        const repository = yield* checkedOrigin({
+          main: declaring({
+            commands: { setup: command },
+            checks: { publishes: { command: 'true', secrets: ['REGISTRY_TOKEN'] } }
+          }),
+          feature: {}
+        })
+
+        const { here, kept, verify } = yield* runner
+        const before = said.length
+        const work = checkedWork(repository, [{ name: 'test', command: 'true' }])
+        expect((yield* verify(work)).evidence?.head.checks).toMatchObject([{ status: 'passed' }])
+
+        yield* Effect.sync(() => said.length > before).pipe(
+          Effect.repeat({ until: heard => heard, schedule: Schedule.spaced('20 millis') }),
+          Effect.timeout('20 seconds')
+        )
+        yield* verify(work)
+
+        expect(said.slice(before)).toEqual([expect.stringMatching(/its setup names the Secret .*egistry/iu)])
+        expect(here.saved).toEqual([])
+        expect(here.restored).toEqual([])
+        expect(yield* kept).toEqual([])
+      }
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.merge(
+          BunServices.layer,
+          Logger.layer([
+            Logger.make(({ message }) => {
+              const text = encodeUnknownJsonStringSync(message)
+
+              if (text.includes('environment_snapshot_not_built')) said.push(text)
+            })
+          ])
+        )
+      )
+    )
+  })
+
+  it.live('leave the old one once the base branch adds a service, and have one built with that running', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin({ main: installing, feature: {} })
+      const { here, kept, verify, built } = yield* runner
+      const work = checkedWork(repository, [onPostgres])
+      yield* verify(work)
+      yield* built(1)
+      const triedOut = here.restored.length
+
+      yield* repository.git('checkout', '--quiet', 'main')
+      yield* repository.write(withPostgres)
+      yield* repository.git('commit', '--quiet', '--all', '-m', 'with Postgres')
+      yield* verify(work)
+      yield* built(2)
+
+      // One of them tried the new one out: the work itself started from none.
+      expect(here.restored).toHaveLength(triedOut + 1)
+      expect(yield* kept).toHaveLength(1)
+
+      const startsOfPostgres = Effect.map(here.dockerCalls, calls => calls.filter(call => call.startsWith('run ')))
+      const before = yield* startsOfPostgres
+      const outcome = yield* verify(work)
+      const since = (yield* startsOfPostgres).slice(before.length)
+
+      expect(outcome.evidence?.head.checks).toMatchObject([
+        { status: 'passed', outputTail: expect.stringMatching(/^postgres:/u) }
+      ])
+      // The head has the one that runs in the snapshot, and only the baseline one started for it.
+      expect(since).toEqual([expect.stringContaining('baseline')])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('never decide a result: a setup that fails on what one has is run again without it', () =>
+    Effect.gen(function* () {
+      const once = 'test ! -e node_modules && mkdir node_modules'
+
+      const repository = yield* checkedOrigin({
+        main: { ...installing, ...declaring({ commands: { setup: once } }) },
+        feature: {}
+      })
+
+      const { verify, built } = yield* runner
+      const work = checkedWork(repository, [{ name: 'test', command: 'true' }])
+      yield* verify(work)
+      yield* built(1)
+
+      expect((yield* verify(work)).evidence?.head.checks).toMatchObject([{ status: 'passed' }])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('keep the Postgres that was ready for their checks when another attempt takes them up', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const gate = `${yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-gate-' })}/open`
+      const repository = yield* checkedOrigin({ main: { ...installing, ...withPostgres }, feature: {} })
+      const { here, snapshots, verify, built } = yield* runner
+
+      const work = checkedWork(repository, [
+        { ...onPostgres, command: `while [ ! -e ${gate} ]; do sleep 0.05; done; ${onPostgres.command}` }
+      ])
+
+      yield* fs.writeFileString(gate, '')
+      yield* verify(work)
+      yield* built(1)
+      yield* fs.remove(gate)
+
+      const environments = makeCheckEnvironments({ engine: here.engine, runnerId: 'runner-1', noteKey: 'note-key' })
+      const resolveChecks = () => Effect.succeed({ checks: work.checks })
+      const ranBefore = here.memory.ran.length
+      const startsBefore = (yield* here.dockerCalls).filter(call => call.startsWith('run ')).length
+
+      const stopped = yield* Effect.forkChild(
+        verifying({ sandbox: inVm(here.engine, undefined, { environments, snapshots }), resolveChecks }, work)
+      )
+
+      yield* Effect.sync(() => here.memory.ran.slice(ranBefore).some(({ name }) => name === 'database')).pipe(
+        Effect.repeat({ until: runs => runs, schedule: Schedule.spaced('20 millis') }),
+        Effect.timeout('20 seconds')
+      )
+      yield* environments.leave(work.id)
+      yield* Fiber.interrupt(stopped)
+      yield* fs.writeFileString(gate, '')
+
+      const again = yield* verifying({ sandbox: inVm(here.engine, undefined, { snapshots }), resolveChecks }, work)
+      const starts = (yield* here.dockerCalls).filter(call => call.startsWith('run ')).slice(startsBefore)
+
+      expect(again.evidence?.head.checks).toMatchObject([{ status: 'passed' }])
+      expect(starts).toEqual([expect.stringContaining('baseline')])
+      expect(here.memory.ran.slice(ranBefore).filter(({ name }) => name === 'database')).toHaveLength(2)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('hold no container or process that setup left, which it starts again', () =>
+    Effect.gen(function* () {
+      const serving = [
+        'mkdir -p node_modules',
+        'touch node_modules/server',
+        'mv node_modules/server node_modules/of-snapshot',
+        'docker create container of-setup',
+        '{ setsid sleep 30 >/dev/null 2>&1 & echo $! >node_modules/server; }'
+      ].join(' && ')
+
+      const repository = yield* checkedOrigin({
+        main: { ...installing, ...declaring({ commands: { setup: serving } }) },
+        feature: {}
+      })
+
+      const { here, verify, built } = yield* runner
+
+      const work = checkedWork(repository, [
+        { name: 'containers', command: 'docker ps' },
+        { name: 'server', command: 'kill -0 "$(cat node_modules/server)"' },
+        {
+          name: 'of-snapshot',
+          command: 'test -s node_modules/of-snapshot && ! kill -0 "$(cat node_modules/of-snapshot)"'
+        }
+      ])
+
+      yield* verify(work)
+      yield* built(1)
+
+      expect((yield* verify(work)).evidence?.head.checks).toMatchObject([
+        { outputTail: 'of-setup\n' },
+        { status: 'passed' },
+        { status: 'passed' }
+      ])
+      expect(here.saved).toHaveLength(1)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('are built by no Run on another branch', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin({ main: installing, feature: {} })
+      const { here, verify } = yield* runner
+      const work = { ...checkedWork(repository, [installed]), baseline: 'origin/other' }
+      yield* verify(work)
+      yield* verify(work)
+
+      expect(here.saved).toEqual([])
+      expect(yield* here.engine.list({})).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('give a command their tools, and a checkout with nothing of setup in it', () =>
+    Effect.gen(function* () {
+      const files = declaring({ commands: { setup, look: 'ls -A; git status --porcelain' } })
+      const repository = yield* checkedOrigin({ main: { ...installing, ...files }, feature: {} })
+      const { here, verify, built } = yield* runner
+      const work = { ...checkedWork(repository, []), command: { run: 'look' } }
+      yield* verify(work)
+      yield* built(1)
+      const triedOut = here.restored.length
+      const outcome = yield* verify(work)
+
+      expect(here.restored).toHaveLength(triedOut + 1)
+      expect(outcome.evidence?.commanded).toMatchObject({ status: 'exited', exitCode: 0 })
+      expect(encodeUnknownJsonStringSync(outcome.evidence?.commanded)).not.toContain('node_modules')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})

@@ -9,6 +9,8 @@ export type EngineFiles = {
   readonly state: string
   /** The only directory whose image archives the Engine boots. */
   readonly images: string
+  /** What its repositories' next Environments start from. */
+  readonly snapshots: string
   /** The Harnesses mounted in its Environments, a directory per version, and the `kitman` program. */
   readonly harnesses: string
   /** The Unix socket the Engine's API answers on. */
@@ -21,6 +23,7 @@ export const engineFilesIn = (directory: string): EngineFiles => ({
   versions: `${directory}/versions`,
   state: `${directory}/state`,
   images: `${directory}/images`,
+  snapshots: `${directory}/snapshots`,
   harnesses: `${directory}/harnesses`,
   socket: `${directory}/engine.sock`
 })

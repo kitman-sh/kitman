@@ -2764,9 +2764,10 @@ describe('a Runner whose checks run in vm', () => {
             ])
           })
           expect(here.removed).toContain(left.id)
-          expect(yield* here.engine.list({})).toEqual([])
+          expect(yield* here.engine.list({ kind: 'check' })).toEqual([])
 
           yield* Fiber.interrupt(runner)
+          expect(yield* here.engine.list({})).toEqual([])
         })
       ),
     60_000

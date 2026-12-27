@@ -4,7 +4,7 @@ import * as Schema from 'effect/Schema'
 import type * as Duration from 'effect/Duration'
 import { requestEngine } from './engine-request'
 
-const EngineHealth = Schema.Struct({ version: Schema.String })
+export const EngineHealth = Schema.Struct({ version: Schema.String })
 
 const decodeHealth = Schema.decodeUnknownEffect(Schema.fromJsonString(EngineHealth))
 

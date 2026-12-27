@@ -28,6 +28,8 @@ export class EngineUnderTest extends Context.Service<
     readonly restart: Effect.Effect<void>
     /** Ends an Environment's VM without the Engine being asked to. */
     readonly kill: (environment: string) => Effect.Effect<void>
+    /** The directory for what `save` writes. */
+    readonly snapshots: string
   }
 >()('EngineUnderTest') {}
 
@@ -414,6 +416,61 @@ export const engineSuite = <E, More = never>(
 
           yield* engine.remove(environment)
           expect(yield* engine.lossOf(environment)).toBe('unknown')
+        })
+      )
+
+      it.effect('starts Environments of their own from one it saved, which runs on', () =>
+        Effect.gen(function* () {
+          const engine = yield* Engine
+          const { snapshots } = yield* EngineUnderTest
+          const saved = yield* started
+          const file = '/var/tmp/state'
+
+          const content = (environment: string) =>
+            Effect.map(engine.readFile(environment, file, 100), bytes => new TextDecoder().decode(bytes))
+
+          const write = (environment: string, text: string) =>
+            engine.writeFile(environment, file, new TextEncoder().encode(text))
+
+          yield* write(saved, 'saved')
+          yield* readCommandOutput(yield* engine.run(saved, { command: suiteCommands.fails, note: 'of the saved one' }))
+          const snapshot = `${snapshots}/suite-${saved}`
+          yield* engine.save(saved, snapshot)
+          yield* write(saved, 'later')
+
+          for (const unit of ['unit-2', 'unit-3']) {
+            const restored = yield* Effect.acquireRelease(
+              engine.restore(snapshot, { runnerId: 'runner-1', work: work('run-2', unit) }),
+              ({ id }) => Effect.orDie(engine.remove(id))
+            )
+
+            expect(restored).toMatchObject({ state: 'created', work: work('run-2', unit) })
+            expect(yield* engine.list({ workUnitId: unit })).toEqual([restored])
+            yield* engine.start(restored.id)
+
+            expect(yield* content(restored.id)).toBe('saved')
+            expect(yield* engine.noted(restored.id)).toEqual([])
+            yield* write(restored.id, unit)
+
+            const ran = yield* engine.run(restored.id, { command: suiteCommands.fails })
+            expect((yield* readCommandOutput(ran)).exit).toEqual({ exitCode: 3 })
+          }
+
+          expect(yield* content(saved)).toBe('later')
+        })
+      )
+
+      it.effect('refuses to start from a file it did not save', () =>
+        Effect.gen(function* () {
+          const engine = yield* Engine
+          const { snapshots } = yield* EngineUnderTest
+
+          const refused = yield* Effect.flip(
+            engine.restore(`${snapshots}/none`, { runnerId: 'runner-1', work: work('run-2', 'unit-4') })
+          )
+
+          expect(refused._tag).toBe('EngineRefused')
+          expect(yield* engine.list({ workUnitId: 'unit-4' })).toEqual([])
         })
       )
 

@@ -9,7 +9,9 @@ import * as TestClock from 'effect/testing/TestClock'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- as below
 import { spawnSync } from 'node:child_process'
 import {
+  cpSync,
   createReadStream,
+  existsSync,
   mkdirSync,
   readFileSync,
   rmSync,
@@ -105,6 +107,9 @@ type Received = { readonly method: string; readonly path: string; readonly body:
 const stubEngine = (directory: string) => {
   const machines = new Map<string, Machine>()
   const received: Received[] = []
+  // This host's own would wait for the writes of everything on it.
+  mkdirSync(`${directory}/bin`)
+  writeFileSync(`${directory}/bin/sync`, '#!/bin/sh\n', { mode: 0o755 })
   const socket = `${directory}/engine.sock`
   let server: Server | undefined
   let launched = 0
@@ -174,6 +179,9 @@ const stubEngine = (directory: string) => {
 
       const given = json()
 
+      if (given.from !== undefined && !existsSync(given.from))
+        return failure(400, 'BAD_REQUEST', `sidecar file not found: ${given.from}`)
+
       if (machines.has(given.name)) return failure(409, 'CONFLICT', `machine '${given.name}' already exists`)
 
       const long = Object.entries<string>(given.labels).find(([, value]) => value.length > 255)
@@ -181,13 +189,16 @@ const stubEngine = (directory: string) => {
       if (long !== undefined) return failure(422, 'UNPROCESSABLE', `label "${long[0]}" value too long (max 255 chars)`)
 
       const own = `${directory}/${given.name}`
-      mkdirSync(own)
+      const from = given.from === undefined ? undefined : JSON.parse(readFileSync(given.from, 'utf8'))
+
+      if (from === undefined) mkdirSync(own)
+      else cpSync(from.directory, own, { recursive: true })
 
       const made: Machine = {
         name: given.name,
-        image: given.image,
-        mounts: given.mounts,
-        env: given.env,
+        image: from?.image ?? given.image,
+        mounts: given.mounts ?? [],
+        env: from?.env ?? given.env,
         labels: given.labels,
         state: 'created',
         cpuMillis: 0,
@@ -273,6 +284,16 @@ const stubEngine = (directory: string) => {
       machine.state = 'paused'
 
       return shown(machine)
+    }
+
+    if (action === 'checkpoint') {
+      const saved = `${directory}/saved-${(launched += 1)}`
+      cpSync(machine.directory, saved, { recursive: true })
+
+      return {
+        status: 200,
+        bytes: Buffer.from(JSON.stringify({ directory: saved, image: machine.image, env: machine.env }))
+      }
     }
 
     if (action === 'exec') return exec(machine, json())
@@ -379,6 +400,7 @@ engineSuite(
         engineLayer(stub.socket, makeInMemoryEgress().control),
         Layer.succeed(EngineUnderTest, {
           image: testImage('image'),
+          snapshots: stub.directory,
           kill: environment => Effect.sync(() => stub.kill(environment)),
           restart: Effect.gen(function* () {
             stub.stop()
@@ -582,6 +604,32 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
 
         expect(readFileSync(hosts, 'utf8')).toBe(
           '127.0.0.1 localhost\n198.18.0.2 github.com\n198.18.0.2 registry.test\n'
+        )
+      }).pipe(Effect.provide(engineLayer(stub.socket, makeInMemoryEgress().control)))
+    })
+  )
+
+  it.live('adds the names it may connect to since, to a hosts file that was saved with others', () =>
+    Effect.gen(function* () {
+      const stub = yield* servedStub('keng-')
+
+      yield* Effect.gen(function* () {
+        const engine = yield* Engine
+        const { id } = yield* engine.create({ ...spec, network: { allowed: ['github.com', 'old.test'], blocked: [] } })
+        writeFileSync(`${stub.directory}/${id}/hosts`, '127.0.0.1 localhost')
+        yield* engine.start(id)
+        yield* engine.save(id, `${stub.directory}/snapshot`)
+
+        const restored = yield* engine.restore(`${stub.directory}/snapshot`, {
+          runnerId: 'runner-1',
+          work: spec.work,
+          network: { allowed: ['github.com', 'new.test'], blocked: [] }
+        })
+
+        yield* engine.start(restored.id)
+
+        expect(readFileSync(`${stub.directory}/${restored.id}/hosts`, 'utf8')).toBe(
+          '127.0.0.1 localhost\n198.18.0.2 github.com\n198.18.0.2 old.test\n\n198.18.0.2 new.test\n'
         )
       }).pipe(Effect.provide(engineLayer(stub.socket, makeInMemoryEgress().control)))
     })
@@ -956,8 +1004,6 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
       const stub = yield* servedStub('keng-')
       const bin = `${stub.directory}/bin`
       const ready = `${bin}/kitman-environment-ready`
-
-      mkdirSync(bin)
 
       yield* Effect.gen(function* () {
         const engine = yield* Engine

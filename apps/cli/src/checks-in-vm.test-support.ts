@@ -5,6 +5,7 @@ import { dockerCheckPostgres } from '@kitman/agent-runtime/check-postgres'
 import { runCommand } from '@kitman/agent-runtime/command'
 import type { EngineValue, EnvironmentImage } from '@kitman/agent-runtime/environment/engine'
 import type { EngineFiles } from '@kitman/agent-runtime/environment/engine-files'
+import type { EnvironmentSnapshots } from '@kitman/agent-runtime/environment-snapshots'
 import {
   afterMergeRunner,
   type EnvironmentSandbox,
@@ -24,7 +25,12 @@ import { ChildProcess, ChildProcessSpawner } from 'effect/process'
  */
 export const verifyingOn = Effect.fnUntraced(function* (
   engine: EngineValue,
-  { files, image, runnerId }: { files: EngineFiles; image: EnvironmentImage; runnerId: string }
+  {
+    files,
+    image,
+    runnerId,
+    snapshots
+  }: { files: EngineFiles; image: EnvironmentImage; runnerId: string; snapshots?: EnvironmentSnapshots }
 ) {
   const fs = yield* FileSystem.FileSystem
   const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-checks-' })
@@ -50,6 +56,7 @@ export const verifyingOn = Effect.fnUntraced(function* (
     image,
     runnerId,
     environments: makeCheckEnvironments({ engine, runnerId, noteKey: 'note-key' }),
+    ...(snapshots === undefined ? undefined : { snapshots }),
     otherwise: srt
   }
 

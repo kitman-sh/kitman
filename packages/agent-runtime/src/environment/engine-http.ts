@@ -30,8 +30,16 @@ import {
   hasLabels,
   type ImageProblem
 } from './engine'
-import { commandProgress, listCommands, listedCommands, readCommand, startCommand } from './engine-commands'
-import { type EngineAnswer, type EngineRequest, requestEngine } from './engine-request'
+import {
+  commandProgress,
+  forgetNotes,
+  listCommands,
+  listedCommands,
+  readCommand,
+  startCommand
+} from './engine-commands'
+import { EngineHealth } from './engine-health'
+import { type EngineAnswer, type EngineRequest, isSuccess, requestEngine } from './engine-request'
 import { workOf } from './environment-sizes'
 import { linuxVmHost, type VmHost } from './vm-host'
 
@@ -116,12 +124,25 @@ const mediatedNetwork = {
  * smolvm looks none up, and Egress reads the name from the connection.
  */
 const nameHosts = `[ ! -e /etc/kitman/resolv.conf ] || exit 0
+named=' '
 if [ -e /etc/hosts ]; then
   while read -r address name _; do
-    if [ "$address $name" = "198.18.0.2 $1" ]; then exit 0; fi
+    if [ "$address" = 198.18.0.2 ]; then named="$named$name "; fi
   done </etc/hosts
 fi
-{ echo; printf '198.18.0.2 %s\\n' "$@"; } >>/etc/hosts`
+for name; do
+  shift
+  case "$named" in *" $name "*) ;; *) set -- "$@" "$name" ;; esac
+done
+[ $# -eq 0 ] || { echo; printf '198.18.0.2 %s\\n' "$@"; } >>/etc/hosts`
+
+/**
+ * Readies a VM to be saved. The files it holds in memory would be saved with it, and read back at each start from there.
+ * An image may let nobody empty them.
+ */
+const beforeSave = `${forgetNotes}
+sync
+{ echo 3 >/proc/sys/vm/drop_caches; } 2>/dev/null || :`
 
 /** The names of `allowed` that a hosts file can hold, which has no wildcards. */
 const exactNames = (allowed: EnvironmentNetwork['allowed']) => [
@@ -174,7 +195,7 @@ const environmentOf = ({ name, state, labels, mounts = [] }: Machine): Environme
     ...(mounts.length === 0 ? undefined : { mounts })
   }
 
-  if (kind === 'other')
+  if (kind === 'other' || kind === 'preparation')
     return {
       ...own,
       work: {
@@ -207,7 +228,7 @@ const imageRefusal = (refused: EngineRefused) => {
     : new EngineRefused({ operation: refused.operation, reason: refused.reason, image: problem })
 }
 
-const succeeded = ({ status }: EngineAnswer) => status >= 200 && status < 300
+const succeeded = ({ status }: EngineAnswer) => isSuccess(status)
 
 const refusal = (operation: string, { status, body }: EngineAnswer) =>
   new EngineRefused({
@@ -557,38 +578,33 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
       })
     )
 
-  const create = (spec: EnvironmentSpec) =>
+  /** Makes the machine that `body` asks for, as an Environment that has yet to start, with its policy in Egress. */
+  const make = (
+    operation: string,
+    { runnerId, work, network }: Pick<EnvironmentSpec, 'runnerId' | 'work' | 'network'>,
+    body: Readonly<Record<string, Schema.Json>>
+  ) =>
     Effect.gen(function* () {
       const id = `env-${SecureRandom.uuidV4Unsafe()}`
-      const operation = 'create an Environment'
       // It has no VM yet: until one starts, a random id holds its policy.
       const heldBy = VmId.make(Buffer.from(SecureRandom.randomBytesUnsafe(16)).toString('hex'))
-      const { allowed, privateHosts, blocked } = spec.network ?? noNetwork
+      const { allowed, privateHosts, blocked } = network ?? noNetwork
 
       const policy: EnvironmentPolicy = {
         allowed,
         ...(privateHosts === undefined ? undefined : { privateHosts }),
         blocked,
-        work: workOf(spec.work)
+        work: workOf(work)
       }
 
-      const make = send(
+      const asked = send(
         {
           method: 'POST',
           path: machinesPath,
           body: jsonBody({
+            ...body,
             name: id,
-            image: spec.image,
-            cpus: spec.cpus,
-            memoryMb: spec.memory * 1024,
-            // smolvm's default backend breaks Docker's own networks.
-            networkBackend: 'virtio-net',
-            ...mediatedNetwork,
-            // Docker cannot use overlayfs on the VM's root, which is one.
-            diskVolumes: ['/var/lib/docker'],
-            mounts: (spec.mounts ?? []).map(({ source, target }) => ({ source, target, readonly: true })),
-            env: spec.env ?? {},
-            labels: present({ [label.runner]: spec.runnerId, ...workLabels(spec.work), [label.policy]: heldBy })
+            labels: present({ [label.runner]: runnerId, ...workLabels(work), [label.policy]: heldBy })
           })
         },
         slow
@@ -604,23 +620,47 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
         Effect.sync(() => beingMade.add(heldBy)),
         () =>
           setPolicy(operation, heldBy, policy).pipe(
-            Effect.andThen(make),
+            Effect.andThen(asked),
             Effect.onError(() => forgetPolicy(heldBy))
           ),
         () => Effect.sync(() => beingMade.delete(heldBy))
       )
 
-      return {
-        id,
-        runnerId: spec.runnerId,
-        work: spec.work,
-        state: 'created',
-        ...(spec.mounts === undefined || spec.mounts.length === 0 ? undefined : { mounts: spec.mounts })
-      } satisfies Environment
+      return { id, runnerId, work, state: 'created' } satisfies Environment
     })
+
+  const create = (spec: EnvironmentSpec) =>
+    make('create an Environment', spec, {
+      image: spec.image,
+      cpus: spec.cpus,
+      memoryMb: spec.memory * 1024,
+      // smolvm's default backend breaks Docker's own networks.
+      networkBackend: 'virtio-net',
+      ...mediatedNetwork,
+      // Docker cannot use overlayfs on the VM's root, which is one.
+      diskVolumes: ['/var/lib/docker'],
+      mounts: (spec.mounts ?? []).map(({ source, target }) => ({ source, target, readonly: true })),
+      env: spec.env ?? {}
+    }).pipe(
+      Effect.map((environment): Environment =>
+        spec.mounts === undefined || spec.mounts.length === 0 ? environment : { ...environment, mounts: spec.mounts }
+      )
+    )
 
   return {
     create,
+    save: (environment, file) =>
+      Effect.gen(function* () {
+        const operation = 'save an Environment'
+        yield* execute(environment, operation, { command: ['sh', '-c', beforeSave], env: {}, user: '0' })
+        yield* ask(
+          environment,
+          operation,
+          { method: 'POST', path: `${machinePath(environment)}/checkpoint`, into: file },
+          { within: slow }
+        )
+      }),
+    restore: (file, spec) => make('start from a snapshot', spec, { from: file }),
     start: environment =>
       Effect.gen(function* () {
         const operation = 'start an Environment'
@@ -740,6 +780,14 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
         environment,
         changePolicy(environment, "change an Environment's network", ({ work }) => ({ ...network, work }))
       ),
+    version: Effect.gen(function* () {
+      const operation = 'say its version'
+      const answer = yield* send({ method: 'GET', path: '/health' })
+
+      return succeeded(answer)
+        ? (yield* decoded(EngineHealth, operation, answer)).version
+        : yield* refusal(operation, answer)
+    }),
     egressStart: egress.start,
     forgetLeftPolicies: Effect.gen(function* () {
       const held = yield* egress.policies

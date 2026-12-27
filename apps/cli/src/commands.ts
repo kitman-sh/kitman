@@ -3538,6 +3538,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       makeVmHost,
       checkEnvironmentsSweepInterval,
       makeCheckEnvironments,
+      makeEnvironmentSnapshots,
       vmSupport,
       withVm,
       probeDocker,
@@ -4325,6 +4326,11 @@ function startCanonicalHerdrRunnerCommand(input: {
                     Effect.catchCause(cause => Effect.logWarning('environment_ends_not_taken', cause))
                   )
 
+          const snapshots =
+            environments === undefined
+              ? undefined
+              : yield* makeEnvironmentSnapshots({ directory: environments.files.snapshots })
+
           if (checkEnvironments !== undefined)
             yield* checkEnvironments.sweep(rpc.workUnitHolds).pipe(
               Effect.catchCause(cause => Effect.logWarning('check_environments_not_swept', cause)),
@@ -4631,6 +4637,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                   files: environments.files,
                   runnerId: input.runnerId,
                   environments: checkEnvironments,
+                  ...(snapshots === undefined ? undefined : { snapshots }),
                   otherwise
                 }
           }

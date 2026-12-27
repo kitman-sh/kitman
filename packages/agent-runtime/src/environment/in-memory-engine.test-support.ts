@@ -35,7 +35,7 @@ export type InMemoryCommand = CommandSpec & {
 
 type RunningCommand = {
   output: Uint8Array
-  readonly note: string | undefined
+  note: string | undefined
   readonly startedAt: number
   endedAt?: number
   exit?: CommandExit
@@ -66,6 +66,8 @@ export const makeInMemoryEngine = (
   options: { readonly run?: (command: InMemoryCommand) => Effect.Effect<CommandExit> } = {}
 ) => {
   const environments = new Map<string, Held>()
+  /** What was saved, by the file it was saved to. */
+  const snapshots = new Map<string, Pick<Held, 'spec' | 'files'>>()
   const ran: InMemoryCommand[] = []
   const answers = Latch.makeUnsafe(true)
   let made = 0
@@ -145,31 +147,50 @@ export const makeInMemoryEngine = (
       })
     )
 
+  const add = (spec: EnvironmentSpec, files: ReadonlyMap<string, Uint8Array> = new Map()) =>
+    Effect.sync(() => {
+      made += 1
+
+      const environment: Environment = {
+        id: `environment-${made}`,
+        runnerId: spec.runnerId,
+        work: spec.work,
+        state: 'created',
+        ...(spec.mounts === undefined || spec.mounts.length === 0 ? undefined : { mounts: spec.mounts })
+      }
+
+      environments.set(environment.id, {
+        spec,
+        environment,
+        usage: { cpuMillis: 1000, memoryMib: 100 },
+        pausedCpuMillis: 0,
+        files: new Map(files),
+        commands: new Map(),
+        changed: Latch.makeUnsafe()
+      })
+
+      return environment
+    })
+
   const engine: EngineValue = {
-    create: spec =>
+    create: spec => Effect.andThen(reached, add(spec)),
+    save: (id, file) =>
+      Effect.map(running(id, 'save an Environment'), ({ spec, files, commands }) => {
+        snapshots.set(file, { spec, files: new Map(files) })
+
+        for (const command of commands.values()) command.note = undefined
+      }),
+    restore: (file, spec) =>
       Effect.gen(function* () {
         yield* reached
-        made += 1
+        const saved = snapshots.get(file)
 
-        const environment: Environment = {
-          id: `environment-${made}`,
-          runnerId: spec.runnerId,
-          work: spec.work,
-          state: 'created',
-          ...(spec.mounts === undefined || spec.mounts.length === 0 ? undefined : { mounts: spec.mounts })
-        }
+        if (saved === undefined)
+          return yield* new EngineRefused({ operation: 'start from a snapshot', reason: `there is no ${file}` })
 
-        environments.set(environment.id, {
-          spec,
-          environment,
-          usage: { cpuMillis: 1000, memoryMib: 100 },
-          pausedCpuMillis: 0,
-          files: new Map(),
-          commands: new Map(),
-          changed: Latch.makeUnsafe()
-        })
+        const { network: _network, mounts: _mounts, ...kept } = saved.spec
 
-        return environment
+        return yield* add({ ...kept, ...spec }, saved.files)
       }),
     start: id =>
       Effect.gen(function* () {
@@ -301,6 +322,7 @@ export const makeInMemoryEngine = (
       Effect.map(held(id), found => {
         found.spec = { ...found.spec, network }
       }),
+    version: Effect.as(reached, 'in-memory'),
     egressStart: Effect.suspend(() =>
       egressRuns
         ? Effect.succeed(`start-${egressStarts}`)

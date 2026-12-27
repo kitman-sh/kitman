@@ -3,6 +3,7 @@ import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
+import * as Option from 'effect/Option'
 import * as Stream from 'effect/Stream'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- each test's own, as its Runner's would be
@@ -10,6 +11,7 @@ import { makeCheckEnvironments } from './check-environments'
 import { runCommand } from './command'
 import {
   Engine,
+  EngineRefused,
   EnvironmentFileMissing,
   EnvironmentFileTooLarge,
   EnvironmentImage,
@@ -27,8 +29,9 @@ export const inVm = (
   otherwise?: VerificationSandbox,
   {
     files = engineFiles('/nowhere', 'runner-1'),
-    environments = makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' })
-  }: Partial<Pick<EnvironmentSandbox, 'files' | 'environments'>> = {}
+    environments = makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' }),
+    ...given
+  }: Partial<Pick<EnvironmentSandbox, 'files' | 'environments' | 'snapshots'>> = {}
 ): EnvironmentSandbox => ({
   backend: 'vm',
   apiUrl: 'https://kitman.test',
@@ -38,6 +41,7 @@ export const inVm = (
   runnerId: 'runner-1',
   image: kitmanTestImage,
   environments,
+  ...given,
   otherwise
 })
 
@@ -94,6 +98,7 @@ const inEnvironment = '/var/tmp/kitman-checks'
  * own. `mise` stands in for the image's: it names the tools of a `.tool-versions` and records what it installs.
  * `projectImage` says what an image has that is not the default one.
  * `docker` stands in too: it keeps the names of what `create` makes, and does not answer once `docker stop` ran.
+ * `save` writes a real file, and one that changed since is refused.
  */
 export const engineRunningHere = (
   options: {
@@ -106,6 +111,9 @@ export const engineRunningHere = (
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
     const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-here-' })
     const removed: string[] = []
+    const saved: string[] = []
+    const restored: string[] = []
+    const digests = new Map<string, string>()
 
     // A check may have closed a directory of its own.
     yield* Effect.addFinalizer(() => Effect.ignore(runCommand('chmod', ['-R', 'u+rwX', directory])))
@@ -128,23 +136,26 @@ esac
 ${buildingDocker(directory)}cd "${directory}/docker" || exit 1
 echo "$*" >>calls
 [ ! -e stopped ] || { echo 'Cannot connect to the Docker daemon' >&2; exit 1; }
+mine=$KITMAN_TEST_DOCKER
+mkdir -p "$mine"
 last() { for last in "$@"; do :; done; echo "$last"; }
-held() { cat "$1" 2>/dev/null || :; }
-drop() { kind=$1; shift; for name in "$@"; do held "$kind" | grep -vxF -- "$name" >next; mv next "$kind"; done; }
+held() { cat "$mine/$1" 2>/dev/null || :; }
+drop() { kind=$1; shift; for name in "$@"; do held "$kind" | grep -vxF -- "$name" >"$mine/next"; mv "$mine/next" "$mine/$kind"; done; }
 case "$1 $2" in
   'stop '*) touch stopped ;;
-  'create '*) echo "$3" >>"$2" ;;
+  'create '*) echo "$3" >>"$mine/$2" ;;
   'ps '*) held container ;;
   'network ls' | 'volume ls' | 'image ls') held "$1" ;;
   'network rm' | 'volume rm' | 'image rm') kind=$1; shift 2; drop "$kind" "$@" ;;
-  'image inspect') held pulled | grep -qxF -- "$3" ;;
+  'image inspect') grep -qxF -- "$3" pulled 2>/dev/null ;;
   'pull '*)
     [ ! -e refuses ] || { cat refuses >&2; exit 1; }
     last "$@" >>pulled ;;
   'run --detach')
     while [ "$1" != --name ]; do shift; done
-    echo "$2" | tee -a container ;;
+    echo "$2" | tee -a "$mine/container" ;;
   'rm --force') shift 3; drop container "$@" ;;
+  'exec '*) held container | grep -qxF -- "$2" ;;
   'port '*) echo "127.0.0.1:$((40000 + $(grep -c '^run ' calls)))" ;;
   'inspect '*) held container | grep -xF -- "$(last "$@")" ;;
 esac
@@ -217,6 +228,7 @@ esac
               env: {
                 PATH: ofProject(command.environment) ? `${imageRoot}/bin` : `${directory}/bin:/usr/bin:/bin`,
                 HOME: directory,
+                KITMAN_TEST_DOCKER: `${directory}/${command.environment}/.docker`,
                 ...Object.fromEntries(
                   Object.entries(command.env ?? {}).map(([name, value]) => [name, here(command.environment, value)])
                 )
@@ -234,8 +246,37 @@ esac
 
     const engine = Context.get(yield* Layer.build(memory.layer), Engine)
 
+    const digestOf = (file: string) => Effect.map(fs.readFile(file), bytes => Bun.SHA256.hash(bytes, 'hex'))
+
     const running: EngineValue = {
       ...engine,
+      save: (environment, file) =>
+        Effect.gen(function* () {
+          yield* engine.save(environment, file)
+          yield* Effect.gen(function* () {
+            const from = `${directory}/${environment}`
+            yield* runCommand('tar', ['-C', from, '-cf', file, '.'])
+            digests.set(file, yield* digestOf(file))
+          }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner), Effect.orDie)
+          saved.push(file)
+        }),
+      restore: (file, spec) =>
+        Effect.gen(function* () {
+          const found = yield* Effect.option(digestOf(file))
+
+          if (Option.getOrUndefined(found) !== digests.get(file))
+            return yield* new EngineRefused({ operation: 'start from a snapshot', reason: 'the file is not whole' })
+
+          const environment = yield* engine.restore(file, spec)
+          yield* Effect.gen(function* () {
+            const to = `${directory}/${environment.id}`
+            yield* fs.makeDirectory(to)
+            yield* runCommand('tar', ['-C', to, '-xf', file])
+          }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner), Effect.orDie)
+          restored.push(environment.id)
+
+          return environment
+        }),
       create: spec => Effect.tap(engine.create(spec), ({ id }) => Effect.orDie(fs.makeDirectory(`${directory}/${id}`))),
       remove: environment =>
         Effect.andThen(
@@ -261,6 +302,10 @@ esac
       engine: running,
       memory,
       removed,
+      /** The files Environments were saved to. */
+      saved,
+      /** The Environments made from one of those. */
+      restored,
       /** The files each build had, one build after another. */
       contexts: fs.readFileString(`${directory}/contexts`).pipe(Effect.orElseSucceed(() => '')),
       /** What was asked of the Environments' Docker, a command each. */
@@ -271,7 +316,9 @@ esac
       /** Has Docker print `output` and fail whenever it pulls an image. */
       refusePulls: (output: string) => fs.writeFileString(`${directory}/docker/refuses`, output),
       /** Ends every container without Docker being asked to. */
-      forgetContainers: fs.remove(`${directory}/docker/container`),
+      forgetContainers: Effect.forEach(memory.ran, ({ environment }) =>
+        fs.remove(`${directory}/${environment}/.docker/container`, { force: true })
+      ),
       /** What `mise install` was run for. */
       installed: fs.readFileString(`${directory}/installed`).pipe(Effect.orElseSucceed(() => ''))
     }
