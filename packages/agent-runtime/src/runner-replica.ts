@@ -1,6 +1,7 @@
 import type {
   AttemptTokens,
   ProgramCrash,
+  VerificationWorkUnit,
   WorkUnit,
   WorkUnitClaimInput,
   WorkUnitClaimResult,
@@ -127,7 +128,10 @@ export const failedWhenUnrun =
   }
 
 /** What a claim asks of the control plane: work for a slot of its pool, less what the options hold back. */
-export type ClaimOptions = Pick<WorkUnitClaimInput, 'pool' | 'heldOnly' | 'resolveOnly' | 'deployOnly'>
+export type ClaimOptions = Pick<
+  WorkUnitClaimInput,
+  'pool' | 'heldOnly' | 'resolveOnly' | 'deployOnly' | 'unnamedDeployOnly'
+>
 
 /** The one slot a replica runs deploys in to targets that name its Runner. */
 const deploySlot = 'deploy-1'
@@ -135,12 +139,21 @@ const deploySlot = 'deploy-1'
 /** `work` is a deploy claimed beside the slots, for a target that names this Runner. */
 export const isNamedDeploy = (work: WorkUnit) => work.kind === 'verification' && work.lease.capacitySlot === deploySlot
 
-/** Work claimed apart from a replica's slots: `resolveRevisions` Steps, or deploys to targets that name the Runner. */
-type BesideSlots = 'resolve' | 'deploy'
+/**
+ * Work claimed apart from a replica's slots: `resolveRevisions` Steps, deploys to targets that name the Runner, or
+ * deploys to targets that name none.
+ */
+type BesideSlots = 'resolve' | 'deploy' | 'unnamed-deploy'
+
+/** `work` is a deploy claimed beside the slots, so it holds none of them and takes no compute permit. */
+export const isDeployBesideSlots = (work: WorkUnit) =>
+  isNamedDeploy(work) ||
+  (work.kind === 'verification' && work.lease.capacitySlot.startsWith(`${'unnamed-deploy' satisfies BesideSlots}-`))
 
 const askedBeside = {
   resolve: { resolveOnly: true },
-  deploy: { deployOnly: true }
+  deploy: { deployOnly: true },
+  'unnamed-deploy': { unnamedDeployOnly: true }
 } satisfies Record<BesideSlots, Partial<ClaimOptions>>
 
 export type RunnerReplicaControl = {
@@ -930,6 +943,12 @@ export const runInClass =
     }
   }
 
+/** Runs a claimed Verification in its class; a deploy beside the slots starts at once, even beside exclusive work. */
+export const runClaimedVerification =
+  (permits: ComputePermits, claimed: VerificationWorkUnit) =>
+  <A, E, R>(work: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+    isDeployBesideSlots(claimed) ? work : runInClass(permits, claimed.resourceClass)(work)
+
 /**
  * Runs every capacity slot until interrupted. A slot that is idle or fails
  * backs off on its own; only a rejected runner credential stops the replica.
@@ -946,6 +965,8 @@ export function superviseReplica(
     readonly resolvesBesideSlots?: boolean
     /** Also claims deploys to targets that name the Runner, one at a time, outside its slots. */
     readonly deploysBesideSlots?: boolean
+    /** Also claims deploys to targets that name no Runner, as many at once as it has compute slots, outside those slots. */
+    readonly unnamedDeploysBesideSlots?: boolean
   } & (
     | {
         /** A fixed set of slots of `pool`, `io` when left out. */
@@ -1352,7 +1373,19 @@ export function superviseReplica(
       ? slotsOnDemand({ concurrency: Effect.succeed(1), pool: 'io', beside: 'deploy' })
       : Effect.void
 
-  return Effect.all([replicaHeartbeat, slots, resolving, deploying], {
+  const deployingUnnamed =
+    input.unnamedDeploysBesideSlots === true
+      ? slotsOnDemand({
+          concurrency:
+            input.concurrency === undefined
+              ? Effect.succeed(input.pool === 'compute' ? input.slots.length : 0)
+              : Effect.map(input.concurrency, ({ compute }) => compute),
+          pool: 'io',
+          beside: 'unnamed-deploy'
+        })
+      : Effect.void
+
+  return Effect.all([replicaHeartbeat, slots, resolving, deploying, deployingUnnamed], {
     concurrency: 'unbounded',
     discard: true
   }).pipe(Effect.andThen(Effect.never))

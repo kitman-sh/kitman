@@ -1,5 +1,6 @@
 import { TestFailure } from '@kitman/core/test-failure'
-import type { ResourcePool, WorkUnit, WorkUnitClaimResult } from '@kitman/core'
+import type { ResourcePool, VerificationWorkUnit, WorkUnit, WorkUnitClaimResult } from '@kitman/core'
+import type { ResourceClass } from '@kitman/core/resource-class'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import * as Clock from 'effect/Clock'
 import * as Data from 'effect/Data'
@@ -7,17 +8,20 @@ import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
+import * as Scope from 'effect/Scope'
 import { TestClock } from 'effect/testing'
 import { describe, expect, it } from '@effect/vitest'
 import { Canceled, LeaseRevoked, Steer, WorkAvailable } from '@kitman/live/rpc/runner'
 import {
   controlFailureKind,
   failedWhenUnrun,
+  isDeployBesideSlots,
   isNamedDeploy,
   makeReplicaSignals,
   computePermits,
   RunnerReplicaCancellation,
   runReplica,
+  runClaimedVerification,
   runInClass,
   superviseReplica,
   type ClaimOptions,
@@ -31,6 +35,7 @@ import { AgentStepFailure } from './agent-step-attempt'
 import { checksRunningOf, makeChecksUnderWay } from './checks-under-way'
 import { claimWatch } from './claim-watch'
 import { runProcess } from './command'
+import { makeLocalVerificationQueue } from './local-verification-queue'
 import { processAlive, stopProcess } from './detached-process.test-support'
 import { workProcessesByEnvironment, workUnitProcessEnvironment } from './step-processes'
 
@@ -2802,6 +2807,10 @@ describe('replica signals', () => {
     const unit = (id: string, slot: string) =>
       ({ ...work, id, kind: 'verification', lease: { ...work.lease, capacitySlot: slot } }) as WorkUnit
 
+    const verification = (id: string, slot: string, resourceClass: ResourceClass) =>
+      // SAFETY: as above.
+      ({ ...unit(id, slot), resourceClass }) as VerificationWorkUnit
+
     it.effect.each([
       { slots: 1, held: ['compute-1:check'] },
       { slots: 0, held: [] }
@@ -2850,6 +2859,141 @@ describe('replica signals', () => {
             yield* Deferred.succeed(first, undefined)
             yield* TestClock.testClockWith(clock => clock.adjust(5_000))
             expect(claims.toSorted()).toEqual([...held, 'deploy-1:deploy-a', 'deploy-1:deploy-b'])
+          })
+        ).pipe(Effect.provide(TestClock.layer()))
+      })
+    )
+
+    it.effect.each([
+      { target: 'names its Runner', asked: 'deployOnly', slot: 'deploy-1', resourceClass: 'compute' },
+      { target: 'names its Runner', asked: 'deployOnly', slot: 'deploy-1', resourceClass: 'exclusive' },
+      { target: 'names no Runner', asked: 'unnamedDeployOnly', slot: 'unnamed-deploy-1', resourceClass: 'compute' },
+      { target: 'names no Runner', asked: 'unnamedDeployOnly', slot: 'unnamed-deploy-1', resourceClass: 'exclusive' }
+    ] as const)(
+      'starts a deploy of class $resourceClass whose target $target at once while the checks of agents hold every compute permit',
+      ({ asked, slot, resourceClass }) =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const permits = computePermits(Effect.succeed(2))
+            const checking: string[] = []
+
+            const verifications = makeLocalVerificationQueue({
+              permits,
+              scope: yield* Scope.Scope,
+              execute: ({ input }) =>
+                Effect.andThen(
+                  Effect.sync(() => checking.push(input.checkout)),
+                  Effect.never
+                )
+            })
+
+            for (const attemptId of ['step-a', 'step-b'])
+              yield* verifications.submit({ checkout: attemptId, attemptId }, attemptId)
+
+            const started: string[] = []
+            const queued = ['deploy']
+            const signals = yield* makeReplicaSignals
+
+            yield* TestClock.adjust(1_000)
+            expect(checking).toEqual(['step-a', 'step-b'])
+
+            yield* Effect.forkScoped(
+              superviseReplica({
+                concurrency: Effect.succeed(computeSlots(2)),
+                permits,
+                deploysBesideSlots: true,
+                unnamedDeploysBesideSlots: true,
+                control: capacitySlot => ({
+                  ...idleControl([])(capacitySlot),
+                  claim: (_idempotencyKey, options) =>
+                    Effect.sync(() => {
+                      const id = options[asked] === true ? queued.shift() : undefined
+
+                      return id === undefined ? {} : { workUnit: verification(id, capacitySlot, resourceClass) }
+                    })
+                }),
+                executor: {
+                  execute: claimed =>
+                    claimed.kind === 'verification'
+                      ? runClaimedVerification(
+                          permits,
+                          claimed
+                        )(
+                          Effect.andThen(
+                            Effect.sync(() => started.push(`${claimed.lease.capacitySlot}:${claimed.id}`)),
+                            Effect.never
+                          )
+                        )
+                      : Effect.die('only a deploy was queued')
+                },
+                signals
+              })
+            )
+            yield* TestClock.adjust(0)
+
+            expect(started).toEqual([`${slot}:deploy`])
+          })
+        ).pipe(Effect.provide(TestClock.layer()))
+    )
+
+    it.effect('starts a deploy beside exclusive work, which other compute work waits for', () =>
+      Effect.gen(function* () {
+        const permits = computePermits(Effect.succeed(2))
+        const started: string[] = []
+
+        const start = (id: string, slot: string, resourceClass: ResourceClass) =>
+          Effect.forkScoped(
+            runClaimedVerification(
+              permits,
+              verification(id, slot, resourceClass)
+            )(
+              Effect.andThen(
+                Effect.sync(() => started.push(id)),
+                Effect.never
+              )
+            )
+          )
+
+        yield* start('benchmark', 'compute-1', 'exclusive')
+        yield* Effect.yieldNow
+        yield* start('check', 'compute-2', 'compute')
+        yield* start('named', 'deploy-1', 'compute')
+        yield* start('unnamed', 'unnamed-deploy-1', 'compute')
+        yield* Effect.yieldNow
+
+        expect(started).toEqual(['benchmark', 'named', 'unnamed'])
+      }).pipe(Effect.scoped)
+    )
+
+    it.effect('runs as many unnamed deploys at once as it has compute slots', () =>
+      Effect.gen(function* () {
+        const claims: string[] = []
+        const queued = ['deploy-a', 'deploy-b', 'deploy-c']
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* Effect.forkScoped(
+              superviseReplica({
+                concurrency: Effect.succeed(computeSlots(2)),
+                unnamedDeploysBesideSlots: true,
+                control: slot => ({
+                  ...idleControl([])(slot),
+                  claim: (_idempotencyKey, options) =>
+                    Effect.sync(() => {
+                      const id = options.unnamedDeployOnly === true ? queued.shift() : undefined
+
+                      if (id === undefined) return {}
+                      claims.push(`${slot}:${id}`)
+
+                      return { workUnit: unit(id, slot) }
+                    })
+                }),
+                executor: { execute: () => Effect.never }
+              })
+            )
+            yield* TestClock.testClockWith(clock => clock.adjust(5_000))
+
+            expect(claims).toEqual(['unnamed-deploy-1:deploy-a', 'unnamed-deploy-2:deploy-b'])
           })
         ).pipe(Effect.provide(TestClock.layer()))
       })
@@ -2945,6 +3089,17 @@ describe('replica signals', () => {
     it('tells a named deploy by the slot it was claimed for', () => {
       expect(isNamedDeploy(unit('deploy', 'deploy-1'))).toBe(true)
       expect(isNamedDeploy(unit('check', 'compute-1'))).toBe(false)
+      expect(isNamedDeploy(unit('deploy', 'unnamed-deploy-1'))).toBe(false)
+    })
+
+    it('tells a deploy that takes no slot by the slot it was claimed for', () => {
+      expect(isDeployBesideSlots(unit('deploy', 'deploy-1'))).toBe(true)
+      expect(isDeployBesideSlots(unit('deploy', 'unnamed-deploy-2'))).toBe(true)
+      expect(isDeployBesideSlots(unit('deploy', 'compute-1'))).toBe(false)
+      // SAFETY: as above.
+      const step = { ...unit('step', 'deploy-1'), kind: 'agent_step' } as WorkUnit
+
+      expect(isDeployBesideSlots(step)).toBe(false)
     })
   })
 

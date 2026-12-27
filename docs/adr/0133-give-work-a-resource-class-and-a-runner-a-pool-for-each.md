@@ -3,6 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-24
 - Task: KIT-1455
+- Amended by: [ADR-0137](0137-run-every-deploy-beside-a-runners-slots.md) (every deploy runs beside the slots, `exclusive` work and CPU contention)
 - Amends: [ADR-0097](0097-keep-runner-settings-in-the-control-plane.md) (the `concurrency` and `verificationConcurrency` settings), [ADR-0124](0124-claim-overdue-runs-ahead-of-runs-in-progress-every-other-claim.md) (one claim turn for each replica), [ADR-0096](0096-keep-a-completed-runs-judgement-out-of-its-outcome-and-live-work.md) (what a Judgement yields its slot to)
 
 ## Context
