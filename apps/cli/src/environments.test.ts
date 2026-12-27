@@ -1960,6 +1960,12 @@ timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
             })
           ).toMatch(/missing git, a normal user.* and `setsid`\..*apt-get install -y git util-linux\n/su)
 
+          expect(yield* refusalOf(images.binfmt)).toMatch(/missing a shell.*glibc, git, a CA store and a normal user/su)
+
+          expect(yield* refusalOf(EnvironmentImage.make(`127.0.0.1:5000/acme/dev@sha256:${'0'.repeat(64)}`))).toMatch(
+            /cannot be started: .*private or loopback address/su
+          )
+
           if (process.arch === 'x64')
             expect(yield* refusalOf(images.alpineArm64)).toMatch(/another CPU architecture.*linux\/amd64/su)
         }).pipe(Effect.provide(BunServices.layer)),

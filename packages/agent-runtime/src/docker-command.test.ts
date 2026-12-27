@@ -20,7 +20,16 @@ describe('whether a command needs Docker', () => {
     'up() { docker compose up; }; up',
     '2>/dev/null docker ps',
     'make \\\n  build\ndocker ps',
-    'list | xargs -r docker rm'
+    'list | xargs -r docker rm',
+    'ids | xargs -I {} docker rm {}',
+    'ids | xargs -n 1 -P 4 docker rm',
+    "cat >run.sh <<'EOF'\nmake\nEOF\ndocker ps",
+    'cat <<EOF | docker build -\nFROM base\nEOF',
+    'cat <<A <<-B; docker ps\na\nA\n\tb\n\tB',
+    'cat <<<docker; docker ps',
+    'echo $((1 << 2))\ndocker ps',
+    'case $1 in up) docker compose up ;; esac',
+    'case $1 in\n  up)\n    docker compose up\n    ;;\nesac'
   ])('does: %s', command => {
     expect(needsDocker(command)).toBe(true)
   })
@@ -40,6 +49,14 @@ describe('whether a command needs Docker', () => {
     'docker-machine ls',
     'command -v docker && docker ps || echo skip',
     'if which docker >/dev/null; then docker ps; fi',
+    "cat >run.sh <<'EOF'\ndocker build .\nEOF\nmake",
+    'cat <<-"END OF" >run.sh\n\tdocker build .\n\tEND OF\nmake',
+    'cat <<A <<B\ndocker a\nA\ndocker b\nB',
+    'cat <<EOF\ndocker ps',
+    'cat <<<docker',
+    'case $1 in\n  docker)\n    make ;;\n  podman | docker)\n    make ;;\nesac',
+    'case $1 in docker) make ;; (docker) make ;; esac',
+    'echo $(case $1 in\n docker) echo a ;;\nesac)',
     "echo 'not closed",
     'echo $(not closed'
   ])('does not: %s', command => {

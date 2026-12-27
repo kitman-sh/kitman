@@ -51,15 +51,17 @@ const project = Effect.fnUntraced(function* (
   const here = yield* engineRunningHere({ projectImage })
   const data = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-images-' })
   const enginesFiles = engineFiles(data, 'runner-1')
+  const sandbox = inVm(changed(here.engine), undefined, enginesFiles)
 
   return {
     here,
     repository,
+    sandbox,
     images: enginesFiles.images,
     verify: (checks: VerificationWorkUnit['checks'], options: Options = {}) =>
       verifying(
         {
-          sandbox: inVm(changed(here.engine), undefined, enginesFiles),
+          sandbox,
           resolveChecks: () => Effect.succeed<ResolvedChecks>({ checks }),
           ...options
         },
@@ -262,6 +264,27 @@ describe.skipIf(process.platform !== 'linux')("a project's own image", () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live('that takes too long to build fails with the last lines of the build', () =>
+    Effect.gen(function* () {
+      const { verify } = yield* project({ main: built('FROM base\nRUN hang\n'), feature: {} }, {})
+
+      expect(yield* verify([tool])).toMatchObject({
+        status: 'failed',
+        failureSummary: expect.stringMatching(/could not be built.*longer than 30 minutes.*still at RUN hang/su)
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('that a registry in trouble keeps from being built loses the Environment, not the Verification', () =>
+    Effect.gen(function* () {
+      const { here, verify } = yield* project({ main: built('FROM limited\n'), feature: {} }, {})
+
+      const failure = yield* Effect.flip(verify([tool]))
+      expect(failure.message).toMatch(/lost their Environment.*toomanyrequests/su)
+      expect(yield* here.engine.list({})).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('that was built is told what to add to its Dockerfile', () =>
     Effect.gen(function* () {
       const { verify } = yield* project(
@@ -314,6 +337,21 @@ describe.skipIf(process.platform !== 'linux')("a project's own image", () => {
         failureSummary: expect.stringMatching(/The checks database and pipeline need Docker/u)
       })
       expect(here.memory.ran.flatMap(({ name }) => name ?? [])).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('whose Docker never answers fails a check that needs it by name, once the wait is over', () =>
+    Effect.gen(function* () {
+      const { sandbox, verify } = yield* project({ main: named, feature: {} }, { docker: 'hangs' })
+
+      const outcome = yield* verify([{ name: 'containers', command: 'docker ps' }], {
+        sandbox: { ...sandbox, dockerReadyWithin: '1 second' }
+      })
+
+      expect(outcome).toMatchObject({
+        status: 'failed',
+        failureSummary: expect.stringMatching(/The check containers needs Docker/u)
+      })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

@@ -375,6 +375,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
     const shell = environmentShell(engine)
     const { observed, own, bringDirectory } = shell
     const hosts = environmentNetworkHosts(spec.network)
+    const dockerReadyWithin = spec.dockerReadyWithin ?? '60 seconds'
     let made = 0
     let postgresId: string | undefined
 
@@ -489,7 +490,12 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
 
     const dockerAnswers = yield* Effect.cached(
       Effect.gen(function* () {
-        const waited = yield* observed(yield* opened, { command: ['sh', '-c', awaitDocker] })
+        const waited = yield* observed(yield* opened, { command: ['sh', '-c', awaitDocker] }).pipe(
+          Effect.timeoutOrElse({
+            duration: dockerReadyWithin,
+            orElse: () => Effect.succeed(timedOut)
+          })
+        )
 
         return waited.exitCode === 0
       })
@@ -503,7 +509,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
     /** Waits until the Environment's Docker answers: a check may have ended it, and an image may start it late. */
     const dockerReady = (environment: string) =>
       Effect.suspend(() => {
-        const within = Duration.fromInputUnsafe(spec.dockerReadyWithin ?? '60 seconds')
+        const within = Duration.fromInputUnsafe(dockerReadyWithin)
         let refused = ''
 
         return docker(environment, ['info', '--format', '{{.ServerVersion}}']).pipe(

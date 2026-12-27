@@ -2,6 +2,7 @@ import { redactedOutputTail } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import * as Clock from 'effect/Clock'
 import * as Data from 'effect/Data'
+import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
@@ -9,16 +10,8 @@ import * as Path from 'effect/Path'
 import type * as Scope from 'effect/Scope'
 import * as Semaphore from 'effect/Semaphore'
 import type { ChildProcessSpawner } from 'effect/process'
-import { timedOut } from './command'
 import { needsDocker } from './docker-command'
-import {
-  CheckEnvironmentLost,
-  environmentRoot,
-  type EnvironmentShell,
-  lost,
-  partBytes,
-  transferTimeout
-} from './environment-shell'
+import { CheckEnvironmentLost, environmentRoot, type EnvironmentShell, lost, partBytes } from './environment-shell'
 import {
   EngineRefused,
   type EngineValue,
@@ -199,9 +192,24 @@ const digestOf = (image: EnvironmentImage) =>
 
 const shortHash = (text: string) => digestSha256(text, 'hex').slice(0, 12)
 
-/** Builds the Dockerfile $2 with the files in $1/context. */
+/** What `timeout` exits with for a command it ended. */
+const outOfTime = 124
+
+const buildMinutes = 30
+
+/** Builds the Dockerfile $2 with the files in $1/context; ended in there, a build that takes too long keeps its output. */
 const buildImage = `cd "$1/context" &&
-exec docker buildx build --progress=plain --load --provenance=false --tag kitman-project --file "./$2" .`
+exec timeout --kill-after=10 ${buildMinutes}m docker buildx build --progress=plain --load --provenance=false --tag kitman-project --file "./$2" .`
+
+/** What a registry says that may give the image when asked again, unlike a step of the Dockerfile that failed. */
+const registryTrouble =
+  /toomanyrequests|429 Too Many Requests|\b50[0234] (?:Internal Server Error|Bad Gateway|Service Unavailable|Gateway Time-?out)/iu
+
+const failedOfRegistry = (output: string) => {
+  const reason = output.slice(output.lastIndexOf('ERROR: '))
+
+  return !reason.includes('did not complete successfully') && registryTrouble.test(reason)
+}
 
 /** Saves the image as the parts in $1/saved, and prints its digest. */
 const saveImage = `set -e
@@ -326,11 +334,21 @@ export const projectImage = (spec: ProjectImageSpec) =>
 
         const built = yield* shell
           .observed(id, { command: ['sh', '-c', buildImage, 'sh', environmentRoot, from.dockerfile] })
-          .pipe(Effect.timeoutOrElse({ duration: transferTimeout, orElse: () => Effect.succeed(timedOut) }))
+          .pipe(
+            Effect.timeoutOrElse({
+              duration: Duration.minutes(buildMinutes + 1),
+              orElse: () => new CheckEnvironmentLost({ reason: "the build of the project's image did not end in time" })
+            })
+          )
+
+        if (built.exitCode !== 0 && failedOfRegistry(built.output))
+          return yield* new CheckEnvironmentLost({
+            reason: `a registry did not give what ${from.dockerfile} needs: ${redactedOutputTail(built.output, 2_000)}`
+          })
 
         if (built.exitCode !== 0)
           return yield* refuse(
-            `The project's image could not be built from the base branch's ${from.dockerfile}. The build may reach Docker Hub and the hosts a check may reach; \`network\` in kitman.config.ts adds others. It ended with:\n${redactedOutputTail(built.output, 2_000)}`
+            `The project's image could not be built from the base branch's ${from.dockerfile}${built.exitCode === outOfTime ? `: it took longer than ${buildMinutes} minutes` : ''}. The build may reach Docker Hub and the hosts a check may reach; \`network\` in kitman.config.ts adds others. It ended with:\n${redactedOutputTail(built.output, 2_000)}`
           )
 
         const digest = /^sha256:([a-f0-9]{64})$/mu.exec(yield* shell.own(id, saveImage, environmentRoot))?.[1]
@@ -412,14 +430,9 @@ export const projectImage = (spec: ProjectImageSpec) =>
     }
   })
 
-/** Exits with 0 once the Environment's Docker answers, and with 1 when there is none or it does not in 30 seconds. */
+/** Exits with 0 once the Environment's Docker answers, and with 1 when there is none; who runs it bounds the wait. */
 export const awaitDocker = `command -v docker >/dev/null 2>&1 || exit 1
-i=0
-until docker info >/dev/null 2>&1; do
-  i=$((i + 1))
-  [ "$i" -lt 30 ] || exit 1
-  sleep 1
-done`
+until docker info >/dev/null 2>&1; do sleep 1; done`
 
 /** A check, and whether Kitman gives it something of the Environment's Docker whatever its command says. */
 export type DockerNeed = { readonly name: string; readonly command: string; readonly givenDocker: boolean }

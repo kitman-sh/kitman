@@ -46,7 +46,8 @@ export type StandInImage = {
   readonly uid?: number
   readonly passwd?: string
   readonly packageManager?: string
-  readonly docker?: boolean
+  /** One that `hangs` never answers. */
+  readonly docker?: boolean | 'hangs'
 }
 
 const imagePrograms =
@@ -54,12 +55,14 @@ const imagePrograms =
     ' '
   )
 
-/** How `docker` builds: an image is its Dockerfile's text, and a line `RUN fail` fails. */
+/** How `docker` builds: an image is its Dockerfile's text, and a line `RUN fail` fails, `RUN hang` runs out of time. */
 const buildingDocker = (directory: string) => `case "$*" in
   'buildx '*)
     while [ "$1" != --file ]; do shift; done
     echo "#1 [internal] load build definition from $2"
     if grep -q '^RUN fail' "$2"; then echo 'ERROR: process "/bin/sh -c fail" did not complete'; exit 1; fi
+    if grep -q '^RUN hang' "$2"; then echo '#2 still at RUN hang'; exit 124; fi
+    if grep -q '^FROM limited' "$2"; then echo 'ERROR: failed to solve: limited: toomanyrequests: You have reached your pull rate limit'; exit 1; fi
     cat "$2" >"${directory}/built"
     ls -A >>"${directory}/contexts"
     exit ;;
@@ -167,7 +170,11 @@ esac
 
       if (has.packageManager !== undefined) yield* executable(`${imageRoot}/bin/${has.packageManager}`, '#!/bin/sh\n')
 
-      if (has.docker === true) yield* executable(`${imageRoot}/bin/docker`, '#!/bin/sh\necho docker "$@"\n')
+      if (has.docker !== undefined && has.docker !== false)
+        yield* executable(
+          `${imageRoot}/bin/docker`,
+          has.docker === 'hangs' ? '#!/bin/sh\nexec sleep 60\n' : '#!/bin/sh\necho docker "$@"\n'
+        )
     }
 
     const ofProject = (environment: string) =>
