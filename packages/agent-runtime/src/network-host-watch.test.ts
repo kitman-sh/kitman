@@ -317,6 +317,21 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')(
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
+    it.live('refuses a default host once the Workspace blocks it, and leaves the other defaults open', () =>
+      Effect.gen(function* () {
+        const check = yield* checkUnderWay(nothing)
+        const connection = yield* check.opened('registry.npmjs.org')
+
+        yield* check.kitman.list({ allowed: [], blocked: [{ host: 'registry.npmjs.org', level: 'workspace' }] })
+        yield* check.signal
+
+        expect(yield* connection.ended).toEqual({ answer: 'redirect', read: '' })
+        expect(yield* check.dial('registry.npmjs.org')).toEqual(denied)
+        expect((yield* check.opened('pypi.org')).isOpen()).toBe(true)
+        expect(yield* check.finished).toEqual(passedInOne)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
     it.live('applies a change whose signal was dropped at the next heartbeat', () =>
       Effect.gen(function* () {
         const check = yield* checkUnderWay(nothing)
