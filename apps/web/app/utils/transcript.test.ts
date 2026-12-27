@@ -144,6 +144,21 @@ describe('folding Transcript entries into rows', () => {
     ])
   })
 
+  test('private hosts that a sandbox ignores are named, with the sandbox', () => {
+    expect(
+      transcriptRows([
+        entry(1, { kind: 'private_hosts_ignored', sandbox: 'srt', hosts: ['db.internal', '10.0.0.4:5432'] })
+      ])
+    ).toEqual([
+      {
+        kind: 'private_hosts_ignored',
+        key: 1,
+        at: entry(1).createdAt,
+        text: 'srt ignores the private hosts in kitman.config.ts, which only the vm sandbox reaches: db.internal, 10.0.0.4:5432'
+      }
+    ])
+  })
+
   test('what the Harness said of the error that stopped it stands as its own row', () => {
     const text = "Its session's last error: INTERNAL: 503"
 

@@ -61,6 +61,8 @@ export {
 
 export { noWebSearchLine } from './policy'
 
+export { privateHostsIgnoredLine } from './network-host'
+
 export { writtenFromText } from './notification'
 
 export type {
@@ -128,6 +130,7 @@ export type {
 } from './mission-delivery'
 
 export {
+  AcceptableProviderId,
   buildRoutingPreview,
   CatalogModel,
   CuratedModelCatalogue,
@@ -143,7 +146,10 @@ export {
   ModelRoutingChoice,
   ModelTier,
   ModelTiers,
+  ProviderAcceptance,
+  providerAcceptance,
   providerOfChoice,
+  ProvidersNeedingAcceptance,
   resolveRoutingRole,
   routeModelChoices,
   RoutingAvailabilityStatus,
@@ -164,6 +170,7 @@ export type {
   BuildRoutingPreviewInput,
   InferredWorkDomain,
   InferWorkDomainInput,
+  LeftOutChoice,
   RouteModelChoicesInput,
   RouteModelChoicesResult,
   RoutingPreviewCell,

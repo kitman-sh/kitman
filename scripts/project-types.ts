@@ -155,6 +155,142 @@ export const projectTypes: ReadonlyMap<string, ProjectType> = new Map([
         '`deb.debian.org` is asked over plain HTTP, on port 80.'
       ]
     }
+  ],
+  [
+    'java-maven',
+    {
+      title: 'Java with Maven',
+      repository: 'https://github.com/murraco/spring-boot-jwt',
+      commit: '1777455a50bd70c906f68620276230c8c3b66aac',
+      steps: [
+        {
+          step: 'install',
+          command:
+            'mise use --global java@17.0.21.1+2 && ./mvnw --batch-mode --no-transfer-progress dependency:go-offline'
+        },
+        { step: 'test', command: './mvnw --batch-mode --no-transfer-progress test' },
+        { step: 'build', command: 'docker build .' }
+      ],
+      notes: [
+        "mise fetches every tool this project needs, so its image has to hold nothing more. The project's `mvnw` fetches Maven itself from `repo.maven.apache.org`.",
+        '`dependency:go-offline` also asks the repositories that packages name in their own `pom.xml`, such as `repo.spring.io` and `maven.pkg.github.com`. It does without them, as all this project needs is on Maven Central.'
+      ]
+    }
+  ],
+  [
+    'java-gradle',
+    {
+      title: 'Java with Gradle',
+      repository: 'https://github.com/huseynovvusal/spring-blog-api',
+      commit: '840d997872d5eeb9e60f1904fac6f11da8032822',
+      steps: [
+        { step: 'install', command: 'mise use --global java@24.0.2+12 && ./gradlew --no-daemon testClasses' },
+        { step: 'test', command: './gradlew --no-daemon test' },
+        { step: 'build', command: './gradlew --no-daemon bootJar && docker build .' }
+      ],
+      notes: [
+        "mise fetches every tool this project needs, so its image has to hold nothing more. The project's `gradlew` asks `services.gradle.org` for Gradle, which sends it on to GitHub's releases.",
+        '`plugins.gradle.org` sends some downloads on to `plugins-artifacts.gradle.org`. A project whose build names no plugin from there may need neither.'
+      ]
+    }
+  ],
+  [
+    'dotnet',
+    {
+      title: '.NET',
+      repository: 'https://github.com/sanjusss/aliyun-ddns',
+      commit: 'a738b580fe6edab78c659d5cc9c19f7ddc2781f7',
+      steps: [
+        {
+          step: 'install',
+          command:
+            'export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 && mise install && dotnet restore aliyun-ddns.sln --locked-mode'
+        },
+        {
+          step: 'test',
+          command: 'export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 && dotnet test aliyun-ddns.sln --no-restore'
+        },
+        { step: 'build', command: 'docker build .' }
+      ],
+      notes: [
+        "mise fetches .NET, but not the ICU library it needs for languages and cultures, which the image does not have: without it `dotnet` stops with `Couldn't find a valid ICU package installed on the system`. The commands set `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1`, with which .NET does without it.",
+        "A project that needs cultures needs an image of its own that holds Debian's `libicu76`. Measured by hand on 2026-12-26: with that added to this image, all of its tests passed without the variable.",
+        '`dc.services.visualstudio.com` gets the usage data of the `dotnet` command, which [`DOTNET_CLI_TELEMETRY_OPTOUT=1` turns off](https://learn.microsoft.com/en-us/dotnet/core/tools/telemetry).',
+        "The refused names of DigiCert and Symantec are those of certificate authorities, and `ci.dot.net` is a second place .NET's install script looks. The steps pass without them."
+      ]
+    }
+  ],
+  [
+    'php',
+    {
+      title: 'PHP with Composer',
+      repository: 'https://github.com/JustSteveKing/kit',
+      commit: '04fca8f44aa6317cc3533f0bf6edd2bbb94daf47',
+      steps: [
+        {
+          step: 'install',
+          command:
+            'mise use --global conda:php@8.5.14 && curl -fsSLo ~/composer.phar https://getcomposer.org/download/2.11.4/composer.phar && cp .env.example .env && php ~/composer.phar install --no-interaction --no-progress && php artisan key:generate'
+        },
+        { step: 'test', command: 'php artisan test' },
+        { step: 'build', command: 'docker build .' }
+      ],
+      notes: [
+        "`mise use php` cannot install PHP here: it compiles PHP from source, and the image has neither `autoconf` nor a C compiler. mise fetches a compiled PHP from `conda.anaconda.org` instead, with the extensions this project needs. mise's list of tools has no Composer, so the install step fetches it from `getcomposer.org`.",
+        "A project that does without `conda.anaconda.org` needs an image of its own that holds PHP with its extensions, and Composer. Measured by hand on 2026-12-27 with [another project](https://github.com/Grazulex/laravel-api-kit/tree/4f98344f94bbf30774f797428eb67cdd25205eba), for PHP 8.4: with Debian's `php-cli`, `php-curl`, `php-mbstring`, `php-xml`, `php-sqlite3`, `php-zip`, `unzip` and `composer` added to this image, all of its tests passed.",
+        "mise can also fetch Composer from GitHub's releases, but then asks `api.github.com`, which takes only 60 requests an hour from an address without a login. That ran out while this was measured. Composer's own downloads from `api.github.com` did not count towards it.",
+        '`repo.packagist.org` is not needed to install what `composer.lock` names. Measured by hand on 2026-12-27: `composer require` failed when it could not reach it, so a change that adds or updates a package needs it.',
+        '`packagist.org` is told [which packages were installed](https://getcomposer.org/doc/05-repositories.md#notify-batch), and also answers which have known security holes. The steps pass without it.',
+        '`deb.debian.org` is asked over plain HTTP, on port 80.'
+      ]
+    }
+  ],
+  [
+    'rails',
+    {
+      title: 'Ruby on Rails',
+      repository: 'https://github.com/royalpriest/helpdesk',
+      commit: '0aa88a11d04567b244aefa0aea95a4f8a0859c4d',
+      steps: [
+        {
+          step: 'install',
+          command:
+            'mise use --global conda:gcc@16.2.0 conda:binutils@2.46.1 conda:make@4.4.1 && mise install && bundle install'
+        },
+        { step: 'test', command: 'bin/rails db:test:prepare test' },
+        { step: 'build', command: 'docker build .' }
+      ],
+      notes: [
+        'mise fetches a compiled Ruby. Gems with C code, such as `puma` and `bootsnap`, need a C compiler and `make`, and the image has neither, so mise fetches those from `conda.anaconda.org`.',
+        "A project that does without `conda.anaconda.org` needs an image of its own that holds Debian's `gcc`, `g++`, `make` and `libc6-dev`. Measured by hand on 2026-12-27: with those added to this image, all of its tests passed.",
+        "Without `index.rubygems.org`, this project's Bundler does not fail but reads the index of every gem there is, and is not done in 20 minutes.",
+        "The project's browser tests, which `bin/rails test` leaves out, were not run: they need Chrome.",
+        'The project asks for Ruby `3.3`, so the version installed changes with time.',
+        '`deb.debian.org` is asked over plain HTTP, on port 80.'
+      ]
+    }
+  ],
+  [
+    'compose',
+    {
+      title: 'Docker Compose with Postgres and Redis',
+      repository: 'https://github.com/nickjj/docker-rails-example',
+      commit: 'a9ea6ed6a27c78168b9fb3d2e85609e69bc34262',
+      steps: [
+        { step: 'install', command: 'cp .env.example .env && docker compose pull postgres redis' },
+        { step: 'build', command: 'docker compose build' },
+        {
+          step: 'test',
+          command:
+            "docker compose up --detach postgres redis && timeout 120 bash -c 'until docker compose exec -T postgres pg_isready --host localhost; do sleep 1; done' && docker compose run --rm --no-TTY --env RAILS_ENV=test js bash -c 'yarn build && yarn build:css && rails db:test:prepare test'"
+        }
+      ],
+      notes: [
+        'The image holds Docker Compose, so a project that runs its services with it needs nothing more of the image. The build comes before the test, which runs in a container of the project beside Postgres and Redis, and asks both.',
+        "Postgres and Redis need only the three addresses of Docker Hub. The others are what this project's own image is built from: Debian, Node.js, Yarn and gems, as it is a Rails project.",
+        '`deb.debian.org` is asked over plain HTTP, on port 80.'
+      ]
+    }
   ]
 ])
 
@@ -304,6 +440,66 @@ export const knownAddresses: ReadonlyMap<string, AddressFacts> = new Map<string,
     }
   ],
   ['tuf-repo-cdn.sigstore.dev', toolchain],
+  ['repo.maven.apache.org', registries],
+  ['repo1.maven.org', registries],
+  ['mise-java.jdx.dev', toolchain],
+  ['services.gradle.org', toolchain],
+  [
+    'plugins.gradle.org',
+    {
+      ...registries,
+      uploads: {
+        how: 'anyone with an account can publish a plugin',
+        source: 'https://docs.gradle.org/current/userguide/publishing_gradle_plugins.html'
+      }
+    }
+  ],
+  ['plugins-artifacts.gradle.org', registries],
+  [
+    'api.nuget.org',
+    {
+      ...registries,
+      countsUse: {
+        how: 'the download counts of packages are made from its logs, with the client of each download',
+        source:
+          'https://github.com/NuGet/NuGetGallery/blob/e7340a6efd1b81e20fbd6d1406575009b6685d80/src/Stats.AzureCdnLogs.Common/PackageStatistics.cs'
+      }
+    }
+  ],
+  ['dot.net', toolchain],
+  ['builds.dotnet.microsoft.com', toolchain],
+  ['getcomposer.org', toolchain],
+  ['repo.packagist.org', registries],
+  ['codeload.github.com', github],
+  [
+    'rubygems.org',
+    {
+      ...registries,
+      uploads: {
+        how: 'anyone with an account can push a gem',
+        source: 'https://guides.rubygems.org/publishing/'
+      },
+      countsUse: {
+        how: 'the download counts of gems are made from its logs',
+        source:
+          'https://github.com/rubygems/rubygems.org/blob/44ea8e9a44e72d98790e63ab2b453308bd3317cd/app/jobs/fastly_log_processor.rb'
+      }
+    }
+  ],
+  ['index.rubygems.org', registries],
+  ['deb.nodesource.com', toolchain],
+  [
+    'registry.yarnpkg.com',
+    {
+      ...registries,
+      uploads: {
+        how: "it is another name of npm's registry, where anyone with an account can publish a package",
+        source: 'https://yarnpkg.com/getting-started/qa'
+      }
+    }
+  ],
+  ['dc.services.visualstudio.com', { class: 'usage data' }],
+  ['packagist.org', { class: 'usage data' }],
   ['telemetry.nuxt.com', { class: 'usage data' }],
   ['bun.report', { class: 'usage data' }]
 ])

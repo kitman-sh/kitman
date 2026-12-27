@@ -34,6 +34,8 @@ export * from './check-stall'
 
 export * from './check-environment'
 
+export * from './check-environments'
+
 export * from './step-containers'
 
 export * from './workspace-retention'
@@ -72,6 +74,8 @@ export * from './check-docker'
 
 export * from './check-postgres'
 
+export * from './check-postgres-container'
+
 export * from './process-identity'
 
 export * from './herdr-capabilities'
@@ -85,6 +89,8 @@ export * from './materialization-plan'
 export { withSourceResolutionCache } from './source-resolver'
 
 export * from './runner-replica'
+
+export * from './network-host-watch'
 
 export * from './deploy-consent'
 

@@ -1,0 +1,112 @@
+{
+  "title": "Java with Gradle",
+  "repository": "https://github.com/huseynovvusal/spring-blog-api",
+  "commit": "840d997872d5eeb9e60f1904fac6f11da8032822",
+  "date": "2026-12-27",
+  "image": "sha256:f625d191d8c0db2d305caef5a53aa2b39d2495c7fc4ea2638d0df5ec44f0bfa4",
+  "engine": "smolvm 1.45.0",
+  "architecture": "x64",
+  "cpus": 2,
+  "memoryMib": 4096,
+  "steps": [
+    {
+      "step": "install",
+      "command": "mise use --global java@24.0.2+12 && ./gradlew --no-daemon testClasses",
+      "exitCode": 0,
+      "seconds": 69,
+      "refused": []
+    },
+    {
+      "step": "test",
+      "command": "./gradlew --no-daemon test",
+      "exitCode": 0,
+      "seconds": 45,
+      "refused": []
+    },
+    {
+      "step": "build",
+      "command": "./gradlew --no-daemon bootJar && docker build .",
+      "exitCode": 0,
+      "seconds": 42,
+      "refused": []
+    }
+  ],
+  "addresses": [
+    {
+      "address": "repo.maven.apache.org",
+      "class": "registries and their file hosts",
+      "neededBy": "install",
+      "failure": "> Could not GET 'https://repo.maven.apache.org/maven2/org/springframework/spring-core/6.2.9/spring-core-6.2.9.pom'."
+    },
+    {
+      "address": "mise-java.jdx.dev",
+      "class": "toolchain downloads",
+      "neededBy": "install",
+      "failure": "mise WARN  HTTP GET https://mise-java.jdx.dev/jvm/ga/linux/x86_64.json attempt 3 failed after 1.7ms (transient): error sending request; retrying in 2.363497478s"
+    },
+    {
+      "address": "github.com",
+      "class": "GitHub downloads",
+      "uploads": {
+        "how": "anyone with an account can push to a repository",
+        "source": "https://docs.github.com/en/get-started/using-git/pushing-commits-to-a-remote-repository"
+      },
+      "neededBy": "install",
+      "failure": "mise WARN  HTTP GET https://github.com/adoptium/temurin24-binaries/releases/download/jdk-24.0.2%2B12/OpenJDK24U-jdk_x64_linux_hotspot_24.0.2_12.tar.gz attempt 3 failed after 1.8ms (transient): error sending request; retrying in 3.960183213s"
+    },
+    {
+      "address": "release-assets.githubusercontent.com",
+      "class": "GitHub downloads",
+      "neededBy": "install",
+      "failure": "mise ERROR Failed to install core:java@24.0.2+12: error sending request: client error (Connect): Connection reset by peer (os error 104)"
+    },
+    {
+      "address": "services.gradle.org",
+      "class": "toolchain downloads",
+      "neededBy": "install",
+      "failure": "Exception in thread \"main\" javax.net.ssl.SSLHandshakeException: Remote host terminated the handshake"
+    },
+    {
+      "address": "plugins.gradle.org",
+      "class": "registries and their file hosts",
+      "uploads": {
+        "how": "anyone with an account can publish a plugin",
+        "source": "https://docs.gradle.org/current/userguide/publishing_gradle_plugins.html"
+      },
+      "neededBy": "install",
+      "failure": "- Plugin Repositories (could not resolve plugin artifact 'com.diffplug.spotless:com.diffplug.spotless.gradle.plugin:7.0.2')"
+    },
+    {
+      "address": "plugins-artifacts.gradle.org",
+      "class": "registries and their file hosts",
+      "neededBy": "install",
+      "failure": "> Could not GET 'https://plugins-artifacts.gradle.org/io.spring.gradle/dependency-management-plugin/1.1.7/81ee731e7bd892ec1943212180a684d65ac7d37dbd3e43e5c833240ae41738ac/dependency-management-plugin-1.1.7.pom'."
+    },
+    {
+      "address": "registry-1.docker.io",
+      "class": "Docker Hub and other public image registries",
+      "uploads": {
+        "how": "anyone with an account can push an image",
+        "source": "https://docs.docker.com/docker-hub/repos/manage/hub-images/push/"
+      },
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: eclipse-temurin:24-jre: failed to resolve source metadata for docker.io/library/eclipse-temurin:24-jre: failed to do request: Head \"https://registry-1.docker.io/v2/library/eclipse-temurin/manifests/24-jre\": read tcp 100.96.0.2:52472->198.18.0.2:443: read: con…"
+    },
+    {
+      "address": "auth.docker.io",
+      "class": "Docker Hub and other public image registries",
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: failed to fetch anonymous token: Get \"https://auth.docker.io/token\": read tcp 100.96.0.2:43070->198.18.0.2:443: read: connection reset by peer"
+    },
+    {
+      "address": "production.cloudfront.docker.com",
+      "class": "Docker Hub and other public image registries",
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: eclipse-temurin:24-jre: failed to resolve source metadata for docker.io/library/eclipse-temurin:24-jre: failed to copy: httpReadSeeker: failed open: failed to do request: Get \"https://production.cloudfront.docker.com/registry-v2/docker/registry/v2/blobs/sha25…"
+    }
+  ],
+  "notes": [
+    "mise fetches every tool this project needs, so its image has to hold nothing more. The project's `gradlew` asks `services.gradle.org` for Gradle, which sends it on to GitHub's releases.",
+    "`plugins.gradle.org` sends some downloads on to `plugins-artifacts.gradle.org`. A project whose build names no plugin from there may need neither."
+  ]
+}

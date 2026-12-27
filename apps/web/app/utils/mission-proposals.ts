@@ -2,7 +2,7 @@ import { Atom } from '@effect/atom-vue'
 import type { MissionProposalList } from '@kitman-sh/sdk/effect'
 import * as Effect from 'effect/Effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
-import { kitmanRuntime, withApi } from './kitman-atoms'
+import { kitmanRuntime, taggedWith, withApi } from './kitman-atoms'
 import { missionsKey } from './missions'
 import { visionsKey } from './visions'
 
@@ -14,7 +14,7 @@ const missionProposalsKey = (visionId: string) => `vision:${visionId}:mission-pr
 export const missionProposalsAtom = Atom.family((visionId: string) =>
   kitmanRuntime
     .atom(withApi(api => api.listMissionProposals(visionId)))
-    .pipe(Atom.withReactivity([missionProposalsKey(visionId)]))
+    .pipe(taggedWith([missionProposalsKey(visionId)]))
 )
 
 /** One revision of a Proposal, keyed `<proposalId>@<revision>`. */

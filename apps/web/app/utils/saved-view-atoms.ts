@@ -1,23 +1,22 @@
 import { Atom } from '@effect/atom-vue'
 import type { SavedViewCreate, SavedViewUpdate } from '@kitman-sh/sdk/effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
-import { kitmanRuntime, withApi } from './kitman-atoms'
+import { innerFamily } from './inner-family'
+import { kitmanRuntime, taggedWith, withApi } from './kitman-atoms'
 import { changeInList, readPages, taskKeys } from './task-atoms'
 import { readQueryParam } from './task-query'
 
 export const savedViewsKey = (workspaceId: string) => `workspace:${workspaceId}:saved-views`
 
 export const savedViewsAtom = Atom.family((workspaceId: string) =>
-  kitmanRuntime
-    .atom(withApi(api => api.listSavedViews(workspaceId)))
-    .pipe(Atom.withReactivity([savedViewsKey(workspaceId)]))
+  kitmanRuntime.atom(withApi(api => api.listSavedViews(workspaceId))).pipe(taggedWith([savedViewsKey(workspaceId)]))
 )
 
 export const savedViewAtom = Atom.family((workspaceId: string) =>
-  Atom.family((viewId: string) =>
+  innerFamily((viewId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.getSavedView(workspaceId, viewId)))
-      .pipe(Atom.withReactivity([savedViewsKey(workspaceId)]))
+      .pipe(taggedWith([savedViewsKey(workspaceId)]))
   )
 )
 
@@ -35,13 +34,13 @@ const runOptions = (request: SavedViewRequest, cursor?: string) => {
 
 /** How many pages of a Saved View's Tasks are loaded. */
 export const savedViewPagesAtom = Atom.family((_viewId: string) =>
-  Atom.family((_request: SavedViewRequest) => Atom.make(1))
+  innerFamily((_request: SavedViewRequest) => Atom.make(1))
 )
 
 /** A Saved View's Tasks across the Workspace's Teams, showing pending row changes until they land. */
 export const savedViewTasksAtom = Atom.family((workspaceId: string) =>
-  Atom.family((viewId: string) =>
-    Atom.family((request: SavedViewRequest) =>
+  innerFamily((viewId: string) =>
+    innerFamily((request: SavedViewRequest) =>
       Atom.optimistic(
         kitmanRuntime
           .atom(get =>
@@ -50,11 +49,7 @@ export const savedViewTasksAtom = Atom.family((workspaceId: string) =>
             )
           )
           .pipe(
-            Atom.withReactivity([
-              savedViewsKey(workspaceId),
-              taskKeys.anyTask(workspaceId),
-              taskKeys.workspace(workspaceId)
-            ])
+            taggedWith([savedViewsKey(workspaceId), taskKeys.anyTask(workspaceId), taskKeys.workspace(workspaceId)])
           )
       )
     )
@@ -62,8 +57,8 @@ export const savedViewTasksAtom = Atom.family((workspaceId: string) =>
 )
 
 export const changeSavedViewTasksAtom = Atom.family((workspaceId: string) =>
-  Atom.family((viewId: string) =>
-    Atom.family((request: SavedViewRequest) => changeInList(savedViewTasksAtom(workspaceId)(viewId)(request)))
+  innerFamily((viewId: string) =>
+    innerFamily((request: SavedViewRequest) => changeInList(savedViewTasksAtom(workspaceId)(viewId)(request)))
   )
 )
 

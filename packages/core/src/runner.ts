@@ -66,7 +66,8 @@ export const RunnerProblemCodes = [
   'host_overloaded',
   'memory_pressure',
   'claims_stalled',
-  'no_kvm'
+  'no_kvm',
+  'egress_down'
 ] as const
 
 const RunnerProblemText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))
@@ -453,6 +454,8 @@ export const RunnerCapabilities = Schema.Struct({
   deploy: Schema.optionalKey(Schema.Boolean),
   /** It claims deploys to targets that name it in a slot of their own; a Runner without it is offered none. */
   deployBesideSlots: Schema.optionalKey(Schema.Boolean),
+  /** It keeps claiming such deploys under memory pressure; one without it holds that claim back like its others. */
+  deployUnderMemoryPressure: Schema.optionalKey(Schema.Boolean),
   /**
    * It runs such a deploy from the released tag that supplies its script; a Runner without it is offered none, since it
    * would run the base branch's.
@@ -556,9 +559,9 @@ export const RunnerSettings = Schema.Struct({
   dockerImage: Schema.NullOr(PinnedImage),
   /** Hosts a sandboxed check may also reach. */
   checkHosts: Schema.Array(NetworkHost).check(Schema.isMaxLength(50)),
-  /** The `docker:*-dind-rootless` image a pipeline check's own Docker daemon runs. */
+  /** The `docker:*-dind-rootless` image a pipeline check's own Docker daemon runs; unused in `vm`. */
   checkDockerImage: Schema.NullOr(PinnedImage),
-  /** The `registry:3` image a pipeline check's daemon pulls Docker Hub through. */
+  /** The `registry:3` image a pipeline check's daemon pulls Docker Hub through; unused in `vm`. */
   checkRegistryImage: Schema.NullOr(PinnedImage),
   /** Hours to keep a failed Run's workspace for debugging before deleting it; 0 deletes it immediately. */
   failedWorkspaceRetentionHours: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).pipe(
@@ -2375,11 +2378,22 @@ export function findForbiddenRunnerCapabilitiesPath(capabilities: RunnerCapabili
   return findForbiddenRunnerValuePath(rest, [])
 }
 
+/**
+ * Whether what a Runner reports stops the claim it makes for deploys alone, which memory pressure does not. A replica
+ * under memory pressure drains just as one that updates or whose disk is low does, so its drain state cannot say.
+ */
+export const stopsNamedDeploys = (reported: {
+  readonly updating: boolean
+  readonly problems: readonly Pick<RunnerProblemReport, 'code'>[]
+}) => reported.updating || reported.problems.some(problem => problem.code === 'disk_low')
+
 export function matchRunnerReplicaForWork(input: {
   readonly runner: Runner
   readonly replica: RunnerReplica
   readonly now: Date
   readonly staleAfterSeconds?: number
+  /** The claim asks only for deploys to targets that name the Runner. */
+  readonly deployOnly?: boolean
 }) {
   const { now } = input
   const staleAfterSeconds = input.staleAfterSeconds ?? DefaultRunnerHeartbeatStaleAfterSeconds
@@ -2397,7 +2411,15 @@ export function matchRunnerReplicaForWork(input: {
   if (input.replica.healthStatus !== 'healthy' && input.replica.healthStatus !== 'degraded')
     reasons.push('replica_unhealthy')
 
-  if (input.replica.drainState !== 'accepting') reasons.push('replica_not_accepting')
+  const drainsForMemoryAlone =
+    input.replica.healthStatus === 'degraded' &&
+    !stopsNamedDeploys({
+      updating: input.runner.updateDrain !== undefined,
+      problems: input.runner.state.kind === 'needs_attention' ? input.runner.state.problems : []
+    })
+
+  if (input.replica.drainState !== 'accepting' && !(input.deployOnly === true && drainsForMemoryAlone))
+    reasons.push('replica_not_accepting')
 
   if (isHeartbeatStale(input.replica.lastHeartbeatAt, now, staleAfterSeconds)) reasons.push('replica_heartbeat_stale')
 

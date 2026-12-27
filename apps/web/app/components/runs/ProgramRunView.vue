@@ -282,7 +282,7 @@ function reviewAnswered() {
   refresh()
 }
 
-const queryClient = useQueryClient()
+const refetchInTurn = useRefetchInTurn()
 
 const parentsBelow = computed(
   () =>
@@ -297,15 +297,13 @@ function refresh() {
 }
 
 function refreshWith(below: readonly string[]) {
-  void showQuery.refetch()
-  void actionsQuery.refetch()
-  void fileList.refetch()
+  void refetchInTurn({ queryKey: ['kitman', 'run', props.runId, 'actions'] })
+  void refetchInTurn({ queryKey: runFilesKey(props.runId) })
 
   if (awaited.value !== undefined)
-    void queryClient.invalidateQueries({ queryKey: ['kitman', 'change-request', awaited.value.changeRequestId] })
+    void refetchInTurn({ queryKey: ['kitman', 'change-request', awaited.value.changeRequestId] })
 
-  for (const runId of below)
-    void queryClient.invalidateQueries({ queryKey: ['kitman', 'run', runId, 'overview'] })
+  for (const runId of [props.runId, ...below]) void refetchInTurn({ queryKey: ['kitman', 'run', runId, 'overview'] })
 }
 
 // The events of a Run this read is the first to name were dropped, also those that came while reading.
@@ -433,7 +431,8 @@ function pause() {
 // The Runner reports a live Session's steers without a Run change to refresh on, so look again while one is pending.
 useIntervalFn(
   () => {
-    if (shown.value?.steers.some(steer => steer.delivery === 'queued' && steer.step !== undefined)) void showQuery.refetch()
+    if (shown.value?.steers.some(steer => steer.delivery === 'queued' && steer.step !== undefined))
+      void showQuery.refetch({ cancelRefetch: false })
   },
   5_000
 )

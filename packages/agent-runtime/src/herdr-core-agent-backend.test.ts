@@ -637,6 +637,85 @@ describe('herdr-core Agent Backend', () => {
     })
   )
 
+  /** What the failure summary quotes of `screen` once the Harness stops in its error state on it. */
+  const quotedOnError = (screen: string, launch: Partial<AgentBackendRequest['launch']> = {}) =>
+    Effect.gen(function* () {
+      const core = fakeCore({ quietSend: true, screen })
+      const attempt = yield* Effect.forkChild(execute(core, withLaunch(launch, { settled: Effect.succeed(false) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'error')
+      const ran = yield* Fiber.join(attempt)
+
+      expect(ran).toMatchObject({ status: 'failed', reason: 'harness_error' })
+
+      return ('summary' in ran ? ran.summary : '').split('Its screen ended: ')[1] ?? ''
+    })
+
+  const divider = '─'.repeat(200)
+
+  it.live('quotes the error a Harness in its error state shows above its prompt, not the frame below it', () =>
+    Effect.gen(function* () {
+      const quota = 'Error: Individual quota reached. Please upgrade your subscription to increase your limits.'
+
+      const screen = ['  Reviewing the change…', `  ${quota}`, '', divider, ' > ', divider, '', '', divider]
+        .map(row => row.padEnd(200))
+        .join('\n')
+
+      expect(yield* quotedOnError(screen)).toBe(`Reviewing the change…\n  ${quota}\n >`)
+    })
+  )
+
+  it.live('quotes the last rows of a long screen in its error state, cutting only the first', () =>
+    Effect.gen(function* () {
+      const rows = Array.from({ length: 12 }, (_, n) => `row ${n} ${'x'.repeat(90)}`)
+      const said = yield* quotedOnError(rows.join('\n'))
+      const [first = '', ...whole] = said.split('\n')
+
+      expect(whole).toEqual(rows.slice(-6))
+      expect(first).toMatch(/^row 5 x*…$/)
+      expect(said).toHaveLength(600)
+    })
+  )
+
+  it.live('quotes the start of an error longer than the summary has room for', () =>
+    Effect.gen(function* () {
+      const error = `Error: ${'{"code":429,"reason":"exhausted"} '.repeat(21)}`
+      const said = yield* quotedOnError([error, divider, ' > ', divider].join('\n'))
+
+      expect(said).toBe(`${error.slice(0, 596)}…\n >`)
+      expect(yield* quotedOnError(error)).toBe(`${error.slice(0, 599)}…`)
+    })
+  )
+
+  it.live('leaves no part of a Secret or of a credential in a URL where it cuts a row', () =>
+    Effect.gen(function* () {
+      const lead = `Error: ${'x'.repeat(570)} `
+      const key = 'correct-horse-battery-staple-planted'
+
+      const launch = {
+        secrets: { DEPLOY_KEY: key },
+        secretDestinations: { DEPLOY_KEY: { scope: 'team' as const, hosts: ['deploy.example.com'], version: 'v1' } }
+      }
+
+      const secret = yield* quotedOnError(`${lead}${key} was refused by the server`, launch)
+      const url = yield* quotedOnError(`${lead}https://planted:hunter2-planted@example.com/repo was refused`)
+
+      expect(secret).toBe(`${lead}[Secret DEPLOY_KEY] w…`)
+      expect(url).toContain('[REDACTED:url]')
+      expect(url).not.toContain('planted')
+    })
+  )
+
+  it.live('spends no room on the gaps in a footer below the error', () =>
+    Effect.gen(function* () {
+      const error = 'Error: Individual quota reached.'
+      const footer = `? for shortcuts${' '.repeat(170)}Gemini 4 Neon`
+
+      expect(yield* quotedOnError([error, footer, footer, footer, footer].join('\n'))).toContain(error)
+    })
+  )
+
   it.live('settles within the idle grace once its Output is accepted, though the Harness stays working', () =>
     Effect.gen(function* () {
       const core = fakeCore({ holdsTurn: true })

@@ -23,7 +23,7 @@ import {
   type WorkUnitFailureClass,
   type WorkUnitOutcome
 } from '@kitman/core'
-import { RunSettled, UpdateAvailable, WorkAvailable } from '@kitman/live/rpc/runner'
+import { NetworkHostsChanged, RunSettled, UpdateAvailable, WorkAvailable } from '@kitman/live/rpc/runner'
 import { checkpointSessionFile } from '@kitman/core/run-file'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -65,6 +65,7 @@ import {
   type Git,
   type RepositoryGit
 } from './checkout-git'
+import { ChangeNotBroughtBack, type CheckEnvironmentLost } from './check-environment'
 import { preparing } from './checks-under-way'
 import { conflictMarker, conflictRegions, reformatsMergedLines } from './conflict-resolution'
 import { appliedMessage, authorOf, changeSpan, needsNothing } from './merged-change'
@@ -91,23 +92,27 @@ import { loggedProviderRefusal, sessionLines, transcriptRelay, type ProviderRefu
 import { harnessErrorDiagnosis, harnessLogErrors } from './harness-error-diagnosis'
 import type { SecretRefusal } from './secret-proxy'
 import { RepoMaterializationError, repositoryUrl } from './repo-materializer'
+import type { NetworkHostWatch } from './network-host-watch'
 import { controlFailureKind, type HarnessSpend, type ReplicaSignals } from './runner-replica'
 import { tempDirectoryScoped } from './temp-directory'
 import {
+  approvedNetwork,
   configProfile,
+  noRepositoryNetwork,
   profileAtBase,
   profileAtBaseWhere,
   profileAtHead,
   remoteBranch,
-  profileNetwork,
   profileSignsOff,
   readRepositoryProfile,
   repositoryCommand,
+  type RepositoryNetwork,
   setupCommand,
   withHosts,
   withProfilePolicies
 } from './repository-profile'
 import { conventionFiles, type SetupStep } from './repository-conventions'
+import type { AfterMergeUnrun } from './verification-executor'
 import { stepSandbox } from './sandbox-host'
 import { repositoryConfigFile } from '@kitman-sh/sdk/repository/evaluate'
 
@@ -721,6 +726,8 @@ export { WorkAvailable }
 
 const isRunSettled = Schema.is(RunSettled)
 
+const isNetworkHostsChanged = Schema.is(NetworkHostsChanged)
+
 const isUpdateAvailable = Schema.is(UpdateAvailable)
 
 /**
@@ -783,6 +790,8 @@ export const listenForSignals = (input: {
     Partial<Pick<RunnerRpcClient, 'settledRunStates'>>
   readonly runnerReplicaId: string
   readonly signals: ReplicaSignals
+  /** Reads the network hosts of the work in Environments again when they changed or may have. */
+  readonly networkHosts?: Pick<NetworkHostWatch, 'changed' | 'reconnected'>
   readonly checkouts: RunCheckouts
   readonly reconnectAfter: Duration.Input
   /** Tracks retained failed-Run workspaces and deferred active Drops; defaults to an internal instance. */
@@ -806,7 +815,7 @@ export const listenForSignals = (input: {
     if (!dropped) return Effect.void
     dropped = false
 
-    return input.signals.reconnected
+    return Effect.andThen(input.signals.reconnected, input.networkHosts?.reconnected ?? Effect.void)
   })
 
   return Effect.gen(function* () {
@@ -892,7 +901,9 @@ export const listenForSignals = (input: {
               Effect.void)
           : isRunSettled(signal)
             ? reconcileSettled([signal.runId])
-            : input.signals.push(signal)
+            : isNetworkHostsChanged(signal)
+              ? (input.networkHosts?.changed(signal.workUnitId) ?? Effect.void)
+              : input.signals.push(signal)
       )
     )
   }).pipe(
@@ -1469,7 +1480,10 @@ const afterMergeAtTarget = (
 /** A Step as the Run's Repository Profile leaves it, or why it cannot start. */
 type StepProfile =
   | {
+      /** Its `hosts` are Kitman's alone. */
       readonly work: AgentStepWorkUnit
+      /** What the repository lets it reach besides. */
+      readonly network?: RepositoryNetwork
       readonly constraints?: ProfileConstraints | undefined
       readonly signOff?: boolean
     }
@@ -1499,20 +1513,16 @@ const profileOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit, repoBin
       return { work: withPlatform(work, constraints), constraints }
     }
 
-    const { read, at } = yield* profileAtBaseWhere(
-      { runId: work.runId, id: work.id, baseline: work.baseline, repoBinding },
-      checkouts
-    )
+    const source = { runId: work.runId, id: work.id, baseline: work.baseline, repoBinding }
+    const { read, at } = yield* profileAtBaseWhere(source, checkouts)
 
     const config = configProfile(read)
     const constraints = profileAtHead(read, at.branch)
     const placed = withPlatform(work, constraints)
 
     return {
-      work:
-        config === undefined
-          ? placed
-          : withProfilePolicies(withHosts(placed, profileNetwork(config.profile)), config.profile),
+      work: config === undefined ? placed : withProfilePolicies(placed, config.profile),
+      network: yield* approvedNetwork(source, checkouts, read),
       constraints,
       signOff: config !== undefined && profileSignsOff(config.profile)
     }
@@ -1873,25 +1883,33 @@ export type AfterMergeRan = { readonly exitCode: number | undefined; readonly ou
 
 /**
  * Runs a base sync's `after-merge` command in `worktree` with `args` appended, each one argument, after preparing it
- * with the target's `setup` command or, without one, the worktree's own devcontainer or lockfiles.
+ * with the target's `setup` command or, without one, the worktree's own devcontainer or lockfiles. It may reach
+ * `repositoryNetwork` besides the hosts of `work`, which are Kitman's alone and may change while it runs.
  */
 export type AfterMergeRun = (
   work: AgentStepWorkUnit,
+  repositoryNetwork: RepositoryNetwork,
   worktree: string,
   command: AfterMergeCommand,
   args: readonly string[],
   setup: SetupStep | undefined
-) => Effect.Effect<AfterMergeRan, Error, FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner>
+) => Effect.Effect<
+  AfterMergeRan,
+  AfterMergeUnrun | ChangeNotBroughtBack | CheckEnvironmentLost,
+  FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
+>
 
 /** The most of a failed `after-merge` command's output the agent is given. */
 const afterMergeOutputLimit = 4000
 
 /**
  * Runs the repository's `after-merge` command on a clean merge, leaving what it changed in the worktree for the push to
- * commit after the merge. A failure puts the worktree back and is the note the agent starts with.
+ * commit after the merge. A failure puts the worktree back and is the note the agent starts with, but for a change its
+ * Environment did not give back and an Environment that was lost.
  */
 const runAfterMerge = (
   work: AgentStepWorkUnit,
+  repositoryNetwork: RepositoryNetwork,
   worktree: string,
   targetCommit: string,
   command: AfterMergeCommand,
@@ -1902,8 +1920,10 @@ const runAfterMerge = (
     const ran =
       run === undefined
         ? { exitCode: undefined, output: 'This Runner cannot run it.', unstarted: true }
-        : yield* run(work, worktree, command, [targetCommit], setup).pipe(
-            Effect.catch(error => Effect.succeed({ exitCode: undefined, output: error.message, unstarted: true }))
+        : yield* run(work, repositoryNetwork, worktree, command, [targetCommit], setup).pipe(
+            Effect.catchTag('AfterMergeUnrun', error =>
+              Effect.succeed({ exitCode: undefined, output: error.message, unstarted: true })
+            )
           )
 
     if (ran.exitCode === 0) return undefined
@@ -2120,6 +2140,8 @@ const stepAttempt =
 
       if ('failed' in hosted) return { status: 'failed', failureSummary: hosted.failed } satisfies WorkUnitOutcome
 
+      const { network = noRepositoryNetwork } = hosted
+      const agentWork = withHosts(hosted.work, network)
       const signOff = hosted.signOff === true
       const holding = yield* holdProfileConstraints(input, work, hosted.constraints)
 
@@ -2216,13 +2238,20 @@ const stepAttempt =
         merge?.clean === 'merged' && afterMerge.command !== undefined
           ? yield* runAfterMerge(
               hosted.work,
+              network,
               worktree,
               merge.target,
               afterMerge.command,
               afterMerge.setup,
               input.runAfterMerge
-            )
+            ).pipe(Effect.catchTag('ChangeNotBroughtBack', Effect.succeed))
           : undefined
+
+      if (afterMergeFailed instanceof ChangeNotBroughtBack)
+        return {
+          status: 'failed',
+          failureSummary: redactCredentials(`${afterMergeCommandName}: ${afterMergeFailed.message}`)
+        } satisfies WorkUnitOutcome
 
       // A change that applied cleanly, or was there already, leaves no agent anything to do.
       if (appliedChange !== undefined && work.branch !== undefined) return yield* deliver(work.branch)
@@ -2251,8 +2280,8 @@ const stepAttempt =
       )
 
       const backend = stepSandbox(
-        hosted.work,
-        (Predicate.isFunction(input.sandbox) ? input.sandbox(hosted.work) : input.sandbox) ?? 'host',
+        agentWork,
+        (Predicate.isFunction(input.sandbox) ? input.sandbox(agentWork) : input.sandbox) ?? 'host',
         input.platform
       )
 
@@ -2503,13 +2532,17 @@ const stepAttempt =
               yield* source === undefined ? relay.flush : relay.read(source)
             })
 
-      const webSearchBlock = hosted.work.policies?.webSearch
+      const webSearchBlock = agentWork.policies?.webSearch
+      const { privateHosts } = network
 
       if (relay !== undefined)
         yield* relay.record([
           { kind: 'lifecycle', state: transcript === undefined ? 'started' : 'resumed' },
           ...(webSearchBlock !== undefined && hasNoWebSearch(adapter)
             ? [{ kind: 'no_web_search' as const, harness: adapter.id, level: webSearchBlock.level }]
+            : []),
+          ...(privateHosts.length > 0 && (backend === 'srt' || backend === 'docker')
+            ? [{ kind: 'private_hosts_ignored' as const, sandbox: backend, hosts: privateHosts }]
             : [])
         ])
 
@@ -2654,7 +2687,7 @@ const stepAttempt =
 
       const ran = yield* input
         .runAgent(
-          hosted.work,
+          agentWork,
           worktree,
           session,
           note =>

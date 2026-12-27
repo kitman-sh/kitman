@@ -1,6 +1,6 @@
 import * as Schema from 'effect/Schema'
 import { describe, expect, it } from 'vitest'
-import { networkHostsOverlap, NetworkHost, withoutBlockedHosts } from './network-host'
+import { networkHostsOverlap, NetworkHost, PrivateNetworkHost, withoutBlockedHosts } from './network-host'
 
 const valid = Schema.is(NetworkHost)
 
@@ -38,6 +38,43 @@ describe('NetworkHost', () => {
     'a.com:65536',
     'a.com:99999'
   ])('refuses %s', host => expect(valid(host)).toBe(false))
+})
+
+describe('PrivateNetworkHost', () => {
+  const validPrivate = Schema.is(PrivateNetworkHost)
+
+  it.each(['db.internal', 'db.internal:5432', '3com.example', '10.0.0.4:5432', '[fd12::4]:5432', '[FD12:0:0::4]:5432'])(
+    'takes %s',
+    host => expect(validPrivate(host)).toBe(true)
+  )
+
+  it.each([
+    '10.0.0.0/8',
+    '10.0.0.0/8:5432',
+    '10.0.0.1-10.0.0.9:5432',
+    '10.0.0.4:5000-6000',
+    '[fd12::]/64:5432',
+    '*.internal.example',
+    '*.internal.example:5432',
+    '*',
+    '*:5432',
+    '10.0.0.*:5432',
+    '10.0.0.4',
+    'fd12::4',
+    '[fd12::4]',
+    'fd12::4:5432',
+    '10.0.0.4:0',
+    '10.0.0.256:5432',
+    // Other spellings of an address, which no name can be.
+    '10.4:5432',
+    '10.0.0.0x4',
+    '[fd12::4::1]:5432',
+    '[fe80::1%eth0]:5432',
+    'localhost',
+    'intranet',
+    'http://db.internal',
+    ''
+  ])('refuses %s', host => expect(validPrivate(host)).toBe(false))
 })
 
 describe('withoutBlockedHosts', () => {

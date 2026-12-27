@@ -2,7 +2,8 @@ import { missionPath } from '~~/shared/types/mission-copy'
 import { Atom } from '@effect/atom-vue'
 import type { Measure, MeasureRecord, Vision, VisionCreate, VisionUpdate } from '@kitman-sh/sdk/effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
-import { kitmanRuntime, withApi } from './kitman-atoms'
+import { innerFamily } from './inner-family'
+import { kitmanRuntime, taggedWith, withApi } from './kitman-atoms'
 import { healthChip, meter, missionHealths, missionsKey, tasksDone } from './missions'
 import { taskKeys } from './task-atoms'
 
@@ -38,14 +39,12 @@ const rollsUp = (workspaceId: string) => [
 ]
 
 export const visionsAtom = Atom.family((workspaceId: string) =>
-  kitmanRuntime.atom(withApi(api => api.listVisions(workspaceId))).pipe(Atom.withReactivity(rollsUp(workspaceId)))
+  kitmanRuntime.atom(withApi(api => api.listVisions(workspaceId))).pipe(taggedWith(rollsUp(workspaceId)))
 )
 
 export const visionAtom = Atom.family((workspaceId: string) =>
-  Atom.family((visionId: string) =>
-    kitmanRuntime
-      .atom(withApi(api => api.getVision(workspaceId, visionId)))
-      .pipe(Atom.withReactivity(rollsUp(workspaceId)))
+  innerFamily((visionId: string) =>
+    kitmanRuntime.atom(withApi(api => api.getVision(workspaceId, visionId))).pipe(taggedWith(rollsUp(workspaceId)))
   )
 )
 
@@ -84,10 +83,10 @@ export const unlinkVisionMissionAtom = kitmanRuntime.fn((input: OfLink) =>
 export const visionMeasuresKey = (visionId: string) => `vision:${visionId}:measures`
 
 export const visionMeasuresAtom = Atom.family((workspaceId: string) =>
-  Atom.family((visionId: string) =>
+  innerFamily((visionId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.listVisionMeasures(workspaceId, visionId)))
-      .pipe(Atom.withReactivity([visionMeasuresKey(visionId), visionsKey(workspaceId)]))
+      .pipe(taggedWith([visionMeasuresKey(visionId), visionsKey(workspaceId)]))
   )
 )
 

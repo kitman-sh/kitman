@@ -739,7 +739,7 @@ describe('Step processes', () => {
             checkout,
             checks: [{ name: 'test', command: `'${process.execPath}' detach.cjs > left.pid` }],
             setup: undefined,
-            network: [],
+            network: { hosts: [], privateHosts: [] },
             secrets: {},
             repositoryHost: undefined,
             budget: verificationBudget({ computeConcurrency: 1 }),
