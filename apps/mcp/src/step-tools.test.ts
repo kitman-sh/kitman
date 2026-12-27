@@ -120,6 +120,28 @@ describe('StepAttempt MCP tools', () => {
     })
   )
 
+  it.effect('ask takes an answer in words beside its options when the agent asks for one, and returns the words', () =>
+    Effect.gen(function* () {
+      const words = 'Neither: fix the failing deploys first.'
+      const { call, requests, options } = tools(() => Response.json(question('answered', words)))
+
+      const result = yield* call('ask', {
+        prompt: 'Which identity provider?',
+        options: ['Okta', 'Entra'],
+        recommended: 'Okta',
+        recommendationReason: 'The team already uses it.',
+        freeText: true
+      })
+
+      expect(result.structuredContent).toEqual({ answer: words, questionId: 'question-1' })
+      expect(yield* Effect.promise(() => requests[0]?.json() ?? Promise.resolve())).toMatchObject({
+        options: ['Okta', 'Entra'],
+        freeText: true
+      })
+      expect(options.get('ask')).toHaveProperty('inputSchema.properties.freeText')
+    })
+  )
+
   const splitAsk = (split: JsonObject[], options: readonly string[] = ['Split', 'Build it whole']) => ({
     prompt: 'Split this Task?',
     options: [...options],
