@@ -4,6 +4,7 @@ import type { TeamTask } from '@kitman-sh/sdk/effect'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import { describe, expect, it } from '@effect/vitest'
+import { vi } from 'vitest'
 import { invalidateKeysAtom, kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from './kitman-atoms'
 import {
   applyTaskChange,
@@ -209,6 +210,34 @@ describe('Task atoms', () => {
         'POST /v1/workspaces/ws-1/tasks/task-1/priority',
         'GET /v1/workspaces/ws-1/tasks/ENG-1'
       ])
+    })
+  )
+
+  it.effect('read a Task by key once more when a change to its id lands during a read', () =>
+    Effect.gen(function* () {
+      const answers: (() => void)[] = []
+
+      const fetchFake = () =>
+        new Promise<Response>(resolve => answers.push(() => resolve(new Response(encodeJsonStringSync(task)))))
+
+      const registry = AtomRegistry.make({
+        initialValues: [[kitmanRuntime.layer, kitmanRuntimeLayer(kitmanApiLayer('http://api.test', fetchFake))]]
+      })
+
+      const reads = (count: number) => Effect.promise(() => vi.waitFor(() => expect(answers).toHaveLength(count)))
+      const change = () => registry.set(invalidateKeysAtom, ['task:task-1'])
+      const read = taskAtom('ws-1')('ENG-1')
+
+      registry.mount(read)
+      yield* reads(1)
+      answers[0]?.()
+      yield* AtomRegistry.getResult(registry, read, { suspendOnWaiting: true })
+
+      change()
+      yield* reads(2)
+      change()
+      answers[1]?.()
+      yield* reads(3)
     })
   )
 

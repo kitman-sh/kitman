@@ -168,19 +168,12 @@ export const taskAtom = Atom.family((workspaceId: string) =>
   innerFamily((ref: string) =>
     Atom.optimistic(
       kitmanRuntime
-        .atom(get =>
-          Effect.gen(function* () {
-            const task = yield* withApi(api => api.getTeamTask(workspaceId, ref))
-
-            if (task.id !== ref)
-              get.addFinalizer(
-                (yield* Reactivity.Reactivity).registerUnsafe([taskKeys.task(task.id)], () => get.refreshSelf())
-              )
-
-            return task
-          })
+        .atom(withApi(api => api.getTeamTask(workspaceId, ref)))
+        .pipe(
+          taggedWith([taskKeys.task(ref), taskKeys.workspace(workspaceId)], (task: TeamTask) => [
+            taskKeys.task(task.id)
+          ])
         )
-        .pipe(taggedWith([taskKeys.task(ref), taskKeys.workspace(workspaceId)]))
     )
   )
 )

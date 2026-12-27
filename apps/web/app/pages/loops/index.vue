@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { injectRegistry, useAtomValue } from '@effect/atom-vue'
+import { useAtomValue } from '@effect/atom-vue'
 import type { ProgramLoopList } from '@kitman/core'
 import { browserFetchJson } from '~/utils/browser-request'
-import { readInTurn, readValue, readView } from '~/utils/kitman-atoms'
+import { readValue, readView } from '~/utils/kitman-atoms'
 import { latestLoopRunsAtom } from '~/utils/loop-page'
 import { programCatalogPath } from '~/utils/program-catalog'
 import { linkKeepingRouteTeam } from '~/utils/route-team'
@@ -48,13 +48,11 @@ const lastRunAt = computed(
   () => new Map((readValue(latestRuns.value)?.items ?? []).map(item => [item.loopId, item.startedAt ?? item.createdAt]))
 )
 
-const registry = injectRegistry()
-
 useRunScopeLive({
   workspaceId,
   teamId: computed(() => undefined),
   changed: isRunListChange,
-  refresh: () => void readInTurn(registry, latestRunsAtom())
+  refresh: useReadInTurn(latestRunsAtom)
 })
 
 useSeoMeta({ title: 'Loops' })

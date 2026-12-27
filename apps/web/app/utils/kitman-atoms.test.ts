@@ -10,7 +10,6 @@ import {
   kitmanRuntimeLayer,
   kitmanServerApiLayer,
   queryReadView,
-  readInTurn,
   readValue,
   readView,
   taggedWith,
@@ -71,9 +70,9 @@ describe('queryReadView', () => {
   })
 })
 
-describe('a read that is asked for again', () => {
-  /** A read that brings the changes there were when it began, once the test lets it finish. */
-  const read = () => {
+describe('a read tagged with a key', () => {
+  /** It brings the changes there were when it began, once the test lets it finish. */
+  const mountRead = () => {
     const began: { readonly finish: () => void; readonly signal: AbortSignal }[] = []
     let changes = 0
 
@@ -90,28 +89,23 @@ describe('a read that is asked for again', () => {
       .pipe(taggedWith(['runs']))
 
     const registry = AtomRegistry.make()
-    registry.mount(atom)
 
     return {
-      atom,
-      registry,
       began,
-      change: () => void (changes += 1),
+      change: () => {
+        changes += 1
+        registry.set(invalidateKeysAtom, ['runs'])
+      },
+      close: registry.mount(atom),
       shown: () => readValue(readView(registry.get(atom)))
     }
   }
 
-  test.each<[string, (page: ReturnType<typeof read>) => void]>([
-    ['by its keys', ({ registry }) => registry.set(invalidateKeysAtom, ['runs'])],
-    ['by its page', ({ registry, atom }) => void readInTurn(registry, atom)]
-  ])('%s shows every answer, and begins once more however many changes came meanwhile', async (_, ask) => {
-    const page = read()
+  test('shows every answer, and begins once more however many changes came meanwhile', async () => {
+    const page = mountRead()
 
     for (const [index, shown] of [0, 3, 6].entries()) {
-      for (let change = 0; change < 3; change += 1) {
-        page.change()
-        ask(page)
-      }
+      for (let change = 0; change < 3; change += 1) page.change()
 
       page.began[index]?.finish()
       await vi.waitFor(() => expect(page.began).toHaveLength(index + 2))
@@ -122,6 +116,15 @@ describe('a read that is asked for again', () => {
     await vi.waitFor(() => expect(page.shown()).toBe(9))
 
     expect(page.began.map(({ signal }) => signal.aborted)).toEqual([false, false, false, false])
+  })
+
+  test('stops when its page closes, also when a change came meanwhile', async () => {
+    const page = mountRead()
+
+    page.change()
+    page.close()
+
+    await vi.waitFor(() => expect(page.began.map(({ signal }) => signal.aborted)).toEqual([true]))
   })
 })
 

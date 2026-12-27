@@ -431,7 +431,8 @@ function pause() {
 // The Runner reports a live Session's steers without a Run change to refresh on, so look again while one is pending.
 useIntervalFn(
   () => {
-    if (shown.value?.steers.some(steer => steer.delivery === 'queued' && steer.step !== undefined)) void showQuery.refetch()
+    if (shown.value?.steers.some(steer => steer.delivery === 'queued' && steer.step !== undefined))
+      void showQuery.refetch({ cancelRefetch: false })
   },
   5_000
 )

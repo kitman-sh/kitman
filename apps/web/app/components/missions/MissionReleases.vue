@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { missionCopy } from '~~/shared/types/mission-copy'
-import { injectRegistry, useAtomSet } from '@effect/atom-vue'
+import { useAtomSet } from '@effect/atom-vue'
 import {
   changeRequestReference,
   deliveryStateWords,
@@ -17,7 +17,7 @@ import {
 import type { ProjectDetail } from '@kitman-sh/sdk/effect'
 import * as Exit from 'effect/Exit'
 import { formatKitmanDate } from '~~/shared/types/date-format'
-import { failureMessage, readInTurn } from '~/utils/kitman-atoms'
+import { failureMessage } from '~/utils/kitman-atoms'
 import { isMissionReleaseRunChange, missionAtom, releaseMissionAtom } from '~/utils/missions'
 
 const props = defineProps<{
@@ -25,8 +25,6 @@ const props = defineProps<{
   projectId: string
   project: Pick<ProjectDetail, 'milestones' | 'repositories'>
 }>()
-
-const registry = injectRegistry()
 
 const release = useAtomSet(() => releaseMissionAtom, { mode: 'promiseExit' })
 
@@ -41,7 +39,7 @@ useRunScopeLive({
   workspaceId: computed(() => props.workspaceId),
   teamId: computed(() => undefined),
   changed: event => isMissionReleaseRunChange(event, shownRunIds.value),
-  refresh: () => void readInTurn(registry, missionAtom(props.workspaceId)(props.projectId))
+  refresh: useReadInTurn(() => missionAtom(props.workspaceId)(props.projectId))
 })
 
 const projectScope = 'project'

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { injectRegistry, useAtomValue } from '@effect/atom-vue'
+import { useAtomValue } from '@effect/atom-vue'
 import type { DeployTargetState, RepoBinding } from '@kitman/core'
 import { DeployTargetName } from '@kitman/core/deploy'
 import { guard } from '@kitman/core/schema'
@@ -7,7 +7,7 @@ import { formatKitmanDate } from '~~/shared/types/date-format'
 import DeployTargetRunners from '~/components/releases/DeployTargetRunners.vue'
 import { isRunnerReport, runnerRoleWords } from '~/utils/deploy-targets'
 import { runnersAtom } from '~/utils/inbox-atoms'
-import { readInTurn, readValue, readView } from '~/utils/kitman-atoms'
+import { readValue, readView } from '~/utils/kitman-atoms'
 import { deployTargetRunnersChangeAtom, deployTargetsAtom, deployTargetsChangeAtom } from '~/utils/settings-atoms'
 
 /** A repository's ordered Deploy Targets, and any other a Deploy named, each with what it runs. */
@@ -17,8 +17,6 @@ const props = defineProps<{
   /** Whether the person is a Workspace owner or admin, who alone change the list and name a target's Runners. */
   readonly canChange: boolean
 }>()
-
-const registry = injectRegistry()
 
 const repoBindingId = ref('')
 
@@ -30,13 +28,15 @@ watch(
   { immediate: true }
 )
 
-const deployTargets = useAtomValue(() => deployTargetsAtom(props.workspaceId)(repoBindingId.value))
+const targetsAtom = () => deployTargetsAtom(props.workspaceId)(repoBindingId.value)
+
+const deployTargets = useAtomValue(targetsAtom)
 
 const view = computed(() => readView(deployTargets.value))
 
 const read = computed(() => readValue(view.value))
 
-const reload = () => void readInTurn(registry, deployTargetsAtom(props.workspaceId)(repoBindingId.value))
+const reload = useReadInTurn(targetsAtom)
 
 const draft = ref('')
 
@@ -110,13 +110,15 @@ const removeRunner = (state: DeployTargetState, runnerId: string) =>
     runnerIds(state).filter(id => id !== runnerId)
   )
 
+const reloadRunners = useReadInTurn(runnersOfWorkspace)
+
 useRunScopeLive({
   workspaceId: computed(() => props.workspaceId),
   teamId: computed(() => undefined),
   changed: isRunnerReport,
   refresh: () => {
     reload()
-    void readInTurn(registry, runnersOfWorkspace())
+    reloadRunners()
   }
 })
 

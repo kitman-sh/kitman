@@ -1,4 +1,4 @@
-import { AsyncResult, Atom, AtomRegistry } from '@effect/atom-vue'
+import { AsyncResult, Atom } from '@effect/atom-vue'
 import { KitmanClientError, KitmanEffectClient, type KitmanFetch } from '@kitman-sh/sdk/effect'
 import * as Cause from 'effect/Cause'
 import * as Context from 'effect/Context'
@@ -60,35 +60,54 @@ export const kitmanRuntimeLayer = (api: Layer.Layer<KitmanApi>) => Layer.provide
 /** Makes the reads tagged with any of `keys` fetch again; the live bridge calls it. */
 export const invalidateKeysAtom = kitmanRuntime.fn((keys: readonly string[]) => Reactivity.invalidate(keys))
 
-/**
- * Reads `atom` again for a change. A read under way may have begun before the change, so one more follows it, however
- * many changes come meanwhile: a page whose reads started over for each would show none while changes keep coming.
- */
-export const readInTurn = async <A, E>(
-  registry: AtomRegistry.AtomRegistry,
-  atom: Atom.Atom<AsyncResult.AsyncResult<A, E>>
-) => {
-  if (registry.get(atom).waiting)
-    await Effect.runPromiseExit(AtomRegistry.getResult(registry, atom, { suspendOnWaiting: true }))
-
-  // Another change that waited may have begun the read already.
-  if (!registry.get(atom).waiting) registry.refresh(atom)
-}
-
 const reactivityAtom = kitmanRuntime.atom(Effect.service(Reactivity.Reactivity))
 
-/** Tags a read with `keys`: it is read again, in turn, when one of them is invalidated. */
+/**
+ * Tags a read with `keys` and those `keysOf` finds in what it read: it is read again when one of them is invalidated. A
+ * read under way may have begun before the change, so one more follows it, however many changes come meanwhile: a page
+ * whose reads started over for each would show none while changes keep coming.
+ */
 export const taggedWith =
-  (keys: readonly string[]) =>
-  <A, E>(atom: Atom.Atom<AsyncResult.AsyncResult<A, E>>) =>
+  <Found>(keys: readonly string[], keysOf: (found: Found) => readonly string[] = () => []) =>
+  <A extends Found, E>(atom: Atom.Atom<AsyncResult.AsyncResult<A, E>>) =>
     Atom.transform(
       atom,
       get => {
         const reactivity = AsyncResult.getOrThrow(get(reactivityAtom))
-        get.addFinalizer(reactivity.registerUnsafe(keys, () => void readInTurn(get.registry, atom)))
-        get.subscribe(atom, value => get.setSelf(value))
+        let read = get.once(atom)
+        let due = false
+        let unfollow = () => {}
 
-        return get.once(atom)
+        const readIfDue = () => {
+          if (!due || read.waiting) return
+
+          due = false
+          get.refresh(atom)
+        }
+
+        const changed = () => {
+          due = true
+          readIfDue()
+        }
+
+        const follow = () => {
+          const found = Option.toArray(AsyncResult.value(read)).flatMap(value => keysOf(value))
+
+          unfollow()
+          unfollow = reactivity.registerUnsafe([...keys, ...found], changed)
+        }
+
+        follow()
+        get.addFinalizer(() => unfollow())
+
+        get.subscribe(atom, value => {
+          read = value
+          follow()
+          get.setSelf(value)
+          readIfDue()
+        })
+
+        return read
       },
       { initialValueTarget: atom }
     )

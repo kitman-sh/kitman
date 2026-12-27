@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { injectRegistry, useAtomValue } from '@effect/atom-vue'
+import { useAtomValue } from '@effect/atom-vue'
 import type { ReviewQueueItem } from '@kitman/core'
 import { keyIsTaken } from '~/composables/use-task-list-keys'
-import { useRunScopeLive } from '~/composables/use-run-live-refresh'
+import { useReadInTurn, useRunScopeLive } from '~/composables/use-run-live-refresh'
 import { reviewQueueAtom } from '~/utils/inbox-atoms'
 import { focusAfterLeaving } from '~/utils/inbox-view'
-import { readInTurn, readValue, readView } from '~/utils/kitman-atoms'
+import { readValue, readView } from '~/utils/kitman-atoms'
 import { isReviewQueueChange, queueOrder, reviewActions, reviewCommandFor } from '~/utils/review-queue'
 import { focusAfter } from '~/utils/task-list-keys'
 import ReviewQueuePane from './ReviewQueuePane.vue'
@@ -21,13 +21,13 @@ const kindLabels: Record<ReviewQueueItem['kind'], string> = {
   memory: 'Memory'
 }
 
-const queue = useAtomValue(() => reviewQueueAtom(props.workspaceId)(props.userId))
+const atom = () => reviewQueueAtom(props.workspaceId)(props.userId)
+
+const queue = useAtomValue(atom)
 
 const view = computed(() => readView(queue.value))
 
-const registry = injectRegistry()
-
-const refresh = () => void readInTurn(registry, reviewQueueAtom(props.workspaceId)(props.userId))
+const refresh = useReadInTurn(atom)
 
 useRunScopeLive({
   workspaceId: toRef(() => props.workspaceId),
