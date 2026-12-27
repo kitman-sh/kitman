@@ -1,9 +1,16 @@
 import { hmacSha256, timingSafeEqualText } from '@kitman/core/crypto'
+import * as Arr from 'effect/Array'
 import * as Cause from 'effect/Cause'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
+import * as Option from 'effect/Option'
 import type { WorkUnitHold } from '@kitman/core'
+import {
+  type EnvironmentLoss,
+  type ReportedEnvironmentEnd,
+  reportedEnvironmentEndsMax
+} from '@kitman/core/runner-environment'
 import { CheckEnvironmentLost, type CheckEnvironmentKind, checkEnvironmentKinds } from './check-environment'
 import type { EngineValue, Environment } from './environment/engine'
 
@@ -12,11 +19,23 @@ export const unclaimedEnvironmentTime = Duration.minutes(30)
 
 export const checkEnvironmentsSweepInterval = '1 minute'
 
-const engineAway = (exit: Exit.Exit<unknown, unknown>) =>
-  Exit.isFailure(exit) &&
-  exit.cause.reasons.some(
-    reason => Cause.isFailReason(reason) && reason.error instanceof CheckEnvironmentLost && reason.error.engineAway
-  )
+/** How long to ask the Engine why a VM ended, before it is deleted without an answer. */
+const lossAnswerTime = '10 seconds'
+
+/** The loss of its Environment that ended an execution, if one did. */
+const lossIn = (exit: Exit.Exit<unknown, unknown>) =>
+  Exit.isSuccess(exit)
+    ? undefined
+    : exit.cause.reasons.flatMap(reason =>
+        Cause.isFailReason(reason) && reason.error instanceof CheckEnvironmentLost ? [reason.error] : []
+      )[0]
+
+type Use = {
+  /** Left out for an Environment that serves none. */
+  readonly workUnitId: string | undefined
+  /** Whether an attempt carried on in it after another had left it. */
+  readonly carriedOn: boolean
+}
 
 /** Whether no Runner will carry on in an Environment of this Runner with such a hold on its Work Unit. */
 const isAbandoned = (hold: WorkUnitHold | undefined) =>
@@ -44,10 +63,12 @@ export const makeCheckEnvironments = ({
   /** Signs what the Runner notes in them. The same for each of its processes, and never in an Environment. */
   readonly noteKey: string
 }) => {
-  const inUse = new Set<string>()
+  const inUse = new Map<string, Use>()
   const leaving = new Set<string>()
   /** The Work Units an Environment is being made for: the Engine may list one before `inUse` has it. */
   const making = new Set<string>()
+  /** How Environments ended, until Kitman has taken it. */
+  const ends = new Map<string, ReportedEnvironmentEnd>()
 
   const signatureOf = (environment: string, text: string) => hmacSha256(noteKey, `${environment}:${text}`, 'base64url')
 
@@ -55,10 +76,45 @@ export const makeCheckEnvironments = ({
     !inUse.has(id) && (work.workUnitId === undefined || !making.has(work.workUnitId))
 
   /** Whether an execution that ends with `exit` leaves its Work Unit's checks running. */
-  const isLeft = (workUnitId: string, exit: Exit.Exit<unknown, unknown>) => leaving.has(workUnitId) || engineAway(exit)
+  const isLeft = (workUnitId: string, exit: Exit.Exit<unknown, unknown>) =>
+    leaving.has(workUnitId) || lossIn(exit)?.engineAway === true
 
-  /** Deletes one that is in use, which it then no longer is. */
-  const remove = (environment: string) =>
+  /** Notes that an Environment in use ended, or was lost to its work. */
+  const noteEnd = (environment: string, loss: EnvironmentLoss | undefined) =>
+    Effect.sync(() => {
+      const { workUnitId, carriedOn = false } = inUse.get(environment) ?? {}
+
+      // As Kitman does, it keeps what was said first, unless an attempt carried on since.
+      if (workUnitId === undefined || (!carriedOn && ends.has(environment))) return
+
+      const end = {
+        environment,
+        workUnitId,
+        backend: 'vm' as const,
+        ...(carriedOn ? { carriedOn: true as const } : undefined)
+      }
+
+      ends.set(environment, loss === undefined ? { ...end, end: 'ended' } : { ...end, end: 'lost', loss })
+    })
+
+  /** Why an Environment's VM ended unasked; undefined when it did not, or the Engine does not say. */
+  const vmLoss = (environment: string) =>
+    engine.lossOf(environment).pipe(
+      Effect.timeoutOption(lossAnswerTime),
+      Effect.map(Option.getOrUndefined),
+      Effect.orElseSucceed(() => undefined)
+    )
+
+  /** Why the work of an Environment lost it, by the failure that said so. */
+  const workLoss = (environment: string, { engineAway, engineRefused }: CheckEnvironmentLost) =>
+    engineAway === true
+      ? Effect.succeed<EnvironmentLoss>('engine')
+      : Effect.map(
+          vmLoss(environment),
+          (loss): EnvironmentLoss => loss ?? (engineRefused === true ? 'engine' : 'unknown')
+        )
+
+  const deleted = (environment: string) =>
     engine.remove(environment).pipe(
       Effect.catch(({ message }) =>
         Effect.logWarning('check_environment_not_removed', { environment, reason: message })
@@ -66,18 +122,25 @@ export const makeCheckEnvironments = ({
       Effect.ensuring(Effect.sync(() => inUse.delete(environment)))
     )
 
+  /** Deletes one that is in use, which it then no longer is. It is lost only if its VM had ended before. */
+  const remove = (environment: string) =>
+    Effect.flatMap(vmLoss(environment), loss => Effect.andThen(noteEnd(environment, loss), deleted(environment)))
+
   /** Ends the use of one, unless it was removed before. */
   const release = (
     { workUnitId, kind }: { readonly workUnitId: string; readonly kind: CheckEnvironmentKind },
     environment: string,
     exit: Exit.Exit<unknown, unknown>
   ) =>
-    Effect.suspend(() => {
-      if (!inUse.has(environment)) return Effect.void
+    Effect.gen(function* () {
+      if (!inUse.has(environment)) return
+      const lost = lossIn(exit)
+      const left = isCarriedOn(kind) && isLeft(workUnitId, exit)
 
-      return isCarriedOn(kind) && isLeft(workUnitId, exit)
-        ? Effect.sync(() => void inUse.delete(environment))
-        : remove(environment)
+      if (lost !== undefined) yield* noteEnd(environment, yield* workLoss(environment, lost))
+      else if (!left) yield* noteEnd(environment, undefined)
+
+      yield* left ? Effect.sync(() => void inUse.delete(environment)) : deleted(environment)
     })
 
   const removeUnused = (found: readonly Environment[]) =>
@@ -88,7 +151,7 @@ export const makeCheckEnvironments = ({
           // A claim may have taken it up since.
           if (!isUnused(environment)) return Effect.void
           // An attempt that begins meanwhile passes it over.
-          inUse.add(environment.id)
+          inUse.set(environment.id, { workUnitId: environment.work.workUnitId, carriedOn: false })
 
           return remove(environment.id)
         }),
@@ -112,7 +175,7 @@ export const makeCheckEnvironments = ({
           leaving.delete(workUnitId)
           const found = (yield* restore(engine.list({ runnerId, kind: 'check', workUnitId }))).filter(isUnused)
 
-          for (const { id } of found) inUse.add(id)
+          for (const { id } of found) inUse.set(id, { workUnitId, carriedOn: false })
           yield* Effect.addFinalizer(exit =>
             Effect.forEach(found, ({ id }) => release({ workUnitId, kind: 'check' }, id, exit), { discard: true })
           )
@@ -122,6 +185,29 @@ export const makeCheckEnvironments = ({
       ),
     remove,
     isLeft,
+    /** Says that an attempt carries on in one that `leftBy` gave, so that its loss, if one was noted, was none. */
+    carryOn: (environment: string) =>
+      Effect.sync(() => {
+        const use = inUse.get(environment)
+
+        if (use !== undefined) inUse.set(environment, { ...use, carriedOn: true })
+      }),
+    /** Gives `take` how Environments ended, until it has taken each. */
+    report: <E, R>(take: (ends: readonly ReportedEnvironmentEnd[]) => Effect.Effect<void, E, R>) =>
+      Effect.suspend(() =>
+        Effect.forEach(
+          Arr.chunksOf([...ends.values()], reportedEnvironmentEndsMax),
+          batch =>
+            Effect.andThen(
+              take(batch),
+              Effect.sync(() => {
+                // One noted anew meanwhile is still to be taken.
+                for (const end of batch) if (ends.get(end.environment) === end) ends.delete(end.environment)
+              })
+            ),
+          { discard: true }
+        )
+      ),
     /**
      * Uses the Environment `acquire` gives for a Work Unit until the scope ends, which deletes it, unless it is for
      * checks and the work is left or the Engine is away.
@@ -136,7 +222,9 @@ export const makeCheckEnvironments = ({
 
           return acquire
         }).pipe(
-          Effect.tap(environment => Effect.sync(() => inUse.add(environment))),
+          Effect.tap(environment =>
+            Effect.sync(() => inUse.set(environment, { workUnitId: work.workUnitId, carriedOn: false }))
+          ),
           Effect.ensuring(Effect.sync(() => making.delete(work.workUnitId)))
         ),
         (environment, exit) => release(work, environment, exit)

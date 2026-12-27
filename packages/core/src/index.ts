@@ -60,6 +60,8 @@ export * from './resource-class'
 
 export * from './runner'
 
+export * from './runner-environment'
+
 export * from './runner-size'
 
 export * from './release-channel'

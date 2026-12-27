@@ -285,6 +285,7 @@ import { machineEngineCommand, machineRunnerCommand } from './machine-runners'
 import { hostCauseOfReason } from '@kitman/agent-runtime/host-cause-reasons'
 import { RunnerEgressProblem } from './runner-egress'
 import { openMeasuredEngine, OpenRunnerEngine, runnerEngineFix, runnerEnvironments } from './runner-engine'
+import { environmentsRow } from './runner-environments'
 import { sizeRows } from './runner-sizes'
 import type { EgressLook, KvmDevice } from '@kitman/agent-runtime/kvm-host'
 import type { VerificationQueueAccess } from '@kitman/agent-runtime/local-verification-queue'
@@ -724,7 +725,11 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (!value) throw new Error('--since requires a tag')
       flags.since = value
-    } else if (group === 'run' && (action === 'file' || action === 'test-failures') && arg === '--since') {
+    } else if (
+      ((group === 'run' && (action === 'file' || action === 'test-failures')) ||
+        (group === 'runner' && action === 'show')) &&
+      arg === '--since'
+    ) {
       const value = args[++index]
       const parsed = value === undefined ? Number.NaN : Date.parse(value)
 
@@ -2829,10 +2834,25 @@ function runnerCommand(args: readonly string[]) {
         command.flags.runnerId ?? requiredArg(command, 'Runner')
       )
 
+      const { since } = command.flags
       const shown = yield* client.getRunner(runner.id)
       const room = roomRow(shown.appliedSettings)
 
-      yield* printRows([{ ...runnerRow(shown), ...room }], command.flags.json)
+      const environments = yield* client.getRunnerEnvironments(runner.id, since === undefined ? {} : { since }).pipe(
+        Effect.catchIf(
+          // Kitman from before it counted them.
+          error => error.status === 404,
+          () =>
+            since === undefined
+              ? Effect.undefined
+              : new CliError({ message: `${apiUrl} does not count Environments; update Kitman there first.` })
+        )
+      )
+
+      yield* printRows(
+        [{ ...runnerRow(shown), ...room, ...(environments === undefined ? undefined : environmentsRow(environments)) }],
+        command.flags.json
+      )
 
       return yield* room === undefined ? Effect.void : Console.error(roomStartsNothing)
     }
@@ -3528,6 +3548,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       failedWhenUnrun,
       onRunnerHost,
       makeReplicaSignals,
+      makeNetworkHostWatch,
       makeChecksUnderWay,
       makeCheckHistory,
       checksRunningOf,
@@ -3552,6 +3573,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       rpcForgeAccess,
       rpcHoldConstraints,
       rpcKnownEvidence,
+      rpcNetworkHosts,
       rpcResolveChecks,
       rpcRunnerCredentials,
       rpcStepCheckpoints,
@@ -4292,15 +4314,29 @@ function startCanonicalHerdrRunnerCommand(input: {
 
           yield* Deferred.succeed(sizeReports, rpc)
 
+          /** What Kitman does not take now it is given again, at the latest a minute later. */
+          const reportEnvironments =
+            checkEnvironments === undefined
+              ? Effect.void
+              : checkEnvironments
+                  .report(ends => rpc.reportEnvironments({ ends }))
+                  .pipe(
+                    Effect.timeout('2 seconds'),
+                    Effect.catchCause(cause => Effect.logWarning('environment_ends_not_taken', cause))
+                  )
+
           if (checkEnvironments !== undefined)
             yield* checkEnvironments.sweep(rpc.workUnitHolds).pipe(
               Effect.catchCause(cause => Effect.logWarning('check_environments_not_swept', cause)),
+              Effect.andThen(reportEnvironments),
               Effect.andThen(Effect.sleep(checkEnvironmentsSweepInterval)),
               Effect.forever,
               Effect.forkScoped
             )
 
           const signals = yield* makeReplicaSignals
+          const networkHosts = makeNetworkHostWatch(rpcNetworkHosts(rpc))
+          const heartbeat = networkHosts.heartbeating(rpc.heartbeat)
 
           const throttle = () => hostThrottle(pressureMonitor.current(), currentPools().compute)
 
@@ -4526,6 +4562,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             rpc,
             runnerReplicaId: replica.id,
             signals,
+            networkHosts,
             checkouts,
             retention,
             failedWorkspaceRetentionHours: () => live.settings.failedWorkspaceRetentionHours,
@@ -4727,7 +4764,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               return version === undefined ? [] : [{ name, version }]
             })
 
-            return rpc.heartbeat({
+            return heartbeat({
               workUnitId: work.id,
               lease: leaseOf(work),
               ...(secrets.length === 0 ? undefined : { secrets })
@@ -4744,7 +4781,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             sandbox: sandboxOf,
             heartbeat: heartbeatOf,
             harnessStarted: work =>
-              Effect.asVoid(rpc.heartbeat({ workUnitId: work.id, lease: leaseOf(work), harnessStarted: true })),
+              Effect.asVoid(heartbeat({ workUnitId: work.id, lease: leaseOf(work), harnessStarted: true })),
             forgeAccess: rpcForgeAccess(rpc),
             repositoryAccess: rpcRunnerCredentials(rpc),
             checkpoints: rpcStepCheckpoints(rpc, signals, storage),
@@ -4755,15 +4792,16 @@ function startCanonicalHerdrRunnerCommand(input: {
               return projectPlatformsNow()
             },
             harnessRunning: work => stepProcessesBase.attemptRunning(input.runnerId, work.id),
-            runAfterMerge: (work, worktree, command, args, setup) =>
+            runAfterMerge: (work, repositoryNetwork, worktree, command, args, setup) =>
               afterMergeRunner(
                 checkSandboxOrVm(work.projectPlatform),
                 computeThreadBudget(currentPools().compute, hostResources().cores),
                 hostDocker,
                 currentVerificationBudget(),
                 verificationSystemdScope,
-                workProcesses
-              )(work, worktree, command, args, setup),
+                workProcesses,
+                networkHosts.follow
+              )(work, repositoryNetwork, worktree, command, args, setup),
             runAgent: (work, worktree, session, steered, refused, launched) =>
               Effect.flatMap(
                 Effect.andThen(
@@ -4910,14 +4948,13 @@ function startCanonicalHerdrRunnerCommand(input: {
               processes: workProcesses,
               checkHistory,
               revokedSecrets: (unit, secrets) =>
-                rpc
-                  .heartbeat({
-                    workUnitId: unit.id,
-                    lease: leaseOf(unit),
-                    ...leaseDuration(renewedLeaseSeconds(unit)),
-                    secrets: [...secrets]
-                  })
-                  .pipe(Effect.map(state => state.revokedSecrets ?? [])),
+                heartbeat({
+                  workUnitId: unit.id,
+                  lease: leaseOf(unit),
+                  ...leaseDuration(renewedLeaseSeconds(unit)),
+                  secrets: [...secrets]
+                }).pipe(Effect.map(state => state.revokedSecrets ?? [])),
+              followHosts: networkHosts.follow,
               sandbox: checkSandboxOrVm,
               projectPlatforms: projectPlatformsNow()
             })(work)
@@ -5040,16 +5077,20 @@ function startCanonicalHerdrRunnerCommand(input: {
                   Effect.tapError(onProtocolRefusal)
                 ),
               heartbeatWork: (workUnitId, lease, leaseDurationSeconds) =>
-                rpc.heartbeat({ workUnitId, lease, ...leaseDuration(leaseDurationSeconds) }),
-              complete: completion => rpc.complete(completion),
+                heartbeat({ workUnitId, lease, ...leaseDuration(leaseDurationSeconds) }),
+              // First, so that Kitman knows of a loss before it offers the work again.
+              complete: completion => Effect.andThen(reportEnvironments, rpc.complete(completion)),
               release: (workUnitId, lease, crashed, tokens, ranModel) =>
-                rpc.release({
-                  workUnitId,
-                  lease,
-                  ...(crashed === undefined ? undefined : { crashed }),
-                  ...(tokens === undefined ? undefined : { tokens }),
-                  ...(ranModel === undefined ? undefined : { ranModel })
-                }),
+                Effect.andThen(
+                  reportEnvironments,
+                  rpc.release({
+                    workUnitId,
+                    lease,
+                    ...(crashed === undefined ? undefined : { crashed }),
+                    ...(tokens === undefined ? undefined : { tokens }),
+                    ...(ranModel === undefined ? undefined : { ranModel })
+                  })
+                ),
               releaseUnstarted: (workUnitId, lease) => rpc.release({ workUnitId, lease, unstarted: true })
             }
           }

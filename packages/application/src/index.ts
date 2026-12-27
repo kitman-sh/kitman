@@ -6,6 +6,8 @@ export * from './errors'
 
 export * from './event.service'
 
+export * from './environment-ends'
+
 export * from './expected-size'
 
 export { ProgramEvents, ProgramEventsLive, type ProgramStart } from './program-events'

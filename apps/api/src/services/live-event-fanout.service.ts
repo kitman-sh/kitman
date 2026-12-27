@@ -71,6 +71,11 @@ export type WorkSignalFanoutNotification = {
   readonly sessionUpdated?: boolean
   /** False when the change to `workUnitId` wakes no idle slot: a claim, a completion or a steer. */
   readonly claimable?: boolean
+  /**
+   * Names one change of the network hosts of Run `runId`, else of Team `teamId`, else of the Workspace. Each change is
+   * delivered: what holds the work it applies to reads the hosts again.
+   */
+  readonly networkHostsChange?: string
   /** The agent Question of StepAttempt `workUnitId` that is no longer open. */
   readonly questionId?: string
   /**
@@ -801,13 +806,15 @@ const workSignalKind = (signal: WorkSignalFanoutNotification) =>
     ? `update:${signal.runnerId}:${signal.updateVersion}${signal.updateNow === true ? ':now' : ''}${signal.updateRequested === true ? ':requested' : ''}`
     : signal.runnerId !== undefined
       ? `runner:${signal.runnerId}`
-      : signal.questionId !== undefined
-        ? `question:${signal.questionId}`
-        : signal.claimable === false
-          ? 'held'
-          : signal.sessionUpdated === true
-            ? 'session'
-            : 'state'
+      : signal.networkHostsChange !== undefined
+        ? `network-hosts:${signal.networkHostsChange}`
+        : signal.questionId !== undefined
+          ? `question:${signal.questionId}`
+          : signal.claimable === false
+            ? 'held'
+            : signal.sessionUpdated === true
+              ? 'session'
+              : 'state'
 
 function parseWorkSignalNotification(payload: string): WorkSignalFanoutNotification | undefined {
   const value = parseJsonObject(payload)
@@ -822,6 +829,7 @@ function parseWorkSignalNotification(payload: string): WorkSignalFanoutNotificat
     ...(value.runSettled === true ? { runSettled: true } : undefined),
     ...(value.sessionUpdated === true ? { sessionUpdated: true } : undefined),
     ...(value.claimable === false ? { claimable: false } : undefined),
+    ...(RuntimeType.isString(value.networkHostsChange) ? { networkHostsChange: value.networkHostsChange } : undefined),
     ...(RuntimeType.isString(value.questionId) ? { questionId: value.questionId } : undefined),
     ...(RuntimeType.isString(value.runnerId) ? { runnerId: value.runnerId } : undefined),
     ...(RuntimeType.isString(value.updateVersion) ? { updateVersion: value.updateVersion } : undefined),

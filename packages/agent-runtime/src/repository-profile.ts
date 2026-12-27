@@ -406,6 +406,18 @@ export const profileAtHead = (read: Option.Option<ReadRepository>, branch: strin
 /** The platform a Profile's project needs. */
 const profilePlatform = (profile: RepositoryProfile) => profile.sandbox?.platform ?? 'linux'
 
+/** The image a Profile's project runs in; a Dockerfile's path is from the checkout's root. None for Kitman's own. */
+export const profileImage = (read: ReadProfile) =>
+  Effect.gen(function* () {
+    const { image, dockerfile } = read.profile.sandbox ?? {}
+
+    if (image !== undefined) return { image }
+
+    return dockerfile === undefined
+      ? undefined
+      : { dockerfile: (yield* fromRoot(read, dockerfile, 'sandbox.dockerfile')) ?? '.' }
+  })
+
 /** Whether Kitman signs off the commits it makes in the repository; only a repository that asks gets the line. */
 export const profileSignsOff = (profile: RepositoryProfile) => profile.signOff === true
 

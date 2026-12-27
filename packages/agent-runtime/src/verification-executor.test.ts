@@ -35,7 +35,7 @@ import * as Stream from 'effect/Stream'
 import { tmpdir } from 'node:os'
 import type { ForgeAccess } from './agent-step-executor'
 import { settleCheckout } from './checkout-git'
-import { checkedOrigin, checkedWork } from './checked-origin.test-support'
+import { checkedOrigin, checkedWork, syncWork } from './checked-origin.test-support'
 import { runCommand } from './command'
 import { dockerContainerRunner, type ContainerRun, type ContainerRunner } from './docker-sandbox'
 import { dockerCheckDaemon, type StartCheckDocker } from './check-docker'
@@ -60,6 +60,7 @@ import {
   type CheckRunFiles,
   type KnownEvidence
 } from './verification-executor'
+import { noRepositoryNetwork } from './repository-profile'
 import { probeCowSupport } from './warm-bases'
 
 /** The images pinned by digest a live check daemon needs and cannot pick for itself: `docker:*-dind-rootless`, `registry:3`. */
@@ -3219,6 +3220,34 @@ describe('verificationExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
+    it.live("lets a base sync's after-merge in srt reach what Kitman and its repository allow", () =>
+      Effect.gen(function* () {
+        const { rootDir, runner } = yield* runnerState
+        const srt = yield* recordingSrt
+        const repository = yield* checkedOrigin({ main: {}, feature: {} })
+        yield* runCommand('git', ['clone', '--quiet', repository.url, `${rootDir}/worktree`])
+        yield* settleCheckout(`${rootDir}/worktree`)
+
+        yield* afterMergeRunner({
+          backend: 'srt',
+          srtCommand: srt.srtCommand,
+          apiUrl: 'https://kitman.test',
+          runner
+        })(
+          { ...syncWork(repository), hosts: ['listed.example'] },
+          { hosts: ['repository.example'], privateHosts: [] },
+          `${rootDir}/worktree`,
+          { command: 'true' },
+          [],
+          undefined
+        )
+
+        expect((yield* srt.settings).at(-1)).toMatchObject({
+          network: { allowedDomains: expect.arrayContaining(['listed.example', 'repository.example']) }
+        })
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
     it.live(
       "lets a check, a command and a measure in srt reach the hosts the base branch's kitman.config.ts names, holding the Run to its constraints",
       () =>
@@ -5702,6 +5731,7 @@ describe("running a base sync's after-merge", () => {
 
       const ran = yield* afterMergeRunner(undefined)(
         syncStep(worktree),
+        noRepositoryNetwork,
         worktree,
         { command: `sh -c 'printf "%s|" "$@" > TARGET; echo done' sh --target`, workingDirectory: 'app' },
         ['origin/main; rm -rf .'],
@@ -5714,6 +5744,7 @@ describe("running a base sync's after-merge", () => {
 
       const failed = yield* afterMergeRunner(undefined)(
         syncStep(worktree),
+        noRepositoryNetwork,
         worktree,
         { command: 'echo no; exit 3' },
         [],
@@ -5744,6 +5775,7 @@ describe("running a base sync's after-merge", () => {
 
       const ran = yield* afterMergeRunner(undefined)(
         syncStep(worktree),
+        noRepositoryNetwork,
         worktree,
         { command: 'cat node_modules/installed left.txt tracked.txt deleted.txt; echo rewritten > command.txt; true' },
         [],
@@ -5780,6 +5812,7 @@ describe("running a base sync's after-merge", () => {
 
       const ran = yield* afterMergeRunner(undefined)(
         syncStep(worktree),
+        noRepositoryNetwork,
         worktree,
         {
           command:
@@ -5810,6 +5843,7 @@ describe("running a base sync's after-merge", () => {
 
       const ran = yield* afterMergeRunner(undefined)(
         syncStep(worktree),
+        noRepositoryNetwork,
         worktree,
         {
           command: `rm -r a left leaf && ln -s '${outside}' a && ln -s '${outside}' left && ln -s '${outside}/file' leaf`
@@ -5840,7 +5874,7 @@ describe("running a base sync's after-merge", () => {
             authStore: worktree
           },
           backend: undefined
-        })(syncStep(worktree), worktree, { command: 'true' }, [], undefined)
+        })(syncStep(worktree), noRepositoryNetwork, worktree, { command: 'true' }, [], undefined)
       )
 
       expect(refused.message).toBe('A shared Runner runs commands only in `srt` or `docker`.')

@@ -135,6 +135,25 @@ what is expected and the highest seen, for the repositories you may read. Nothin
 starts by it yet
 ([ADR-0127](../adr/0127-start-work-by-its-learned-size-and-the-room-a-runner-has.md)).
 
+A Runner also reports how each of its Environments ended, before it settles or gives
+back the Work Unit: `ended`, or `lost` with a reason. What Kitman does not take, the
+Runner sends again within a minute, until it restarts. Kitman keeps it with the Work
+Unit, its Run and the backend, and counts:
+`kitman runner show <runner>`, or `runners.environments` in the API, SDK and MCP,
+gives the Runs, the Environments and the losses by reason over the Runner's last 200
+Runs that used `vm`. With `--since` or `since`, a time, they cover every such Run that
+began after it.
+
+- `engine`: the Engine did not answer, or refused what the work needed.
+- `vm_exited`: the VM ended without being asked to.
+- `out_of_memory`: the machine's kernel ended the VM for memory.
+- `machine_restarted`: the VM was gone after a restart of the machine.
+- `unknown`: anything else, such as its Docker or Egress failing under the work.
+
+An Environment that later work carries on in after a restart of the Runner or the
+Engine is not lost, and neither is one the Runner deletes itself. One that was never
+created is not counted.
+
 Without a systemd user manager it can reach, install fails and says so. The
 service's log is `journalctl --user --unit kitman-engine-<runner-id>.service`.
 Run these commands with the same `KITMAN_HOME` or `KITMAN_HERDR_ROOT_DIR` as the
@@ -237,9 +256,16 @@ What it decides:
   program dialled. The address the program dialled is ignored where there is a name.
 - **It decides once for each connection**, by the first name in it. A later request
   on the same connection, or a `Host` inside TLS, is not seen.
-- **A change of policy closes connections.** An open connection that the new policy
-  refuses is closed and logged like any other refusal, as are all of a VM's when its
-  policy is removed.
+- **A changed policy decides the connections after it.** An open connection goes on
+  when its host is no longer listed. It is closed, and logged like any other refusal,
+  when the new policy blocks its host or address, as are all of a VM's when its policy
+  is removed.
+- **A changed host list reaches running work.** Kitman signals the Runners that hold
+  work the change applies to, and the Runner reads that work's hosts again and gives
+  Egress the new policy. Each heartbeat of the work names the revision of its list, so
+  a change whose signal was missed applies at the next heartbeat, and a Runner that was
+  offline reads the list when it is back. What a `kitman.config.ts` and `checkHosts`
+  allow stays as it was when the work began, unless Kitman blocks it.
 - **A name with an underscore is refused** as `no_name`, also below a wildcard.
 - **Private addresses are refused**, also for an allowed name: private networks,
   loopback, link-local, cloud metadata, this machine's own addresses and its Docker
@@ -298,7 +324,9 @@ Inside Kitman's own image every name has the placeholder address `198.18.0.2`, f
 a resolver in the Environment, so looking a name up sends nothing out. A program
 whose host is refused sees a reset or closed connection, not a failed lookup. An
 image a project names itself has no such resolver, and the Engine's own is closed, so
-every lookup in it fails and its programs cannot reach a listed host by name.
+its `/etc/hosts` is given the listed names with that address. A listed wildcard cannot be
+in that file: programs there cannot reach its hosts by name, and neither can the
+containers of a Docker the image starts reach any listed host by name.
 
 #### Access to KVM
 
@@ -442,6 +470,14 @@ In `vm`, the checks of one Verification, and their baseline, run in an Environme
 - When a check needs that Docker and it does not answer within 60 seconds, the Environment counts as lost.
 - An Environment that does not start, or ends under a check, is logged as `runner_check_environment_lost`. The Verification
   is offered again, and no check fails for it.
+- An Environment starts from the repository's own image when the base branch's `kitman.config.ts` names one in `sandbox.image` or
+  `sandbox.dockerfile`. A Dockerfile is built in an Environment of the default image, which is deleted once the image is
+  saved. Images are kept by digest in `images/projects/<repo binding>` of the Engine's directory: a build for the same
+  base branch files uses the kept one, and a new build removes those beyond the last 3 used that were idle for an hour.
+  `images/projects/checked` keeps what each image was found to have, so it is looked at once.
+  What a check showed counts only for the image it ran in, so a change of those files has the checks run again.
+- An image that lacks what Kitman needs, needs a login, is for another CPU architecture or does not build fails the
+  Verification with the reason, and is not offered again. It names no problem of the Runner.
 - A Runner that stops or crashes leaves its Environments running. When the same Runner claims the Verification again, it
   follows the checks in the Environment from the start of their output and runs none a second time; a check that finished
   meanwhile counts, unless it ran for longer than it may. The checks keep the commits they began with. They start over
@@ -453,9 +489,10 @@ In `vm`, the checks of one Verification, and their baseline, run in an Environme
 - A check's Postgres and what its Docker held before a pipeline check carry over too.
 - At its start and every minute, a Runner deletes those of its Environments it does not use whose Verification is settled,
   is held by another Runner, which starts it over, or has gone unclaimed for 30 minutes. While Kitman does not answer it
-  deletes none of them, and logs `check_environments_not_swept`.
+  deletes none of them, and logs `check_environments_not_swept`. One left of an image's build is deleted at once.
 
-A measure, a `command` Step and a base sync's `after-merge` each get such an Environment of their own too:
+A measure, a `command` Step and a base sync's `after-merge` each get such an Environment of their own too, but always from
+the default image:
 
 - A measure prepares and samples both revisions in one Environment. Only its metrics and output leave it.
 - A `command` Step starts from a clean checkout of its revision, with the tools its version files name and nothing else
@@ -1046,7 +1083,8 @@ herdr-core's environment does not reach the agent. It reaches only:
 It never reaches a host its Workspace or Team blocks, whichever of these, a repository's `network` or a Runner's
 `checkHosts` allows it. A block on `*.example.com` covers every name under it, and one without a port covers every
 port. Kitman sends the blocked hosts beside the allowed ones, each with the level that blocks it, and the sandbox's proxy
-refuses them. A Runner too old to know blocks gets the allowed hosts without the blocked ones. The `host` sandbox
+refuses them. In `srt` and `docker` the list is the one Kitman had when the Step or check started. In `vm` a change
+applies from the next connection ([Egress](#egress)). A Runner too old to know blocks gets the allowed hosts without the blocked ones. The `host` sandbox
 enforces no network, so it enforces no block either.
 
 Web search is a [Policy](../../CONTEXT.md#policy), not a host: it runs at the model provider, which the sandbox lets

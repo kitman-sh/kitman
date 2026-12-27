@@ -1,3 +1,4 @@
+import type { EnvironmentLoss } from '@kitman/core/runner-environment'
 import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
@@ -44,8 +45,10 @@ type RunningCommand = {
 type Usage = Omit<EnvironmentUsage, 'pausedCpuMillis'>
 
 type Held = {
-  readonly spec: EnvironmentSpec
+  spec: EnvironmentSpec
   environment: Environment
+  /** Why its VM ended, once it has. */
+  loss?: EnvironmentLoss
   usage: Usage
   /** The processor time used when it was last paused. */
   pausedCpuMillis: number
@@ -289,6 +292,15 @@ export const makeInMemoryEngine = (
       Effect.map(held(id), found => {
         found.environment = { ...found.environment, work }
       }),
+    lossOf: id =>
+      held(id).pipe(
+        Effect.map(({ environment, loss }) => (environment.state === 'stopped' ? (loss ?? 'vm_exited') : undefined)),
+        Effect.catchTag('EnvironmentLost', () => Effect.succeed('unknown' as const))
+      ),
+    setNetwork: (id, network) =>
+      Effect.map(held(id), found => {
+        found.spec = { ...found.spec, network }
+      }),
     egressStart: Effect.suspend(() =>
       egressRuns
         ? Effect.succeed(`start-${egressStarts}`)
@@ -301,17 +313,18 @@ export const makeInMemoryEngine = (
     layer: Layer.succeed(Engine, engine),
     /** Every command run so far. */
     ran,
-    /** What each Environment not yet removed was created with. */
+    /** What each Environment not yet removed was created with, and the network it has now. */
     spec: (environment: string) => environments.get(environment)?.spec,
     /** Stops the Engine's service: operations wait for `startService`, then fail with `EngineUnavailable`. */
     stopService: Effect.asVoid(Latch.close(answers)),
     startService: Effect.asVoid(Latch.open(answers)),
     /** Ends an Environment's VM, and what runs in it, without the Engine being asked to. */
-    kill: (environment: string) =>
+    kill: (environment: string, loss: EnvironmentLoss = 'vm_exited') =>
       Effect.gen(function* () {
         const found = environments.get(environment)
 
         if (found === undefined) return
+        found.loss = loss
         move(found, 'stopped')
         yield* endCommands(found)
       }),

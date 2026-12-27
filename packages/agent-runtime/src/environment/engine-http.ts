@@ -27,11 +27,13 @@ import {
   type EnvironmentSpec,
   type EnvironmentState,
   type EnvironmentWork,
-  hasLabels
+  hasLabels,
+  type ImageProblem
 } from './engine'
 import { commandProgress, listCommands, listedCommands, readCommand, startCommand } from './engine-commands'
 import { type EngineAnswer, type EngineRequest, requestEngine } from './engine-request'
 import { workOf } from './environment-sizes'
+import { linuxVmHost, type VmHost } from './vm-host'
 
 const label = {
   runner: 'kitman.runner',
@@ -42,7 +44,11 @@ const label = {
   /** The processor time used before the Environment was last paused: smolvm counts anew from each resume. */
   cpuMillis: 'kitman.cpu-millis',
   /** The id Egress holds its policy by, for whichever process starts or resumes it: that of its VM, once it had one. */
-  policy: 'kitman.policy'
+  policy: 'kitman.policy',
+  /** The boot of the machine its VM last started in. */
+  boot: 'kitman.boot',
+  /** The cgroup of the VM it last had: smolvm no longer names the VM once that has ended. */
+  cgroup: 'kitman.cgroup'
 } as const
 
 const Mount = Schema.Struct({ source: Schema.String, target: Schema.TemplateLiteral(['/', Schema.String]) })
@@ -53,7 +59,8 @@ const Machine = Schema.Struct({
   labels: Schema.Record(Schema.String, Schema.String),
   mounts: Schema.optionalKey(Schema.Array(Mount)),
   mediationMachineId: Schema.optionalKey(Schema.NullOr(VmId)),
-  workloadError: Schema.optionalKey(Schema.NullOr(Schema.String))
+  workloadError: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  pid: Schema.optionalKey(Schema.NullOr(Schema.Int))
 })
 
 type Machine = typeof Machine.Type
@@ -103,6 +110,28 @@ const mediatedNetwork = {
   network: true,
   egressRules: [...closedNetwork.egressRules, { transport: 'tcp', action: 'redirect' }]
 } as const
+
+/**
+ * Gives the names $@ one placeholder address in an image without Kitman's own resolver, which does so for every name:
+ * smolvm looks none up, and Egress reads the name from the connection.
+ */
+const nameHosts = `[ ! -e /etc/kitman/resolv.conf ] || exit 0
+if [ -e /etc/hosts ]; then
+  while read -r address name _; do
+    if [ "$address $name" = "198.18.0.2 $1" ]; then exit 0; fi
+  done </etc/hosts
+fi
+{ echo; printf '198.18.0.2 %s\\n' "$@"; } >>/etc/hosts`
+
+/** The names of `allowed` that a hosts file can hold, which has no wildcards. */
+const exactNames = (allowed: EnvironmentNetwork['allowed']) => [
+  ...new Set(
+    allowed.map(host => host.replace(/:\d+$/u, '')).filter(name => name !== 'localhost' && !name.startsWith('*.'))
+  )
+]
+
+/** smolvm refuses a label with a longer value. */
+const longestLabel = 255
 
 /** Starting an Environment pulls its image first, and a file may be large. */
 const slow: Duration.Input = '30 minutes'
@@ -161,6 +190,23 @@ const environmentOf = ({ name, state, labels, mounts = [] }: Machine): Environme
     : { ...own, work: { kind, runId, workUnitId, repoBindingId } }
 }
 
+/** What smolvm says when the image is at fault, rather than the network, the registry's service or the machine. */
+const imageProblems: readonly (readonly [RegExp, ImageProblem])[] = [
+  [/^registry authentication failed: .*\b40[13]\b|^registry returned 40[13]\b/su, 'needs_login'],
+  [/is built for architecture '|: no \S+ build available for this machine/u, 'other_platform'],
+  [/^executable file `sh` not found/u, 'no_shell'],
+  [/^image not found in the registry|^registry host '.*' is a private or loopback address/u, 'unusable']
+]
+
+/** `refused`, with what its image did wrong when that is why. */
+const imageRefusal = (refused: EngineRefused) => {
+  const problem = imageProblems.find(([said]) => said.test(refused.reason))?.[1]
+
+  return problem === undefined
+    ? refused
+    : new EngineRefused({ operation: refused.operation, reason: refused.reason, image: problem })
+}
+
 const succeeded = ({ status }: EngineAnswer) => status >= 200 && status < 300
 
 const refusal = (operation: string, { status, body }: EngineAnswer) =>
@@ -202,7 +248,7 @@ const takingTurns = () => {
     )
 }
 
-const engineOver = (socket: string, egress: EgressControl): EngineValue => {
+const engineOver = (socket: string, egress: EgressControl, host: VmHost): EngineValue => {
   /** Held by whatever moves, changes or removes the policy of one Environment. */
   const holdingPolicyOf = takingTurns()
   /** The ids that hold the policies of Environments being made, which no machine names yet. */
@@ -344,6 +390,17 @@ const engineOver = (socket: string, egress: EgressControl): EngineValue => {
         : { heldBy, policy }
     })
 
+  /** Changes the policy Egress holds for an Environment, whichever of its VMs or states it is in. */
+  const changePolicy = (
+    environment: string,
+    operation: string,
+    change: (policy: EnvironmentPolicy) => EnvironmentPolicy
+  ) =>
+    Effect.gen(function* () {
+      const { heldBy, policy } = yield* policyOf(operation, yield* machineOf(environment))
+      yield* setPolicy(operation, heldBy, change(policy))
+    })
+
   /** Holds the VM an Environment has now to its policy, in place of the id that held it. */
   const movePolicy = (environment: string, operation: string) =>
     Effect.gen(function* () {
@@ -364,6 +421,33 @@ const engineOver = (socket: string, egress: EgressControl): EngineValue => {
       yield* relabel(environment, operation, { [label.policy]: vm })
       yield* forgetPolicy(heldBy)
     })
+
+  /** Notes on an Environment what tells later, once its VM has ended, why it did. Work goes on without it. */
+  const noteVm = (environment: string, operation: string, { pid }: Machine) =>
+    Effect.gen(function* () {
+      const cgroup = pid === undefined || pid === null ? undefined : yield* host.cgroupOf(pid)
+
+      yield* relabel(environment, operation, {
+        [label.boot]: (yield* host.bootId) ?? null,
+        [label.cgroup]: cgroup === undefined || cgroup.length > longestLabel ? null : cgroup
+      })
+    }).pipe(
+      Effect.catch(({ message }) => Effect.logWarning('environment_vm_not_noted', { environment, reason: message }))
+    )
+
+  const lossOf = (environment: string) =>
+    Effect.gen(function* () {
+      const { state, labels } = yield* machineOf(environment)
+
+      if (environmentState(state) !== 'stopped') return undefined
+      const boot = labels[label.boot]
+      const cgroup = labels[label.cgroup]
+
+      if (boot !== undefined && boot !== (yield* host.bootId)) return 'machine_restarted' as const
+      const oomKills = cgroup === undefined ? undefined : yield* host.oomKills(cgroup)
+
+      return oomKills !== undefined && oomKills > 0 ? ('out_of_memory' as const) : ('vm_exited' as const)
+    }).pipe(Effect.catchTag('EnvironmentLost', () => Effect.succeed('unknown' as const)))
 
   /** Starts or resumes a VM whose every connection Egress decides on, by the policy of its Environment. */
   const launch = (environment: string, operation: string, action: 'start' | 'resume') =>
@@ -386,9 +470,31 @@ const engineOver = (socket: string, egress: EgressControl): EngineValue => {
       )
 
       if (machine.workloadError !== undefined && machine.workloadError !== null)
-        return yield* new EngineRefused({ operation, reason: `its image did not start: ${machine.workloadError}` })
+        return yield* new EngineRefused({
+          operation,
+          reason: `its image did not start: ${machine.workloadError}`,
+          image: 'unusable'
+        })
 
+      yield* noteVm(environment, operation, machine)
       yield* holdingPolicyOf(environment, movePolicy(environment, operation))
+    })
+
+  const nameAllowedHosts = (environment: string, operation: string) =>
+    Effect.gen(function* () {
+      const { policy } = yield* holdingPolicyOf(
+        environment,
+        Effect.flatMap(machineOf(environment), machine => policyOf(operation, machine))
+      )
+
+      const names = exactNames(policy.allowed)
+
+      if (names.length > 0)
+        yield* execute(environment, operation, {
+          command: ['sh', '-c', nameHosts, 'sh', ...names],
+          env: {},
+          user: '0'
+        })
     })
 
   const sample = (environment: string) =>
@@ -490,7 +596,7 @@ const engineOver = (socket: string, egress: EgressControl): EngineValue => {
         // The name is new, so a conflict is with this very request, made before its answer was lost.
         Effect.filterOrElse(
           answered => succeeded(answered) || answered.status === 409,
-          answered => refusal(operation, answered)
+          answered => imageRefusal(refusal(operation, answered))
         )
       )
 
@@ -520,7 +626,8 @@ const engineOver = (socket: string, egress: EgressControl): EngineValue => {
         const operation = 'start an Environment'
         yield* launch(environment, operation, 'start')
         yield* execute(environment, operation, awaitReady)
-      }),
+        yield* nameAllowedHosts(environment, operation)
+      }).pipe(Effect.catchTag('EngineRefused', refused => Effect.fail(imageRefusal(refused)))),
     pause: environment =>
       Effect.gen(function* () {
         if ((yield* liveMachine(environment)).state === 'paused') return
@@ -625,9 +732,14 @@ const engineOver = (socket: string, egress: EgressControl): EngineValue => {
           operation,
           Object.fromEntries(Object.entries(workLabels(work)).map(([key, value]) => [key, value ?? null]))
         )
-        const { heldBy, policy } = yield* policyOf(operation, yield* machineOf(environment))
-        yield* setPolicy(operation, heldBy, { ...policy, work: workOf(work) })
+        yield* changePolicy(environment, operation, policy => ({ ...policy, work: workOf(work) }))
       }).pipe(assigning => holdingPolicyOf(environment, assigning)),
+    lossOf,
+    setNetwork: (environment, network) =>
+      holdingPolicyOf(
+        environment,
+        changePolicy(environment, "change an Environment's network", ({ work }) => ({ ...network, work }))
+      ),
     egressStart: egress.start,
     forgetLeftPolicies: Effect.gen(function* () {
       const held = yield* egress.policies
@@ -649,4 +761,5 @@ const engineOver = (socket: string, egress: EgressControl): EngineValue => {
 }
 
 /** The Engine whose API answers on `socket`, with every connection out of its Environments decided by `egress`. */
-export const engineLayer = (socket: string, egress: EgressControl) => Layer.succeed(Engine, engineOver(socket, egress))
+export const engineLayer = (socket: string, egress: EgressControl, host: VmHost = linuxVmHost) =>
+  Layer.succeed(Engine, engineOver(socket, egress, host))
