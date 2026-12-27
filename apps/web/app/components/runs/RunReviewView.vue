@@ -21,7 +21,7 @@ const api = (path: string) => `${config.public.kitmanApiBaseUrl}/v1${path}`
 const read = <A,>(operation: string, path: string, signal: AbortSignal) =>
   browserFetchJson<A>(operation, api(path), { credentials: 'include', signal })
 
-const queryClient = useQueryClient()
+const refetchInTurn = useRefetchInTurn()
 
 const showQuery = useQuery<RunShow>({
   queryKey: computed(() => ['kitman', 'run', props.runId, 'overview']),
@@ -102,11 +102,9 @@ useRunLiveRefresh({
   teamId,
   runIds: computed(() => [props.runId]),
   refresh: () => {
-    void showQuery.refetch()
-    void changeRequestQuery.refetch()
-    void queryClient.invalidateQueries({
-      queryKey: ['kitman', 'change-request', changeRequestId.value, 'review-comments']
-    })
+    void refetchInTurn({ queryKey: ['kitman', 'run', props.runId, 'overview'] })
+    void refetchInTurn({ queryKey: ['kitman', 'change-request', changeRequestId.value], exact: true })
+    void refetchInTurn({ queryKey: ['kitman', 'change-request', changeRequestId.value, 'review-comments'] })
   }
 })
 

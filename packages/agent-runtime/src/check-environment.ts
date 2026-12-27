@@ -107,6 +107,8 @@ export type CheckEnvironmentSpec = {
   }
   /** What they may connect to. */
   readonly network: Omit<Parameters<typeof environmentNetworkHosts>[0], 'blocked'> & {
+    /** Those that may have a private address. */
+    readonly privateHosts?: readonly string[]
     readonly blocked: readonly BlockedNetworkHost[]
   }
   readonly budget?: VerificationBudget | undefined
@@ -238,10 +240,16 @@ const allowedHosts = ({ blocked, ...network }: CheckEnvironmentSpec['network']) 
 /** What an Environment for these checks is made of. */
 const makingOf = (spec: Pick<CheckEnvironmentSpec, 'image' | 'files' | 'network' | 'budget'>) =>
   Effect.gen(function* () {
+    const { blocked, privateHosts = [] } = spec.network
+
     const making = {
       image: spec.image ?? (yield* defaultEnvironmentImage(spec.files)),
       ...environmentSize(spec.budget),
-      network: { allowed: allowedHosts(spec.network), blocked: spec.network.blocked }
+      network: {
+        allowed: allowedHosts(spec.network),
+        ...(privateHosts.length === 0 ? undefined : { privateHosts }),
+        blocked
+      }
     }
 
     return {
@@ -251,7 +259,8 @@ const makingOf = (spec: Pick<CheckEnvironmentSpec, 'image' | 'files' | 'network'
         making.cpus,
         making.memory,
         making.network.allowed.toSorted(),
-        making.network.blocked.map(({ host, level }) => `${host} ${level}`).toSorted()
+        privateHosts.toSorted(),
+        blocked.map(({ host, level }) => `${host} ${level}`).toSorted()
       )
     }
   })
@@ -683,6 +692,7 @@ export const takeLeftChecks = (
 export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
   Effect.gen(function* () {
     const { engine, environments } = spec
+    const { privateHosts = [] } = spec.network
     const scope = yield* Effect.scope
     const checkouts = new Map<string, { readonly number: number; readonly revision: string }>()
     const hosts = allowedHosts(spec.network)
@@ -1045,7 +1055,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
                   new CheckPostgresUnavailable({
                     reason: [
                       `docker ${args[0]} failed${exitCode === undefined ? '' : ` with exit code ${exitCode}`}: ${output.trim().slice(-500)}`,
-                      refusedPull(output, hosts)
+                      refusedPull(output, [...hosts, ...privateHosts])
                     ]
                       .filter(Boolean)
                       .join('\n')
@@ -1223,7 +1233,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
               ? undefined
               : { ranMillis: ranMillis + (started.ended ? 0 : (yield* Clock.currentTimeMillis) - takenUpAt) }
 
-          const refused = ended.exitCode === 0 ? undefined : refusedPull(ended.output, hosts)
+          const refused = ended.exitCode === 0 ? undefined : refusedPull(ended.output, [...hosts, ...privateHosts])
           const ran = refused === undefined ? ended : { ...ended, output: `${ended.output.trimEnd()}\n${refused}\n` }
 
           if (refused !== undefined) yield* call.onOutput?.(new TextEncoder().encode(`\n${refused}\n`)) ?? Effect.void

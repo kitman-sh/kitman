@@ -120,6 +120,7 @@ import {
   inputSourceWords,
   loopInputFields,
   noWebSearchLine,
+  privateHostsIgnoredLine,
   type PolicyBlockSummary,
   policyLevelNames,
   PolicyName,
@@ -6811,6 +6812,8 @@ const transcriptEventLine = (event: AgentEvent) => {
       return `refused ${event.reference ?? 'a tunnel'} for ${event.host}: ${event.reason}`
     case 'no_web_search':
       return noWebSearchLine(event)
+    case 'private_hosts_ignored':
+      return privateHostsIgnoredLine(event)
     case 'harness_error':
       return `harness error: ${event.text}`
     case 'lifecycle':

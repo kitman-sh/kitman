@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { injectRegistry, useAtomValue } from '@effect/atom-vue'
+import { useAtomValue } from '@effect/atom-vue'
 import { formatKitmanDate } from '~~/shared/types/date-format'
 import {
   deployLoop,
@@ -21,8 +21,6 @@ import ReleaseContents from './ReleaseContents.vue'
 
 const props = defineProps<{ workspaceId: string; repoBindingId: string }>()
 
-const registry = injectRegistry()
-
 const viewAtom = () => deployTargetsViewAtom(`${props.workspaceId}/${props.repoBindingId}`)
 
 const read = useAtomValue(viewAtom)
@@ -37,7 +35,7 @@ const deployOffered = computed(
   () => readValue(readView(loops.value))?.items.some(loop => loop.id === deployLoop) ?? false
 )
 
-const reload = () => registry.refresh(viewAtom())
+const reload = useReadInTurn(viewAtom)
 
 const actorName = useActorName(() => props.workspaceId)
 

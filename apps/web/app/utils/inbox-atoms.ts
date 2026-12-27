@@ -5,7 +5,7 @@ import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
 import { innerFamily } from './inner-family'
-import { kitmanRuntime, withApi } from './kitman-atoms'
+import { kitmanRuntime, taggedWith, withApi } from './kitman-atoms'
 import { memoriesKey } from './knowledge'
 import { scopeKey } from './live-invalidation'
 import { pmShowReactivity } from './pm'
@@ -27,7 +27,7 @@ export const inboxAtom = Atom.family((workspaceId: string) =>
     innerFamily((filter: InboxFilter) =>
       kitmanRuntime
         .atom(withApi(api => api.listInbox(workspaceId, { filter })))
-        .pipe(Atom.withReactivity(inboxReactivity(workspaceId, userId)))
+        .pipe(taggedWith(inboxReactivity(workspaceId, userId)))
     )
   )
 )
@@ -37,7 +37,7 @@ export const inboxCountsAtom = Atom.family((workspaceId: string) =>
   innerFamily((userId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.inboxCounts(workspaceId)))
-      .pipe(Atom.withReactivity(inboxReactivity(workspaceId, userId)))
+      .pipe(taggedWith(inboxReactivity(workspaceId, userId)))
   )
 )
 
@@ -46,7 +46,7 @@ export const myTeamsAtom = Atom.family((workspaceId: string) =>
   innerFamily((userId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.showMyTeams(workspaceId, {})))
-      .pipe(Atom.withReactivity(inboxReactivity(workspaceId, userId)))
+      .pipe(taggedWith(inboxReactivity(workspaceId, userId)))
   )
 )
 
@@ -55,7 +55,7 @@ export const reviewQueueAtom = Atom.family((workspaceId: string) =>
   innerFamily((userId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.showReviewQueue(workspaceId)))
-      .pipe(Atom.withReactivity([...inboxReactivity(workspaceId, userId), memoriesKey(workspaceId)]))
+      .pipe(taggedWith([...inboxReactivity(workspaceId, userId), memoriesKey(workspaceId)]))
   )
 )
 
@@ -125,7 +125,7 @@ export const inboxRunAtom = Atom.family((runId: string) =>
         Effect.all({ shown: api.showRun(runId), actions: api.listRunActions(runId) }, { concurrency: 'unbounded' })
       )
     )
-    .pipe(Atom.withReactivity([runKey(runId)]))
+    .pipe(taggedWith([runKey(runId)]))
 )
 
 /** Each comma-separated Run as shown, with its Questions, by Run; a Run that could not be read is missing. */
@@ -146,11 +146,11 @@ export const inboxQuestionsAtom = Atom.family((runIds: string) => {
         )
       ).pipe(Effect.map(read => new Map(read.flat())))
     )
-    .pipe(Atom.withReactivity(ids.map(runKey)))
+    .pipe(taggedWith(ids.map(runKey)))
 })
 
 export const proposalAtom = Atom.family((proposalId: string) =>
-  kitmanRuntime.atom(withApi(api => api.getProposal(proposalId))).pipe(Atom.withReactivity([`proposal:${proposalId}`]))
+  kitmanRuntime.atom(withApi(api => api.getProposal(proposalId))).pipe(taggedWith([`proposal:${proposalId}`]))
 )
 
 /** The Workspace's Runners; none for an empty id. */

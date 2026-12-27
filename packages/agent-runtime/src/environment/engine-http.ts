@@ -494,7 +494,14 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
       const operation = 'create an Environment'
       // It has no VM yet: until one starts, a random id holds its policy.
       const heldBy = VmId.make(Buffer.from(SecureRandom.randomBytesUnsafe(16)).toString('hex'))
-      const { allowed, blocked } = spec.network ?? noNetwork
+      const { allowed, privateHosts, blocked } = spec.network ?? noNetwork
+
+      const policy: EnvironmentPolicy = {
+        allowed,
+        ...(privateHosts === undefined ? undefined : { privateHosts }),
+        blocked,
+        work: workOf(spec.work)
+      }
 
       const make = send(
         {
@@ -527,7 +534,7 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
       yield* Effect.acquireUseRelease(
         Effect.sync(() => beingMade.add(heldBy)),
         () =>
-          setPolicy(operation, heldBy, { allowed, blocked, work: workOf(spec.work) }).pipe(
+          setPolicy(operation, heldBy, policy).pipe(
             Effect.andThen(make),
             Effect.onError(() => forgetPolicy(heldBy))
           ),

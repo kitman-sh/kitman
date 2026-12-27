@@ -65,7 +65,7 @@ export type EnvironmentWork =
 export type EnvironmentMount = { readonly source: string; readonly target: EnvironmentPath }
 
 /** The hosts an Environment may connect to, through Egress, and those it may not, which win. */
-export type EnvironmentNetwork = Pick<EnvironmentPolicy, 'allowed' | 'blocked'>
+export type EnvironmentNetwork = Pick<EnvironmentPolicy, 'allowed' | 'privateHosts' | 'blocked'>
 
 export type EnvironmentSpec = {
   /** The Runner whose Environment it is. */

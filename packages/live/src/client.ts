@@ -61,21 +61,22 @@ export interface ManagedPresenceSubscription {
 type LegacyRecord = {
   readonly input: LiveSubscribeInput
   readonly sink: LiveEventSink
-  remoteSink: LiveEventSink | undefined
   remote: LiveSubscription | undefined
   subscriptionId: string | undefined
   closed: boolean
   lastEventId: string | undefined
   readonly deliveredEventIds: Set<string>
   queuedEvents: number
-  deliveryChain: Promise<void>
+  /** Settles once everything handed to the sink so far is delivered, or failed. */
+  deliveries: Promise<void>
   readonly maxBufferedEvents: number
 }
 
 type WebRecord = {
   readonly input: LiveWebSubscribeInput
   readonly sink: LiveEventSink
-  frameSink: LiveFrameSink | undefined
+  /** The connection its stream runs over, which takes its acknowledgements. */
+  connection: LiveConnection
   remote: Awaited<ReturnType<KitmanLiveWebSession['subscribeWeb']>> | undefined
   subscriptionId: string | undefined
   closed: boolean
@@ -108,27 +109,36 @@ type WebRecord = {
 type PresenceRecord = {
   readonly input: LivePresenceSubscribeInput
   readonly sink: LivePresenceSink
-  remoteSink: LivePresenceSink | undefined
   remote: Awaited<ReturnType<NonNullable<KitmanLiveSession['subscribePresence']>>> | undefined
   subscriptionId: string | undefined
   entries: readonly LivePresenceEntry[]
   closed: boolean
 }
 
+type LiveSession = KitmanLiveSession | KitmanLiveWebSession
+
+/** A connection is over once it dropped, was replaced or was let go of. Nothing attached over it outlives it. */
+type LiveConnection = { readonly session: LiveSession; over: boolean }
+
 export function createKitmanLiveClient(options: KitmanLiveClientOptions) {
   return new KitmanLiveClient(options)
 }
 
 export class KitmanLiveClient {
-  private session: KitmanLiveSession | KitmanLiveWebSession | undefined
-  private connectionPromise: Promise<void> | undefined
+  private connection: LiveConnection | undefined
+  private connecting: Promise<LiveConnection> | undefined
+  /** The one flow that reconnects, while it runs. */
+  private reconnecting: Promise<void> | undefined
+  /** Aborted by a disconnect, after which the client opens nothing more. */
+  private readonly ended = new AbortController()
   private stateValue: LiveConnectionState = 'disconnected'
-  private readonly legacySubscriptions: LegacyRecord[] = []
-  private readonly webSubscriptions: WebRecord[] = []
-  private readonly presenceSubscriptions: PresenceRecord[] = []
+  // What is attached, and attached again after a drop. A subscription is listed once its first attach is done.
+  private readonly legacySubscriptions = new Set<LegacyRecord>()
+  private readonly webSubscriptions = new Set<WebRecord>()
+  private readonly presenceSubscriptions = new Set<PresenceRecord>()
+  /** What closes each subscription that is attached for the first time, and so is not listed yet. */
+  private readonly attaching = new Set<() => Promise<void>>()
   private nextIntentId = 0
-  /** Counts how often its owner let go of it, after which nobody would close a connection that is still being opened. */
-  private disconnects = 0
 
   constructor(private readonly options: KitmanLiveClientOptions) {}
 
@@ -137,117 +147,120 @@ export class KitmanLiveClient {
   }
 
   async connect() {
-    if (this.session !== undefined) return
+    await this.connected()
+  }
 
-    if (this.connectionPromise !== undefined) return this.connectionPromise
+  /** The connection being opened, the one there is, or a new one. */
+  private async connected() {
+    if (this.connecting === undefined && this.connection !== undefined) return this.connection
+    this.connecting ??= this.open().finally(() => (this.connecting = undefined))
+
+    return this.connecting
+  }
+
+  private async open() {
+    const { signal } = this.ended
+    signal.throwIfAborted()
     this.setState('connecting')
-    const { disconnects } = this
-
-    const connection = (async () => {
-      try {
-        const auth = this.options.refreshAuth === undefined ? this.options.auth : await this.options.refreshAuth()
-        const session = await this.options.root.authenticate(auth)
-        this.session = session
-        session.onBroken?.(() => {
-          if (this.session === session) this.reconnectAfterDrop(0, disconnects)
-        })
-        // A framed web session is not caught up until every subscription has passed its gates.
-        this.setState(this.isWebSession(this.session) ? 'replaying' : 'caught_up')
-      } catch (error) {
-        this.setState('degraded')
-        throw error
-      }
-    })()
-
-    this.connectionPromise = connection
 
     try {
-      await connection
-    } finally {
-      if (this.connectionPromise === connection) this.connectionPromise = undefined
+      const auth = this.options.refreshAuth === undefined ? this.options.auth : await this.options.refreshAuth()
+      signal.throwIfAborted()
+      const connection: LiveConnection = { session: await this.options.root.authenticate(auth), over: false }
+      signal.throwIfAborted()
+      this.connection = connection
+      connection.session.onBroken?.(() => {
+        if (connection.over) return
+        connection.over = true
+        this.setState('degraded')
+        void this.reconnect()
+      })
+      // A framed web session is not caught up until every subscription has passed its gates.
+      this.setState(isWebSession(connection.session) ? 'replaying' : 'caught_up')
+
+      return connection
+    } catch (error) {
+      this.setState('degraded')
+      throw error
     }
   }
 
-  /** Reconnects after a dropped connection, backing off while the control plane is unreachable. */
-  private reconnectAfterDrop(attempt: number, disconnects: number) {
-    if (disconnects !== this.disconnects) return
-    this.setState('degraded')
-    setTimeout(
-      () => {
-        if (disconnects !== this.disconnects) return
-        this.reconnect().catch(() => this.reconnectAfterDrop(attempt + 1, disconnects))
-      },
-      attempt === 0 ? 0 : Math.min(1_000 * 2 ** (attempt - 1), 30_000)
-    )
-  }
-
+  /** Lets go of everything, for good: a client is used once. */
   async disconnect() {
-    this.disconnects += 1
+    const { connection, connecting } = this
+    const session = connection?.over === false ? connection.session : undefined
+    this.ended.abort(new Error('Live session is unavailable'))
+    this.connection = undefined
+
+    if (connection !== undefined) connection.over = true
 
     // A connect under way retries while the API is unreachable; closing the root ends it rather than wait forever.
-    if (this.session === undefined && this.connectionPromise !== undefined) this.options.root[Symbol.dispose]?.()
-    await this.connectionPromise?.catch(() => {})
+    if (connecting !== undefined) this.options.root[Symbol.dispose]?.()
+    await connecting?.catch(() => {})
 
-    for (const record of this.legacySubscriptions) {
-      record.closed = true
-      await this.disposeLegacy(record)
-    }
+    for (const close of this.attaching) await close()
 
-    this.legacySubscriptions.length = 0
+    for (const record of this.legacySubscriptions) await this.closeLegacy(record)
 
-    for (const record of this.webSubscriptions) {
-      record.closed = true
-      this.stopHeartbeat(record)
-      await this.disposeWeb(record)
-    }
+    for (const record of this.webSubscriptions) await this.closeWeb(record)
 
-    this.webSubscriptions.length = 0
-
-    for (const record of this.presenceSubscriptions) {
-      record.closed = true
-      await this.disposePresence(record)
-    }
-
-    this.presenceSubscriptions.length = 0
-    const session = this.session
-
-    if (session && 'clearPresence' in session && session.clearPresence !== undefined)
-      await session.clearPresence().catch(() => {})
-    this.session = undefined
+    for (const record of this.presenceSubscriptions) await this.closePresence(record)
+    await session?.clearPresence?.().catch(() => {})
     this.setState('disconnected')
   }
 
+  /** Attaches everything over a new connection, joining the flow that does so after a drop. */
   async reconnect() {
-    const { disconnects } = this
-    const legacy = this.legacySubscriptions.filter(record => !record.closed)
-    const web = this.webSubscriptions.filter(record => !record.closed)
-    const presence = this.presenceSubscriptions.filter(record => !record.closed)
+    await (this.reconnecting ??= this.keepReconnecting())
+  }
 
-    for (const record of legacy) await this.disposeLegacy(record)
+  /** Backs off while the control plane is unreachable. A drop meanwhile ends the round, not the flow. */
+  private async keepReconnecting() {
+    const { signal } = this.ended
 
-    for (const record of web) {
-      this.stopHeartbeat(record)
-      await this.disposeWeb(record)
-      record.remote = undefined
-      record.subscriptionId = undefined
-      record.replayComplete = false
-      record.liveWatermark = false
-      record.lastSequence = 0
-      record.seenSequences.clear()
+    for (let attempt = 0; ; attempt += 1) {
+      await pause(attempt === 0 ? 0 : Math.min(1_000 * 2 ** (attempt - 1), 30_000), signal)
+      const connection = await this.attachAgain().catch(() => undefined)
+
+      if (signal.aborted) return
+
+      if (connection?.over === false) {
+        // In the same step as the check, so that a drop from here on starts the next flow.
+        this.reconnecting = undefined
+
+        // The last one to attach may have been closed on the way.
+        if (!isWebSession(connection.session)) this.setState('caught_up')
+
+        return
+      }
+
+      this.setState('degraded')
     }
+  }
 
-    for (const record of presence) await this.disposePresence(record)
+  private async attachAgain() {
+    if (this.connection !== undefined) this.connection.over = true
+    this.connection = undefined
+    const legacy = [...this.legacySubscriptions]
+    const web = [...this.webSubscriptions]
+    const presence = [...this.presenceSubscriptions]
 
-    if (disconnects !== this.disconnects) return
-    this.session = undefined
-    await this.connect()
+    for (const record of legacy) await dispose(record)
 
-    // Attaching connects where there is no session, which a record closed meanwhile no longer wants.
-    for (const record of legacy) if (!record.closed) await this.attachLegacy(record, legacyInputFromCursor(record))
+    for (const record of web) await this.detachWeb(record)
 
-    for (const record of web) if (!record.closed) await this.attachWeb(record, webInputFromCursor(record))
+    for (const record of presence) await dispose(record)
+    const connection = await this.connected()
 
-    for (const record of presence) if (!record.closed) await this.attachPresence(record)
+    for (const record of legacy)
+      await unlessClosed(record, () => this.attachLegacy(connection, record, legacyInputFromCursor(record)))
+
+    for (const record of web)
+      await unlessClosed(record, () => this.attachWeb(connection, record, webInputFromCursor(record)))
+
+    for (const record of presence) await unlessClosed(record, () => this.attachPresence(connection, record))
+
+    return connection
   }
 
   async replay(input: LiveReplayInput): Promise<readonly LiveEvent[]> {
@@ -270,9 +283,9 @@ export class KitmanLiveClient {
     sink: LiveEventSink,
     intentId = `client-intent-${++this.nextIntentId}`
   ): Promise<ManagedLiveSubscription> {
-    const session = await this.ensureSession()
+    const connection = await this.connected()
 
-    if (this.isWebSession(session)) {
+    if (isWebSession(connection.session)) {
       const webInput: LiveWebSubscribeInput = {
         scope: input.scope,
         ...(input.limit === undefined ? undefined : { limit: input.limit }),
@@ -282,7 +295,7 @@ export class KitmanLiveClient {
       const record: WebRecord = {
         input: webInput,
         sink,
-        frameSink: undefined,
+        connection,
         remote: undefined,
         subscriptionId: undefined,
         closed: false,
@@ -311,8 +324,7 @@ export class KitmanLiveClient {
         streamGeneration: 0
       }
 
-      await this.attachWeb(record, webInput)
-      this.webSubscriptions.push(record)
+      await this.attachFirst(this.attachWeb(connection, record, webInput), () => this.closeWeb(record))
       this.updateWebState()
 
       return {
@@ -326,12 +338,7 @@ export class KitmanLiveClient {
         scope: input.scope,
         close: async () => {
           if (record.closed) return
-          record.closed = true
-          const index = this.webSubscriptions.indexOf(record)
-
-          if (index >= 0) this.webSubscriptions.splice(index, 1)
-          this.stopHeartbeat(record)
-          await this.disposeWeb(record)
+          await this.closeWeb(record)
           this.updateWebState()
         }
       }
@@ -346,19 +353,17 @@ export class KitmanLiveClient {
     const record: LegacyRecord = {
       input: legacyInput,
       sink,
-      remoteSink: undefined,
       remote: undefined,
       subscriptionId: undefined,
       closed: false,
       lastEventId: undefined,
       deliveredEventIds: new Set(),
       queuedEvents: 0,
-      deliveryChain: Promise.resolve(),
+      deliveries: Promise.resolve(),
       maxBufferedEvents: this.options.maxBufferedEvents ?? 500
     }
 
-    await this.attachLegacy(record, legacyInput)
-    this.legacySubscriptions.push(record)
+    await this.attachFirst(this.attachLegacy(connection, record, legacyInput), () => this.closeLegacy(record))
 
     return {
       get subscriptionId() {
@@ -368,12 +373,7 @@ export class KitmanLiveClient {
       intentId,
       scope: input.scope,
       close: async () => {
-        if (record.closed) return
-        record.closed = true
-        const index = this.legacySubscriptions.indexOf(record)
-
-        if (index >= 0) this.legacySubscriptions.splice(index, 1)
-        await this.disposeLegacy(record)
+        if (!record.closed) await this.closeLegacy(record)
       }
     }
   }
@@ -385,13 +385,13 @@ export class KitmanLiveClient {
     const record =
       input.subscriptionId === undefined
         ? undefined
-        : this.legacySubscriptions.find(item => item.subscriptionId === input.subscriptionId)
+        : [...this.legacySubscriptions].find(item => item.subscriptionId === input.subscriptionId)
 
     if (record) record.lastEventId = input.eventId
   }
 
   async publishPresence(input: LivePresencePublishInput): Promise<LivePresenceEntry> {
-    const session = await this.ensureSession()
+    const { session } = await this.connected()
 
     if (session.publishPresence === undefined) throw new Error('Live presence publish is unavailable')
 
@@ -402,20 +402,18 @@ export class KitmanLiveClient {
     input: LivePresenceSubscribeInput,
     sink: LivePresenceSink
   ): Promise<ManagedPresenceSubscription> {
-    await this.ensureSession()
+    const connection = await this.connected()
 
     const record: PresenceRecord = {
       input,
       sink,
-      remoteSink: undefined,
       remote: undefined,
       subscriptionId: undefined,
       entries: [],
       closed: false
     }
 
-    await this.attachPresence(record)
-    this.presenceSubscriptions.push(record)
+    await this.attachFirst(this.attachPresence(connection, record), () => this.closePresence(record))
 
     return {
       get subscriptionId() {
@@ -425,18 +423,13 @@ export class KitmanLiveClient {
         return record.entries
       },
       close: async () => {
-        if (record.closed) return
-        record.closed = true
-        const index = this.presenceSubscriptions.indexOf(record)
-
-        if (index >= 0) this.presenceSubscriptions.splice(index, 1)
-        await this.disposePresence(record)
+        if (!record.closed) await this.closePresence(record)
       }
     }
   }
 
   async clearPresence(scope?: LiveScope) {
-    const session = await this.ensureSession()
+    const { session } = await this.connected()
 
     if (session.clearPresence !== undefined) await session.clearPresence(scope)
   }
@@ -445,44 +438,51 @@ export class KitmanLiveClient {
     this.stateValue = state
     this.options.onStateChange?.(state)
   }
-  private isWebSession(session: KitmanLiveSession | KitmanLiveWebSession): session is KitmanLiveWebSession {
-    return 'subscribeWeb' in session
-  }
-  private async ensureSession() {
-    if (!this.session) await this.connect()
-
-    if (!this.session) throw new Error('Live session is unavailable')
-
-    return this.session
-  }
   private async ensureLegacySession() {
-    const session = await this.ensureSession()
+    const { session } = await this.connected()
 
-    if (this.isWebSession(session)) throw new Error('Legacy live RPC is unavailable for browser sessions')
+    if (isWebSession(session)) throw new Error('Legacy live RPC is unavailable for browser sessions')
 
     return session
   }
-  private async ensureSessionAsLegacy() {
-    return this.ensureLegacySession()
+
+  private async attachFirst(attached: Promise<void>, close: () => Promise<void>) {
+    this.attaching.add(close)
+    await attached.finally(() => this.attaching.delete(close))
   }
 
-  private async attachLegacy(record: LegacyRecord, input: LiveSubscribeInput) {
-    const session = await this.ensureLegacySession()
+  // An attach either lists its subscription, in the same step as it finds the connection still up, or leaves nothing open.
+  private async attachLegacy(connection: LiveConnection, record: LegacyRecord, input: LiveSubscribeInput) {
+    const { session } = connection
+
+    if (isWebSession(session)) throw new Error('Legacy live RPC is unavailable for browser sessions')
     this.setState('replaying')
-    const remoteSink = trackingSink(record, () => this.setState('degraded'))
-    record.remoteSink = remoteSink
-    const remote = await session.subscribe(input, remoteSink)
-    record.remote = remote
-    record.subscriptionId = remote.subscriptionId
-    await deliverLegacyReplay(record, remote.events)
-    this.setState('caught_up')
+
+    try {
+      const remote = await session.subscribe(
+        input,
+        trackingSink(record, () => this.setState('degraded'))
+      )
+
+      record.remote = remote
+      record.subscriptionId = remote.subscriptionId
+      assertWanted(connection, !record.closed)
+      await deliverInOrder(record, remote.events, events => record.sink.deliverBatch(events))
+      assertWanted(connection, !record.closed)
+      this.legacySubscriptions.add(record)
+      this.setState('caught_up')
+    } catch (error) {
+      await dispose(record)
+      throw error
+    }
   }
 
-  private async attachWeb(record: WebRecord, input: LiveWebSubscribeInput) {
-    const session = await this.ensureSession()
+  private async attachWeb(connection: LiveConnection, record: WebRecord, input: LiveWebSubscribeInput) {
+    const { session } = connection
 
-    if (!this.isWebSession(session)) throw new Error('Framed browser live session is unavailable')
+    if (!isWebSession(session)) throw new Error('Framed browser live session is unavailable')
     this.setState('replaying')
+    record.connection = connection
     record.streamGeneration += 1
     const streamGeneration = record.streamGeneration
     record.authValid = true
@@ -491,34 +491,35 @@ export class KitmanLiveClient {
     record.pendingFrames = []
 
     try {
-      const exportedFrameSink = frameSink(record, this, streamGeneration, error =>
-        this.recover(record, classifyRecovery(error))
+      const remote = await session.subscribeWeb(
+        input,
+        frameSink(record, this, streamGeneration, error =>
+          this.recover(record, streamGeneration, classifyRecovery(error))
+        )
       )
 
-      record.frameSink = exportedFrameSink
-      const remote = await session.subscribeWeb(input, exportedFrameSink)
       record.remote = remote
       record.subscriptionId = remote.subscriptionId
 
-      // Closed while it subscribed, when there was nothing to dispose yet.
-      if (record.closed) return await this.disposeWeb(record)
-      const pendingFrames = record.pendingFrames.splice(0)
-      const replayFrames = remote.frames
+      assertWanted(connection, streamGeneration === record.streamGeneration)
 
-      for (const frame of [...pendingFrames, ...replayFrames]) await enqueueFrame(record, frame, this)
-      await record.processing
+      for (const frame of [...record.pendingFrames.splice(0), ...remote.frames]) await enqueueFrame(record, frame, this)
       record.ready = true
-
-      for (const frame of record.pendingFrames.splice(0)) await enqueueFrame(record, frame, this)
-
-      if (!record.closed) this.startHeartbeat(record)
+      // All in one step, so that a frame that comes next lines up behind them.
+      await Promise.all(record.pendingFrames.splice(0).map(frame => enqueueFrame(record, frame, this)))
+      assertWanted(connection, streamGeneration === record.streamGeneration)
+      this.webSubscriptions.add(record)
+      this.startHeartbeat(record)
     } catch (error) {
-      await this.recover(record, classifyRecovery(error))
+      await this.recover(record, streamGeneration, classifyRecovery(error))
+      // It came after the record was closed.
+      await dispose(record)
       throw error
     }
   }
 
-  private async recover(record: WebRecord, reason = 'recovery_required') {
+  /** Lets go of the stream a record reads and forgets how far it was, so that nothing of it reaches the next one. */
+  private async detachWeb(record: WebRecord) {
     record.authValid = false
     record.streamGeneration += 1
     record.replayComplete = false
@@ -534,16 +535,16 @@ export class KitmanLiveClient {
     record.inflightFrames = 0
     record.processing = Promise.resolve()
     this.stopHeartbeat(record)
-    const remote = record.remote
-    record.remote = undefined
+    await dispose(record)
+  }
 
-    try {
-      await remote?.dispose().catch(() => {})
-    } finally {
-      record.frameSink = undefined
-    }
+  private async recover(record: WebRecord, streamGeneration: number, reason: string) {
+    // The stream that failed is not the one it reads any more.
+    if (streamGeneration !== record.streamGeneration) return
+    await this.detachWeb(record)
 
-    if (record.closed) return
+    // With its connection gone there is nothing to ask of the owner: the client attaches it again.
+    if (record.closed || record.connection.over) return
     this.setState('degraded')
 
     const context: LiveRecoveryContext = {
@@ -555,9 +556,9 @@ export class KitmanLiveClient {
     await this.options.onResyncRequired?.(record.input.scope, context)
   }
   private updateWebState() {
-    if (this.webSubscriptions.length === 0) return
+    if (this.webSubscriptions.size === 0) return
     this.setState(
-      this.webSubscriptions.every(record => record.replayComplete && record.liveWatermark && record.authValid)
+      [...this.webSubscriptions].every(record => record.replayComplete && record.liveWatermark && record.authValid)
         ? 'caught_up'
         : 'replaying'
     )
@@ -599,7 +600,7 @@ export class KitmanLiveClient {
         if (heartbeatGeneration !== record.streamGeneration) return
         record.missedHeartbeats += 1
 
-        if (record.missedHeartbeats >= 2) await this.recover(record, reason)
+        if (record.missedHeartbeats >= 2) await this.recover(record, heartbeatGeneration, reason)
       } finally {
         if (timeoutTimer !== undefined) clearTimeout(timeoutTimer)
         record.heartbeatInFlight = false
@@ -611,47 +612,42 @@ export class KitmanLiveClient {
     record.heartbeatTimer = undefined
     record.heartbeatInFlight = false
   }
-  private async disposeLegacy(record: LegacyRecord) {
-    const remote = record.remote
-    record.remote = undefined
-
-    try {
-      if (remote) await remote.dispose().catch(() => {})
-    } finally {
-      record.remoteSink = undefined
-    }
+  private async closeLegacy(record: LegacyRecord) {
+    record.closed = true
+    this.legacySubscriptions.delete(record)
+    await dispose(record)
   }
-  private async disposeWeb(record: WebRecord) {
-    const remote = record.remote
-    record.remote = undefined
-
-    try {
-      if (remote) await remote.dispose().catch(() => {})
-    } finally {
-      record.frameSink = undefined
-    }
+  private async closeWeb(record: WebRecord) {
+    record.closed = true
+    this.webSubscriptions.delete(record)
+    await this.detachWeb(record)
   }
-  private async attachPresence(record: PresenceRecord) {
-    const session = await this.ensureSession()
+  private async closePresence(record: PresenceRecord) {
+    record.closed = true
+    this.presenceSubscriptions.delete(record)
+    await dispose(record)
+  }
+  private async attachPresence(connection: LiveConnection, record: PresenceRecord) {
+    const { session } = connection
 
     if (session.subscribePresence === undefined) throw new Error('Live presence subscribe is unavailable')
-    const remoteSink: LivePresenceSink = { deliverPresence: message => record.sink.deliverPresence(message) }
-    record.remoteSink = remoteSink
-    const remote = await session.subscribePresence(record.input, remoteSink)
-    record.remote = remote
-    record.subscriptionId = remote.subscriptionId
-    record.entries = remote.entries
-
-    for (const entry of record.entries) await record.sink.deliverPresence({ type: 'upsert', entry })
-  }
-  private async disposePresence(record: PresenceRecord) {
-    const remote = record.remote
-    record.remote = undefined
 
     try {
-      if (remote) await remote.dispose().catch(() => {})
-    } finally {
-      record.remoteSink = undefined
+      const remote = await session.subscribePresence(record.input, {
+        deliverPresence: message => record.sink.deliverPresence(message)
+      })
+
+      record.remote = remote
+      record.subscriptionId = remote.subscriptionId
+      record.entries = remote.entries
+      assertWanted(connection, !record.closed)
+
+      for (const entry of record.entries) await record.sink.deliverPresence({ type: 'upsert', entry })
+      assertWanted(connection, !record.closed)
+      this.presenceSubscriptions.add(record)
+    } catch (error) {
+      await dispose(record)
+      throw error
     }
   }
 
@@ -757,10 +753,9 @@ export class KitmanLiveClient {
     await record.sink.reset?.()
   }
   private async ackWeb(record: WebRecord, cursor: string, sequence: number, streamGeneration: number) {
-    if (streamGeneration !== record.streamGeneration) return
-    const session = await this.ensureSession()
+    const { session } = record.connection
 
-    if (!this.isWebSession(session) || !record.subscriptionId) return
+    if (streamGeneration !== record.streamGeneration || !isWebSession(session) || !record.subscriptionId) return
 
     const input: LiveWebAckInput = {
       scope: record.input.scope,
@@ -861,59 +856,88 @@ function boundSet(values: Set<string>, limit: number) {
 }
 
 function trackingSink(record: LegacyRecord, onFailure: () => void): LiveEventSink {
-  const enqueue = (events: readonly LiveEvent[]) => {
-    const fresh = events.filter(event => {
-      if (record.deliveredEventIds.has(event.id)) return false
-      record.deliveredEventIds.add(event.id)
-      boundSet(record.deliveredEventIds, record.maxBufferedEvents)
-
-      return true
-    })
-
-    if (!fresh.length) return record.deliveryChain
-    record.queuedEvents += fresh.length
-
-    if (record.queuedEvents > record.maxBufferedEvents) {
+  const enqueue = async (events: readonly LiveEvent[], deliver: (events: readonly LiveEvent[]) => Promise<void>) => {
+    if (record.queuedEvents + events.length > record.maxBufferedEvents) {
       onFailure()
-
-      return Promise.reject(new Error('live subscription backpressure requires resync'))
+      throw new Error('live subscription backpressure requires resync')
     }
 
-    record.deliveryChain = record.deliveryChain.then(async () => {
-      try {
-        if (fresh.length === 1) {
-          const [event] = fresh
+    record.queuedEvents += events.length
 
-          if (event === undefined) throw new Error('Live delivery queue lost its only event')
-          await record.sink.deliver(event)
-        } else await record.sink.deliverBatch(fresh)
-        record.lastEventId = fresh.at(-1)?.id
-      } finally {
-        record.queuedEvents -= fresh.length
-      }
-    })
-
-    return record.deliveryChain
+    try {
+      await deliverInOrder(record, events, deliver)
+    } finally {
+      record.queuedEvents -= events.length
+    }
   }
 
   return {
-    deliver: event => enqueue([event]),
-    deliverBatch: events => enqueue(events),
+    deliver: event => enqueue([event], () => record.sink.deliver(event)),
+    deliverBatch: events => enqueue(events, fresh => record.sink.deliverBatch(fresh)),
     ping: input => record.sink.ping(input)
   }
 }
 
-async function deliverLegacyReplay(record: LegacyRecord, events: readonly LiveEvent[]) {
-  const fresh = events.filter(event => !record.deliveredEventIds.has(event.id))
-  fresh.forEach(event => {
-    record.deliveredEventIds.add(event.id)
+/** Delivers what is new once everything before is through. What fails counts as not seen, so that a replay brings it again. */
+function deliverInOrder(
+  record: LegacyRecord,
+  events: readonly LiveEvent[],
+  deliver: (events: readonly LiveEvent[]) => Promise<void>
+) {
+  const delivery = record.deliveries.then(async () => {
+    const fresh = events.filter(event => !record.deliveredEventIds.has(event.id))
+    const last = fresh.at(-1)
+
+    if (last === undefined) return
+    await deliver(fresh)
+
+    for (const event of fresh) record.deliveredEventIds.add(event.id)
     boundSet(record.deliveredEventIds, record.maxBufferedEvents)
+    record.lastEventId = last.id
   })
 
-  if (fresh.length) {
-    await record.sink.deliverBatch(fresh)
-    record.lastEventId = fresh.at(-1)?.id
-  }
+  record.deliveries = delivery.catch(() => {})
+
+  return delivery
+}
+
+function isWebSession(session: LiveSession): session is KitmanLiveWebSession {
+  return 'subscribeWeb' in session
+}
+
+/** Ends an attach whose connection is over, or that nobody waits for any more. */
+function assertWanted(connection: LiveConnection, wanted: boolean) {
+  if (connection.over) throw new Error('Live connection dropped')
+
+  if (!wanted) throw new Error('Live subscription was closed')
+}
+
+/** A subscription that is closed while it attaches again fails only its own attach. */
+async function unlessClosed(record: { readonly closed: boolean }, attach: () => Promise<void>) {
+  if (record.closed) return
+  await attach().catch(error => {
+    if (!record.closed) throw error
+  })
+}
+
+async function dispose(record: { remote: { readonly dispose: () => Promise<void> } | undefined }) {
+  const { remote } = record
+  record.remote = undefined
+  await remote?.dispose().catch(() => {})
+}
+
+/** Waits, or until the signal ends the wait. */
+function pause(ms: number, signal: AbortSignal) {
+  return new Promise<void>(resolve => {
+    const done = () => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', done)
+      resolve()
+    }
+
+    const timer = setTimeout(done, ms)
+    signal.addEventListener('abort', done)
+  })
 }
 
 function legacyInputFromCursor(record: LegacyRecord): LiveSubscribeInput {
