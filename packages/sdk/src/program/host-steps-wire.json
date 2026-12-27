@@ -5078,8 +5078,21 @@
           "baseHead": {
             "type": "string"
           },
-          "runnerVersion": {
-            "type": "string"
+          "behind": {
+            "type": "boolean"
+          },
+          "runnerVersions": {
+            "type": "object",
+            "properties": {
+              "oldest": {
+                "type": "string"
+              },
+              "newest": {
+                "type": "string"
+              }
+            },
+            "required": ["oldest", "newest"],
+            "additionalProperties": true
           },
           "blocker": {
             "type": "object",
@@ -5092,9 +5105,12 @@
               },
               "closed": {
                 "type": "boolean"
+              },
+              "parked": {
+                "type": "boolean"
               }
             },
-            "required": ["taskId", "done", "closed"],
+            "required": ["taskId", "done", "closed", "parked"],
             "additionalProperties": true
           }
         },

@@ -1,6 +1,7 @@
 import { runActorId, safeFailureSummary, type Run } from '@kitman/core'
 import { substantiveCriteria } from '@kitman/core/question-split'
 import { redactCredentials } from '@kitman/core/redaction'
+import { newerKitmanVersion } from '@kitman/core/release-channel'
 import { currentDate } from '@kitman/core/time'
 import {
   changeRequests,
@@ -130,11 +131,17 @@ export type LandingGroundsRequest = {
 export type LandingTarget = {
   readonly branches?: {
     readonly repository: ChangeRequestRepository
+    readonly number: string
     readonly source: string
     readonly target: string
   }
-  readonly runnerVersion?: string
-  readonly blocker?: { readonly taskId: string; readonly done: boolean; readonly closed: boolean }
+  readonly runnerVersions?: { readonly oldest: string; readonly newest: string }
+  readonly blocker?: {
+    readonly taskId: string
+    readonly done: boolean
+    readonly closed: boolean
+    readonly parked: boolean
+  }
 }
 
 export type LessonRequest = {
@@ -176,8 +183,8 @@ export interface PmNonconvergenceStore {
    */
   readonly narrowTask: (lease: ProgramLease, request: NarrowTaskRequest) => Effect.Effect<TaskNarrowed, Error>
   /**
-   * What the landing of a Task of the Mission depends on: its ChangeRequest's branches, the oldest version its Team's
-   * online Runners report, and how `blocker` stands. The same authority as `parkTask`; a ChangeRequest its Delivery
+   * What the landing of a Task of the Mission depends on: its ChangeRequest's branches, the oldest and newest version its
+   * Team's online Runners report, and how `blocker` stands. The same authority as `parkTask`; a ChangeRequest its Delivery
    * Owner may not read is left out, and so is a blocker not every reader of the calling Run may read.
    */
   readonly landingTarget: (lease: ProgramLease, of: LandingGroundsRequest) => Effect.Effect<LandingTarget, Error>
@@ -313,8 +320,21 @@ const landingBranchesOf = (
 
     return changeRequest === undefined || repository === undefined
       ? undefined
-      : { repository, source: changeRequest.sourceBranch, target: changeRequest.targetBranch }
+      : {
+          repository,
+          number: changeRequest.externalId,
+          source: changeRequest.sourceBranch,
+          target: changeRequest.targetBranch
+        }
   })
+
+const labelsOf = (tx: Transaction, taskId: string) =>
+  tx
+    .select({ name: labels.name })
+    .from(taskLabels)
+    .innerJoin(labels, eq(labels.id, taskLabels.labelId))
+    .where(eq(taskLabels.taskId, taskId))
+    .orderBy(asc(labels.name))
 
 const blockerOf = (
   tx: Transaction,
@@ -340,11 +360,13 @@ const blockerOf = (
 
     if (task === undefined || !(yield* sharedWithReadersOf(tx, of.callerId, task.teamId))) return undefined
 
-    return { taskId: task.id, done: task.stateCategory === 'completed', closed: isClosedTask(task) }
+    const parked = (yield* labelsOf(tx, task.id)).some(isParkedByPm)
+
+    return { taskId: task.id, done: task.stateCategory === 'completed', closed: isClosedTask(task), parked }
   })
 
-/** The oldest version the online Runners report that take the Team's Runs `person` requests. */
-const oldestRunnerVersion = (
+/** The oldest and newest version the online Runners report that take the Team's Runs `person` requests. */
+const runnerVersionsOf = (
   tx: Transaction,
   of: { readonly workspaceId: string; readonly teamId: string; readonly person: string | undefined }
 ) =>
@@ -357,9 +379,14 @@ const oldestRunnerVersion = (
 
     const work = { teamId: of.teamId, requestedByUserId: of.person ?? null, heldFor: null }
 
-    return online
+    const versions = online
       .flatMap(runner => (runner.version !== undefined && reaches(runner, work, true) ? [runner.version] : []))
-      .toSorted((a, b) => a.localeCompare(b, 'en', { numeric: true }))[0]
+      .toSorted((a, b) => (newerKitmanVersion(a, b) ? 1 : newerKitmanVersion(b, a) ? -1 : 0))
+
+    const [oldest] = versions
+    const newest = versions.at(-1)
+
+    return oldest === undefined || newest === undefined ? undefined : { oldest, newest }
   })
 
 /** Refuses criteria dropped from the Mission with no person's answer to a human-only Question of the calling Run. */
@@ -441,12 +468,7 @@ export const pmNonconvergenceStore = ({
           ...(shared ? yield* planOutOfScopeOf(tx, { origin: task.originJson }) : [])
         ]
 
-        const carried = yield* tx
-          .select({ name: labels.name })
-          .from(taskLabels)
-          .innerJoin(labels, eq(labels.id, taskLabels.labelId))
-          .where(eq(taskLabels.taskId, task.id))
-          .orderBy(asc(labels.name))
+        const carried = yield* labelsOf(tx, task.id)
 
         const latest = yield* tx
           .select()
@@ -654,11 +676,11 @@ export const pmNonconvergenceStore = ({
         const waitsFor =
           blocker === undefined ? undefined : yield* blockerOf(tx, { workspaceId, person, callerId: run.id, blocker })
 
-        const runnerVersion = yield* oldestRunnerVersion(tx, { workspaceId, person, teamId: task.teamId })
+        const runnerVersions = yield* runnerVersionsOf(tx, { workspaceId, person, teamId: task.teamId })
 
         return {
           ...(branches === undefined ? undefined : { branches }),
-          ...(runnerVersion === undefined ? undefined : { runnerVersion }),
+          ...(runnerVersions === undefined ? undefined : { runnerVersions }),
           ...(waitsFor === undefined ? undefined : { blocker: waitsFor })
         }
       })

@@ -903,7 +903,22 @@ const parkingLanding = {
 
 const askingToMerge = {
   cause: { kind: 'approval', words: 'Only a maintainer may merge it' },
-  move: { _tag: 'Ask', because: 'cannot_be_undone', decision: 'Merge it?', recommendation: 'Merge it' }
+  move: {
+    _tag: 'Ask',
+    because: 'cannot_be_undone',
+    decision: 'Merge it?',
+    agreed: { _tag: 'Merge' },
+    recommendation: 'agree',
+    reason: 'Every check passed'
+  }
+}
+
+/** The PM has no move left on the Conductor's landing and may not park its Task, so it asks how the work goes on. */
+const outOfMoves = {
+  outputs: { 'landing_move:landing:partial:conductor-1:1': parkingLanding },
+  hostSteps: {
+    'park:landing:partial:conductor-1:1': scriptedFailure('Its Team has no Backlog state', 'no_backlog_state')
+  }
 }
 
 const partialReason = 'Conductor went past its 45-minute ci-fix budget after platform:quality failed twice'
@@ -982,7 +997,7 @@ describe('pm-mission and a partial Build', () => {
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
     expect(pmActions(ran)).toEqual(['open_question'])
-    expect(actions(ran.journal.activities).at(-1)?.kind).toBe('not_needed')
+    expect(actions(ran.journal.activities).at(-1)?.kind).toBe('waiting')
   })
 
   it("goes on by itself when the PM's own Conductor for the Task ends partial", async () => {
@@ -2128,11 +2143,11 @@ describe("pm-mission and a person's answer to its own Question", () => {
       recordedEvents: [stalled],
       answers: { 'ask_partial:conductor-1:1': 'park it' },
       outputs: {
-        'landing_move:landing:partial:conductor-1:1': askingToMerge,
+        ...outOfMoves.outputs,
         'read_answer:test-question/ask_partial:conductor-1:1': { action: 'park', reason: 'It asks to park the Task' }
       },
       // Its Mission completes only after the turn the answer is recorded in.
-      hostSteps: { 'events:3': { events: [done], cursor: done.sequence } }
+      hostSteps: { ...outOfMoves.hostSteps, 'events:3': { events: [done], cursor: done.sequence } }
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
@@ -2161,8 +2176,8 @@ describe("pm-mission and a person's answer to its own Question", () => {
       recordedEvents: [stalled],
       answers: { 'ask_partial:conductor-1:1': answer },
       ...script,
-      outputs: { 'landing_move:landing:partial:conductor-1:1': askingToMerge, ...script.outputs },
-      hostSteps: { 'events:3': { events: [done], cursor: done.sequence }, ...script.hostSteps }
+      outputs: { ...outOfMoves.outputs, ...script.outputs },
+      hostSteps: { ...outOfMoves.hostSteps, 'events:3': { events: [done], cursor: done.sequence }, ...script.hostSteps }
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
@@ -2292,7 +2307,9 @@ describe("pm-mission and a person's answer to its own Question", () => {
       })
 
       expect(retries(ran)).toEqual([])
-      expect(ran.steps.filter(step => ['start_run', 'park_task'].includes(step.kind))).toEqual([])
+      expect(
+        ran.steps.filter(step => ['start_run', 'park_task'].includes(step.kind) && step.status === 'succeeded')
+      ).toEqual([])
       expect(onTheAnswer(ran)).toEqual([
         expect.objectContaining({
           kind: 'finding',
@@ -2319,11 +2336,11 @@ describe("pm-mission and a person's answer to its own Question", () => {
         recordedEvents: [stalledConductor()],
         answers: { 'ask_partial:conductor-1:1': 'go on with it' },
         outputs: {
-          'landing_move:landing:partial:conductor-1:1': askingToMerge,
+          ...outOfMoves.outputs,
           ...readAs(action).outputs,
           'diagnose:handed_on:test-question/ask_partial:conductor-1:1': parking
         },
-        hostSteps: { 'events:3': { events: [done], cursor: done.sequence } }
+        hostSteps: { ...outOfMoves.hostSteps, 'events:3': { events: [done], cursor: done.sequence } }
       }
 
       const before = await run(script)

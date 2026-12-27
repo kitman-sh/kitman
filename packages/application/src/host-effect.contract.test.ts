@@ -4367,6 +4367,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         )
 
         host.branches.set('fix/cache-key', 'c0ffee1')
+        host.pipelines.set('123', { head: 'c0ffee1', jobs: [], behind: true })
 
         const read = (of: { readonly changeRequestId?: string; readonly blocker?: string }, as = lease) =>
           Effect.flatMap(HostEffects, effects => effects.landingGrounds(as, { missionId, taskId: landedTaskId, ...of }))
@@ -4375,8 +4376,9 @@ contract('Host effects through the external-effect ledger against Postgres', () 
           readAt: expect.any(String),
           head: 'c0ffee1',
           baseHead: host.branches.get('main'),
-          runnerVersion: '0.186.0',
-          blocker: { taskId: blockerId, done: false, closed: false }
+          behind: true,
+          runnerVersions: { oldest: '0.186.0', newest: '0.186.0' },
+          blocker: { taskId: blockerId, done: false, closed: false, parked: false }
         })
 
         yield* run(
@@ -4391,12 +4393,15 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
         const later = yield* run(read({ changeRequestId, blocker: blockerId }))
 
-        expect(later.blocker).toEqual({ taskId: blockerId, done: true, closed: true })
+        expect(later.blocker).toEqual({ taskId: blockerId, done: true, closed: true, parked: false })
         expect(later).not.toHaveProperty('head')
 
         const nowhere = yield* run(read({ changeRequestId: 'another', blocker: 'ENG-0' }))
 
-        expect(nowhere).toEqual({ readAt: expect.any(String), runnerVersion: '0.186.0' })
+        expect(nowhere).toEqual({
+          readAt: expect.any(String),
+          runnerVersions: { oldest: '0.186.0', newest: '0.186.0' }
+        })
 
         const refused = yield* run(Effect.flip(read({ changeRequestId }, stranger.lease)))
 

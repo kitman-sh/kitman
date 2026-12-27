@@ -573,11 +573,16 @@
           "readAt": "2026-01-01T00:00:00.000Z",
           "head": "head-of-change-request",
           "baseHead": "base-of-change-request",
-          "runnerVersion": "0.1.0",
+          "behind": false,
+          "runnerVersions": {
+            "oldest": "0.1.0",
+            "newest": "0.1.0"
+          },
           "blocker": {
             "taskId": "blocker",
             "done": false,
-            "closed": false
+            "closed": false,
+            "parked": false
           }
         }
       },
@@ -1064,11 +1069,16 @@
       "readAt": "2026-01-01T00:00:00.000Z",
       "head": "head-of-change-request",
       "baseHead": "base-of-change-request",
-      "runnerVersion": "0.1.0",
+      "behind": false,
+      "runnerVersions": {
+        "oldest": "0.1.0",
+        "newest": "0.1.0"
+      },
       "blocker": {
         "taskId": "blocker",
         "done": false,
-        "closed": false
+        "closed": false,
+        "parked": false
       }
     },
     "lesson": {
@@ -1868,11 +1878,16 @@
         "readAt": "2026-01-01T00:00:00.000Z",
         "head": "head-of-change-request",
         "baseHead": "base-of-change-request",
-        "runnerVersion": "0.1.0",
+        "behind": false,
+        "runnerVersions": {
+          "oldest": "0.1.0",
+          "newest": "0.1.0"
+        },
         "blocker": {
           "taskId": "blocker",
           "done": false,
-          "closed": false
+          "closed": false,
+          "parked": false
         }
       }
     },

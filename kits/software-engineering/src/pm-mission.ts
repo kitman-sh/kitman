@@ -59,7 +59,7 @@ import {
 import { settledWords, standingOf, taskClosed } from './pm-standing'
 import { type ReportCause, reportHealth, startReporting } from './pm-update'
 import conductor from './conductor'
-import { type LandingQuestion, stuckLandings, type StuckLanding } from './pm-stuck-landing'
+import { stuckLandings } from './pm-stuck-landing'
 import {
   conductorLoop,
   pmConductorAgainPurpose,
@@ -209,20 +209,14 @@ const stalledSubject = ({ runId, taskId }: Stalled) =>
  * Asks a person how a Run's stalled work goes on, remembering the Question in `asked`, and journals `asked`, or
  * `not_asked` when Kitman refuses.
  */
-const askAboutStalled = (
-  stalled: Stalled,
-  situation: string,
-  asked: Asked,
-  recommendation?: string,
-  kind: PmQuestionKind = 'person_approval'
-) =>
+const askAboutStalled = (stalled: Stalled, situation: string, asked: Asked, recommendation?: string) =>
   Effect.gen(function* () {
     const { runId, taskId, changeRequestId, why, at } = stalled
     const subject = stalledSubject(stalled)
     const reason = clipped(`Asked a person: ${situation}: ${why}`)
 
     const refused = yield* pmAsk(`ask_${stalled.ended}:${stalled.key}`, {
-      kind,
+      kind: 'person_approval',
       prompt: `${stalled.what} ${runId}${taskId === undefined ? '' : ` for Task ${taskId}`} ended ${stalled.ended}: ${why}. ${situation}. How should its work go on? Answer "park it", "conductor it", "start it again" or "hand it on", or say what to do.`,
       recommendation:
         recommendation ??
@@ -231,8 +225,7 @@ const askAboutStalled = (
           : `Park it: move its Task to Backlog with a finding${changeRequestId === undefined ? '' : `, leaving ChangeRequest ${changeRequestId} open`}`),
       reason: clipped(`${situation}, so a person decides how its work goes on`),
       subject,
-      missionId: stalled.missionId,
-      ...(kind === 'mission_scope' ? { humanOnly: true as const } : undefined)
+      missionId: stalled.missionId
     }).pipe(
       Effect.tap(opened => Effect.sync(() => asked.stalled.set(opened.questionId, stalled))),
       Effect.as<string | undefined>(undefined),
@@ -262,8 +255,7 @@ const landingsAsking = (asked: Asked) =>
     isAsked: taskId =>
       [...asked.stalled.values()].some(stalled => stalled.taskId === taskId) ||
       [...asked.diagnoses.values()].some(({ stuck }) => stuck.needed.taskId === taskId),
-    ask: (landing: StuckLanding, { situation, recommendation, kind }: LandingQuestion) =>
-      askAboutStalled(landing, situation, asked, recommendation, kind)
+    ask: (landing, situation) => askAboutStalled(landing, situation, asked)
   })
 
 /** The PM's hold on the Mission's stopped landings, and the Runs whose landing a later one read with them stands for. */
@@ -1331,8 +1323,11 @@ const followAnswer = (event: RecordedEvent, asked: Asked) =>
 
     const stalled = settled === undefined ? undefined : asked.stalled.get(settled.questionId)
 
-    if (settled === undefined || stalled === undefined || settled.status === 'canceled') return
+    if (settled === undefined || stalled === undefined) return
+
     asked.stalled.delete(settled.questionId)
+
+    if (settled.status === 'canceled') return
 
     const { questionId, answer } = settled
     const { runId, taskId, changeRequestId, missionId } = stalled
@@ -1846,7 +1841,13 @@ export default defineLoop({
 
           // Its own Question's answer is journaled by what the PM does on it.
           if (event.type === questionSettledEvent) {
+            const settled = Option.getOrUndefined(Schema.decodeUnknownOption(QuestionSettled)(event.data))
+
             yield* followAnswer(event, asked)
+
+            if (settled !== undefined) yield* landings.answered(settled, event.occurredAt)
+
+            yield* landings.resume()
             yield* followReleaseAnswer(event)
             yield* followDeadlineAnswer(missionId, event, unappliedMove)
 

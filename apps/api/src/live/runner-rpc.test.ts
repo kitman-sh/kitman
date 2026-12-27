@@ -1251,8 +1251,18 @@ describe('Runner RPC group', () => {
               'landingGrounds',
               { missionId: 'mission-1', taskId: 'task-1', changeRequestId: 'cr-1', blocker: 'KIT-2' }
             ],
-            answer: { readAt: '2026-12-24T16:40:00.000Z', head: 'abc', baseHead: 'def', runnerVersion: '0.186.0' },
-            result: { readAt: '2026-12-24T16:40:00.000Z', head: 'abc', baseHead: 'def', runnerVersion: '0.186.0' }
+            answer: {
+              readAt: '2026-12-24T16:40:00.000Z',
+              head: 'abc',
+              baseHead: 'def',
+              runnerVersions: { oldest: '0.186.0', newest: '0.187.0' }
+            },
+            result: {
+              readAt: '2026-12-24T16:40:00.000Z',
+              head: 'abc',
+              baseHead: 'def',
+              runnerVersions: { oldest: '0.186.0', newest: '0.187.0' }
+            }
           },
           proposeLesson: {
             request: { missionId: 'mission-1', about: 'vision', text: 'Build one export at a time.' },

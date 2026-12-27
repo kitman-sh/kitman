@@ -541,6 +541,7 @@ export class HostEffects extends Context.Service<
         readonly readAt: string
         readonly head?: string
         readonly baseHead?: string
+        readonly behind?: boolean
       },
       Error
     >
@@ -1684,20 +1685,30 @@ export const HostEffectsLive = Layer.effect(
 
           if (branches === undefined) return { ...told, readAt }
 
+          const unread = (error: Error) => Effect.as(Effect.logWarning('landing_head_unread', error.message), undefined)
+
           const headOf = (branch: string) =>
             Effect.flatMap(forges.changeRequests(branches.repository), reader => reader.branchHead({ branch })).pipe(
               Effect.map(head => head ?? undefined),
-              Effect.catch(error => Effect.as(Effect.logWarning('landing_head_unread', error.message), undefined))
+              Effect.catch(unread)
             )
 
           const head = yield* headOf(branches.source)
           const baseHead = yield* headOf(branches.target)
 
+          const pipeline = yield* Effect.flatMap(forges.changeRequests(branches.repository), reader =>
+            reader.pipeline({ number: branches.number, behind: true })
+          ).pipe(Effect.catch(unread))
+
+          // One that conflicts lacks what it conflicts with.
+          const behind = pipeline?.conflicts === true ? true : pipeline?.behind
+
           return {
             ...told,
             readAt,
             ...(head === undefined ? undefined : { head }),
-            ...(baseHead === undefined ? undefined : { baseHead })
+            ...(baseHead === undefined ? undefined : { baseHead }),
+            ...(behind === undefined ? undefined : { behind })
           }
         }),
       pipelineStatus: (lease, { changeRequestId, behind: readsBehind }) =>

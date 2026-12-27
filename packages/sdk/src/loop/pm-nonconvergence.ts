@@ -150,10 +150,20 @@ export const LandingGrounds = Schema.Struct({
   head: Schema.optionalKey(Schema.String),
   /** The head of the branch the ChangeRequest merges into. */
   baseHead: Schema.optionalKey(Schema.String),
-  /** The oldest Kitman version of the Runners online for the Task's Team. */
-  runnerVersion: Schema.optionalKey(Schema.String),
+  /** The ChangeRequest's branch lacks commits its base branch has. */
+  behind: Schema.optionalKey(Schema.Boolean),
+  /** The oldest and newest Kitman version of the Runners online for the Task's Team. */
+  runnerVersions: Schema.optionalKey(Schema.Struct({ oldest: Schema.String, newest: Schema.String })),
   /** The Task asked about as `blocker`; `closed` without `done` is canceled or a duplicate. */
-  blocker: Schema.optionalKey(Schema.Struct({ taskId: Schema.String, done: Schema.Boolean, closed: Schema.Boolean }))
+  blocker: Schema.optionalKey(
+    Schema.Struct({
+      taskId: Schema.String,
+      done: Schema.Boolean,
+      closed: Schema.Boolean,
+      /** It carries the "Parked by PM" Label. */
+      parked: Schema.Boolean
+    })
+  )
 })
 
 export type LandingGrounds = typeof LandingGrounds.Type
@@ -178,9 +188,11 @@ export const LandingGroundsStep = defineStep({
       readAt: '2026-01-01T00:00:00.000Z',
       ...(changeRequestId === undefined
         ? undefined
-        : { head: `head-of-${changeRequestId}`, baseHead: `base-of-${changeRequestId}` }),
-      runnerVersion: '0.1.0',
-      ...(blocker === undefined ? undefined : { blocker: { taskId: blocker, done: false, closed: false } })
+        : { head: `head-of-${changeRequestId}`, baseHead: `base-of-${changeRequestId}`, behind: false }),
+      runnerVersions: { oldest: '0.1.0', newest: '0.1.0' },
+      ...(blocker === undefined
+        ? undefined
+        : { blocker: { taskId: blocker, done: false, closed: false, parked: false } })
     })
 })
 
@@ -248,8 +260,8 @@ export const stopIdleRun = (name: string, request: typeof StopIdleRunStep.reques
 
 /**
  * What a Mission's PM tells a stopped landing of one of its Tasks changed by: the heads of its ChangeRequest and of the
- * branch that merges into, the oldest Kitman version of the Runners online for its Team, and whether a Task it waits for
- * is done. A ChangeRequest or blocker its Delivery Owner may not read is left out. The same authority as `parkTask`.
+ * branch that merges into, whether it is behind that, the oldest and newest Kitman version of the Runners online for its
+ * Team, and whether a Task it waits for is done or parked. A ChangeRequest or blocker its Delivery Owner may not read is left out. The same authority as `parkTask`.
  */
 export const landingGrounds = (name: string, request: LandingGroundsRequest) => LandingGroundsStep.step(name, request)
 
