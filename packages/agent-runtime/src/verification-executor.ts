@@ -100,6 +100,7 @@ import {
   ChangeNotBroughtBack,
   checkEnvironment,
   CheckEnvironmentLost,
+  checkRepository,
   readingLockfile,
   setupScript,
   takeLeftChecks,
@@ -202,7 +203,6 @@ import {
   setupCommand,
   withHosts,
   type ReadAt,
-  type ReadProfile,
   type ReadRepository,
   type RepositoryCommandLine,
   type RepositoryNetwork,
@@ -554,35 +554,46 @@ const openEnvironment = (
   repositoryNetwork: RepositoryNetwork,
   followHosts: FollowNetworkHosts = hostsAtClaim,
   budget: VerificationBudget | undefined,
-  repository: CheckEnvironmentSpec['repository'],
+  repository: Parameters<typeof checkRepository>[0],
   options?: Pick<CheckEnvironmentSpec, 'revisions' | 'left' | 'project' | 'startsFrom'>
 ) =>
   Effect.gen(function* () {
     const environment = yield* checkEnvironment({
       ...sandbox,
+      repository: yield* checkRepository(repository),
       work: { kind, id: work.id, runId: work.runId, repoBindingId: work.repoBinding.id },
       network: environmentNetwork(sandbox, work, repositoryNetwork),
       listed: yield* followHosts(work),
       budget,
-      repository,
       ...options
     })
 
     return { backend: 'vm', environment } satisfies OpenedEnvironment
   })
 
-/** What the snapshots of a repository's Environments are made of, as its base branch at `at` has it. */
+/** The base branch the snapshots of a repository's Environments are of, as it was read `at` a commit. */
 type SnapshotSource = {
+  readonly read: Option.Option<ReadRepository>
   readonly at: ReadAt
-  readonly setup: SetupStep | undefined
-  readonly directories: readonly string[]
-  readonly services: NonNullable<NonNullable<ReadProfile['profile']['sandbox']>['services']>
-  /** The names its checks have Secrets by. */
-  readonly secrets: readonly string[]
   readonly network: RepositoryNetwork
-  /** Whether it names an image of its own, which only its checks run in. */
-  readonly ownImage: boolean
 }
+
+/** What the snapshots are made of, as the base branch has it. */
+const snapshotParts = (read: SnapshotSource['read']) =>
+  Effect.gen(function* () {
+    const checks = Option.isNone(read) ? [] : yield* profileChecks(read.value)
+    const { services = [], image, dockerfile } = configProfile(read)?.profile.sandbox ?? {}
+
+    return {
+      setup: yield* setupCommand(read),
+      directories: directoriesOf(checks),
+      services,
+      /** The names its checks have Secrets by. */
+      secrets: [...new Set(checks.flatMap((check: RepositoryCheck) => check.secrets ?? []))],
+      /** Whether it names an image of its own, which only its checks run in. */
+      ownImage: image !== undefined || dockerfile !== undefined
+    }
+  })
 
 /** A checkout of `revision` that belongs to no Run, in `directory` until the scope closes. */
 const checkoutOfNoRun = (clone: string, revision: string, directory: string) =>
@@ -617,14 +628,15 @@ const offeredSnapshots = (
 ) =>
   Effect.gen(function* () {
     const { snapshots, engine, environments, runnerId } = sandbox
-    const { at, setup, directories, services, secrets, network } = source
+    const { read, at, network } = source
     const { revision } = at
 
     if (snapshots === undefined || revision === undefined) return undefined
+    const { setup, directories, services, secrets, ownImage } = yield* snapshotParts(read)
     const repoBindingId = work.repoBinding.id
     const owner = { workspaceId: work.workspaceId, repoBindingId }
     const base = yield* snapshotBase({ clone, revision, setup, directories, services, secrets })
-    const builds = at.branch === work.repoBinding.defaultTargetBranch && (kind === 'check' || !source.ownImage)
+    const builds = at.branch === work.repoBinding.defaultTargetBranch && (kind === 'check' || !ownImage)
 
     const prepare = (image: EnvironmentImage, file: string) =>
       Effect.gen(function* () {
@@ -646,7 +658,11 @@ const offeredSnapshots = (
           network: environmentNetwork(sandbox, work, network),
           listed: yield* hostsAtClaim(work),
           budget,
-          repository: { clone, worktrees: [worktree], branches: [work.repoBinding.defaultTargetBranch] }
+          repository: yield* checkRepository({
+            clone,
+            worktrees: [worktree],
+            branches: [work.repoBinding.defaultTargetBranch]
+          })
         })
 
         const run = checkRunner(
@@ -693,6 +709,12 @@ const offeredSnapshots = (
     const keyOf = ({ image, cpus, memory }: EnvironmentLike) =>
       snapshotKey({ engine, owner, image, size: { cpus, memory }, base })
 
+    const builtAgain = (like: EnvironmentLike) =>
+      keyOf(like).pipe(
+        Effect.flatMap(key => built(key, like.image)),
+        Effect.ignore
+      )
+
     return {
       find: like =>
         Effect.gen(function* () {
@@ -710,12 +732,10 @@ const offeredSnapshots = (
             )
           )
         ),
-      refused: (snapshot, like, reason) =>
-        snapshots.refuse(snapshot, reason).pipe(
-          Effect.andThen(keyOf(like)),
-          Effect.flatMap(key => built(key, like.image)),
-          Effect.ignore
-        ),
+      refused: (snapshot, like, reason) => Effect.andThen(snapshots.refuse(snapshot, reason), builtAgain(like)),
+      used: snapshots.used,
+      unusable: (snapshot, like, reason) =>
+        Effect.flatMap(snapshots.unusable(snapshot, reason), isRefused => (isRefused ? builtAgain(like) : Effect.void)),
       withCheckout: kind === 'check'
     } satisfies OfferedSnapshots
   }).pipe(
@@ -1264,6 +1284,13 @@ class InstallFailed extends Data.TaggedError('InstallFailed')<{ readonly command
   }
 }
 
+/** The prepare command of a measure failed in one of its checkouts. */
+class PrepareFailed extends Data.TaggedError('PrepareFailed')<{ readonly output: string }> {
+  override get message() {
+    return `The prepare command failed: ${this.output}`
+  }
+}
+
 /**
  * Prepares a fresh checkout, which starts with none of its dependencies: with the repository's `setup` command, or
  * without one with what the checkout's own devcontainer or lockfiles give. A Bun install that left a workspace's
@@ -1354,7 +1381,7 @@ const decidedWithoutSnapshot = <A, E, R>(environment: CheckEnvironment | undefin
     ? prepare
     : prepare.pipe(
         Effect.catchIf(
-          error => error instanceof InstallFailed,
+          error => error instanceof InstallFailed || error instanceof PrepareFailed,
           error => Effect.flatMap(environment.leaveSnapshot, isLeft => (isLeft ? prepare : Effect.fail(error)))
         )
       )
@@ -2349,8 +2376,8 @@ const measureRevisions = <E, R>(
       readonly environment: CheckEnvironment | undefined
       readonly runIn: (checkout: string) => (call: CheckCall) => Effect.Effect<ProcessResult, E, R>
     },
-    never,
-    Scope.Scope
+    E,
+    R | Scope.Scope
   >
 ) =>
   Effect.gen(function* () {
@@ -2380,7 +2407,7 @@ const measureRevisions = <E, R>(
     // The measure's base gives both sides its setup command.
     const setup = yield* setupCommand(yield* readRepositoryProfile(base, work.repoBinding.pathPrefix))
 
-    const unprepared = yield* decidedWithoutSnapshot(
+    yield* decidedWithoutSnapshot(
       environment,
       Effect.gen(function* () {
         for (const checkout of [base, head]) {
@@ -2389,14 +2416,11 @@ const measureRevisions = <E, R>(
           if (measure.plan.prepare === undefined) continue
           const prepared = yield* call(checkout, measure.plan.prepare)
 
-          if (prepared.exitCode !== 0) return redactedOutputTail(prepared.output, 2_000)
+          if (prepared.exitCode !== 0)
+            return yield* new PrepareFailed({ output: redactedOutputTail(prepared.output, 2_000) })
         }
-
-        return undefined
       })
     )
-
-    if (unprepared !== undefined) return { failed: `The prepare command failed: ${unprepared}` } as const
 
     const taken = {
       base: Array.of<typeof MeasureSample.Type>(),
@@ -3225,22 +3249,6 @@ const commitsOfTree = (
     )
   })
 
-const snapshotSource = (read: Option.Option<ReadRepository>, at: ReadAt, network: RepositoryNetwork) =>
-  Effect.gen(function* () {
-    const checks = Option.isNone(read) ? [] : yield* profileChecks(read.value)
-    const { services = [], image, dockerfile } = configProfile(read)?.profile.sandbox ?? {}
-
-    return {
-      at,
-      setup: yield* setupCommand(read),
-      directories: directoriesOf(checks),
-      services,
-      secrets: [...new Set(checks.flatMap((check: RepositoryCheck) => check.secrets ?? []))],
-      network,
-      ownImage: image !== undefined || dockerfile !== undefined
-    } satisfies SnapshotSource
-  })
-
 /**
  * The checks of the Repository Profile at the Run's base branch head, and its `setup` command; a file that does not
  * evaluate fails.
@@ -3254,7 +3262,7 @@ const checksAtBase = (work: VerificationWorkUnit, checkouts: RunCheckouts) =>
     const none: ProfileChecks = { checks: [], ...at }
 
     if (Option.isNone(read))
-      return { setup, profile: none, constraints, snapshots: yield* snapshotSource(read, at, noRepositoryNetwork) }
+      return { setup, profile: none, constraints, snapshots: { read, at, network: noRepositoryNetwork } }
 
     const checks = yield* profileChecks(read.value)
 
@@ -3265,7 +3273,7 @@ const checksAtBase = (work: VerificationWorkUnit, checkouts: RunCheckouts) =>
         setup,
         profile: checks.length === 0 ? none : conventional,
         constraints,
-        snapshots: yield* snapshotSource(read, at, noRepositoryNetwork)
+        snapshots: { read, at, network: noRepositoryNetwork }
       }
     }
 
@@ -3278,7 +3286,7 @@ const checksAtBase = (work: VerificationWorkUnit, checkouts: RunCheckouts) =>
       postgresChecks: postgresChecks(read.value.profile),
       network,
       constraints,
-      snapshots: yield* snapshotSource(read, at, network)
+      snapshots: { read, at, network }
     }
   }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })))
 
@@ -3335,7 +3343,7 @@ const measureProfileAtBase = (work: VerificationWorkUnit, checkouts: RunCheckout
     return {
       network,
       constraints: profileAtHead(read, at.branch),
-      snapshots: yield* snapshotSource(read, at, network)
+      snapshots: { read, at, network }
     }
   }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })))
 
@@ -3351,7 +3359,6 @@ const commandAtBase = (work: VerificationWorkUnit, command: CommandWork, checkou
     const listed = profileRepositories(read, command.run)
 
     const approved = listed.length === 0 ? undefined : yield* approvedCommand(work, command.run, listed, checkouts)
-
     const line = approved?.line ?? (yield* repositoryCommand(read, command.run))
 
     const config = configProfile(read)
@@ -3366,20 +3373,19 @@ const commandAtBase = (work: VerificationWorkUnit, command: CommandWork, checkou
       seeds: approved === undefined
     }
 
-    return line === undefined
-      ? { missing: true as const, ...from }
-      : {
-          resolved: runnable(command, line),
-          network: approved?.network ?? (yield* approvedNetwork(work, checkouts, read)),
-          approved,
-          signOff: config !== undefined && profileSignsOff(config.profile),
-          // An Environment for further repositories has yet to come.
-          snapshots:
-            approved === undefined
-              ? yield* snapshotSource(read, at, yield* approvedNetwork(work, checkouts, read))
-              : undefined,
-          ...from
-        }
+    if (line === undefined) return { missing: true as const, ...from }
+
+    const network = approved?.network ?? (yield* approvedNetwork(work, checkouts, read))
+
+    return {
+      resolved: runnable(command, line),
+      network,
+      approved,
+      signOff: config !== undefined && profileSignsOff(config.profile),
+      // An Environment for further repositories has yet to come.
+      snapshots: approved === undefined ? { read, at, network } : undefined,
+      ...from
+    }
   }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })))
 
 /**
@@ -4444,6 +4450,7 @@ export const verificationExecutor =
     }).pipe(
       Effect.catchTags({
         InstallFailed: error => Effect.succeed<WorkUnitOutcome>({ status: 'failed', failureSummary: error.message }),
+        PrepareFailed: error => Effect.succeed<WorkUnitOutcome>({ status: 'failed', failureSummary: error.message }),
         ProjectImageRefused: error =>
           Effect.succeed<WorkUnitOutcome>({ status: 'failed', failureSummary: error.message }),
         ServicesUnavailable: error =>

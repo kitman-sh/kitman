@@ -57,6 +57,9 @@ export type Snapshot = SnapshotContent & {
 /** How long a build that something passing may have failed, such as a registry that was away, is not tried again. */
 export const snapshotRetryTime = Duration.hours(1)
 
+/** How often in a row an Environment may start from a snapshot and be of no use before another snapshot is built. */
+const unusableInARow = 3
+
 /** No snapshot came of the base branch: `isLasting` when none will until it changes. */
 export class SnapshotNotMade extends Data.TaggedError('SnapshotNotMade')<{
   readonly reason: string
@@ -156,10 +159,10 @@ const layout = 1
 /** Images built on this machine, by what identifies the file they were read from. */
 const archiveDigests = new Map<string, string>()
 
-/** The digest of an image's content: an archive's name may hold none. */
+/** The digest of an image's content: the name of Kitman's own archive holds none. */
 const imageDigest = (image: EnvironmentImage) =>
   Effect.gen(function* () {
-    const named = /@sha256:([a-f0-9]{64})$/u.exec(image)?.[1]
+    const named = /(?:@sha256:([a-f0-9]{64})|\/([a-f0-9]{64})\.tar)$/u.exec(image)?.slice(1).find(Boolean)
 
     if (named !== undefined) return named
     const fs = yield* FileSystem.FileSystem
@@ -225,10 +228,21 @@ export const makeEnvironmentSnapshots = ({ directory }: { readonly directory: st
     /** What each owner's last build was of, when it came to nothing, and until when another is not tried. */
     const futile = new Map<string, { readonly of: string; readonly until: number }>()
 
+    /** How often in a row each snapshot, by its directory, was started from in vain. */
+    const inVain = new Map<string, number>()
+
     const directoryOf = ({ workspaceId, repoBindingId }: SnapshotOwner) =>
       path.join(directory, workspaceId, repoBindingId)
 
     const remove = (at: string) => Effect.ignore(fs.remove(at, { recursive: true, force: true }))
+
+    /** Deletes one the Engine refused, or that is of no use. */
+    const refuse = (snapshot: Snapshot, reason: string) =>
+      Effect.gen(function* () {
+        inVain.delete(snapshot.directory)
+        yield* Effect.logWarning('environment_snapshot_refused', { snapshot: snapshot.directory, reason })
+        yield* remove(snapshot.directory)
+      })
 
     const entriesOf = (at: string) => fs.readDirectory(at).pipe(Effect.orElseSucceed((): readonly string[] => []))
 
@@ -255,12 +269,23 @@ export const makeEnvironmentSnapshots = ({ directory }: { readonly directory: st
 
           return undefined
         }),
-      /** Deletes one the Engine refused. */
-      refuse: (snapshot: Snapshot, reason: string) =>
-        Effect.andThen(
-          Effect.logWarning('environment_snapshot_refused', { snapshot: snapshot.directory, reason }),
-          remove(snapshot.directory)
-        ),
+      refuse,
+      /** Notes that the checks could start from one. */
+      used: (snapshot: Snapshot) => Effect.sync(() => void inVain.delete(snapshot.directory)),
+      /**
+       * Notes that an Environment started from one and the checks could not use it, which may pass. Deletes it, and gives
+       * true, once that happened `unusableInARow` times.
+       */
+      unusable: (snapshot: Snapshot, reason: string) =>
+        Effect.gen(function* () {
+          const times = (inVain.get(snapshot.directory) ?? 0) + 1
+
+          if (times >= unusableInARow) return yield* Effect.as(refuse(snapshot, reason), true)
+          inVain.set(snapshot.directory, times)
+          yield* Effect.logWarning('environment_snapshot_not_used', { snapshot: snapshot.directory, reason })
+
+          return false
+        }),
       /**
        * Deletes what `owner` has and has `build` save another to the file it is given, in the background. Does nothing
        * while one is being built for `owner`, or once a build of the same came to nothing: for good when that lasts, and

@@ -125,6 +125,14 @@ export type OfferedSnapshots = {
     like: EnvironmentLike,
     reason: string
   ) => Effect.Effect<void, never, HostServices>
+  /** Notes that an Environment started from one and has what the checks need. */
+  readonly used: (snapshot: Snapshot) => Effect.Effect<void>
+  /** Notes that an Environment started from one and could not be given that; one it keeps happening to is replaced. */
+  readonly unusable: (
+    snapshot: Snapshot,
+    like: EnvironmentLike,
+    reason: string
+  ) => Effect.Effect<void, never, HostServices>
   /** Whether the first checkout is made of the snapshot's, with what `setup` left there. Each is a new one otherwise. */
   readonly withCheckout: boolean
 }
@@ -174,14 +182,32 @@ const CheckRevisions = Schema.Struct({
 
 export type CheckRevisions = typeof CheckRevisions.Type
 
-/** What of a repository its checks need: the commits its `worktrees` are at, and `branches` of its origin. */
+/** What of a repository its checks need: `commits`, and `branches` of its origin. */
 export type CheckRepository = {
   /** The Runner's clone, which may hold other Runs' work too. */
   readonly clone: string
-  readonly worktrees: readonly string[]
+  readonly commits: readonly string[]
+  /** The directory on this machine to pack it in, which has room for repositories. */
+  readonly directory: string
   /** The first is the origin's default branch. */
   readonly branches: readonly [string, ...string[]]
 }
+
+/** What the checks need of `clone` to check the commits `worktrees` are at now, which may be removed after this. */
+export const checkRepository = ({
+  clone,
+  worktrees,
+  branches
+}: Pick<CheckRepository, 'clone' | 'branches'> & { readonly worktrees: readonly [string, ...string[]] }) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path
+
+    const commits = yield* Effect.forEach(worktrees, worktree =>
+      Effect.map(gitAt(worktree)('rev-parse', 'HEAD'), said => said.trim())
+    )
+
+    return { clone, commits, directory: path.dirname(worktrees[0]), branches } satisfies CheckRepository
+  })
 
 /** One script of a Work Unit, run in a checkout as the Runner's other sandboxes run it. */
 export type EnvironmentCall = {
@@ -325,16 +351,14 @@ const commonDirOf = (clone: string) =>
   })
 
 /** The Git LFS objects of the commits the checks are at that the Runner's clone holds, and where it has them. */
-const lfsObjectsHeld = ({ clone, worktrees }: CheckRepository) =>
+const lfsObjectsHeld = ({ clone, commits }: CheckRepository) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
     const store = path.join(yield* commonDirOf(clone), 'lfs', 'objects')
 
     // Without Git LFS on this machine the worktrees hold its pointers too.
-    const named = yield* Effect.forEach(worktrees, worktree =>
-      Effect.flatMap(gitAt(worktree)('rev-parse', 'HEAD'), head => lfsObjectsOf(clone, head.trim()))
-    )
+    const named = yield* Effect.forEach(commits, commit => lfsObjectsOf(clone, commit))
 
     const objects = [...new Set(named.flat())].map(oid => {
       const name = path.join(oid.slice(0, 2), oid.slice(2, 4), oid)
@@ -352,7 +376,7 @@ type LfsObjects = Effect.Success<ReturnType<typeof lfsObjectsHeld>>
  * another Run's.
  */
 const packRepository = (
-  { clone, worktrees, branches }: CheckRepository,
+  { clone, commits, branches }: CheckRepository,
   lfsObjects: LfsObjects,
   directory: string,
   /** A commit whose history is there already. */
@@ -374,10 +398,6 @@ const packRepository = (
 
     const format = yield* inClone('rev-parse', '--show-object-format')
 
-    const heads = yield* Effect.forEach(worktrees, worktree =>
-      Effect.map(gitAt(worktree)('rev-parse', 'HEAD'), said => said.trim())
-    )
-
     const refs = yield* Effect.forEach([...new Set(branches)], branch =>
       inClone('rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}^{commit}`).pipe(
         Effect.map(commit => [{ name: `refs/remotes/origin/${branch}`, commit }]),
@@ -393,7 +413,7 @@ const packRepository = (
 
     yield* packCommits(
       clone,
-      [...heads, ...refs.map(({ commit }) => commit), ...(known ? [`^${from}`] : [])],
+      [...commits, ...refs.map(({ commit }) => commit), ...(known ? [`^${from}`] : [])],
       `${directory}/objects/pack/pack`,
       transferTimeout
     )
@@ -913,9 +933,8 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
       Effect.gen(function* () {
         const path = yield* Path.Path
 
-        // Beside the worktrees, where the Runner has its room for repositories.
         const directory = yield* tempDirectoryScoped(yield* FileSystem.FileSystem, {
-          directory: path.dirname(spec.repository.worktrees[0] ?? spec.repository.clone),
+          directory: spec.repository.directory,
           prefix: 'kitman-check-git-'
         })
 
@@ -1002,6 +1021,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
 
             // The snapshot's checkout has the first number.
             if (!offered.withCheckout) made = 1
+            yield* offered.used(snapshot)
 
             return restored
           }).pipe(
@@ -1011,12 +1031,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
 
                 if (restored !== undefined) yield* environments.discard(restored)
 
-                if (isStarted)
-                  yield* Effect.logWarning('environment_snapshot_not_used', {
-                    snapshot: snapshot.directory,
-                    reason: error.reason
-                  })
-                else yield* offered.refused(snapshot, like, error.reason)
+                yield* (isStarted ? offered.unusable : offered.refused)(snapshot, like, error.reason)
 
                 return undefined
               })

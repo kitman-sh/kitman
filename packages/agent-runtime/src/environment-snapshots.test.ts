@@ -14,8 +14,8 @@ import * as TestClock from 'effect/testing/TestClock'
 import { engineRunningHere, inVm, verifying } from './check-engine.test-support'
 import { makeCheckEnvironments } from './check-environments'
 import { checkedOrigin, checkedWork } from './checked-origin.test-support'
-import { EngineRefused, type EngineValue } from './environment/engine'
-import { makeEnvironmentSnapshots, SnapshotNotMade, snapshotRetryTime } from './environment-snapshots'
+import { EngineRefused, type EngineValue, EnvironmentImage } from './environment/engine'
+import { makeEnvironmentSnapshots, snapshotKey, SnapshotNotMade, snapshotRetryTime } from './environment-snapshots'
 
 const declaring = (profile: RepositoryProfile) => ({
   'kitman.config.ts': `import { defineRepository } from '@kitman-sh/sdk/repository'
@@ -44,6 +44,15 @@ const withPostgres = declaring({
   commands: { setup },
   checks: { database: 'true' },
   sandbox: { services: [{ kind: 'postgres', checks: ['database'] }] }
+})
+
+/** `engine` with no Environment of `restored` taking a file while `isBroken`. */
+const takingNoFiles = (engine: EngineValue, restored: readonly string[], isBroken: () => boolean): EngineValue => ({
+  ...engine,
+  writeFile: (environment, path, bytes) =>
+    isBroken() && restored.includes(environment)
+      ? Effect.fail(new EngineRefused({ operation: 'write a file', reason: 'it was busy' }))
+      : engine.writeFile(environment, path, bytes)
 })
 
 /** A Runner that keeps snapshots, and verifies one Work Unit after another. */
@@ -288,6 +297,47 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
+  it.live(
+    'never decide a rerun: a setup that fails for it alone runs again without one, once the baseline is gone',
+    () =>
+      Effect.gen(function* () {
+        // The snapshot's, the head's and the baseline's come before the rerun's.
+        const failsFourth = 'echo x >>"$HOME/setups"; test "$(wc -l <"$HOME/setups")" -ne 4'
+
+        const repository = yield* checkedOrigin({
+          main: {
+            ...installing,
+            ...declaring({
+              commands: { setup: failsFourth },
+              checks: { database: 'true', again: 'true' },
+              sandbox: { services: [{ kind: 'postgres', checks: ['database', 'again'] }] }
+            })
+          },
+          feature: {}
+        })
+
+        const { here, verify, built } = yield* runner
+        const failsAtHead = 'echo setups: $(wc -l <"$HOME/setups"); test ! -e feature.txt'
+
+        const work = checkedWork(repository, [
+          { name: 'database', command: failsAtHead },
+          { name: 'again', command: failsAtHead }
+        ])
+
+        yield* verify(work)
+        yield* built(1)
+        const triedOut = here.restored.length
+        const outcome = yield* verify(work)
+
+        expect(outcome).toMatchObject({ status: 'completed' })
+        expect(outcome.evidence?.head.checks).toMatchObject([{ status: 'failed' }, { status: 'failed' }])
+        expect(outcome.evidence?.baseline?.checks).toMatchObject([{ status: 'passed' }, { status: 'passed' }])
+        expect(here.restored).toHaveLength(triedOut + 1)
+        expect(here.memory.ran.filter(({ name }) => name === 'database')).toHaveLength(6)
+        expect(yield* here.engine.list({})).toEqual([])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('fail a setup that fails without one too', () =>
     Effect.gen(function* () {
       const repository = yield* checkedOrigin({ main: installing, feature: { 'bun.lock': 'broken\n' } })
@@ -345,6 +395,42 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live('have a measure prepare again without one when its prepare command fails on what one has', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin({
+        main: { ...installing, ...declaring({ commands: { setup: 'echo x >>"$HOME/setups"' } }) },
+        feature: {}
+      })
+
+      const { here, verify, built } = yield* runner
+      yield* verify(checkedWork(repository, [{ name: 'test', command: 'true' }]))
+      yield* built(1)
+      const triedOut = here.restored.length
+
+      const measuring = (prepare: string) =>
+        verify({
+          ...checkedWork(repository, []),
+          measure: {
+            base: 'origin/main',
+            samples: 1,
+            calibrate: false,
+            plan: { prepare, command: 'true', metrics: [{ name: 'wall_ms', direction: 'lower', role: 'primary' }] }
+          }
+        })
+
+      // The snapshot's own setup is one more than the sides prepared.
+      const likeSetups = 'echo x >>"$HOME/prepared"; test "$(wc -l <"$HOME/prepared")" -eq "$(wc -l <"$HOME/setups")"'
+
+      expect(yield* measuring(likeSetups)).toMatchObject({ status: 'completed' })
+      expect(here.restored).toHaveLength(triedOut + 1)
+      expect(yield* measuring('echo broken; false')).toMatchObject({
+        status: 'failed',
+        failureSummary: expect.stringMatching(/^The prepare command failed: broken/u)
+      })
+      expect(yield* here.engine.list({})).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('are kept when only bringing the repository fails, and no end of theirs is reported', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
@@ -356,13 +442,7 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
       const triedOut = here.restored.length
       const environments = makeCheckEnvironments({ engine: here.engine, runnerId: 'runner-1', noteKey: 'note-key' })
 
-      const engine: EngineValue = {
-        ...here.engine,
-        writeFile: (environment, path, bytes) =>
-          here.restored.includes(environment)
-            ? Effect.fail(new EngineRefused({ operation: 'write a file', reason: 'it was busy' }))
-            : here.engine.writeFile(environment, path, bytes)
-      }
+      const engine = takingNoFiles(here.engine, here.restored, () => true)
 
       const outcome = yield* verifying(
         {
@@ -381,6 +461,88 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
       expect(here.restored).not.toContain(reported[0])
       expect(here.saved).toHaveLength(1)
       expect(yield* fs.exists(here.saved[0] ?? '')).toBe(true)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('are built again once bringing the repository failed three times in a row', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const repository = yield* checkedOrigin({ main: installing, feature: {} })
+      const { here, snapshots, verify, built } = yield* runner
+      const work = checkedWork(repository, [installed])
+      yield* verify(work)
+      yield* built(1)
+      const [broken = ''] = here.saved
+
+      const verifyWhere = (isBroken: boolean) =>
+        verifying(
+          {
+            sandbox: inVm(
+              takingNoFiles(here.engine, here.restored, () => isBroken),
+              undefined,
+              { snapshots }
+            ),
+            resolveChecks: ({ checks }) => Effect.succeed({ checks })
+          },
+          work
+        )
+
+      for (const isBroken of [true, true, false, true, true]) yield* verifyWhere(isBroken)
+      expect(yield* fs.exists(broken)).toBe(true)
+
+      expect((yield* verifyWhere(true)).evidence?.head.checks).toMatchObject([{ outputTail: 'lock of main\n' }])
+      yield* built(2)
+      expect(yield* fs.exists(broken)).toBe(false)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('are named by the digest in the name of an image built for a project, without a read of it', () =>
+    Effect.gen(function* () {
+      const { engine } = yield* engineRunningHere()
+
+      const keyOf = (digit: string) =>
+        snapshotKey({
+          engine,
+          owner: { workspaceId: 'workspace-1', repoBindingId: 'repo-1' },
+          image: EnvironmentImage.make(`/nowhere/${digit.repeat(64)}.tar`),
+          size: { cpus: 1, memory: 2 },
+          base: { revision: 'r', setup: 's', lockfiles: 'l', versions: 'v', services: 'p', secrets: 'n' }
+        })
+
+      expect(yield* keyOf('a')).toBe(yield* keyOf('a'))
+      expect(yield* keyOf('a')).not.toBe(yield* keyOf('b'))
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('stop no measure or command by a check that is not valid', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin({
+        main: {
+          ...installing,
+          ...declaring({
+            commands: { setup, look: 'echo looked' },
+            checks: { test: { command: 'true', directory: '../outside' } }
+          })
+        },
+        feature: {}
+      })
+
+      const { here, verify } = yield* runner
+      const looked = yield* verify({ ...checkedWork(repository, []), command: { run: 'look' } })
+
+      const measured = yield* verify({
+        ...checkedWork(repository, []),
+        measure: {
+          base: 'origin/main',
+          samples: 1,
+          calibrate: false,
+          plan: { command: 'true', metrics: [{ name: 'wall_ms', direction: 'lower', role: 'primary' }] }
+        }
+      })
+
+      expect(looked.evidence?.commanded).toMatchObject({ status: 'exited', exitCode: 0 })
+      expect(measured).toMatchObject({ status: 'completed' })
+      expect(here.saved).toEqual([])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

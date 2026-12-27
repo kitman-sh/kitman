@@ -2638,7 +2638,7 @@ export default defineRepository({
     )
 
     it.effect(
-      "starts a repository's second Environment from a snapshot of its base branch, whose Postgres answers in under 5 seconds, with its tools and packages",
+      "starts a repository's second Environment from a snapshot of its base branch, with its tools and packages, whose Postgres answers in under 5 seconds of its start, not counting the Engine's restore before that",
       ({ skip }) =>
         Effect.gen(function* () {
           skip(dockerObstacle !== undefined, dockerObstacle)
