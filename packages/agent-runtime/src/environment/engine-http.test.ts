@@ -7,15 +7,24 @@ import * as Schema from 'effect/Schema'
 import * as TestClock from 'effect/testing/TestClock'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- as below
 import { spawnSync } from 'node:child_process'
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- the stub serves from outside any Effect
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs'
+import {
+  createReadStream,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  truncateSync,
+  writeFileSync
+  // oxlint-disable-next-line effecttsgo/node-builtin-import -- the stub serves from outside any Effect
+} from 'node:fs'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- a server of the test's own on a Unix socket
 import { createServer, type Server } from 'node:http'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- as above
 import { dirname } from 'node:path'
 import { temporaryDirectories } from '../temporary-directory.test-support'
 import { unixSocketsAllowed } from '../unix-sockets.test-support'
-import { Engine, EngineRefused, EnvironmentImage, type EnvironmentSpec, GiB } from './engine'
+import { Engine, EngineRefused, EnvironmentFileTooLarge, EnvironmentImage, type EnvironmentSpec, GiB } from './engine'
 import { engineLayer } from './engine-http'
 import { EngineUnderTest, engineSuite, readCommandOutput } from './engine-suite.test-support'
 
@@ -409,10 +418,55 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
         yield* engine.run(id, { command: ['sh', '-c', 'echo ran >> /var/tmp/ran'] })
         yield* Effect.sleep('300 millis')
 
-        expect(new TextDecoder().decode(yield* engine.readFile(id, '/var/tmp/ran'))).toBe('ran\n')
+        expect(new TextDecoder().decode(yield* engine.readFile(id, '/var/tmp/ran', 100))).toBe('ran\n')
         expect(stub.received.filter(({ path }) => path.endsWith('/exec')).length).toBeGreaterThan(1)
       }).pipe(Effect.provide(engineLayer(stub.socket)))
     })
+  )
+
+  it.live('stops reading a file that never ends once it is over the limit', () =>
+    Effect.gen(function* () {
+      const socket = `${temporaryDirectory('keng-')}/engine.sock`
+
+      const closed = yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const { promise, resolve } = Promise.withResolvers<void>()
+
+          const server = createServer((request, response) => {
+            if (request.url?.includes('/files/') !== true) {
+              response.end(JSON.stringify({ name: 'env-1', state: 'running', labels: {} }))
+
+              return
+            }
+
+            response.setHeader('content-type', 'application/octet-stream')
+
+            const endless = createReadStream('/dev/zero')
+
+            response.on('close', () => {
+              endless.destroy()
+              resolve()
+            })
+
+            endless.pipe(response)
+          }).listen(socket)
+
+          return { promise, server }
+        }),
+        ({ server }) =>
+          Effect.sync(() => {
+            server.closeAllConnections()
+            server.close()
+          })
+      )
+
+      const engine = yield* Engine.pipe(Effect.provide(engineLayer(socket)))
+
+      expect(yield* Effect.flip(engine.readFile('env-1', '/var/tmp/endless', 1_000_000))).toEqual(
+        new EnvironmentFileTooLarge({ path: '/var/tmp/endless', limit: 1_000_000 })
+      )
+      yield* Effect.promise(() => closed.promise)
+    }).pipe(Effect.scoped)
   )
 
   it.live('gives an Environment that is being paused as paused, not as gone', () =>
