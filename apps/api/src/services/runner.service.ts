@@ -50,7 +50,10 @@ import {
   type RunnerSettings,
   type RunnerSettingsUpdate,
   type RunnerSettingsHistory,
+  type RunnerEnvironments,
+  type RunnerEnvironmentsQuery,
   type RunnerSizes,
+  type ReportedEnvironmentEnd,
   type ReportedSize,
   type RunnerSettingChange,
   RunnerCredentialProvisionInput as RunnerCredentialProvisionInputSchema,
@@ -226,6 +229,8 @@ import {
   PolicyStore,
   TranscriptStore,
   recordSizes,
+  environmentsOf,
+  recordEnvironmentEnds,
   sizesOf,
   type SecretStoreValue,
   type HostEffect,
@@ -451,6 +456,15 @@ export interface RunnerServiceValue {
   readonly settingsHistory?: (actor: ActorContext, runnerId: string) => Effect.Effect<RunnerSettingsHistory, Error>
   /** What it learned that work needs, in the repositories the actor may read: for its operators or the Runner itself. */
   readonly sizes?: (actor: ActorContext, runnerId: string) => Effect.Effect<RunnerSizes, Error>
+  /**
+   * How many of its Environments were lost, in its last 200 Runs that used `vm` or in all that began after `since`: for
+   * its operators or the Runner itself.
+   */
+  readonly environments?: (
+    actor: ActorContext,
+    runnerId: string,
+    query: RunnerEnvironmentsQuery
+  ) => Effect.Effect<RunnerEnvironments, Error>
   /** Sets the owner's default Harness: a personal Runner's owner, or a Workspace admin for any other. */
   readonly setDefaultHarness?: (
     actor: ActorContext,
@@ -616,6 +630,12 @@ export interface RunnerServiceValue {
     actor: ActorContext,
     runnerId: string,
     sizes: readonly ReportedSize[]
+  ) => Effect.Effect<void, Error>
+  /** Stores how Environments of this Runner ended, each once. */
+  readonly reportEnvironments?: (
+    actor: ActorContext,
+    runnerId: string,
+    ends: readonly ReportedEnvironmentEnd[]
   ) => Effect.Effect<void, Error>
   /** Replaces an agent Step's checkpoint under its lease; its session names the attempt's checkpoint file. */
   readonly saveCheckpoint?: (
@@ -3831,6 +3851,12 @@ export const RunnerServiceLive = Layer.effect(
 
           return yield* sizesOf(db, { runnerId, workspaceIds })
         }),
+      environments: (actor, runnerId, query) =>
+        Effect.gen(function* () {
+          yield* requireOperatorOrRunner(actor, yield* findRunner(runnerId))
+
+          return yield* environmentsOf(db, { runnerId, ...query })
+        }),
       addTeamGrant: (actor, runnerId, candidate) =>
         Effect.gen(function* () {
           const input = yield* parseInput(parseTeamGrantCreate, candidate)
@@ -5425,6 +5451,12 @@ export const RunnerServiceLive = Layer.effect(
           const runner = yield* findRunner(runnerId)
           yield* requireRunnerCredential(actor, runner)
           yield* recordSizes(db, { runnerId, workspaceIds: yield* workspaceIdsOf(runner), sizes })
+        }),
+      reportEnvironments: (actor, runnerId, ends) =>
+        Effect.gen(function* () {
+          const runner = yield* findRunner(runnerId)
+          yield* requireRunnerCredential(actor, runner)
+          yield* recordEnvironmentEnds(db, { runnerId, workspaceIds: yield* workspaceIdsOf(runner), ends })
         }),
       saveCheckpoint: (actor, runnerId, { lease, checkpoint }) =>
         Effect.gen(function* () {

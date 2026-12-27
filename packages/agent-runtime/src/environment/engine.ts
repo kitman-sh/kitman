@@ -1,3 +1,4 @@
+import type { EnvironmentLoss } from '@kitman/core/runner-environment'
 import * as Context from 'effect/Context'
 import * as Data from 'effect/Data'
 import type * as Effect from 'effect/Effect'
@@ -246,6 +247,13 @@ export type EngineValue = {
   readonly sample: (environment: string) => Effect.Effect<EnvironmentUsage, EngineError>
   /** Gives an Environment to another Work Unit: its labels become `work`'s. */
   readonly assign: (environment: string, work: EnvironmentWork) => Effect.Effect<void, EngineError>
+  /**
+   * Why an Environment's VM ended without being asked to, or `unknown` for one that is not there; undefined while it has
+   * not ended.
+   */
+  readonly lossOf: (
+    environment: string
+  ) => Effect.Effect<EnvironmentLoss | undefined, EngineUnavailable | EngineRefused>
   /** Holds an Environment to another `network` from its next connection on; its open ones to what that blocks are closed. */
   readonly setNetwork: (environment: string, network: EnvironmentNetwork) => Effect.Effect<void, EngineError>
   /** Names this run of Egress: every restart, which closes all connections, gives another. It waits for none. */
