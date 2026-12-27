@@ -3,8 +3,10 @@ import { describe, expect, it } from '@effect/vitest'
 import type { ResolvedChecks, VerificationWorkUnit } from '@kitman/core'
 import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import { engineRunningHere, inVm, type StandInImage, verifying } from './check-engine.test-support'
+import { makeCheckEnvironments } from './check-environments'
 import { checkedOrigin, checkedWork } from './checked-origin.test-support'
 import { runCommand } from './command'
 import { type EngineValue, EngineRefused, type ImageProblem } from './environment/engine'
@@ -51,7 +53,7 @@ const project = Effect.fnUntraced(function* (
   const here = yield* engineRunningHere({ projectImage })
   const data = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-images-' })
   const enginesFiles = engineFiles(data, 'runner-1')
-  const sandbox = inVm(changed(here.engine), undefined, enginesFiles)
+  const sandbox = inVm(changed(here.engine), undefined, { files: enginesFiles })
 
   return {
     here,
@@ -362,6 +364,57 @@ describe.skipIf(process.platform !== 'linux')("a project's own image", () => {
       expect((yield* verify([{ name: 'containers', command: 'docker ps' }])).evidence?.head.checks).toMatchObject([
         { status: 'passed', outputTail: 'docker ps\n' }
       ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('is carried on in by the checks a stopped Runner left, until the base branch changes it', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const { here, repository, sandbox, verify } = yield* project({ main: built('FROM base\n'), feature: {} }, {})
+      const gate = `${yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-gate-' })}/open`
+
+      const gated = {
+        name: 'gated',
+        command: `echo begun; while [ ! -e ${gate} ]; do sleep 0.1; done; echo done`
+      }
+
+      const timesRun = () => here.memory.ran.filter(({ name }) => name === gated.name).length
+
+      const stopped = Effect.gen(function* () {
+        const before = timesRun()
+        const environments = makeCheckEnvironments({ engine: here.engine, runnerId: 'runner-1', noteKey: 'note-key' })
+        const running = yield* Effect.forkChild(verify([gated], { sandbox: { ...sandbox, environments } }))
+
+        yield* Effect.sleep('20 millis').pipe(
+          Effect.repeat({ while: () => timesRun() === before }),
+          Effect.raceFirst(Effect.andThen(Fiber.join(running), Effect.die('the check never ran')))
+        )
+        yield* environments.leave('verification-1')
+        yield* Fiber.interrupt(running)
+
+        const [left] = yield* here.engine.list({ kind: 'check' })
+
+        return yield* Effect.fromNullishOr(left)
+      })
+
+      const { id: carriedOn } = yield* stopped
+      yield* fs.writeFileString(gate, '')
+
+      expect((yield* verify([gated])).evidence?.head.checks).toMatchObject([
+        { status: 'passed', outputTail: 'begun\ndone\n' }
+      ])
+      // The build's and the checks'.
+      expect(here.removed).toEqual([expect.any(String), carriedOn])
+
+      yield* fs.remove(gate)
+      const { id: outdated } = yield* stopped
+      yield* runCommand('git', ['-C', repository.url, 'update-ref', 'refs/heads/main', repository.other])
+      yield* fs.writeFileString(gate, '')
+
+      expect((yield* verify([gated])).status).toBe('completed')
+      // It, and then a build's and the checks'.
+      expect(here.removed[2]).toBe(outdated)
+      expect(here.removed).toHaveLength(5)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

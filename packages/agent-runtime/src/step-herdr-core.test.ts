@@ -265,7 +265,7 @@ describe.skipIf(!herdrCoreRuns)('the herdr-core a Step or check reaches', () => 
             { name: 'next', command: `${requiresOwnSession}\nprintf %s "$HC_SESSION" > next.session` }
           ],
           setup: undefined,
-          network: [],
+          network: { hosts: [], privateHosts: [] },
           secrets: {},
           repositoryHost: undefined
         })
@@ -322,7 +322,7 @@ describe.skipIf(!herdrCoreRuns)('the herdr-core a Step or check reaches', () => 
             }
           ],
           setup: undefined,
-          network: [],
+          network: { hosts: [], privateHosts: [] },
           secrets: {},
           repositoryHost: undefined,
           processes: { runnerId: crashed, reap: () => Effect.void }

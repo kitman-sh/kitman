@@ -231,9 +231,10 @@ What it decides:
 
 - **The name decides.** Egress reads it from the TLS server name or the HTTP
   `Host`, waiting up to 10 seconds for it, and refuses a connection that names no
-  host. A blocked host is refused even where it is also allowed. Egress looks an
+  host, but for one to a listed private address (below). A blocked host is refused
+  even where it is also allowed. Egress looks an
   allowed name up on this machine and connects to what it finds, at the port the
-  program dialled. The address the program dialled is ignored.
+  program dialled. The address the program dialled is ignored where there is a name.
 - **It decides once for each connection**, by the first name in it. A later request
   on the same connection, or a `Host` inside TLS, is not seen.
 - **A change of policy closes connections.** An open connection that the new policy
@@ -243,6 +244,17 @@ What it decides:
 - **Private addresses are refused**, also for an allowed name: private networks,
   loopback, link-local, cloud metadata, this machine's own addresses and its Docker
   networks.
+- **A repository can list one private host at a time**, as `{ host, private: true }` in
+  `network` of its `kitman.config.ts`. Egress then lets that host, for that
+  repository's Environments alone, have an address in a private network; the other
+  addresses above stay refused. The base branch and the default branch must both list
+  it, since a Run can be given a base no one merged; one only the base lists is logged
+  as `private_hosts_not_on_default_branch`. A listed IP address is matched by the
+  address and port the program dialled when the connection names no host, as
+  PostgreSQL's does, which is the only connection without a name that is let through.
+  Egress waits 1 second for a name on such a connection. A connection to a listed name
+  has to carry that name, so list the address of a service that speaks neither TLS nor
+  HTTP. A Workspace's or Team's block of the name or the address wins.
 - **A wildcard lets a name out.** With `*.example.com` allowed, a program can put
   data in a name below it, which this machine then looks up
   ([research](../research/environments/dns.md#wildcard-entries)). List exact hosts
@@ -253,8 +265,8 @@ It keeps its files in `egress/<runner-id>` of the Runner's data directory, which
 only the Runner's user can open:
 
 - `control.sock`: where the Runner gives and removes the policy of each VM: its
-  allowed hosts, its blocked hosts with the level that blocks each, and whose work
-  is in it. A VM without a policy reaches nothing.
+  allowed hosts, its private hosts, its blocked hosts with the level that blocks each,
+  and whose work is in it. A VM without a policy reaches nothing.
 - `policies/<vm>.json`: those policies, which a restart reads again. One it cannot
   read is logged as `egress_policy_unreadable`, and its VM reaches nothing. The Runner
   removes those of Environments deleted while Egress was down when it starts, and when
@@ -277,7 +289,7 @@ Each refusal is one line of JSON, with no content of the connection:
 | `not_allowed`                             | the host is not listed, or not at that port                               |
 | `blocked_by_workspace`, `blocked_by_team` | that level blocks the host, or the address it has                         |
 | `no_name`                                 | the connection named no host, or named it in a way servers may read apart |
-| `private_address`                         | every address of the host is one of those above                           |
+| `private_address`                         | every address of the host is one of those above, and not listed           |
 | `not_found`, `unreachable`                | the host has no address, or none that answers                             |
 | `unknown_vm`                              | the VM has no policy                                                      |
 | `wrong_token`, `not_the_engine`           | another program connected, not this Runner's Engine                       |
@@ -409,7 +421,7 @@ missing, and the Runner reports `sandbox_missing` with everything that is missin
 an [Engine](#the-engine), an image to boot, or a kitman that runs the work. A shared Runner reports it too. `capabilities.sandboxUnavailable` lists the same, and
 `appliedSettings` the sandboxes it uses. A Runner whose kitman is older than `vm` is sent its default sandbox instead.
 
-In `vm`, the checks of one Verification, and their baseline, run in a new Environment, deleted when they end:
+In `vm`, the checks of one Verification, and their baseline, run in an Environment of their own, deleted when they end:
 
 - It gets the commits the checks need as git data, no tags and no other branch, and no directory of the machine.
 - Setup first runs `mise install` where the checkout's version files name tools, then the repository's `setup` or what its
@@ -432,8 +444,7 @@ In `vm`, the checks of one Verification, and their baseline, run in a new Enviro
 - When a check needs that Docker and it does not answer within 60 seconds, the Environment counts as lost.
 - An Environment that does not start, or ends under a check, is logged as `runner_check_environment_lost`. The Verification
   is offered again, and no check fails for it.
-- A Runner deletes the Environments its checks and commands left when it starts again after a crash.
-- It starts from the repository's own image when the base branch's `kitman.config.ts` names one in `sandbox.image` or
+- An Environment starts from the repository's own image when the base branch's `kitman.config.ts` names one in `sandbox.image` or
   `sandbox.dockerfile`. A Dockerfile is built in an Environment of the default image, which is deleted once the image is
   saved. Images are kept by digest in `images/projects/<repo binding>` of the Engine's directory: a build for the same
   base branch files uses the kept one, and a new build removes those beyond the last 3 used that were idle for an hour.
@@ -441,6 +452,18 @@ In `vm`, the checks of one Verification, and their baseline, run in a new Enviro
   What a check showed counts only for the image it ran in, so a change of those files has the checks run again.
 - An image that lacks what Kitman needs, needs a login, is for another CPU architecture or does not build fails the
   Verification with the reason, and is not offered again. It names no problem of the Runner.
+- A Runner that stops or crashes leaves its Environments running. When the same Runner claims the Verification again, it
+  follows the checks in the Environment from the start of their output and runs none a second time; a check that finished
+  meanwhile counts, unless it ran for longer than it may. The checks keep the commits they began with. They start over
+  when what they may reach, or the image or size of their Environment, has changed, and when one of the Runner's notes of
+  what ran there is missing, out of order or not signed by it. The signature does not cover a check's output and exit code,
+  which a later check in the same Environment can change.
+- After a restart of the Engine the Runner reads on. An Engine that does not answer for 60 seconds gives the Verification
+  back, and its Environment stays for the next claim.
+- A check's Postgres and what its Docker held before a pipeline check carry over too.
+- At its start and every minute, a Runner deletes those of its Environments it does not use whose Verification is settled,
+  is held by another Runner, which starts it over, or has gone unclaimed for 30 minutes. While Kitman does not answer it
+  deletes none of them, and logs `check_environments_not_swept`. One left of an image's build is deleted at once.
 
 A measure, a `command` Step and a base sync's `after-merge` each get such an Environment of their own too, but always from
 the default image:
@@ -455,6 +478,8 @@ the default image:
 - A patch over 100 MiB, or one that does not apply or names a path outside the checkout, changes nothing and fails the
   Step, which names the reason. For `after-merge` no agent starts.
 - Work whose Environment does not start, or ends under it, is given back as a Verification is.
+- They do not carry on after their Runner stops: it deletes their Environments as it stops, or when it starts again after a
+  crash.
 
 A Verification with a check that names Secrets still runs in the Runner's other sandbox, as do `command` Steps that name
 Secrets or have further repositories, and `kitman verify`. A shared Runner with no other sandbox refuses them. A deploy
@@ -1019,7 +1044,9 @@ herdr-core's environment does not reach the agent. It reaches only:
 - the network hosts the Run's Workspace and Team allow in Kitman (`kitman network-host`, the API, the SDK, or Settings →
   Agent boundaries), and those allowed for the Run or a Run above it that has not settled, which Kitman sends with each
   of their Work Units;
-- the `network` hosts of the `kitman.config.ts` at the head of the Run's base branch.
+- the `network` hosts of the `kitman.config.ts` at the head of the Run's base branch, but for those marked
+  `private`, which only an Environment reaches: the Step's Transcript names the ones `srt` or `docker` ignores, and a
+  check or command that fails there names them at the end of its output.
 
 It never reaches a host its Workspace or Team blocks, whichever of these, a repository's `network` or a Runner's
 `checkHosts` allows it. A block on `*.example.com` covers every name under it, and one without a port covers every

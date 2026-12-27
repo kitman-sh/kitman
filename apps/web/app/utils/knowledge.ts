@@ -5,7 +5,7 @@ import * as Reactivity from 'effect/reactivity/Reactivity'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { knowledgeTabs, type NavigationQuery } from '~~/shared/types/route-contract'
 import { innerFamily } from './inner-family'
-import { kitmanRuntime, withApi } from './kitman-atoms'
+import { kitmanRuntime, taggedWith, withApi } from './kitman-atoms'
 import { missionsKey } from './missions'
 import { visionsKey } from './visions'
 
@@ -121,13 +121,13 @@ export const decisionsKey = (workspaceId: string) => `workspace:${workspaceId}:d
 export const proposedMemoryAtom = Atom.family((workspaceId: string) =>
   kitmanRuntime
     .atom(withApi(api => api.listMemories(workspaceId, { status: 'proposed', limit: 100 })))
-    .pipe(Atom.withReactivity([memoriesKey(workspaceId)]))
+    .pipe(taggedWith([memoriesKey(workspaceId)]))
 )
 
 export const acceptedMemoryAtom = Atom.family((workspaceId: string) =>
   kitmanRuntime
     .atom(withApi(api => api.listMemories(workspaceId, { limit: 100 })))
-    .pipe(Atom.withReactivity([memoriesKey(workspaceId)]))
+    .pipe(taggedWith([memoriesKey(workspaceId)]))
 )
 
 type OfMemory = { readonly workspaceId: string; readonly memoryId: string }
@@ -186,7 +186,7 @@ export const subjectMemoryAtom = Atom.family((workspaceId: string) =>
           })
         )
       )
-      .pipe(Atom.withReactivity([memoriesKey(workspaceId), missionsKey(workspaceId), visionsKey(workspaceId)]))
+      .pipe(taggedWith([memoriesKey(workspaceId), missionsKey(workspaceId), visionsKey(workspaceId)]))
   })
 )
 
@@ -211,7 +211,7 @@ export const olderSubjectMemoryAtom = kitmanRuntime.fn(
 /** One Memory the reader may see, such as a proposal they review. */
 export const memoryAtom = Atom.family((workspaceId: string) =>
   innerFamily((memoryId: string) =>
-    kitmanRuntime.atom(withApi(api => api.getMemory(memoryId))).pipe(Atom.withReactivity([memoriesKey(workspaceId)]))
+    kitmanRuntime.atom(withApi(api => api.getMemory(memoryId))).pipe(taggedWith([memoriesKey(workspaceId)]))
   )
 )
 
@@ -246,7 +246,7 @@ export const decisionsAtom = Atom.family((workspaceId: string) =>
           )
         ).pipe(Effect.map(lists => ({ items: lists.flatMap(list => list.items) })))
       )
-      .pipe(Atom.withReactivity([decisionsKey(workspaceId)]))
+      .pipe(taggedWith([decisionsKey(workspaceId)]))
   )
 )
 

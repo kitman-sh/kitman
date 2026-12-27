@@ -5,6 +5,9 @@ import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Stream from 'effect/Stream'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
+// oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- each test's own, as its Runner's would be
+import { makeCheckEnvironments } from './check-environments'
+import { runCommand } from './command'
 import {
   Engine,
   EnvironmentFileMissing,
@@ -12,7 +15,7 @@ import {
   EnvironmentImage,
   type EngineValue
 } from './environment/engine'
-import { engineFiles, type EngineFiles } from './environment/engine-files'
+import { engineFiles } from './environment/engine-files'
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- a test double, built once for each test
 import { type InMemoryCommand, makeInMemoryEngine } from './environment/in-memory-engine.test-support'
 import { type EnvironmentSandbox, verificationExecutor, type VerificationSandbox } from './verification-executor'
@@ -22,7 +25,10 @@ export const kitmanTestImage = EnvironmentImage.make(`registry.test/environment@
 export const inVm = (
   engine: EngineValue,
   otherwise?: VerificationSandbox,
-  files: EngineFiles = engineFiles('/nowhere', 'runner-1')
+  {
+    files = engineFiles('/nowhere', 'runner-1'),
+    environments = makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' })
+  }: Partial<Pick<EnvironmentSandbox, 'files' | 'environments'>> = {}
 ): EnvironmentSandbox => ({
   backend: 'vm',
   apiUrl: 'https://kitman.test',
@@ -31,6 +37,7 @@ export const inVm = (
   files,
   runnerId: 'runner-1',
   image: kitmanTestImage,
+  environments,
   otherwise
 })
 
@@ -57,7 +64,7 @@ export type StandInImage = {
 }
 
 const imagePrograms =
-  'awk cat chmod cp cut dirname env find git grep ln ls mkdir mv printf rm rmdir sed setsid sh sleep sort tar tr wc'.split(
+  'awk cat chmod cp cut dirname env find git grep ln ls mkdir mv printf rm rmdir sed setsid sh sleep sort tar tr true wc'.split(
     ' '
   )
 
@@ -100,6 +107,9 @@ export const engineRunningHere = (
     const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-here-' })
     const removed: string[] = []
 
+    // A check may have closed a directory of its own.
+    yield* Effect.addFinalizer(() => Effect.ignore(runCommand('chmod', ['-R', 'u+rwX', directory])))
+
     yield* fs.makeDirectory(`${directory}/bin`)
     yield* fs.writeFileString(
       `${directory}/bin/mise`,
@@ -136,7 +146,7 @@ case "$1 $2" in
     echo "$2" | tee -a container ;;
   'rm --force') shift 3; drop container "$@" ;;
   'port '*) echo "127.0.0.1:$((40000 + $(grep -c '^run ' calls)))" ;;
-  'inspect '*) last "$@" ;;
+  'inspect '*) held container | grep -xF -- "$(last "$@")" ;;
 esac
 `
     )
@@ -217,7 +227,8 @@ esac
 
           yield* Stream.runForEach(Stream.decodeText(handle.all), command.print)
 
-          return { exitCode: Number(yield* handle.exitCode) }
+          // A signal ended one with no exit code.
+          return { exitCode: Number(yield* Effect.orElseSucceed(handle.exitCode, () => 143)) }
         }).pipe(Effect.scoped, Effect.orDie)
     })
 
@@ -259,6 +270,8 @@ esac
       ),
       /** Has Docker print `output` and fail whenever it pulls an image. */
       refusePulls: (output: string) => fs.writeFileString(`${directory}/docker/refuses`, output),
+      /** Ends every container without Docker being asked to. */
+      forgetContainers: fs.remove(`${directory}/docker/container`),
       /** What `mise install` was run for. */
       installed: fs.readFileString(`${directory}/installed`).pipe(Effect.orElseSucceed(() => ''))
     }

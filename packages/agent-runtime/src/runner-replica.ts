@@ -91,6 +91,11 @@ export type WorkExecutor = {
   >
   /** Takes what the Work Unit's last run spent, for a run cut off before it returned. */
   readonly spent?: (workUnitId: string) => Effect.Effect<HarnessSpend | undefined>
+  /**
+   * Told, before the Work Unit's execution is interrupted, that its Runner stops or lost its lease: another attempt may
+   * carry on with what the execution left running.
+   */
+  readonly leave?: (workUnitId: string) => Effect.Effect<void>
   /** Stops every process the Work Unit started; runs once its slot is done with it, however it ended. */
   readonly reap?: (work: WorkUnit) => Effect.Effect<void>
   /**
@@ -455,6 +460,8 @@ export function runReplica(
       const lease = leaseInput(work)
       const held = runsDeployCommand(work) ? deployLease(work, claimAskedAt) : undefined
 
+      const leave = executor.leave?.(work.id) ?? Effect.void
+
       // A renewal that goes through after one failed to reach the API is a reconnection.
       let renewalFailed = false
       let renewedAfterFailure = Deferred.makeUnsafe<void>()
@@ -519,6 +526,7 @@ export function runReplica(
       const workHeartbeat = firstRenewalDue.pipe(
         Effect.andThen(renew),
         Effect.flatMap(first => (first?.settled === true ? Effect.void : renewals)),
+        Effect.tapError(error => (error instanceof RunnerReplicaCancellation ? Effect.void : leave)),
         Effect.as({ status: 'settled' as const })
       )
 
@@ -566,7 +574,7 @@ export function runReplica(
               Effect.flatMap(stop =>
                 stop === 'canceled'
                   ? Effect.fail(new RunnerReplicaCancellation())
-                  : Effect.succeed({ status: 'settled' as const })
+                  : Effect.as(leave, { status: 'settled' as const })
               ),
               Effect.ensuring(signals.forget(work.id))
             )
@@ -625,7 +633,7 @@ export function runReplica(
                 )
               ).pipe(
                 // A stopping Runner waits for its work to stop.
-                Effect.onInterrupt(() => Fiber.interrupt(execution)),
+                Effect.onInterrupt(() => Effect.andThen(leave, Fiber.interrupt(execution))),
                 Effect.ensuring(endWork(execution))
               )
           )

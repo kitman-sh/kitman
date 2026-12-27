@@ -7,7 +7,8 @@ import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import { agentStepExecutor } from './agent-step-executor'
 import { engineRunningHere } from './check-engine.test-support'
-import { CheckEnvironmentLost, removeLeftCheckEnvironments } from './check-environment'
+import { CheckEnvironmentLost } from './check-environment'
+import { makeCheckEnvironments } from './check-environments'
 import { checkedOrigin, checkedWork, declaringCommands, syncWork } from './checked-origin.test-support'
 import {
   type EngineValue,
@@ -28,23 +29,30 @@ const inVm = (engine: EngineValue): EnvironmentSandbox => ({
   files: engineFiles('/nowhere', 'runner-1'),
   runnerId: 'runner-1',
   image,
+  environments: makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' }),
   otherwise: undefined
 })
 
-/** `engine`, noting what each Environment it makes is for. */
+const privateHost = { host: '10.0.0.4:5432', private: true } as const
+
+/** `engine`, noting what each Environment it makes is for, and the private hosts it may reach. */
 const noting = (engine: EngineValue) => {
   const kinds: EnvironmentKind[] = []
+  const privateHosts: (readonly string[] | undefined)[] = []
 
   const noted: EngineValue = {
     ...engine,
     create: spec =>
       Effect.andThen(
-        Effect.sync(() => kinds.push(spec.work.kind)),
+        Effect.sync(() => {
+          kinds.push(spec.work.kind)
+          privateHosts.push(spec.network?.privateHosts)
+        }),
         engine.create(spec)
       )
   }
 
-  return { engine: noted, kinds }
+  return { engine: noted, kinds, privateHosts }
 }
 
 const verifying = Effect.fnUntraced(function* (engine: EngineValue | undefined, work: VerificationWorkUnit) {
@@ -81,7 +89,10 @@ const addingFile = (path: string) =>
 // The scripts are written for the GNU tools of an Environment, and read Linux's /proc.
 describe.skipIf(process.platform !== 'linux')('a command Step in an Environment', () => {
   const commanding = Effect.fnUntraced(function* (command: string, branch: string | undefined = 'changed') {
-    const repository = yield* checkedOrigin({ main: declaringCommands({ change: command }), feature: {} })
+    const repository = yield* checkedOrigin({
+      main: declaringCommands({ change: command }, [privateHost]),
+      feature: {}
+    })
 
     return {
       repository,
@@ -95,7 +106,7 @@ describe.skipIf(process.platform !== 'linux')('a command Step in an Environment'
   it.live('runs in one of its own at its revision, and has what it changed pushed', () =>
     Effect.gen(function* () {
       const here = yield* engineRunningHere()
-      const { engine, kinds } = noting(here.engine)
+      const { engine, kinds, privateHosts } = noting(here.engine)
       const { repository, work } = yield* commanding(`${changesFiles}; git rev-parse HEAD; ${where}`)
       const outcome = yield* verifying(engine, work)
 
@@ -110,6 +121,7 @@ describe.skipIf(process.platform !== 'linux')('a command Step in an Environment'
       expect(yield* repository.changed('changed')).toEqual(threeChanged)
       expect(yield* repository.git('rev-parse', 'changed^')).toBe(repository.feature)
       expect(kinds).toEqual(['command'])
+      expect(privateHosts).toEqual([[privateHost.host]])
       expect(yield* here.engine.list({})).toEqual([])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
@@ -412,11 +424,11 @@ describe.skipIf(process.platform !== 'linux')("a base sync's after-merge in an E
     const fs = yield* FileSystem.FileSystem
     const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-syncing-' })
     const here = yield* engineRunningHere()
-    const { engine, kinds } = noting(changed(here.engine))
+    const { engine, kinds, privateHosts } = noting(changed(here.engine))
     const notes: string[] = []
 
     const repository = yield* checkedOrigin({
-      main: { ...declaringCommands({ setup, 'after-merge': afterMerge }), '.gitignore': '*.log\n' },
+      main: { ...declaringCommands({ setup, 'after-merge': afterMerge }, [privateHost]), '.gitignore': '*.log\n' },
       feature: {}
     })
 
@@ -431,14 +443,14 @@ describe.skipIf(process.platform !== 'linux')("a base sync's after-merge in an E
       runAfterMerge: afterMergeRunner(inVm(engine))
     })(syncWork(repository)).pipe(Effect.provide(Compression.layer))
 
-    return { repository, synced, here, kinds, notes }
+    return { repository, synced, here, kinds, notes, privateHosts }
   })
 
   const asItIs = (engine: EngineValue) => engine
 
   it.live('pushes what the command changed after the merge, without what setup left', () =>
     Effect.gen(function* () {
-      const { repository, synced, here, kinds, notes } = yield* syncing(
+      const { repository, synced, here, kinds, notes, privateHosts } = yield* syncing(
         `grep -q built built.log && grep -q left left.txt && test "$(cat secret.txt)" = "of another Run" || exit 9
 echo more >>left.txt; ${changesFiles}; true`,
         asItIs
@@ -449,6 +461,7 @@ echo more >>left.txt; ${changesFiles}; true`,
       expect(yield* repository.changed('synced')).toEqual(threeChanged)
       expect(yield* repository.git('rev-parse', 'synced^^2')).toBe(repository.other)
       expect(kinds).toEqual(['after_merge'])
+      expect(privateHosts).toEqual([[privateHost.host]])
       expect(yield* here.engine.list({})).toEqual([])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
@@ -507,7 +520,7 @@ it.live('a Runner that starts deletes every kind of Environment it left of its o
   Effect.gen(function* () {
     const { engine } = yield* engineRunningHere()
 
-    const made = (runnerId: string, kind: 'check' | 'measure' | 'command' | 'after_merge' | 'agent') =>
+    const made = (runnerId: string, kind: EnvironmentKind) =>
       engine.create({
         runnerId,
         work: { kind, runId: 'run-1', workUnitId: 'unit-1', repoBindingId: 'repo-1' },
@@ -516,9 +529,11 @@ it.live('a Runner that starts deletes every kind of Environment it left of its o
         memory: GiB.make(1)
       })
 
-    yield* Effect.forEach(['check', 'measure', 'command', 'after_merge'] as const, kind => made('runner-1', kind))
+    yield* Effect.forEach(['check', 'measure', 'command', 'after_merge', 'preparation'] as const, kind =>
+      made('runner-1', kind)
+    )
     const others = [yield* made('runner-1', 'agent'), yield* made('runner-2', 'command')]
-    yield* removeLeftCheckEnvironments(engine, 'runner-1')
+    yield* makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' }).sweep(() => Effect.succeed([]))
 
     expect((yield* engine.list({})).map(({ id }) => id).toSorted()).toEqual(others.map(({ id }) => id).toSorted())
   }).pipe(Effect.scoped, Effect.provide(BunServices.layer))

@@ -2,7 +2,7 @@ import { Atom } from '@effect/atom-vue'
 import type { KitmanEffectClient, TeamTask } from '@kitman-sh/sdk/effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
 import { innerFamily } from './inner-family'
-import { kitmanRuntime, withApi } from './kitman-atoms'
+import { kitmanRuntime, taggedWith, withApi } from './kitman-atoms'
 import { taskKeys } from './task-atoms'
 import type { TriageAction, TriageUndo } from './triage-view'
 
@@ -15,11 +15,7 @@ export const triageAtom = Atom.family((workspaceId: string) =>
           withApi(api => api.listTriage(workspaceId, { ...(teamId === '' ? undefined : { teamId }), includeSnoozed }))
         )
         .pipe(
-          Atom.withReactivity([
-            taskKeys.triage(workspaceId),
-            taskKeys.anyTask(workspaceId),
-            taskKeys.workspace(workspaceId)
-          ])
+          taggedWith([taskKeys.triage(workspaceId), taskKeys.anyTask(workspaceId), taskKeys.workspace(workspaceId)])
         )
     )
   )

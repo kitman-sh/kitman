@@ -37,16 +37,18 @@ const run = (id: string): RunListItem => ({
   steps: []
 })
 
-/** The list, whose API has `newest` on its first page and one older Run on its second. */
-const mountRuns = async (newest: () => readonly RunListItem[]) => {
+/** The list, whose API has `newest` on its first page, which it sends once `ready`, and one older Run on its second. */
+const mountRuns = async (newest: () => readonly RunListItem[], ready = async () => {}) => {
   const api = async (input: RequestInfo | URL) => {
     const url = new URL(input instanceof Request ? input.url : String(input))
 
     if (!url.pathname.endsWith('/runs')) return Response.json({ items: [] })
 
-    return Response.json(
-      url.searchParams.has('cursor') ? { items: [run('oldest')] } : { items: newest(), next: 'older' }
-    )
+    if (url.searchParams.has('cursor')) return Response.json({ items: [run('oldest')] })
+    const items = newest()
+    await ready()
+
+    return Response.json({ items, next: 'older' })
   }
 
   const registry = AtomRegistry.make({
@@ -87,5 +89,18 @@ describe('the list of Runs', () => {
     live.refresh()
 
     await vi.waitFor(() => expect(listed(wrapper)).toEqual(['second', 'first', 'oldest']))
+  })
+
+  test('shows a Run that started while changes keep coming faster than the list is read', async () => {
+    const answerSlowly = () => new Promise<void>(resolve => setTimeout(resolve, 50))
+    let newest = [run('first')]
+    const wrapper = await mountRuns(() => newest, answerSlowly)
+
+    await vi.waitFor(() => expect(listed(wrapper)).toEqual(['first']))
+
+    const changes = setInterval(() => live.refresh(), 10)
+    newest = [run('second'), run('first')]
+
+    await vi.waitFor(() => expect(listed(wrapper)).toEqual(['second', 'first'])).finally(() => clearInterval(changes))
   })
 })

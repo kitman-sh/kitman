@@ -7,7 +7,8 @@ import {
   type Run,
   type RunClosure,
   type RunCloseInput,
-  type RunWaiting
+  type RunWaiting,
+  type WorkUnitHold
 } from '@kitman/core'
 import { storableText } from '@kitman/core/json'
 import { awaitsRetry, JournalChildFailed, journalFailure } from '@kitman/core/run-journal'
@@ -72,6 +73,7 @@ import {
   heldByClaim,
   lapsedLease,
   claimOrderBy,
+  claimOverdueSince,
   type TeamReach,
   unsettledStatuses
 } from './shared'
@@ -177,6 +179,11 @@ export interface LifecycleStore {
     }[],
     Error
   >
+  /** Who holds each of these Work Units, as Runner `runnerId` sees it. */
+  readonly workUnitHolds: (
+    runnerId: string,
+    workUnitIds: readonly string[]
+  ) => Effect.Effect<readonly WorkUnitHold[], Error>
   readonly waiting: (runId: string) => Effect.Effect<readonly RunWaiting[], Error>
   /**
    * What each of these Runs waits on, read in one pass however many Runs; a Run waiting on nothing has no entry. Names
@@ -461,7 +468,7 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
                         .select()
                         .from(workUnits)
                         .where(offeredWhere(tx))
-                        .orderBy(...claimOrderBy(now, turn))
+                        .orderBy(...claimOrderBy(now, turn, claimOverdueSince(now, input)))
                         .for('update', { skipLocked: true })
                         .limit(1),
                       ([unit]) => unit
@@ -661,7 +668,38 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
                     : []
                 )
               )
-            )
+            ),
+    workUnitHolds: (runnerId, workUnitIds) =>
+      workUnitIds.length === 0
+        ? Effect.succeed([])
+        : Effect.gen(function* () {
+            const units = yield* db
+              .select({
+                id: workUnits.id,
+                status: workUnits.status,
+                leaseId: workUnits.leaseId,
+                leaseOwnerId: workUnits.leaseOwnerId,
+                leaseExpiresAt: workUnits.leaseExpiresAt,
+                updatedAt: workUnits.updatedAt
+              })
+              .from(workUnits)
+              .where(inArray(workUnits.id, [...workUnitIds]))
+
+            const now = (yield* currentDate).getTime()
+
+            return units.map((unit): WorkUnitHold => {
+              const held = { workUnitId: unit.id }
+
+              if (unit.status === 'completed' || unit.status === 'failed' || unit.status === 'canceled')
+                return { ...held, state: 'settled' }
+              const leaseEnd = unit.leaseId === null ? null : unit.leaseExpiresAt
+
+              if (leaseEnd !== null && leaseEnd.getTime() > now)
+                return { ...held, state: unit.leaseOwnerId === runnerId ? 'held' : 'held_elsewhere' }
+
+              return { ...held, state: 'unclaimed', unclaimedMillis: now - (leaseEnd ?? unit.updatedAt).getTime() }
+            })
+          })
   }
 }
 

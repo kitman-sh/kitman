@@ -379,7 +379,8 @@ const entityEventCollections: EntityEventCollectionIndex = {
 function applyCanonicalEntityEvent(state: LiveProjectionState, event: LiveEvent): LiveProjectionState {
   const collection = entityEventCollections[event.type]
 
-  if (collection === undefined) throw new Error(`Unsupported validated live event: ${event.type}`)
+  // Nothing here shows it. Refusing it would end the subscription, and with it everything that comes after.
+  if (collection === undefined) return state
 
   const detailIds: EntityEventCollectionIndex = {
     [LiveEventTypes.TaskThreadEntryCreated]: 'entryId',

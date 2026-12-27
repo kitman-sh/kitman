@@ -11,7 +11,15 @@ import type * as Scope from 'effect/Scope'
 import * as Semaphore from 'effect/Semaphore'
 import type { ChildProcessSpawner } from 'effect/process'
 import { needsDocker } from './docker-command'
-import { CheckEnvironmentLost, environmentRoot, type EnvironmentShell, lost, partBytes } from './environment-shell'
+import type { CheckEnvironments } from './check-environments'
+import {
+  CheckEnvironmentLost,
+  endedBy,
+  environmentRoot,
+  type EnvironmentShell,
+  lost,
+  partBytes
+} from './environment-shell'
 import {
   EngineRefused,
   type EngineValue,
@@ -37,6 +45,10 @@ export type ProjectImage =
         FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner | Scope.Scope
       >
     }
+
+/** Names what a project's image is made of, before any build: a Dockerfile may copy any file of its tree. */
+export const projectImageName = (project: ProjectImage) =>
+  'image' in project ? project.image : `${project.dockerfile}@${project.tree}`
 
 /** The project's own image cannot be used as the base branch states it, and will not be until that changes. */
 export class ProjectImageRefused extends Data.TaggedError('ProjectImageRefused')<{ readonly reason: string }> {
@@ -78,7 +90,7 @@ export const imageFailure = (project: ProjectImage | undefined) =>
   Effect.mapError((error: { readonly message: string }) => {
     const reason = project !== undefined && error instanceof EngineRefused ? problemReason(project, error) : undefined
 
-    return reason === undefined ? new CheckEnvironmentLost({ reason: error.message }) : refuse(reason)
+    return reason === undefined ? endedBy(error) : refuse(reason)
   })
 
 /** What Kitman's own scripts run in an Environment, with the package that has each. */
@@ -231,6 +243,7 @@ const building = new Map<string, Semaphore.Semaphore>()
 
 export type ProjectImageSpec = {
   readonly engine: EngineValue
+  readonly environments: CheckEnvironments
   readonly shell: EnvironmentShell
   readonly files: EngineFiles
   readonly project: ProjectImage
@@ -253,7 +266,7 @@ export type ProjectImageSpec = {
  */
 export const projectImage = (spec: ProjectImageSpec) =>
   Effect.gen(function* () {
-    const { engine, shell, project, work } = spec
+    const { engine, environments, shell, project, work } = spec
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
     const kept = path.join(spec.files.images, 'projects')
@@ -311,22 +324,15 @@ export const projectImage = (spec: ProjectImageSpec) =>
       Effect.gen(function* () {
         const { id: workUnitId, ...rest } = work
 
-        const { id } = yield* Effect.acquireRelease(
+        const id = yield* environments.using(
+          { workUnitId, kind: 'preparation' },
           lost(
             engine.create({
               ...(yield* spec.builder),
               work: { kind: 'preparation', workUnitId, ...rest },
               network: spec.network
             })
-          ),
-          environment =>
-            engine
-              .remove(environment.id)
-              .pipe(
-                Effect.catch(({ message }) =>
-                  Effect.logWarning('check_environment_not_removed', { environment: environment.id, reason: message })
-                )
-              )
+          ).pipe(Effect.map(environment => environment.id))
         )
 
         yield* lost(engine.start(id))
@@ -334,7 +340,7 @@ export const projectImage = (spec: ProjectImageSpec) =>
         yield* shell.bringDirectory(id, yield* from.files, 'context', ['--exclude=./.git'])
 
         const built = yield* shell
-          .observed(id, { command: ['sh', '-c', buildImage, 'sh', environmentRoot, from.dockerfile] })
+          .executed(id, { command: ['sh', '-c', buildImage, 'sh', environmentRoot, from.dockerfile] })
           .pipe(
             shell.unlessEgressStopped,
             Effect.timeoutOrElse({
