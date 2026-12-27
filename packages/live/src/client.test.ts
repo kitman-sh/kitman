@@ -52,6 +52,8 @@ function createSink(delivered: LiveEvent[]): LiveEventSink {
   }
 }
 
+const after = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
+
 function createWebSession(
   input: Pick<KitmanLiveWebSession, 'subscribeWeb'> & Partial<Omit<KitmanLiveWebSession, 'subscribeWeb'>>
 ): KitmanLiveWebSession {
@@ -1359,6 +1361,186 @@ describe('createKitmanLiveClient', () => {
       expect(client.state).toBe('degraded')
       expect(recovery).toEqual(['heartbeat'])
       vi.useRealTimers()
+    })
+  )
+
+  it.effect('reads the scope again before it acknowledges past an event the API or this client does not know', () =>
+    Effect.gen(function* () {
+      const happened: string[] = []
+
+      const root = createWebRoot({
+        authenticate: async () => ({
+          subscribeWeb: async () => ({
+            subscriptionId: 'sub',
+            frames: [
+              { kind: 'replay_complete', subscriptionId: 'sub', sequence: 1, scannedThrough: 'cursor-1' },
+              {
+                kind: 'live_watermark',
+                subscriptionId: 'sub',
+                sequence: 2,
+                scannedThrough: 'cursor-2',
+                readAgain: true
+              },
+              { kind: 'live_watermark', subscriptionId: 'sub', sequence: 3, scannedThrough: 'cursor-3' },
+              { kind: 'live_event', subscriptionId: 'sub', sequence: 4 },
+              { kind: 'live_watermark', subscriptionId: 'sub', sequence: 5, scannedThrough: 'cursor-4' }
+            ],
+            status: async () => ({ state: 'active' }),
+            dispose: async () => undefined
+          }),
+          ackWeb: async acknowledgement => {
+            happened.push(acknowledgement.cursor)
+
+            return { ...acknowledgement, acknowledged: true, acknowledgedAt: '2026-01-01T00:00:00.000Z' }
+          }
+        })
+      })
+
+      const client = createKitmanLiveClient({ root, auth: { ...auth, clientKind: 'web' } })
+
+      const subscription = yield* Effect.promise(() =>
+        client.subscribe(taskSubscription, {
+          ...createSink([]),
+          reset: async () => void happened.push('read again')
+        })
+      )
+
+      expect(happened).toEqual(['cursor-1', 'read again', 'cursor-2', 'cursor-3', 'read again', 'cursor-4'])
+      yield* Effect.promise(() => subscription.close())
+    })
+  )
+
+  it.effect.each([
+    { during: 'lets go of the old one', opened: 1 },
+    { during: 'connects again', opened: 2 },
+    { during: 'subscribes again', opened: 2 }
+  ])('opens no connection after it was disconnected while it $during', ({ during, opened }) =>
+    Effect.gen(function* () {
+      vi.useFakeTimers()
+      let connections = 0
+      let drop = () => {}
+
+      const disconnectDuring = (step: string) => {
+        if (during === step) void client.disconnect()
+      }
+
+      const root: KitmanLiveWebRoot = {
+        authenticate: async () => {
+          connections += 1
+          const dropped = connections > 1
+
+          if (dropped) disconnectDuring('connects again')
+
+          return {
+            ...createWebSession({
+              subscribeWeb: async () => {
+                if (dropped) disconnectDuring('subscribes again')
+
+                if (dropped) throw new Error('Live connection closed')
+
+                return {
+                  subscriptionId: 'sub',
+                  frames: [{ kind: 'replay_complete', subscriptionId: 'sub', sequence: 1, scannedThrough: 'cursor-1' }],
+                  status: async () => ({ state: 'active' }),
+                  dispose: () => {
+                    disconnectDuring('lets go of the old one')
+
+                    return after(1_000)
+                  }
+                }
+              },
+              clearPresence: () => after(5_000)
+            }),
+            onBroken: listener => (drop = () => listener(new Error('Live connection dropped')))
+          }
+        }
+      }
+
+      const client = createKitmanLiveClient({ root, auth: { ...auth, clientKind: 'web' } })
+
+      yield* Effect.promise(() => client.subscribe(taskSubscription, createSink([])))
+      drop()
+      yield* Effect.promise(() => vi.advanceTimersByTimeAsync(60_000))
+      vi.useRealTimers()
+
+      expect(client.state).toBe('disconnected')
+      expect(connections).toBe(opened)
+    })
+  )
+
+  it.effect('opens no connection when the one it has drops while it is disconnected', () =>
+    Effect.gen(function* () {
+      vi.useFakeTimers()
+      let connections = 0
+      let drop = () => {}
+
+      const root: KitmanLiveWebRoot = {
+        authenticate: async () => {
+          connections += 1
+
+          return {
+            ...createWebSession({
+              subscribeWeb: () => Promise.reject(new Error('Not used here')),
+              clearPresence: () => after(5_000)
+            }),
+            onBroken: listener => (drop = () => listener(new Error('Live connection dropped')))
+          }
+        }
+      }
+
+      const client = createKitmanLiveClient({ root, auth: { ...auth, clientKind: 'web' } })
+
+      yield* Effect.promise(() => client.connect())
+      void client.disconnect()
+      drop()
+      yield* Effect.promise(() => vi.advanceTimersByTimeAsync(60_000))
+      vi.useRealTimers()
+
+      expect(client.state).toBe('disconnected')
+      expect(connections).toBe(1)
+    })
+  )
+
+  it.effect('leaves no subscription behind when one is closed while it subscribes again', () =>
+    Effect.gen(function* () {
+      vi.useFakeTimers()
+      const disposed: string[] = []
+      let subscriptions = 0
+      let asked = 0
+
+      const root = createWebRoot({
+        authenticate: async () => ({
+          subscribeWeb: async () => {
+            const subscriptionId = `sub-${++subscriptions}`
+
+            if (subscriptions > 1) await after(1_000)
+
+            return {
+              subscriptionId,
+              frames: [{ kind: 'replay_complete', subscriptionId, sequence: 1, scannedThrough: 'cursor-1' }],
+              status: async () => {
+                asked += 1
+
+                return { state: 'active' }
+              },
+              dispose: async () => void disposed.push(subscriptionId)
+            }
+          }
+        })
+      })
+
+      const client = createKitmanLiveClient({ root, auth: { ...auth, clientKind: 'web' } })
+      const subscription = yield* Effect.promise(() => client.subscribe(taskSubscription, createSink([])))
+      const reconnected = client.reconnect()
+
+      yield* Effect.promise(() => vi.advanceTimersByTimeAsync(500))
+      yield* Effect.promise(() => subscription.close())
+      yield* Effect.promise(() => vi.advanceTimersByTimeAsync(60_000))
+      yield* Effect.promise(() => reconnected)
+      vi.useRealTimers()
+
+      expect(disposed).toEqual(['sub-1', 'sub-2'])
+      expect(asked).toBe(0)
     })
   )
 })

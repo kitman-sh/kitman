@@ -3,6 +3,7 @@ import type { LoopDetail, ProgramLoop, RunList, RunListItem } from '@kitman/core
 import { whenClauseName } from '@kitman/core/browser'
 import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
+import { innerFamily } from './inner-family'
 import { kitmanRuntime, withApi } from './kitman-atoms'
 import { runListOptions } from './run-list'
 import { elapsed, readableLoopTitle } from './run-page'
@@ -206,8 +207,8 @@ export const offerItems = (
 
 /** A Loop's Runs for its page: up to 100 from the last week, its newest 10, and the newest of its last 10 succeeded ones whose every Step succeeded. */
 export const loopRunsAtom = Atom.family((workspaceId: string) =>
-  Atom.family((teamId: string) =>
-    Atom.family((loop: string) =>
+  innerFamily((teamId: string) =>
+    innerFamily((loop: string) =>
       kitmanRuntime.atom(
         withApi(api => {
           const scope = runListOptions({ filter: 'all', team: teamId, loop })

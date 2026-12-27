@@ -110,6 +110,7 @@ import {
   requireGranted,
   anyRow,
   claimOrderBy,
+  claimOverdueSince,
   reachesEveryTeam,
   reachedWorkUnit,
   requestedBy,
@@ -249,6 +250,8 @@ export interface VerificationsStore {
     readonly resolveOnly?: boolean
     /** Offered only a deploy to a target that names the Runner, however many leases its replica holds. */
     readonly deployOnly?: boolean
+    /** Offered no verify Step, measure or command but `deploy`. */
+    readonly withoutChecks?: boolean
     /** Takes back only a lease this claim already holds, never offered work. */
     readonly heldOnly?: boolean
     /** The turn the claim's order was read on: it fails with `ClaimTurnPassed` once the replica is on another. */
@@ -471,6 +474,16 @@ export const readsBaseProfile = or(
 
 const isDeployCommand = sql`${runVerifications.commandJson}->>'run' = ${deployCommandName}`
 
+/** The verifications that never run in an Environment. */
+const needsNoEnvironment = or(
+  isDeployCommand,
+  isNotNull(runVerifications.deployJson),
+  isNotNull(runVerifications.resolveJson),
+  isNotNull(runVerifications.versionsJson),
+  isNotNull(runVerifications.compareJson),
+  isNotNull(runVerifications.trainJson)
+)
+
 const deployLost = (now: Date) => lte(workUnits.leaseExpiresAt, deployLostBefore(now))
 
 const isDeployCommandJson = (verification: Pick<Verification, 'commandJson'>) =>
@@ -488,6 +501,7 @@ export const offeredVerification = (
     readonly resolves?: boolean | undefined
     readonly resolveOnly?: boolean | undefined
     readonly deployOnly?: boolean | undefined
+    readonly withoutChecks?: boolean | undefined
     readonly deploys?: boolean | undefined
     readonly readsVersions?: boolean | undefined
     readonly compares?: boolean | undefined
@@ -603,6 +617,14 @@ export const offeredVerification = (
     or(isNull(workUnits.leaseExpiresAt), lte(workUnits.leaseExpiresAt, now)),
     or(isNull(workUnits.leaseExpiresAt), deployLost(now), notExists(deployCommandWhere())),
     input.resolveOnly === true ? resolvesRevisions(workUnits.id) : undefined,
+    input.withoutChecks === true
+      ? exists(
+          q
+            .select({ id: runVerifications.id })
+            .from(runVerifications)
+            .where(and(eq(runVerifications.id, workUnits.id), needsNoEnvironment))
+        )
+      : undefined,
     supported,
     // A Runner from before isolation would run it beside other work, and its failure would be charged to the code.
     input.isolates === true ? undefined : ne(workUnits.resourceClass, 'exclusive'),
@@ -934,7 +956,7 @@ export const verificationsStore = ({
 
                     const [unit] = yield* leased()
                       .where(offeredWhere(tx))
-                      .orderBy(...claimOrderBy(now, turn))
+                      .orderBy(...claimOrderBy(now, turn, claimOverdueSince(now, input)))
                       .for('update', { skipLocked: true })
                       .limit(1)
 

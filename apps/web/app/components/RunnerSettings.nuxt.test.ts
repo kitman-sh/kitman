@@ -108,6 +108,12 @@ describe('Runner settings form', () => {
     expect(sent.map(body => JSON.parse(String(body)))).toEqual([{ ioConcurrency: 40 }])
   })
 
+  test("says that the images of a pipeline check's Docker do nothing in a VM", async () => {
+    const { wrapper } = await mountSettings()
+
+    expect(wrapper.text().match(/image a pipeline check[^.]*\. Does nothing for checks in a VM\./gu)).toHaveLength(2)
+  })
+
   test('sets Priority to background, sending only that', async () => {
     const { wrapper, sent } = await mountSettings()
 

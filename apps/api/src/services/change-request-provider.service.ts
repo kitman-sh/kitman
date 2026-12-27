@@ -21,6 +21,7 @@ import {
   type ChangeRequestProviderWebhookReceipt,
   type ChangeRequestStatus,
   type LiveEvent,
+  type LiveEventPayload,
   type ProviderChangeRequestWebhookEvent,
   type TriggerIngress,
   type ActorType,
@@ -1118,33 +1119,14 @@ function eventTypeFor(event: ProviderChangeRequestWebhookEvent) {
   }
 }
 
-function eventData(changeRequest: ChangeRequestRow, input: CompleteChangeRequestWebhook) {
-  return {
-    changeRequestId: changeRequest.id,
-    provider: input.provider,
-    host: input.host,
-    owner: input.owner,
-    repositoryName: input.repositoryName,
-    externalId: input.externalId,
-    status: input.status,
-    draft: input.draft,
-    ...(input.providerMetadata.headCommitSha === undefined
-      ? undefined
-      : { headCommitSha: input.providerMetadata.headCommitSha }),
-    ...(input.providerMetadata.baseCommitSha === undefined
-      ? undefined
-      : { baseCommitSha: input.providerMetadata.baseCommitSha }),
-    ...(input.providerMetadata.mergeState === undefined
-      ? undefined
-      : { mergeState: input.providerMetadata.mergeState }),
-    ...(input.providerMetadata.checkState === undefined
-      ? undefined
-      : { checkState: input.providerMetadata.checkState }),
-    ...(input.providerMetadata.reviewState === undefined
-      ? undefined
-      : { reviewState: input.providerMetadata.reviewState })
-  }
-}
+const liveEventData = (changeRequest: ChangeRequestRow) =>
+  ({
+    kind: 'change_request',
+    operation: 'updated',
+    workspaceId: changeRequest.workspaceId,
+    ...(changeRequest.teamId === null ? undefined : { teamId: changeRequest.teamId }),
+    changeRequestId: changeRequest.id
+  }) satisfies LiveEventPayload
 
 function providerLiveEventId(
   changeRequest: ChangeRequestRow,
@@ -1178,7 +1160,7 @@ function providerLiveEvents(
     workspaceid: changeRequest.workspaceId,
     ...(changeRequest.teamId === null ? undefined : { teamid: changeRequest.teamId }),
     ...(taskId === undefined ? undefined : { taskid: taskId }),
-    data: eventData(changeRequest, input)
+    data: liveEventData(changeRequest)
   })
 
   const [first, ...rest] = taskIds
@@ -1493,7 +1475,7 @@ const forgeReviewLiveEvent = (
   datacontenttype: 'application/json',
   workspaceid: changeRequest.workspaceId,
   ...(changeRequest.teamId === null ? undefined : { teamid: changeRequest.teamId }),
-  data: { changeRequestId: changeRequest.id }
+  data: liveEventData(changeRequest)
 })
 
 /** `ingress` restated as one of the watch Events it implies, deduplicated apart from it and from each other. */

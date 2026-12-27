@@ -1,14 +1,15 @@
 import { Atom } from '@effect/atom-vue'
 import type { KitmanEffectClient, TeamTask } from '@kitman-sh/sdk/effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
+import { innerFamily } from './inner-family'
 import { kitmanRuntime, withApi } from './kitman-atoms'
 import { taskKeys } from './task-atoms'
 import type { TriageAction, TriageUndo } from './triage-view'
 
 /** One Team's Triage, or every Team of mine when `teamId` is empty; snoozed Tasks only when asked for. */
 export const triageAtom = Atom.family((workspaceId: string) =>
-  Atom.family((teamId: string) =>
-    Atom.family((includeSnoozed: boolean) =>
+  innerFamily((teamId: string) =>
+    innerFamily((includeSnoozed: boolean) =>
       kitmanRuntime
         .atom(
           withApi(api => api.listTriage(workspaceId, { ...(teamId === '' ? undefined : { teamId }), includeSnoozed }))

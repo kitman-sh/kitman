@@ -14,6 +14,7 @@
     "gives every command the variables of its Environment, under its own, and lists its mounts",
     "gives the signal that killed a command inside",
     "keeps a command running through a restart of the Engine, and loses none of its output",
+    "lists the commands with a note, in order, with how each ended, through a restart of the Engine",
     "lists only the Environments with the labels it is given, and none once they are removed",
     "gives an Environment to another Work Unit, with all of its labels",
     "reads back the bytes it writes, and names a file that is missing",
@@ -24,6 +25,9 @@
     "boots Kitman's own image, built here, with Docker, Git LFS and mise ready for a normal user",
     "brings a checkout into an Environment as its `.git` and a checkout inside, whole and with a clean `git status`",
     "reaches a listed name through Egress from Kitman's own image and its containers, and no other",
+    "finishes a 200 MB download through Egress while the Runner's service restarts",
+    "refuses every connection while Egress is stopped, and allows the next once it runs again",
+    "refuses UDP and a direct connection to an address from an Environment",
     "reaches a host behind a test certificate from a step of each Docker build command, once the Dockerfile asks for it",
     "leaves neither certificate nor reference in the layers or history of an image from each Docker build command",
     "measures the memory and processor time a program in an Environment uses",
@@ -57,7 +61,12 @@
     "gives a check in an Environment the tools only version files name and a clean checkout, and nothing of this machine's home directory",
     "runs a Verification's next check after one that removes its files, on dependencies its Bun install left unlinked",
     "leaves no Environment after a Verification that is cancelled, or whose check times out",
+    "ends a Verification's check with its whole output, run once, after its Runner is killed with SIGKILL and starts again",
+    "ends a Verification's check with its whole output, run once, after its Engine restarts",
     "runs a Verification's next check after one that ends the Environment's Docker",
+    "gives a Verification's checks a Postgres from Docker Hub in their Environment, empty again for the baseline, makes nothing in this machine's Docker, and refuses a registry that is not listed",
+    "builds and starts a pipeline check's container in its Environment, leaves none for the baseline's, and makes nothing in this machine's Docker",
+    "ends a check in an Environment that makes no progress, however busy its Postgres is",
     "answers from a VM started from saved state in under 5 s"
   ]
 }

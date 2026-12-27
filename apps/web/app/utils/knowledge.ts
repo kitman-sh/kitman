@@ -4,6 +4,7 @@ import * as Effect from 'effect/Effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { knowledgeTabs, type NavigationQuery } from '~~/shared/types/route-contract'
+import { innerFamily } from './inner-family'
 import { kitmanRuntime, withApi } from './kitman-atoms'
 import { missionsKey } from './missions'
 import { visionsKey } from './visions'
@@ -167,7 +168,7 @@ const pageOf = (list: MemoryPage): MemoryPage => ({
  * it. A change of lead, owner or Vision link changes who reviews, so those refresh it too.
  */
 export const subjectMemoryAtom = Atom.family((workspaceId: string) =>
-  Atom.family((subject: `${MemorySubject}:${string}`) => {
+  innerFamily((subject: `${MemorySubject}:${string}`) => {
     const about = subjectOf(subject)
 
     return kitmanRuntime
@@ -209,7 +210,7 @@ export const olderSubjectMemoryAtom = kitmanRuntime.fn(
 
 /** One Memory the reader may see, such as a proposal they review. */
 export const memoryAtom = Atom.family((workspaceId: string) =>
-  Atom.family((memoryId: string) =>
+  innerFamily((memoryId: string) =>
     kitmanRuntime.atom(withApi(api => api.getMemory(memoryId))).pipe(Atom.withReactivity([memoriesKey(workspaceId)]))
   )
 )
@@ -232,7 +233,7 @@ export const deprecateMemoryAtom = kitmanRuntime.fn((input: OfMemory) =>
 
 /** The Workspace's Decisions and, once one is chosen, the Team's own. */
 export const decisionsAtom = Atom.family((workspaceId: string) =>
-  Atom.family((teamId: string) =>
+  innerFamily((teamId: string) =>
     kitmanRuntime
       .atom(
         withApi(api =>
@@ -251,7 +252,7 @@ export const decisionsAtom = Atom.family((workspaceId: string) =>
 
 /** The Workspace's Proposals of no Team and, once one is chosen, the Team's own, newest first. */
 export const knowledgeProposalsAtom = Atom.family((workspaceId: string) =>
-  Atom.family((teamId: string) =>
+  innerFamily((teamId: string) =>
     kitmanRuntime.atom(
       withApi(api =>
         Effect.all(
@@ -273,7 +274,7 @@ export const knowledgeProposalsAtom = Atom.family((workspaceId: string) =>
 )
 
 export const transcriptSearchAtom = Atom.family((workspaceId: string) =>
-  Atom.family((query: string) =>
+  innerFamily((query: string) =>
     kitmanRuntime.atom(
       query === ''
         ? Effect.succeed<TranscriptSearchResult>({ items: [], total: 0 })
