@@ -499,7 +499,8 @@ A deploy to a Deploy Target that names its Runners holds none of these slots eit
 `deployBesideSlots` capability keeps one claim open per process as capacity slot `deploy-1`, with `deployOnly: true`:
 Kitman offers that claim only a deploy to a target that names the Runner, whoever started the Run and while the Runner
 still serves the repository, and offers such a deploy to no other claim. It runs beside `compute` and `exclusive` work,
-and neither CPU nor memory pressure holds it back; a low disk and an update do. A target, and a Runner across its
+and neither CPU nor memory pressure holds it back; a low disk and an update do. An older Runner that does not report
+`deployUnderMemoryPressure` holds that claim under memory pressure too, and a deploy that waits for it says so. A target, and a Runner across its
 replicas, runs one such deploy at a time. One whose Run was stopped, or whose Runner was lost, holds both until 30 seconds after its
 lease ended, since it may still be running, except against the slot that ran it. An older Runner without the capability is
 offered none, and the Run says so while it waits. The Runner must report `deployFromRelease` too: it runs the script of a

@@ -4527,20 +4527,20 @@ contract('Claiming the oldest Run first', () => {
       })
   )
 
-  it.live('names memory pressure for a waiting check and not for a deploy, which a low disk or an update holds', () =>
+  it.live('names memory pressure for a waiting check, and for a deploy only on a Runner that holds it back then', () =>
     Effect.gen(function* () {
       const space = yield* run(workspace)
 
-      yield* run(
-        reports(space, {
-          deploy: true,
-          deployBesideSlots: true,
-          deployFromRelease: true,
-          deploySecrets: true,
-          command: true,
-          profile: true
-        })
-      )
+      const older = {
+        deploy: true,
+        deployBesideSlots: true,
+        deployFromRelease: true,
+        deploySecrets: true,
+        command: true,
+        profile: true
+      }
+
+      yield* run(reports(space, older))
       yield* run(namesRunners(space, { production: [`${space.id}-runner`] }))
       const check = yield* run(verifying(space, hoursAgo(2), { resourceClass: 'compute' }))
       const deploy = yield* run(deployingTo(space, 'production'))
@@ -4553,6 +4553,11 @@ contract('Claiming the oldest Run first', () => {
       expect((yield* run(queuedOf(check)))[0]?.hostPressure).toContain(
         'its host is under memory pressure (4% RAM free)'
       )
+      expect((yield* run(queuedOf(deploy)))[0]?.hostPressure).toContain(
+        'its host is under memory pressure (4% RAM free)'
+      )
+
+      yield* run(reports(space, { ...older, deployUnderMemoryPressure: true }))
       const [waiting] = yield* run(queuedOf(deploy))
       expect(waiting).toBeDefined()
       expect(waiting).not.toHaveProperty('unrunnable')

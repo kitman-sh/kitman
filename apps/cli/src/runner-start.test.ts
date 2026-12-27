@@ -3683,6 +3683,7 @@ describe('kitman runner start for a Runner with the role deploy', () => {
               deploy: true,
               command: true,
               deployBesideSlots: true,
+              deployUnderMemoryPressure: true,
               deployFromRelease: true,
               deploySecrets: true
             }

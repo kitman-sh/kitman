@@ -454,6 +454,8 @@ export const RunnerCapabilities = Schema.Struct({
   deploy: Schema.optionalKey(Schema.Boolean),
   /** It claims deploys to targets that name it in a slot of their own; a Runner without it is offered none. */
   deployBesideSlots: Schema.optionalKey(Schema.Boolean),
+  /** It keeps claiming such deploys under memory pressure; one without it holds that claim back like its others. */
+  deployUnderMemoryPressure: Schema.optionalKey(Schema.Boolean),
   /**
    * It runs such a deploy from the released tag that supplies its script; a Runner without it is offered none, since it
    * would run the base branch's.

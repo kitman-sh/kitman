@@ -92,7 +92,7 @@ export interface OnlineRunner {
   readonly takesWork: boolean
   /** A claim of it may take compute work: one under host pressure takes none. */
   readonly takesCompute: boolean
-  /** Its claim for deploys to targets that name it is admitted: memory pressure does not hold that one back. */
+  /** It makes the claim for deploys to targets that name it, and that claim is admitted. */
   readonly takesNamedDeploys: boolean
   /** The host pressure it reports, under which it holds work back. */
   readonly hostPressure?: readonly HostPressureReport[]
@@ -225,7 +225,8 @@ export const onlineRunnersOf = (
           takesCompute: runner.takesCompute,
           takesNamedDeploys:
             runner.takesWork ||
-            (runner.drainsUnderMemoryPressure &&
+            (runner.capabilities.deployUnderMemoryPressure === true &&
+              runner.drainsUnderMemoryPressure &&
               !stopsNamedDeploys({ updating: runner.updateDrain !== null, problems: runner.problems })),
           ...(runner.updateDrain === null ? undefined : { updateDrain: runner.updateDrain }),
           ...(runner.problems.some(problem => problem.code === 'disk_low') ? { diskLow: true } : undefined),
@@ -562,8 +563,8 @@ export const pausedForDiskLow = (
 /**
  * The `online` Runners that could run work that needs `need` and hold it back under host pressure: while none that
  * could run it takes it, those under pressure; while every one that takes it is full, those whose compute slots
- * `cpuThrottled` names as lowered under CPU contention. The work waits for the pressure to subside. Neither pressure holds
- * back a deploy to a target that names its Runners.
+ * `cpuThrottled` names as lowered under CPU contention. The work waits for the pressure to subside. A
+ * deploy to a target that names its Runners waits only for memory pressure, on those without `deployUnderMemoryPressure`.
  */
 export const heldBackByHostPressure = (
   online: readonly OnlineRunner[],
@@ -571,15 +572,24 @@ export const heldBackByHostPressure = (
   need: WorkNeed,
   cpuThrottled: ReadonlySet<string> = new Set()
 ) => {
-  if (isNamedDeployNeed(need)) return []
-
   const able = ableRunners(online, work, need)
   const taking = able.filter(runner => takesNeed(runner, need))
+
+  if (isNamedDeployNeed(need)) return taking.length === 0 ? able.flatMap(holdingDeploysForMemory) : []
+
   const pressured = taking.length === 0 ? able : taking.filter(runner => cpuThrottled.has(runner.id))
 
   return pressured.flatMap(runner =>
     runner.hostPressure === undefined ? [] : [{ ...runner, hostPressure: runner.hostPressure }]
   )
+}
+
+const holdingDeploysForMemory = (runner: OnlineRunner) => {
+  const memory = runner.hostPressure?.filter(({ code }) => code === 'memory_pressure') ?? []
+
+  return runner.capabilities.deployUnderMemoryPressure === true || memory.length === 0
+    ? []
+    : [{ ...runner, hostPressure: memory }]
 }
 
 const isNamedDeployNeed = (need: WorkNeed) => need.kind === 'verification' && need.named !== undefined

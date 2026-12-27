@@ -439,7 +439,7 @@ describe('which online Runners hold work back under host pressure', () => {
     } as const
 
     const pressured = {
-      ...personal('ada', { deployBesideSlots: true }),
+      ...personal('ada', { deployBesideSlots: true, deployUnderMemoryPressure: true }),
       hostPressure: memory,
       takesWork: false,
       takesCompute: false
@@ -454,6 +454,29 @@ describe('which online Runners hold work back under host pressure', () => {
     expect(takesNeed(diskLow, deploy)).toBe(false)
     expect(heldBackByHostPressure([diskLow], work, deploy)).toEqual([])
     expect(pausedForDiskLow([diskLow], work, deploy)).toEqual([diskLow])
+  })
+
+  test('memory pressure alone holds such a deploy back on a Runner that does not claim it then', () => {
+    const memory = { code: 'memory_pressure', reading: '4% RAM free' } as const
+    const cpu = { code: 'host_overloaded' } as const
+
+    const deploy = {
+      kind: 'verification',
+      pool: 'compute',
+      named: { target: 'production', runners: [{ id: 'ada-laptop', name: 'ada-laptop', serves: true }] }
+    } as const
+
+    const older = {
+      ...personal('ada', { deployBesideSlots: true }),
+      hostPressure: [cpu, memory],
+      takesWork: false,
+      takesCompute: false,
+      takesNamedDeploys: false
+    }
+
+    expect(heldBackByHostPressure([older], work, deploy)).toEqual([{ ...older, hostPressure: [memory] }])
+    expect(heldBackByHostPressure([{ ...older, hostPressure: [cpu] }], work, deploy)).toEqual([])
+    expect(heldBackByHostPressure([{ ...older, takesNamedDeploys: true }], work, deploy)).toEqual([])
   })
 
   test('none while another Runner that could run the work takes it, or for one that takes no work for another reason', () => {
