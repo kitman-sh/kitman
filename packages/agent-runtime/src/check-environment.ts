@@ -14,7 +14,7 @@ import * as Schema from 'effect/Schema'
 import * as Scope from 'effect/Scope'
 import * as Stream from 'effect/Stream'
 import * as SubscriptionRef from 'effect/SubscriptionRef'
-import { ChildProcess, ChildProcessSpawner } from 'effect/process'
+import type { ChildProcessSpawner } from 'effect/process'
 import { isKeepableCheckFile } from './check-files'
 import type { CheckEnvironments } from './check-environments'
 import {
@@ -26,14 +26,18 @@ import {
 import type { StallBound } from './check-stall'
 import { applyPatch, type Git, gitAlone, gitAt, gitIn, lfsObjectsOf, packCommits } from './checkout-git'
 import { preparing } from './checks-under-way'
-import { CommandFailed, observeCommand, type OutputSink, type ProcessResult, timedOut } from './command'
+import { type OutputSink, type ProcessResult, timedOut } from './command'
+import {
+  CheckEnvironmentLost,
+  endedBy,
+  environmentRoot,
+  environmentShell,
+  lost,
+  transferTimeout
+} from './environment-shell'
 import {
   type Command,
-  CommandEvent,
   type CommandSpec,
-  type EngineError,
-  EngineRefused,
-  EngineUnavailable,
   type EngineValue,
   type EnvironmentImage,
   type EnvironmentKind,
@@ -44,23 +48,22 @@ import type { EngineFiles } from './environment/engine-files'
 import { defaultEnvironmentImage } from './environment/environment-image'
 import { type HelperScript, helperScriptPath } from './helper-scripts'
 import type { ListedHosts } from './network-host-watch'
+import {
+  awaitDocker,
+  type DockerNeed,
+  imageFailure,
+  type ProjectImage,
+  projectImage,
+  projectImageName,
+  type ProjectImageRefused,
+  refuseWithoutDocker
+} from './project-image'
 import { forcedInstall, type SetupStep } from './repository-conventions'
 import { verificationBudget, type VerificationBudget } from './resource-budget'
 import { workUnitVariable } from './step-processes'
 import { tempDirectoryScoped } from './temp-directory'
 
-/** The Environment that work runs in could not start, or ended before the work did: its Runner's failure. */
-export class CheckEnvironmentLost extends Data.TaggedError('CheckEnvironmentLost')<{
-  readonly reason: string
-  /** The Engine is away, so the Environment may still run the work. */
-  readonly engineAway?: true
-  /** The Engine answered, and would not or could not do what the work asked. */
-  readonly engineRefused?: true
-}> {
-  override get message() {
-    return `The work lost its Environment: ${this.reason}`
-  }
-}
+export { CheckEnvironmentLost }
 
 /** What a command changed in its Environment is not in the Runner's worktree, which is as it was. */
 export class ChangeNotBroughtBack extends Data.TaggedError('ChangeNotBroughtBack')<{ readonly reason: string }> {
@@ -76,21 +79,13 @@ export class ChangeNotStarted extends Data.TaggedError('ChangeNotStarted')<{ rea
   }
 }
 
-const endedBy = (error: { readonly message: string }) =>
-  new CheckEnvironmentLost({
-    reason: error.message,
-    ...(error instanceof EngineUnavailable ? { engineAway: true } : undefined),
-    ...(error instanceof EngineRefused ? { engineRefused: true } : undefined)
-  })
-
-const lost = Effect.mapError(endedBy)
-
 /** What the Environments made here are for. */
 export const checkEnvironmentKinds = [
   'check',
   'measure',
   'command',
-  'after_merge'
+  'after_merge',
+  'preparation'
 ] as const satisfies readonly EnvironmentKind[]
 
 export type CheckEnvironmentKind = (typeof checkEnvironmentKinds)[number]
@@ -100,7 +95,10 @@ export type CheckEnvironmentSpec = {
   readonly engine: EngineValue
   readonly runnerId: string
   readonly environments: CheckEnvironments
-  /** By digest, or an archive in the Engine's `images` directory; Kitman's own image by default. */
+  /**
+   * By digest, or an archive in the Engine's `images` directory; Kitman's own image by default. A `project`'s
+   * Dockerfile is built in it.
+   */
   readonly image?: EnvironmentImage | undefined
   readonly files: EngineFiles
   readonly work: {
@@ -120,6 +118,8 @@ export type CheckEnvironmentSpec = {
   /** How long the Environment's Docker may take to answer; 60 seconds by default. */
   readonly dockerReadyWithin?: Duration.Input | undefined
   readonly repository: CheckRepository
+  /** The project's own image, which its checks run in instead of `image`. */
+  readonly project?: ProjectImage | undefined
   /** For a later attempt to carry on with them; none for work that starts over. */
   readonly revisions?: CheckRevisions | undefined
   /** Carries on in the Environment an earlier attempt left, instead of one of its own. */
@@ -167,7 +167,7 @@ export type EnvironmentCall = {
   readonly stall?: StallBound | undefined
 }
 
-const root = '/var/tmp/kitman-checks'
+const root = environmentRoot
 
 /** The ids Docker lists of each of `dockerKinds`; `null` for a kind it did not list. */
 const DockerHeld = Schema.Array(Schema.NullOr(Schema.Array(Schema.String)))
@@ -256,23 +256,26 @@ const networkNow = ({ network, listed }: Pick<CheckEnvironmentSpec, 'network' | 
     }
   })
 
-/** What an Environment for these checks is made of. */
-const makingOf = (spec: Pick<CheckEnvironmentSpec, 'image' | 'files' | 'budget'>, network: EnvironmentNetwork) =>
+/** What an Environment for these checks is made of; `digest` names it without a build of the project's image. */
+const makingOf = (
+  spec: Pick<CheckEnvironmentSpec, 'image' | 'files' | 'budget' | 'project'>,
+  network: EnvironmentNetwork
+) =>
   Effect.gen(function* () {
     const { allowed, privateHosts = [], blocked } = network
+    const size = environmentSize(spec.budget)
 
-    const making = {
-      image: spec.image ?? (yield* defaultEnvironmentImage(spec.files)),
-      ...environmentSize(spec.budget),
-      network
-    }
+    const defaultImage = yield* Effect.cached(
+      spec.image === undefined ? defaultEnvironmentImage(spec.files) : Effect.succeed(spec.image)
+    )
 
     return {
-      making,
+      defaultImage: lost(defaultImage),
+      size,
       digest: digestOf(
-        making.image,
-        making.cpus,
-        making.memory,
+        spec.project === undefined ? yield* defaultImage : projectImageName(spec.project),
+        size.cpus,
+        size.memory,
         allowed.toSorted(),
         privateHosts.toSorted(),
         blocked.map(({ host, level }) => `${host} ${level}`).toSorted()
@@ -280,17 +283,35 @@ const makingOf = (spec: Pick<CheckEnvironmentSpec, 'image' | 'files' | 'budget'>
     }
   })
 
-/** The Engine refuses a file over 1 GiB, and holds each whole in memory. */
-const partBytes = 64 * 1024 * 1024
+/** The Git LFS objects of the commits the checks are at that the Runner's clone holds, and where it has them. */
+const lfsObjectsHeld = ({ clone, worktrees }: CheckRepository) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const commonDir = (yield* gitIn(clone)('rev-parse', '--git-common-dir')).trim()
+    const store = path.resolve(clone, commonDir, 'lfs', 'objects')
 
-/** For what one step of bringing a repository in may take, however large it is. */
-const transferTimeout = '30 minutes'
+    // Without Git LFS on this machine the worktrees hold its pointers too.
+    const named = yield* Effect.forEach(worktrees, worktree =>
+      Effect.flatMap(gitAt(worktree)('rev-parse', 'HEAD'), head => lfsObjectsOf(clone, head.trim()))
+    )
+
+    const objects = [...new Set(named.flat())].map(oid => {
+      const name = path.join(oid.slice(0, 2), oid.slice(2, 4), oid)
+
+      return { name, file: path.join(store, name) }
+    })
+
+    return yield* Effect.filter(objects, ({ file }) => fs.exists(file))
+  })
+
+type LfsObjects = Effect.Success<ReturnType<typeof lfsObjectsHeld>>
 
 /**
  * A bare repository in `directory` with nothing but what the checks need of `clone`: no tag, stash or branch that may be
  * another Run's.
  */
-const packRepository = ({ clone, worktrees, branches }: CheckRepository, directory: string) =>
+const packRepository = ({ clone, worktrees, branches }: CheckRepository, lfsObjects: LfsObjects, directory: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
@@ -327,54 +348,12 @@ const packRepository = ({ clone, worktrees, branches }: CheckRepository, directo
     yield* git('config', 'remote.origin.url', yield* inClone('config', '--get', 'remote.origin.url'))
     yield* git('config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*')
 
-    // Without Git LFS on this machine the worktrees hold its pointers too.
-    const lfsObjects = yield* Effect.forEach(heads, head => lfsObjectsOf(clone, head))
-
-    const store = path.resolve(clone, yield* inClone('rev-parse', '--git-common-dir'), 'lfs', 'objects')
-
-    for (const [oid] of new Set(lfsObjects.flat()).entries()) {
-      const object = path.join(oid.slice(0, 2), oid.slice(2, 4), oid)
-
-      if (!(yield* fs.exists(path.join(store, object)))) continue
-      const at = path.join(directory, 'lfs', 'objects', object)
+    for (const { name, file } of lfsObjects) {
+      const at = path.join(directory, 'lfs', 'objects', name)
       yield* fs.makeDirectory(path.dirname(at), { recursive: true })
-      yield* fs.symlink(path.join(store, object), at)
+      yield* fs.symlink(file, at)
     }
   })
-
-/** `output` in order, as parts of `partBytes`, but for the last. */
-const inParts = <E, R, E2, R2>(
-  output: Stream.Stream<Uint8Array, E, R>,
-  send: (part: Uint8Array) => Effect.Effect<void, E2, R2>
-) =>
-  Effect.gen(function* () {
-    let part = new Uint8Array(partBytes)
-    let filled = 0
-
-    yield* Stream.runForEach(output, chunk =>
-      Effect.gen(function* () {
-        for (let at = 0; at < chunk.byteLength;) {
-          const taken = chunk.subarray(at, at + partBytes - filled)
-          part.set(taken, filled)
-          filled += taken.byteLength
-          at += taken.byteLength
-
-          if (filled < partBytes) continue
-          yield* send(part)
-          part = new Uint8Array(partBytes)
-          filled = 0
-        }
-      })
-    )
-
-    if (filled > 0) yield* send(part.subarray(0, filled))
-  })
-
-const unpack = `set -e
-cd "$1"
-mkdir git
-for part in parts/*; do cat "$part"; rm -f "$part"; done | tar -x -C git
-rmdir parts`
 
 /** Puts the files git tracks back as the commit $revision has them. */
 const resetHard = `GIT_LFS_SKIP_SMUDGE=1 git reset --quiet --hard "$revision"
@@ -596,34 +575,34 @@ export const setupScript = (steps: readonly SetupStep[], directories: readonly s
 /** The Environment of one Work Unit's checks or commands. */
 export type CheckEnvironment = {
   /** Checks out anew, in the Environment, the commit a `worktree` of the Runner is at. */
-  readonly checkOut: (worktree: string) => Effect.Effect<void, CheckEnvironmentLost | HostError, HostServices>
+  readonly checkOut: (worktree: string) => Effect.Effect<void, CheckEnvironmentFailure, HostServices>
+  /** Refuses a check that needs Docker before any starts, in a project's own image without one. */
+  readonly refuseWithoutDocker: (
+    checks: readonly DockerNeed[]
+  ) => Effect.Effect<void, CheckEnvironmentFailure, HostServices>
   /** Runs a script in the checkout last made of `worktree`. */
   readonly run: (
     worktree: string,
     call: EnvironmentCall
-  ) => Effect.Effect<EnvironmentResult, CheckEnvironmentLost | HostError, HostServices>
+  ) => Effect.Effect<EnvironmentResult, CheckEnvironmentFailure, HostServices>
   /**
    * Puts the files git tracks in the checkout last made of `worktree` back as its commit has them. What is there now
    * and git does not track is no part of the change `bringChange` brings.
    */
   readonly startChange: (
     worktree: string
-  ) => Effect.Effect<void, CheckEnvironmentLost | ChangeNotStarted | HostError, HostServices>
+  ) => Effect.Effect<void, CheckEnvironmentFailure | ChangeNotStarted, HostServices>
   /**
    * Gives `worktree`, which has to be as its HEAD has it, what has changed in its checkout since `startChange`, without
    * what git ignores.
    */
   readonly bringChange: (
     worktree: string
-  ) => Effect.Effect<void, CheckEnvironmentLost | ChangeNotBroughtBack | HostError, HostServices>
+  ) => Effect.Effect<void, CheckEnvironmentFailure | ChangeNotBroughtBack, HostServices>
   /** A Postgres of its own for the checkout `id`, in the Environment's Docker until the scope closes. */
   readonly postgres: (
     id: string
-  ) => Effect.Effect<
-    CheckPostgres,
-    CheckPostgresUnavailable | CheckEnvironmentLost | HostError,
-    HostServices | Scope.Scope
-  >
+  ) => Effect.Effect<CheckPostgres, CheckPostgresUnavailable | CheckEnvironmentFailure, HostServices | Scope.Scope>
 }
 
 export type EnvironmentResult = ProcessResult & {
@@ -632,6 +611,8 @@ export type EnvironmentResult = ProcessResult & {
 }
 
 type HostError = Effect.Error<ReturnType<typeof gitAlone>>
+
+type CheckEnvironmentFailure = CheckEnvironmentLost | ProjectImageRefused | HostError
 
 type HostServices = FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
 
@@ -680,7 +661,10 @@ const leftIn = (
  * deletes any its checks cannot carry on in.
  */
 export const takeLeftChecks = (
-  spec: Pick<CheckEnvironmentSpec, 'engine' | 'environments' | 'image' | 'files' | 'network' | 'listed' | 'budget'> & {
+  spec: Pick<
+    CheckEnvironmentSpec,
+    'engine' | 'environments' | 'image' | 'files' | 'network' | 'listed' | 'budget' | 'project'
+  > & {
     readonly workUnitId: string
   }
 ) =>
@@ -703,16 +687,31 @@ export const takeLeftChecks = (
 
 /**
  * An Environment for one Work Unit's checks or commands, made for its first checkout and deleted with the scope.
- * Whatever ends it before that is a `CheckEnvironmentLost`.
+ * Whatever ends it before that is a `CheckEnvironmentLost`, but for a fault of the project's own image.
  * In one an earlier attempt at a Verification left, what that attempt started is followed from the start of its output,
  * for as long as this one asks for the same in the same order.
  */
 export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
   Effect.gen(function* () {
-    const { engine, environments } = spec
+    const { engine, environments, project } = spec
     const scope = yield* Effect.scope
     const checkouts = new Map<string, { readonly number: number; readonly revision: string }>()
+    const shell = environmentShell(engine)
+
+    const {
+      observed,
+      executed,
+      succeeding,
+      own,
+      ownOr,
+      egressStart,
+      unlessEgressStopped,
+      unlessEgressStoppedSince,
+      bringDirectory
+    } = shell
+
     const network = networkNow(spec)
+    const dockerReadyWithin = spec.dockerReadyWithin ?? '60 seconds'
     let left = spec.left?.steps ?? []
     let made = Math.max(0, ...left.map(({ number }) => number))
     let postgresId: string | undefined
@@ -743,58 +742,6 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         )
       ).pipe(Effect.ignore)
     }
-
-    /** Follows a command of the Environment from the start of its output to its end. */
-    const observed = (
-      command: Effect.Effect<Command, EngineError>,
-      options: Parameters<typeof observeCommand>[1] & { readonly name?: string | undefined } = {}
-    ) =>
-      observeCommand(options.name ?? 'sh', options, drain =>
-        Effect.gen(function* () {
-          let exitCode = 1
-
-          yield* drain(
-            engine.follow(yield* command).pipe(
-              Stream.map(event => {
-                if (CommandEvent.$is('Output')(event)) return [event.bytes]
-                exitCode = event.exit.exitCode
-
-                return []
-              }),
-              Stream.flattenIterable
-            )
-          )
-
-          return exitCode
-        }).pipe(lost)
-      )
-
-    const executed = (environment: string, command: CommandSpec) => observed(engine.run(environment, command))
-
-    /** What one of Kitman's own commands prints; `failed` says what it is when one fails. */
-    const succeedingOr =
-      <E>(failed: (reason: string) => E) =>
-      (command: Effect.Effect<Command, EngineError>) =>
-        observed(command).pipe(
-          Effect.timeoutOrElse({ duration: transferTimeout, orElse: () => Effect.succeed(timedOut) }),
-          Effect.filterOrFail(
-            ({ exitCode }) => exitCode === 0,
-            ({ output }) => failed(output.trim().slice(-400))
-          ),
-          Effect.map(({ output }) => output)
-        )
-
-    const ownOr =
-      <E>(failed: (reason: string) => E) =>
-      (environment: string, script: string, ...args: readonly string[]) =>
-        succeedingOr(failed)(engine.run(environment, { command: ['sh', '-c', script, 'sh', ...args] }))
-
-    const losing = (reason: string) => new CheckEnvironmentLost({ reason })
-
-    /** A failure loses the Environment, as one of `own` does. */
-    const succeeding = succeedingOr(losing)
-
-    const own = ownOr(losing)
 
     const signedNote = (environment: string, note: typeof Note.Type) => environments.sign(environment, encodeNote(note))
 
@@ -835,23 +782,6 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         return { ...note, command, ranMillis: undefined, ended: false, timedOut: false }
       })
 
-    const egressStart = Effect.map(Effect.option(engine.egressStart), Option.getOrUndefined)
-
-    /** Gives `ran`, unless it failed with its connections cut or refused because Egress stopped since `start`. */
-    const unlessEgressStoppedSince = <A extends { readonly exitCode: number | undefined }>(
-      start: string | undefined,
-      ran: A
-    ) =>
-      Effect.gen(function* () {
-        if (ran.exitCode === 0 || (start !== undefined && start === (yield* egressStart))) return ran
-
-        return yield* new CheckEnvironmentLost({ reason: 'its Egress stopped while it ran, and it failed' })
-      })
-
-    const unlessEgressStopped = <A extends { readonly exitCode: number | undefined }, E, R>(
-      running: Effect.Effect<A, E, R>
-    ) => Effect.flatMap(egressStart, start => Effect.flatMap(running, ran => unlessEgressStoppedSince(start, ran)))
-
     const bringLinkProbe = (environment: string) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
@@ -863,10 +793,9 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           )
       })
 
-    const bringRepository = (environment: string) =>
+    const bringRepository = (environment: string, lfsObjects: LfsObjects) =>
       Effect.gen(function* () {
         const path = yield* Path.Path
-        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 
         // Beside the worktrees, where the Runner has its room for repositories.
         const directory = yield* tempDirectoryScoped(yield* FileSystem.FileSystem, {
@@ -875,26 +804,9 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         })
 
         const git = path.join(directory, 'git')
-        yield* packRepository(spec.repository, git)
-        yield* own(environment, 'mkdir -p "$1/parts"', root)
-
+        yield* packRepository(spec.repository, lfsObjects, git)
         // Git LFS's objects are links.
-        const tar = yield* spawner.spawn(
-          ChildProcess.make('tar', ['-C', git, '-chf', '-', '.'], { stdin: 'ignore', stderr: 'ignore' })
-        )
-
-        let sent = 0
-
-        yield* inParts(tar.stdout, part => {
-          sent += 1
-
-          return lost(engine.writeFile(environment, `${root}/parts/${String(sent).padStart(6, '0')}`, part))
-        })
-
-        const exitCode = Number(yield* tar.exitCode)
-
-        if (exitCode !== 0) return yield* new CommandFailed({ command: 'tar', reason: `exit code ${exitCode}` })
-        yield* own(environment, unpack, root)
+        yield* bringDirectory(environment, git, 'git', ['--dereference'])
       }).pipe(Effect.scoped)
 
     const opened = yield* Effect.gen(function* () {
@@ -910,24 +822,48 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         return environment
       }
 
-      const { making, digest } = yield* lost(makingOf(spec, newest))
+      const { defaultImage, size, digest } = yield* lost(makingOf(spec, newest))
       const { id: workUnitId, ...work } = spec.work
+      const { runnerId } = spec
+      const lfsObjects = yield* lfsObjectsHeld(spec.repository)
+
+      const { image, check } =
+        project === undefined
+          ? { image: yield* defaultImage, check: () => Effect.void }
+          : yield* projectImage({
+              engine,
+              environments,
+              shell,
+              files: spec.files,
+              project,
+              needsGitLfs: lfsObjects.length > 0,
+              builder: Effect.map(defaultImage, builder => ({ runnerId, image: builder, ...size })),
+              network: newest,
+              followNetwork,
+              work: spec.work
+            })
 
       const id = yield* environments.using(
         { workUnitId, kind: work.kind },
-        lost(
-          engine.create({
-            runnerId: spec.runnerId,
+        engine
+          .create({
+            runnerId,
             work: { workUnitId, ...work },
-            ...making
+            image,
+            ...size,
+            network: newest
           })
-        ).pipe(Effect.map(environment => environment.id))
+          .pipe(
+            imageFailure(project),
+            Effect.map(environment => environment.id)
+          )
       )
 
       yield* Effect.forkScoped(followNetwork(id, newest))
-      yield* lost(engine.start(id))
+      yield* engine.start(id).pipe(imageFailure(project))
+      yield* check(id)
       yield* bringLinkProbe(id)
-      yield* bringRepository(id)
+      yield* bringRepository(id, lfsObjects)
 
       if (spec.revisions !== undefined)
         yield* succeeding(
@@ -988,6 +924,19 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         }
       })
 
+    const dockerAnswers = yield* Effect.cached(
+      Effect.gen(function* () {
+        const waited = yield* executed(yield* opened, { command: ['sh', '-c', awaitDocker] }).pipe(
+          Effect.timeoutOrElse({
+            duration: dockerReadyWithin,
+            orElse: () => Effect.succeed(timedOut)
+          })
+        )
+
+        return waited.exitCode === 0
+      })
+    )
+
     const checkoutOf = (worktree: string) =>
       Effect.suspend(() => {
         const checkout = checkouts.get(worktree)
@@ -1019,7 +968,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
     /** Waits until the Environment's Docker answers: a check may have ended it, and an image may start it late. */
     const dockerReady = (environment: string) =>
       Effect.suspend(() => {
-        const within = Duration.fromInputUnsafe(spec.dockerReadyWithin ?? '60 seconds')
+        const within = Duration.fromInputUnsafe(dockerReadyWithin)
         let refused = ''
 
         return docker(environment, ['info', '--format', '{{.ServerVersion}}']).pipe(
@@ -1059,6 +1008,8 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
       })
 
     const checks: CheckEnvironment = {
+      refuseWithoutDocker: needing =>
+        project === undefined ? Effect.void : preparing(refuseWithoutDocker(project, needing, dockerAnswers)),
       startChange: worktree =>
         onChange(worktree, startChange, reason => new ChangeNotStarted({ reason })).pipe(Effect.asVoid, preparing),
       bringChange: worktree =>

@@ -1,4 +1,9 @@
-import { buildRoutingPreview, WorkspaceModelRouting } from '@kitman/core'
+import {
+  buildRoutingPreview,
+  providerAcceptance,
+  WorkspaceModelRouting,
+  type WorkspaceModelRoutingPolicy
+} from '@kitman/core'
 import { describe, expect, it, test } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -119,6 +124,36 @@ describe('parseRoutingArgs and formatWorkspaceModelRouting', () => {
     expect(output).toContain('claude/opus')
     expect(output).toContain('available')
   })
+})
+
+test('lists each provider that needs acceptance, and why a choice is left out', () => {
+  const overrides = { implementer: [{ harness: 'opencode', model: 'google-ai-plan/gemini-4-neon' }] }
+
+  const outputFor = (policy: WorkspaceModelRoutingPolicy) =>
+    formatWorkspaceModelRouting({
+      ...sampleRouting,
+      policy,
+      providerAcceptance: providerAcceptance(policy),
+      preview: buildRoutingPreview({ policy, roles: ['implementer', 'judge'], domain: 'backend' })
+    }).split('\n')
+
+  const refused = outputFor({ overrides })
+
+  expect(refused).toContainEqual(
+    expect.stringMatching(
+      /^ {2}- opencode\/google-ai-plan: not accepted · Google AI Ultra plan in OpenCode\. Google logs /
+    )
+  )
+  expect(refused.find(line => line.startsWith('ROLE '))).toMatch(/AVAILABILITY +LEFT OUT$/)
+  expect(refused.find(line => line.startsWith('implementer '))).toMatch(
+    /available +opencode\/google-ai-plan\/gemini-4-neon \(not accepted\)$/
+  )
+  expect(refused.find(line => line.startsWith('judge '))).toMatch(/available +-$/)
+
+  const accepted = outputFor({ overrides, acceptedProviders: ['opencode/google-ai-plan'] })
+
+  expect(accepted).toContainEqual(expect.stringMatching(/^ {2}- opencode\/google-ai-plan: accepted · /))
+  expect(accepted.join('\n')).not.toContain('LEFT OUT')
 })
 
 test('prints every choice of a role, in order', () => {

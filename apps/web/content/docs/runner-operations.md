@@ -217,7 +217,18 @@ export default defineRepository({
 - `dockerfile` is the path of a Dockerfile inside the checkout, from the directory of the repository's `kitman.config.ts`, also when a config it extends names it. Name `image` or `dockerfile`, not both.
 - `platform` is `linux`, `macos` or `windows`, and `linux` when left out.
 
-Nothing uses `image` and `dockerfile` yet: Steps and checks still run in the Runner's own sandbox. With `extends`, the config's own keys win over inherited ones, and an `image` replaces an inherited `dockerfile`, as a `dockerfile` does an `image`. `kitman validate` prints what they resolve to and where each comes from. As with the rest of the file, a ChangeRequest that changes them needs a person's approval.
+Where a Runner runs checks in `vm`, a Verification's virtual machine starts from that image; without one, from Kitman's default image. Agents, measures, `command` Steps, a base sync's `after-merge`, the checks that `vm` does not take yet, and the other sandboxes do not use it.
+
+- Kitman reads both from the Run's base branch, never from the change. It builds the Dockerfile in a virtual machine of the default image, with the base branch's files, from the repository's root, as its context. The build reaches Docker Hub and the hosts a check may reach; `network` adds others, such as another registry. When it fails, the verification does too, with the build's last lines.
+- The image needs glibc, a shell, git, a CA store and a normal user (uid 1000 or higher) that it runs as, and `tar`, `setsid`, `find`, `awk`, `sed` and `grep`. A repository with Git LFS files also needs `git-lfs`. When any are missing, the verification fails and names them all, with the lines to add to a Dockerfile.
+- An Alpine or other musl image is refused. Run it as a container in the default image instead: leave it out of `sandbox`, and start it with `docker run` in the checks that need it.
+- An image in a registry that needs a login, or one for another CPU architecture than the Runner's, is refused by name.
+- The image needs no Docker. A check whose command runs `docker` itself then fails by name before any check starts, unless the command looks for it first, as with `command -v docker`. So does a pipeline check, or one that `sandbox.services` gives a Postgres. One that runs it from a script fails when it gets there.
+- Programs in the image reach the hosts a check may reach by name, but not those that only a wildcard such as `*.example.com` allows.
+- Version files install their tools only where the image has `mise`.
+- The Runner keeps a built image and uses it again until the base branch's files change. Checks then run again in the new image.
+
+With `extends`, the config's own keys win over inherited ones, and an `image` replaces an inherited `dockerfile`, as a `dockerfile` does an `image`. `kitman validate` prints what they resolve to and where each comes from. As with the rest of the file, a ChangeRequest that changes them needs a person's approval.
 
 A project's Steps and checks go only to a Runner that runs its `platform`:
 
@@ -313,6 +324,8 @@ The Runner renews every OAuth login in `~/.pi/agent/auth.json` but a Claude subs
 A Pi agent can write its own session file, so the Runner limits what it takes from one. The Transcript leaves out a session line of 8 MiB or more, and the Runner logs `runner_transcript_line_passed_over` the first time. A tool call shows up to 200,000 characters of its arguments, and a longer value in them shows as a note of its length. The Runner stops reading a session while 16 MiB of its Transcript is unsent, and reads on once Kitman takes it. A session that gzips to more than 32 MiB, well above real ones, keeps its last checkpoint, and the Runner logs `runner_session_unread`.
 
 An Agent that names no Harness or model, which includes the shipped ones, is routed by its role over the Harnesses and models your Workspace enables. By default Gemini Neon plans, Claude Opus designs, builds, releases and reviews plans, and Claude Sonnet reviews code, each falling back to other models; no review goes to a Google model unless an override names one, and design work waits for a flagship model instead of taking a cheaper one. `kitman routing` prints each role's whole order, and an admin changes it under **Settings → Model routing**.
+
+Kitman routes no Step to a provider that trains on what it is sent until a Workspace admin accepts its terms, whatever names it: an override, a custom model or an Agent. The Google AI Ultra plan in OpenCode is one, because Google logs prompts, code, tool calls and responses to improve its models, including through human review. `kitman routing` lists each such provider, its terms and whether your Workspace accepts it, and marks the choices left out as not accepted.
 
 The claiming Runner's default Harness runs a Step whose choice names no Harness, or one for which the Workspace leaves no model, except design work, and reviews left with only Google models, which then fail. The default is the one chosen for the Runner, else the first of Pi, Claude Code, Codex and Antigravity the Runner offers. Choose it under **Agents → Runners** with **Default Harness**: the owner chooses for a personal Runner, a Workspace admin for any other. An Agent that names a Harness runs only on Runners that offer it.
 
