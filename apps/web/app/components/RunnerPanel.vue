@@ -480,7 +480,7 @@ async function remove() {
             :disabled="!canManage"
             :loading="mutations.setAutomaticUpdates.isPending.value"
             label="Update automatically"
-            description="It moves to each newer release on its channel this control plane serves at a moment when no Step runs on it, and keeps taking queued work until then."
+            description="It moves to each newer release on its channel this control plane serves by itself. It keeps taking queued work meanwhile, and no running Step is cut."
             @update:model-value="setAutomaticUpdates"
           />
           <p v-if="mutations.setAutomaticUpdates.error.value" role="alert" class="text-sm text-error">
