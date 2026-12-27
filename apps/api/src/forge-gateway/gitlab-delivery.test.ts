@@ -6,7 +6,14 @@ import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
 import { withFakeFetch } from '../test/fake-fetch'
 import { forgeFetch } from '../services/forge-http'
-import { behindOn, checksOn, findMergeOn, mergeOn, pipelineOn } from '../services/forge-writes.service'
+import {
+  behindOn,
+  checksOn,
+  checksRequiredOn,
+  findMergeOn,
+  mergeOn,
+  pipelineOn
+} from '../services/forge-writes.service'
 import { ForgeClient } from './client'
 import { DeliveryForge } from './forge'
 import { forgeProvider } from './provider'
@@ -588,6 +595,25 @@ describe('DeliveryForge on GitLab', () => {
         { name: 'unit', status: 'running' },
         { name: 'e2e', status: 'canceled' }
       ])
+    })
+  )
+
+  it.effect('reads whether a merge waits for the pipeline to succeed from the project', () =>
+    Effect.gen(function* () {
+      const requires = (only_allow_merge_if_pipeline_succeeds: boolean) =>
+        checksRequiredOn(
+          gitlab(request =>
+            request.url.pathname === project
+              ? { id: 42, path_with_namespace: 'group/kitman', only_allow_merge_if_pipeline_succeeds }
+              : at(request, '/approval_rules')
+                ? []
+                : branches({ main: C })(request)
+          ).client,
+          'main'
+        )
+
+      expect(yield* requires(true)).toBe(true)
+      expect(yield* requires(false)).toBe(false)
     })
   )
 

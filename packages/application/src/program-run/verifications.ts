@@ -287,6 +287,7 @@ export interface VerificationsStore {
       readonly command: string
       readonly setup?: string
       readonly unjudgedFailure?: boolean
+      readonly passed?: boolean
       readonly skippedTests?: readonly string[]
       readonly ranDigests?: readonly string[]
       readonly evidence?: CheckEvidence
@@ -1232,7 +1233,9 @@ export const verificationsStore = ({
                   ...(stored.setupDigest === null ? undefined : { setup: stored.setupDigest }),
                   ...(stored.status === 'failed' && !environmentJudged ? { unjudgedFailure: true } : undefined),
                   ...(stored.tree === headTree ? undefined : ranTests(stored.testsJson)),
-                  ...(stored.tree === headTree && trees.length > 1 ? heldEvidence(stored) : undefined)
+                  ...(stored.tree === headTree && trees.length > 1
+                    ? { ...(stored.status === 'passed' ? { passed: true } : undefined), ...heldEvidence(stored) }
+                    : undefined)
                 }
               ]
         })

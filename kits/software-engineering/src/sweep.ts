@@ -203,8 +203,8 @@ export const listed = step('listed', {
       const [batch] = (yield* ownChangeRequests('earlier')).changeRequests
 
       if (batch !== undefined) {
-        const { head } = yield* pipelineStatus('earlier-head', { changeRequestId: batch.id })
-        const { notRun } = yield* verifyHead('earlier-verify', head)
+        const pipeline = yield* pipelineStatus('earlier-head', { changeRequestId: batch.id })
+        const { notRun } = yield* verifyHead('earlier-verify', pipeline)
 
         return new LeftOpen({
           changeRequest: { id: batch.id, number: batch.number, url: batch.url },
@@ -508,7 +508,7 @@ const ending = (
  */
 export default defineLoop({
   id: 'sweep',
-  version: '2.1.0',
+  version: '2.2.0',
   intent: {
     goal: "Land the dependency bot's safe updates together in one verified ChangeRequest and explain each update it left out.",
     doneWhen: [

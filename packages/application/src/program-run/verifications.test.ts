@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@effect/vitest'
-import type { RepositoryCheck, SelectedCheck } from '@kitman/core'
+import { testDigest, type CheckTests, type RepositoryCheck, type SelectedCheck } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from '../db'
 import { selectChecks, verificationChecks } from './verifications'
@@ -23,7 +23,10 @@ const row = (tree: string, status: 'passed' | 'failed') => ({
 
 /** A database that holds these evidence rows, as the query for the head and baseline trees returns them. */
 const holding = (
-  rows: readonly (Omit<ReturnType<typeof row>, 'command'> & { readonly command: string })[]
+  rows: readonly (Omit<ReturnType<typeof row>, 'command' | 'testsJson'> & {
+    readonly command: string
+    readonly testsJson: CheckTests | null
+  })[]
 ): KitmanDbValue =>
   // Only `select().from().where()` is read, so the rest of the database is left out.
   Object.assign(Object.create(null), {
@@ -181,6 +184,31 @@ describe('the tier a verify runs', () => {
 
       expect(shared).toMatchObject({ head: { command: 'bun test --affected' }, preExisting: true })
       expect(broken).toMatchObject({ baseline: 'passed', preExisting: false })
+    })
+  )
+
+  it.effect('reports an affected test that never ran, new or run by the whole check at the baseline', () =>
+    Effect.gen(function* () {
+      const reported = (skippedTests: readonly string[], ran: readonly string[]) => ({
+        reports: 1,
+        passed: ran.length,
+        failed: 0,
+        skipped: skippedTests.length,
+        skippedTests,
+        ranDigests: ran.map(testDigest)
+      })
+
+      const [entry] = yield* evidenceOf(ranAffected, [
+        {
+          ...affectedRow,
+          ...row('head', 'passed'),
+          command: 'bun test --affected',
+          testsJson: reported(['db > saves', 'db > added'], ['db > loads'])
+        },
+        { ...row('base', 'passed'), testsJson: reported([], ['db > saves', 'db > loads']) }
+      ])
+
+      expect(entry?.notRun).toEqual({ skippedSinceBaseline: ['db > saves'], newNotRun: ['db > added'] })
     })
   )
 

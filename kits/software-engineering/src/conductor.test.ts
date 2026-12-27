@@ -2137,6 +2137,46 @@ describe('conductor', () => {
       ])
     })
 
+    it.each([
+      ['requires no checks', { forgeChecksRequired: false }],
+      ['does not say whether it requires checks', {}]
+    ])('verifies the head with every whole check when the forge %s', async (_, forge) => {
+      const run = await Effect.runPromise(
+        conductorOn([{ ...green(before), ...forge }], {
+          fullAuto: true,
+          events: { 'looked/mergeable': landed['looked/mergeable'] },
+          children: { 'looked/headReviewed/approved/review': reviewed([]), 'released/release': released }
+        })
+      )
+
+      expect(output(run.result)).toMatchObject({ status: 'merged' })
+      expect(run.verifyLaunches).toEqual([{ step: 'looked/headReviewed/approved/verify', revision: before }])
+    })
+
+    it('merges nothing while a check the forge requires is pending or failing', async () => {
+      const required = { forgeChecksRequired: true, approved: before }
+      const running: PipelineStatus = { ...green(before), status: 'running', ...required }
+
+      const pending = await Effect.runPromise(
+        conductorOn([running], { fullAuto: true, input: { merge: true, maxCycles: 2 } })
+      )
+
+      const failing = await Effect.runPromise(
+        conductorOn([{ ...red(before), ...required }], {
+          fullAuto: true,
+          input: { merge: true },
+          outputs: {
+            'ciFixed/ci-fix': { verdict: 'infrastructure', summary: 'The runner stopped the job before its tests' }
+          }
+        })
+      )
+
+      expect(pending.merges).toEqual([])
+      expect(output(pending.result).status).toBe('needs_you')
+      expect(failing.merges).toEqual([])
+      expect(output(failing.result).status).toBe('needs_you')
+    })
+
     it("approves a head with another Run's passed Review of it instead of reviewing it again, and says which", async () => {
       const run = await Effect.runPromise(
         conductorOn(

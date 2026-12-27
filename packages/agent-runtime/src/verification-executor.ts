@@ -208,6 +208,8 @@ export type KnownEvidence = {
   readonly setup?: string
   /** A failure no fresh service has judged, so a check that uses one runs again at the head. */
   readonly unjudgedFailure?: boolean
+  /** The head's stored evidence passed. */
+  readonly passed?: boolean
   /** Stored skipped tests from a run with JUnit reports that ran tests; lets a head detect newly skipped tests. */
   readonly skippedTests?: readonly string[]
   /** Stored ran test digests from a run with JUnit reports that ran tests; lets a head tell dropped skips from new ones. */
@@ -3921,6 +3923,9 @@ export const verificationExecutor =
             const rejudged = (entry: KnownEvidence) =>
               entry.tree === baselineTree && failedOnPostgres.some(ran => sameCheck(atBaselineOf(ran.evidence))(entry))
 
+            const heldAtHead = (check: { readonly name: string; readonly command: string }) =>
+              headKnown.find(held => held.tree === headTree && sameCheck(check)(held))
+
             // A pipeline check runs at the baseline only where it failed at the head, to tell a failure the baseline shares.
             // So does the whole of a check that ran only what the change affects, or skipped a test there.
             const atBaselineToo = checks
@@ -3929,11 +3934,11 @@ export const verificationExecutor =
 
                 if (check.pipeline === true) return ran?.evidence.status === 'failed'
 
-                return (
-                  check.fullCommand === undefined ||
-                  ran?.evidence.status !== 'passed' ||
-                  ran.evidence.tests.skippedTests.length > 0
-                )
+                const held = heldAtHead(check)
+                const passed = ran === undefined ? held?.passed === true : ran.evidence.status === 'passed'
+                const { tests } = ran?.evidence ?? held?.evidence ?? {}
+
+                return check.fullCommand === undefined || !passed || (tests?.skippedTests.length ?? 0) > 0
               })
               .map(wholeCheck)
 
@@ -4002,7 +4007,7 @@ export const verificationExecutor =
               }).pipe(Effect.scoped)
 
             const heldHead = checks.flatMap(check => {
-              const entry = headKnown.find(held => held.tree === headTree && sameCheck(check)(held))
+              const entry = heldAtHead(check)
               const held = entry === undefined ? undefined : heldRun(entry)
 
               return held === undefined ? [] : [held]

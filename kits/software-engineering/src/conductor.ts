@@ -1903,6 +1903,9 @@ export const headReviewed = step('headReviewed', {
         which,
         ...(since === undefined ? undefined : { approved: since }),
         ...(reviewsUnasked ? { unasked: true } : undefined),
+        ...(pipeline.forgeChecksRequired === undefined
+          ? undefined
+          : { forgeChecksRequired: pipeline.forgeChecksRequired }),
         ...(charge.notRun === undefined ? undefined : { notRun: charge.notRun }),
         ...(passed.headFindings.length === 0 ? undefined : { earlier: passed.headFindings }),
         ...(passed.headFindingsAt === undefined ? undefined : { reviewed: passed.headFindingsAt }),
@@ -3497,7 +3500,7 @@ const headFixedAt = (wanted: Wanted, changed: boolean): Conducting => {
  */
 export default defineLoop({
   id: 'conductor',
-  version: '3.1.0',
+  version: '3.2.0',
   intent: {
     goal: 'See its ChangeRequest through to merge, or stop and say what a person must do.',
     doneWhen: [

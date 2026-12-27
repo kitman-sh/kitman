@@ -213,6 +213,11 @@ export type RunChangeRequests = {
   readonly pipelineAt: (input: {
     readonly branch: string
   }) => Effect.Effect<{ readonly head: string; readonly jobs: readonly PipelineJob[] } | null, Error>
+  /**
+   * Whether the forge merges a ChangeRequest into `branch` only once its own checks pass; undefined where the forge does
+   * not say, or keeps some of the branch's rules from Kitman.
+   */
+  readonly checksRequired: (input: { readonly branch: string }) => Effect.Effect<boolean | undefined, Error>
   /** Every check the forge has on a commit, each run of one that ran more than once. */
   readonly checksAt: (input: { readonly revision: string }) => Effect.Effect<readonly CommitCheck[], Error>
   readonly reviewThreads: (input: { readonly number: string }) => Effect.Effect<readonly OpenReviewThread[], Error>
@@ -280,6 +285,8 @@ export type PipelineState = {
   readonly needsRebase?: boolean
   /** Read where asked for: the branch lacks commits its target has, whether or not the forge would merge it so. */
   readonly behind?: boolean
+  /** Whether the forge merges into the target only once its own checks pass; left out where Kitman cannot tell. */
+  readonly forgeChecksRequired?: boolean
   /**
    * While it fails, conflicts, is behind or must take in its target, or while the repository approves checks that read the target:
    * the head of its target branch and the forge's checks on it.
@@ -1679,6 +1686,10 @@ export const HostEffectsLive = Layer.effect(
             branch: target.targetBranch
           })
 
+          const forgeChecksRequired = yield* reader
+            .checksRequired({ branch: target.targetBranch })
+            .pipe(Effect.orElseSucceed(() => undefined))
+
           const reviewed =
             approved === head.toLowerCase()
               ? undefined
@@ -1694,7 +1705,8 @@ export const HostEffectsLive = Layer.effect(
             ...(targetChecks.length === 0 ? undefined : { targetChecks }),
             ...(conflicts === undefined ? undefined : { conflicts }),
             ...(needsRebase === undefined ? undefined : { needsRebase }),
-            ...(behind === undefined ? undefined : { behind })
+            ...(behind === undefined ? undefined : { behind }),
+            ...(forgeChecksRequired === undefined ? undefined : { forgeChecksRequired })
           }
 
           // A failure the target branch shares is the target's to fix: a Loop reads that before it fixes anything, and

@@ -673,6 +673,11 @@ export const PipelineStatus = Schema.Struct({
    */
   behind: Schema.optionalKey(Schema.Boolean),
   /**
+   * Whether the forge merges into the target only once its own checks pass there, so a landing leaves the whole suite to
+   * them; left out where Kitman cannot tell.
+   */
+  forgeChecksRequired: Schema.optionalKey(Schema.Boolean),
+  /**
    * While the pipeline fails, the branch is behind, or the forge says the ChangeRequest conflicts or needs rebase: the
    * head of its target branch and the forge's checks on it, none where the forge runs no pipeline. Left out when the forge could not say.
    */

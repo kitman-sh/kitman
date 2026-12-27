@@ -1217,6 +1217,8 @@ A check runs in one of two tiers, and `verify` takes the `tier` to run when `che
 | `gate`  | Once, before the change lands                                            | A check with `pipeline` or `readsTarget`, or with `tier: 'gate'`; `tier: 'inner'` keeps a `readsTarget` one inner |
 | `all`   | The default                                                              | Both, each check whole                                                                                         |
 
+When the forge must pass its own checks before it merges a ChangeRequest, `pipelineStatus` reads `forgeChecksRequired: true` from the target's branch rules, or from GitLab's "Pipelines must succeed". [`approved`](#steps-to-build-on), which Conductor lands with, and a Review of a ChangeRequest then verify its head with `inner`, as a Build's round does, and leave the whole suite to the forge. When it is `false`, or left out because Kitman cannot tell, they verify with `all`. Release's gate always verifies with `all`.
+
 An `inner` verify never runs a pipeline check, not even one an agent names in `extra`. When the repository has no `inner` check, the `suggested` ones run, and with none the result has no checks, which `evidenceGate` reads as no evidence.
 
 A check may give `affected`, a command that runs only what the change affects, which an `inner` verify runs in place of `command`: `test: { command: 'bun run test', affected: 'bun run test:affected' }`.

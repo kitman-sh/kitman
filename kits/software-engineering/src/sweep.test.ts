@@ -150,7 +150,7 @@ describe('sweep', () => {
           { number: '14', head: 'h14', note: expect.stringContaining('Landed in') }
         ])
         expect(run.childLaunches).toMatchObject([{ step: 'land', loop: 'conductor', input: { merge: true } }])
-        expect(sweep.version).toBe('2.1.0')
+        expect(sweep.version).toBe('2.2.0')
         expect(sweep.schedule).toBeDefined()
       })
     ))
@@ -435,6 +435,31 @@ describe('sweep', () => {
             }
           }
         ])
+      })
+    ))
+
+  it("verifies an earlier batch's head without the whole suite when the forge must pass its checks before the merge", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { activities } = host(undefined, [
+          { id: 'cr-7', number: '7', url: 'https://code.example/acme/app/pull/7' }
+        ])
+
+        const run = yield* testLoop(sweep, {
+          input: {},
+          verifications: { 'listed/earlier-verify': passing },
+          children: { land: merged },
+          activities: {
+            ...activities,
+            changeRequestRead: {
+              ...activities.changeRequestRead,
+              pipeline: () =>
+                Effect.map(activities.changeRequestRead.pipeline(), read => ({ ...read, forgeChecksRequired: true }))
+            }
+          }
+        })
+
+        expect(run.verifyLaunches).toEqual([{ step: 'listed/earlier-verify', revision: 'b7', tier: 'inner' }])
       })
     ))
 

@@ -1378,6 +1378,55 @@ describe('review', () => {
         })
       ))
 
+    it('verifies the head without the whole suite only when the forge must pass its checks before the merge', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const launchesWhen = (forge: { readonly forgeChecksRequired?: boolean }) =>
+            Effect.map(
+              testLoop(review, {
+                input: { changeRequestId: 'cr-123' },
+                outputs: panel(),
+                activities: {
+                  ...approvals({ approved: true, reviewId: 'review-1' }).activities,
+                  changeRequestRead: {
+                    pipeline: () =>
+                      Effect.succeed({
+                        head,
+                        status: 'success' as const,
+                        source: 'forge' as const,
+                        jobs: [],
+                        targetBranch: 'main',
+                        ...forge
+                      })
+                  }
+                }
+              }),
+              run => run.verifyLaunches
+            )
+
+          const whole = [{ step: 'checked/verify', revision: head }]
+
+          expect(yield* launchesWhen({ forgeChecksRequired: true })).toEqual([
+            { step: 'checked/verify', revision: head, tier: 'inner' }
+          ])
+          expect(yield* launchesWhen({ forgeChecksRequired: false })).toEqual(whole)
+          expect(yield* launchesWhen({})).toEqual(whole)
+        })
+      ))
+
+    it('verifies nothing as the Review a landing calls, which verified the head itself', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* testLoop(review, {
+            input: { base: 'origin/main', head, deliveredBy: 'cr-123' },
+            outputs: panel()
+          })
+
+          expect(value(run.result).blocking).toBe(false)
+          expect(run.verifyLaunches).toEqual([])
+        })
+      ))
+
     it('verifies the head itself, and tells the reviewers and approves nothing when its checks skipped new tests', () =>
       Effect.runPromise(
         Effect.gen(function* () {

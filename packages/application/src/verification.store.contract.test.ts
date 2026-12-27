@@ -2742,10 +2742,12 @@ contract('Evidence against Postgres', () => {
       readonly launch?: { readonly checks?: readonly string[]; readonly tier?: 'inner' }
       /** The checks that fail when they run; the rest pass. */
       readonly failing?: readonly string[]
+      /** The repository's checks; `profile` when left out. */
+      readonly checks?: ProfileChecks['checks']
     }
 
     /** A gate's verify, run as its Runner does: it runs what Kitman does not know, and gives back what ran. */
-    const gateAt = ({ tree: at, targetHead, green, launch = {}, failing = [] }: Gate) =>
+    const gateAt = ({ tree: at, targetHead, green, launch = {}, failing = [], checks = profile.checks }: Gate) =>
       Effect.gen(function* () {
         const { run: admitted, lease } = yield* run(orchestrate())
 
@@ -2774,7 +2776,7 @@ contract('Evidence against Postgres', () => {
 
         if (claimed === undefined) return yield* Effect.die('no verification claimed')
         const verifying = verificationLease(claimed)
-        const resolved = yield* store(programs => programs.resolveChecks(verifying, profile))
+        const resolved = yield* store(programs => programs.resolveChecks(verifying, { ...profile, checks }))
 
         if ('refused' in resolved) return yield* Effect.die(resolved.refused)
         const greenCommits = yield* store(programs => programs.greenCommits(verifying))
@@ -2784,7 +2786,12 @@ contract('Evidence against Postgres', () => {
         // Asked again under the same lease, as when the answer was lost, it says the same.
         expect(yield* ask).toEqual(known)
 
-        const ran = resolved.checks.filter(check => !known.some(entry => entry.name === check.name))
+        const ran = resolved.checks.filter(
+          check =>
+            !known.some(
+              entry => entry.name === check.name && [check.command, check.fullCommand].includes(entry.command)
+            )
+        )
 
         yield* store(programs =>
           programs.completeVerification(verifying, {
@@ -2805,7 +2812,12 @@ contract('Evidence against Postgres', () => {
           )
         )
 
-        return { ran: names(ran), result: settled?.resultJson, greenCommits }
+        return {
+          ran: names(ran),
+          commands: ran.map(check => check.command),
+          result: settled?.resultJson,
+          greenCommits
+        }
       })
 
     /** Moves every pass at the tree `hours` into the past. */
@@ -2850,6 +2862,21 @@ contract('Evidence against Postgres', () => {
         expect(inner.ran).toEqual([])
         expect(stale).toMatchObject({ ran: names(profile.checks), result: { passed: false } })
         expect(after).toMatchObject({ ran: [lint.name], result: { passed: true } })
+      })
+    )
+
+    it.live("lands on what a Build's round ran at the tree, while a Release's gate still runs the whole check", () =>
+      Effect.gen(function* () {
+        const test = { name: 'test', command: 'bun run test', affected: 'bun run test:affected' }
+        const at = { tree: 'gate-8', checks: [test] }
+
+        const build = yield* gateAt({ ...at, launch: { tier: 'inner' } })
+        const landing = yield* gateAt({ ...at, launch: { tier: 'inner' } })
+        const release = yield* gateAt(at)
+
+        expect(build.commands).toEqual([test.affected])
+        expect(landing).toMatchObject({ commands: [], result: { passed: true, checks: [{ command: test.affected }] } })
+        expect(release.commands).toEqual([test.command])
       })
     )
 
@@ -4161,6 +4188,7 @@ contract('Evidence against Postgres', () => {
         tree: tree('head-rerun-skip'),
         name: 'test',
         command: 'bun run test',
+        passed: true,
         evidence: {
           ...passed('test'),
           tests: expect.objectContaining({

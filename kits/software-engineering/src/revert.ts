@@ -257,7 +257,7 @@ const revert = defineLoop({
           return { status: 'stopped', reason: 'A person stopped the revert', dependents, ...shippedIn } satisfies Output
       }
 
-      const head = yield* verifyHead('verify', applied.revision)
+      const head = yield* verifyHead('verify', { head: applied.revision })
 
       if (head.failing.length > 0) {
         const going = yield* ask('checks-failed', {

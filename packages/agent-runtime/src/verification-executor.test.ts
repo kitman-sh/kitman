@@ -2648,6 +2648,54 @@ describe('verificationExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
+    it.effect('runs nothing, at the head or the baseline, on a tree a Build passed it on', () =>
+      Effect.gen(function* () {
+        const { evidence } = yield* verifying(affecting('exit 1', 'exit 2'), {
+          known: ({ tree }) => [{ tree, name: 'test', command: 'exit 1', passed: true }]
+        })
+
+        expect(evidence?.head.checks).toEqual([])
+        expect(evidence?.baseline?.checks).toEqual([])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect('has the whole check run at the baseline when the pass a Build stored skipped a test', () =>
+      Effect.gen(function* () {
+        const { evidence } = yield* verifying(affecting('exit 1'), {
+          known: ({ tree }) => [
+            {
+              tree,
+              name: 'test',
+              command: 'exit 1',
+              passed: true,
+              evidence: {
+                name: 'test',
+                command: 'exit 1',
+                status: 'passed',
+                durationMs: 1,
+                outputTail: '',
+                tests: { reports: 1, passed: 0, failed: 0, skipped: 1, skippedTests: ['a skips'], ranDigests: [] }
+              }
+            }
+          ]
+        })
+
+        expect(evidence?.head.checks).toEqual([])
+        expect(evidence?.baseline?.checks).toMatchObject([{ command: 'echo whole', status: 'passed' }])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect('has the whole check run at the baseline when what is stored of it failed', () =>
+      Effect.gen(function* () {
+        const { evidence } = yield* verifying(affecting('exit 1'), {
+          known: ({ tree }) => [{ tree, name: 'test', command: 'exit 1' }]
+        })
+
+        expect(evidence?.head.checks).toEqual([])
+        expect(evidence?.baseline?.checks).toMatchObject([{ command: 'echo whole', status: 'passed' }])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
     it.effect('does not run on a tree the whole check ran on', () =>
       Effect.gen(function* () {
         const { evidence } = yield* verifying(affecting('exit 1', 'exit 2'), {

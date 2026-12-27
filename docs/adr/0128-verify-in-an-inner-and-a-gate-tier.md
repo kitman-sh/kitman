@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-24
-- Task: KIT-1456
+- Task: KIT-1456, KIT-1590
 - Amends: [ADR-0112](0112-describe-a-repository-to-kitman-with-define-repository.md) (what a check declares)
 
 ## Context
@@ -15,17 +15,21 @@ Every `verify` that named no checks ran all of them, the repository's pipeline i
 - `verify` takes `tier`: `inner`, `gate` or `all`. `all` is the default and does what `verify` did before.
 - `rallied`, and the Steps of Build before it, verify with `inner`. A pipeline check an agent names there does not run.
 - A check may give `affected`, the command an `inner` verify runs in its place, which covers only what the change affects. The Runner gives the head's checks the baseline commit in `KITMAN_BASE_REVISION`.
-- The baseline never runs `affected`: nothing is affected there, so it would pass and charge every old failure to the change. It runs the whole `command`, and only when `affected` failed or skipped a test at the head.
+- A landing verifies the head with `inner` too when the forge must pass its own checks before it merges into the target. `pipelineStatus` says so in `forgeChecksRequired`, read from the target's branch rules, or from "Pipelines must succeed" on GitLab. The landing uses the evidence a Build stored for the tree, and still leaves a test that never ran to a person. When the forge requires no checks, or Kitman cannot tell, the landing verifies with `all`.
+- A Release's gate always verifies with `all`.
+- The baseline never runs `affected`: nothing is affected there, so it would pass and charge every old failure to the change. It runs the whole `command`, and only when `affected` failed or skipped a test at the head, whether it ran there now or its evidence was stored.
 - Evidence is keyed by the command that ran. A whole check's evidence at a tree also answers for `affected` there. Evidence of `affected` never answers for the whole check.
 
 ## Consequences
 
 - A Build round costs what its change affects, and the pipeline runs once.
 - A failure only the pipeline shows is found after the Build, by Shepherd, and fixed there.
-- A test that `affected` wrongly leaves out is not run in a Build. Only a `gate` check, or a forge pipeline, that runs the whole suite finds it, so a repository that gives `affected` needs one.
+- The Runner and the forge do not both run the whole suite for a landing, so landings hold a Runner's slots for as long as a Build round does.
+- A test that `affected` wrongly leaves out is not run in a Build, nor by the Runner in a landing the forge must pass. Only a `gate` check, or a forge pipeline, that runs the whole suite finds it, so a repository that gives `affected` needs one.
 - A repository whose only checks are `gate` checks gives a Build no evidence of its own. The implementer's suggested checks run instead, and with none the Build says that no check ran on its head.
 
 ## Not doing
 
+- A setting for what a landing runs: the forge's own rules already say whether it must pass its checks.
 - Columns for `tier` and `affected` on the checks approved in Kitman: `kitman.config.ts` is where a repository describes its checks. An approved check gets its tier from its two flags.
 - Reusing `changedCommand` as `affected`: it compares with uncommitted changes, such as `vitest --changed`, and a Runner's checkout has none, so it would run nothing.

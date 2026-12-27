@@ -83,6 +83,10 @@ export const approved = step('approved', {
       description:
         'Has Kitman review the head without asking whether to, as for a catch-up merge a Run told to merge pushed.'
     }),
+    forgeChecksRequired: Schema.optional(Schema.Boolean).annotate({
+      description:
+        "The forge must pass its own checks before the merge, as `pipelineStatus` says, so the head is verified as a Build's round is, without the whole suite."
+    }),
     notRun: Schema.optional(Schema.Array(Schema.String)).annotate({
       description: 'Why each test verify never ran is unverified, besides those verify at the head finds.'
     }),
@@ -107,6 +111,7 @@ export const approved = step('approved', {
     unreviewed,
     which,
     unasked = false,
+    forgeChecksRequired,
     notRun: known = [],
     earlier = [],
     reviewed,
@@ -177,7 +182,7 @@ export const approved = step('approved', {
       if (reviewIt === 'Wait')
         return yield* new LeftToPerson({ head, why: `A person approves ${head}`, ...kept(outOfScopeFindings) })
 
-      const { notRun: headNotRun } = yield* verifyHead('verify', head)
+      const { notRun: headNotRun } = yield* verifyHead('verify', { head, forgeChecksRequired })
       const notRun = [...new Set([...known, ...headNotRun])]
 
       const change = yield* call('review', reviewLoop(), {

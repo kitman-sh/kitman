@@ -3,6 +3,7 @@ import {
   testsNotRunReasons,
   verify,
   type MergedFinding,
+  type PipelineStatus,
   type ScopeJudgement,
   type SettledRound,
   type VerifyResult
@@ -41,11 +42,18 @@ const nothingToVerify = (reason: string) =>
   reason.includes('declares no checks; add some to its checks')
 
 /**
- * Verify at a ChangeRequest's head: the checks it broke and the tests it never ran. A repository with nothing for verify
- * to run has no skips to compare; a head Kitman otherwise could not verify ran none.
+ * Verify at a ChangeRequest's head: the checks it broke and the tests it never ran. Where the forge must pass its own
+ * checks before the merge, they run the whole suite, so this verifies as a Build's round does. A repository with nothing
+ * for verify to run has no skips to compare; a head Kitman otherwise could not verify ran none.
  */
-export const verifyHead = (name: string, revision: string) =>
-  verify(name, { revision }).pipe(
+export const verifyHead = (
+  name: string,
+  {
+    head: revision,
+    forgeChecksRequired
+  }: Pick<PipelineStatus, 'head'> & { readonly forgeChecksRequired?: boolean | undefined }
+) =>
+  verify(name, { revision, ...(forgeChecksRequired === true ? { tier: 'inner' } : undefined) }).pipe(
     Effect.map(head => ({ failing: brokenChecks(head).map(check => check.name), notRun: testsNotRunReasons(head) })),
     Effect.catchTag('StepFailed', failed =>
       Effect.succeed({

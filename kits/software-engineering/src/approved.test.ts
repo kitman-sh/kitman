@@ -241,6 +241,24 @@ describe('approved', () => {
     ])
   })
 
+  it('leaves a head to a person when an affected test never ran, though the forge runs the whole suite', async () => {
+    const run = await Effect.runPromise(
+      approvedOn(
+        { head: after, unasked: true, forgeChecksRequired: true },
+        { verifications: { 'approved/verify': skippedNew(after) }, children: { 'approved/review': reviewed(false) } }
+      )
+    )
+
+    expect(run.verifyLaunches).toEqual([{ step: 'approved/verify', revision: after, tier: 'inner' }])
+    expect(outcome(run.result)).toEqual({
+      tag: 'LeftToPerson',
+      head: after,
+      notRun: ['test skipped 1 new test on the tree t, so verify never ran them: docker.test.ts > waits'],
+      review: 'approved/review'
+    })
+    expect(run.approvals).toEqual([])
+  })
+
   it('leaves the head to a person who says to wait, with no Review', async () => {
     const run = await Effect.runPromise(approvedOn({ head: after }, { answers: { 'approved/unapproved': 'Wait' } }))
 

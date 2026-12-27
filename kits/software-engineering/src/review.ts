@@ -677,6 +677,8 @@ export class Ranged extends Schema.TaggedClass<Ranged>()('Ranged', {
   head: Schema.String,
   /** A ChangeRequest's branches, which its reviewers are told so they need not look it up. */
   branches: Schema.optionalKey(Schema.Struct({ source: Schema.optionalKey(Schema.String), target: Schema.String })),
+  /** The forge must pass its own checks before it merges the ChangeRequest; left out where Kitman cannot tell. */
+  forgeChecksRequired: Schema.optionalKey(Schema.Boolean),
   /** The epic branch and default branch it diffs, when the review is of an epic's whole change. */
   epic: Schema.optionalKey(Schema.Struct({ branch: Schema.String, defaultBranch: Schema.String }))
 }) {}
@@ -763,7 +765,8 @@ const pinnedRange = (input: typeof Input.Type) =>
         branches: {
           ...(status.sourceBranch === undefined ? undefined : { source: status.sourceBranch }),
           target: status.targetBranch
-        }
+        },
+        ...(status.forgeChecksRequired === undefined ? undefined : { forgeChecksRequired: status.forgeChecksRequired })
       })
     }
 
@@ -1765,7 +1768,7 @@ export const checked = step('checked', {
   run: ({ input, range }) =>
     Effect.gen(function* () {
       const verified =
-        input.changeRequestId === undefined ? { failing: [], notRun: [] } : yield* verifyHead('verify', range.head)
+        input.changeRequestId === undefined ? { failing: [], notRun: [] } : yield* verifyHead('verify', range)
 
       return new Checked({
         failing: [...new Set([...(input.failing ?? []), ...verified.failing])],
@@ -2227,7 +2230,7 @@ const outputOf = (
  */
 export default defineLoop({
   id: 'review',
-  version: '4.5.0',
+  version: '4.6.0',
   intent: {
     goal: 'Review the ChangeRequest or revision range it was given and return the findings.',
     doneWhen: [
