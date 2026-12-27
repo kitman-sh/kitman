@@ -1,5 +1,6 @@
 import type { AgentStepWorkUnit, VerificationWorkUnit } from '@kitman/core'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
+import type { RepositoryProfile } from '@kitman-sh/sdk/repository'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import { runCommand } from './command'
@@ -47,11 +48,14 @@ export const checkedOrigin = Effect.fnUntraced(function* (
   return { url: seed, main, other, feature, git, changed, branches }
 })
 
-/** A `kitman.config.ts` that declares `commands` and allows the hosts in `network`. */
-export const declaringCommands = (commands: Readonly<Record<string, string>>, network: readonly string[] = []) => ({
+/** A `kitman.config.ts` that declares `commands`, and `network`. */
+export const declaringCommands = (
+  commands: Readonly<Record<string, string>>,
+  network: RepositoryProfile['network'] = []
+) => ({
   'kitman.config.ts': `import { defineRepository } from '@kitman-sh/sdk/repository'
 
-export default defineRepository({ commands: ${encodeUnknownJsonStringSync(commands)}, network: ${encodeUnknownJsonStringSync(network)} })
+export default defineRepository(${encodeUnknownJsonStringSync({ commands, network })})
 `
 })
 

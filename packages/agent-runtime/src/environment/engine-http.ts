@@ -29,7 +29,7 @@ import {
   type EnvironmentWork,
   hasLabels
 } from './engine'
-import { commandProgress, readCommand, startCommand } from './engine-commands'
+import { commandProgress, listCommands, listedCommands, readCommand, startCommand } from './engine-commands'
 import { type EngineAnswer, type EngineRequest, requestEngine } from './engine-request'
 import { workOf } from './environment-sizes'
 
@@ -468,7 +468,14 @@ const engineOver = (socket: string, egress: EgressControl): EngineValue => {
       const operation = 'create an Environment'
       // It has no VM yet: until one starts, a random id holds its policy.
       const heldBy = VmId.make(Buffer.from(SecureRandom.randomBytesUnsafe(16)).toString('hex'))
-      const { allowed, blocked } = spec.network ?? noNetwork
+      const { allowed, privateHosts, blocked } = spec.network ?? noNetwork
+
+      const policy: EnvironmentPolicy = {
+        allowed,
+        ...(privateHosts === undefined ? undefined : { privateHosts }),
+        blocked,
+        work: workOf(spec.work)
+      }
 
       const make = send(
         {
@@ -501,7 +508,7 @@ const engineOver = (socket: string, egress: EgressControl): EngineValue => {
       yield* Effect.acquireUseRelease(
         Effect.sync(() => beingMade.add(heldBy)),
         () =>
-          setPolicy(operation, heldBy, { allowed, blocked, work: workOf(spec.work) }).pipe(
+          setPolicy(operation, heldBy, policy).pipe(
             Effect.andThen(make),
             Effect.onError(() => forgetPolicy(heldBy))
           ),
@@ -572,6 +579,17 @@ const engineOver = (socket: string, egress: EgressControl): EngineValue => {
         return { environment, id, ...(spec.name === undefined ? undefined : { name: spec.name }) }
       }),
     follow: (command, { from = 0 } = {}) => follow(command, from),
+    noted: environment =>
+      Effect.gen(function* () {
+        const operation = 'list the commands of an Environment'
+        const { stdoutB64 } = yield* execute(environment, operation, listCommands)
+        const said = Buffer.from(stdoutB64, 'base64').toString('utf8')
+
+        return (
+          listedCommands(environment, said) ??
+          (yield* new EngineRefused({ operation, reason: `its answer makes no sense: ${said.slice(0, 400)}` }))
+        )
+      }),
     readFile: (environment, path, limit) =>
       Effect.gen(function* () {
         const operation = 'read a file'
@@ -620,10 +638,10 @@ const engineOver = (socket: string, egress: EgressControl): EngineValue => {
         )
         yield* changePolicy(environment, operation, policy => ({ ...policy, work: workOf(work) }))
       }).pipe(assigning => holdingPolicyOf(environment, assigning)),
-    setNetwork: (environment, { allowed, blocked }) =>
+    setNetwork: (environment, network) =>
       holdingPolicyOf(
         environment,
-        changePolicy(environment, "change an Environment's network", policy => ({ ...policy, allowed, blocked }))
+        changePolicy(environment, "change an Environment's network", ({ work }) => ({ ...network, work }))
       ),
     egressStart: egress.start,
     forgetLeftPolicies: Effect.gen(function* () {

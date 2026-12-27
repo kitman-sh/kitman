@@ -35,7 +35,7 @@ import * as Stream from 'effect/Stream'
 import { tmpdir } from 'node:os'
 import type { ForgeAccess } from './agent-step-executor'
 import { settleCheckout } from './checkout-git'
-import { checkedOrigin, syncWork } from './checked-origin.test-support'
+import { checkedOrigin, checkedWork, syncWork } from './checked-origin.test-support'
 import { runCommand } from './command'
 import { dockerContainerRunner, type ContainerRun, type ContainerRunner } from './docker-sandbox'
 import { dockerCheckDaemon, type StartCheckDocker } from './check-docker'
@@ -60,6 +60,7 @@ import {
   type CheckRunFiles,
   type KnownEvidence
 } from './verification-executor'
+import { noRepositoryNetwork } from './repository-profile'
 import { probeCowSupport } from './warm-bases'
 
 /** The images pinned by digest a live check daemon needs and cannot pick for itself: `docker:*-dind-rootless`, `registry:3`. */
@@ -3234,7 +3235,7 @@ describe('verificationExecutor', () => {
           runner
         })(
           { ...syncWork(repository), hosts: ['listed.example'] },
-          ['repository.example'],
+          { hosts: ['repository.example'], privateHosts: [] },
           `${rootDir}/worktree`,
           { command: 'true' },
           [],
@@ -3320,6 +3321,50 @@ describe('verificationExecutor', () => {
               network: { allowedDomains: expect.arrayContaining(['rune.example.com', 'registry.acme.test']) }
             })
         }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live("reaches none of the repository's private hosts from srt, and says so where a check fails", () =>
+      Effect.gen(function* () {
+        const { rootDir, runner } = yield* runnerState
+        const srt = yield* recordingSrt
+
+        const repository = yield* checkedOrigin({
+          main: {
+            'kitman.config.ts':
+              "import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository({ network: ['registry.acme.test', { host: '10.0.0.4:5432', private: true }] })\n"
+          },
+          feature: {}
+        })
+
+        const outcome = yield* verificationExecutor({
+          rootDir,
+          known: () => Effect.succeed([]),
+          resolveChecks: ({ checks }) => Effect.succeed({ checks }),
+          sandbox: { backend: 'srt', srtCommand: srt.srtCommand, apiUrl: 'https://kitman.test', runner }
+        })(
+          checkedWork(repository, [
+            { name: 'passes', command: 'echo fine' },
+            { name: 'fails', command: 'echo refused; exit 1' }
+          ])
+        )
+
+        expect(outcome.evidence?.head.checks).toMatchObject([
+          { name: 'passes', status: 'passed', outputTail: 'fine\n' },
+          {
+            name: 'fails',
+            status: 'failed',
+            outputTail:
+              'refused\nsrt ignores the private hosts in kitman.config.ts, which only the vm sandbox reaches: 10.0.0.4:5432\n'
+          }
+        ])
+
+        for (const settings of yield* srt.settings) {
+          expect(settings).toMatchObject({
+            network: { allowedDomains: expect.arrayContaining(['registry.acme.test']) }
+          })
+          expect(settings).not.toMatchObject({ network: { allowedDomains: expect.arrayContaining(['10.0.0.4:5432']) } })
+        }
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
     it.live(
@@ -5686,7 +5731,7 @@ describe("running a base sync's after-merge", () => {
 
       const ran = yield* afterMergeRunner(undefined)(
         syncStep(worktree),
-        [],
+        noRepositoryNetwork,
         worktree,
         { command: `sh -c 'printf "%s|" "$@" > TARGET; echo done' sh --target`, workingDirectory: 'app' },
         ['origin/main; rm -rf .'],
@@ -5699,7 +5744,7 @@ describe("running a base sync's after-merge", () => {
 
       const failed = yield* afterMergeRunner(undefined)(
         syncStep(worktree),
-        [],
+        noRepositoryNetwork,
         worktree,
         { command: 'echo no; exit 3' },
         [],
@@ -5730,7 +5775,7 @@ describe("running a base sync's after-merge", () => {
 
       const ran = yield* afterMergeRunner(undefined)(
         syncStep(worktree),
-        [],
+        noRepositoryNetwork,
         worktree,
         { command: 'cat node_modules/installed left.txt tracked.txt deleted.txt; echo rewritten > command.txt; true' },
         [],
@@ -5767,7 +5812,7 @@ describe("running a base sync's after-merge", () => {
 
       const ran = yield* afterMergeRunner(undefined)(
         syncStep(worktree),
-        [],
+        noRepositoryNetwork,
         worktree,
         {
           command:
@@ -5798,7 +5843,7 @@ describe("running a base sync's after-merge", () => {
 
       const ran = yield* afterMergeRunner(undefined)(
         syncStep(worktree),
-        [],
+        noRepositoryNetwork,
         worktree,
         {
           command: `rm -r a left leaf && ln -s '${outside}' a && ln -s '${outside}' left && ln -s '${outside}/file' leaf`
@@ -5829,7 +5874,7 @@ describe("running a base sync's after-merge", () => {
             authStore: worktree
           },
           backend: undefined
-        })(syncStep(worktree), [], worktree, { command: 'true' }, [], undefined)
+        })(syncStep(worktree), noRepositoryNetwork, worktree, { command: 'true' }, [], undefined)
       )
 
       expect(refused.message).toBe('A shared Runner runs commands only in `srt` or `docker`.')
@@ -5863,7 +5908,7 @@ describe('what a local check leaves running', () => {
             { name: 'second', command: 'true' }
           ],
           setup: { command: starts('setup') },
-          network: [],
+          network: { hosts: [], privateHosts: [] },
           secrets: {},
           repositoryHost: undefined,
           onCheck: ({ name }) =>

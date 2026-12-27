@@ -696,6 +696,13 @@ export const runnerRpcLayer = Effect.gen(function* () {
 
         return yield* call(settledRunStates(runner.actor, runner.runnerId, runIds))
       }),
+    WorkUnitHolds: ({ workUnitIds }, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const workUnitHolds = yield* required(runners.workUnitHolds)
+
+        return yield* call(workUnitHolds(runner.actor, runner.runnerId, workUnitIds))
+      }),
     KnownEvidence: ({ lease, trees, targetHead, sameTree }, { client }) =>
       Effect.gen(function* () {
         const runner = yield* caller(client.id)

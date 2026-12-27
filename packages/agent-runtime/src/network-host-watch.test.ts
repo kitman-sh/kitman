@@ -11,6 +11,7 @@ import * as Schedule from 'effect/Schedule'
 import { createServer, type Socket } from 'node:net'
 import { listenForSignals, runCheckouts } from './agent-step-executor'
 import { engineRunningHere } from './check-engine.test-support'
+import { makeCheckEnvironments } from './check-environments'
 import { checkedOrigin, checkedWork } from './checked-origin.test-support'
 import { egressControl, EgressUnavailable } from './egress/control'
 import { startEgress } from './egress/egress'
@@ -187,6 +188,7 @@ export default defineRepository({ network: ['${options.network.join("', '")}'] }
         engine,
         files: engineFiles('/nowhere', 'runner-1'),
         runnerId: 'runner-1',
+        environments: makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' }),
         image: EnvironmentImage.make(`registry.test/environment@sha256:${'0'.repeat(64)}`),
         otherwise: undefined
       }

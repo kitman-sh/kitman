@@ -2,6 +2,7 @@ import { encodeJsonStringSync } from '@kitman/core/json'
 import { currentDate } from '@kitman/core/time'
 import {
   createId,
+  type LiveEventPayload,
   LiveEventTypes,
   removedText,
   type AgentEvent,
@@ -164,7 +165,7 @@ export const TranscriptStoreLive = Layer.effect(
               runId: attempt.runId,
               stepAttemptId: attempt.id,
               sequence
-            },
+            } satisfies LiveEventPayload,
             createdAt
           })
 

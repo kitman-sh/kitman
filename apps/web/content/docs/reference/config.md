@@ -67,6 +67,18 @@ export default defineRepository({
 })
 ```
 
+## A host on your private network
+
+Kitman's virtual machines refuse every private address. List the one they need:
+
+```ts
+export default defineRepository({
+  network: ['github.com', { host: 'db.internal', private: true }, { host: '10.0.0.4:5432', private: true }]
+})
+```
+
+A name can leave its port out; an IP address can't. Ranges and wildcards are refused. For a service that speaks neither HTTP nor TLS, such as a database, list its IP address. It counts once your default branch has it, and only in the `vm` sandbox: `srt` and `docker` ignore it and say so. A block still wins.
+
 ## Who can change it
 
 Anyone with a pull request, like the rest of your code. It counts once it's merged. An agent can't approve a change to it.

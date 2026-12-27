@@ -96,15 +96,17 @@ import type { NetworkHostWatch } from './network-host-watch'
 import { controlFailureKind, type HarnessSpend, type ReplicaSignals } from './runner-replica'
 import { tempDirectoryScoped } from './temp-directory'
 import {
+  approvedNetwork,
   configProfile,
+  noRepositoryNetwork,
   profileAtBase,
   profileAtBaseWhere,
   profileAtHead,
   remoteBranch,
-  profileNetwork,
   profileSignsOff,
   readRepositoryProfile,
   repositoryCommand,
+  type RepositoryNetwork,
   setupCommand,
   withHosts,
   withProfilePolicies
@@ -1480,8 +1482,8 @@ type StepProfile =
   | {
       /** Its `hosts` are Kitman's alone. */
       readonly work: AgentStepWorkUnit
-      /** The hosts the repository allows. */
-      readonly network?: readonly string[]
+      /** What the repository lets it reach besides. */
+      readonly network?: RepositoryNetwork
       readonly constraints?: ProfileConstraints | undefined
       readonly signOff?: boolean
     }
@@ -1511,10 +1513,8 @@ const profileOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit, repoBin
       return { work: withPlatform(work, constraints), constraints }
     }
 
-    const { read, at } = yield* profileAtBaseWhere(
-      { runId: work.runId, id: work.id, baseline: work.baseline, repoBinding },
-      checkouts
-    )
+    const source = { runId: work.runId, id: work.id, baseline: work.baseline, repoBinding }
+    const { read, at } = yield* profileAtBaseWhere(source, checkouts)
 
     const config = configProfile(read)
     const constraints = profileAtHead(read, at.branch)
@@ -1522,7 +1522,7 @@ const profileOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit, repoBin
 
     return {
       work: config === undefined ? placed : withProfilePolicies(placed, config.profile),
-      network: config === undefined ? [] : profileNetwork(config.profile),
+      network: yield* approvedNetwork(source, checkouts, read),
       constraints,
       signOff: config !== undefined && profileSignsOff(config.profile)
     }
@@ -1884,11 +1884,11 @@ export type AfterMergeRan = { readonly exitCode: number | undefined; readonly ou
 /**
  * Runs a base sync's `after-merge` command in `worktree` with `args` appended, each one argument, after preparing it
  * with the target's `setup` command or, without one, the worktree's own devcontainer or lockfiles. It may reach
- * `repositoryHosts` besides the hosts of `work`, which are Kitman's alone and may change while it runs.
+ * `repositoryNetwork` besides the hosts of `work`, which are Kitman's alone and may change while it runs.
  */
 export type AfterMergeRun = (
   work: AgentStepWorkUnit,
-  repositoryHosts: readonly string[],
+  repositoryNetwork: RepositoryNetwork,
   worktree: string,
   command: AfterMergeCommand,
   args: readonly string[],
@@ -1909,7 +1909,7 @@ const afterMergeOutputLimit = 4000
  */
 const runAfterMerge = (
   work: AgentStepWorkUnit,
-  repositoryHosts: readonly string[],
+  repositoryNetwork: RepositoryNetwork,
   worktree: string,
   targetCommit: string,
   command: AfterMergeCommand,
@@ -1920,7 +1920,7 @@ const runAfterMerge = (
     const ran =
       run === undefined
         ? { exitCode: undefined, output: 'This Runner cannot run it.', unstarted: true }
-        : yield* run(work, repositoryHosts, worktree, command, [targetCommit], setup).pipe(
+        : yield* run(work, repositoryNetwork, worktree, command, [targetCommit], setup).pipe(
             Effect.catchTag('AfterMergeUnrun', error =>
               Effect.succeed({ exitCode: undefined, output: error.message, unstarted: true })
             )
@@ -2140,7 +2140,7 @@ const stepAttempt =
 
       if ('failed' in hosted) return { status: 'failed', failureSummary: hosted.failed } satisfies WorkUnitOutcome
 
-      const { network = [] } = hosted
+      const { network = noRepositoryNetwork } = hosted
       const agentWork = withHosts(hosted.work, network)
       const signOff = hosted.signOff === true
       const holding = yield* holdProfileConstraints(input, work, hosted.constraints)
@@ -2533,12 +2533,16 @@ const stepAttempt =
             })
 
       const webSearchBlock = agentWork.policies?.webSearch
+      const { privateHosts } = network
 
       if (relay !== undefined)
         yield* relay.record([
           { kind: 'lifecycle', state: transcript === undefined ? 'started' : 'resumed' },
           ...(webSearchBlock !== undefined && hasNoWebSearch(adapter)
             ? [{ kind: 'no_web_search' as const, harness: adapter.id, level: webSearchBlock.level }]
+            : []),
+          ...(privateHosts.length > 0 && (backend === 'srt' || backend === 'docker')
+            ? [{ kind: 'private_hosts_ignored' as const, sandbox: backend, hosts: privateHosts }]
             : [])
         ])
 

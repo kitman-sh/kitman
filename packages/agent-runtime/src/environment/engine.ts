@@ -64,7 +64,7 @@ export type EnvironmentWork =
 export type EnvironmentMount = { readonly source: string; readonly target: EnvironmentPath }
 
 /** The hosts an Environment may connect to, through Egress, and those it may not, which win. */
-export type EnvironmentNetwork = Pick<EnvironmentPolicy, 'allowed' | 'blocked'>
+export type EnvironmentNetwork = Pick<EnvironmentPolicy, 'allowed' | 'privateHosts' | 'blocked'>
 
 export type EnvironmentSpec = {
   /** The Runner whose Environment it is. */
@@ -110,6 +110,8 @@ export type CommandSpec = {
   readonly cwd?: string
   /** Added to the image's environment, over the Environment's own. */
   readonly env?: Readonly<Record<string, string>>
+  /** Any text that tells who finds the command later, through `noted`, what it was. */
+  readonly note?: string
 }
 
 /** A command in an Environment. Its two ids are enough to follow it, from any process. */
@@ -120,6 +122,16 @@ export type CommandExit = {
   readonly exitCode: number
   /** The signal that ended it, such as `SIGKILL`. */
   readonly signal?: string
+}
+
+/** A command that was started with a note. */
+export type NotedCommand = {
+  readonly command: Command
+  readonly note: string
+  /** How long it ran, or has run so far. */
+  readonly ranMillis: number
+  /** Left out while it runs. */
+  readonly exit?: CommandExit
 }
 
 export type CommandEvent = Data.TaggedEnum<{
@@ -217,6 +229,8 @@ export type EngineValue = {
   readonly run: (environment: string, spec: CommandSpec) => Effect.Effect<Command, EngineError>
   /** A command's output from byte `from`, 0 by default, as it is written, then how it exited. */
   readonly follow: (command: Command, options?: { readonly from?: number }) => Stream.Stream<CommandEvent, EngineError>
+  /** The commands started with a note, by any process, in the order they started. */
+  readonly noted: (environment: string) => Effect.Effect<readonly NotedCommand[], EngineError>
   /** Reads a whole file of at most `limit` bytes, and never holds more of a longer one. */
   readonly readFile: (
     environment: string,

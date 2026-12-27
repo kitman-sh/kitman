@@ -1,5 +1,5 @@
 import { currentDate } from '@kitman/core/time'
-import { createId, LiveEventTypes, type TaskSettingsResources } from '@kitman/core'
+import { createId, type LiveEventPayload, LiveEventTypes, type TaskSettingsResources } from '@kitman/core'
 import { liveEventFanoutChannel, liveEvents, liveEventsCommitLock } from '@kitman/db'
 import { beforeCommit } from '@kitman/db/pg'
 import { sql } from 'drizzle-orm'
@@ -70,7 +70,7 @@ const parents = (event: TaskEvent) => [
   ...(event._tag === 'TaskParentSet' && event.previousParentId !== undefined ? [event.previousParentId] : [])
 ]
 
-/** A Task event as the live channel carries it, with the invalidation keys it affects (ADR-0056). */
+/** A Task event as the live channel carries it, with the invalidation keys it affects (ADR-0056); no text of the Task. */
 export const taskLiveChange = (event: TaskEvent) => {
   const { task } = event
   const { type, ...change } = operation(event)
@@ -92,9 +92,8 @@ export const taskLiveChange = (event: TaskEvent) => {
       ...change,
       workspaceId: task.workspaceId,
       taskId: task.id,
-      title: task.title,
       entityVersion: String(task.revision)
-    }
+    } satisfies LiveEventPayload
   }
 }
 
@@ -111,7 +110,7 @@ export const announceChange = (
     readonly teamId?: string
     readonly type: string
     readonly source: string
-    readonly data: Record<string, string>
+    readonly data: LiveEventPayload
     readonly keys: readonly string[]
   }
 ) =>
@@ -129,7 +128,7 @@ export const announceChange = (
         type: input.type,
         source: `/workspaces/${workspaceId}/${input.source}`,
         subject: `workspace:${workspaceId}:${input.source}`,
-        dataJson: { ...input.data, workspaceId },
+        dataJson: input.data,
         invalidationKeys: [...input.keys],
         createdAt: yield* currentDate
       })
@@ -150,7 +149,7 @@ export const announceTaskDelivery = (db: LiveWriter, workspaceId: string) =>
     workspaceId,
     type: LiveEventTypes.TaskDeliveryChanged,
     source: 'task-delivery',
-    data: { kind: 'task_delivery', operation: 'updated' },
+    data: { kind: 'task_delivery', operation: 'updated', workspaceId },
     keys: [`workspace:${workspaceId}`]
   })
 
@@ -160,7 +159,7 @@ export const announceMissionDelivery = (db: LiveWriter, workspaceId: string) =>
     workspaceId,
     type: LiveEventTypes.TaskSettingsChanged,
     source: 'projects',
-    data: { kind: 'task_settings', operation: 'updated', resource: 'projects' },
+    data: { kind: 'task_settings', operation: 'updated', workspaceId, resource: 'projects' },
     keys: [`workspace:${workspaceId}:projects`]
   })
 
@@ -179,7 +178,7 @@ export const announceSettings = (
     ...(input.teamId === undefined ? undefined : { teamId: input.teamId }),
     type: LiveEventTypes.TaskSettingsChanged,
     source: input.resource.replace('_', '-'),
-    data: { kind: 'task_settings', operation: 'updated', resource: input.resource },
+    data: { kind: 'task_settings', operation: 'updated', workspaceId: input.workspaceId, resource: input.resource },
     keys: input.keys
   })
 

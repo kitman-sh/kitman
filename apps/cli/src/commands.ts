@@ -120,6 +120,7 @@ import {
   inputSourceWords,
   loopInputFields,
   noWebSearchLine,
+  privateHostsIgnoredLine,
   type PolicyBlockSummary,
   policyLevelNames,
   PolicyName,
@@ -190,6 +191,7 @@ import { commandHelp, Usage } from './command-help'
 import {
   createHerdrRunnerClient,
   readRunnerCredentialFile,
+  runnerNoteKey,
   storedHerdrRunnerCredential
 } from './herdr-runner-credential'
 import { kitmanVersion } from './kitman-version'
@@ -3513,7 +3515,8 @@ function startCanonicalHerdrRunnerCommand(input: {
       runnerSlicePlacement,
       makeRunnerContainers,
       makeVmHost,
-      removeLeftCheckEnvironments,
+      checkEnvironmentsSweepInterval,
+      makeCheckEnvironments,
       vmSupport,
       withVm,
       probeDocker,
@@ -3889,7 +3892,14 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     if (unready !== undefined) return yield* stopOn(unready)
 
-    if (runnerEngine !== undefined) yield* removeLeftCheckEnvironments(runnerEngine, input.runnerId)
+    const checkEnvironments =
+      runnerEngine === undefined
+        ? undefined
+        : makeCheckEnvironments({
+            engine: runnerEngine,
+            runnerId: input.runnerId,
+            noteKey: runnerNoteKey(credential)
+          })
 
     /** Removes the policies of Environments that were deleted while Egress did not answer. */
     const forgetLeftPolicies =
@@ -4282,6 +4292,15 @@ function startCanonicalHerdrRunnerCommand(input: {
           )
 
           yield* Deferred.succeed(sizeReports, rpc)
+
+          if (checkEnvironments !== undefined)
+            yield* checkEnvironments.sweep(rpc.workUnitHolds).pipe(
+              Effect.catchCause(cause => Effect.logWarning('check_environments_not_swept', cause)),
+              Effect.andThen(Effect.sleep(checkEnvironmentsSweepInterval)),
+              Effect.forever,
+              Effect.forkScoped
+            )
+
           const signals = yield* makeReplicaSignals
           const networkHosts = makeNetworkHostWatch(rpcNetworkHosts(rpc))
           const heartbeat = networkHosts.heartbeating(rpc.heartbeat)
@@ -4569,6 +4588,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               alwaysInSrt(projectPlatform) ||
               checksNow().sandbox !== 'vm' ||
               runnerEngine === undefined ||
+              checkEnvironments === undefined ||
               environments === undefined
               ? otherwise
               : {
@@ -4577,6 +4597,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                   engine: runnerEngine,
                   files: environments.files,
                   runnerId: input.runnerId,
+                  environments: checkEnvironments,
                   otherwise
                 }
           }
@@ -4738,7 +4759,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               return projectPlatformsNow()
             },
             harnessRunning: work => stepProcessesBase.attemptRunning(input.runnerId, work.id),
-            runAfterMerge: (work, repositoryHosts, worktree, command, args, setup) =>
+            runAfterMerge: (work, repositoryNetwork, worktree, command, args, setup) =>
               afterMergeRunner(
                 checkSandboxOrVm(work.projectPlatform),
                 computeThreadBudget(currentPools().compute, hostResources().cores),
@@ -4747,7 +4768,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                 verificationSystemdScope,
                 workProcesses,
                 networkHosts.follow
-              )(work, repositoryHosts, worktree, command, args, setup),
+              )(work, repositoryNetwork, worktree, command, args, setup),
             runAgent: (work, worktree, session, steered, refused, launched) =>
               Effect.flatMap(
                 Effect.andThen(
@@ -5145,6 +5166,7 @@ function startCanonicalHerdrRunnerCommand(input: {
 
                   return spend
                 }),
+              leave: workUnitId => checkEnvironments?.leave(workUnitId) ?? Effect.void,
               reap: work =>
                 work.kind === 'orchestration'
                   ? Effect.void
@@ -6759,6 +6781,8 @@ const transcriptEventLine = (event: AgentEvent) => {
       return `refused ${event.reference ?? 'a tunnel'} for ${event.host}: ${event.reason}`
     case 'no_web_search':
       return noWebSearchLine(event)
+    case 'private_hosts_ignored':
+      return privateHostsIgnoredLine(event)
     case 'harness_error':
       return `harness error: ${event.text}`
     case 'lifecycle':

@@ -1,5 +1,6 @@
 import * as Schema from 'effect/Schema'
 import { Id, Timestamp } from './common'
+import { PrivateNetworkHost } from './network-host'
 import { PolicyLevels } from './policy'
 import type { JsonValue } from './runtime-type'
 import * as RuntimeType from './runtime-type'
@@ -48,6 +49,12 @@ export const AgentEvent = Schema.Union([
     kind: Schema.Literal('no_web_search'),
     harness: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
     level: Schema.Literals(PolicyLevels)
+  }),
+  /** `sandbox` has no Egress, so the agent reaches none of the repository's private `hosts`. */
+  Schema.Struct({
+    kind: Schema.Literal('private_hosts_ignored'),
+    sandbox: Schema.Literals(['srt', 'docker']),
+    hosts: Schema.Array(PrivateNetworkHost)
   }),
   /** What the Harness said of the error that stopped it, from its session and its own log. */
   Schema.Struct({ kind: Schema.Literal('harness_error'), text: Text }),

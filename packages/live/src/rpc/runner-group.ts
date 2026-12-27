@@ -42,7 +42,8 @@ import {
   WorkUnitHeartbeatResult,
   WorkUnitNetworkHosts,
   WorkUnitReleaseInput,
-  WorkUnitRepoBinding
+  WorkUnitRepoBinding,
+  WorkUnitHold
 } from '@kitman/core'
 import { ResourceClass } from '@kitman/core/resource-class'
 import * as Schema from 'effect/Schema'
@@ -377,6 +378,12 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
         settledAt: Schema.String
       })
     ),
+    error: RunnerRpcError
+  }),
+  /** Who holds each of these Work Units, less those the Runner does not serve or that are gone. */
+  Rpc.make('WorkUnitHolds', {
+    payload: { workUnitIds: Schema.Array(Schema.String) },
+    success: Schema.Array(WorkUnitHold),
     error: RunnerRpcError
   }),
   /** Evidence Kitman already holds for these trees of a verification's repository; it need not run again. */
