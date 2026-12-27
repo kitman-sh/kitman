@@ -1,7 +1,13 @@
-import { type CommandExit, type CommandSpec, cutOff } from './engine'
+import { type CommandExit, type CommandSpec, cutOff, type NotedCommand } from './engine'
 
 /** Where a command's files are. `/var/tmp` is on the Environment's disk, and any user may write there. */
 const commandDirectory = (id: string) => `/var/tmp/kitman-${id}`
+
+/** Lists the commands that have a note, in the order they started: each one's directory, then its note. */
+const notedCommands = '/var/tmp/kitman-noted'
+
+/** The seconds since the VM booted: unlike its clock, nothing sets them. */
+const uptime = `uptime() { cut -d' ' -f1 /proc/uptime; }`
 
 /** Prints what tells the process $1 from any later one with its number: when it started, and in which boot. */
 const processIdentity = `identity() {
@@ -9,19 +15,24 @@ const processIdentity = `identity() {
 }`
 
 /**
- * Runs the command after its directory and working directory, and keeps in the directory its output and, once it has
- * ended, its exit code and how long its output was then. The traps keep it alive through a signal to its whole group; the
- * command does not inherit them, as it would an ignored signal. Only the first wrapper of a command runs it.
+ * Runs the command after its directory, its note and its working directory. It keeps in the directory when it began, its
+ * output and, once it has ended, when that was, its exit code and how long its output was then. The traps keep it alive
+ * through a signal to its whole group; the command does not inherit them, as it would an ignored signal. Only the first
+ * wrapper of a command runs it.
  */
 const wrapper = `${processIdentity}
-d=$1 w=$2
-shift 2
+${uptime}
+d=$1 note=$2 w=$3
+shift 3
 mkdir "$d/started" 2>/dev/null || exit 0
 trap : HUP INT QUIT TERM USR1 USR2
 : >"$d/output"
+uptime >"$d/began"
+[ -z "$note" ] || echo "$d $note" >>${notedCommands}
 identity $$ >"$d/id.new" && mv "$d/id.new" "$d/id"
 ( cd -- "$w" && exec "$@" ) >>"$d/output" 2>&1 </dev/null
 s=$?
+uptime >"$d/ended"
 echo "$s $(wc -c <"$d/output")" >"$d/exit.new" && mv "$d/exit.new" "$d/exit"`
 
 /** Starts the wrapper, its first argument, in a session of its own and returns once it runs. */
@@ -43,28 +54,45 @@ const blockBytes = 64 * 1024
 const blocksPerRead = 16
 
 /**
- * Prints a command's output from an offset, and on stderr whether it has ended and how long its output is. A command
- * that has not is looked for once more after its wrapper is found gone, as it may have ended in between. A VM that was
- * cut off can lose any of the files, or their content, so a command without them was cut off with it.
+ * Prints whether the command of directory $1 has ended and how long its output is. A command that has not is looked for
+ * once more after its wrapper is found gone, as it may have ended in between. A VM that was cut off can lose any of the
+ * files, or their content, so a command without them was cut off with it.
  */
-const read = `${processIdentity}
-d=$1 o=$2
-[ -e "$d/output" ] || { echo 'killed 0' >&2; exit 0; }
-s=
-if [ ! -s "$d/exit" ]; then
-  id=$(cat "$d/id")
-  if [ "$(identity "\${id%% *}")" = "$id" ]; then
-    s=running
-  elif [ ! -s "$d/exit" ]; then
-    s=killed
+const progress = `${processIdentity}
+progress() {
+  [ -e "$1/output" ] || { echo 'killed 0'; return; }
+  s=
+  if [ ! -s "$1/exit" ]; then
+    id=$(cat "$1/id")
+    if [ "$(identity "\${id%% *}")" = "$id" ]; then
+      s=running
+    elif [ ! -s "$1/exit" ]; then
+      s=killed
+    fi
   fi
-fi
-if [ -n "$s" ]; then echo "$s $(wc -c <"$d/output")" >&2; else cat "$d/exit" >&2; fi
+  if [ -n "$s" ]; then echo "$s $(wc -c <"$1/output")"; else cat "$1/exit"; fi
+}`
+
+/** Prints a command's output from an offset, and its progress on stderr. */
+const read = `${progress}
+d=$1 o=$2
+progress "$d" >&2
+[ -e "$d/output" ] || exit 0
 dd if="$d/output" bs=${blockBytes} skip=$((o / ${blockBytes})) count=${blocksPerRead} 2>/dev/null | tail -c +$((o % ${blockBytes} + 1))`
 
 /** What to execute in an Environment to start `spec` as command `id`. Executing it again changes nothing. */
 export const startCommand = (id: string, spec: CommandSpec) => ({
-  command: ['sh', '-c', start, 'kitman', wrapper, commandDirectory(id), spec.cwd ?? '.', ...spec.command],
+  command: [
+    'sh',
+    '-c',
+    start,
+    'kitman',
+    wrapper,
+    commandDirectory(id),
+    encodeURIComponent(spec.note ?? ''),
+    spec.cwd ?? '.',
+    ...spec.command
+  ],
   env: spec.env ?? {}
 })
 
@@ -73,6 +101,18 @@ export const readCommand = (id: string, from: number) => ({
   command: ['sh', '-c', read, 'kitman', commandDirectory(id), String(from)],
   env: {}
 })
+
+/** Prints, for each command with a note, its id, note, progress, and when it began and ended, or else the time now. */
+const list = `${progress}
+${uptime}
+[ -e ${notedCommands} ] || exit 0
+while read -r d note; do
+  p=$(progress "$d")
+  echo "\${d##*/kitman-} $note $p $(cat "$d/began") $(cat "$d/ended" 2>/dev/null || uptime)"
+done <${notedCommands}`
+
+/** What to execute in an Environment to list the commands that have a note. */
+export const listCommands = { command: ['sh', '-c', list], env: {} } as const
 
 /** Linux's signals, from 1, by the numbers they have on every machine an Environment runs on. */
 const signals = [
@@ -129,4 +169,26 @@ export const commandProgress = (said: string) => {
   if (ended === 'running') return { size: Number(size) }
 
   return { size: Number(size), exit: ended === 'killed' ? cutOff : commandExit(Number(ended)) }
+}
+
+/** The commands `listCommands` printed; undefined when it makes no sense. */
+export const listedCommands = (environment: string, said: string): readonly NotedCommand[] | undefined => {
+  const commands: NotedCommand[] = []
+
+  for (const line of said.split('\n').filter(Boolean)) {
+    const [id = '', note = '', ended = '', size = '', began = '', until = ''] = line.split(' ')
+    const progress = commandProgress(`${ended} ${size}`)
+    const ranMillis = Math.round((Number(until) - Number(began)) * 1000)
+
+    if (progress === undefined || until === '' || !(ranMillis >= 0)) return undefined
+
+    commands.push({
+      command: { environment, id },
+      note: decodeURIComponent(note),
+      ranMillis,
+      ...(progress.exit === undefined ? undefined : { exit: progress.exit })
+    })
+  }
+
+  return commands
 }

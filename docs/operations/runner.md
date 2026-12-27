@@ -407,7 +407,7 @@ missing, and the Runner reports `sandbox_missing` with everything that is missin
 an [Engine](#the-engine), an image to boot, or a kitman that runs the work. A shared Runner reports it too. `capabilities.sandboxUnavailable` lists the same, and
 `appliedSettings` the sandboxes it uses. A Runner whose kitman is older than `vm` is sent its default sandbox instead.
 
-In `vm`, the checks of one Verification, and their baseline, run in a new Environment, deleted when they end:
+In `vm`, the checks of one Verification, and their baseline, run in an Environment of their own, deleted when they end:
 
 - It gets the commits the checks need as git data, no tags and no other branch, and no directory of the machine.
 - Setup first runs `mise install` where the checkout's version files name tools, then the repository's `setup` or what its
@@ -430,7 +430,18 @@ In `vm`, the checks of one Verification, and their baseline, run in a new Enviro
 - When a check needs that Docker and it does not answer within 60 seconds, the Environment counts as lost.
 - An Environment that does not start, or ends under a check, is logged as `runner_check_environment_lost`. The Verification
   is offered again, and no check fails for it.
-- A Runner deletes the Environments its checks and commands left when it starts again after a crash.
+- A Runner that stops or crashes leaves its Environments running. When the same Runner claims the Verification again, it
+  follows the checks in the Environment from the start of their output and runs none a second time; a check that finished
+  meanwhile counts, unless it ran for longer than it may. The checks keep the commits they began with. They start over
+  when what they may reach, or the image or size of their Environment, has changed, and when one of the Runner's notes of
+  what ran there is missing, out of order or not signed by it. The signature does not cover a check's output and exit code,
+  which a later check in the same Environment can change.
+- After a restart of the Engine the Runner reads on. An Engine that does not answer for 60 seconds gives the Verification
+  back, and its Environment stays for the next claim.
+- A check's Postgres and what its Docker held before a pipeline check carry over too.
+- At its start and every minute, a Runner deletes those of its Environments it does not use whose Verification is settled,
+  is held by another Runner, which starts it over, or has gone unclaimed for 30 minutes. While Kitman does not answer it
+  deletes none of them, and logs `check_environments_not_swept`.
 
 A measure, a `command` Step and a base sync's `after-merge` each get such an Environment of their own too:
 
@@ -444,6 +455,8 @@ A measure, a `command` Step and a base sync's `after-merge` each get such an Env
 - A patch over 100 MiB, or one that does not apply or names a path outside the checkout, changes nothing and fails the
   Step, which names the reason. For `after-merge` no agent starts.
 - Work whose Environment does not start, or ends under it, is given back as a Verification is.
+- They do not carry on after their Runner stops: it deletes their Environments as it stops, or when it starts again after a
+  crash.
 
 A Verification with a check that names Secrets still runs in the Runner's other sandbox, as do `command` Steps that name
 Secrets or have further repositories, and `kitman verify`. A shared Runner with no other sandbox refuses them. A deploy
