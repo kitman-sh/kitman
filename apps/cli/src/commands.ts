@@ -3524,6 +3524,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       failedWhenUnrun,
       onRunnerHost,
       makeReplicaSignals,
+      makeNetworkHostWatch,
       makeChecksUnderWay,
       makeCheckHistory,
       checksRunningOf,
@@ -3548,6 +3549,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       rpcForgeAccess,
       rpcHoldConstraints,
       rpcKnownEvidence,
+      rpcNetworkHosts,
       rpcResolveChecks,
       rpcRunnerCredentials,
       rpcStepCheckpoints,
@@ -4281,6 +4283,8 @@ function startCanonicalHerdrRunnerCommand(input: {
 
           yield* Deferred.succeed(sizeReports, rpc)
           const signals = yield* makeReplicaSignals
+          const networkHosts = makeNetworkHostWatch(rpcNetworkHosts(rpc))
+          const heartbeat = networkHosts.heartbeating(rpc.heartbeat)
 
           const throttle = () => hostThrottle(pressureMonitor.current(), currentPools().compute)
 
@@ -4506,6 +4510,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             rpc,
             runnerReplicaId: replica.id,
             signals,
+            networkHosts,
             checkouts,
             retention,
             failedWorkspaceRetentionHours: () => live.settings.failedWorkspaceRetentionHours,
@@ -4705,7 +4710,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               return version === undefined ? [] : [{ name, version }]
             })
 
-            return rpc.heartbeat({
+            return heartbeat({
               workUnitId: work.id,
               lease: leaseOf(work),
               ...(secrets.length === 0 ? undefined : { secrets })
@@ -4722,7 +4727,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             sandbox: sandboxOf,
             heartbeat: heartbeatOf,
             harnessStarted: work =>
-              Effect.asVoid(rpc.heartbeat({ workUnitId: work.id, lease: leaseOf(work), harnessStarted: true })),
+              Effect.asVoid(heartbeat({ workUnitId: work.id, lease: leaseOf(work), harnessStarted: true })),
             forgeAccess: rpcForgeAccess(rpc),
             repositoryAccess: rpcRunnerCredentials(rpc),
             checkpoints: rpcStepCheckpoints(rpc, signals, storage),
@@ -4740,7 +4745,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                 hostDocker,
                 currentVerificationBudget(),
                 verificationSystemdScope,
-                workProcesses
+                workProcesses,
+                networkHosts.follow
               )(work, worktree, command, args, setup),
             runAgent: (work, worktree, session, steered, refused, launched) =>
               Effect.flatMap(
@@ -4888,14 +4894,13 @@ function startCanonicalHerdrRunnerCommand(input: {
               processes: workProcesses,
               checkHistory,
               revokedSecrets: (unit, secrets) =>
-                rpc
-                  .heartbeat({
-                    workUnitId: unit.id,
-                    lease: leaseOf(unit),
-                    ...leaseDuration(renewedLeaseSeconds(unit)),
-                    secrets: [...secrets]
-                  })
-                  .pipe(Effect.map(state => state.revokedSecrets ?? [])),
+                heartbeat({
+                  workUnitId: unit.id,
+                  lease: leaseOf(unit),
+                  ...leaseDuration(renewedLeaseSeconds(unit)),
+                  secrets: [...secrets]
+                }).pipe(Effect.map(state => state.revokedSecrets ?? [])),
+              followHosts: networkHosts.follow,
               sandbox: checkSandboxOrVm,
               projectPlatforms: projectPlatformsNow()
             })(work)
@@ -5013,7 +5018,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                   Effect.tapError(onProtocolRefusal)
                 ),
               heartbeatWork: (workUnitId, lease, leaseDurationSeconds) =>
-                rpc.heartbeat({ workUnitId, lease, ...leaseDuration(leaseDurationSeconds) }),
+                heartbeat({ workUnitId, lease, ...leaseDuration(leaseDurationSeconds) }),
               complete: completion => rpc.complete(completion),
               release: (workUnitId, lease, crashed, tokens, ranModel) =>
                 rpc.release({

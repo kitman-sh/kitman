@@ -888,7 +888,7 @@ _Avoid_: capacity, slots, for a Runner that starts work by its size
 
 ## Network Host
 
-An address an Environment, or a sandboxed Step or check, may reach beyond Kitman's defaults, or one a Workspace or Team blocks. It is allowed for one Run, a repository, a Team or a Workspace. Allowed adds up over these levels, and blocked wins over all of them. An agent may ask for one; only a person approves it, and chooses its level.
+An address an Environment, or a sandboxed Step or check, may reach beyond Kitman's defaults, or one a Workspace or Team blocks. It is allowed for one Run, a repository, a Team or a Workspace. Allowed adds up over these levels, and blocked wins over all of them. An agent may ask for one; only a person approves it, and chooses its level. A change applies to a running Environment from its next connection. A connection already open goes on when its host is removed, and is closed when it is blocked; `srt` and `docker` read the list at the start of a Step.
 
 ## Policy
 

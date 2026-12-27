@@ -90,7 +90,7 @@ export const egressControl = (socket: string) => {
               )
             )
       ),
-    /** Holds a VM to `policy`, through restarts of Egress. Its open connections that `policy` refuses are closed. */
+    /** Holds a VM to `policy`, through restarts of Egress. Its open connections that `policy` blocks are closed. */
     setPolicy: (vm: VmId, policy: EnvironmentPolicy) =>
       send({
         method: 'PUT',

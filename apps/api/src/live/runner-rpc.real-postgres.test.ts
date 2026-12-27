@@ -12,6 +12,8 @@ import {
   KitStoreLive,
   ApplicationError,
   DeployFileReader,
+  NetworkHostStore,
+  type NetworkHostChange,
   NetworkHostStoreLive,
   PolicyStoreLive,
   ProgramRunStore,
@@ -89,6 +91,7 @@ import { GateStartNotAllowed } from '@kitman/tasks/domain'
 import {
   Canceled,
   LeaseRevoked,
+  NetworkHostsChanged,
   RunnerHeaders,
   RunnerRpcError,
   RunnerRpcProtocolVersion,
@@ -771,7 +774,10 @@ contract('Runner RPC group against Postgres', () => {
         expect(received[0]).toEqual(WorkAvailable.make({}))
         expect(received.at(-1)).toEqual(Canceled.make({ workUnitId: work.id }))
 
-        expect(yield* authorized(rpc.Heartbeat({ workUnitId: work.id, lease }))).toEqual({ settled: false })
+        expect(yield* authorized(rpc.Heartbeat({ workUnitId: work.id, lease }))).toEqual({
+          settled: false,
+          networkRevision: expect.any(String)
+        })
 
         const stale = yield* Effect.flip(
           authorized(rpc.Heartbeat({ workUnitId: work.id, lease: { ...lease, fencingToken: 'stale-fence' } }))
@@ -5672,6 +5678,134 @@ contract('Runner RPC group against Postgres', () => {
             { host: 'team-only.example', level: 'team' }
           ]
         })
+      }).pipe(Effect.scoped),
+    30_000
+  )
+
+  it.live(
+    'names the held work a changed host applies to, and gives its Runner the new list and its heartbeats the revision',
+    () =>
+      Effect.gen(function* () {
+        const { runner, run, lease, rpc, as } = yield* claimedRun(`${id}-hosts-change`, true)
+        const team = `${runner.workspaceId}-team`
+        const otherTeam = `${runner.workspaceId}-other-team`
+        const parent = `${run.id}-parent`
+
+        const verificationId = yield* inRuntime(
+          Effect.gen(function* () {
+            const db = yield* Db
+            const store = yield* ProgramRunStore
+            const now = toDate(wallClockMillis())
+            const [own] = yield* db.select().from(runs).where(eq(runs.id, run.id))
+
+            if (own === undefined) return yield* new TestFailure({ message: 'expected the Run' })
+
+            yield* db.insert(teams).values({
+              id: otherTeam,
+              organizationId: runner.workspaceId,
+              name: otherTeam,
+              createdAt: now,
+              updatedAt: now
+            })
+            yield* db.insert(runs).values({ ...own, id: parent })
+            yield* db.update(runs).set({ parentRunId: parent }).where(eq(runs.id, run.id))
+
+            const started = yield* store.startVerification(lease, {
+              step: 'verify',
+              deferredName: 'verify/verify',
+              revision: 'head-1',
+              resourceClass: 'exclusive'
+            })
+
+            yield* store.suspend(lease)
+
+            return started.verificationId
+          })
+        )
+
+        const { workUnit } = yield* as(
+          rpc.Claim({
+            runnerReplicaId: runner.replicaId,
+            capacitySlot: 'slot-2',
+            pool: 'compute',
+            idempotencyKey: `${id}-hosts-change-claim`,
+            leaseDurationSeconds: 60
+          })
+        )
+
+        expect(workUnit?.id).toBe(verificationId)
+
+        if (workUnit === undefined) return yield* new TestFailure({ message: 'expected the check' })
+        const { leaseExpiresAt: _expires, lastHeartbeatAt: _heartbeat, ...held } = workUnit.lease
+
+        const beat = Effect.map(
+          as(rpc.Heartbeat({ workUnitId: workUnit.id, lease: held })),
+          ({ networkRevision }) => networkRevision
+        )
+
+        const read = as(rpc.NetworkHosts({ lease: { ...held, workUnitId: workUnit.id } }))
+
+        const change = (
+          kind: 'add' | 'remove',
+          input: Omit<NetworkHostChange, 'workspaceId' | 'actor'> &
+            ({ teamId: string } | { runId: string } | { level: 'workspace' })
+        ) =>
+          NetworkHostStore.use((store): Effect.Effect<unknown, Error> =>
+            store[kind]({
+              ...input,
+              workspaceId: runner.workspaceId,
+              actor: { actorType: 'human', actorId: runner.ownerId, userId: runner.ownerId, workspaceRole: 'owner' }
+            })
+          ).pipe(Effect.provide(NetworkHostStoreLive.pipe(Layer.provide(kitmanDb))))
+
+        const before = yield* read
+        expect(before).toEqual({ revision: expect.any(String), allowed: [], blocked: [] })
+        expect(yield* beat).toBe(before.revision)
+
+        const heard = yield* as(
+          Stream.runCollect(
+            Stream.takeUntil(
+              rpc.Signals({ runnerReplicaId: runner.replicaId, networkHosts: true }),
+              Predicate.isTagged('RunSettled')
+            )
+          )
+        ).pipe(Effect.timeout('15 seconds'), Effect.forkChild)
+
+        yield* Effect.sleep('300 millis')
+        yield* change('add', { teamId: otherTeam, host: 'elsewhere.example' })
+        expect(yield* beat).toBe(before.revision)
+
+        yield* change('add', { runId: parent, host: 'from-parent.example' })
+        yield* change('add', { teamId: team, host: 'blocked.example', effect: 'block' })
+        yield* change('add', { level: 'workspace', host: 'shared.example' })
+        // Added before, so nothing changed.
+        yield* change('add', { level: 'workspace', host: 'shared.example' })
+
+        const after = yield* read
+        expect(after).toMatchObject({
+          allowed: ['from-parent.example', 'shared.example'],
+          blocked: [{ host: 'blocked.example', level: 'team' }]
+        })
+        expect(after.revision).not.toBe(before.revision)
+        expect(yield* beat).toBe(after.revision)
+
+        yield* change('remove', { level: 'workspace', host: 'shared.example' })
+        expect((yield* read).allowed).toEqual(['from-parent.example'])
+
+        yield* inRuntime(
+          Effect.flatMap(Db, db =>
+            db.execute(
+              sql`SELECT pg_notify('kitman_work_signal_fanout', ${JSON.stringify({ workspaceId: runner.workspaceId, runId: 'last', runSettled: true })})`
+            )
+          )
+        )
+
+        expect((yield* Fiber.join(heard)).filter(Predicate.isTagged('NetworkHostsChanged'))).toEqual(
+          Array.from({ length: 4 }, () => NetworkHostsChanged.make({ workUnitId: workUnit.id }))
+        )
+
+        yield* as(rpc.Release({ workUnitId: workUnit.id, lease: held }))
+        expect(yield* Effect.flip(read)).toMatchObject({ code: 'stale_lease' })
       }).pipe(Effect.scoped),
     30_000
   )

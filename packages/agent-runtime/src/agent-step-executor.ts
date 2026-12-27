@@ -23,7 +23,7 @@ import {
   type WorkUnitFailureClass,
   type WorkUnitOutcome
 } from '@kitman/core'
-import { RunSettled, UpdateAvailable, WorkAvailable } from '@kitman/live/rpc/runner'
+import { NetworkHostsChanged, RunSettled, UpdateAvailable, WorkAvailable } from '@kitman/live/rpc/runner'
 import { checkpointSessionFile } from '@kitman/core/run-file'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -92,6 +92,7 @@ import { loggedProviderRefusal, sessionLines, transcriptRelay, type ProviderRefu
 import { harnessErrorDiagnosis, harnessLogErrors } from './harness-error-diagnosis'
 import type { SecretRefusal } from './secret-proxy'
 import { RepoMaterializationError, repositoryUrl } from './repo-materializer'
+import type { NetworkHostWatch } from './network-host-watch'
 import { controlFailureKind, type HarnessSpend, type ReplicaSignals } from './runner-replica'
 import { tempDirectoryScoped } from './temp-directory'
 import {
@@ -723,6 +724,8 @@ export { WorkAvailable }
 
 const isRunSettled = Schema.is(RunSettled)
 
+const isNetworkHostsChanged = Schema.is(NetworkHostsChanged)
+
 const isUpdateAvailable = Schema.is(UpdateAvailable)
 
 /**
@@ -785,6 +788,8 @@ export const listenForSignals = (input: {
     Partial<Pick<RunnerRpcClient, 'settledRunStates'>>
   readonly runnerReplicaId: string
   readonly signals: ReplicaSignals
+  /** Reads the network hosts of the work in Environments again when they changed or may have. */
+  readonly networkHosts?: Pick<NetworkHostWatch, 'changed' | 'reconnected'>
   readonly checkouts: RunCheckouts
   readonly reconnectAfter: Duration.Input
   /** Tracks retained failed-Run workspaces and deferred active Drops; defaults to an internal instance. */
@@ -808,7 +813,7 @@ export const listenForSignals = (input: {
     if (!dropped) return Effect.void
     dropped = false
 
-    return input.signals.reconnected
+    return Effect.andThen(input.signals.reconnected, input.networkHosts?.reconnected ?? Effect.void)
   })
 
   return Effect.gen(function* () {
@@ -894,7 +899,9 @@ export const listenForSignals = (input: {
               Effect.void)
           : isRunSettled(signal)
             ? reconcileSettled([signal.runId])
-            : input.signals.push(signal)
+            : isNetworkHostsChanged(signal)
+              ? (input.networkHosts?.changed(signal.workUnitId) ?? Effect.void)
+              : input.signals.push(signal)
       )
     )
   }).pipe(

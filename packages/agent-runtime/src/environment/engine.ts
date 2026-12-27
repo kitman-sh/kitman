@@ -232,6 +232,8 @@ export type EngineValue = {
   readonly sample: (environment: string) => Effect.Effect<EnvironmentUsage, EngineError>
   /** Gives an Environment to another Work Unit: its labels become `work`'s. */
   readonly assign: (environment: string, work: EnvironmentWork) => Effect.Effect<void, EngineError>
+  /** Holds an Environment to another `network` from its next connection on; its open ones to what that blocks are closed. */
+  readonly setNetwork: (environment: string, network: EnvironmentNetwork) => Effect.Effect<void, EngineError>
   /** Names this run of Egress: every restart, which closes all connections, gives another. It waits for none. */
   readonly egressStart: Effect.Effect<string, EgressUnavailable>
   /** Has Egress forget the policies that a removal left there, such as one made while it was down. It waits for none. */

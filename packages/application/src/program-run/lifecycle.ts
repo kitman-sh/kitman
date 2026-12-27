@@ -117,6 +117,7 @@ export interface LifecycleStore {
         readonly runId: string
         /** The Run's Workspace, so a caller checks it without reading the Run again. */
         readonly runWorkspaceId: string
+        readonly runTeamId: string | null
         readonly kind: WorkUnitKind
         readonly status: string
         readonly leaseId: string | null
@@ -527,6 +528,7 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
         .select({
           runId: workUnits.runId,
           runWorkspaceId: runs.workspaceId,
+          runTeamId: runs.teamId,
           kind: workUnits.kind,
           status: workUnits.status,
           leaseId: workUnits.leaseId,

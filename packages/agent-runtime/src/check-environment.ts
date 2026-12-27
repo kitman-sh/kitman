@@ -1,14 +1,16 @@
-import { type BlockedNetworkHost, environmentNetworkHosts, missingDirectoryOutput } from '@kitman/core'
+import { environmentNetworkHosts, missingDirectoryOutput } from '@kitman/core'
 import { networkHostsOverlap } from '@kitman/core/network-host'
 import * as Data from 'effect/Data'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
+import * as Equal from 'effect/Equal'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
 import * as Schedule from 'effect/Schedule'
 import * as Scope from 'effect/Scope'
 import * as Stream from 'effect/Stream'
+import * as SubscriptionRef from 'effect/SubscriptionRef'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { isKeepableCheckFile } from './check-files'
 import {
@@ -27,11 +29,13 @@ import {
   type EngineValue,
   type EnvironmentImage,
   type EnvironmentKind,
+  type EnvironmentNetwork,
   GiB
 } from './environment/engine'
 import type { EngineFiles } from './environment/engine-files'
 import { defaultEnvironmentImage } from './environment/environment-image'
 import { type HelperScript, helperScriptPath } from './helper-scripts'
+import type { ListedHosts } from './network-host-watch'
 import { forcedInstall, type SetupStep } from './repository-conventions'
 import { verificationBudget, type VerificationBudget } from './resource-budget'
 import { workUnitVariable } from './step-processes'
@@ -78,10 +82,10 @@ export type CheckEnvironmentSpec = {
     readonly runId: string
     readonly repoBindingId: string
   }
-  /** What they may connect to. */
-  readonly network: Omit<Parameters<typeof environmentNetworkHosts>[0], 'blocked'> & {
-    readonly blocked: readonly BlockedNetworkHost[]
-  }
+  /** What they may connect to whatever Kitman lists, and may not once it blocks it. */
+  readonly network: Omit<Parameters<typeof environmentNetworkHosts>[0], 'blocked'>
+  /** What Kitman lets them connect to besides, and what it blocks: a change applies from the next connection. */
+  readonly listed: SubscriptionRef.SubscriptionRef<ListedHosts>
   readonly budget?: VerificationBudget | undefined
   /** How long the Environment's Docker may take to answer; 60 seconds by default. */
   readonly dockerReadyWithin?: Duration.Input | undefined
@@ -348,6 +352,9 @@ const dockerKinds = [
 
 const dockerTimeout = '2 minutes'
 
+/** Until an Environment's network is changed, a host just blocked is still reached. */
+const networkRetries = Schedule.min([Schedule.exponential('200 millis'), Schedule.spaced('10 seconds')])
+
 /** Go's words for a connection that Egress closed, by the host it was for. */
 const refusedConnection = /"https?:\/\/([^/"\s:]+)[^"\s]*": (?:read tcp \S+: read: connection reset by peer|EOF)/gu
 
@@ -494,12 +501,44 @@ export const removeLeftCheckEnvironments = (engine: EngineValue, runnerId: strin
 export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
   Effect.gen(function* () {
     const { engine } = spec
-    const { blocked } = spec.network
     const scope = yield* Effect.scope
     const checkouts = new Map<string, { readonly directory: `/${string}`; readonly revision: string }>()
-    const hosts = environmentNetworkHosts({ ...spec.network, blocked: blocked.map(({ host }) => host) })
     let made = 0
     let postgresId: string | undefined
+
+    /** What the Environment may connect to by Kitman's newest list. */
+    const network = Effect.map(SubscriptionRef.get(spec.listed), ({ allowed, blocked }): EnvironmentNetwork => ({
+      allowed: environmentNetworkHosts({
+        ...spec.network,
+        hosts: [...(spec.network.hosts ?? []), ...allowed],
+        blocked: blocked.map(({ host }) => host)
+      }),
+      blocked
+    }))
+
+    const refusedPullNow = (output: string) => Effect.map(network, ({ allowed }) => refusedPull(output, allowed))
+
+    /** Holds the Environment, made with `applied`, to each new list, trying the newest again until it is taken. */
+    const followNetwork = (environment: string, applied: EnvironmentNetwork) => {
+      let held = applied
+
+      const applyNewest = Effect.gen(function* () {
+        const newest = yield* network
+
+        if (Equal.equals(newest, held)) return
+        yield* engine.setNetwork(environment, newest)
+        held = newest
+      })
+
+      return Stream.runForEach(SubscriptionRef.changes(spec.listed), () =>
+        applyNewest.pipe(
+          Effect.tapError(({ message }) =>
+            Effect.logWarning('check_environment_network_not_changed', { environment, reason: message })
+          ),
+          Effect.retry({ while: ({ _tag }) => _tag !== 'EnvironmentLost', schedule: networkRetries })
+        )
+      ).pipe(Effect.ignore)
+    }
 
     /** Follows a command of the Environment to its end. */
     const observed = (environment: string, command: CommandSpec, options: Parameters<typeof observeCommand>[1] = {}) =>
@@ -604,6 +643,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
     const opened = yield* Effect.gen(function* () {
       const image = spec.image ?? (yield* lost(defaultEnvironmentImage(spec.files)))
       const { id: workUnitId, ...work } = spec.work
+      const madeWith = yield* network
 
       const { id } = yield* Effect.acquireRelease(
         lost(
@@ -612,7 +652,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
             work: { workUnitId, ...work },
             image,
             ...environmentSize(spec.budget),
-            network: { allowed: hosts, blocked }
+            network: madeWith
           })
         ),
         environment =>
@@ -625,6 +665,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
             )
       )
 
+      yield* Effect.forkScoped(followNetwork(id, madeWith))
       yield* lost(engine.start(id))
       yield* bringLinkProbe(id)
       yield* bringRepository(id)
@@ -785,19 +826,22 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           const inside = (args: readonly string[], timeout: Duration.Input) =>
             docker(environment, args, timeout).pipe(
               unlessEgressStopped,
-              Effect.filterOrFail(
-                ({ exitCode }) => exitCode === 0,
-                ({ exitCode, output }) =>
-                  new CheckPostgresUnavailable({
-                    reason: [
-                      `docker ${args[0]} failed${exitCode === undefined ? '' : ` with exit code ${exitCode}`}: ${output.trim().slice(-500)}`,
-                      refusedPull(output, hosts)
-                    ]
-                      .filter(Boolean)
-                      .join('\n')
-                  })
-              ),
-              Effect.map(({ output }) => output)
+              Effect.flatMap(({ exitCode, output }) =>
+                exitCode === 0
+                  ? Effect.succeed(output)
+                  : Effect.flatMap(refusedPullNow(output), refused =>
+                      Effect.fail(
+                        new CheckPostgresUnavailable({
+                          reason: [
+                            `docker ${args[0]} failed${exitCode === undefined ? '' : ` with exit code ${exitCode}`}: ${output.trim().slice(-500)}`,
+                            refused
+                          ]
+                            .filter(Boolean)
+                            .join('\n')
+                        })
+                      )
+                    )
+              )
             )
 
           // On its own, as a container's start cannot be interrupted.
@@ -875,7 +919,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
             unlessEgressStopped
           )
 
-          const refused = ended.exitCode === 0 ? undefined : refusedPull(ended.output, hosts)
+          const refused = ended.exitCode === 0 ? undefined : yield* refusedPullNow(ended.output)
           const ran = refused === undefined ? ended : { ...ended, output: `${ended.output.trimEnd()}\n${refused}\n` }
 
           if (refused !== undefined) yield* call.onOutput?.(new TextEncoder().encode(`\n${refused}\n`)) ?? Effect.void

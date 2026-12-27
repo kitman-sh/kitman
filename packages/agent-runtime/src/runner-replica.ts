@@ -275,6 +275,8 @@ export const makeReplicaSignals: Effect.Effect<ReplicaSignals> = Effect.sync(() 
             Deferred.doneUnsafe(mailbox.arrived, Exit.void)
           },
           SessionUpdated: ({ workUnitId }) => Deferred.doneUnsafe(mailboxFor(workUnitId).updated, Exit.void),
+          // The Runner's network host watch handles this one.
+          NetworkHostsChanged: () => undefined,
           // The Runner's updater handles this one.
           UpdateAvailable: () => undefined
         })

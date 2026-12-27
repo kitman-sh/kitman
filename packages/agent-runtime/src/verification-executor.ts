@@ -16,7 +16,6 @@ import {
   redactCredentials,
   redactedOutputTail,
   type AgentSandboxPolicy,
-  type BlockedNetworkHost,
   type CheckEvidence,
   type CheckTests,
   MeasureSample,
@@ -133,6 +132,7 @@ import {
 import { type CheckPostgres, checkPostgresSandboxPort, checkPostgresUrl } from './check-postgres-container'
 import { startHalfCloseDecoder } from './half-close-relay'
 import { helperScriptPath } from './helper-scripts'
+import { type FollowNetworkHosts, hostsAtClaim } from './network-host-watch'
 import { loopbackSocketForwarder, srtLoopbackTunnel } from './loopback-tunnel'
 import { gitAlone, gitAt, gitIn, mergeInto, stageAll } from './checkout-git'
 import { runProcess, commandEnvironment, type OutputSink, type ProcessResult } from './command'
@@ -493,30 +493,36 @@ type OpenedEnvironment = { readonly backend: 'vm'; readonly environment: CheckEn
 const originBranches = (revisions: readonly (string | undefined)[]) =>
   revisions.flatMap(revision => (revision?.startsWith('origin/') === true ? [revision.slice('origin/'.length)] : []))
 
-/** An Environment for `work`, which may reach what its checks may in any sandbox. */
+/**
+ * An Environment for `work`, which may reach what its checks may in any sandbox, and `repositoryHosts`. What Kitman
+ * lists for the work is as `followHosts` keeps it, or stays what it was claimed with.
+ */
 const openEnvironment = (
   sandbox: EnvironmentSandbox,
   kind: CheckEnvironmentSpec['work']['kind'],
-  work: SandboxedWork & { readonly runId: string; readonly blockedHosts?: readonly BlockedNetworkHost[] },
+  work: Omit<SandboxedWork, 'blockedHosts'> & Parameters<FollowNetworkHosts>[0] & { readonly runId: string },
+  repositoryHosts: readonly string[],
+  followHosts: FollowNetworkHosts = hostsAtClaim,
   budget: VerificationBudget | undefined,
   repository: CheckEnvironmentSpec['repository']
 ) =>
-  Effect.map(
-    checkEnvironment({
+  Effect.gen(function* () {
+    const environment = yield* checkEnvironment({
       ...sandbox,
       work: { kind, id: work.id, runId: work.runId, repoBindingId: work.repoBinding.id },
       network: {
         apiUrl: sandbox.apiUrl,
         storageOrigin: work.storageOrigin,
         repoBindingHost: work.repoBinding.host,
-        hosts: [...(sandbox.hosts ?? []), ...(work.hosts ?? [])],
-        blocked: work.blockedHosts ?? []
+        hosts: [...(sandbox.hosts ?? []), ...repositoryHosts]
       },
+      listed: yield* followHosts(work),
       budget,
       repository
-    }),
-    (environment): OpenedEnvironment => ({ backend: 'vm', environment })
-  )
+    })
+
+    return { backend: 'vm', environment } satisfies OpenedEnvironment
+  })
 
 const checkRunner =
   (
@@ -2304,7 +2310,8 @@ export const afterMergeRunner =
     hostDocker?: HostDocker,
     budget?: VerificationBudget,
     systemdScope?: VerificationSystemdOptions,
-    processes?: WorkProcesses
+    processes?: WorkProcesses,
+    followHosts?: FollowNetworkHosts
   ): AfterMergeRun =>
   (work, worktree, command, args, setup) =>
     Effect.gen(function* () {
@@ -2336,7 +2343,7 @@ export const afterMergeRunner =
       const opened =
         inEnvironment === undefined
           ? undefined
-          : yield* openEnvironment(inEnvironment, 'after_merge', sandboxedWork, budget, {
+          : yield* openEnvironment(inEnvironment, 'after_merge', { ...work, repoBinding }, [], followHosts, budget, {
               clone: (yield* gitAt(worktree)('rev-parse', '--path-format=absolute', '--git-common-dir')).trim(),
               worktrees: [worktree],
               branches: [repoBinding.defaultTargetBranch, ...(work.mergeTarget === undefined ? [] : [work.mergeTarget])]
@@ -2933,6 +2940,8 @@ export const verificationExecutor =
     readonly processes?: WorkProcesses
     /** How long checks have taken on this Runner, which bounds how long one may make no progress; none, unbounded. */
     readonly checkHistory?: CheckHistory
+    /** Keeps what Kitman lets work in an Environment reach as it is now; the list at its claim holds by default. */
+    readonly followHosts?: FollowNetworkHosts
     /** The host's disks, measured before a verification's own files are removed; not looked at by default. */
     readonly disks?: Effect.Effect<readonly DiskSpace[]>
   }) =>
@@ -3124,7 +3133,9 @@ export const verificationExecutor =
                   : yield* openEnvironment(
                       inEnvironment,
                       'command',
-                      { ...withHosts(work, declared.network), runId: work.runId },
+                      work,
+                      declared.network,
+                      input.followHosts,
                       input.budget,
                       {
                         clone: repositoryClone(input.rootDir, work.repoBinding.id),
@@ -3255,7 +3266,9 @@ export const verificationExecutor =
                         : yield* openEnvironment(
                             inEnvironment,
                             'measure',
-                            { ...withHosts(work, atBase.network), runId: work.runId },
+                            work,
+                            atBase.network,
+                            input.followHosts,
                             input.budget,
                             {
                               clone: repositoryClone(input.rootDir, work.repoBinding.id),
@@ -3376,11 +3389,19 @@ export const verificationExecutor =
             const opened =
               inEnvironment === undefined
                 ? undefined
-                : yield* openEnvironment(inEnvironment, 'check', { ...checkedWork, runId: work.runId }, input.budget, {
-                    clone: repositoryClone(input.rootDir, work.repoBinding.id),
-                    worktrees: [head, baseline],
-                    branches: [work.repoBinding.defaultTargetBranch, ...originBranches([work.baseline])]
-                  })
+                : yield* openEnvironment(
+                    inEnvironment,
+                    'check',
+                    work,
+                    atBase.network ?? [],
+                    input.followHosts,
+                    input.budget,
+                    {
+                      clone: repositoryClone(input.rootDir, work.repoBinding.id),
+                      worktrees: [head, baseline],
+                      branches: [work.repoBinding.defaultTargetBranch, ...originBranches([work.baseline])]
+                    }
+                  )
 
             const environment = opened?.environment
             const runChecksIn = hostedRunner(atBase.network ?? [], opened ?? sandbox)

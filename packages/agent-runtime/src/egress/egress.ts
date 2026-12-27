@@ -59,18 +59,12 @@ const decider = (options: EgressOptions, policies: Policies, token: Uint8Array) 
 
   const permitted = environmentAddressGuard(options.addressGuard, options.interfaces)
 
-  /** Fails once the policy of `vm`, as it is or as it becomes, refuses `host` or the `address` connected to. */
-  const refusedByPolicy = (vm: VmId, host: string, port: number, address?: string) => {
-    const reasonIn = (policy: EnvironmentPolicy | undefined): RefusalReason | undefined =>
-      policy === undefined
-        ? 'unknown_vm'
-        : (policyReason(policy, host, port) ??
-          (address === undefined ? undefined : blockedReason(policy, address, port)))
-
-    return Effect.flatMap(policies.awaiting(vm, reasonIn), reason =>
-      Effect.fail(new ConnectionRefused({ host, reason }))
+  /** Fails once the policy of `vm`, as it is or as it becomes, gives `reasonIn` a reason to refuse `host`. */
+  const refusedOnce = (vm: VmId, host: string, reasonIn: (policy: EnvironmentPolicy) => RefusalReason | undefined) =>
+    Effect.flatMap(
+      policies.awaiting(vm, policy => (policy === undefined ? 'unknown_vm' : reasonIn(policy))),
+      reason => Effect.fail(new ConnectionRefused({ host, reason }))
     )
-  }
 
   /** A connection to `host` at an address it has and an Environment with `policy` may reach. */
   const open = (policy: EnvironmentPolicy, host: string, port: number) =>
@@ -137,10 +131,23 @@ const decider = (options: EgressOptions, policies: Policies, token: Uint8Array) 
         const policy = policies.get(vm)
 
         if (policy === undefined) return yield* new ConnectionRefused({ host, reason: 'unknown_vm' })
-        const upstream = yield* Effect.raceFirst(refusedByPolicy(vm, host, port), open(policy, host, port))
+
+        const upstream = yield* Effect.raceFirst(
+          refusedOnce(vm, host, now => policyReason(now, host, port)),
+          open(policy, host, port)
+        )
+
+        const { remoteAddress } = upstream
 
         yield* Effect.raceFirst(
-          refusedByPolicy(vm, host, port, upstream.remoteAddress),
+          // An open connection goes on when its host is no longer listed.
+          refusedOnce(
+            vm,
+            host,
+            now =>
+              blockedReason(now, host, port) ??
+              (remoteAddress === undefined ? undefined : blockedReason(now, remoteAddress, port))
+          ),
           Effect.gen(function* () {
             yield* redirect
             upstream.write(bytes)
