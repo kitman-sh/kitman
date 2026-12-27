@@ -4738,7 +4738,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               return projectPlatformsNow()
             },
             harnessRunning: work => stepProcessesBase.attemptRunning(input.runnerId, work.id),
-            runAfterMerge: (work, worktree, command, args, setup) =>
+            runAfterMerge: (work, repositoryHosts, worktree, command, args, setup) =>
               afterMergeRunner(
                 checkSandboxOrVm(work.projectPlatform),
                 computeThreadBudget(currentPools().compute, hostResources().cores),
@@ -4747,7 +4747,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                 verificationSystemdScope,
                 workProcesses,
                 networkHosts.follow
-              )(work, worktree, command, args, setup),
+              )(work, repositoryHosts, worktree, command, args, setup),
             runAgent: (work, worktree, session, steered, refused, launched) =>
               Effect.flatMap(
                 Effect.andThen(

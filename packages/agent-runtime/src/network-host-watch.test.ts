@@ -39,12 +39,15 @@ const listingKitman = (given: ListedHosts) => {
   let revisions = 1
   let failing = 0
   let reads = 0
+  let named = true
 
   return {
     list: (next: ListedHosts) => Effect.sync(() => (hosts = { revision: `revision-${++revisions}`, ...next })),
     failNextReads: (times: number) => Effect.sync(() => (failing = times)),
     reads: () => reads,
-    revision: () => hosts.revision,
+    nameRevision: (names: boolean) => Effect.sync(() => (named = names)),
+    /** What a heartbeat's answer says of the list. */
+    heartbeat: () => (named ? { networkRevision: hosts.revision } : {}),
     read: () =>
       Effect.suspend(() => {
         reads += 1
@@ -69,6 +72,7 @@ const checkUnderWay = Effect.fnUntraced(function* (
   const fs = yield* FileSystem.FileSystem
   const { namesRevision = true } = options
   const kitman = listingKitman(given)
+  yield* kitman.nameRevision(namesRevision)
   const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kwatch-' })
   const accepted: Socket[] = []
 
@@ -149,12 +153,9 @@ const checkUnderWay = Effect.fnUntraced(function* (
     })
   )
 
-  const heartbeat = watch.heartbeating(() =>
-    Effect.sync(() => ({
-      settled: false,
-      ...(namesRevision ? { networkRevision: kitman.revision() } : undefined)
-    }))
-  )({ workUnitId: 'verification-1' })
+  const heartbeat = watch.heartbeating(() => Effect.sync(() => ({ settled: false, ...kitman.heartbeat() })))({
+    workUnitId: 'verification-1'
+  })
 
   const repository = yield* checkedOrigin({
     main:
@@ -239,6 +240,8 @@ export default defineRepository({ network: ['${options.network.join("', '")}'] }
     /** What comes of a connection to `host` that Egress or the service ends. */
     dial: (host: string) => Effect.timeout(connect(host), '5 seconds'),
     signal: Queue.offer(signalled, NetworkHostsChanged.make({ workUnitId: 'verification-1' })),
+    /** Kitman signals something that is not about the check. */
+    signalOther: Queue.offer(signalled, NetworkHostsChanged.make({ workUnitId: 'verification-2' })),
     reconnect: Queue.offer(disconnections, undefined),
     refuseNextChanges: (times: number) => Effect.sync(() => (refusedChanges = times)),
     /** Lets the check end; how it did, and how many Environments started for it. */
@@ -344,6 +347,22 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')(
         yield* check.reconnect
         // The stream proves itself open by its first signal.
         yield* check.signal
+        yield* check.applied(1)
+        yield* check.opened('added.example')
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live('reads the list again when the Runner is back, also after a heartbeat that named no revision', () =>
+      Effect.gen(function* () {
+        const check = yield* checkUnderWay(nothing)
+        yield* check.heartbeat
+        yield* until(() => check.kitman.reads() === 1)
+        yield* check.kitman.nameRevision(false)
+        yield* check.heartbeat
+
+        yield* check.kitman.list({ allowed: ['added.example'], blocked: [] })
+        yield* check.reconnect
+        yield* check.signalOther
         yield* check.applied(1)
         yield* check.opened('added.example')
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))

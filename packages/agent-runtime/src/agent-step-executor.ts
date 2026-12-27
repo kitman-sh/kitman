@@ -1478,7 +1478,10 @@ const afterMergeAtTarget = (
 /** A Step as the Run's Repository Profile leaves it, or why it cannot start. */
 type StepProfile =
   | {
+      /** Its `hosts` are Kitman's alone. */
       readonly work: AgentStepWorkUnit
+      /** The hosts the repository allows. */
+      readonly network?: readonly string[]
       readonly constraints?: ProfileConstraints | undefined
       readonly signOff?: boolean
     }
@@ -1518,10 +1521,8 @@ const profileOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit, repoBin
     const placed = withPlatform(work, constraints)
 
     return {
-      work:
-        config === undefined
-          ? placed
-          : withProfilePolicies(withHosts(placed, profileNetwork(config.profile)), config.profile),
+      work: config === undefined ? placed : withProfilePolicies(placed, config.profile),
+      network: config === undefined ? [] : profileNetwork(config.profile),
       constraints,
       signOff: config !== undefined && profileSignsOff(config.profile)
     }
@@ -1882,10 +1883,12 @@ export type AfterMergeRan = { readonly exitCode: number | undefined; readonly ou
 
 /**
  * Runs a base sync's `after-merge` command in `worktree` with `args` appended, each one argument, after preparing it
- * with the target's `setup` command or, without one, the worktree's own devcontainer or lockfiles.
+ * with the target's `setup` command or, without one, the worktree's own devcontainer or lockfiles. It may reach
+ * `repositoryHosts` besides the hosts of `work`, which are Kitman's alone and may change while it runs.
  */
 export type AfterMergeRun = (
   work: AgentStepWorkUnit,
+  repositoryHosts: readonly string[],
   worktree: string,
   command: AfterMergeCommand,
   args: readonly string[],
@@ -1906,6 +1909,7 @@ const afterMergeOutputLimit = 4000
  */
 const runAfterMerge = (
   work: AgentStepWorkUnit,
+  repositoryHosts: readonly string[],
   worktree: string,
   targetCommit: string,
   command: AfterMergeCommand,
@@ -1916,7 +1920,7 @@ const runAfterMerge = (
     const ran =
       run === undefined
         ? { exitCode: undefined, output: 'This Runner cannot run it.', unstarted: true }
-        : yield* run(work, worktree, command, [targetCommit], setup).pipe(
+        : yield* run(work, repositoryHosts, worktree, command, [targetCommit], setup).pipe(
             Effect.catchTag('AfterMergeUnrun', error =>
               Effect.succeed({ exitCode: undefined, output: error.message, unstarted: true })
             )
@@ -2136,6 +2140,8 @@ const stepAttempt =
 
       if ('failed' in hosted) return { status: 'failed', failureSummary: hosted.failed } satisfies WorkUnitOutcome
 
+      const { network = [] } = hosted
+      const agentWork = withHosts(hosted.work, network)
       const signOff = hosted.signOff === true
       const holding = yield* holdProfileConstraints(input, work, hosted.constraints)
 
@@ -2232,6 +2238,7 @@ const stepAttempt =
         merge?.clean === 'merged' && afterMerge.command !== undefined
           ? yield* runAfterMerge(
               hosted.work,
+              network,
               worktree,
               merge.target,
               afterMerge.command,
@@ -2273,8 +2280,8 @@ const stepAttempt =
       )
 
       const backend = stepSandbox(
-        hosted.work,
-        (Predicate.isFunction(input.sandbox) ? input.sandbox(hosted.work) : input.sandbox) ?? 'host',
+        agentWork,
+        (Predicate.isFunction(input.sandbox) ? input.sandbox(agentWork) : input.sandbox) ?? 'host',
         input.platform
       )
 
@@ -2525,7 +2532,7 @@ const stepAttempt =
               yield* source === undefined ? relay.flush : relay.read(source)
             })
 
-      const webSearchBlock = hosted.work.policies?.webSearch
+      const webSearchBlock = agentWork.policies?.webSearch
 
       if (relay !== undefined)
         yield* relay.record([
@@ -2676,7 +2683,7 @@ const stepAttempt =
 
       const ran = yield* input
         .runAgent(
-          hosted.work,
+          agentWork,
           worktree,
           session,
           note =>

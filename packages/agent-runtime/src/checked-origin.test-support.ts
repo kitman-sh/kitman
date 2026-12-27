@@ -47,11 +47,11 @@ export const checkedOrigin = Effect.fnUntraced(function* (
   return { url: seed, main, other, feature, git, changed, branches }
 })
 
-/** A `kitman.config.ts` that declares `commands`. */
-export const declaringCommands = (commands: Readonly<Record<string, string>>) => ({
+/** A `kitman.config.ts` that declares `commands` and allows the hosts in `network`. */
+export const declaringCommands = (commands: Readonly<Record<string, string>>, network: readonly string[] = []) => ({
   'kitman.config.ts': `import { defineRepository } from '@kitman-sh/sdk/repository'
 
-export default defineRepository({ commands: ${encodeUnknownJsonStringSync(commands)} })
+export default defineRepository({ commands: ${encodeUnknownJsonStringSync(commands)}, network: ${encodeUnknownJsonStringSync(network)} })
 `
 })
 

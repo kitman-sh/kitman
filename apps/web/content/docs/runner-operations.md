@@ -76,7 +76,7 @@ kitman network-host list --team <team>
 kitman network-host remove github.com --team <team>
 ```
 
-To allow a host for one Run and its Child Runs only, name the Run. This takes a person who may answer the Run's Questions: who requested it, whom one of its open Questions is addressed to, or a Workspace owner or admin. The Work Units handed out from then on get the host. It stops counting when the Run settles, stays listed for that Run, and counts again if the Run is resumed.
+To allow a host for one Run and its Child Runs only, name the Run. This takes a person who may answer the Run's Questions: who requested it, whom one of its open Questions is addressed to, or a Workspace owner or admin. The allowance stops counting when the Run settles, stays listed for that Run, and counts again if the Run is resumed.
 
 ```sh
 kitman network-host add docs.example.com --run <run>

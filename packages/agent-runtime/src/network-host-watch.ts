@@ -54,11 +54,11 @@ export const makeNetworkHostWatch = (read: (work: FollowedWork) => Effect.Effect
 
   const heard = (workUnitId: string, revision: string | undefined) =>
     Effect.suspend(() => {
-      served = revision !== undefined
+      // Kitman also names none when it could not read the hosts this once.
+      if (revision === undefined) return Effect.void
+      served = true
 
-      return served
-        ? readDue(followed => followed.workUnitId === workUnitId && followed.revision !== revision)
-        : Effect.void
+      return readDue(followed => followed.workUnitId === workUnitId && followed.revision !== revision)
     })
 
   const follow: FollowNetworkHosts = work =>

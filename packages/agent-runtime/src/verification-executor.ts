@@ -2313,7 +2313,7 @@ export const afterMergeRunner =
     processes?: WorkProcesses,
     followHosts?: FollowNetworkHosts
   ): AfterMergeRun =>
-  (work, worktree, command, args, setup) =>
+  (work, repositoryHosts, worktree, command, args, setup) =>
     Effect.gen(function* () {
       const { repoBinding } = work
 
@@ -2331,23 +2331,36 @@ export const afterMergeRunner =
       const filesDir = yield* tempDirectoryScoped(fs, { prefix: 'kitman-after-merge-files-' })
       const inherited = yield* inheritedEnvironment(srtInheritedEnv)
 
+      const { hosts } = withHosts(work, repositoryHosts)
+
       const sandboxedWork = {
         id: work.id,
         runId: work.runId,
         repoBinding,
         ...(work.storageOrigin === undefined ? undefined : { storageOrigin: work.storageOrigin }),
-        ...(work.hosts === undefined ? undefined : { hosts: work.hosts }),
+        ...(hosts === undefined ? undefined : { hosts }),
         ...(work.blockedHosts === undefined ? undefined : { blockedHosts: work.blockedHosts })
       }
 
       const opened =
         inEnvironment === undefined
           ? undefined
-          : yield* openEnvironment(inEnvironment, 'after_merge', { ...work, repoBinding }, [], followHosts, budget, {
-              clone: (yield* gitAt(worktree)('rev-parse', '--path-format=absolute', '--git-common-dir')).trim(),
-              worktrees: [worktree],
-              branches: [repoBinding.defaultTargetBranch, ...(work.mergeTarget === undefined ? [] : [work.mergeTarget])]
-            })
+          : yield* openEnvironment(
+              inEnvironment,
+              'after_merge',
+              { ...work, repoBinding },
+              repositoryHosts,
+              followHosts,
+              budget,
+              {
+                clone: (yield* gitAt(worktree)('rev-parse', '--path-format=absolute', '--git-common-dir')).trim(),
+                worktrees: [worktree],
+                branches: [
+                  repoBinding.defaultTargetBranch,
+                  ...(work.mergeTarget === undefined ? [] : [work.mergeTarget])
+                ]
+              }
+            )
 
       const run = checkRunner(
         sandboxedWork,
