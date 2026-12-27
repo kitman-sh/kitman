@@ -1,0 +1,134 @@
+{
+  "title": "Ruby on Rails",
+  "repository": "https://github.com/royalpriest/helpdesk",
+  "commit": "0aa88a11d04567b244aefa0aea95a4f8a0859c4d",
+  "date": "2026-12-27",
+  "image": "sha256:f625d191d8c0db2d305caef5a53aa2b39d2495c7fc4ea2638d0df5ec44f0bfa4",
+  "engine": "smolvm 1.45.0",
+  "architecture": "x64",
+  "cpus": 2,
+  "memoryMib": 4096,
+  "steps": [
+    {
+      "step": "install",
+      "command": "mise use --global conda:gcc@16.2.0 conda:binutils@2.46.1 conda:make@4.4.1 && mise install && bundle install",
+      "exitCode": 0,
+      "seconds": 100,
+      "refused": []
+    },
+    {
+      "step": "test",
+      "command": "bin/rails db:test:prepare test",
+      "exitCode": 0,
+      "seconds": 11,
+      "refused": []
+    },
+    {
+      "step": "build",
+      "command": "docker build .",
+      "exitCode": 0,
+      "seconds": 386,
+      "refused": []
+    }
+  ],
+  "addresses": [
+    {
+      "address": "rubygems.org",
+      "class": "registries and their file hosts",
+      "uploads": {
+        "how": "anyone with an account can push a gem",
+        "source": "https://guides.rubygems.org/publishing/"
+      },
+      "countsUse": {
+        "how": "the download counts of gems are made from its logs",
+        "source": "https://github.com/rubygems/rubygems.org/blob/44ea8e9a44e72d98790e63ab2b453308bd3317cd/app/jobs/fastly_log_processor.rb"
+      },
+      "neededBy": "install",
+      "failure": "Retrying download gem from https://rubygems.org/ due to error (4/4): Gem::RemoteFetcher::FetchError Errno::ECONNRESET: Connection reset by peer - SSL_connect (https://rubygems.org/gems/sqlite3-2.10.2-x86_64-linux-gnu.gem)"
+    },
+    {
+      "address": "index.rubygems.org",
+      "class": "registries and their file hosts",
+      "neededBy": "install",
+      "failure": "failed: it did not end in 20 minutes"
+    },
+    {
+      "address": "conda.anaconda.org",
+      "class": "toolchain downloads",
+      "countsUse": {
+        "how": "counts of the downloads of each package are published by the hour",
+        "source": "https://github.com/anaconda/anaconda-package-data"
+      },
+      "neededBy": "install",
+      "failure": "conda:make@4.4.1: failed to list versions for 'make': error sending request for url (https://conda.anaconda.org/conda-forge/linux-64/repodata_shards.msgpack.zst)"
+    },
+    {
+      "address": "mise-versions.jdx.dev",
+      "class": "toolchain downloads",
+      "countsUse": {
+        "how": "it logs the IP address, path and User-Agent of each request for up to 35 days, and makes usage counts of them",
+        "source": "https://github.com/jdx/mise/blob/v2026.12.17/settings.toml#L5627-L5632"
+      },
+      "neededBy": "install",
+      "failure": "mise WARN  failed to get latest ruby-build version: failed to read GitHub release rbenv/ruby-build@latest from mise-versions.jdx.dev (error sending request: client error (Connect): Connection reset by peer (os error 104)), and from api.github.com after it"
+    },
+    {
+      "address": "github.com",
+      "class": "GitHub downloads",
+      "uploads": {
+        "how": "anyone with an account can push to a repository",
+        "source": "https://docs.github.com/en/get-started/using-git/pushing-commits-to-a-remote-repository"
+      },
+      "neededBy": "install",
+      "failure": "mise WARN  HTTP GET https://github.com/jdx/ruby/releases/download/3.3.14-1/ruby-3.3.14.x86_64_linux.tar.gz attempt 3 failed after 2.1ms (transient): error sending request; retrying in 3.603537021s"
+    },
+    {
+      "address": "release-assets.githubusercontent.com",
+      "class": "GitHub downloads",
+      "neededBy": "install",
+      "failure": "mise ERROR Failed to install core:ruby@3.3: error sending request: client error (Connect): Connection reset by peer (os error 104)"
+    },
+    {
+      "address": "tuf-repo-cdn.sigstore.dev",
+      "class": "toolchain downloads",
+      "neededBy": "install",
+      "failure": "mise ERROR Failed to install core:ruby@3.3: GitHub artifact attestations verification failed for ruby@3.3.14: Trust root error: Trust root error: TUF transport error: TUF repository load failed: transport error: GET https://tuf-repo-cdn.sigstore.dev/17.root.json failed: error sending request for url…"
+    },
+    {
+      "address": "registry-1.docker.io",
+      "class": "Docker Hub and other public image registries",
+      "uploads": {
+        "how": "anyone with an account can push an image",
+        "source": "https://docs.docker.com/docker-hub/repos/manage/hub-images/push/"
+      },
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: failed to resolve source metadata for docker.io/docker/dockerfile:1: failed to do request: Head \"https://registry-1.docker.io/v2/docker/dockerfile/manifests/1\": read tcp 100.96.0.2:55288->198.18.0.2:443: read: connection reset by peer"
+    },
+    {
+      "address": "auth.docker.io",
+      "class": "Docker Hub and other public image registries",
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: failed to fetch anonymous token: Get \"https://auth.docker.io/token\": read tcp 100.96.0.2:51942->198.18.0.2:443: read: connection reset by peer"
+    },
+    {
+      "address": "production.cloudfront.docker.com",
+      "class": "Docker Hub and other public image registries",
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: failed to resolve source metadata for docker.io/docker/dockerfile:1: failed to copy: httpReadSeeker: failed open: failed to do request: Get \"https://production.cloudfront.docker.com/registry-v2/docker/registry/v2/blobs/sha256/9f/9f6532f13aff6f7b95b5a64912de3a…"
+    },
+    {
+      "address": "deb.debian.org",
+      "class": "Debian and Ubuntu packages",
+      "neededBy": "build",
+      "failure": "8.153 W: Failed to fetch http://deb.debian.org/debian-security/dists/trixie-security/InRelease  Connection failed [IP: 198.18.0.2 80]"
+    }
+  ],
+  "notes": [
+    "mise fetches a compiled Ruby. Gems with C code, such as `puma` and `bootsnap`, need a C compiler and `make`, and the image has neither, so mise fetches those from `conda.anaconda.org`.",
+    "A project that does without `conda.anaconda.org` needs an image of its own that holds Debian's `gcc`, `g++`, `make` and `libc6-dev`. Measured by hand on 2026-12-27: with those added to this image, all of its tests passed.",
+    "Without `index.rubygems.org`, this project's Bundler does not fail but reads the index of every gem there is, and is not done in 20 minutes.",
+    "The project's browser tests, which `bin/rails test` leaves out, were not run: they need Chrome.",
+    "The project asks for Ruby `3.3`, so the version installed changes with time.",
+    "`deb.debian.org` is asked over plain HTTP, on port 80."
+  ]
+}
