@@ -148,6 +148,7 @@ import {
   projectPlatformsOf,
   runnerTakesAgentSteps,
   deployCommandName,
+  type RunnerServicesUpdate,
   type RunnerUpdateDrain,
   withPolicyBlock,
   type WorkUnitHold
@@ -252,6 +253,7 @@ import {
   notifyRunnerPeople as notifyRunnerPeopleOf,
   runsBesideSlots,
   runsHeldBy,
+  runsNamed,
   servedRepository,
   stepAttemptSummaryColumns,
   workspaceReleaseChannel
@@ -1156,6 +1158,8 @@ type RunnerViewContext = {
   readonly releaseChannel: ReleaseChannel
   /** The Runs it waits for while it drains for an update, as the reader may see them. */
   readonly drainWaits: Pick<RunnerUpdateDrain, 'waitingFor' | 'othersWaitingFor'>
+  /** The Runs whose Environments an update of its services waits for, as the reader may see them. */
+  readonly servicesUpdateWaits: Pick<RunnerServicesUpdate, 'waitingFor' | 'othersWaitingFor'>
 }
 
 /** A Runner's applied settings; its replicas' container reports and measured room ended when it stopped heartbeating. */
@@ -1176,6 +1180,15 @@ function toRunner(row: RunnerRow, teamGrantIds: readonly string[] = [], view: Ru
   const preferredHarness = DetectedHarnessIds.find(harness => harness === row.preferredHarness)
 
   const heartbeat = lastHeartbeatAt === undefined ? undefined : { lastHeartbeatAt }
+  // What it reported it was doing ended when it stopped heartbeating.
+  const offline = runnerState({ ...heartbeat, problems: [] }, view.now).kind === 'offline'
+
+  const servicesUpdate = () => {
+    if (row.servicesUpdateJson === null || offline) return undefined
+    const { runIds: _, ...update } = row.servicesUpdateJson
+
+    return { servicesUpdate: { ...update, ...view.servicesUpdateWaits } }
+  }
 
   return {
     id: row.id,
@@ -1196,10 +1209,10 @@ function toRunner(row: RunnerRow, teamGrantIds: readonly string[] = [], view: Ru
     ...(view.latestVersion === undefined ? undefined : { latestVersion: view.latestVersion }),
     container: row.inContainer,
     automaticUpdates: row.automaticUpdates,
-    // A drain reported before the Runner stopped heartbeating ended with it.
-    ...(row.updateDrainJson === null || runnerState({ ...heartbeat, problems: [] }, view.now).kind === 'offline'
+    ...(row.updateDrainJson === null || offline
       ? undefined
       : { updateDrain: { ...row.updateDrainJson, ...view.drainWaits } }),
+    ...servicesUpdate(),
     releaseChannel: view.releaseChannel,
     settings: runnerSettingsOf(row),
     explicitSettings: RunnerSettingNames.filter(name => row.settingsJson?.[name] !== undefined),
@@ -1734,13 +1747,24 @@ export const RunnerServiceLive = Layer.effect(
           now
         )
 
+        const updateWaitsFor = yield* runsNamed(database, [
+          ...new Set(rows.flatMap(row => row.servicesUpdateJson?.runIds ?? []))
+        ])
+
+        const seenOf = (row: RunnerRow) => (run: { readonly workspaceId: string }) =>
+          run.workspaceId === (readIn ?? row.workspaceId)
+
         return rows.map(row =>
           toRunner(row, teamGrantIds.get(row.id), {
             now,
             credentialStatus: credentialStatuses.get(row.id) ?? 'never_provisioned',
             latestVersion,
             releaseChannel: releaseChannels.get(row.workspaceId) ?? DefaultReleaseChannel,
-            drainWaits: drainWaits(heldRuns.get(row.id) ?? [], run => run.workspaceId === (readIn ?? row.workspaceId))
+            drainWaits: drainWaits(heldRuns.get(row.id) ?? [], seenOf(row)),
+            servicesUpdateWaits: drainWaits(
+              [...updateWaitsFor.values()].filter(({ runId }) => row.servicesUpdateJson?.runIds.includes(runId)),
+              seenOf(row)
+            )
           })
         )
       })
@@ -4570,6 +4594,7 @@ export const RunnerServiceLive = Layer.effect(
                   ...(adopted === undefined ? undefined : { settingsJson: adopted.settingsJson }),
                   ...(appliedSettings === undefined ? undefined : { appliedSettingsJson: appliedSettings }),
                   updateDrainJson: input.updateDrain ?? null,
+                  servicesUpdateJson: input.servicesUpdate ?? null,
                   lastHeartbeatAt: now,
                   updatedAt: now
                 })
@@ -4615,6 +4640,7 @@ export const RunnerServiceLive = Layer.effect(
                     differs(input.labels, lockedRunner.labels) ||
                     appliedSettingsDiffer(appliedSettings, lockedRunner.appliedSettingsJson) ||
                     differs(input.updateDrain ?? null, lockedRunner.updateDrainJson) ||
+                    differs(input.servicesUpdate ?? null, lockedRunner.servicesUpdateJson) ||
                     adopted !== undefined,
                   lockedRunner.lastHeartbeatAt,
                   now

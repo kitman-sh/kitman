@@ -92,6 +92,7 @@ import type {
   RunState,
   RunStatus,
   RunnerAppliedSettings,
+  RunnerServicesUpdateReport,
   RunnerUpdateDrainReport,
   RunnerCapabilities,
   RunnerSettingsUpdate,
@@ -1513,6 +1514,8 @@ export const runners = pgTable(
     appliedSettingsJson: jsonb('applied_settings_json').$type<RunnerAppliedSettings>(),
     /** Its drain for an update, as its last heartbeat reported it; null while it takes work. */
     updateDrainJson: jsonb('update_drain_json').$type<RunnerUpdateDrainReport>(),
+    /** The update of its Engine or Egress that waits for its Environments, as its last heartbeat reported it. */
+    servicesUpdateJson: jsonb('services_update_json').$type<RunnerServicesUpdateReport>(),
     lastHeartbeatAt: timestamp('last_heartbeat_at'),
     createdByUserId: text('created_by_user_id'),
     /** When Kitman provisioned the identity's credential for this Runner, which gives it the Runner's authority. */

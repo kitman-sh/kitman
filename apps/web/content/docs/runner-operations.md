@@ -203,6 +203,8 @@ Some work needs a Runner new enough to run its kind, such as a Release's deploy,
 
 Every Runner start updates herdr-core to its latest release within the same protocol generation, keeping your terminals running, so herdr-core follows each Kitman update. An update that cannot happen, such as on a machine that is offline or a herdr-core a package manager installed, leaves the Runner working on the herdr-core it has and shows the `update_failed` Runner Problem with its fix.
 
+A Kitman update can also bring a new version of the two services beside a Runner that runs work in VMs: the Engine, which runs them, and Egress, which decides their connections. Your Runner downloads the new version, then switches at a moment when no VM runs, so no work is cut. It keeps claiming work for up to 24 hours while it looks for that moment. After that it claims no more work that needs a VM until it has switched. While it waits, its panel and `kitman runner show` give the new versions, the Runs it waits for and when it stops claiming that work. If the new version does not answer within a minute, your Runner puts the old one back, goes on working and shows the `update_failed` Runner Problem with how to try again.
+
 A Runner without a herdr-core it can use shows the `herdr_core_missing` Runner Problem and stops:
 
 - herdr-core is not installed: run `curl -fsSL https://releases.herdr.dev/core/install.sh | sh`, then restart the Runner.
