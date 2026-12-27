@@ -55,6 +55,7 @@ import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
+import { DurableClock } from 'effect/workflow'
 import { DeliveryFields, deliveryLayerWords, epicOf } from './delivery'
 import deployLoop, { defaultTarget, type DeployOutput } from './deploy'
 import landLoop, { LandInput, LandOutput } from './land'
@@ -216,7 +217,7 @@ type Notes = typeof Notes.Type
 const Output = Schema.Struct({
   ...ReleaseRoleOutput.fields,
   status: ReleaseRoleStatus.annotate({
-    description: 'How the Release ended, such as deployed, published, gate_failed or not_due.'
+    description: 'How the Release ended, such as deployed, published, gate_failed, services_not_started or not_due.'
   }),
   reason: Schema.String.annotate({ description: 'Why it stopped, or what happened, in a line.' }),
   tag: Schema.optional(Schema.String).annotate({ description: 'The tag it released, when it got that far.' }),
@@ -284,6 +285,13 @@ export class Gated extends Schema.TaggedClass<Gated>()('Gated', { revision: Sche
 export class GateFailed extends Schema.TaggedError<GateFailed>()('GateFailed', {
   reason: Schema.String,
   revision: Schema.String
+}) {}
+
+/** No Runner started the services the checks need in any try, so the gate proved nothing about the code. */
+export class ServicesNotStarted extends Schema.TaggedError<ServicesNotStarted>()('ServicesNotStarted', {
+  reason: Schema.String,
+  /** Left out when the gate was given none and no verify got as far as resolving it. */
+  revision: Schema.optionalKey(Schema.String)
 }) {}
 
 /** The version a Release cuts at a revision and what it holds since the previous one, read from the repository. */
@@ -614,11 +622,46 @@ const ranAlone = (result: VerifyResult) => {
   )
 }
 
+const serviceTries = 3
+
+/** Long enough for a Runner's Docker to come back, or for another Runner to take the next try. */
+const betweenServiceTries = '5 minutes'
+
+/**
+ * Runs a `verify` again, minutes apart, while the Runner cannot start the services its checks need. After the last try it
+ * fails with `ServicesNotStarted`, where `unproven` says what is not known for it.
+ */
+const verifyOnceServicesStart = (name: string, request: Parameters<typeof verify>[1], unproven: string) =>
+  Effect.gen(function* () {
+    for (let attempt = 1; ; attempt++) {
+      const ran = yield* verify(attempt === 1 ? name : `${name}:${attempt}`, request).pipe(
+        Effect.catchTag('StepFailed', failed =>
+          failed.code === 'ServicesUnavailable' ? Effect.succeed({ unstarted: failed.reason }) : Effect.fail(failed)
+        )
+      )
+
+      if (!('unstarted' in ran)) return ran
+
+      if (attempt === serviceTries)
+        return yield* new ServicesNotStarted({
+          reason: `The services the checks need did not start in ${serviceTries} tries, so ${unproven}: ${ran.unstarted}`,
+          ...(request.revision === undefined ? undefined : { revision: request.revision })
+        })
+
+      yield* DurableClock.sleep({
+        name: `${name}:services:${attempt}`,
+        duration: betweenServiceTries,
+        inMemoryThreshold: 0
+      })
+    }
+  })
+
 /**
  * Proves the revision to release before anyone is asked: the repository's checks pass on it, or its pipeline passed on the
  * same tree in the last day, as it did when the work landed. A failed check runs once more
  * in a fresh checkout, alone on its Runner process; one that passes there is recorded as an environment failure, and
- * one that fails there too as the code's, each with how busy the Runner was on both runs.
+ * one that fails there too as the code's, each with how busy the Runner was on both runs. Either run is tried again while
+ * its services do not start, which says nothing about the code.
  */
 export const gate = step('gate', {
   payload: {
@@ -627,15 +670,19 @@ export const gate = step('gate', {
     })
   },
   success: Gated,
-  error: GateFailed,
+  error: Schema.Union([GateFailed, ServicesNotStarted]),
   run: ({ revision }) =>
     Effect.gen(function* () {
       // A failure an earlier Release recorded at this tree may be its checkout's, so it is run again.
-      const first = yield* verify('verify', {
-        ...(revision === undefined ? undefined : { revision }),
-        rerunFailed: true,
-        reuseProof: true
-      })
+      const first = yield* verifyOnceServicesStart(
+        'verify',
+        {
+          ...(revision === undefined ? undefined : { revision }),
+          rerunFailed: true,
+          reuseProof: true
+        },
+        `the code${revision === undefined ? '' : ` at ${revision}`} was not tested`
+      )
 
       if (first.passed) return new Gated({ revision: first.revision })
 
@@ -643,12 +690,16 @@ export const gate = step('gate', {
 
       // Once more in a fresh checkout of the same commit, with no other compute work beside it: one that passes
       // there failed on its environment, such as the load or shared services of other Runs' work.
-      const retry = yield* verify('retry', {
-        revision: first.revision,
-        ...(failed.length === 0 ? undefined : { checks: failed.map(check => check.name) }),
-        rerunFailed: true,
-        isolated: true
-      })
+      const retry = yield* verifyOnceServicesStart(
+        'retry',
+        {
+          revision: first.revision,
+          ...(failed.length === 0 ? undefined : { checks: failed.map(check => check.name) }),
+          rerunFailed: true,
+          isolated: true
+        },
+        `what failed once at ${first.revision}${failed.length === 0 ? '' : ` (${failed.map(check => check.name).join(', ')})`} could not run again to tell whether the code fails it`
+      )
 
       const environmental = failed.filter(check =>
         retry.checks.some(again => again.name === check.name && again.status === 'passed')
@@ -1120,11 +1171,11 @@ const landTarget = (input: Input, defaultBranch: () => string | undefined) =>
 export const releaseWith = (versioning: ReleaseVersioning = {}) =>
   defineLoop({
     id: 'release',
-    version: '5.8.0',
+    version: '5.9.0',
     intent: {
       goal: "Release the merged work it was started for: cut the next version, publish it, and deploy it where the repository's Deploy Targets say, or say why it stopped.",
       doneWhen: [
-        "The Output's `status` is one of `drafted`, `gate_failed`, `not_mergeable`, `rejected`, `deployed`, `published`, `already_released`, `rolled_back`, `deploy_failed`, `rollback_failed`, `export_failed`, `timed_out`, `not_deployed`, `not_due`, `nothing_to_release` and `version_taken`, and its `reason` says why the Run ended there.",
+        "The Output's `status` is one of `drafted`, `gate_failed`, `services_not_started`, `not_mergeable`, `rejected`, `deployed`, `published`, `already_released`, `rolled_back`, `deploy_failed`, `rollback_failed`, `export_failed`, `timed_out`, `not_deployed`, `not_due`, `nothing_to_release` and `version_taken`, and its `reason` says why the Run ended there.",
         "When `status` is `deployed`, `published` or `already_released`, the Output's `tag` names the version. When `status` is `drafted`, the Output has `drafted`."
       ]
     },
@@ -1415,11 +1466,21 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
         const toProve = resumed?.revision ?? input.revision
 
         const proved = yield* gate(toProve === undefined ? {} : { revision: toProve }).pipe(
-          Effect.catchTag('GateFailed', failed => Effect.succeed(failed))
+          Effect.catchTags({
+            GateFailed: failed => Effect.succeed(failed),
+            ServicesNotStarted: unstarted => Effect.succeed(unstarted)
+          })
         )
 
         if (proved._tag === 'GateFailed')
           return { status: 'gate_failed', reason: proved.reason, revision: proved.revision } satisfies Output
+
+        if (proved._tag === 'ServicesNotStarted')
+          return {
+            status: 'services_not_started',
+            reason: proved.reason,
+            ...(proved.revision === undefined ? undefined : { revision: proved.revision })
+          } satisfies Output
 
         const gated = proved.revision
 

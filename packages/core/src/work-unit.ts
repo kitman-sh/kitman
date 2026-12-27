@@ -881,14 +881,15 @@ export const programCrashOutputChars = 4000
 
 /**
  * The error class a failed Step names as its code: a conflict only a person or a rebase settles, herdr-core refusing
- * the Step's pane, a check that stalled with no progress — these two are the Runner's infrastructure — a verify with
- * nothing to run as the base branch declares no checks, or a deploy that started nothing, as its released tags do not
+ * the Step's pane, a check that stalled with no progress, services a check needs that a Runner could not start — these
+ * three are the Runner's infrastructure — a verify with nothing to run as the base branch declares no checks, or a deploy that started nothing, as its released tags do not
  * allow it, or a person refused its deploy files.
  */
 export const WorkUnitFailureClass = Schema.Literals([
   'BranchConflict',
   'HerdrCoreRpcError',
   'CheckStalled',
+  'ServicesUnavailable',
   'NoChecks',
   'DeployRefused',
   'DeployNotApproved'

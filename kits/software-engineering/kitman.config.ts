@@ -186,6 +186,7 @@ export {
   ReleaseApproved,
   ReleaseDrafted,
   ReleaseLanded,
+  ServicesNotStarted,
   TagTaken,
   VersionTaken
 } from './src/index'
