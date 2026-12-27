@@ -1,4 +1,4 @@
-import { environmentNetworkHosts, missingDirectoryOutput, sha256Hex } from '@kitman/core'
+import { type BlockedNetworkHost, environmentNetworkHosts, missingDirectoryOutput, sha256Hex } from '@kitman/core'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { networkHostsOverlap } from '@kitman/core/network-host'
 import * as Clock from 'effect/Clock'
@@ -102,7 +102,9 @@ export type CheckEnvironmentSpec = {
     readonly repoBindingId: string
   }
   /** What they may connect to. */
-  readonly network: Parameters<typeof environmentNetworkHosts>[0]
+  readonly network: Omit<Parameters<typeof environmentNetworkHosts>[0], 'blocked'> & {
+    readonly blocked: readonly BlockedNetworkHost[]
+  }
   readonly budget?: VerificationBudget | undefined
   /** How long the Environment's Docker may take to answer; 60 seconds by default. */
   readonly dockerReadyWithin?: Duration.Input | undefined
@@ -169,6 +171,8 @@ const StepNote = Schema.Struct({
   checkout: Schema.Int,
   processesId: Schema.optionalKey(Schema.String),
   reaped: Schema.optionalKey(Schema.Boolean),
+  /** The run of Egress a script began under; none when no Egress answered. */
+  egressStart: Schema.optionalKey(Schema.String),
   /** What the Environment's Docker held as a script that uses it began. */
   dockerHeld: Schema.optionalKey(DockerHeld),
   /** The Postgres the step started. */
@@ -224,18 +228,27 @@ const environmentSize = (budget: VerificationBudget = verificationBudget({ compu
   memory: GiB.make(Math.min(1024, Math.max(2, Math.ceil(budget.memoryMaxBytes / gibibyte))))
 })
 
+const allowedHosts = ({ blocked, ...network }: CheckEnvironmentSpec['network']) =>
+  environmentNetworkHosts({ ...network, blocked: blocked.map(({ host }) => host) })
+
 /** What an Environment for these checks is made of. */
 const makingOf = (spec: Pick<CheckEnvironmentSpec, 'image' | 'files' | 'network' | 'budget'>) =>
   Effect.gen(function* () {
     const making = {
       image: spec.image ?? (yield* defaultEnvironmentImage(spec.files)),
       ...environmentSize(spec.budget),
-      hosts: environmentNetworkHosts(spec.network)
+      network: { allowed: allowedHosts(spec.network), blocked: spec.network.blocked }
     }
 
     return {
       making,
-      digest: digestOf(making.image, making.cpus, making.memory, making.hosts.toSorted())
+      digest: digestOf(
+        making.image,
+        making.cpus,
+        making.memory,
+        making.network.allowed.toSorted(),
+        making.network.blocked.map(({ host, level }) => `${host} ${level}`).toSorted()
+      )
     }
   })
 
@@ -460,12 +473,12 @@ const dockerKinds = [
 
 const dockerTimeout = '2 minutes'
 
-/** Go's words for a name that is not listed, which the Engine does not look up. */
-const refusedLookup = /"https?:\/\/[^"\s]+": dial tcp: lookup (\S+)(?: on \S+)?: no such host/gu
+/** Go's words for a connection that Egress closed, by the host it was for. */
+const refusedConnection = /"https?:\/\/([^/"\s:]+)[^"\s]*": (?:read tcp \S+: read: connection reset by peer|EOF)/gu
 
 /** Names the registries Docker could not pull from because they are not among `hosts`; `undefined` without any. */
 export const refusedPull = (output: string, hosts: readonly string[]) => {
-  const refused = [...new Set([...output.matchAll(refusedLookup)].flatMap(([, host]) => host ?? []))].filter(
+  const refused = [...new Set([...output.matchAll(refusedConnection)].flatMap(([, host]) => host ?? []))].filter(
     host => !hosts.some(listed => networkHostsOverlap(listed, host))
   )
 
@@ -668,7 +681,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
     const { engine, environments } = spec
     const scope = yield* Effect.scope
     const checkouts = new Map<string, { readonly number: number; readonly revision: string }>()
-    const hosts = environmentNetworkHosts(spec.network)
+    const hosts = allowedHosts(spec.network)
     let left = spec.left?.steps ?? []
     let made = Math.max(0, ...left.map(({ number }) => number))
     let postgresId: string | undefined
@@ -766,6 +779,23 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         return { ...note, command, ranMillis: undefined, ended: false, timedOut: false }
       })
 
+    const egressStart = Effect.map(Effect.option(engine.egressStart), Option.getOrUndefined)
+
+    /** Gives `ran`, unless it failed with its connections cut or refused because Egress stopped since `start`. */
+    const unlessEgressStoppedSince = <A extends { readonly exitCode: number | undefined }>(
+      start: string | undefined,
+      ran: A
+    ) =>
+      Effect.gen(function* () {
+        if (ran.exitCode === 0 || (start !== undefined && start === (yield* egressStart))) return ran
+
+        return yield* new CheckEnvironmentLost({ reason: 'its Egress stopped while it ran, and it failed' })
+      })
+
+    const unlessEgressStopped = <A extends { readonly exitCode: number | undefined }, E, R>(
+      running: Effect.Effect<A, E, R>
+    ) => Effect.flatMap(egressStart, start => Effect.flatMap(running, ran => unlessEgressStoppedSince(start, ran)))
+
     const bringLinkProbe = (environment: string) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
@@ -853,6 +883,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           EngineUnavailable: endedBy,
           EngineRefused: endedBy,
           EnvironmentLost: endedBy,
+          EgressUnavailable: endedBy,
           EnvironmentFileMissing: () => Effect.undefined,
           EnvironmentFileTooLarge: () => tooLarge
         })
@@ -998,6 +1029,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
 
           const inside = (args: readonly string[], timeout: Duration.Input) =>
             docker(environment, args, timeout).pipe(
+              unlessEgressStopped,
               Effect.filterOrFail(
                 ({ exitCode }) => exitCode === 0,
                 ({ exitCode, output }) =>
@@ -1102,7 +1134,12 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
               call.usesDocker,
               Object.entries(call.inputs).toSorted(([a], [b]) => a.localeCompare(b))
             ),
-            prepared,
+            Effect.gen(function* () {
+              const noted = yield* prepared
+              const start = yield* egressStart
+
+              return start === undefined ? noted : { ...noted, egressStart: start }
+            }),
             place => ({
               command: [
                 'sh',
@@ -1168,7 +1205,9 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
             return timedOut
           })
 
-          const ended = yield* ranTooLong ? stoppedBefore : followed
+          const over = yield* ranTooLong ? stoppedBefore : followed
+          // An earlier attempt did so already before it went on to a later step.
+          const ended = left.length === 0 ? yield* unlessEgressStoppedSince(started.egressStart, over) : over
 
           const ranFor =
             ranMillis === undefined

@@ -15,7 +15,7 @@ import * as Schema from 'effect/Schema'
 import * as Stream from 'effect/Stream'
 import { engineService } from '../apps/cli/src/engine-service.test-support'
 import { mediatedMachines } from '../apps/cli/src/mediated-machines.test-support'
-import { freePort } from '../apps/cli/src/runner-engine'
+import { freePort } from '../apps/cli/src/user-unit'
 import type { StepName } from './project-type-table'
 import type { ProjectType } from './project-types'
 import { runCommand, ScriptError } from './script'
@@ -60,11 +60,12 @@ export const projectEnvironments = Effect.fnUntraced(function* (type: ProjectTyp
   const archive = environmentImageArchive(files)
   const image = yield* buildImage(archive)
   const machines = mediatedMachines(files.socket)
-  const engine = yield* Effect.provide(Engine, engineLayer(files.socket))
+  const egressFiles = egressFilesIn(yield* fs.makeTempDirectoryScoped({ prefix: 'kegr-' }))
+  const control = egressControl(egressFiles.socket)
+  const engine = yield* Effect.provide(Engine, engineLayer(files.socket, control))
   const contacted = new Set<string>()
   const refused = new Set<string>()
   const closed = new Set<string>()
-  const egressFiles = egressFilesIn(yield* fs.makeTempDirectoryScoped({ prefix: 'kegr-' }))
 
   const egress = yield* startEgress({
     files: egressFiles,
@@ -125,7 +126,7 @@ export const projectEnvironments = Effect.fnUntraced(function* (type: ProjectTyp
     const run = (step: StepName, hosts: readonly string[]) =>
       Effect.gen(function* () {
         const command = type.steps.find(each => each.step === step)?.command ?? 'false'
-        yield* egressControl(egressFiles.socket).setPolicy(vm, { allowed: hosts, blocked: [], work: { kind: 'other' } })
+        yield* control.setPolicy(vm, { allowed: hosts, blocked: [], work: { kind: 'other' } })
         contacted.clear()
         refused.clear()
         closed.clear()

@@ -16,6 +16,7 @@ import {
   redactCredentials,
   redactedOutputTail,
   type AgentSandboxPolicy,
+  type BlockedNetworkHost,
   type CheckEvidence,
   type CheckTests,
   MeasureSample,
@@ -499,19 +500,22 @@ const originBranches = (revisions: readonly (string | undefined)[]) =>
   revisions.flatMap(revision => (revision?.startsWith('origin/') === true ? [revision.slice('origin/'.length)] : []))
 
 /** What `work` may reach in an Environment: what its checks may in any sandbox. */
-const environmentNetwork = (sandbox: EnvironmentSandbox, work: SandboxedWork): CheckEnvironmentSpec['network'] => ({
+const environmentNetwork = (
+  sandbox: EnvironmentSandbox,
+  work: SandboxedWork & { readonly blockedHosts?: readonly BlockedNetworkHost[] }
+): CheckEnvironmentSpec['network'] => ({
   apiUrl: sandbox.apiUrl,
   storageOrigin: work.storageOrigin,
   repoBindingHost: work.repoBinding.host,
   hosts: [...(sandbox.hosts ?? []), ...(work.hosts ?? [])],
-  blocked: blockedHostNames(work)
+  blocked: work.blockedHosts ?? []
 })
 
 /** An Environment for `work`, or the one an earlier attempt left, for checks that can be `carriedOn`. */
 const openEnvironment = (
   sandbox: EnvironmentSandbox,
   kind: CheckEnvironmentSpec['work']['kind'],
-  work: SandboxedWork & { readonly runId: string },
+  work: SandboxedWork & { readonly runId: string; readonly blockedHosts?: readonly BlockedNetworkHost[] },
   budget: VerificationBudget | undefined,
   repository: CheckEnvironmentSpec['repository'],
   carriedOn?: Pick<CheckEnvironmentSpec, 'revisions' | 'left'>

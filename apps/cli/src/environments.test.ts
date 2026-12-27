@@ -10,6 +10,7 @@ import {
   syncWork
 } from '@kitman/agent-runtime/checked-origin.test-support'
 import { startDockerSecretProxy } from '@kitman/agent-runtime/docker-secret-proxy'
+import { decodeJsonStringSync } from '@kitman/core/json'
 import { egressControl } from '@kitman/agent-runtime/egress/control'
 import { startEgress } from '@kitman/agent-runtime/egress/egress'
 import { egressFilesIn } from '@kitman/agent-runtime/egress/egress-files'
@@ -36,7 +37,7 @@ import { resolvesKit, unlinkedWorkspace, unlinkOnce } from '@kitman/agent-runtim
 import { kvmDevice, makeVmHost } from '@kitman/agent-runtime/kvm-host'
 import { parseSecretRefusals, secretRefusalLog, writeSecretRegistry } from '@kitman/agent-runtime/secret-proxy'
 import { defaultRunnerSettings, type PinnedHarnessId, PinnedHarnessIds, type ReportedSize } from '@kitman/core'
-import { decodeJsonStringSync } from '@kitman/core/json'
+import { digestSha256 } from '@kitman/core/crypto'
 import * as Config from 'effect/Config'
 import * as Console from 'effect/Console'
 import * as Context from 'effect/Context'
@@ -69,7 +70,7 @@ import { checkOutInside, copyIn } from './checkout.test-support'
 import { killDocker, machineDockerWatch, verifyingOn } from './checks-in-vm.test-support'
 import { deciderAnswer, egressDecider, egressDeciderTo } from './egress-decider.test-support'
 import { downloads } from './engine-downloads.test-support'
-import { engineService, systemctl } from './engine-service.test-support'
+import { egressService, engineService, systemctl } from './engine-service.test-support'
 import { CliError } from './errors'
 import { fakeModelServer } from './fake-model-server.test-support'
 import { fakeLoginFile, fakeSignIn } from './fake-sign-in.test-support'
@@ -77,7 +78,8 @@ import { type HarnessUnderTest, harnessesUnderTest, keptDownloads } from './harn
 import { type EgressBinding, mediatedMachines } from './mediated-machines.test-support'
 import { herdrCoreProgram, ownHerdrCore } from './own-herdr-core.test-support'
 import { inOwnNetwork, ownNetworkObstacle, ownNetworkScript } from './own-network.test-support'
-import { freePort } from './runner-engine'
+import { freePort } from './user-unit'
+import { runnerService } from './runner-service.test-support'
 import { harnessVersionFromFlag, previousHarnessesAfter } from './runner-settings'
 import { secretProxyDecider } from './secret-proxy-decider.test-support'
 
@@ -132,14 +134,33 @@ class Machines extends Context.Service<Machines, ReturnType<typeof mediatedMachi
 /** Where the Engine under test has its files, for what its own interface does not give. */
 class EngineFilesUnderTest extends Context.Service<EngineFilesUnderTest, EngineFiles>()('EngineFilesUnderTest') {}
 
+/** The Egress beside the Engine under test, and the Runner both belong to. */
+class EgressUnderTest extends Context.Service<
+  EgressUnderTest,
+  Pick<Effect.Success<ReturnType<typeof egressService>>, 'files'> & {
+    readonly runnerId: string
+    readonly log: Effect.Effect<string>
+    readonly stop: Effect.Effect<void>
+    readonly start: Effect.Effect<void>
+  }
+>()('EgressUnderTest') {}
+
 const realEngine = Layer.unwrap(
   Effect.gen(function* () {
     const services = yield* Effect.context<BunServices.BunServices>()
-    const { files, unit } = yield* engineService()
+    const { files, unit, runnerId } = yield* engineService()
+    const egressUnderTest = yield* egressService(runnerId)
     const machines = mediatedMachines(files.socket)
 
     return Layer.mergeAll(
-      engineLayer(files.socket),
+      engineLayer(files.socket, egressUnderTest.control),
+      Layer.succeed(EgressUnderTest, {
+        files: egressUnderTest.files,
+        runnerId,
+        log: egressUnderTest.log.pipe(Effect.orDie, Effect.provide(services)),
+        stop: egressUnderTest.stop.pipe(Effect.orDie, Effect.provide(services)),
+        start: egressUnderTest.start.pipe(Effect.orDie, Effect.provide(services))
+      }),
       Layer.succeed(Machines, machines),
       Layer.succeed(EngineFilesUnderTest, files),
       Layer.succeed(EngineUnderTest, {
@@ -465,6 +486,71 @@ const environmentBehindEgress = Effect.gen(function* () {
   yield* machines.shell(machine, 'kitman-environment-ready')
 
   return { vm, port, lookups, refusals, shell: (script: string) => machines.shell(machine, script) }
+})
+
+/**
+ * A started Environment tied to no Work Unit, which may reach `listed.test` on `port` of this machine, and its shell.
+ * Its image looks up no names itself.
+ */
+const environmentReaching = Effect.fnUntraced(function* (port: number) {
+  const { runnerId } = yield* EgressUnderTest
+  const engine = yield* Engine
+
+  const { id } = yield* Effect.acquireRelease(
+    engine.create({
+      runnerId,
+      work: { kind: 'other' },
+      image: images.alpine,
+      cpus: 1,
+      memory: GiB.make(1),
+      network: { allowed: [`listed.test:${port}`], blocked: [] }
+    }),
+    environment => Effect.orDie(engine.remove(environment.id))
+  )
+
+  yield* engine.start(id)
+
+  const shell = (script: string) =>
+    Effect.flatMap(engine.run(id, { command: ['sh', '-c', script] }), command => readCommandOutput(command)).pipe(
+      Effect.map(({ output }) => output)
+    )
+
+  yield* shell(`echo '${placeholderAddress} listed.test other.test' >>/etc/hosts`)
+
+  return { id, engine, shell }
+})
+
+/** A server of this machine that answers `reached`, and how many connections it got. */
+const countingServer = Effect.gen(function* () {
+  let connections = 0
+  const server = createHttpServer((_, response) => void response.end('reached'))
+  server.on('connection', () => (connections += 1))
+
+  return { port: yield* portOf(yield* listening(server)), connections: () => connections }
+})
+
+/** Gives 200 MB over about 20 seconds, and says how much it has given and what all of it hashes to. */
+const slowDownload = Effect.gen(function* () {
+  const parts = 200
+  const block = SecureRandom.randomBytesUnsafe(1_000_000)
+  const part = (nth: number) => Buffer.from(block).fill(`part ${nth}.`, 0, 16)
+  const sha256 = digestSha256(Buffer.concat(Array.from({ length: parts }, (_, nth) => part(nth))), 'hex')
+  let given = 0
+
+  const server = createHttpServer((_, response) => {
+    response.writeHead(200, { 'content-length': String(parts * block.length) })
+
+    const next = () => {
+      if (given === parts) return void response.end()
+      given += 1
+      // oxlint-disable-next-line effecttsgo/global-timers -- a server of the test's own, outside any Effect
+      response.write(part(given - 1), () => setTimeout(next, 100))
+    }
+
+    next()
+  })
+
+  return { port: yield* portOf(yield* listening(server)), given: () => given / parts, sha256 }
 })
 
 /** Makes the image `local`, which holds curl and what it needs, from files the Environment has. */
@@ -822,7 +908,7 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
     it.effect('passes the check of a machine for VMs', () =>
       Effect.gen(function* () {
         const engine = yield* Engine
-        const host = makeVmHost(yield* kvmDevice)
+        const host = makeVmHost(yield* kvmDevice, () => Effect.undefined)
 
         expect(yield* host.check({ usesVm: true, runnerId: 'runner-check', engine, engineFix: '' })).toBeUndefined()
         expect(yield* engine.list({ runnerId: 'runner-check' })).toEqual([])
@@ -952,6 +1038,112 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
           expect(new Set(lookups)).toEqual(new Set(['listed.test']))
         }).pipe(Effect.provide(BunServices.layer)),
       { timeout: 900_000 }
+    )
+
+    it.effect(
+      "finishes a 200 MB download through Egress while the Runner's service restarts",
+      () =>
+        Effect.gen(function* () {
+          const { files: egress, runnerId } = yield* EgressUnderTest
+          const runner = yield* runnerService(runnerId, { engine: yield* EngineFilesUnderTest, egress })
+          const download = yield* slowDownload
+          const { shell } = yield* environmentReaching(download.port)
+
+          const downloading = yield* Effect.forkChild(
+            shell(
+              `wget -qO- http://listed.test:${download.port}/ | tee /tmp/download | sha256sum; wc -c </tmp/download`
+            )
+          )
+
+          yield* Effect.sync(download.given).pipe(
+            Effect.repeat({ until: given => given > 0.05, schedule: Schedule.spaced('100 millis') }),
+            Effect.timeout('30 seconds')
+          )
+          const before = yield* runner.pid
+          const reports = yield* Effect.forkChild(runner.reported, { startImmediately: true })
+          yield* runner.restart
+
+          expect(yield* runner.pid).not.toBe(before)
+          expect(download.given()).toBeLessThan(1)
+          expect(yield* Fiber.join(downloading)).toBe(`${download.sha256}  -\n200000000\n`)
+          // The Runner that started meanwhile tried a VM on the same Engine and Egress.
+          expect(yield* Fiber.join(reports)).toEqual(['herdr_core_missing'])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 400_000 }
+    )
+
+    it.effect(
+      'refuses every connection while Egress is stopped, and allows the next once it runs again',
+      () =>
+        Effect.gen(function* () {
+          const egress = yield* EgressUnderTest
+          const { port, connections } = yield* countingServer
+          const { id, engine, shell } = yield* environmentReaching(port)
+          const asks = (address: string) => shell(`wget -T 20 -qO- http://${address}/ 2>/dev/null || echo refused`)
+
+          expect(yield* asks(`listed.test:${port}`)).toBe('reached')
+          expect(yield* asks(`other.test:${port}`)).toBe('refused\n')
+
+          yield* egress.stop
+          const reached = connections()
+
+          for (const address of [`listed.test:${port}`, `other.test:${port}`, '192.0.2.1:443', '1.1.1.1:80'])
+            expect([address, yield* asks(address)]).toEqual([address, 'refused\n'])
+
+          expect(connections()).toBe(reached)
+
+          yield* egress.start
+          expect(yield* asks(`listed.test:${port}`)).toBe('reached')
+
+          // A resumed VM shows Egress another id.
+          yield* engine.pause(id)
+          yield* engine.resume(id)
+          expect(yield* asks(`listed.test:${port}`)).toBe('reached')
+          expect(yield* asks(`other.test:${port}`)).toBe('refused\n')
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 300_000 }
+    )
+
+    it.effect(
+      'refuses UDP and a direct connection to an address from an Environment',
+      () =>
+        Effect.gen(function* () {
+          const machines = yield* Machines
+          const { port, connections } = yield* countingServer
+          const { port: udpPort, received } = yield* udpListener
+          const { id, shell } = yield* environmentReaching(port)
+          // The VM's gateway is this machine's loopback.
+          const gateway = (yield* shell("ip route | awk '/^default/ { print $3 }'")).trim()
+
+          yield* shell(
+            `for to in "192.0.2.1 123" "1.1.1.1 443" "${gateway} ${udpPort}"; do echo hello | nc -u -w 1 $to || :; done`
+          )
+
+          const denied = { transport: 'udp', action: 'deny' }
+
+          expect(yield* machines.decisions(id)).toEqual(
+            expect.arrayContaining([
+              { ...denied, destination: '192.0.2.1:123' },
+              { ...denied, destination: '1.1.1.1:443' },
+              { ...denied, destination: `${gateway}:${udpPort}` }
+            ])
+          )
+          expect(received).toEqual([])
+          // The Engine answers lookups itself, whichever server they are sent to.
+          expect(yield* shell('nslookup -type=a example.com 1.1.1.1 2>&1 | grep -o NXDOMAIN')).toBe('NXDOMAIN\n')
+
+          for (const address of [`${gateway}:${port}`, `127.0.0.1:${port}`, '1.1.1.1:80'])
+            expect([address, yield* shell(`wget -T 20 -qO- http://${address}/ 2>/dev/null || echo refused`)]).toEqual([
+              address,
+              'refused\n'
+            ])
+
+          // One that names no host at all.
+          expect(yield* shell(`echo hello | nc -w 5 ${gateway} ${port}`)).toBe('')
+          expect(connections()).toBe(0)
+          expect(yield* shell(`wget -qO- http://listed.test:${port}/`)).toBe('reached')
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 300_000 }
     )
 
     it.effect(
@@ -1719,17 +1911,30 @@ timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
               { name: 'tools', command: 'jq --version && node --version' },
               { name: 'clean', command: 'git status --porcelain && git rev-parse HEAD' },
               { name: 'home', command: `cat ${home}/secret` },
-              { name: 'network', command: 'curl -sS --max-time 10 https://example.com' }
+              { name: 'network', command: 'curl -sS --max-time 10 https://unlisted.example.com' }
             ])
           )
+
+          const refused = (yield* (yield* EgressUnderTest).log)
+            .split('\n')
+            .filter(line => line.includes('"unlisted.example.com"'))
 
           expect(outcome.failureSummary).toBeUndefined()
           expect(outcome.evidence?.head.checks).toMatchObject([
             { name: 'tools', status: 'passed', outputTail: 'jq-1.8.2\nv26.15.1\n' },
             { name: 'clean', status: 'passed', outputTail: `${origin.feature}\n` },
             { name: 'home', status: 'failed', outputTail: expect.stringContaining('No such file') },
-            { name: 'network', status: 'failed', outputTail: expect.stringContaining('Could not resolve host') }
+            { name: 'network', status: 'failed' }
           ])
+          expect(refused).not.toEqual([])
+
+          for (const line of refused)
+            expect(decodeJsonStringSync(line)).toMatchObject({
+              event: 'egress_refused',
+              host: 'unlisted.example.com',
+              port: 443,
+              reason: 'not_allowed'
+            })
         }).pipe(Effect.provide(BunServices.layer)),
       { timeout: 600_000 }
     )
@@ -1830,6 +2035,7 @@ echo "runs $(wc -l </var/tmp/runs)"`
           const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
           const engine = yield* Engine
           const { socket } = yield* EngineFilesUnderTest
+          const { files: egress } = yield* EgressUnderTest
           const image = yield* kitmanImage
           const origin = yield* checkedOrigin({ main: {}, feature: {} })
           const home = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-killed-' })
@@ -1842,6 +2048,7 @@ echo "runs $(wc -l </var/tmp/runs)"`
                 `${import.meta.dirname}/runner-process.fixture.ts`,
                 home,
                 socket,
+                egress.socket,
                 image,
                 origin.url,
                 origin.feature,
@@ -2087,7 +2294,7 @@ export default defineRepository({
             {
               name: 'unlisted',
               status: 'failed',
-              outputTail: expect.stringMatching(/no such host.*Docker was refused mirror\.gcr\.io/su)
+              outputTail: expect.stringMatching(/connection reset by peer.*Docker was refused mirror\.gcr\.io/su)
             }
           ]
 
