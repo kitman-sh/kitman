@@ -80,6 +80,8 @@ export type CheckEnvironmentSpec = {
   }
   /** What they may connect to. */
   readonly network: Omit<Parameters<typeof environmentNetworkHosts>[0], 'blocked'> & {
+    /** Those that may have a private address. */
+    readonly privateHosts?: readonly string[]
     readonly blocked: readonly BlockedNetworkHost[]
   }
   readonly budget?: VerificationBudget | undefined
@@ -494,7 +496,7 @@ export const removeLeftCheckEnvironments = (engine: EngineValue, runnerId: strin
 export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
   Effect.gen(function* () {
     const { engine } = spec
-    const { blocked } = spec.network
+    const { blocked, privateHosts = [] } = spec.network
     const scope = yield* Effect.scope
     const checkouts = new Map<string, { readonly directory: `/${string}`; readonly revision: string }>()
     const hosts = environmentNetworkHosts({ ...spec.network, blocked: blocked.map(({ host }) => host) })
@@ -612,7 +614,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
             work: { workUnitId, ...work },
             image,
             ...environmentSize(spec.budget),
-            network: { allowed: hosts, blocked }
+            network: { allowed: hosts, ...(privateHosts.length === 0 ? undefined : { privateHosts }), blocked }
           })
         ),
         environment =>
@@ -791,7 +793,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
                   new CheckPostgresUnavailable({
                     reason: [
                       `docker ${args[0]} failed${exitCode === undefined ? '' : ` with exit code ${exitCode}`}: ${output.trim().slice(-500)}`,
-                      refusedPull(output, hosts)
+                      refusedPull(output, [...hosts, ...privateHosts])
                     ]
                       .filter(Boolean)
                       .join('\n')
@@ -875,7 +877,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
             unlessEgressStopped
           )
 
-          const refused = ended.exitCode === 0 ? undefined : refusedPull(ended.output, hosts)
+          const refused = ended.exitCode === 0 ? undefined : refusedPull(ended.output, [...hosts, ...privateHosts])
           const ran = refused === undefined ? ended : { ...ended, output: `${ended.output.trimEnd()}\n${refused}\n` }
 
           if (refused !== undefined) yield* call.onOutput?.(new TextEncoder().encode(`\n${refused}\n`)) ?? Effect.void

@@ -17,6 +17,7 @@ import {
   redactedOutputTail,
   type AgentSandboxPolicy,
   type BlockedNetworkHost,
+  privateHostsIgnoredLine,
   type CheckEvidence,
   type CheckTests,
   MeasureSample,
@@ -106,7 +107,6 @@ import { deployTag } from './deploy-script'
 import { refusedToStart, releasedDeployCommand, setupFailed, type NotStarted } from './released-deploy'
 import {
   approvedCommand,
-  headRef,
   openCommandRepositories,
   requireMerged,
   requireNoProgramEnvironment,
@@ -166,21 +166,25 @@ import { threadBudgetCollision, threadBudgetEnvironment } from './thread-budget'
 import { forcedInstall, setupSteps, type SetupStep } from './repository-conventions'
 import { unreadableLockfile, unresolvedDependencies } from './unresolved-dependencies'
 import {
+  approvedNetwork,
   checksSource,
   configProfile,
+  headRef,
   isConventions,
+  noRepositoryNetwork,
   postgresChecks,
   profileAtHead,
   profileAtBaseWhere,
   profileChecks,
-  profileNetwork,
   profileRepositories,
   profileSignsOff,
   readRepositoryProfile,
   repositoryCommand,
   setupCommand,
   withHosts,
-  type RepositoryCommandLine
+  type RepositoryCommandLine,
+  type RepositoryNetwork,
+  type WithPrivateHosts
 } from './repository-profile'
 import { repositoryConfigFile } from '@kitman-sh/sdk/repository/evaluate'
 
@@ -418,11 +422,12 @@ const postgresRoute = (backend: 'srt' | 'docker', postgres: CheckDatabase | unde
 }
 
 /** What a check's sandbox reads of the work it runs for. */
-type SandboxedWork = Pick<VerificationWorkUnit, 'id' | 'storageOrigin' | 'hosts'> & {
-  readonly blockedHosts?: readonly { readonly host: string }[]
-  /** `host` is the git host a sandboxed check may reach; none for a checkout without a remote. */
-  readonly repoBinding: { readonly id: string; readonly host: string | undefined }
-}
+type SandboxedWork = Pick<VerificationWorkUnit, 'id' | 'storageOrigin' | 'hosts'> &
+  WithPrivateHosts & {
+    readonly blockedHosts?: readonly { readonly host: string }[]
+    /** `host` is the git host a sandboxed check may reach; none for a checkout without a remote. */
+    readonly repoBinding: { readonly id: string; readonly host: string | undefined }
+  }
 
 /** A check's policy: its Run's agent read rules, its checkout writable, and Kitman, registries and the git host. */
 const checkSandboxPolicy = (
@@ -510,6 +515,7 @@ const openEnvironment = (
         storageOrigin: work.storageOrigin,
         repoBindingHost: work.repoBinding.host,
         hosts: [...(sandbox.hosts ?? []), ...(work.hosts ?? [])],
+        privateHosts: work.privateHosts ?? [],
         blocked: work.blockedHosts ?? []
       },
       budget,
@@ -707,7 +713,7 @@ const checkRunner =
           ...(stall === undefined ? undefined : { stall })
         }
 
-        return yield* sandbox.backend === 'srt'
+        const ran = yield* sandbox.backend === 'srt'
           ? runSandboxCommand({
               backend: 'srt',
               policy,
@@ -736,6 +742,18 @@ const checkRunner =
               services: [...route.services, ...daemon.services],
               ...(secretRegistry === undefined ? undefined : { secretRegistry })
             })
+
+        const { privateHosts = [] } = work
+
+        if (privateHosts.length === 0) return ran
+        const ignored = privateHostsIgnoredLine({ sandbox: sandbox.backend, hosts: privateHosts })
+        yield* Effect.logWarning('private_hosts_ignored', ignored)
+
+        // What a command that ended well prints is its result.
+        if (ran.exitCode === 0) return ran
+        yield* onOutput?.(new TextEncoder().encode(`\n${ignored}\n`)) ?? Effect.void
+
+        return { ...ran, output: `${ran.output.trimEnd()}\n${ignored}\n` }
       })
     )
 
@@ -1498,8 +1516,8 @@ export const runLocalChecks = (input: {
   readonly setup: SetupStep | undefined
   /** The checks the Repository Profile gives a Postgres; none without one. */
   readonly postgresChecks?: readonly string[] | undefined
-  /** The hosts its checks may reach beyond the default. */
-  readonly network: readonly string[]
+  /** What its checks may reach beyond the default. */
+  readonly network: RepositoryNetwork
   /** The hosts the Workspace and Team of the Step that asked for the checks block. */
   readonly blockedHosts?: readonly string[]
   readonly secrets: Readonly<Record<string, string>>
@@ -1527,7 +1545,8 @@ export const runLocalChecks = (input: {
     const work = {
       id,
       repoBinding: { id: 'local', host: input.repositoryHost },
-      hosts: input.network,
+      hosts: input.network.hosts,
+      privateHosts: input.network.privateHosts,
       blockedHosts: (input.blockedHosts ?? []).map(host => ({ host }))
     }
 
@@ -2330,6 +2349,7 @@ export const afterMergeRunner =
         repoBinding,
         ...(work.storageOrigin === undefined ? undefined : { storageOrigin: work.storageOrigin }),
         ...(work.hosts === undefined ? undefined : { hosts: work.hosts }),
+        ...(work.privateHosts === undefined ? undefined : { privateHosts: work.privateHosts }),
         ...(work.blockedHosts === undefined ? undefined : { blockedHosts: work.blockedHosts })
       }
 
@@ -2772,7 +2792,7 @@ const checksAtBase = (work: VerificationWorkUnit, checkouts: RunCheckouts) =>
       setup,
       profile: { file: checksSource(read.value), checks, ...at } satisfies ProfileChecks,
       postgresChecks: postgresChecks(read.value.profile),
-      network: profileNetwork(read.value.profile),
+      network: yield* approvedNetwork(work, checkouts, read),
       constraints
     }
   }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })))
@@ -2781,10 +2801,9 @@ const checksAtBase = (work: VerificationWorkUnit, checkouts: RunCheckouts) =>
 const measureProfileAtBase = (work: VerificationWorkUnit, checkouts: RunCheckouts) =>
   Effect.gen(function* () {
     const { read, at } = yield* profileAtBaseWhere(work, checkouts)
-    const config = configProfile(read)
 
     return {
-      network: config === undefined ? [] : profileNetwork(config.profile),
+      network: yield* approvedNetwork(work, checkouts, read),
       constraints: profileAtHead(read, at.branch)
     }
   }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })))
@@ -2820,7 +2839,7 @@ const commandAtBase = (work: VerificationWorkUnit, command: CommandWork, checkou
       ? { missing: true as const, ...from }
       : {
           resolved: runnable(command, line),
-          network: approved?.network ?? (config === undefined ? [] : profileNetwork(config.profile)),
+          network: approved?.network ?? (yield* approvedNetwork(work, checkouts, read)),
           approved,
           signOff: config !== undefined && profileSignsOff(config.profile),
           ...from
@@ -2960,7 +2979,7 @@ export const verificationExecutor =
 
       // A check or command may also reach the hosts the base branch's Repository Profile names.
       const hostedRunner = (
-        network: readonly string[],
+        network: RepositoryNetwork,
         sandbox: RunnableSandbox | OpenedEnvironment | undefined,
         sharesPackages = true
       ) =>
@@ -3149,7 +3168,11 @@ export const verificationExecutor =
               const deploysAsOwner = input.runsDeployScripts === true && command.run === deployCommandName
 
               const run = (hosts: readonly string[]) =>
-                hostedRunner([...declared.network, ...hosts], sandbox, declared.seeds)(head)
+                hostedRunner(
+                  { ...declared.network, hosts: [...declared.network.hosts, ...hosts] },
+                  sandbox,
+                  declared.seeds
+                )(head)
 
               const commanded = yield* runApprovedCommand(
                 work,
@@ -3298,7 +3321,7 @@ export const verificationExecutor =
               } satisfies WorkUnitOutcome
 
             const { checks: given } = resolved
-            const checkedWork = withHosts(work, atBase.network ?? [])
+            const checkedWork = withHosts(work, atBase.network ?? noRepositoryNetwork)
             const chosen = sandboxFor(atBase.constraints.platform)
 
             const inEnvironment = environmentFor(
@@ -3383,7 +3406,7 @@ export const verificationExecutor =
                   })
 
             const environment = opened?.environment
-            const runChecksIn = hostedRunner(atBase.network ?? [], opened ?? sandbox)
+            const runChecksIn = hostedRunner(atBase.network ?? noRepositoryNetwork, opened ?? sandbox)
 
             const headTree = yield* treeOf(head)
             const baselineTree = yield* treeOf(baseline)
