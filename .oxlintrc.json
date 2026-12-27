@@ -8,6 +8,10 @@
     {
       "name": "anti-slop-effect",
       "specifier": "./tools/oxlint/anti-slop/effect/index.ts"
+    },
+    {
+      "name": "kitman",
+      "specifier": "./tools/oxlint/kitman/index.ts"
     }
   ],
   "plugins": ["typescript", "oxc", "vue", "import", "promise", "node", "unicorn", "vitest"],
@@ -36,6 +40,7 @@
     "effecttsgo/effect-sleep-zero-to-yield-now": "off",
     "effecttsgo/schema-class-missing-brand": "off",
     "effecttsgo/unstable-api-usage": "off",
+    "kitman/no-nested-atom-family": "error",
     "oxc/no-accumulating-spread": "error",
     "typescript/consistent-type-imports": "error",
     "typescript/no-explicit-any": [
