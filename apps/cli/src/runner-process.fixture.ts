@@ -10,6 +10,7 @@ import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import { OpenRunnerRpc, runEffect, SandboxHostProbe } from './commands'
+import { storedHerdrRunnerCredential } from './herdr-runner-credential'
 import { RunnerEgressProblem } from './runner-egress'
 import { OpenRunnerEngine } from './runner-engine'
 import {
@@ -22,7 +23,7 @@ import {
 } from './runner-start.test-support'
 import { cliTest, withFetch } from './test-support'
 
-const [home, socket, egressSocket, image, repository, revision, command, completion] = process.argv.slice(2)
+const [home, socket, egressSocket, image, repository, revision, command, created, completion] = process.argv.slice(2)
 
 if (
   home === undefined ||
@@ -32,22 +33,42 @@ if (
   repository === undefined ||
   revision === undefined ||
   command === undefined ||
+  created === undefined ||
   completion === undefined
 )
-  throw new Error('Usage: <home> <socket> <egress socket> <image> <repository> <revision> <command> <completion>')
+  throw new Error(
+    'Usage: <home> <socket> <egress socket> <image> <repository> <revision> <command> <created> <completion>'
+  )
 
 const checks = [{ name: 'counts', command }]
 
 const work = checkedWork({ url: repository, feature: revision }, checks)
 
-/** `kitman runner start` on a real Engine, given one Verification, whose completion it writes to a file. */
+/**
+ * `kitman runner start` on a real Engine, given one Verification, whose completion it writes to a file. It adds the id of
+ * each check Environment it makes to `created`. Started again in the same `home`, it is the same Runner.
+ */
 const running = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
   const real = Context.get(yield* Layer.build(engineLayer(socket, egressControl(egressSocket))), Engine)
-  const engine: EngineValue = { ...real, create: spec => real.create({ ...spec, image: EnvironmentImage.make(image) }) }
+
+  const engine: EngineValue = {
+    ...real,
+    create: spec =>
+      real
+        .create({ ...spec, image: EnvironmentImage.make(image) })
+        .pipe(
+          Effect.tap(({ id }) =>
+            spec.work.kind === 'check'
+              ? fs.writeFileString(created, `${id}\n`, { flag: 'a' }).pipe(Effect.orDie)
+              : Effect.void
+          )
+        )
+  }
+
   let claimed = false
 
-  yield* storeRunnerCredential
+  if ((yield* storedHerdrRunnerCredential(apiUrl, 'runner-1')) === undefined) yield* storeRunnerCredential
 
   yield* runEffect(['runner', 'start', 'runner-1', '--api-url', apiUrl]).pipe(
     withFetch(fakeKitman(withSettings(() => ({ checkSandbox: 'vm' }))).fetch),

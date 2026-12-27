@@ -2039,6 +2039,7 @@ echo "runs $(wc -l </var/tmp/runs)"`
           const image = yield* kitmanImage
           const origin = yield* checkedOrigin({ main: {}, feature: {} })
           const home = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-killed-' })
+          const created = `${home}/created`
           const completion = `${home}/completion.json`
 
           const startRunner = spawner.spawn(
@@ -2053,6 +2054,7 @@ echo "runs $(wc -l </var/tmp/runs)"`
                 origin.url,
                 origin.feature,
                 counts,
+                created,
                 completion
               ],
               { stdin: 'ignore', stdout: 'inherit', stderr: 'inherit' }
@@ -2074,6 +2076,7 @@ echo "runs $(wc -l </var/tmp/runs)"`
             workUnitId: 'verification-1',
             outcome: { evidence: { head: { checks: [{ name: 'counts', status: 'passed', outputTail: wholeOutput }] } } }
           })
+          expect(yield* fs.readFileString(created)).toBe(`${environment}\n`)
           expect(yield* engine.list({ runnerId: 'runner-1' })).toEqual([])
         }).pipe(Effect.provide(BunServices.layer)),
       { timeout: 600_000 }

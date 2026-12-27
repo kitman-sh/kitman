@@ -433,8 +433,9 @@ In `vm`, the checks of one Verification, and their baseline, run in an Environme
 - A Runner that stops or crashes leaves its Environments running. When the same Runner claims the Verification again, it
   follows the checks in the Environment from the start of their output and runs none a second time; a check that finished
   meanwhile counts, unless it ran for longer than it may. The checks keep the commits they began with. They start over
-  when what they may reach, or the image or size of their Environment, has changed, and when something other than the
-  Runner wrote among its notes of what ran there.
+  when what they may reach, or the image or size of their Environment, has changed, and when one of the Runner's notes of
+  what ran there is missing, out of order or not signed by it. The signature does not cover a check's output and exit code,
+  which a later check in the same Environment can change.
 - After a restart of the Engine the Runner reads on. An Engine that does not answer for 60 seconds gives the Verification
   back, and its Environment stays for the next claim.
 - A check's Postgres and what its Docker held before a pipeline check carry over too.
