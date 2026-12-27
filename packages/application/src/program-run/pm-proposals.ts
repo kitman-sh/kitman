@@ -1,4 +1,13 @@
-import type { MissionProposalDiff, ProposalRenderedDiff, ProposalRiskSummary } from '@kitman/core'
+import type {
+  MeasureNoValue,
+  MissionProposalDiff,
+  ProposalRenderedDiff,
+  ProposalRiskSummary,
+  VisionRecordMeasure,
+  VisionRecordMission,
+  VisionRecordProposal,
+  VisionRecordTotals
+} from '@kitman/core'
 import { createId } from '@kitman/core'
 import { currentDate, parseDate } from '@kitman/core/time'
 import {
@@ -14,14 +23,17 @@ import {
   visionMembers,
   visions
 } from '@kitman/db'
-import { readableMission, readableTeam } from '@kitman/db/team-reader'
+import { readableMission, readableTeam, type TeamReaderValue } from '@kitman/db/team-reader'
 import { Notifications } from '@kitman/tasks/application'
 import { UserId } from '@kitman/tasks/domain'
+import { valueSeen } from '@kitman/tasks/infrastructure'
 import { and, desc, eq, inArray, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import { catalogMeasuresIn } from '../catalog-measures'
 import { ApplicationError } from '../errors'
 import { deliveryOwnerOf } from '../notifications'
 import type { Transaction } from '../program-journal'
+import { clipped, visionRecordTotals } from '../vision-record-pages'
 import { type ProgramLease, type StoreContext, requireRunLease } from './shared'
 
 /** A PM Run may revise or withdraw only a Proposal its own Vision's PM filed. */
@@ -31,33 +43,20 @@ export class NotYourProposal extends ApplicationError {
   }
 }
 
-export type GroundsMeasure = {
-  readonly id: string
-  readonly name: string
-  readonly unit: string
-  readonly direction: 'up' | 'down'
-  readonly target: number
-  readonly baseline?: number
-  readonly values: readonly { readonly value: number; readonly at: string }[]
-}
-
 export type ProposalGrounds = {
-  readonly vision: { readonly id: string; readonly name: string; readonly status: string }
-  readonly measures: readonly GroundsMeasure[]
-  readonly missions: readonly {
+  readonly vision: {
     readonly id: string
     readonly name: string
     readonly status: string
-    readonly promise?: string
-  }[]
-  readonly proposals: readonly {
-    readonly proposalId: string
-    readonly revision: number
-    readonly status: string
-    readonly ours: boolean
-    readonly mission: MissionProposalDiff
-  }[]
+    readonly description?: string
+    readonly descriptionCut?: true
+    readonly activeSince?: string
+  }
+  readonly measures: readonly VisionRecordMeasure[]
+  readonly missions: readonly VisionRecordMission[]
+  readonly proposals: readonly VisionRecordProposal[]
   readonly teams: readonly { readonly id: string; readonly name: string }[]
+  readonly record: VisionRecordTotals
   readonly since?: string
   readonly at: string
 }
@@ -97,6 +96,9 @@ export interface PmProposalsStore {
 
 const openStatuses = ['proposed', 'in_review'] as const
 
+/** How much of the Vision's description the grounds carry, which the journal keeps with each shape. */
+const descriptionCharacters = 8_000
+
 /** How many of each measure's newest values a shape reads. */
 const recentValues = 5
 
@@ -113,6 +115,10 @@ const requireVisionPm = (tx: Transaction, lease: ProgramLease, visionId: string)
         id: visions.id,
         name: visions.name,
         status: visions.status,
+        description: visions.description,
+        activeSince: sql<Date | null>`coalesce(${visions.lastActivatedAt}, ${visions.activatedAt})`.mapWith(
+          visions.activatedAt
+        ),
         pmRunId: visions.pmRunId,
         pmProposedAt: visions.pmProposedAt
       })
@@ -274,7 +280,7 @@ const addRevision = (
 }
 
 /** The open mission Proposals of the Vision, each with its latest revision. */
-const openProposals = (tx: Transaction, visionId: string) =>
+const openProposals = (tx: Transaction, visionId: string, reader?: TeamReaderValue) =>
   tx
     .select({
       proposalId: proposals.id,
@@ -290,6 +296,7 @@ const openProposals = (tx: Transaction, visionId: string) =>
         eq(proposals.targetType, 'mission'),
         eq(proposals.targetId, visionId),
         inArray(proposals.status, [...openStatuses]),
+        readableTeam(proposals.teamId, reader),
         sql`${proposalRevisions.revisionNumber} = (SELECT max(r.revision_number) FROM proposal_revisions r WHERE r.proposal_id = ${proposals.id})`
       )
     )
@@ -351,7 +358,7 @@ const ownProposal = (tx: Transaction, run: PmRun, visionId: string, proposalId: 
     return proposal
   })
 
-/** The Vision's measures, each with its newest values, newest first. */
+/** The Vision's measures, each with its newest values its every reader may see, newest first. */
 export const measuresOf = (tx: Transaction, visionId: string) =>
   Effect.gen(function* () {
     const measureRows = yield* tx
@@ -360,13 +367,13 @@ export const measuresOf = (tx: Transaction, visionId: string) =>
       .where(eq(visionMeasures.visionId, visionId))
       .orderBy(visionMeasures.createdAt, visionMeasures.id)
 
-    const measures: GroundsMeasure[] = []
+    const measures: VisionRecordMeasure[] = []
 
     for (const measure of measureRows) {
       const values = yield* tx
         .select({ value: visionMeasureValues.value, at: visionMeasureValues.at })
         .from(visionMeasureValues)
-        .where(eq(visionMeasureValues.measureId, measure.id))
+        .where(and(eq(visionMeasureValues.measureId, measure.id), valueSeen))
         .orderBy(desc(visionMeasureValues.at), desc(visionMeasureValues.recordedAt), desc(visionMeasureValues.sequence))
         .limit(recentValues)
 
@@ -384,9 +391,72 @@ export const measuresOf = (tx: Transaction, visionId: string) =>
     return measures
   })
 
-/** The open mission Proposals of the Vision; `ours` when its PM filed one. */
-export const openMissionProposals = (tx: Transaction, visionId: string) =>
-  Effect.map(openProposals(tx, visionId), open =>
+/** The Vision's measures, each without a value saying why it has none. */
+export const groundsMeasures = (tx: Transaction, visionId: string) =>
+  Effect.gen(function* () {
+    const measures = yield* measuresOf(tx, visionId)
+
+    if (measures.every(measure => measure.values.length > 0)) return measures
+
+    const awaited = yield* catalogMeasuresIn(tx, catalog => catalog.awaited(visionId))
+
+    const kept = yield* tx
+      .select({ id: visionMeasures.id, source: visionMeasures.source, valueCount: visionMeasures.valueCount })
+      .from(visionMeasures)
+      .where(eq(visionMeasures.visionId, visionId))
+
+    const reasonOf = (measureId: string): MeasureNoValue => {
+      const row = kept.find(measure => measure.id === measureId)
+
+      if (row !== undefined && row.valueCount > 0) return 'hidden'
+
+      return row?.source === 'recorded' ? 'unrecorded' : (awaited.get(measureId) ?? 'no_change')
+    }
+
+    return measures.map(measure =>
+      measure.values.length > 0 ? measure : { ...measure, noValue: reasonOf(measure.id) }
+    )
+  })
+
+/** The Vision's Missions the reader may see, each with the Promise it was accepted with. */
+export const visionMissions = (tx: Transaction, visionId: string, reader: TeamReaderValue) =>
+  Effect.map(
+    tx
+      .select({
+        id: missions.id,
+        name: missions.name,
+        status: missions.status,
+        payload: proposalRevisions.payloadJson
+      })
+      .from(missions)
+      .leftJoin(
+        proposalRevisions,
+        and(
+          eq(proposalRevisions.proposalId, missions.proposalId),
+          eq(proposalRevisions.revisionNumber, missions.proposalRevision)
+        )
+      )
+      .where(and(eq(missions.visionId, visionId), readableMission(missions.id, reader)))
+      .orderBy(missions.createdAt, missions.id),
+    rows =>
+      rows.map(row => ({
+        id: row.id,
+        name: row.name,
+        status: row.status,
+        ...(row.payload?.mission === undefined ? undefined : { promise: row.payload.mission.promise })
+      }))
+  )
+
+export const readableTeamsOf = (tx: Transaction, workspaceId: string, reader: TeamReaderValue) =>
+  tx
+    .select({ id: teams.id, name: teams.name })
+    .from(teams)
+    .where(and(eq(teams.organizationId, workspaceId), readableTeam(teams.id, reader)))
+    .orderBy(teams.name, teams.id)
+
+/** The open mission Proposals of the Vision in Teams the reader may see; `ours` when its PM filed one. */
+export const openMissionProposals = (tx: Transaction, visionId: string, reader: TeamReaderValue) =>
+  Effect.map(openProposals(tx, visionId, reader), open =>
     open.flatMap(row =>
       row.payload.mission === undefined
         ? []
@@ -404,56 +474,40 @@ export const openMissionProposals = (tx: Transaction, visionId: string) =>
 
 export const pmProposalsStore = ({ db, noticed }: StoreContext): PmProposalsStore => ({
   proposalGrounds: (lease, { visionId }) =>
-    db.transaction(tx =>
-      Effect.gen(function* () {
-        const { run, vision } = yield* requireVisionPm(tx, lease, visionId)
-        const person = deliveryOwnerOf(run)
-        const at = yield* currentDate
+    Effect.gen(function* () {
+      const { workspaceId, reader, ...grounds } = yield* db.transaction(tx =>
+        Effect.gen(function* () {
+          const { run, vision } = yield* requireVisionPm(tx, lease, visionId)
+          const reader = { person: deliveryOwnerOf(run) }
+          const at = yield* currentDate
+          const description = vision.description ?? ''
 
-        const measures = yield* measuresOf(tx, visionId)
+          return {
+            workspaceId: run.workspaceId,
+            reader,
+            vision: {
+              id: vision.id,
+              name: vision.name,
+              status: vision.status,
+              ...(description === '' ? undefined : { description: clipped(description, descriptionCharacters) }),
+              ...(description.length > descriptionCharacters ? { descriptionCut: true as const } : undefined),
+              ...(vision.activeSince === null ? undefined : { activeSince: vision.activeSince.toISOString() })
+            },
+            measures: yield* groundsMeasures(tx, visionId),
+            missions: yield* visionMissions(tx, visionId, reader),
+            proposals: yield* openMissionProposals(tx, visionId, reader),
+            teams: yield* readableTeamsOf(tx, run.workspaceId, reader),
+            ...(vision.pmProposedAt === null ? undefined : { since: vision.pmProposedAt.toISOString() }),
+            at: at.toISOString()
+          }
+        })
+      )
 
-        const missionRows = yield* tx
-          .select({
-            id: missions.id,
-            name: missions.name,
-            status: missions.status,
-            payload: proposalRevisions.payloadJson
-          })
-          .from(missions)
-          .leftJoin(
-            proposalRevisions,
-            and(
-              eq(proposalRevisions.proposalId, missions.proposalId),
-              eq(proposalRevisions.revisionNumber, missions.proposalRevision)
-            )
-          )
-          .where(and(eq(missions.visionId, visionId), readableMission(missions.id, { person })))
-          .orderBy(missions.createdAt, missions.id)
+      // Counted after the transaction that locks the Vision, which a large Workspace's Runs would hold for long.
+      const record = yield* visionRecordTotals(db, { workspaceId, visionId, reader }, grounds.since)
 
-        const open = yield* openMissionProposals(tx, visionId)
-
-        const readableTeams = yield* tx
-          .select({ id: teams.id, name: teams.name })
-          .from(teams)
-          .where(and(eq(teams.organizationId, run.workspaceId), readableTeam(teams.id, { person })))
-          .orderBy(teams.name, teams.id)
-
-        return {
-          vision: { id: vision.id, name: vision.name, status: vision.status },
-          measures,
-          missions: missionRows.map(row => ({
-            id: row.id,
-            name: row.name,
-            status: row.status,
-            ...(row.payload?.mission === undefined ? undefined : { promise: row.payload.mission.promise })
-          })),
-          proposals: open,
-          teams: readableTeams,
-          ...(vision.pmProposedAt === null ? undefined : { since: vision.pmProposedAt.toISOString() }),
-          at: at.toISOString()
-        }
-      })
-    ),
+      return { ...grounds, record }
+    }).pipe(noticed),
   recordProposalRound: (lease, { visionId, at }) =>
     db.transaction(tx =>
       Effect.gen(function* () {

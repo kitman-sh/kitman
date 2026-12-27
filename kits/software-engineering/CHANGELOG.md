@@ -52,6 +52,10 @@ What changes for a Kit that forks or imports these Loops.
 
 - **An Agent may declare `role: 'designer'`**, which runs on flagship models only, at `high` effort unless its Step or the Agent gives one. An Agent with the id `designer`, `pm`, `product-manager` or `plan-reviewer` and no `role` takes the new role by its id.
 
+### Fixed
+
+- **`pm` reads the data it ranks Missions by.** Its shape prompt told the agent to read Runs and Builds, Bug Tasks, Firewatch Runs, Releases, Tasks in no Mission and the Inbox, which no tool of its Step served. The prompt now names the reads of the Kitman MCP tool `vision_record`, and carries the Vision's description, when it became active, why a measure has no value and what its record holds, within 60,000 characters. A Kit with its own shape prompt can name the same reads, listed in the SDK's `VisionRecordKinds`.
+
 ## 0.15.0
 
 ### Breaking

@@ -122,6 +122,8 @@ export * from './target-branch'
 
 export * from './vision-events'
 
+export * from './vision-record'
+
 export * from './run-context'
 
 export * from './task-outcome'

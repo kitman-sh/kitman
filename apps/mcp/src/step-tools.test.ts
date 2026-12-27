@@ -1370,4 +1370,39 @@ describe("a PM's shape Step", () => {
       expect(unreadable.map(({ kind }) => kind)).toEqual([])
     })
   )
+
+  it.effect('names no read its tool does not serve, and only ever asks Kitman for one', () =>
+    Effect.gen(function* () {
+      const ran = yield* testLoop(pm, {
+        input: { visionId },
+        recordedEvents: [visionCanceled],
+        hostSteps: { missions: { missions: [], cursor: 100 }, 'shape_context:start': grounds },
+        outputs: { 'shape:start': { entries: [] } }
+      })
+
+      const prompt = ran.agentLaunches.find(launch => launch.step === 'shape:start')?.prompt ?? ''
+      const listed = prompt.split('## Read')[1]?.split('## Answer')[0] ?? ''
+      const named = [...listed.matchAll(/^- (\w+): /gmu)].map(([, read]) => read ?? '')
+      const page = { read: 'runs', total: 0, items: [] }
+      const { options, call, requests } = tools(() => Response.json(page))
+      const schema = jsonText(options.get('vision_record')?.inputSchema)
+
+      expect(named.length).toBeGreaterThan(0)
+
+      for (const read of named) {
+        expect(schema).toContain(`"${read}"`)
+
+        const result = yield* call('vision_record', { read, limit: 5, cursor: 'next page' })
+
+        expect(result.isError).not.toBe(true)
+        expect(result.structuredContent).toEqual(page)
+        expect(result.content).toEqual([{ type: 'text', text: jsonText(page) }])
+      }
+
+      expect(requests.map(({ method, url }) => [method, new URL(url).pathname.split('/').at(-1)])).toEqual(
+        named.map(() => ['GET', 'vision-record'])
+      )
+      expect(new URL(requests[0]?.url ?? '').searchParams.get('cursor')).toBe('next page')
+    }).pipe(Effect.provide(McpPlatformLive))
+  )
 })

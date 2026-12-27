@@ -169,6 +169,7 @@ import { pauseIn } from './run-pause'
 import { failedRunner, lossesLimit, recordLoss } from './program-run/lost-runners'
 import { pmTurnLimitMillis } from './program-run/pm-turn'
 import { RunService, RunServiceLive } from './run.service'
+import { proposalPrompt } from '../../../kits/software-engineering/src/pm-proposals'
 import { makeLocalObjectStorage, ObjectStorage } from './object-storage'
 import { RunFileStore, runFileStoreLayer } from './run-file.store'
 import {
@@ -16847,6 +16848,81 @@ contract('ProgramRunStore journal against Postgres', () => {
               ([row]) => row
             )
           )
+
+        it.live(
+          'grounds a shape in the description, when the Vision became active and why a measure has no value, counting its record rather than holding it',
+          () =>
+            Effect.gen(function* () {
+              const visionId = yield* run(visionOf('Grounded'))
+              const measureId = yield* measureOf(visionId)
+              const activeSince = toDate(Date.UTC(2026, 11, 1))
+              const missionId = `${visionId}-mission`
+              const taskId = `${visionId}-task`
+              const secretTeamId = `${visionId}-secret`
+              const many = 2_000
+              const pm = yield* pmOfVision(visionId)
+
+              yield* run(
+                withDb(db =>
+                  Effect.gen(function* () {
+                    yield* db
+                      .update(visions)
+                      .set({ description: `${'d'.repeat(7_999)}😀 and more`, lastActivatedAt: activeSince })
+                      .where(eq(visions.id, visionId))
+                    yield* db
+                      .insert(missions)
+                      .values({ id: missionId, workspaceId, name: 'Held', status: 'active', visionId })
+                    yield* db.insert(teams).values({
+                      id: secretTeamId,
+                      organizationId: workspaceId,
+                      name: 'Secret',
+                      visibility: 'private',
+                      createdAt: activeSince
+                    })
+                    yield* seedTask(db, { id: taskId, workspaceId, teamId, key: 'GRT', number: 9_741 })
+                    yield* db.update(tasks).set({ missionId }).where(eq(tasks.id, taskId))
+
+                    const [copied] = yield* db.select().from(runs).where(eq(runs.id, pm.runId))
+
+                    if (copied === undefined) return yield* Effect.die('no Run to copy')
+
+                    const buildRow = (index: number) => ({
+                      id: `${visionId}-build-${index}`,
+                      workspaceId,
+                      teamId: index === 0 ? secretTeamId : teamId,
+                      taskId,
+                      loopId: 'build',
+                      claimable: false,
+                      resourceVersion: 1,
+                      status: 'failed' as const,
+                      triggerJson: copied.triggerJson,
+                      stateJson: copied.stateJson,
+                      failureSummary: 'The checks failed',
+                      completedAt: activeSince
+                    })
+
+                    for (const part of [0, 1, 2, 3])
+                      yield* db
+                        .insert(runs)
+                        .values(Array.from({ length: many / 4 }, (_, index) => buildRow((part * many) / 4 + index)))
+                  })
+                )
+              )
+
+              const grounds = yield* run(withStore(store => store.proposalGrounds(pm.lease, { visionId })))
+
+              expect(grounds.vision).toMatchObject({
+                description: 'd'.repeat(7_999),
+                descriptionCut: true,
+                activeSince: activeSince.toISOString()
+              })
+              expect(grounds.measures).toEqual([expect.objectContaining({ id: measureId, noValue: 'unrecorded' })])
+              expect(grounds.teams.map(team => team.id)).not.toContain(secretTeamId)
+              // The Build in a Team its Delivery Owner is not in is not counted.
+              expect(grounds.record.runs.outcomes.failed).toBe(many - 1)
+              expect(proposalPrompt(grounds, 'asked').length).toBeLessThan(60_000)
+            })
+        )
 
         it.live(
           'lets a new PM Run of the Vision revise and withdraw a Proposal its predecessor filed, and refuses one a person filed with NotYourProposal',

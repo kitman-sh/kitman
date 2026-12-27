@@ -159,6 +159,91 @@ describe('pm shaping its Vision', () => {
     expect(prompt).toContain('its Runs and Builds so far')
   })
 
+  const promptOf = async (grounds: ProposalGrounds) => {
+    const ran = await run({
+      input: { visionId },
+      recordedEvents: [ended()],
+      hostSteps: { ...listed, 'shape_context:start': grounds },
+      outputs: { 'shape:start': { entries: [] } }
+    })
+
+    return ran.agentLaunches.find(launch => launch.step === 'shape:start')?.prompt ?? ''
+  }
+
+  const activeSince = '2026-12-11T08:59:30.000Z'
+
+  it("carries the Vision's description, when it became active, and why each measure without a value has none", async () => {
+    const valueless = (id: string, noValue: 'no_change' | 'overdue') => ({ ...measure, id, values: [], noValue })
+
+    const prompt = await promptOf({
+      ...groundsOf(),
+      vision: { ...groundsOf().vision, description: 'Kitman builds itself.', activeSince },
+      measures: [valueless('measure-new', 'no_change'), valueless('measure-late', 'overdue')]
+    })
+
+    const line = (id: string) => prompt.split('\n').find(text => text.includes(`(${id})`))
+
+    expect(prompt).toContain('Kitman builds itself.')
+    expect(prompt).toContain(`became active at ${activeSince}`)
+    expect(line('measure-new')).toContain('none yet, as no change it counts has happened; it is not broken')
+    expect(line('measure-late')).toContain('Kitman should have recorded one')
+  })
+
+  it("says what the Vision's record holds, for the agent to choose what to read", async () => {
+    const prompt = await promptOf({
+      ...groundsOf(),
+      record: {
+        runs: {
+          outcomes: { running: 1, succeeded: 4000, partial: 3, failed: 250, stopped: 2 },
+          spend: { tokens: { input: '900', output: '80', cached: '7' }, unreportedAttempts: 1 }
+        },
+        bugTasks: 12,
+        firewatchRuns: 6,
+        releases: 5,
+        unplannedTasks: 40
+      }
+    })
+
+    expect(prompt).toContain('4000 succeeded, 3 partial, 250 failed')
+    expect(prompt).toContain('at least 900 input')
+    expect(prompt).toContain('12 Bug Tasks, 40 Tasks in no Mission')
+  })
+
+  it('stays within a tenth of a 200,000-token context however much the Vision holds, and says how to read the rest', async () => {
+    const many = <Item>(item: (index: number) => Item) => Array.from({ length: 3_000 }, (_, index) => item(index))
+
+    const prompt = await promptOf({
+      ...groundsOf(
+        many(index => ({
+          proposalId: `p-${index}`,
+          revision: 1,
+          status: 'proposed',
+          ours: index === 2_999,
+          mission: { ...mission(`Mission ${index}`, index + 1), rationale: 'because '.repeat(100) }
+        }))
+      ),
+      vision: {
+        id: visionId,
+        name: 'Calm delivery',
+        status: 'active',
+        description: 'd'.repeat(50_000),
+        activeSince
+      },
+      measures: many(index => ({ ...measure, id: `measure-${index}` })),
+      missions: many(index => ({ id: `m-${index}`, name: 'n', status: 'active', promise: 'p'.repeat(10_000) })),
+      teams: many(index => ({ id: `team-${index}`, name: 'Team' }))
+    })
+
+    // At 3 characters a token.
+    expect(prompt.length).toBeLessThanOrEqual(60_000)
+    expect(prompt).toContain('Withdraw one of ours')
+    // The Proposal it may revise comes first.
+    expect(prompt).toContain('"proposalId": "p-2999"')
+
+    for (const read of ['description', 'measures', 'missions', 'proposals', 'teams'])
+      expect(prompt).toContain(`with vision_record, read ${read}.`)
+  })
+
   it('files a New entry once, and a resumed or replayed PM adds no Proposal', async () => {
     const recordedEvents = [ended()]
 
