@@ -4,6 +4,7 @@ import * as Effect from 'effect/Effect'
 import {
   cgroupMemoryInUse,
   evaluateHostPressure,
+  holdsClaim,
   externalCpuShare,
   parseCgroupCpuUsage,
   parseCpuPsi,
@@ -32,6 +33,17 @@ const sample = (overrides: Partial<HostPressureSample> = {}): HostPressureSample
 })
 
 describe('host-pressure', () => {
+  it('memory pressure holds every claim but one for deploys, which an update or a low disk still holds', () => {
+    const free = { claiming: true, diskLow: false, memorySaturated: false }
+    const deploys = { deployOnly: true }
+    const underPressure = { ...free, memorySaturated: true }
+
+    expect([holdsClaim(free), holdsClaim(free, deploys)]).toEqual([false, false])
+    expect([holdsClaim(underPressure), holdsClaim(underPressure, deploys)]).toEqual([true, false])
+    expect(holdsClaim({ ...underPressure, diskLow: true }, deploys)).toBe(true)
+    expect(holdsClaim({ ...underPressure, claiming: false }, deploys)).toBe(true)
+  })
+
   it('parses Linux /proc/pressure/memory and /proc/meminfo', () => {
     const psi = parseMemoryPsi(
       'some avg10=12.50 avg60=6.25 avg300=1.00 total=123456\nfull avg10=4.00 avg60=1.50 avg300=0.25 total=7890\n'
@@ -341,7 +353,10 @@ describe('host-pressure', () => {
       computeConcurrency: 0
     })
     expect(hostPressureProblems(both, 2).map(problem => [problem.message, problem.reading])).toEqual([
-      [expect.stringContaining('paused claiming new Steps and starting queued verifications'), '3% RAM free'],
+      [
+        expect.stringContaining('claims only deploys to targets that name it and starts no queued verification'),
+        '3% RAM free'
+      ],
       [
         'Processes outside the Runner contend for the host CPU (other processes use 100% of the host CPU, CPU PSI some=50.0%); the Runner still starts io work, such as agent Steps, once memory recovers.',
         'other processes use 100% of the host CPU, CPU PSI some=50.0%'

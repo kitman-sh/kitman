@@ -2801,6 +2801,93 @@ describe('replica signals', () => {
       })
     )
 
+    /** A replica whose deploy slot asks `answer`, over a test clock; `beat` answers its replica heartbeats. */
+    const deploySlotAsking = (
+      answer: () => Effect.Effect<WorkUnitClaimResult, ControlFault>,
+      beat: () => void,
+      signals: ReplicaSignals
+    ) =>
+      superviseReplica({
+        concurrency: Effect.succeed({ io: 0, compute: 0 }),
+        deploysBesideSlots: true,
+        control: slot => ({
+          ...idleControl([])(slot),
+          heartbeatReplica: () => Effect.sync(beat),
+          claim: () => Effect.suspend(answer)
+        }),
+        executor: { execute: () => Effect.never },
+        signals
+      })
+
+    const notAccepting = () =>
+      new ControlFault({ message: 'RunnerReplica cannot claim work: replica_not_accepting', status: 400 })
+
+    it.effect('asks again as soon as the replica heartbeat ends what Kitman refused it for', () =>
+      Effect.gen(function* () {
+        const signals = yield* makeReplicaSignals
+        let draining = true
+        let drainsInKitman = true
+        let refusals = 0
+        let claimed = false
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* Effect.forkScoped(
+              deploySlotAsking(
+                () => {
+                  if (drainsInKitman) return Effect.suspend(() => ((refusals += 1), Effect.fail(notAccepting())))
+                  claimed = true
+
+                  return Effect.succeed({ workUnit: unit('deploy-a', 'deploy-1') })
+                },
+                () => (drainsInKitman = draining),
+                signals
+              )
+            )
+            // Refused long enough that its backoff alone would have it wait 30 seconds.
+            yield* TestClock.testClockWith(clock => clock.adjust(125_000))
+            expect(claimed).toBe(false)
+            expect(refusals).toBeLessThanOrEqual(20)
+
+            draining = false
+            yield* TestClock.testClockWith(clock => clock.adjust(10_000))
+            expect(claimed).toBe(true)
+          })
+        ).pipe(Effect.provide(TestClock.layer()))
+      })
+    )
+
+    it.effect('waits no longer after a refusal for those it had before Kitman last answered it', () =>
+      Effect.gen(function* () {
+        const signals = yield* makeReplicaSignals
+        let refusing = true
+        let asked = 0
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* Effect.forkScoped(
+              deploySlotAsking(
+                () => ((asked += 1), refusing ? Effect.fail(notAccepting()) : Effect.succeed({})),
+                () => undefined,
+                signals
+              )
+            )
+            yield* TestClock.testClockWith(clock => clock.adjust(125_000))
+
+            refusing = false
+            yield* TestClock.testClockWith(clock => clock.adjust(11_000))
+
+            refusing = true
+            yield* signals.push(WorkAvailable.make({}))
+            yield* Effect.yieldNow
+            const refusedAgain = asked
+            yield* TestClock.testClockWith(clock => clock.adjust(1_000))
+            expect(asked).toBe(refusedAgain + 1)
+          })
+        ).pipe(Effect.provide(TestClock.layer()))
+      })
+    )
+
     it('tells a named deploy by the slot it was claimed for', () => {
       expect(isNamedDeploy(unit('deploy', 'deploy-1'))).toBe(true)
       expect(isNamedDeploy(unit('check', 'compute-1'))).toBe(false)

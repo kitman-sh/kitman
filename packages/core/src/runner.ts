@@ -454,6 +454,8 @@ export const RunnerCapabilities = Schema.Struct({
   deploy: Schema.optionalKey(Schema.Boolean),
   /** It claims deploys to targets that name it in a slot of their own; a Runner without it is offered none. */
   deployBesideSlots: Schema.optionalKey(Schema.Boolean),
+  /** It keeps claiming such deploys under memory pressure; one without it holds that claim back like its others. */
+  deployUnderMemoryPressure: Schema.optionalKey(Schema.Boolean),
   /**
    * It runs such a deploy from the released tag that supplies its script; a Runner without it is offered none, since it
    * would run the base branch's.
@@ -2376,11 +2378,22 @@ export function findForbiddenRunnerCapabilitiesPath(capabilities: RunnerCapabili
   return findForbiddenRunnerValuePath(rest, [])
 }
 
+/**
+ * Whether what a Runner reports stops the claim it makes for deploys alone, which memory pressure does not. A replica
+ * under memory pressure drains just as one that updates or whose disk is low does, so its drain state cannot say.
+ */
+export const stopsNamedDeploys = (reported: {
+  readonly updating: boolean
+  readonly problems: readonly Pick<RunnerProblemReport, 'code'>[]
+}) => reported.updating || reported.problems.some(problem => problem.code === 'disk_low')
+
 export function matchRunnerReplicaForWork(input: {
   readonly runner: Runner
   readonly replica: RunnerReplica
   readonly now: Date
   readonly staleAfterSeconds?: number
+  /** The claim asks only for deploys to targets that name the Runner. */
+  readonly deployOnly?: boolean
 }) {
   const { now } = input
   const staleAfterSeconds = input.staleAfterSeconds ?? DefaultRunnerHeartbeatStaleAfterSeconds
@@ -2398,7 +2411,15 @@ export function matchRunnerReplicaForWork(input: {
   if (input.replica.healthStatus !== 'healthy' && input.replica.healthStatus !== 'degraded')
     reasons.push('replica_unhealthy')
 
-  if (input.replica.drainState !== 'accepting') reasons.push('replica_not_accepting')
+  const drainsForMemoryAlone =
+    input.replica.healthStatus === 'degraded' &&
+    !stopsNamedDeploys({
+      updating: input.runner.updateDrain !== undefined,
+      problems: input.runner.state.kind === 'needs_attention' ? input.runner.state.problems : []
+    })
+
+  if (input.replica.drainState !== 'accepting' && !(input.deployOnly === true && drainsForMemoryAlone))
+    reasons.push('replica_not_accepting')
 
   if (isHeartbeatStale(input.replica.lastHeartbeatAt, now, staleAfterSeconds)) reasons.push('replica_heartbeat_stale')
 
