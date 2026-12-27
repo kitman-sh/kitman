@@ -12,7 +12,7 @@ const words = computed(() => `${props.prefix}, at ${props.version.tag}`)
     v-if="version.status === 'read' && version.url"
     :to="version.url"
     target="_blank"
-    class="text-primary underline underline-offset-2 [overflow-wrap:anywhere]"
+    class="text-link underline underline-offset-2 [overflow-wrap:anywhere]"
     :aria-label="`${path}: ${words}, on the forge`"
   >
     {{ words }}

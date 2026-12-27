@@ -12,7 +12,7 @@ import type {
 } from '@kitman/core'
 import { acceptDeployCommand } from '@kitman/core/accepted-deploy'
 import { LiveEventTypes } from '@kitman/core/browser'
-import { kitmanRuntime, withApi } from './kitman-atoms'
+import { kitmanRuntime, taggedWith, withApi } from './kitman-atoms'
 import { releasesKey } from './releases'
 
 export const deployLoop = 'deploy'
@@ -23,7 +23,7 @@ export const deployTargetsViewAtom = Atom.family((key: `${string}/${string}`) =>
 
   return kitmanRuntime
     .atom(withApi(api => api.getDeployTargetsView(workspaceId, repoBindingId)))
-    .pipe(Atom.withReactivity([releasesKey(workspaceId)]))
+    .pipe(taggedWith([releasesKey(workspaceId)]))
 })
 
 /** What a Runner takes, by the role it is registered with. */

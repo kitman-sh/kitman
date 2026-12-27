@@ -1,9 +1,16 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { expect } from '@effect/vitest'
 import { runCommand } from '@kitman/agent-runtime/command'
-import { cgroupCpuTime } from '@kitman/agent-runtime/check-stall'
-import { checkedOrigin, checkedWork } from '@kitman/agent-runtime/checked-origin.test-support'
+import { CheckPostgresImage } from '@kitman/agent-runtime/check-postgres-container'
+import { cgroupCpuTime, CheckStalled, makeCheckHistory } from '@kitman/agent-runtime/check-stall'
+import {
+  checkedOrigin,
+  checkedWork,
+  declaringCommands,
+  syncWork
+} from '@kitman/agent-runtime/checked-origin.test-support'
 import { startDockerSecretProxy } from '@kitman/agent-runtime/docker-secret-proxy'
+import { decodeJsonStringSync } from '@kitman/core/json'
 import { egressControl } from '@kitman/agent-runtime/egress/control'
 import { startEgress } from '@kitman/agent-runtime/egress/egress'
 import { egressFilesIn } from '@kitman/agent-runtime/egress/egress-files'
@@ -30,6 +37,7 @@ import { resolvesKit, unlinkedWorkspace, unlinkOnce } from '@kitman/agent-runtim
 import { kvmDevice, makeVmHost } from '@kitman/agent-runtime/kvm-host'
 import { parseSecretRefusals, secretRefusalLog, writeSecretRegistry } from '@kitman/agent-runtime/secret-proxy'
 import { defaultRunnerSettings, type PinnedHarnessId, PinnedHarnessIds, type ReportedSize } from '@kitman/core'
+import { digestSha256 } from '@kitman/core/crypto'
 import * as Config from 'effect/Config'
 import * as Console from 'effect/Console'
 import * as Context from 'effect/Context'
@@ -43,6 +51,7 @@ import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import * as FetchHttpClient from 'effect/http/FetchHttpClient'
+import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { createSocket } from 'node:dgram'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- a server of the test's own, outside any Effect
 import { createServer as createHttpServer } from 'node:http'
@@ -58,10 +67,10 @@ import {
   removePlugin
 } from './docker-build.test-support'
 import { checkOutInside, copyIn } from './checkout.test-support'
-import { killDocker, verifyingOn } from './checks-in-vm.test-support'
+import { killDocker, machineDockerWatch, verifyingOn } from './checks-in-vm.test-support'
 import { deciderAnswer, egressDecider, egressDeciderTo } from './egress-decider.test-support'
 import { downloads } from './engine-downloads.test-support'
-import { engineService, systemctl } from './engine-service.test-support'
+import { egressService, engineService, systemctl } from './engine-service.test-support'
 import { CliError } from './errors'
 import { fakeModelServer } from './fake-model-server.test-support'
 import { fakeLoginFile, fakeSignIn } from './fake-sign-in.test-support'
@@ -69,7 +78,8 @@ import { type HarnessUnderTest, harnessesUnderTest, keptDownloads } from './harn
 import { type EgressBinding, mediatedMachines } from './mediated-machines.test-support'
 import { herdrCoreProgram, ownHerdrCore } from './own-herdr-core.test-support'
 import { inOwnNetwork, ownNetworkObstacle, ownNetworkScript } from './own-network.test-support'
-import { freePort } from './runner-engine'
+import { freePort } from './user-unit'
+import { runnerService } from './runner-service.test-support'
 import { harnessVersionFromFlag, previousHarnessesAfter } from './runner-settings'
 import { secretProxyDecider } from './secret-proxy-decider.test-support'
 
@@ -124,14 +134,33 @@ class Machines extends Context.Service<Machines, ReturnType<typeof mediatedMachi
 /** Where the Engine under test has its files, for what its own interface does not give. */
 class EngineFilesUnderTest extends Context.Service<EngineFilesUnderTest, EngineFiles>()('EngineFilesUnderTest') {}
 
+/** The Egress beside the Engine under test, and the Runner both belong to. */
+class EgressUnderTest extends Context.Service<
+  EgressUnderTest,
+  Pick<Effect.Success<ReturnType<typeof egressService>>, 'files'> & {
+    readonly runnerId: string
+    readonly log: Effect.Effect<string>
+    readonly stop: Effect.Effect<void>
+    readonly start: Effect.Effect<void>
+  }
+>()('EgressUnderTest') {}
+
 const realEngine = Layer.unwrap(
   Effect.gen(function* () {
     const services = yield* Effect.context<BunServices.BunServices>()
-    const { files, unit } = yield* engineService()
+    const { files, unit, runnerId } = yield* engineService()
+    const egressUnderTest = yield* egressService(runnerId)
     const machines = mediatedMachines(files.socket)
 
     return Layer.mergeAll(
-      engineLayer(files.socket),
+      engineLayer(files.socket, egressUnderTest.control),
+      Layer.succeed(EgressUnderTest, {
+        files: egressUnderTest.files,
+        runnerId,
+        log: egressUnderTest.log.pipe(Effect.orDie, Effect.provide(services)),
+        stop: egressUnderTest.stop.pipe(Effect.orDie, Effect.provide(services)),
+        start: egressUnderTest.start.pipe(Effect.orDie, Effect.provide(services))
+      }),
       Layer.succeed(Machines, machines),
       Layer.succeed(EngineFilesUnderTest, files),
       Layer.succeed(EngineUnderTest, {
@@ -457,6 +486,71 @@ const environmentBehindEgress = Effect.gen(function* () {
   yield* machines.shell(machine, 'kitman-environment-ready')
 
   return { vm, port, lookups, refusals, shell: (script: string) => machines.shell(machine, script) }
+})
+
+/**
+ * A started Environment tied to no Work Unit, which may reach `listed.test` on `port` of this machine, and its shell.
+ * Its image looks up no names itself.
+ */
+const environmentReaching = Effect.fnUntraced(function* (port: number) {
+  const { runnerId } = yield* EgressUnderTest
+  const engine = yield* Engine
+
+  const { id } = yield* Effect.acquireRelease(
+    engine.create({
+      runnerId,
+      work: { kind: 'other' },
+      image: images.alpine,
+      cpus: 1,
+      memory: GiB.make(1),
+      network: { allowed: [`listed.test:${port}`], blocked: [] }
+    }),
+    environment => Effect.orDie(engine.remove(environment.id))
+  )
+
+  yield* engine.start(id)
+
+  const shell = (script: string) =>
+    Effect.flatMap(engine.run(id, { command: ['sh', '-c', script] }), command => readCommandOutput(command)).pipe(
+      Effect.map(({ output }) => output)
+    )
+
+  yield* shell(`echo '${placeholderAddress} listed.test other.test' >>/etc/hosts`)
+
+  return { id, engine, shell }
+})
+
+/** A server of this machine that answers `reached`, and how many connections it got. */
+const countingServer = Effect.gen(function* () {
+  let connections = 0
+  const server = createHttpServer((_, response) => void response.end('reached'))
+  server.on('connection', () => (connections += 1))
+
+  return { port: yield* portOf(yield* listening(server)), connections: () => connections }
+})
+
+/** Gives 200 MB over about 20 seconds, and says how much it has given and what all of it hashes to. */
+const slowDownload = Effect.gen(function* () {
+  const parts = 200
+  const block = SecureRandom.randomBytesUnsafe(1_000_000)
+  const part = (nth: number) => Buffer.from(block).fill(`part ${nth}.`, 0, 16)
+  const sha256 = digestSha256(Buffer.concat(Array.from({ length: parts }, (_, nth) => part(nth))), 'hex')
+  let given = 0
+
+  const server = createHttpServer((_, response) => {
+    response.writeHead(200, { 'content-length': String(parts * block.length) })
+
+    const next = () => {
+      if (given === parts) return void response.end()
+      given += 1
+      // oxlint-disable-next-line effecttsgo/global-timers -- a server of the test's own, outside any Effect
+      response.write(part(given - 1), () => setTimeout(next, 100))
+    }
+
+    next()
+  })
+
+  return { port: yield* portOf(yield* listening(server)), given: () => given / parts, sha256 }
 })
 
 /** Makes the image `local`, which holds curl and what it needs, from files the Environment has. */
@@ -814,10 +908,38 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
     it.effect('passes the check of a machine for VMs', () =>
       Effect.gen(function* () {
         const engine = yield* Engine
-        const host = makeVmHost(yield* kvmDevice)
+        const host = makeVmHost(yield* kvmDevice, () => Effect.undefined)
 
         expect(yield* host.check({ usesVm: true, runnerId: 'runner-check', engine, engineFix: '' })).toBeUndefined()
         expect(yield* engine.list({ runnerId: 'runner-check' })).toEqual([])
+      }).pipe(Effect.provide(BunServices.layer))
+    )
+
+    it.effect("says that the machine's kernel ended a VM for memory", () =>
+      Effect.gen(function* () {
+        const engine = yield* Engine
+        const machines = yield* Machines
+        const fs = yield* FileSystem.FileSystem
+        const { image } = yield* EngineUnderTest
+
+        const { id } = yield* Effect.acquireRelease(
+          engine.create({ runnerId: 'runner-1', work: { kind: 'other' }, image, cpus: 1, memory: GiB.make(1) }),
+          ({ id }) => Effect.orDie(engine.remove(id))
+        )
+
+        yield* engine.start(id)
+        const pid = yield* Effect.fromNullishOr((yield* machines.inspect(id)).pid)
+        const cgroup = (yield* fs.readFileString(`/proc/${pid}/cgroup`)).trim().replace('0::', '')
+        yield* fs.writeFileString(`/sys/fs/cgroup${cgroup}/memory.swap.max`, '0')
+        yield* fs.writeFileString(`/sys/fs/cgroup${cgroup}/memory.max`, '1M')
+
+        const loss = yield* Effect.sleep('100 millis').pipe(
+          Effect.andThen(engine.lossOf(id)),
+          Effect.repeat({ until: loss => loss !== undefined }),
+          Effect.timeout('30 seconds')
+        )
+
+        expect(loss).toBe('out_of_memory')
       }).pipe(Effect.provide(BunServices.layer))
     )
 
@@ -944,6 +1066,112 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
           expect(new Set(lookups)).toEqual(new Set(['listed.test']))
         }).pipe(Effect.provide(BunServices.layer)),
       { timeout: 900_000 }
+    )
+
+    it.effect(
+      "finishes a 200 MB download through Egress while the Runner's service restarts",
+      () =>
+        Effect.gen(function* () {
+          const { files: egress, runnerId } = yield* EgressUnderTest
+          const runner = yield* runnerService(runnerId, { engine: yield* EngineFilesUnderTest, egress })
+          const download = yield* slowDownload
+          const { shell } = yield* environmentReaching(download.port)
+
+          const downloading = yield* Effect.forkChild(
+            shell(
+              `wget -qO- http://listed.test:${download.port}/ | tee /tmp/download | sha256sum; wc -c </tmp/download`
+            )
+          )
+
+          yield* Effect.sync(download.given).pipe(
+            Effect.repeat({ until: given => given > 0.05, schedule: Schedule.spaced('100 millis') }),
+            Effect.timeout('30 seconds')
+          )
+          const before = yield* runner.pid
+          const reports = yield* Effect.forkChild(runner.reported, { startImmediately: true })
+          yield* runner.restart
+
+          expect(yield* runner.pid).not.toBe(before)
+          expect(download.given()).toBeLessThan(1)
+          expect(yield* Fiber.join(downloading)).toBe(`${download.sha256}  -\n200000000\n`)
+          // The Runner that started meanwhile tried a VM on the same Engine and Egress.
+          expect(yield* Fiber.join(reports)).toEqual(['herdr_core_missing'])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 400_000 }
+    )
+
+    it.effect(
+      'refuses every connection while Egress is stopped, and allows the next once it runs again',
+      () =>
+        Effect.gen(function* () {
+          const egress = yield* EgressUnderTest
+          const { port, connections } = yield* countingServer
+          const { id, engine, shell } = yield* environmentReaching(port)
+          const asks = (address: string) => shell(`wget -T 20 -qO- http://${address}/ 2>/dev/null || echo refused`)
+
+          expect(yield* asks(`listed.test:${port}`)).toBe('reached')
+          expect(yield* asks(`other.test:${port}`)).toBe('refused\n')
+
+          yield* egress.stop
+          const reached = connections()
+
+          for (const address of [`listed.test:${port}`, `other.test:${port}`, '192.0.2.1:443', '1.1.1.1:80'])
+            expect([address, yield* asks(address)]).toEqual([address, 'refused\n'])
+
+          expect(connections()).toBe(reached)
+
+          yield* egress.start
+          expect(yield* asks(`listed.test:${port}`)).toBe('reached')
+
+          // A resumed VM shows Egress another id.
+          yield* engine.pause(id)
+          yield* engine.resume(id)
+          expect(yield* asks(`listed.test:${port}`)).toBe('reached')
+          expect(yield* asks(`other.test:${port}`)).toBe('refused\n')
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 300_000 }
+    )
+
+    it.effect(
+      'refuses UDP and a direct connection to an address from an Environment',
+      () =>
+        Effect.gen(function* () {
+          const machines = yield* Machines
+          const { port, connections } = yield* countingServer
+          const { port: udpPort, received } = yield* udpListener
+          const { id, shell } = yield* environmentReaching(port)
+          // The VM's gateway is this machine's loopback.
+          const gateway = (yield* shell("ip route | awk '/^default/ { print $3 }'")).trim()
+
+          yield* shell(
+            `for to in "192.0.2.1 123" "1.1.1.1 443" "${gateway} ${udpPort}"; do echo hello | nc -u -w 1 $to || :; done`
+          )
+
+          const denied = { transport: 'udp', action: 'deny' }
+
+          expect(yield* machines.decisions(id)).toEqual(
+            expect.arrayContaining([
+              { ...denied, destination: '192.0.2.1:123' },
+              { ...denied, destination: '1.1.1.1:443' },
+              { ...denied, destination: `${gateway}:${udpPort}` }
+            ])
+          )
+          expect(received).toEqual([])
+          // The Engine answers lookups itself, whichever server they are sent to.
+          expect(yield* shell('nslookup -type=a example.com 1.1.1.1 2>&1 | grep -o NXDOMAIN')).toBe('NXDOMAIN\n')
+
+          for (const address of [`${gateway}:${port}`, `127.0.0.1:${port}`, '1.1.1.1:80'])
+            expect([address, yield* shell(`wget -T 20 -qO- http://${address}/ 2>/dev/null || echo refused`)]).toEqual([
+              address,
+              'refused\n'
+            ])
+
+          // One that names no host at all.
+          expect(yield* shell(`echo hello | nc -w 5 ${gateway} ${port}`)).toBe('')
+          expect(connections()).toBe(0)
+          expect(yield* shell(`wget -qO- http://listed.test:${port}/`)).toBe('reached')
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 300_000 }
     )
 
     it.effect(
@@ -1636,13 +1864,13 @@ timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
         Engine
       )
 
-      const verify = yield* verifyingOn(engine, {
+      const { verify, sync } = yield* verifyingOn(engine, {
         files: yield* EngineFilesUnderTest,
         image: yield* kitmanImage,
         runnerId
       })
 
-      return { verify, sizes, left: engine.list({ runnerId }), engine }
+      return { verify, sync, sizes, left: engine.list({ runnerId }), engine, runnerId }
     })
 
     it.effect(
@@ -1711,17 +1939,30 @@ timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
               { name: 'tools', command: 'jq --version && node --version' },
               { name: 'clean', command: 'git status --porcelain && git rev-parse HEAD' },
               { name: 'home', command: `cat ${home}/secret` },
-              { name: 'network', command: 'curl -sS --max-time 10 https://example.com' }
+              { name: 'network', command: 'curl -sS --max-time 10 https://unlisted.example.com' }
             ])
           )
+
+          const refused = (yield* (yield* EgressUnderTest).log)
+            .split('\n')
+            .filter(line => line.includes('"unlisted.example.com"'))
 
           expect(outcome.failureSummary).toBeUndefined()
           expect(outcome.evidence?.head.checks).toMatchObject([
             { name: 'tools', status: 'passed', outputTail: 'jq-1.8.2\nv26.15.1\n' },
             { name: 'clean', status: 'passed', outputTail: `${origin.feature}\n` },
             { name: 'home', status: 'failed', outputTail: expect.stringContaining('No such file') },
-            { name: 'network', status: 'failed', outputTail: expect.stringContaining('Could not resolve host') }
+            { name: 'network', status: 'failed' }
           ])
+          expect(refused).not.toEqual([])
+
+          for (const line of refused)
+            expect(decodeJsonStringSync(line)).toMatchObject({
+              event: 'egress_refused',
+              host: 'unlisted.example.com',
+              port: 443,
+              reason: 'not_allowed'
+            })
         }).pipe(Effect.provide(BunServices.layer)),
       { timeout: 600_000 }
     )
@@ -1791,6 +2032,107 @@ timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
       { timeout: 300_000 }
     )
 
+    /** Says how often it ran in its Environment, after 40 lines over 20 seconds. */
+    const counts = `echo ran >>/var/tmp/runs
+for line in $(seq 40); do echo "line $line"; sleep 0.5; done
+echo "runs $(wc -l </var/tmp/runs)"`
+
+    const wholeOutput = [...Array.from({ length: 40 }, (_, line) => `line ${line + 1}`), 'runs 1', ''].join('\n')
+
+    /** Waits until `counts` has run for 2 seconds in the only Environment of a Runner. */
+    const countingIn = (runnerId: string) =>
+      Effect.gen(function* () {
+        const engine = yield* Engine
+        const [environment] = yield* engine.list({ runnerId, kind: 'check' })
+        const { id } = yield* Effect.fromNullishOr(environment)
+        yield* engine.readFile(id, '/var/tmp/runs', 1024)
+
+        return id
+      }).pipe(
+        Effect.retry(Schedule.spaced('200 millis')),
+        Effect.timeout('2 minutes'),
+        Effect.tap(() => Effect.sleep('2 seconds'))
+      )
+
+    it.effect(
+      "ends a Verification's check with its whole output, run once, after its Runner is killed with SIGKILL and starts again",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const fs = yield* FileSystem.FileSystem
+          const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+          const engine = yield* Engine
+          const { socket } = yield* EngineFilesUnderTest
+          const { files: egress } = yield* EgressUnderTest
+          const image = yield* kitmanImage
+          const origin = yield* checkedOrigin({ main: {}, feature: {} })
+          const home = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-killed-' })
+          const created = `${home}/created`
+          const completion = `${home}/completion.json`
+
+          const startRunner = spawner.spawn(
+            ChildProcess.make(
+              process.execPath,
+              [
+                `${import.meta.dirname}/runner-process.fixture.ts`,
+                home,
+                socket,
+                egress.socket,
+                image,
+                origin.url,
+                origin.feature,
+                counts,
+                created,
+                completion
+              ],
+              { stdin: 'ignore', stdout: 'inherit', stderr: 'inherit' }
+            )
+          )
+
+          const killed = yield* startRunner
+          const environment = yield* countingIn('runner-1')
+          yield* killed.kill({ killSignal: 'SIGKILL' })
+          expect(yield* engine.list({ runnerId: 'runner-1' })).toMatchObject([{ id: environment, state: 'running' }])
+
+          yield* startRunner
+
+          const completed = yield* fs
+            .readFileString(completion)
+            .pipe(Effect.retry(Schedule.spaced('200 millis')), Effect.timeout('3 minutes'))
+
+          expect(decodeJsonStringSync(completed)).toMatchObject({
+            workUnitId: 'verification-1',
+            outcome: { evidence: { head: { checks: [{ name: 'counts', status: 'passed', outputTail: wholeOutput }] } } }
+          })
+          expect(yield* fs.readFileString(created)).toBe(`${environment}\n`)
+          expect(yield* engine.list({ runnerId: 'runner-1' })).toEqual([])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 600_000 }
+    )
+
+    it.effect(
+      "ends a Verification's check with its whole output, run once, after its Engine restarts",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const { verify, left, runnerId } = yield* verifications
+
+          const work = checkedWork(yield* checkedOrigin({ main: {}, feature: {} }), [
+            { name: 'counts', command: counts }
+          ])
+
+          const running = yield* Effect.forkChild(verify(work))
+          yield* countingIn(runnerId)
+          yield* (yield* EngineUnderTest).restart
+
+          expect((yield* Fiber.join(running)).evidence?.head.checks).toMatchObject([
+            { name: 'counts', status: 'passed', outputTail: wholeOutput }
+          ])
+          expect(yield* left).toEqual([])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 600_000 }
+    )
+
     it.effect(
       "runs a Verification's next check after one that ends the Environment's Docker",
       ({ skip }) =>
@@ -1810,6 +2152,256 @@ timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
             { name: 'next', status: 'passed', outputTail: 'new\n' }
           ])
           expect(yield* left).toEqual([])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 300_000 }
+    )
+
+    const changesFiles = 'echo 2 >app/VERSION; echo added >added.txt; rm feature.txt'
+
+    const threeChanged = ['A\tadded.txt', 'M\tapp/VERSION', 'D\tfeature.txt']
+
+    it.effect(
+      "pushes what a base sync's after-merge changed in an Environment, without what its setup left",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const { sync, left } = yield* verifications
+
+          const origin = yield* checkedOrigin({
+            main: declaringCommands({
+              setup: 'echo left >left.txt; echo by setup >>secret.txt',
+              'after-merge': `grep -q left left.txt && test "$(cat secret.txt)" = "of another Run" || exit 9
+${changesFiles}; true`
+            }),
+            feature: {}
+          })
+
+          expect(yield* sync(syncWork(origin))).toMatchObject({ status: 'completed', cleanSync: 'merged' })
+          expect(yield* origin.changed('synced')).toEqual(threeChanged)
+          expect(yield* origin.git('show', 'synced:app/VERSION', 'synced:added.txt')).toBe('2\nadded')
+          expect(yield* left).toEqual([])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 300_000 }
+    )
+
+    it.effect(
+      'pushes what a command Step changed in an Environment, and nothing when it fails',
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const { verify, left } = yield* verifications
+
+          const origin = yield* checkedOrigin({
+            main: declaringCommands({ works: changesFiles, fails: `${changesFiles}; exit 3` }),
+            feature: {}
+          })
+
+          const commanded = (run: string) =>
+            verify({ ...checkedWork(origin, []), id: `command-${run}`, command: { run, branch: run } })
+
+          const worked = yield* commanded('works')
+          expect(worked.evidence?.commanded).toMatchObject({ status: 'exited', exitCode: 0 })
+          expect(worked.evidence?.pushed).toBe(yield* origin.git('rev-parse', 'works'))
+          expect(yield* origin.changed('works')).toEqual(threeChanged)
+
+          const failed = yield* commanded('fails')
+          expect(failed.evidence?.commanded).toMatchObject({ status: 'exited', exitCode: 3 })
+          expect(failed.evidence?.pushed).toBeUndefined()
+          expect(yield* origin.branches).not.toContain('fails')
+          expect(yield* left).toEqual([])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 300_000 }
+    )
+
+    it.effect(
+      'measures two revisions in one Environment, with the metrics srt gives',
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const { verify, left } = yield* verifications
+          const origin = yield* checkedOrigin({ main: {}, feature: {} })
+
+          const work = {
+            ...checkedWork(origin, []),
+            measure: {
+              base: 'origin/main',
+              plan: {
+                prepare: 'ls >files',
+                command: `echo "{\\"files\\": $(wc -l <files)}"`,
+                warmup: 1,
+                metrics: [{ name: 'wall_ms', direction: 'lower', role: 'primary' }]
+              },
+              samples: 2,
+              calibrate: true
+            }
+          } satisfies Parameters<typeof verify>[0]
+
+          const inVm = yield* verify(work)
+          const inSrt = yield* verify(work, { in: 'srt' })
+
+          const side = (files: number, peak = {}) =>
+            Array.from({ length: 2 }, () => ({
+              files,
+              wall_ms: expect.any(Number),
+              cpu_ms: expect.any(Number),
+              ...peak
+            }))
+
+          const peak = { peak_rss_kb: expect.any(Number) }
+
+          expect(inVm.evidence).toEqual({
+            head: { revision: origin.feature, tree: expect.any(String), checks: [] },
+            measurement: { base: side(2, peak), head: side(3, peak), baseAgain: side(2, peak) }
+          })
+          expect(inSrt.evidence).toMatchObject(inVm.evidence === undefined ? {} : { head: inVm.evidence.head })
+          // This machine may have no `time` program.
+          expect(inSrt.evidence?.measurement).toMatchObject({ base: side(2), head: side(3), baseAgain: side(2) })
+          expect(yield* left).toEqual([])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 300_000 }
+    )
+
+    /** Its base branch gives the check `database` a Postgres; its setup keeps what images Docker had before that. */
+    const usesPostgres = {
+      main: {
+        'kitman.config.ts': `import { defineRepository } from '@kitman-sh/sdk/repository'
+
+export default defineRepository({
+  checks: { database: 'true' },
+  sandbox: { services: [{ kind: 'postgres', checks: ['database', 'again'] }] }
+})
+`,
+        '.devcontainer/devcontainer.json': '{ "postCreateCommand": "docker image ls >../images-at-setup" }'
+      },
+      feature: {}
+    }
+
+    const tables = `docker run --rm --network host ${CheckPostgresImage} psql "$POSTGRES_URL" --tuples-only --no-align --quiet --command`
+
+    it.effect(
+      "gives a Verification's checks a Postgres from Docker Hub in their Environment, empty again for the baseline, makes nothing in this machine's Docker, and refuses a registry that is not listed",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const { verify, left, runnerId } = yield* verifications
+          const id = `postgres-${SecureRandom.uuidV4Unsafe().slice(0, 8)}`
+          const madeHere = yield* machineDockerWatch([id, runnerId])
+
+          const outcome = yield* verify(
+            { ...checkedWork(yield* checkedOrigin(usesPostgres), []), id },
+            {
+              resolveChecks: () =>
+                Effect.succeed({
+                  checks: [
+                    { name: 'before', command: 'wc -l <../images-at-setup' },
+                    {
+                      name: 'database',
+                      command: `${tables} "select count(*) from pg_tables where schemaname = 'public'" && ${tables} 'create table written (at vector(3))'`
+                    },
+                    { name: 'again', command: `${tables} 'select count(*) from written'` },
+                    { name: 'none', command: 'echo "${POSTGRES_URL-none}"' },
+                    { name: 'pulled', command: 'docker image ls --digests --no-trunc' },
+                    { name: 'unlisted', command: `docker pull ${images.alpine}` }
+                  ]
+                })
+            }
+          )
+
+          expect(outcome.failureSummary).toBeUndefined()
+
+          const expected = [
+            // The heading alone.
+            { name: 'before', status: 'passed', outputTail: '1\n' },
+            { name: 'database', status: 'passed', outputTail: '0\n' },
+            { name: 'again', status: 'passed', outputTail: '0\n' },
+            { name: 'none', status: 'passed', outputTail: 'none\n' },
+            {
+              name: 'pulled',
+              status: 'passed',
+              outputTail: expect.stringMatching(
+                new RegExp(`^pgvector/pgvector +.*${CheckPostgresImage.split('@')[1]}`, 'mu')
+              )
+            },
+            {
+              name: 'unlisted',
+              status: 'failed',
+              outputTail: expect.stringMatching(/connection reset by peer.*Docker was refused mirror\.gcr\.io/su)
+            }
+          ]
+
+          expect(outcome.evidence?.head.checks).toMatchObject(expected)
+          expect(outcome.evidence?.baseline?.checks.slice(1, 3)).toMatchObject(expected.slice(1, 3))
+          expect(yield* madeHere.made).toEqual([])
+          expect(yield* left).toEqual([])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 600_000 }
+    )
+
+    it.effect(
+      "builds and starts a pipeline check's container in its Environment, leaves none for the baseline's, and makes nothing in this machine's Docker",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const { verify, left, runnerId } = yield* verifications
+          const id = `pipeline-${SecureRandom.uuidV4Unsafe().slice(0, 8)}`
+          const madeHere = yield* machineDockerWatch([id, runnerId])
+
+          const origin = yield* checkedOrigin({
+            main: { Dockerfile: 'FROM alpine:3.22\nRUN echo built >/built\n' },
+            feature: {}
+          })
+
+          const starts =
+            'docker build --quiet --tag app . >/dev/null && docker run --detach --name app --volume data:/data app sleep 600 >/dev/null && docker exec app cat /built'
+
+          const outcome = yield* verify(
+            { ...checkedWork(origin, []), id },
+            {
+              resolveChecks: () =>
+                Effect.succeed({
+                  checks: [
+                    { name: 'passes', command: starts, pipeline: true },
+                    { name: 'fails', command: `${starts}; ! cat feature.txt`, pipeline: true },
+                    { name: 'after', command: 'docker ps --all --quiet; docker volume ls --quiet' }
+                  ]
+                })
+            }
+          )
+
+          expect(outcome.failureSummary).toBeUndefined()
+          expect(outcome.evidence?.head.checks).toMatchObject([
+            { name: 'passes', status: 'passed', outputTail: 'built\n' },
+            { name: 'fails', status: 'failed', outputTail: 'built\nnew\n' },
+            { name: 'after', status: 'passed', outputTail: '' }
+          ])
+          expect(outcome.evidence?.baseline?.checks).toMatchObject([
+            { name: 'fails', status: 'passed', outputTail: expect.stringMatching(/^built\n/u) },
+            { name: 'after', status: 'passed' }
+          ])
+          expect(yield* madeHere.made).toEqual([])
+          expect(yield* left).toEqual([])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 600_000 }
+    )
+
+    it.effect(
+      'ends a check in an Environment that makes no progress, however busy its Postgres is',
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const { verify } = yield* verifications
+
+          const busy =
+            'docker exec --detach "$(docker ps --quiet)" sh -c "while :; do :; done" && exec sleep 600 >/dev/null'
+
+          const stalled = yield* Effect.flip(
+            verify(checkedWork(yield* checkedOrigin(usesPostgres), []), {
+              checkHistory: makeCheckHistory({ floor: '20 seconds' }),
+              resolveChecks: () => Effect.succeed({ checks: [{ name: 'database', command: busy }] })
+            })
+          )
+
+          expect(stalled).toBeInstanceOf(CheckStalled)
         }).pipe(Effect.provide(BunServices.layer)),
       { timeout: 300_000 }
     )

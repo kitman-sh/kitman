@@ -1,16 +1,14 @@
 import { Atom } from '@effect/atom-vue'
 import type { Release, ReleaseChangeRequest, ReleaseListItem, UnreleasedBranch } from '@kitman/core'
 import { changeRequestReference, releaseDeployState, releaseTasks } from '@kitman/core/browser'
-import { kitmanRuntime, withApi } from './kitman-atoms'
+import { kitmanRuntime, taggedWith, withApi } from './kitman-atoms'
 import { readPages } from './task-atoms'
 
 export const releasesKey = (workspaceId: string) => `workspace:${workspaceId}:releases`
 
 /** The repositories the person may read, for choosing one's Releases. */
 export const releaseRepositoriesAtom = Atom.family((workspaceId: string) =>
-  kitmanRuntime
-    .atom(withApi(api => api.listRepoBindings(workspaceId)))
-    .pipe(Atom.withReactivity([releasesKey(workspaceId)]))
+  kitmanRuntime.atom(withApi(api => api.listRepoBindings(workspaceId))).pipe(taggedWith([releasesKey(workspaceId)]))
 )
 
 /** Which of a repository's Releases its page lists: `full` leaves prereleases out. */
@@ -41,7 +39,7 @@ export const repositoryReleasesAtom = Atom.family((key: `${string}/${string}/${R
         )
       )
     )
-    .pipe(Atom.withReactivity([releasesKey(workspaceId)]))
+    .pipe(taggedWith([releasesKey(workspaceId)]))
 })
 
 /** Per branch of a repository, what is merged and in no Release yet, keyed `<workspace>/<repository>`. */
@@ -50,7 +48,7 @@ export const unreleasedAtom = Atom.family((key: `${string}/${string}`) => {
 
   return kitmanRuntime
     .atom(withApi(api => api.listUnreleased(workspaceId, repoBindingId)))
-    .pipe(Atom.withReactivity([releasesKey(workspaceId)]))
+    .pipe(taggedWith([releasesKey(workspaceId)]))
 })
 
 /** Two Releases compared, keyed `<workspace>/<from>/<to>`. */
@@ -59,7 +57,7 @@ export const releaseComparisonAtom = Atom.family((key: `${string}/${string}/${st
 
   return kitmanRuntime
     .atom(withApi(api => api.compareReleases(workspaceId, to, from)))
-    .pipe(Atom.withReactivity([releasesKey(workspaceId)]))
+    .pipe(taggedWith([releasesKey(workspaceId)]))
 })
 
 const counted = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`

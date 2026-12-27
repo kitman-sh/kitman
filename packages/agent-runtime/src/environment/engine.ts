@@ -1,8 +1,11 @@
+import type { EnvironmentLoss } from '@kitman/core/runner-environment'
 import * as Context from 'effect/Context'
 import * as Data from 'effect/Data'
 import type * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import type * as Stream from 'effect/Stream'
+import type { EgressUnavailable } from '../egress/control'
+import type { EnvironmentPolicy } from '../egress/policy'
 
 /** How long an operation keeps trying to reach an Engine that does not answer, such as while its service restarts. */
 export const engineRetryTime = '60 seconds'
@@ -61,6 +64,9 @@ export type EnvironmentWork =
  */
 export type EnvironmentMount = { readonly source: string; readonly target: EnvironmentPath }
 
+/** The hosts an Environment may connect to, through Egress, and those it may not, which win. */
+export type EnvironmentNetwork = Pick<EnvironmentPolicy, 'allowed' | 'privateHosts' | 'blocked'>
+
 export type EnvironmentSpec = {
   /** The Runner whose Environment it is. */
   readonly runnerId: string
@@ -70,8 +76,8 @@ export type EnvironmentSpec = {
   readonly cpus: number
   readonly memory: GiB
   readonly mounts?: readonly EnvironmentMount[]
-  /** The names it may connect to, `*.` and a domain for that domain's subdomains; none by default. */
-  readonly hosts?: readonly string[]
+  /** It reaches nothing by default. */
+  readonly network?: EnvironmentNetwork
   /** Added to the image's environment, for every command. */
   readonly env?: Readonly<Record<string, string>>
 }
@@ -105,6 +111,8 @@ export type CommandSpec = {
   readonly cwd?: string
   /** Added to the image's environment, over the Environment's own. */
   readonly env?: Readonly<Record<string, string>>
+  /** Any text that tells who finds the command later, through `noted`, what it was. */
+  readonly note?: string
 }
 
 /** A command in an Environment. Its two ids are enough to follow it, from any process. */
@@ -115,6 +123,16 @@ export type CommandExit = {
   readonly exitCode: number
   /** The signal that ended it, such as `SIGKILL`. */
   readonly signal?: string
+}
+
+/** A command that was started with a note. */
+export type NotedCommand = {
+  readonly command: Command
+  readonly note: string
+  /** How long it ran, or has run so far. */
+  readonly ranMillis: number
+  /** Left out while it runs. */
+  readonly exit?: CommandExit
 }
 
 export type CommandEvent = Data.TaggedEnum<{
@@ -178,12 +196,27 @@ export class EnvironmentFileMissing extends Data.TaggedError('EnvironmentFileMis
   }
 }
 
-export type EngineError = EngineUnavailable | EngineRefused | EnvironmentLost
+/** A file is longer than what reads it would hold; no more than that was read. */
+export class EnvironmentFileTooLarge extends Data.TaggedError('EnvironmentFileTooLarge')<{
+  readonly path: string
+  readonly limit: number
+}> {
+  override get message() {
+    return `${this.path} is over ${this.limit} bytes`
+  }
+}
 
-/** Runs a Runner's Environments. Every operation is safe to repeat, and waits out a restart of the Engine. */
+export type EngineError = EngineUnavailable | EngineRefused | EnvironmentLost | EgressUnavailable
+
+/**
+ * Runs a Runner's Environments, with every connection out of them through its Egress. Every operation is safe to repeat
+ * and to run beside another, and waits out a restart of either unless it says otherwise.
+ */
 export type EngineValue = {
-  /** Makes an Environment that has yet to start. It reaches no network but its `hosts`. */
-  readonly create: (spec: EnvironmentSpec) => Effect.Effect<Environment, EngineUnavailable | EngineRefused>
+  /** Makes an Environment that has yet to start. It connects to nothing but what its `network` allows. */
+  readonly create: (
+    spec: EnvironmentSpec
+  ) => Effect.Effect<Environment, EngineUnavailable | EngineRefused | EgressUnavailable>
   /** Boots an Environment and returns once it is ready for work: for Kitman's own image, once its Docker answers. */
   readonly start: (environment: string) => Effect.Effect<void, EngineError>
   /** Saves everything running in an Environment and gives its memory and processors back. */
@@ -197,10 +230,14 @@ export type EngineValue = {
   readonly run: (environment: string, spec: CommandSpec) => Effect.Effect<Command, EngineError>
   /** A command's output from byte `from`, 0 by default, as it is written, then how it exited. */
   readonly follow: (command: Command, options?: { readonly from?: number }) => Stream.Stream<CommandEvent, EngineError>
+  /** The commands started with a note, by any process, in the order they started. */
+  readonly noted: (environment: string) => Effect.Effect<readonly NotedCommand[], EngineError>
+  /** Reads a whole file of at most `limit` bytes, and never holds more of a longer one. */
   readonly readFile: (
     environment: string,
-    path: EnvironmentPath
-  ) => Effect.Effect<Uint8Array, EngineError | EnvironmentFileMissing>
+    path: EnvironmentPath,
+    limit: number
+  ) => Effect.Effect<Uint8Array, EngineError | EnvironmentFileMissing | EnvironmentFileTooLarge>
   /** Writes a whole file, making its directories. */
   readonly writeFile: (
     environment: string,
@@ -210,6 +247,19 @@ export type EngineValue = {
   readonly sample: (environment: string) => Effect.Effect<EnvironmentUsage, EngineError>
   /** Gives an Environment to another Work Unit: its labels become `work`'s. */
   readonly assign: (environment: string, work: EnvironmentWork) => Effect.Effect<void, EngineError>
+  /**
+   * Why an Environment's VM ended without being asked to, or `unknown` for one that is not there; undefined while it has
+   * not ended.
+   */
+  readonly lossOf: (
+    environment: string
+  ) => Effect.Effect<EnvironmentLoss | undefined, EngineUnavailable | EngineRefused>
+  /** Holds an Environment to another `network` from its next connection on; its open ones to what that blocks are closed. */
+  readonly setNetwork: (environment: string, network: EnvironmentNetwork) => Effect.Effect<void, EngineError>
+  /** Names this run of Egress: every restart, which closes all connections, gives another. It waits for none. */
+  readonly egressStart: Effect.Effect<string, EgressUnavailable>
+  /** Has Egress forget the policies that a removal left there, such as one made while it was down. It waits for none. */
+  readonly forgetLeftPolicies: Effect.Effect<void, EngineUnavailable | EngineRefused | EgressUnavailable>
 }
 
 export class Engine extends Context.Service<Engine, EngineValue>()('Engine') {}

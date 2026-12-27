@@ -20,6 +20,40 @@ export const NetworkHost = Schema.String.check(
 export const networkHostRefused =
   'A network host is localhost, a name with a dot, or *. and a domain of two or more labels, with an optional :port from 1 to 65535; open network is an Agent declaration, not a host'
 
+/** The last label of a name is no number: `10.4` is another spelling of an address. */
+const lastLabel = `(?!(?:[0-9]+|0[xX][0-9A-Fa-f]*)(?::|$))${label}`
+
+const octet = '(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
+
+const privateNamePattern = new RegExp(`^(?:${label}\\.)+${lastLabel}(?::${port})?$`, 'u')
+
+const addressPattern = new RegExp(`^(?:${octet}(?:\\.${octet}){3}|\\[[0-9A-Fa-f:.]+\\]):${port}$`, 'u')
+
+export const privateNetworkHostRefused =
+  'A private host is one name with a dot, with an optional :port, or one IP address with its port, such as 10.0.0.4:5432 or [fd12::4]:5432; never a range or a wildcard'
+
+/** One host that may have a private address: a name, or an IP address with its port. */
+export const PrivateNetworkHost = Schema.String.check(
+  Schema.isMaxLength(260),
+  Schema.makeFilter(
+    host =>
+      privateNamePattern.test(host) ||
+      (addressPattern.test(host) && URL.canParse(`http://${host}`)) ||
+      privateNetworkHostRefused
+  )
+)
+
+export type PrivateNetworkHost = (typeof PrivateNetworkHost)['Type']
+
+/** What a Run says where its sandbox has no Egress to reach private hosts through. */
+export const privateHostsIgnoredLine = ({
+  sandbox,
+  hosts
+}: {
+  readonly sandbox: string
+  readonly hosts: readonly string[]
+}) => `${sandbox} ignores the private hosts in kitman.config.ts, which only the vm sandbox reaches: ${hosts.join(', ')}`
+
 const splitPort = (entry: string) => {
   const lowered = entry.toLowerCase()
   const match = /^(.*):(\d+)$/u.exec(lowered)
@@ -67,6 +101,16 @@ export const BlockedNetworkHost = Schema.Struct({
 })
 
 export type BlockedNetworkHost = (typeof BlockedNetworkHost)['Type']
+
+/** What a Work Unit may reach and may not as Kitman holds it now, read by the Runner that has its lease. */
+export const WorkUnitNetworkHosts = Schema.Struct({
+  /** Names this list: another list has another. */
+  revision: Schema.String,
+  allowed: Schema.Array(NetworkHost),
+  blocked: Schema.Array(BlockedNetworkHost)
+})
+
+export type WorkUnitNetworkHosts = (typeof WorkUnitNetworkHosts)['Type']
 
 const WorkspaceLevel = Schema.Literal('workspace')
 

@@ -120,6 +120,7 @@ import {
   inputSourceWords,
   loopInputFields,
   noWebSearchLine,
+  privateHostsIgnoredLine,
   type PolicyBlockSummary,
   policyLevelNames,
   PolicyName,
@@ -190,6 +191,7 @@ import { commandHelp, Usage } from './command-help'
 import {
   createHerdrRunnerClient,
   readRunnerCredentialFile,
+  runnerNoteKey,
   storedHerdrRunnerCredential
 } from './herdr-runner-credential'
 import { kitmanVersion } from './kitman-version'
@@ -281,9 +283,11 @@ import {
 } from './init'
 import { machineEngineCommand, machineRunnerCommand } from './machine-runners'
 import { hostCauseOfReason } from '@kitman/agent-runtime/host-cause-reasons'
+import { RunnerEgressProblem } from './runner-egress'
 import { openMeasuredEngine, OpenRunnerEngine, runnerEngineFix, runnerEnvironments } from './runner-engine'
+import { environmentsRow } from './runner-environments'
 import { sizeRows } from './runner-sizes'
-import type { KvmDevice } from '@kitman/agent-runtime/kvm-host'
+import type { EgressLook, KvmDevice } from '@kitman/agent-runtime/kvm-host'
 import type { VerificationQueueAccess } from '@kitman/agent-runtime/local-verification-queue'
 import { runnerServiceOutsideSlice, runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import type { WorkExecutor } from '@kitman/agent-runtime/runner-replica'
@@ -449,6 +453,7 @@ type CommandFlags = {
   runnerId?: string
   credentialFile?: string
   port?: number
+  directory?: string
   iterations?: number
   pollIntervalMs?: number
   taskId?: string
@@ -579,7 +584,7 @@ export function runEffect(args: readonly string[]) {
       const { action, flags } = parseCommand(args)
       const { egressCommand } = yield* Effect.promise(() => import('./egress-command'))
 
-      return yield* egressCommand({ action, runnerId: flags.runnerId, port: flags.port })
+      return yield* egressCommand({ action, runnerId: flags.runnerId, port: flags.port, directory: flags.directory })
     }
 
     if (command === 'mcp') return yield* mcpCommand(args)
@@ -720,7 +725,11 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (!value) throw new Error('--since requires a tag')
       flags.since = value
-    } else if (group === 'run' && (action === 'file' || action === 'test-failures') && arg === '--since') {
+    } else if (
+      ((group === 'run' && (action === 'file' || action === 'test-failures')) ||
+        (group === 'runner' && action === 'show')) &&
+      arg === '--since'
+    ) {
       const value = args[++index]
       const parsed = value === undefined ? Number.NaN : Date.parse(value)
 
@@ -862,6 +871,11 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (arg === '--runner') flags.runnerId = value
       else flags.credentialFile = value
+    } else if (group === 'egress' && arg === '--directory') {
+      const value = args[++index]
+
+      if (!value) throw new Error(`${arg} requires a value`)
+      flags.directory = value
     } else if (group === 'egress' && arg === '--port') {
       const value = args[++index]
       const port = Number(value)
@@ -2820,10 +2834,25 @@ function runnerCommand(args: readonly string[]) {
         command.flags.runnerId ?? requiredArg(command, 'Runner')
       )
 
+      const { since } = command.flags
       const shown = yield* client.getRunner(runner.id)
       const room = roomRow(shown.appliedSettings)
 
-      yield* printRows([{ ...runnerRow(shown), ...room }], command.flags.json)
+      const environments = yield* client.getRunnerEnvironments(runner.id, since === undefined ? {} : { since }).pipe(
+        Effect.catchIf(
+          // Kitman from before it counted them.
+          error => error.status === 404,
+          () =>
+            since === undefined
+              ? Effect.undefined
+              : new CliError({ message: `${apiUrl} does not count Environments; update Kitman there first.` })
+        )
+      )
+
+      yield* printRows(
+        [{ ...runnerRow(shown), ...room, ...(environments === undefined ? undefined : environmentsRow(environments)) }],
+        command.flags.json
+      )
 
       return yield* room === undefined ? Effect.void : Console.error(roomStartsNothing)
     }
@@ -3494,6 +3523,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       effectiveMemoryBytes,
       hostPressureProblems,
       hostThrottle,
+      holdsClaim,
       makeHostPressureMonitor,
       makeOthersMeter,
       readHostPressureSample,
@@ -3506,7 +3536,8 @@ function startCanonicalHerdrRunnerCommand(input: {
       runnerSlicePlacement,
       makeRunnerContainers,
       makeVmHost,
-      removeLeftCheckEnvironments,
+      checkEnvironmentsSweepInterval,
+      makeCheckEnvironments,
       vmSupport,
       withVm,
       probeDocker,
@@ -3517,6 +3548,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       failedWhenUnrun,
       onRunnerHost,
       makeReplicaSignals,
+      makeNetworkHostWatch,
       makeChecksUnderWay,
       makeCheckHistory,
       checksRunningOf,
@@ -3541,6 +3573,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       rpcForgeAccess,
       rpcHoldConstraints,
       rpcKnownEvidence,
+      rpcNetworkHosts,
       rpcResolveChecks,
       rpcRunnerCredentials,
       rpcStepCheckpoints,
@@ -3692,18 +3725,28 @@ function startCanonicalHerdrRunnerCommand(input: {
         )
 
     const usesVm = (configured: RunnerSettings) => !deploysOnly && vmWorkOf(configured).length > 0
-    const vmHost = makeVmHost(yield* yield* RunnerKvmDevice)
+    const vmHost = makeVmHost(yield* yield* RunnerKvmDevice, yield* egressLook(input.runnerId))
 
-    const vmProblemAtStart = yield* vmHost.check({
-      usesVm: usesVm(settings),
-      runnerId: input.runnerId,
-      engine: runnerEngine,
-      engineFix: runnerEngineFix(input.runnerId)
-    })
+    const checkVms = (configured: RunnerSettings) =>
+      vmHost.check({
+        usesVm: usesVm(configured),
+        runnerId: input.runnerId,
+        engine: runnerEngine,
+        engineFix: runnerEngineFix(input.runnerId)
+      })
+
+    const vmProblemAtStart = yield* checkVms(settings)
 
     const environments = runnerEngine === undefined ? undefined : yield* runnerEnvironments(input.runnerId)
 
-    const vmTested = usesVm(settings) && runnerEngine !== undefined && vmProblemAtStart === undefined
+    /** The VM each start tries: `owed` while Egress was down for it. */
+    const vmTestAfter = (problem: RunnerProblemReport | undefined): 'passed' | 'owed' | 'none' => {
+      if (problem === undefined) return 'passed'
+
+      return problem.code === 'egress_down' ? 'owed' : 'none'
+    }
+
+    let vmTest = usesVm(settings) && runnerEngine !== undefined ? vmTestAfter(vmProblemAtStart) : 'none'
 
     /** What this host runs `work` in, with `vm` as `configured` uses it. */
     const hostFor = (work: RunnerVmWork, configured: RunnerSettings, vmProblem: RunnerProblemReport | undefined) =>
@@ -3713,13 +3756,14 @@ function startCanonicalHerdrRunnerCommand(input: {
           work: vmWorkOf(configured),
           imageMissing: environments?.imageMissing,
           kvm:
-            vmProblem !== undefined
+            // While Egress is down, work waits for it rather than run in another sandbox.
+            vmProblem !== undefined && vmProblem.code !== 'egress_down'
               ? 'broken'
               : runnerEngine === undefined
                 ? 'no_engine'
-                : vmTested
-                  ? 'ready'
-                  : 'untested'
+                : vmTest === 'none'
+                  ? 'untested'
+                  : 'ready'
         }),
         work
       )
@@ -3869,7 +3913,25 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     if (unready !== undefined) return yield* stopOn(unready)
 
-    if (runnerEngine !== undefined) yield* removeLeftCheckEnvironments(runnerEngine, input.runnerId)
+    const checkEnvironments =
+      runnerEngine === undefined
+        ? undefined
+        : makeCheckEnvironments({
+            engine: runnerEngine,
+            runnerId: input.runnerId,
+            noteKey: runnerNoteKey(credential)
+          })
+
+    /** Removes the policies of Environments that were deleted while Egress did not answer. */
+    const forgetLeftPolicies =
+      runnerEngine === undefined
+        ? Effect.void
+        : runnerEngine.forgetLeftPolicies.pipe(
+            Effect.timeout('10 seconds'),
+            Effect.catch(({ message }) => Effect.logWarning('egress_policies_left', message))
+          )
+
+    yield* forgetLeftPolicies
 
     const teamId = input.teamId
 
@@ -3936,6 +3998,10 @@ function startCanonicalHerdrRunnerCommand(input: {
     }
 
     const hostNow = (work: RunnerVmWork) => hostFor(work, live.settings, live.vmProblem)
+
+    /** Its checks, measures and commands run in VMs, and none starts now: Egress is down, or was when the Runner was to try one. */
+    const checksWaitForEgress = () =>
+      hostNow('checks').backends.includes('vm') && (live.vmProblem?.code === 'egress_down' || vmTest === 'owed')
 
     /** Where the checks it starts now run, and with `withoutVm` those that cannot run in it. */
     const checksNow = (withoutVm = false) => {
@@ -4247,7 +4313,30 @@ function startCanonicalHerdrRunnerCommand(input: {
           )
 
           yield* Deferred.succeed(sizeReports, rpc)
+
+          /** What Kitman does not take now it is given again, at the latest a minute later. */
+          const reportEnvironments =
+            checkEnvironments === undefined
+              ? Effect.void
+              : checkEnvironments
+                  .report(ends => rpc.reportEnvironments({ ends }))
+                  .pipe(
+                    Effect.timeout('2 seconds'),
+                    Effect.catchCause(cause => Effect.logWarning('environment_ends_not_taken', cause))
+                  )
+
+          if (checkEnvironments !== undefined)
+            yield* checkEnvironments.sweep(rpc.workUnitHolds).pipe(
+              Effect.catchCause(cause => Effect.logWarning('check_environments_not_swept', cause)),
+              Effect.andThen(reportEnvironments),
+              Effect.andThen(Effect.sleep(checkEnvironmentsSweepInterval)),
+              Effect.forever,
+              Effect.forkScoped
+            )
+
           const signals = yield* makeReplicaSignals
+          const networkHosts = makeNetworkHostWatch(rpcNetworkHosts(rpc))
+          const heartbeat = networkHosts.heartbeating(rpc.heartbeat)
 
           const throttle = () => hostThrottle(pressureMonitor.current(), currentPools().compute)
 
@@ -4473,6 +4562,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             rpc,
             runnerReplicaId: replica.id,
             signals,
+            networkHosts,
             checkouts,
             retention,
             failedWorkspaceRetentionHours: () => live.settings.failedWorkspaceRetentionHours,
@@ -4493,7 +4583,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                   : { backend: host.backends.includes('srt') ? ('srt' as const) : undefined })
               }
 
-          /** Where commands, measures and what else does not run in `vm` run, as do checks without it. */
+          /** Where what cannot run in `vm` runs, as does everything without it. */
           const checkSandbox = (projectPlatform: ProjectPlatform | undefined) => {
             if (deploysOnly) return undefined
 
@@ -4518,6 +4608,31 @@ function startCanonicalHerdrRunnerCommand(input: {
               return { runner: runnerState, backend: 'docker' as const, docker, runnerId: input.runnerId }
 
             return personalChecks === 'srt' ? { runner: runnerState, backend: 'srt' as const } : undefined
+          }
+
+          /** Where checks, commands, measures and `after-merge` run. */
+          const checkSandboxOrVm = (projectPlatform: ProjectPlatform | undefined) => {
+            const sandbox = checkSandbox(projectPlatform)
+
+            const reach = { apiUrl: input.apiUrl, hosts: live.settings.checkHosts }
+            const otherwise = sandbox === undefined ? undefined : { ...sandbox, ...reach }
+
+            return deploysOnly ||
+              alwaysInSrt(projectPlatform) ||
+              checksNow().sandbox !== 'vm' ||
+              runnerEngine === undefined ||
+              checkEnvironments === undefined ||
+              environments === undefined
+              ? otherwise
+              : {
+                  backend: 'vm' as const,
+                  ...reach,
+                  engine: runnerEngine,
+                  files: environments.files,
+                  runnerId: input.runnerId,
+                  environments: checkEnvironments,
+                  otherwise
+                }
           }
 
           let preparingSrt = false
@@ -4583,13 +4698,42 @@ function startCanonicalHerdrRunnerCommand(input: {
               yield* Console.error(`Runner: its settings run new Steps in ${wanted.sandbox} now`)
             })
 
-          /** Looks at KVM again, and at where work runs when what it finds changed. */
+          const foundVmProblem = (found: RunnerProblemReport | undefined, tested = vmTest) =>
+            Effect.gen(function* () {
+              const waited = checksWaitForEgress()
+              const changed = found?.message !== live.vmProblem?.message || tested !== vmTest
+              const egressReturned = live.vmProblem?.code === 'egress_down' && found?.code !== 'egress_down'
+              live.vmProblem = found
+              vmTest = tested
+
+              if (changed) yield* applySettings(live.settings)
+
+              if (egressReturned) yield* Effect.forkIn(forgetLeftPolicies, scope)
+
+              if (waited && !checksWaitForEgress()) yield* signals.push(WorkAvailable.make({}))
+            })
+
+          let tryingVm = false
+
+          // Starting a VM outlasts a heartbeat.
+          const tryOwedVm = Effect.suspend(() => {
+            if (tryingVm) return Effect.void
+            tryingVm = true
+
+            return checkVms(live.settings).pipe(
+              Effect.flatMap(problem => foundVmProblem(problem, vmTestAfter(problem))),
+              Effect.ensuring(Effect.sync(() => (tryingVm = false))),
+              Effect.forkIn(scope),
+              Effect.asVoid
+            )
+          })
+
+          /** Looks at KVM and Egress again, and at where work runs when what it finds changed. */
           const refreshVmProblem = Effect.gen(function* () {
             const found = yield* vmHost.heartbeat(usesVm(live.settings))
-            const changed = found?.message !== live.vmProblem?.message
-            live.vmProblem = found
+            yield* foundVmProblem(found)
 
-            if (changed) yield* applySettings(live.settings)
+            if (found === undefined && vmTest === 'owed' && usesVm(live.settings)) yield* tryOwedVm
           })
 
           // A Step keeps the sandbox it started in.
@@ -4620,7 +4764,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               return version === undefined ? [] : [{ name, version }]
             })
 
-            return rpc.heartbeat({
+            return heartbeat({
               workUnitId: work.id,
               lease: leaseOf(work),
               ...(secrets.length === 0 ? undefined : { secrets })
@@ -4637,7 +4781,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             sandbox: sandboxOf,
             heartbeat: heartbeatOf,
             harnessStarted: work =>
-              Effect.asVoid(rpc.heartbeat({ workUnitId: work.id, lease: leaseOf(work), harnessStarted: true })),
+              Effect.asVoid(heartbeat({ workUnitId: work.id, lease: leaseOf(work), harnessStarted: true })),
             forgeAccess: rpcForgeAccess(rpc),
             repositoryAccess: rpcRunnerCredentials(rpc),
             checkpoints: rpcStepCheckpoints(rpc, signals, storage),
@@ -4648,20 +4792,16 @@ function startCanonicalHerdrRunnerCommand(input: {
               return projectPlatformsNow()
             },
             harnessRunning: work => stepProcessesBase.attemptRunning(input.runnerId, work.id),
-            runAfterMerge: (work, worktree, command, args, setup) => {
-              const sandbox = checkSandbox(work.projectPlatform)
-
-              return afterMergeRunner(
-                sandbox === undefined
-                  ? undefined
-                  : { ...sandbox, apiUrl: input.apiUrl, hosts: live.settings.checkHosts },
+            runAfterMerge: (work, repositoryNetwork, worktree, command, args, setup) =>
+              afterMergeRunner(
+                checkSandboxOrVm(work.projectPlatform),
                 computeThreadBudget(currentPools().compute, hostResources().cores),
                 hostDocker,
                 currentVerificationBudget(),
                 verificationSystemdScope,
-                workProcesses
-              )(work, worktree, command, args, setup)
-            },
+                workProcesses,
+                networkHosts.follow
+              )(work, repositoryNetwork, worktree, command, args, setup),
             runAgent: (work, worktree, session, steered, refused, launched) =>
               Effect.flatMap(
                 Effect.andThen(
@@ -4787,28 +4927,6 @@ function startCanonicalHerdrRunnerCommand(input: {
           )
 
           const runVerification = (work: VerificationWorkUnit) => {
-            const sandboxFor = (projectPlatform: ProjectPlatform | undefined) => {
-              const sandbox = checkSandbox(projectPlatform)
-
-              const reach = { apiUrl: input.apiUrl, hosts: live.settings.checkHosts }
-              const otherwise = sandbox === undefined ? undefined : { ...sandbox, ...reach }
-
-              return deploysOnly ||
-                alwaysInSrt(projectPlatform) ||
-                checksNow().sandbox !== 'vm' ||
-                runnerEngine === undefined ||
-                environments === undefined
-                ? otherwise
-                : {
-                    backend: 'vm' as const,
-                    ...reach,
-                    engine: runnerEngine,
-                    files: environments.files,
-                    runnerId: input.runnerId,
-                    otherwise
-                  }
-            }
-
             const execution = verificationExecutor({
               disks: hostDisks,
               rootDir: layout.root,
@@ -4830,15 +4948,14 @@ function startCanonicalHerdrRunnerCommand(input: {
               processes: workProcesses,
               checkHistory,
               revokedSecrets: (unit, secrets) =>
-                rpc
-                  .heartbeat({
-                    workUnitId: unit.id,
-                    lease: leaseOf(unit),
-                    ...leaseDuration(renewedLeaseSeconds(unit)),
-                    secrets: [...secrets]
-                  })
-                  .pipe(Effect.map(state => state.revokedSecrets ?? [])),
-              sandbox: sandboxFor,
+                heartbeat({
+                  workUnitId: unit.id,
+                  lease: leaseOf(unit),
+                  ...leaseDuration(renewedLeaseSeconds(unit)),
+                  secrets: [...secrets]
+                }).pipe(Effect.map(state => state.revokedSecrets ?? [])),
+              followHosts: networkHosts.follow,
+              sandbox: checkSandboxOrVm,
               projectPlatforms: projectPlatformsNow()
             })(work)
 
@@ -4852,13 +4969,22 @@ function startCanonicalHerdrRunnerCommand(input: {
 
           const claims = claimWatch(signals.generation)
 
+          const claimHeld = (options?: Parameters<RunnerReplicaControl['claim']>[1]) =>
+            holdsClaim(
+              {
+                claiming: updater.claiming(),
+                diskLow,
+                memorySaturated: pressureMonitor.current().memorySaturated
+              },
+              options
+            )
+
           const control = (capacitySlot: string): RunnerReplicaControl => {
             return {
               claim: (idempotencyKey, options) =>
                 Effect.suspend(() => {
-                  // Memory pressure holds every new claim; CPU contention only throttles compute work.
-                  if (!updater.claiming() || diskLow || pressureMonitor.current().memorySaturated)
-                    return Effect.succeed({})
+                  if (claimHeld(options)) return Effect.succeed({})
+
                   claimsInFlight += 1
 
                   return claims
@@ -4868,6 +4994,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                         capacitySlot,
                         rpc.claim({
                           ...options,
+                          ...(checksWaitForEgress() ? { withoutChecks: true } : undefined),
                           ...(input.teamId === undefined ? undefined : { teamId: input.teamId }),
                           runnerReplicaId: replica.id,
                           capacitySlot,
@@ -4927,10 +5054,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                     return controlPlane.client
                       .heartbeatRunnerReplica(input.runnerId, replica.id, {
                         healthStatus: degraded ? 'degraded' : 'healthy',
-                        drainState:
-                          updater.claiming() && !diskLow && !pressureMonitor.current().memorySaturated
-                            ? 'accepting'
-                            : 'draining',
+                        drainState: claimHeld() ? 'draining' : 'accepting',
                         capacity: reportedCapacity(capacity),
                         telemetry: {
                           activeWorkUnits: [...activeWork.values()].filter(
@@ -4953,16 +5077,20 @@ function startCanonicalHerdrRunnerCommand(input: {
                   Effect.tapError(onProtocolRefusal)
                 ),
               heartbeatWork: (workUnitId, lease, leaseDurationSeconds) =>
-                rpc.heartbeat({ workUnitId, lease, ...leaseDuration(leaseDurationSeconds) }),
-              complete: completion => rpc.complete(completion),
+                heartbeat({ workUnitId, lease, ...leaseDuration(leaseDurationSeconds) }),
+              // First, so that Kitman knows of a loss before it offers the work again.
+              complete: completion => Effect.andThen(reportEnvironments, rpc.complete(completion)),
               release: (workUnitId, lease, crashed, tokens, ranModel) =>
-                rpc.release({
-                  workUnitId,
-                  lease,
-                  ...(crashed === undefined ? undefined : { crashed }),
-                  ...(tokens === undefined ? undefined : { tokens }),
-                  ...(ranModel === undefined ? undefined : { ranModel })
-                }),
+                Effect.andThen(
+                  reportEnvironments,
+                  rpc.release({
+                    workUnitId,
+                    lease,
+                    ...(crashed === undefined ? undefined : { crashed }),
+                    ...(tokens === undefined ? undefined : { tokens }),
+                    ...(ranModel === undefined ? undefined : { ranModel })
+                  })
+                ),
               releaseUnstarted: (workUnitId, lease) => rpc.release({ workUnitId, lease, unstarted: true })
             }
           }
@@ -4987,6 +5115,13 @@ function startCanonicalHerdrRunnerCommand(input: {
               }
             })
 
+          const givenBackWithoutEnvironment = ({ message }: Error) =>
+            Effect.logError('runner_check_environment_lost', message).pipe(
+              // When Egress is why, no claim takes such work again before it is back.
+              Effect.andThen(refreshVmProblem),
+              Effect.as({ status: 'deferred' as const, crashed: { reason: message.slice(0, 500) } })
+            )
+
           const executeWork = (work: WorkUnit): ReturnType<WorkExecutor['execute']> => {
             switch (work.kind) {
               case 'orchestration':
@@ -5009,6 +5144,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                     Effect.ensuring(Effect.sync(() => stepSandboxes.delete(work.id))),
                     Effect.provide(Compression.layer),
                     Effect.provideContext(platform),
+                    Effect.catchTag('CheckEnvironmentLost', givenBackWithoutEnvironment),
                     failedWhenUnrun('agent Step'),
                     onHost
                   )
@@ -5022,11 +5158,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                         Effect.logError('runner_check_stalled', stalled.message),
                         Effect.succeed(deferredStalledVerification(stalled))
                       ),
-                    CheckEnvironmentLost: ({ message }) =>
-                      Effect.andThen(
-                        Effect.logError('runner_check_environment_lost', message),
-                        Effect.succeed({ status: 'deferred' as const, crashed: { reason: message.slice(0, 500) } })
-                      )
+                    CheckEnvironmentLost: givenBackWithoutEnvironment
                   }),
                   failedWhenUnrun('verification'),
                   onHost
@@ -5076,6 +5208,7 @@ function startCanonicalHerdrRunnerCommand(input: {
 
                   return spend
                 }),
+              leave: workUnitId => checkEnvironments?.leave(workUnitId) ?? Effect.void,
               reap: work =>
                 work.kind === 'orchestration'
                   ? Effect.void
@@ -6690,6 +6823,8 @@ const transcriptEventLine = (event: AgentEvent) => {
       return `refused ${event.reference ?? 'a tunnel'} for ${event.host}: ${event.reason}`
     case 'no_web_search':
       return noWebSearchLine(event)
+    case 'private_hosts_ignored':
+      return privateHostsIgnoredLine(event)
     case 'harness_error':
       return `harness error: ${event.text}`
     case 'lifecycle':
@@ -9083,6 +9218,17 @@ const runsRunner = (apiUrl: string, runnerId: string) =>
     )
   })
 
+/** Looks for Runner `runnerId`'s Egress on this machine. */
+const egressLook = (runnerId: string) =>
+  Effect.gen(function* () {
+    const problem = yield* RunnerEgressProblem
+    const services = yield* Effect.context<FileSystem.FileSystem | Path.Path>()
+
+    const look: EgressLook = within => Effect.provideContext(problem(runnerId, within), services)
+
+    return look
+  })
+
 /** Whether this machine can start VMs for a Runner it runs; undefined for another machine's, and off Linux. */
 const runnerVms = (apiUrl: string, { id: runnerId, role }: Runner) =>
   Effect.gen(function* () {
@@ -9098,7 +9244,7 @@ const runnerVms = (apiUrl: string, { id: runnerId, role }: Runner) =>
       })
     )
 
-    const problem = yield* makeVmHost(yield* yield* RunnerKvmDevice).check({
+    const problem = yield* makeVmHost(yield* yield* RunnerKvmDevice, yield* egressLook(runnerId)).check({
       usesVm: true,
       runnerId,
       engine,

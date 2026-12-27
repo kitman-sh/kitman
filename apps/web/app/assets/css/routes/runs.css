@@ -1410,7 +1410,7 @@ button.kitman-run-outline-item:hover {
 
 .kitman-loop-more,
 .kitman-loop-typical-link {
-  color: var(--ui-primary);
+  color: var(--kitman-link);
   font-size: 0.8125rem;
   font-weight: 600;
 }
@@ -1467,7 +1467,7 @@ button.kitman-run-outline-item:hover {
 .kitman-loop-facts a,
 .kitman-loop-agents a,
 .kitman-loop-offers a {
-  color: var(--ui-primary);
+  color: var(--kitman-link);
   font-weight: 600;
 }
 

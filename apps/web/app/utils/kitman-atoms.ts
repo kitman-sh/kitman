@@ -60,6 +60,58 @@ export const kitmanRuntimeLayer = (api: Layer.Layer<KitmanApi>) => Layer.provide
 /** Makes the reads tagged with any of `keys` fetch again; the live bridge calls it. */
 export const invalidateKeysAtom = kitmanRuntime.fn((keys: readonly string[]) => Reactivity.invalidate(keys))
 
+const reactivityAtom = kitmanRuntime.atom(Effect.service(Reactivity.Reactivity))
+
+/**
+ * Tags a read with `keys` and those `keysOf` finds in what it read: it is read again when one of them is invalidated. A
+ * read under way may have begun before the change, so one more follows it, however many changes come meanwhile: a page
+ * whose reads started over for each would show none while changes keep coming.
+ */
+export const taggedWith =
+  <Found>(keys: readonly string[], keysOf: (found: Found) => readonly string[] = () => []) =>
+  <A extends Found, E>(atom: Atom.Atom<AsyncResult.AsyncResult<A, E>>) =>
+    Atom.transform(
+      atom,
+      get => {
+        const reactivity = AsyncResult.getOrThrow(get(reactivityAtom))
+        let read = get.once(atom)
+        let due = false
+        let unfollow = () => {}
+
+        const readIfDue = () => {
+          if (!due || read.waiting) return
+
+          due = false
+          get.refresh(atom)
+        }
+
+        const changed = () => {
+          due = true
+          readIfDue()
+        }
+
+        const follow = () => {
+          const found = Option.toArray(AsyncResult.value(read)).flatMap(value => keysOf(value))
+
+          unfollow()
+          unfollow = reactivity.registerUnsafe([...keys, ...found], changed)
+        }
+
+        follow()
+        get.addFinalizer(() => unfollow())
+
+        get.subscribe(atom, value => {
+          read = value
+          follow()
+          get.setSelf(value)
+          readIfDue()
+        })
+
+        return read
+      },
+      { initialValueTarget: atom }
+    )
+
 /** What a failed read or write says to a person. */
 export const failureMessage = <E>(cause: Cause.Cause<E>) => {
   const error = Cause.squash(cause)
