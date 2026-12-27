@@ -31,6 +31,28 @@ export const EgressBinding = Schema.Struct({ address: Schema.String, token: Sche
 
 export type EgressBinding = typeof EgressBinding.Type
 
+/** The version of what Egress takes and answers on its control socket. It rises when an earlier Runner could not use it. */
+const controlVersion = 2
+
+/** The version of an Egress from before its control socket named one. */
+const unnamedControlVersion = 1
+
+const readableControlVersions: readonly number[] = [unnamedControlVersion, controlVersion]
+
+/** What an Egress says of itself. Every version answers so. */
+const EgressVersion = Schema.Struct({
+  control: Schema.Int,
+  /** The `kitman` it runs; left out by one from a checkout. */
+  kitman: Schema.optionalKey(Schema.String)
+})
+
+export type EgressVersion = typeof EgressVersion.Type
+
+/** Whether this Runner can tell such an Egress of its Environments. */
+export const isReadableEgress = ({ control }: EgressVersion) => readableControlVersions.includes(control)
+
+const versionPath = '/version'
+
 const bindingPath = '/binding'
 
 const startPath = '/start'
@@ -65,15 +87,22 @@ export const egressControl = (socket: string) => {
       status === 204 ? Effect.void : Effect.fail(new EgressPolicyRefused({ reason: body.toString('utf8') }))
     )
 
-  const read = <S extends Schema.Constraint>(schema: S, path: string) =>
-    Effect.flatMap(ask({ method: 'GET', path }), ({ body }) =>
-      Schema.decodeEffect(schema)(body.toString('utf8')).pipe(
-        Effect.mapError(({ message }) => new EgressUnavailable({ reason: `its answer makes no sense: ${message}` }))
-      )
+  const decoded = <S extends Schema.Constraint>(schema: S, body: Buffer) =>
+    Schema.decodeEffect(schema)(body.toString('utf8')).pipe(
+      Effect.mapError(({ message }) => new EgressUnavailable({ reason: `its answer makes no sense: ${message}` }))
     )
 
+  const read = <S extends Schema.Constraint>(schema: S, path: string) =>
+    Effect.flatMap(ask({ method: 'GET', path }), ({ body }) => decoded(schema, body))
+
   return {
-    /** What a VM is started or resumed with. An answer also says that Egress runs. */
+    /** An answer also says that Egress runs, also one whose other answers this Runner cannot read. */
+    version: Effect.flatMap(ask({ method: 'GET', path: versionPath }), ({ status, body }) =>
+      status === 404
+        ? Effect.succeed<EgressVersion>({ control: unnamedControlVersion })
+        : decoded(Schema.fromJsonString(EgressVersion), body)
+    ),
+    /** What a VM is started or resumed with. */
     binding: read(Schema.fromJsonString(EgressBinding), bindingPath),
     /** Names this run of Egress: every restart, which closes all connections, gives another. */
     start: read(EgressStart, startPath),
@@ -82,13 +111,7 @@ export const egressControl = (socket: string) => {
     /** The policy a VM is held to, if any. */
     policy: (vm: VmId) =>
       Effect.flatMap(ask({ method: 'GET', path: policyPath(vm) }), ({ status, body }) =>
-        status === 404
-          ? Effect.undefined
-          : Schema.decodeEffect(PolicyBody)(body.toString('utf8')).pipe(
-              Effect.mapError(
-                ({ message }) => new EgressUnavailable({ reason: `its answer makes no sense: ${message}` })
-              )
-            )
+        status === 404 ? Effect.undefined : decoded(PolicyBody, body)
       ),
     /** Holds a VM to `policy`, through restarts of Egress. Its open connections that `policy` blocks are closed. */
     setPolicy: (vm: VmId, policy: EnvironmentPolicy) =>
@@ -119,8 +142,21 @@ const bodyOf = (request: IncomingMessage) =>
     request.on('error', ({ message }) => resume(Effect.fail(new EgressPolicyRefused({ reason: message }))))
   })
 
-const answer = (policies: Policies, binding: EgressBinding, start: string, request: IncomingMessage) =>
+type Served = {
+  readonly policies: Policies
+  readonly binding: EgressBinding
+  /** The `kitman` that serves it; undefined from a checkout. */
+  readonly kitman: string | undefined
+}
+
+const answer = ({ policies, binding, kitman }: Served, start: string, request: IncomingMessage) =>
   Effect.gen(function* () {
+    if (request.method === 'GET' && request.url === versionPath)
+      return {
+        status: 200,
+        body: encodeJsonStringSync({ control: controlVersion, ...(kitman === undefined ? undefined : { kitman }) })
+      }
+
     if (request.method === 'GET' && request.url === bindingPath)
       return { status: 200, body: encodeJsonStringSync(binding) }
 
@@ -155,10 +191,10 @@ const answer = (policies: Policies, binding: EgressBinding, start: string, reque
   )
 
 /**
- * Gives `binding` and takes changes of `policies` on the Unix socket `socket`, which only this user can open, until its
+ * Gives its version and `binding`, and takes changes of `policies`, on the Unix socket `socket`, which only this user can open, until its
  * scope closes.
  */
-export const serveControl = (socket: string, policies: Policies, binding: EgressBinding) =>
+export const serveControl = (socket: string, served: Served) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const run = yield* FiberSet.makeRuntime()
@@ -166,7 +202,7 @@ export const serveControl = (socket: string, policies: Policies, binding: Egress
 
     const server = createServer((request: IncomingMessage, response: ServerResponse) => {
       run(
-        Effect.map(answer(policies, binding, start, request), ({ status, body }) => {
+        Effect.map(answer(served, start, request), ({ status, body }) => {
           response.writeHead(status, { connection: 'close' }).end(body)
         })
       )

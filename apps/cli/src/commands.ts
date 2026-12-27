@@ -86,6 +86,7 @@ import type {
   RunnerProblemReport,
   RunnerSettings,
   RunnerSettingsUpdate,
+  RunnerServicesUpdateReport,
   RunnerUpdateDrainReport,
   RunnerVmWork,
   ResourceClaimList,
@@ -102,6 +103,7 @@ import {
   vmWorkOf,
   resourcePool,
   type ResourcePool,
+  MaxCarriedOnWorkUnits,
   acceptedDeployText,
   changeRequestReference,
   releaseDeployState,
@@ -231,6 +233,7 @@ import {
   settingRows,
   settingVariables
 } from './runner-settings'
+import { RunningKitmanVersion } from './running-kitman-version'
 import { holdsUpdateDrain, RequiredRetryAfter, type RunnerUpdated, runnerUpdater } from './runner-update'
 
 import {
@@ -284,7 +287,16 @@ import {
 import { machineEngineCommand, machineRunnerCommand } from './machine-runners'
 import { hostCauseOfReason } from '@kitman/agent-runtime/host-cause-reasons'
 import { RunnerEgressProblem } from './runner-egress'
-import { openMeasuredEngine, OpenRunnerEngine, runnerEngineFix, runnerEnvironments } from './runner-engine'
+import {
+  engineVmsRun,
+  openMeasuredEngine,
+  OpenRunnerEngine,
+  runnerEngineFix,
+  runnerEnvironments,
+  servicesWaitFile,
+  serviceUpdates
+} from './runner-engine'
+import { joinedUpdateFailures, servicesUpdater } from './services-update'
 import { environmentsRow } from './runner-environments'
 import { sizeRows } from './runner-sizes'
 import type { EgressLook, KvmDevice } from '@kitman/agent-runtime/kvm-host'
@@ -3169,10 +3181,7 @@ function runnerCommand(args: readonly string[]) {
   })
 }
 
-/** The `kitman` version this process runs; tests substitute one. */
-export const RunningKitmanVersion = Context.Reference<string | undefined>('kitman/cli/RunningKitmanVersion', {
-  defaultValue: () => kitmanVersion
-})
+export { RunningKitmanVersion }
 
 /** Asks this host what srt needs; tests substitute a host. */
 export const SandboxHostProbe = Context.Reference<
@@ -3473,6 +3482,23 @@ const updateRefusedRunner = (input: {
 const updateDrainReport = (updateDrain: RunnerUpdateDrainReport | undefined) =>
   updateDrain === undefined ? undefined : { updateDrain }
 
+/**
+ * Sends a heartbeat with `report`, and again without it when Kitman refuses that: one from before this report, as an API
+ * task mid-deploy can be, refuses any heartbeat that has it.
+ */
+const reportingServicesUpdate = <A, E, R>(
+  report: RunnerServicesUpdateReport | undefined,
+  heartbeat: (reported: { readonly servicesUpdate?: RunnerServicesUpdateReport }) => Effect.Effect<A, E, R>
+) =>
+  report === undefined
+    ? heartbeat({})
+    : heartbeat({ servicesUpdate: report }).pipe(
+        Effect.catchIf(
+          error => error instanceof KitmanClientError && (error.status === 400 || error.status === 422),
+          () => heartbeat({})
+        )
+      )
+
 /** What changes while a Runner runs: its settings, the sandbox they give, its VMs, and the Harnesses it started in srt. */
 type LiveRunnerSettings<InSrt> = {
   settings: RunnerSettings
@@ -3538,6 +3564,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       makeVmHost,
       checkEnvironmentsSweepInterval,
       makeCheckEnvironments,
+      pausableEngine,
       vmSupport,
       withVm,
       probeDocker,
@@ -3718,11 +3745,24 @@ function startCanonicalHerdrRunnerCommand(input: {
     // It measures from here on; what it finished waits for the connection to Kitman.
     const sizeReports = yield* Deferred.make<RunnerRpcClient>()
 
-    const runnerEngine = deploysOnly
+    const installedEngine = deploysOnly
       ? undefined
       : yield* openMeasuredEngine(input.runnerId, size =>
           Effect.flatMap(Deferred.await(sizeReports), rpc => rpc.reportSizes({ sizes: [size] }))
         )
+
+    const pausable = installedEngine === undefined ? undefined : pausableEngine(installedEngine)
+    const runnerEngine = pausable?.engine
+
+    const services =
+      pausable === undefined
+        ? undefined
+        : servicesUpdater({
+            runnerId: input.runnerId,
+            engine: pausable,
+            vmsRun: engineVmsRun(input.runnerId),
+            waitFile: yield* servicesWaitFile(input.runnerId)
+          })
 
     const usesVm = (configured: RunnerSettings) => !deploysOnly && vmWorkOf(configured).length > 0
     const vmHost = makeVmHost(yield* yield* RunnerKvmDevice, yield* egressLook(input.runnerId))
@@ -3999,9 +4039,27 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     const hostNow = (work: RunnerVmWork) => hostFor(work, live.settings, live.vmProblem)
 
-    /** Its checks, measures and commands run in VMs, and none starts now: Egress is down, or was when the Runner was to try one. */
-    const checksWaitForEgress = () =>
-      hostNow('checks').backends.includes('vm') && (live.vmProblem?.code === 'egress_down' || vmTest === 'owed')
+    /** Egress is down, or was when the Runner was to try a VM. */
+    const checksWaitForEgress = () => live.vmProblem?.code === 'egress_down' || vmTest === 'owed'
+
+    /**
+     * Its checks, measures and commands run in VMs, and none is to start now: they wait for Egress, or the Engine or
+     * Egress is to be updated once none runs.
+     */
+    const checksWaitForVms = () =>
+      hostNow('checks').backends.includes('vm') && (checksWaitForEgress() || services?.claiming() === false)
+
+    /** The Work Units whose checks run on here, which it claims while an update waits for them to end. */
+    const checksToCarryOn = Effect.suspend(() => {
+      const goOn = services?.waitsForWork() === true && (services.replacesUnusable() || !checksWaitForEgress())
+
+      return checkEnvironments === undefined || !goOn
+        ? Effect.succeed([])
+        : checkEnvironments.left.pipe(
+            Effect.timeout('5 seconds'),
+            Effect.orElseSucceed((): readonly string[] => [])
+          )
+    })
 
     /** Where the checks it starts now run, and with `withoutVm` those that cannot run in it. */
     const checksNow = (withoutVm = false) => {
@@ -4700,7 +4758,7 @@ function startCanonicalHerdrRunnerCommand(input: {
 
           const foundVmProblem = (found: RunnerProblemReport | undefined, tested = vmTest) =>
             Effect.gen(function* () {
-              const waited = checksWaitForEgress()
+              const waited = checksWaitForVms()
               const changed = found?.message !== live.vmProblem?.message || tested !== vmTest
               const egressReturned = live.vmProblem?.code === 'egress_down' && found?.code !== 'egress_down'
               live.vmProblem = found
@@ -4710,7 +4768,7 @@ function startCanonicalHerdrRunnerCommand(input: {
 
               if (egressReturned) yield* Effect.forkIn(forgetLeftPolicies, scope)
 
-              if (waited && !checksWaitForEgress()) yield* signals.push(WorkAvailable.make({}))
+              if (waited && !checksWaitForVms()) yield* signals.push(WorkAvailable.make({}))
             })
 
           let tryingVm = false
@@ -4730,11 +4788,31 @@ function startCanonicalHerdrRunnerCommand(input: {
 
           /** Looks at KVM and Egress again, and at where work runs when what it finds changed. */
           const refreshVmProblem = Effect.gen(function* () {
+            // Egress may not answer until its switch ends, after which this looks again.
+            if (services?.switching() === true) return
             const found = yield* vmHost.heartbeat(usesVm(live.settings))
             yield* foundVmProblem(found)
 
             if (found === undefined && vmTest === 'owed' && usesVm(live.settings)) yield* tryOwedVm
           })
+
+          /** Tries a VM on the services it runs now, before it claims checks again. */
+          const servicesSwitched = Effect.gen(function* () {
+            if (usesVm(live.settings)) {
+              vmTest = 'owed'
+              yield* tryOwedVm
+            }
+
+            yield* signals.push(WorkAvailable.make({}))
+          })
+
+          if (services !== undefined)
+            yield* serviceUpdates(input.runnerId).pipe(
+              Effect.flatMap(updates => services.update(updates, servicesSwitched)),
+              Effect.catchCause(cause => Effect.logWarning('runner_services_not_updated', cause)),
+              Effect.provideContext(platform),
+              Effect.forkScoped
+            )
 
           // A Step keeps the sandbox it started in.
           const stepSandboxes = new Map<string, RunnerExecutionBackend>()
@@ -4987,31 +5065,35 @@ function startCanonicalHerdrRunnerCommand(input: {
 
                   claimsInFlight += 1
 
-                  return claims
-                    .watch(
-                      options,
-                      loggedClaim(
-                        capacitySlot,
-                        rpc.claim({
-                          ...options,
-                          ...(checksWaitForEgress() ? { withoutChecks: true } : undefined),
-                          ...(input.teamId === undefined ? undefined : { teamId: input.teamId }),
-                          runnerReplicaId: replica.id,
+                  return checksToCarryOn.pipe(
+                    Effect.flatMap(carriesOn =>
+                      claims.watch(
+                        options,
+                        loggedClaim(
                           capacitySlot,
-                          idempotencyKey: `${replica.id}:${idempotencyKey}`
-                        })
+                          rpc.claim({
+                            ...options,
+                            ...(checksWaitForVms() ? { withoutChecks: true } : undefined),
+                            ...(carriesOn.length === 0
+                              ? undefined
+                              : { carriesOn: carriesOn.slice(0, MaxCarriedOnWorkUnits) }),
+                            ...(input.teamId === undefined ? undefined : { teamId: input.teamId }),
+                            runnerReplicaId: replica.id,
+                            capacitySlot,
+                            idempotencyKey: `${replica.id}:${idempotencyKey}`
+                          })
+                        )
                       )
-                    )
-                    .pipe(
-                      Effect.tap(result =>
-                        Effect.sync(() => {
-                          if (result.workUnit !== undefined)
-                            activeWork.set(result.workUnit.lease.leaseId, result.workUnit)
-                        })
-                      ),
-                      Effect.ensuring(Effect.sync(() => (claimsInFlight -= 1))),
-                      Effect.tapError(onProtocolRefusal)
-                    )
+                    ),
+                    Effect.tap(result =>
+                      Effect.sync(() => {
+                        if (result.workUnit !== undefined)
+                          activeWork.set(result.workUnit.lease.leaseId, result.workUnit)
+                      })
+                    ),
+                    Effect.ensuring(Effect.sync(() => (claimsInFlight -= 1))),
+                    Effect.tapError(onProtocolRefusal)
+                  )
                 }),
               finished: (_workUnitId, leaseId) => Effect.sync(() => void activeWork.delete(leaseId)),
               heartbeatReplica: () =>
@@ -5025,22 +5107,26 @@ function startCanonicalHerdrRunnerCommand(input: {
                     readAcceptedDeploys
                   ]),
                   ([unreaped, disk, stalled]) =>
-                    controlPlane.client.heartbeatRunner(input.runnerId, {
-                      ...reported,
-                      runnerReplicaId: replica.id,
-                      problems: [
-                        ...problemsNow(),
-                        ...updater.problems(),
-                        ...unreaped,
-                        ...disk,
-                        ...stalled.map(problem => ({ ...problem, runnerReplicaId: replica.id })),
-                        ...hostPressureProblems(pressureMonitor.current(), currentPools().compute)
-                      ],
-                      capabilities: capabilitiesNow(),
-                      labels: runner.labels,
-                      ...appliedSettingsReport(),
-                      ...updateDrainReport(updater.updateDrain())
-                    })
+                    reportingServicesUpdate(services?.report(), servicesUpdate =>
+                      controlPlane.client.heartbeatRunner(input.runnerId, {
+                        ...reported,
+                        runnerReplicaId: replica.id,
+                        problems: joinedUpdateFailures([
+                          ...problemsNow(),
+                          ...updater.problems(),
+                          ...(services?.problems() ?? []),
+                          ...unreaped,
+                          ...disk,
+                          ...stalled.map(problem => ({ ...problem, runnerReplicaId: replica.id })),
+                          ...hostPressureProblems(pressureMonitor.current(), currentPools().compute)
+                        ]),
+                        capabilities: capabilitiesNow(),
+                        labels: runner.labels,
+                        ...appliedSettingsReport(),
+                        ...updateDrainReport(updater.updateDrain()),
+                        ...servicesUpdate
+                      })
+                    )
                 ).pipe(
                   Effect.tap(followUpdateSettings),
                   Effect.tap(heartbeat => Effect.sync(() => (teamReach = heartbeat))),
@@ -9070,6 +9156,7 @@ function runnerRow(runner: Runner) {
     releaseChannel: runner.releaseChannel,
     lastHeartbeatAt: runner.lastHeartbeatAt,
     ...updateDrainRow(runner.updateDrain),
+    ...servicesUpdateRow(runner.servicesUpdate),
     ...hostThrottleRow(runner.state)
   }
 }
@@ -9085,19 +9172,35 @@ function hostThrottleRow(state: Runner['state']) {
   return throttle.length === 0 ? undefined : { hostThrottle: throttle.map(problem => problem.message).join(' ') }
 }
 
-function updateDrainRow(drain: Runner['updateDrain']) {
-  if (drain === undefined) return undefined
-  const others = drain.othersWaitingFor ?? 0
+const waitedRunsText = ({
+  waitingFor,
+  othersWaitingFor = 0
+}: Pick<NonNullable<Runner['updateDrain']>, 'waitingFor' | 'othersWaitingFor'>) =>
+  [...waitingFor.map(drainWaitRunLabel), ...(othersWaitingFor === 0 ? [] : [otherRunsWords(othersWaitingFor)])].join(
+    ', '
+  )
 
-  return {
-    drainingTo: drain.version,
-    drainingSince: drain.since,
-    drainingUntil: drain.until,
-    drainWaitingOn: [
-      ...drain.waitingFor.map(drainWaitRunLabel),
-      ...(others === 0 ? [] : [otherRunsWords(others)])
-    ].join(', ')
-  }
+function updateDrainRow(drain: Runner['updateDrain']) {
+  return drain === undefined
+    ? undefined
+    : {
+        drainingTo: drain.version,
+        drainingSince: drain.since,
+        drainingUntil: drain.until,
+        drainWaitingOn: waitedRunsText(drain)
+      }
+}
+
+function servicesUpdateRow(update: Runner['servicesUpdate']) {
+  return update === undefined
+    ? undefined
+    : {
+        ...(update.engine === undefined ? undefined : { updatingEngineTo: update.engine }),
+        ...(update.egress === undefined ? undefined : { updatingEgressTo: update.egress }),
+        servicesUpdateSince: update.since,
+        claimsChecksUntil: update.claimsUntil,
+        servicesUpdateWaitingOn: waitedRunsText(update)
+      }
 }
 
 function harnessHoldRow(hold: RunnerHarnessHoldEntry) {

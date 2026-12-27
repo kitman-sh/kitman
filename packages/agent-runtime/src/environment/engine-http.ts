@@ -88,6 +88,16 @@ const filePath = (environment: string, path: string) =>
 
 const jsonBody = (value: Schema.Json) => ({ type: 'application/json', content: JSON.stringify(value) }) as const
 
+/**
+ * Lets a program reserve more address space than the VM has memory, as oxlint does and Linux refuses by default. The
+ * setting holds for the whole VM, its containers included, until it boots again.
+ */
+const allowLargeReservations = {
+  command: ['sh', '-c', 'echo 1 >/proc/sys/vm/overcommit_memory'],
+  env: {},
+  user: '0'
+} as const
+
 /** Waits until an Environment is ready for work; only an image with something to wait for, such as Docker, has the program. */
 const awaitReady = {
   command: ['sh', '-c', 'if command -v kitman-environment-ready >/dev/null; then exec kitman-environment-ready; fi'],
@@ -625,6 +635,7 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
       Effect.gen(function* () {
         const operation = 'start an Environment'
         yield* launch(environment, operation, 'start')
+        yield* execute(environment, operation, allowLargeReservations)
         yield* execute(environment, operation, awaitReady)
         yield* nameAllowedHosts(environment, operation)
       }).pipe(Effect.catchTag('EngineRefused', refused => Effect.fail(imageRefusal(refused)))),

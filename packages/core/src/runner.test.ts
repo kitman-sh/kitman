@@ -456,7 +456,8 @@ describe('Runner core contracts', () => {
       'labels',
       'environmentSettings',
       'appliedSettings',
-      'updateDrain'
+      'updateDrain',
+      'servicesUpdate'
     ])
     expect(Object.keys(schemaProperties(RunnerCapabilitiesUpdate))).toEqual(['capabilities', 'labels'])
     expect(Object.keys(schemaProperties(RunnerList))).toEqual(['items'])

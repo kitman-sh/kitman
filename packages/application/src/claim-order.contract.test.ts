@@ -496,6 +496,7 @@ const runner = (
       readonly deploys?: boolean
       readonly deployOnly?: boolean
       readonly withoutChecks?: boolean
+      readonly carriesOn?: readonly string[]
     } = {},
     capacitySlot = slotOf(idempotencyKey)
   ) =>
@@ -506,7 +507,8 @@ const runner = (
       const deploying = {
         ...(takes.deploys === true ? { deploys: true, runsCommands: true } : undefined),
         ...(takes.deployOnly === undefined ? undefined : { deployOnly: takes.deployOnly }),
-        ...(takes.withoutChecks === undefined ? undefined : { withoutChecks: takes.withoutChecks })
+        ...(takes.withoutChecks === undefined ? undefined : { withoutChecks: takes.withoutChecks }),
+        ...(takes.carriesOn === undefined ? undefined : { carriesOn: takes.carriesOn })
       }
 
       const order = store.claimOrder({
@@ -1589,6 +1591,28 @@ contract('Claiming the oldest Run first', () => {
 
       for (const waited of [checks, measured, commanded])
         expect((yield* run(claim(createId(), false, takes)))?.runId).toBe(waited)
+    })
+  )
+
+  it.live('offers a claim without checks those it says it carries on', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const resourceClass = 'compute'
+      yield* run(verifying(space, hoursAgo(5), { resourceClass }))
+      const left = yield* run(verifying(space, hoursAgo(4), { resourceClass }))
+      const { claim } = runner(space)
+
+      const [unit] = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db.select({ id: workUnits.id }).from(workUnits).where(eq(workUnits.runId, left)).limit(1)
+        )
+      )
+
+      const takes = { pool: 'compute', withoutChecks: true, carriesOn: [unit?.id ?? ''] } as const
+
+      expect((yield* run(claim(createId(), false, takes)))?.runId).toBe(left)
+      // It is under a lease now.
+      expect(yield* run(claim(createId(), false, takes))).toBeUndefined()
     })
   )
 

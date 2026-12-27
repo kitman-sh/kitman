@@ -8,13 +8,14 @@ import * as Schedule from 'effect/Schedule'
 import { connect as open, createServer, type Socket } from 'node:net'
 import { lateService, listening, portOf } from '../half-close.test-support'
 import { unixSocketsAllowed } from '../unix-sockets.test-support'
-import { egressControl, EgressPolicyRefused, EgressUnavailable } from './control'
+import { egressControl, EgressPolicyRefused, EgressUnavailable, isReadableEgress } from './control'
 import { EgressNotStarted, type EgressOptions, startEgress } from './egress'
 import { egressFilesIn } from './egress-files'
 import { clientHello, engineConnection, type FakeConnection, preludeBytes } from './fake-engine.test-support'
 import { type EnvironmentPolicy, VmId } from './policy'
 import type { Refusal } from './refusal'
 import { connectedTo } from './upstream'
+import { controlSocketOfVersion } from './version-before.test-support'
 
 const vm = VmId.make('ab'.repeat(16))
 
@@ -749,6 +750,48 @@ describe.skipIf(!unixSocketsAllowed)('Egress', () => {
       expect(yield* control.policy(vm)).toBeUndefined()
     }).pipe(Effect.provide(BunServices.layer))
   )
+
+  it.live('names its version, and the kitman it runs', () =>
+    Effect.gen(function* () {
+      const { control } = yield* startedEgress({ kitman: '1.2.3' })
+      const fromCheckout = yield* startedEgress()
+      const version = yield* control.version
+
+      expect(version).toEqual({ control: 2, kitman: '1.2.3' })
+      expect(isReadableEgress(version)).toBe(true)
+      expect(yield* fromCheckout.control.version).toEqual({ control: 2 })
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('of the version before, which names none, still takes and gives policies', () =>
+    Effect.gen(function* () {
+      const port = yield* service('looked-up')
+      const { files, connect } = yield* startedEgress()
+      const socket = `${files.directory}/before.sock`
+      yield* controlSocketOfVersion({ socket, egress: files.socket })
+      const control = egressControl(socket)
+      const held = policy([`listed.example:${port}`])
+      const version = yield* control.version
+
+      expect(version).toEqual({ control: 1 })
+      expect(isReadableEgress(version)).toBe(true)
+
+      expect((yield* control.binding).address).toMatch(/^127\.0\.0\.1:/u)
+      expect(yield* control.start).toMatch(/./u)
+      yield* control.setPolicy(vm, held)
+      expect(yield* control.policy(vm)).toEqual(held)
+      expect(yield* control.policies).toEqual([vm])
+      expect(yield* connect({ ...elsewhere, port }, { firstBytes: get('listed.example') })).toMatchObject({
+        answer: 'redirect'
+      })
+      yield* control.removePolicy(vm)
+      expect(yield* control.policy(vm)).toBeUndefined()
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it('of a version this Runner does not know is not readable', () => {
+    expect(isReadableEgress({ control: 3, kitman: '9.0.0' })).toBe(false)
+  })
 
   it.live('says that it does not answer once it has ended', () =>
     Effect.gen(function* () {
