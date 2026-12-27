@@ -186,6 +186,7 @@ const entryText = (limit: number) => {
     when 'lifecycle' then ${event} ->> 'state'
     when 'secret_refused' then concat(${event} ->> 'host', ': ', ${event} ->> 'reason')
     when 'no_web_search' then concat('web search blocked at ', ${event} ->> 'level')
+    when 'private_hosts_ignored' then concat('private hosts ignored by ', ${event} ->> 'sandbox')
     end, ''), ${limit})`
 }
 
