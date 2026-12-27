@@ -941,12 +941,11 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         const git = path.join(directory, 'git')
         const lacked = lfsObjects.filter(({ name }) => snapshot?.lfsObjects.includes(name) !== true)
         yield* packRepository(spec.repository, lacked, git, snapshot?.revision)
+        const broughtAs = snapshot === undefined ? 'git' : 'newer'
         // Git LFS's objects are links.
-        const bring = (name: string) => bringDirectory(environment, git, name, ['--dereference'])
+        yield* bringDirectory(environment, git, broughtAs, ['--dereference'])
 
-        if (snapshot === undefined) return yield* bring('git')
-        yield* bring('newer')
-        yield* own(environment, addRepository, `${root}/newer`, `${root}/git`)
+        if (snapshot !== undefined) yield* own(environment, addRepository, `${root}/newer`, `${root}/git`)
       }).pipe(Effect.scoped)
 
     const carriedOn = (environment: string) =>
