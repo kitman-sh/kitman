@@ -130,6 +130,7 @@ export type {
 } from './mission-delivery'
 
 export {
+  AcceptableProviderId,
   buildRoutingPreview,
   CatalogModel,
   CuratedModelCatalogue,
@@ -145,7 +146,10 @@ export {
   ModelRoutingChoice,
   ModelTier,
   ModelTiers,
+  ProviderAcceptance,
+  providerAcceptance,
   providerOfChoice,
+  ProvidersNeedingAcceptance,
   resolveRoutingRole,
   routeModelChoices,
   RoutingAvailabilityStatus,
@@ -166,6 +170,7 @@ export type {
   BuildRoutingPreviewInput,
   InferredWorkDomain,
   InferWorkDomainInput,
+  LeftOutChoice,
   RouteModelChoicesInput,
   RouteModelChoicesResult,
   RoutingPreviewCell,
