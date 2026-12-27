@@ -12,13 +12,13 @@ import * as Effect from 'effect/Effect'
 import type { RunCheckouts } from './agent-step-executor'
 import { approvedCommand, CommandRepositoryRefused, type ApprovedCommand } from './command-repositories'
 import {
-  configProfile,
+  approvedNetwork,
   profileAtHead,
   profileAtHeadOf,
-  profileNetwork,
   profileRepositories,
   repositoryCommand,
-  type RepositoryCommandLine
+  type RepositoryCommandLine,
+  type RepositoryNetwork
 } from './repository-profile'
 
 /** A deploy whose released tags do not allow it: nothing of it ran. */
@@ -70,7 +70,7 @@ const approvedAtTag = (
   tag: string,
   line: RepositoryCommandLine,
   listed: readonly FurtherRepository[],
-  network: readonly string[],
+  network: RepositoryNetwork,
   checkouts: RunCheckouts
 ) =>
   Effect.gen(function* () {
@@ -127,8 +127,7 @@ export const releasedDeployCommand = (
       )
     )
 
-    const config = configProfile(read)
-    const network = config === undefined ? [] : profileNetwork(config.profile)
+    const network = yield* approvedNetwork(work, checkouts, read)
     const listed = profileRepositories(read, deployCommandName)
 
     return {

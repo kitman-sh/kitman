@@ -7645,6 +7645,48 @@ describe("an agent Step's network from the base branch's Repository Profile", ()
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 
+  it.live.each(['srt', 'docker', 'host'] as const)(
+    'keeps private hosts from the plain ones, and says on the Run where %s ignores them',
+    sandbox =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const origin = yield* forge
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+        const started: (readonly string[] | undefined)[] = []
+        const said: AgentEvent[] = []
+
+        yield* committed(origin, 'main', {
+          'kitman.config.ts': repositoryConfig(
+            "{ network: ['registry.acme.test', { host: 'db.internal', private: true }] }"
+          )
+        })
+
+        yield* agentStepExecutor({
+          rootDir,
+          heartbeat: () => Effect.succeed(submitted),
+          sandbox,
+          transcripts: (_work, entries) =>
+            Effect.sync(
+              () =>
+                void said.push(
+                  ...entries.flatMap(({ event }) => (event.kind === 'private_hosts_ignored' ? [event] : []))
+                )
+            ),
+          runAgent: hosted =>
+            Effect.sync(() => {
+              started.push(hosted.hosts)
+
+              return { status: 'finished' as const }
+            })
+        })(work(origin, { baseline: 'origin/main' }))
+
+        expect(started).toEqual([['registry.acme.test']])
+        expect(said).toEqual(
+          sandbox === 'host' ? [] : [{ kind: 'private_hosts_ignored', sandbox, hosts: ['db.internal'] }]
+        )
+      }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
   it.live(
     "starts the Step again, its agent not started, when the forge stays down as it reads the base branch's file",
     () =>

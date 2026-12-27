@@ -17,10 +17,12 @@ import {
 import { isRelativeSpecifier, locateInCheckout } from './checkout'
 import { repositoryConfigFile } from './discover'
 import {
+  networkEntryKey,
   repositoryAccessKey,
   type RepositoryAccess,
   type RepositoryCheck,
   type RepositoryConfigFile,
+  type RepositoryNetworkEntry,
   type RepositoryProfile,
   type RepositorySandbox
 } from './schema'
@@ -261,6 +263,11 @@ type Layer = Omit<RepositoryConfigFile, 'extends'>
 const union = <A>(first: ReadonlyArray<A> | undefined, second: ReadonlyArray<A> | undefined) =>
   first === undefined && second === undefined ? undefined : [...new Set([...(first ?? []), ...(second ?? [])])]
 
+/** `top`'s hosts, then those of `below` it lacks. */
+const overlayNetwork = (top: readonly RepositoryNetworkEntry[], below: readonly RepositoryNetworkEntry[]) => [
+  ...new Map([...top, ...below].map(entry => [networkEntryKey(entry), entry])).values()
+]
+
 /** `top`'s entries, then those of `below` for another repository or command. */
 const overlayRepositories = (top: readonly RepositoryAccess[], below: readonly RepositoryAccess[]) => {
   const own = new Set(top.map(repositoryAccessKey))
@@ -313,7 +320,12 @@ const overlay = (top: Layer, below: RepositoryProfile): RepositoryProfile => {
     top.commands === undefined && below.commands === undefined ? undefined : { ...below.commands, ...top.commands }
 
   const constraints = union(top.constraints, below.constraints)
-  const network = union(top.network, below.network)
+
+  const network =
+    top.network === undefined && below.network === undefined
+      ? undefined
+      : overlayNetwork(top.network ?? [], below.network ?? [])
+
   const signOff = top.signOff ?? below.signOff
 
   const repositories =
@@ -370,7 +382,7 @@ const sourcesOf = (profile: RepositoryProfile, source: string): RepositoryProfil
     checks: all(Object.keys(profile.checks ?? {})),
     commands: all(Object.keys(profile.commands ?? {})),
     constraints: all(profile.constraints ?? []),
-    network: all(profile.network ?? []),
+    network: all((profile.network ?? []).map(networkEntryKey)),
     repositories: all((profile.repositories ?? []).map(repositoryAccessKey)),
     settings: all(settingsOf(profile)),
     services: all((profile.sandbox?.services ?? []).map(service => service.kind)),
@@ -396,7 +408,7 @@ const sourcesIn = (
     checks: pick('checks', Object.keys(profile.checks ?? {})),
     commands: pick('commands', Object.keys(profile.commands ?? {})),
     constraints: pick('constraints', profile.constraints ?? []),
-    network: pick('network', profile.network ?? []),
+    network: pick('network', (profile.network ?? []).map(networkEntryKey)),
     repositories: pick('repositories', (profile.repositories ?? []).map(repositoryAccessKey)),
     settings: pick('settings', settingsOf(profile)),
     services: pick(

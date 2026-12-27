@@ -237,6 +237,7 @@ export const kitmanErrorClasses = [
   'SecretProxyUnavailable',
   'SecretProxyUnreachable',
   'SecretRegistryUnwritable',
+  'ServiceNotSwitched',
   'ServicesUnavailable',
   'SessionFileRefused',
   'SessionNotKept',

@@ -95,17 +95,18 @@ import { RepoMaterializationError, repositoryUrl } from './repo-materializer'
 import { controlFailureKind, type HarnessSpend, type ReplicaSignals } from './runner-replica'
 import { tempDirectoryScoped } from './temp-directory'
 import {
+  approvedNetwork,
   configProfile,
   profileAtBase,
   profileAtBaseWhere,
   profileAtHead,
   remoteBranch,
-  profileNetwork,
   profileSignsOff,
   readRepositoryProfile,
   repositoryCommand,
   setupCommand,
   withHosts,
+  type WithPrivateHosts,
   withProfilePolicies
 } from './repository-profile'
 import { conventionFiles, type SetupStep } from './repository-conventions'
@@ -1468,10 +1469,13 @@ const afterMergeAtTarget = (
     )
   )
 
+/** A Step's work with what the Run's Repository Profile adds to what it may reach. */
+export type HostedStepWork = AgentStepWorkUnit & WithPrivateHosts
+
 /** A Step as the Run's Repository Profile leaves it, or why it cannot start. */
 type StepProfile =
   | {
-      readonly work: AgentStepWorkUnit
+      readonly work: HostedStepWork
       readonly constraints?: ProfileConstraints | undefined
       readonly signOff?: boolean
     }
@@ -1501,10 +1505,8 @@ const profileOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit, repoBin
       return { work: withPlatform(work, constraints), constraints }
     }
 
-    const { read, at } = yield* profileAtBaseWhere(
-      { runId: work.runId, id: work.id, baseline: work.baseline, repoBinding },
-      checkouts
-    )
+    const source = { runId: work.runId, id: work.id, baseline: work.baseline, repoBinding }
+    const { read, at } = yield* profileAtBaseWhere(source, checkouts)
 
     const config = configProfile(read)
     const constraints = profileAtHead(read, at.branch)
@@ -1514,7 +1516,7 @@ const profileOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit, repoBin
       work:
         config === undefined
           ? placed
-          : withProfilePolicies(withHosts(placed, profileNetwork(config.profile)), config.profile),
+          : withProfilePolicies(withHosts(placed, yield* approvedNetwork(source, checkouts, read)), config.profile),
       constraints,
       signOff: config !== undefined && profileSignsOff(config.profile)
     }
@@ -1878,7 +1880,7 @@ export type AfterMergeRan = { readonly exitCode: number | undefined; readonly ou
  * with the target's `setup` command or, without one, the worktree's own devcontainer or lockfiles.
  */
 export type AfterMergeRun = (
-  work: AgentStepWorkUnit,
+  work: HostedStepWork,
   worktree: string,
   command: AfterMergeCommand,
   args: readonly string[],
@@ -1898,7 +1900,7 @@ const afterMergeOutputLimit = 4000
  * Environment did not give back and an Environment that was lost.
  */
 const runAfterMerge = (
-  work: AgentStepWorkUnit,
+  work: HostedStepWork,
   worktree: string,
   targetCommit: string,
   command: AfterMergeCommand,
@@ -2519,12 +2521,16 @@ const stepAttempt =
             })
 
       const webSearchBlock = hosted.work.policies?.webSearch
+      const { privateHosts = [] } = hosted.work
 
       if (relay !== undefined)
         yield* relay.record([
           { kind: 'lifecycle', state: transcript === undefined ? 'started' : 'resumed' },
           ...(webSearchBlock !== undefined && hasNoWebSearch(adapter)
             ? [{ kind: 'no_web_search' as const, harness: adapter.id, level: webSearchBlock.level }]
+            : []),
+          ...(privateHosts.length > 0 && (backend === 'srt' || backend === 'docker')
+            ? [{ kind: 'private_hosts_ignored' as const, sandbox: backend, hosts: privateHosts }]
             : [])
         ])
 

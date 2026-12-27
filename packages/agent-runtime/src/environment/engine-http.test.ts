@@ -419,6 +419,7 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
 
   const network: EnvironmentNetwork = {
     allowed: ['github.com', '*.example.com:443'],
+    privateHosts: ['db.internal', '10.0.0.4:5432'],
     blocked: [{ host: 'private.example.com', level: 'team' }]
   }
 
