@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import * as Effect from 'effect/Effect'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import * as FileSystem from 'effect/FileSystem'
+import { environmentDefaultHostNames, EnvironmentDefaultHosts } from '@kitman/core/agent-sandbox-policy'
 import { findHosts, type StepRun } from './project-type-hosts'
 import { projectTypes, usageDataAddresses } from './project-types'
 import {
@@ -369,3 +370,28 @@ test('a page marks uploads, wildcards and usage data, and says why a step cannot
     expect(page).toContain('closed these in test, for the reason given: a (no_name).')
     expect(page).toContain('- A note.')
   }).pipe(Effect.scoped, Effect.provide(BunServices.layer), Effect.runPromise))
+
+test('the default hosts of an Environment are what the research found, by its groups', () =>
+  Effect.gen(function* () {
+    const results = yield* readResults(projectTypesDirectory)
+    const found = results.flatMap(({ addresses }) => addresses)
+    const installs = new Set(found.filter(({ neededBy }) => neededBy === 'install').map(({ address }) => address))
+
+    const measured = found
+      .filter(({ address, uploads }) => uploads === undefined || installs.has(address))
+      .map(({ address, class: group, uploads }) => `${group}: ${address}${uploads === undefined ? '' : ' (uploads)'}`)
+
+    // A project's lockfile spares these to an install, so the research measured them by hand.
+    const toChangePackages = results
+      .flatMap(({ notes }) => notes)
+      .filter(note => /a change that adds or updates a \w+ needs it/iu.test(note))
+      .map(note => `registries and their file hosts: ${/`([^`]+)`/u.exec(note)?.[1]}`)
+
+    const listed = EnvironmentDefaultHosts.flatMap(({ group, hosts }) =>
+      hosts.map(({ host, takesUploads }) => `${group}: ${host}${takesUploads === undefined ? '' : ' (uploads)'}`)
+    )
+
+    expect(toChangePackages).toHaveLength(2)
+    expect(listed.toSorted()).toEqual([...new Set([...measured, ...toChangePackages])].toSorted())
+    expect(environmentDefaultHostNames.filter(host => usageDataAddresses.includes(host))).toEqual([])
+  }).pipe(Effect.provide(BunServices.layer), Effect.runPromise))

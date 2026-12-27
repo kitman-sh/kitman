@@ -104,6 +104,7 @@ import { SignInOnboardingLive } from './services/sign-in-onboarding'
 import { PersonErasureLive } from './services/person-erasure'
 import { MemberDepartureLive } from './services/member-departure'
 import { ScopeDirectoryServiceLive } from './services/scope-directory.service'
+import { RequiredNetworkHostsLive } from './services/required-network-hosts'
 import { RunServiceLive } from './services/run.service'
 import { DeliveryOperationServiceLive } from './services/delivery-operation.service'
 
@@ -332,7 +333,14 @@ const DeliveryOperationServiceAppLive = DeliveryOperationServiceLive.pipe(
 
 const SecretStoreAppLive = SecretStoreLive.pipe(Layer.provide(Layer.merge(ApplicationDbLive, SecretKeyringLive)))
 
-const NetworkHostStoreAppLive = NetworkHostStoreLive.pipe(Layer.provide(ApplicationDbLive))
+const NetworkHostStoreAppLive = NetworkHostStoreLive.pipe(
+  Layer.provide(
+    Layer.merge(
+      ApplicationDbLive,
+      RequiredNetworkHostsLive.pipe(Layer.provide(Layer.merge(AppConfigLive, ObjectStorageAppLive)))
+    )
+  )
+)
 
 const PolicyStoreAppLive = PolicyStoreLive.pipe(Layer.provide(ApplicationDbLive))
 

@@ -12,7 +12,12 @@ import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Redacted from 'effect/Redacted'
 import { KitmanDb, KitmanDbLive } from './db'
 import { ApplicationError } from './errors'
-import { NetworkHostStore, NetworkHostStoreLive, type NetworkHostChange } from './network-host.store'
+import {
+  NetworkHostStore,
+  NetworkHostStoreLive,
+  RequiredNetworkHosts,
+  type NetworkHostChange
+} from './network-host.store'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
@@ -63,7 +68,14 @@ contract('Network hosts against Postgres', () => {
   const client = kitmanPgClientLayer({ url: Redacted.make(testPostgresUrl ?? 'postgres://unused') })
 
   const runtime = ManagedRuntime.make(
-    Layer.provideMerge(NetworkHostStoreLive, KitmanDbLive.pipe(Layer.provide(client)))
+    Layer.provideMerge(
+      NetworkHostStoreLive.pipe(
+        Layer.provide(
+          Layer.succeed(RequiredNetworkHosts, { kitman: ['api.kitman.example:443'], models: ['api.model.example:443'] })
+        )
+      ),
+      KitmanDbLive.pipe(Layer.provide(client))
+    )
   )
 
   const run = <A, E>(effect: Effect.Effect<A, E, NetworkHostStore | KitmanDb>) =>
@@ -71,6 +83,9 @@ contract('Network hosts against Postgres', () => {
 
   const refusal = <A>(effect: Effect.Effect<A, Error, NetworkHostStore>) =>
     run(Effect.flip(effect)).pipe(Effect.map(error => (error instanceof ApplicationError ? error.code : error.message)))
+
+  const messageOf = <A>(effect: Effect.Effect<A, Error, NetworkHostStore>) =>
+    run(Effect.flip(effect)).pipe(Effect.map(({ message }) => message))
 
   const change = (kind: 'add' | 'remove', input: Omit<NetworkHostChange, 'workspaceId'> & NetworkHostScope) =>
     NetworkHostStore.use((store): Effect.Effect<unknown, Error> => store[kind]({ ...input, workspaceId }))
@@ -266,6 +281,34 @@ contract('Network hosts against Postgres', () => {
         'network_host.blocked',
         'network_host.unblocked'
       ])
+    })
+  )
+
+  it.live("blocks a default host, but neither Kitman's own nor a model's, and says why", () =>
+    Effect.gen(function* () {
+      const block = (host: string, scope: NetworkHostScope) =>
+        change('add', { ...scope, host, effect: 'block', actor: admin })
+
+      const reason = (host: string, scope: NetworkHostScope) => messageOf(block(host, scope))
+
+      for (const scope of [{ level: 'workspace' }, { teamId }] as const) {
+        for (const host of ['api.kitman.example', '*.kitman.example']) {
+          expect(yield* reason(host, scope)).toBe(
+            `${host} cannot be blocked: api.kitman.example is Kitman's own, and no Step or check runs without it`
+          )
+          expect(yield* refusal(block(host, scope))).toBe('validation_failed')
+          expect(yield* audited(host)).toEqual([])
+        }
+
+        expect(yield* reason('api.model.example', scope)).toBe(
+          'api.model.example cannot be blocked: agents reach their model at api.model.example'
+        )
+      }
+
+      yield* run(change('add', { teamId, host: 'api.kitman.example', actor: member }))
+      yield* run(block('registry.npmjs.org', { teamId: otherTeamId }))
+      expect((yield* effective(otherTeamId)).blocked).toContainEqual({ host: 'registry.npmjs.org', level: 'team' })
+      yield* run(change('remove', { teamId: otherTeamId, host: 'registry.npmjs.org', effect: 'block', actor: admin }))
     })
   )
 

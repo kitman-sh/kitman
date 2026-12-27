@@ -1,5 +1,5 @@
 import { homedir } from 'node:os'
-import type { AgentCapability, AgentEffort } from '@kitman/core'
+import { type AgentCapability, type AgentEffort, environmentDefaultHostNames } from '@kitman/core'
 import type * as Duration from 'effect/Duration'
 import { claudeSubscriptionVariable } from './env'
 import { tomlInline, type MaterializedKitSetup } from './kit-setup-materializer'
@@ -652,6 +652,11 @@ export const harnessNetworkHosts = (adapter: HarnessAdapter | undefined) => [
     ...[adapter?.loginHosts, adapter?.loginRefreshHosts].flatMap(hosts => Object.values(hosts ?? {}).flat())
   ])
 ]
+
+/** Where any Harness reaches a model, without an Environment's defaults: a login can use one, and it stays blockable. */
+export const modelNetworkHosts: readonly string[] = [...new Set(HarnessAdapters.flatMap(harnessNetworkHosts))].filter(
+  host => !environmentDefaultHostNames.includes(host)
+)
 
 /**
  * Where each provider key a Harness signs in with may be sent: its own provider's hosts, never another provider's.

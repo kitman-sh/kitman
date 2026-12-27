@@ -890,6 +890,35 @@ printf '#!/bin/sh\\n' >program && chmod +x program
 ln -s 1/1.txt link
 commit second`
 
+const ProjectType = Schema.fromJsonString(
+  Schema.Struct({
+    repository: Schema.String,
+    commit: Schema.String,
+    steps: Schema.Array(Schema.Struct({ step: Schema.Literals(['install', 'test', 'build']), command: Schema.String }))
+  })
+)
+
+/** The project the research took for `type`, with the steps it ran. */
+const projectType = Effect.fnUntraced(function* (type: string) {
+  const fs = yield* FileSystem.FileSystem
+  const results = `${import.meta.dirname}/../../../docs/research/environments/project-types`
+
+  return yield* Schema.decodeEffect(ProjectType)(yield* fs.readFileString(`${results}/${type}.json`))
+})
+
+/** An origin on this machine with `commit` of `repository` as its `main`. */
+const clonedOrigin = Effect.fnUntraced(function* (repository: string, commit: string) {
+  const fs = yield* FileSystem.FileSystem
+  const url = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-project-' })
+  const git = (...args: readonly string[]) => runCommand('git', ['-C', url, ...args])
+
+  yield* git('init', '--quiet', '--initial-branch', 'main')
+  yield* git('fetch', '--quiet', '--depth=1', repository, commit)
+  yield* git('reset', '--quiet', '--hard', 'FETCH_HEAD')
+
+  return { url, feature: commit }
+})
+
 /** Prints a checkout's commit, and one hash of each file's kind, name and content, and of which are programs. */
 const checkoutContents = `git rev-parse HEAD
 find . -name .git -prune -o ! -type d -printf '%y %p %l\\n' -type f -exec sha256sum {} + -perm -u=x -printf 'program %p\\n' | LC_ALL=C sort | sha256sum`
@@ -1938,6 +1967,33 @@ timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
         }).pipe(Effect.provide(BunServices.layer)),
       { timeout: 600_000 }
     )
+
+    // One type from each of the three searches: JavaScript; Python, Go and Rust; Java, .NET, PHP, Rails and Compose.
+    for (const type of ['node-pnpm', 'python-uv', 'dotnet'])
+      it.effect(
+        `installs and tests the ${type} project of the research with nothing set`,
+        ({ skip }) =>
+          Effect.gen(function* () {
+            skip(dockerObstacle !== undefined, dockerObstacle)
+            const { verify } = yield* verifications
+            const { repository, commit, steps } = yield* projectType(type)
+            const origin = yield* clonedOrigin(repository, commit)
+
+            const outcome = yield* verify(
+              checkedWork(
+                origin,
+                steps.filter(({ step }) => step !== 'build').map(({ step, command }) => ({ name: step, command }))
+              )
+            )
+
+            expect(outcome.failureSummary).toBeUndefined()
+            expect(outcome.evidence?.head.checks).toMatchObject([
+              { name: 'install', status: 'passed' },
+              { name: 'test', status: 'passed' }
+            ])
+          }).pipe(Effect.provide(BunServices.layer)),
+        { timeout: 900_000 }
+      )
 
     it.effect(
       "runs a Verification's next check after one that removes its files, on dependencies its Bun install left unlinked",

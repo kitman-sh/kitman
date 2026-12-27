@@ -1,5 +1,6 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
+import { environmentNetworkHosts } from '@kitman/core'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
@@ -522,6 +523,32 @@ describe.skipIf(!unixSocketsAllowed)('Egress', () => {
         ['inner.wide.example', 'blocked_by_workspace'],
         ['aliased.example', 'blocked_by_team']
       ])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('reaches a default host with nothing set, and refuses it once the Workspace blocks it', () =>
+    Effect.gen(function* () {
+      const port = yield* service('registry')
+      const { control, connect, refusals } = yield* startedEgress()
+      const to = { address: '203.0.113.7', port }
+      const registry = { firstBytes: get('registry.npmjs.org') }
+
+      const networkWith = (blocked: EnvironmentPolicy['blocked']) =>
+        policy(
+          environmentNetworkHosts({
+            apiUrl: 'https://api.kitman.test',
+            repoBindingHost: 'github.com',
+            blocked: blocked.map(({ host }) => host)
+          }),
+          blocked
+        )
+
+      yield* control.setPolicy(vm, networkWith([]))
+      expect(yield* connect(to, registry)).toMatchObject({ read: expect.stringContaining('registry got') })
+
+      yield* control.setPolicy(vm, networkWith([{ host: 'registry.npmjs.org', level: 'workspace' }]))
+      expect(yield* connect(to, registry)).toMatchObject({ answer: 'deny' })
+      expect(refusals).toEqual([{ vm, host: 'registry.npmjs.org', port, reason: 'blocked_by_workspace' }])
     }).pipe(Effect.provide(BunServices.layer))
   )
 

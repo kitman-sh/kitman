@@ -65,6 +65,7 @@ export const kitmanErrorClasses = [
   'ConversationNotKept',
   'ConverseRequestError',
   'DeclarationsInvalid',
+  'DefaultHostsUnmarked',
   'DeliveryAttemptConflictError',
   'DeliveryPolicyInvariantError',
   'DependencyInstallFailed',

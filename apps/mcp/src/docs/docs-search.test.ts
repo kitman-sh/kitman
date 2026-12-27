@@ -5,6 +5,7 @@ import { parseMarkdown, type Node } from 'comark'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import { fileURLToPath } from 'node:url'
+import { DefaultHostsUnmarked, defaultHostsGuide, withDefaultHosts } from './default-hosts-guide'
 import { buildDocsIndex } from './docs-index-build'
 import { docsIndexModule, GuideMissing, readDocsSources, scopeTasksModule } from './docs-index-sources'
 import { docsIndex } from './docs-index.generated'
@@ -210,6 +211,19 @@ describe('docs index', () => {
       expect(fresh, 'docs-index.generated.ts is out of date: run bun apps/mcp/scripts/generate-docs-index.ts').toBe(
         docsIndexModule(docsIndex)
       )
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.effect('the default hosts of an Environment in the guide are the list in this checkout', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const guide = yield* fs.readFileString(`${root}apps/web/content/docs/${defaultHostsGuide}`)
+
+      expect(guide, `${defaultHostsGuide} is out of date: run bun apps/mcp/scripts/generate-docs-index.ts`).toBe(
+        yield* withDefaultHosts(guide)
+      )
+      expect(guide).toContain('**Debian and Ubuntu packages**\n\n- `deb.debian.org`\n')
+      expect(yield* Effect.flip(withDefaultHosts('# No marks'))).toBeInstanceOf(DefaultHostsUnmarked)
     }).pipe(Effect.provide(BunServices.layer))
   )
 

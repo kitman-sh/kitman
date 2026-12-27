@@ -3,6 +3,7 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
+import { defaultHostsGuide, withDefaultHosts } from '../src/docs/default-hosts-guide'
 import { buildDocsIndex } from '../src/docs/docs-index-build'
 import { docsIndexModule, readDocsSources, scopeTasksModule } from '../src/docs/docs-index-sources'
 
@@ -10,6 +11,9 @@ Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const root = path.resolve(import.meta.dirname, '../../..')
+  const guide = path.join(root, 'apps/web/content/docs', defaultHostsGuide)
+  yield* fs.writeFileString(guide, yield* withDefaultHosts(yield* fs.readFileString(guide)))
+
   const sections = buildDocsIndex(yield* readDocsSources(root))
   const scopeTasks = yield* scopeTasksModule(sections)
 

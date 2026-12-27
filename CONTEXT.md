@@ -888,7 +888,7 @@ _Avoid_: capacity, slots, for a Runner that starts work by its size
 
 ## Network Host
 
-An address an Environment, or a sandboxed Step or check, may reach beyond Kitman's defaults, or one a Workspace or Team blocks. It is allowed for one Run, a repository, a Team or a Workspace. Allowed adds up over these levels, and blocked wins over all of them. Only a repository can mark one private, which lets its Environments reach that one host at a private address. An agent may ask for one; only a person approves it, and chooses its level.
+An address an Environment, or a sandboxed Step or check, may reach beyond Kitman's defaults, or one a Workspace or Team blocks. Any default can be blocked, but neither Kitman's own hosts nor those of the models. It is allowed for one Run, a repository, a Team or a Workspace. Allowed adds up over these levels, and blocked wins over all of them. Only a repository can mark one private, which lets its Environments reach that one host at a private address. An agent may ask for one; only a person approves it, and chooses its level.
 
 ## Policy
 

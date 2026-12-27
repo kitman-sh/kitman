@@ -102,7 +102,7 @@ export type CheckEnvironmentSpec = {
     readonly repoBindingId: string
   }
   /** What they may connect to. */
-  readonly network: Omit<Parameters<typeof environmentNetworkHosts>[0], 'blocked'> & {
+  readonly network: Omit<Parameters<typeof environmentNetworkHosts>[0], 'blocked' | 'providerHosts'> & {
     /** Those that may have a private address. */
     readonly privateHosts?: readonly string[]
     readonly blocked: readonly BlockedNetworkHost[]

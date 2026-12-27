@@ -427,9 +427,12 @@ In `vm`, the checks of one Verification, and their baseline, run in an Environme
   forced once, and the Verification fails when that does not link it.
 - A file over 256 MiB that a check leaves in `KITMAN_RUN_FILES_DIR` is not kept; the Runner logs `check_run_file_not_kept`.
 - It has the processors and memory one Verification may use, the memory rounded up to whole GiB and at least 2.
-- It reaches the hosts a check may reach, and those `mise` fetches tools from: `mise-versions.jdx.dev`, GitHub and its
-  release files, `nodejs.org`, and `tuf-repo.github.com` and `tuf-repo-cdn.sigstore.dev` for the keys of their signatures. For
-  images it reaches Docker Hub: `registry-1.docker.io`, `auth.docker.io` and `production.cloudfront.docker.com`.
+- It reaches Kitman's API and storage, the repository's git host, the hosts the Runner, Workspace, Team, Run and
+  repository allow, and `EnvironmentDefaultHosts` of
+  [`agent-sandbox-policy.ts`](../../packages/core/src/agent-sandbox-policy.ts), which `kitman network-host list --defaults`
+  prints. That list is what [common projects were found to need](../research/environments/project-types.md), and a test
+  holds it to that. After changing it, run `bun apps/mcp/scripts/generate-docs-index.ts`, which writes it into the
+  [guide](../../apps/web/content/docs/runner-operations.md). `srt` and `docker` keep the shorter list of registries.
   The Engine lists names without ports, so a host listed with a port is open on every port, and a host that a block covers
   in part is closed whole. An address, or `localhost`, is not reached.
 - A check that `sandbox.services` gives a Postgres gets one in the Environment's own Docker, on a random `127.0.0.1` port
@@ -437,7 +440,7 @@ In `vm`, the checks of one Verification, and their baseline, run in an Environme
 - A pipeline check uses that Docker too, with no `DOCKER_HOST` set. The containers, networks, volumes and image tags it adds are
   removed when it ends, so the baseline's checks never meet the head's.
 - Nothing is made in the machine's Docker, and `checkDockerImage` and `checkRegistryImage` do nothing. The Environment
-  pulls its images itself, without a login. An image from another registry needs that registry's hosts in `network` of
+  pulls its images itself, without a login. An image from a registry that is not in its default list needs that registry's hosts in `network` of
   `kitman.config.ts`; a check that fails on a refused pull names the host in its output.
 - When a check needs that Docker and it does not answer within 60 seconds, the Environment counts as lost.
 - An Environment that does not start, or ends under a check, is logged as `runner_check_environment_lost`. The Verification
@@ -1046,7 +1049,7 @@ herdr-core's environment does not reach the agent. It reaches only:
 It never reaches a host its Workspace or Team blocks, whichever of these, a repository's `network` or a Runner's
 `checkHosts` allows it. A block on `*.example.com` covers every name under it, and one without a port covers every
 port. Kitman sends the blocked hosts beside the allowed ones, each with the level that blocks it, and the sandbox's proxy
-refuses them. A Runner too old to know blocks gets the allowed hosts without the blocked ones. The `host` sandbox
+refuses them. Kitman refuses a block that covers its own API or storage host, or a host a Harness reaches its models at. A Runner too old to know blocks gets the allowed hosts without the blocked ones. The `host` sandbox
 enforces no network, so it enforces no block either.
 
 Web search is a [Policy](../../CONTEXT.md#policy), not a host: it runs at the model provider, which the sandbox lets

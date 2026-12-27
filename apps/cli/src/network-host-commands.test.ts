@@ -188,6 +188,34 @@ describe('kitman network-host', () => {
     )
   )
 
+  it.live('lists the default hosts of an Environment by group, without a login', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const api = fakeApi()
+
+        yield* kitman(['network-host', 'list', '--defaults'], api.fetch)
+        const output = yield* logged
+
+        expect(output).toContain('Registries and their file hosts:\n  registry.npmjs.org  takes uploads, but npm')
+        expect(output).toContain('\n  sum.golang.org  needed to add or update a Go module\n')
+        expect(output).toContain('\n\nDebian and Ubuntu packages:\n  deb.debian.org\n\n')
+        expect(output).toContain("its repository's git host and, for an agent, its model's hosts")
+
+        yield* kitman(['network-host', 'list', '--defaults', '--json'], api.fetch)
+        expect(yield* logged).toContain('"group": "toolchain downloads"')
+
+        for (const [args, message] of [
+          [['list', '--defaults', '--workspace'], 'takes no level: every Environment has the same defaults'],
+          [['list', '--defaults', '--team', 'platform'], 'takes no level: every Environment has the same defaults'],
+          [['block', 'pypi.org', '--defaults', '--workspace'], '--defaults goes with network-host list alone']
+        ] as const)
+          expect(yield* failureMessage(kitman(['network-host', ...args], api.fetch))).toContain(message)
+
+        expect(api.requests).toEqual([])
+      })
+    )
+  )
+
   it.live('asks for a level before changing a host', () =>
     cliTest(() =>
       Effect.gen(function* () {

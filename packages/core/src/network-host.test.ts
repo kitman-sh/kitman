@@ -1,6 +1,12 @@
 import * as Schema from 'effect/Schema'
 import { describe, expect, it } from 'vitest'
-import { networkHostsOverlap, NetworkHost, PrivateNetworkHost, withoutBlockedHosts } from './network-host'
+import {
+  networkHostsOverlap,
+  NetworkHost,
+  PrivateNetworkHost,
+  unblockableReason,
+  withoutBlockedHosts
+} from './network-host'
 
 const valid = Schema.is(NetworkHost)
 
@@ -105,4 +111,27 @@ describe('networkHostsOverlap', () => {
     expect(networkHostsOverlap(one, other)).toBe(shared)
     expect(networkHostsOverlap(other, one)).toBe(shared)
   })
+})
+
+describe('unblockableReason', () => {
+  const hosts = { kitman: ['api.kitman.dev:443', 's3.kitman.dev:9000'], models: ['api.anthropic.com:443'] }
+
+  it.each(['api.kitman.dev', 'API.kitman.dev:443', '*.kitman.dev', 's3.kitman.dev:9000'])(
+    "says that %s covers one of Kitman's own hosts",
+    block =>
+      expect(unblockableReason(block, hosts)).toMatch(
+        /^.+ cannot be blocked: (?:api|s3)\.kitman\.dev is Kitman's own, and no Step or check runs without it$/u
+      )
+  )
+
+  it.each(['api.anthropic.com', '*.anthropic.com:443'])("says that %s covers a model's host", block =>
+    expect(unblockableReason(block, hosts)).toBe(
+      `${block} cannot be blocked: agents reach their model at api.anthropic.com`
+    )
+  )
+
+  it.each(['github.com', 'kitman.dev', 'notapi.kitman.dev', 'api.kitman.dev:22', 's3.kitman.dev:443'])(
+    'lets %s be blocked',
+    block => expect(unblockableReason(block, hosts)).toBeUndefined()
+  )
 })

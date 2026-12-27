@@ -89,6 +89,28 @@ export const isHostBlocked = (blocked: readonly string[], entry: string) => bloc
 export const withoutBlockedHosts = (hosts: readonly string[], blocked: readonly string[]) =>
   hosts.filter(host => !isHostBlocked(blocked, host))
 
+/** The hosts work cannot do without, each with its port. */
+export type UnblockableHosts = {
+  /** Kitman's API and storage. */
+  readonly kitman: readonly string[]
+  readonly models: readonly string[]
+}
+
+/** Why `block` may not be blocked, or undefined if it may: it covers one of `hosts`, whole or in part. */
+export const unblockableReason = (block: string, { kitman, models }: UnblockableHosts) => {
+  const coveredIn = (hosts: readonly string[]) => hosts.find(host => networkHostsOverlap(block, host))
+  const own = coveredIn(kitman)
+
+  if (own !== undefined)
+    return `${block} cannot be blocked: ${splitPort(own).name} is Kitman's own, and no Step or check runs without it`
+
+  const model = coveredIn(models)
+
+  return model === undefined
+    ? undefined
+    : `${block} cannot be blocked: agents reach their model at ${splitPort(model).name}`
+}
+
 /** What a network host does: `allow` adds to what may be reached, and `block` wins over every allowance. */
 export const NetworkHostEffect = Schema.Literals(['allow', 'block'])
 

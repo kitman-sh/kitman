@@ -109,7 +109,7 @@ export const NetworkHostRoutes = new Elysia({ tags: ['Network hosts'] })
       body: standard(NetworkHostQuery),
       response: { 200: standardResponse(NetworkHostSummary) },
       detail: {
-        description: `Lets the agent Steps and checks of the Workspace, a Team or a Run reach a host: \`example.com\`, \`example.com:8443\` or \`*.example.com\`. A Run's host also reaches its Child Runs, and counts until the Run settles and again once it is resumed. With \`effect: block\` it blocks the host for them instead, whatever allows it below or beside; a Run cannot block. ${rule} Audited.`
+        description: `Lets the agent Steps and checks of the Workspace, a Team or a Run reach a host: \`example.com\`, \`example.com:8443\` or \`*.example.com\`. A Run's host also reaches its Child Runs, and counts until the Run settles and again once it is resumed. With \`effect: block\` it blocks the host for them instead, whatever allows it below or beside; a Run cannot block, and nobody can block Kitman's own hosts or those agents reach their models at. ${rule} Audited.`
       }
     }
   )

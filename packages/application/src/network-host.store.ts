@@ -1,12 +1,14 @@
 import {
   createId,
   isHostBlocked,
+  unblockableReason,
   withoutBlockedHosts,
   type BlockedNetworkHost,
   type NetworkHostEffect,
   type NetworkHostQuery,
   type NetworkHostScope,
-  type NetworkHostSummary
+  type NetworkHostSummary,
+  type UnblockableHosts
 } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
 import { auditEvents, networkHosts, runs } from '@kitman/db'
@@ -47,7 +49,8 @@ export interface NetworkHostStoreValue {
   /**
    * Allows a host for a Workspace's, a Team's or a Run's agent Steps and checks, or blocks one for a Workspace's or
    * Team's. A Team's takes a member of that Team or a Workspace owner or admin; the Workspace's takes an owner or admin;
-   * a Run's takes who may answer its Questions. Only a person changes any. Audited; adding a host twice changes nothing.
+   * a Run's takes who may answer its Questions. Only a person changes any. No block may cover a host of
+   * `RequiredNetworkHosts`. Audited; adding a host twice changes nothing.
    */
   readonly add: (input: NetworkHostChange) => Effect.Effect<NetworkHostSummary, Error>
   /** Takes an allowance or a block away again, by the same rule as `add`. Audited. */
@@ -68,6 +71,11 @@ export interface NetworkHostStoreValue {
 }
 
 export class NetworkHostStore extends Context.Service<NetworkHostStore, NetworkHostStoreValue>()('NetworkHostStore') {}
+
+/** Kitman's own hosts here and those agents reach their models at, which nobody may block. */
+export class RequiredNetworkHosts extends Context.Service<RequiredNetworkHosts, UnblockableHosts>()(
+  'RequiredNetworkHosts'
+) {}
 
 const ofWorkspace = and(isNull(networkHosts.teamId), isNull(networkHosts.runId))
 
@@ -174,6 +182,7 @@ export const NetworkHostStoreLive = Layer.effect(
   NetworkHostStore,
   Effect.gen(function* () {
     const db = yield* KitmanDb
+    const required = yield* RequiredNetworkHosts
 
     /** Fails unless the scope is in the Workspace and the actor, a person, may change it. */
     const requireChangeable = (input: NetworkHostChange) =>
@@ -218,6 +227,10 @@ export const NetworkHostStoreLive = Layer.effect(
       add: input =>
         Effect.gen(function* () {
           yield* requireChangeable(input)
+          const refused = input.effect === 'block' ? unblockableReason(input.host, required) : undefined
+
+          if (refused !== undefined) return yield* new ApplicationError('validation_failed', refused)
+
           const now = yield* currentDate
 
           return yield* db.transaction(tx =>

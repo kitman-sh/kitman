@@ -2,13 +2,15 @@
 import { execFileSync } from 'node:child_process'
 import { claudeSettings, claudeTools } from './harness-adapters.test-support'
 import type { MaterializedKitSetup } from './kit-setup-materializer'
-import { harnessTakesEffort, ToollessHarnessIds, type AgentCapability } from '@kitman/core'
+import { environmentNetworkHosts, harnessTakesEffort, ToollessHarnessIds, type AgentCapability } from '@kitman/core'
 import { describe, expect, test } from 'vitest'
 import {
   HarnessAdapters,
   harnessAdapter,
+  harnessNetworkHosts,
   kitmanMcpToolTimeout,
   lacksLoginSecret,
+  modelNetworkHosts,
   resolveHarnessLaunch,
   sandboxedLaunch
 } from './harness-adapters'
@@ -807,6 +809,26 @@ describe('harness adapters', () => {
     expect(Object.fromEntries(HarnessAdapters.map(adapter => [adapter.id, harnessTakesEffort(adapter.id)]))).toEqual(
       Object.fromEntries(HarnessAdapters.map(adapter => [adapter.id, adapter.effortArgs !== undefined]))
     )
+  })
+})
+
+describe("a Harness's model hosts in an Environment", () => {
+  const work = { apiUrl: 'https://api.kitman.test', repoBindingHost: 'github.com' }
+
+  test.each(HarnessAdapters.map(({ id }) => id))('are reached by an agent Step on %s and by no check', id => {
+    const providerHosts = harnessNetworkHosts(harnessAdapter(id))
+    const ofCheck = environmentNetworkHosts(work)
+
+    expect(providerHosts).not.toEqual([])
+    expect(environmentNetworkHosts({ ...work, providerHosts })).toEqual(expect.arrayContaining(providerHosts))
+    expect(ofCheck.filter(host => modelNetworkHosts.includes(host))).toEqual([])
+  })
+
+  test('are known for every Harness, without the defaults a login also uses', () => {
+    expect(modelNetworkHosts).toEqual(
+      expect.arrayContaining(['api.anthropic.com', 'chatgpt.com', 'openrouter.ai', 'cloudcode-pa.googleapis.com'])
+    )
+    expect(modelNetworkHosts).not.toContain('api.github.com')
   })
 })
 

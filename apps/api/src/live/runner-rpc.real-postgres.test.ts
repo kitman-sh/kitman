@@ -16,6 +16,7 @@ import {
   PolicyStoreLive,
   ProgramRunStore,
   ProgramRunStoreLive,
+  RequiredNetworkHosts,
   runFileStoreLayer,
   RunServiceLive,
   SecretKeyringLive,
@@ -592,7 +593,9 @@ contract('Runner RPC group against Postgres', () => {
         storage,
         runFiles,
         secrets,
-        NetworkHostStoreLive.pipe(Layer.provide(kitmanDb)),
+        NetworkHostStoreLive.pipe(
+          Layer.provide(Layer.merge(kitmanDb, Layer.succeed(RequiredNetworkHosts, { kitman: [], models: [] })))
+        ),
         PolicyStoreLive.pipe(Layer.provide(kitmanDb)),
         TranscriptStoreLive.pipe(Layer.provide(Layer.merge(kitmanDb, secrets))),
         forgeTokens,
