@@ -276,6 +276,7 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | --- | --- | --- |
 | `Gated` | result | `revision` |
 | `GateFailed` | error | `reason`, `revision` |
+| `ServicesNotStarted` | error | `reason`, `revision?` |
 
 ### `cut`
 

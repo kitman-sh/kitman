@@ -25,7 +25,9 @@ import * as DateTime from 'effect/DateTime'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
+import * as Fiber from 'effect/Fiber'
 import * as Schema from 'effect/Schema'
+import { TestClock } from 'effect/testing'
 import { releaseShortfall } from '@kitman/core'
 import deployLoop from './deploy'
 import { loops } from './index'
@@ -380,6 +382,120 @@ describe('release', () => {
         expect(released).toEqual([])
       })
     ))
+
+  describe('when a Runner cannot start the services its checks need', () => {
+    const reason = 'The checks need a Postgres, which this Runner could not start: docker is not running'
+    const unstarted = scriptedFailure(reason, 'ServicesUnavailable')
+    const passing: VerifyResult = { ...failing, passed: true, checks: [] }
+
+    /** Runs the Release on a clock that moves on whenever it waits. */
+    const releasedOverTime = (script: TestLoopScript) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const running = yield* Effect.forkChild(releaseRun(script))
+
+          while (running.pollUnsafe() === undefined) {
+            yield* TestClock.adjust('1 minute')
+            yield* TestClock.withLive(Effect.sleep('1 millis'))
+          }
+
+          return yield* Fiber.join(running)
+        }).pipe(Effect.provide(TestClock.layer()))
+      )
+
+    const waitsOf = (run: Awaited<ReturnType<typeof releasedOverTime>>) =>
+      Object.keys(run.journal.deferreds).filter(name => name.startsWith('DurableClock/'))
+
+    it.each([
+      ['second', { 'gate/verify': unstarted, 'gate/verify:2': passing }, 1],
+      ['third', { 'gate/verify': unstarted, 'gate/verify:2': unstarted, 'gate/verify:3': passing }, 2]
+    ])('passes the gate when the %s try works, waiting before each', async (_, verifications, waits) => {
+      const { released, stored, activities } = host()
+
+      const run = await releasedOverTime({
+        input: { revision: 'abc123' },
+        outputs: { 'notes/draft': drafted },
+        verifications,
+        answers: { 'approve/ask': 'Approve' },
+        activities
+      })
+
+      expect(value(run.result)).toMatchObject({ status: 'deployed', revision: 'abc123' })
+      expect(run.verifyLaunches).toEqual(
+        Object.keys(verifications).map(step => ({ step, revision: 'abc123', rerunFailed: true, reuseProof: true }))
+      )
+      expect(waitsOf(run)).toHaveLength(waits)
+      expect(released).toHaveLength(1)
+      expect(stored.map(artifact => artifact.kind)).not.toContain('gate_code_failure')
+    })
+
+    it('ends after the third try saying the services did not start, never that the code failed', async () => {
+      const { released, stored, activities } = host()
+
+      const run = await releasedOverTime({
+        input: { revision: 'abc123' },
+        verifications: { 'gate/verify': unstarted, 'gate/verify:2': unstarted, 'gate/verify:3': unstarted },
+        activities
+      })
+
+      expect(value(run.result)).toEqual({
+        releaseWhen: releaseContext.releaseTrigger,
+        status: 'services_not_started',
+        reason: `The services the checks need did not start in 3 tries, so the code at abc123 was not tested: ${reason}`,
+        revision: 'abc123'
+      })
+      expect(run.verifyLaunches.map(launch => launch.step)).toEqual(['gate/verify', 'gate/verify:2', 'gate/verify:3'])
+      expect(stored).toEqual([])
+      expect(released).toEqual([])
+    })
+
+    it('tries the second run of a failed check again too, still only once when its services start', async () => {
+      const { stored, activities } = host()
+
+      const run = await releasedOverTime({
+        input: { revision: 'abc123' },
+        verifications: { 'gate/verify': failingBusy, 'gate/retry': unstarted, 'gate/retry:2': failingAlone },
+        activities
+      })
+
+      expect(value(run.result)).toMatchObject({ status: 'gate_failed' })
+      expect(run.verifyLaunches.map(launch => launch.step)).toEqual(['gate/verify', 'gate/retry', 'gate/retry:2'])
+      expect(stored.map(artifact => artifact.kind)).toEqual(['gate_code_failure'])
+    })
+
+    it('does not charge the code with a failed check whose second run never got its services', async () => {
+      const { stored, activities } = host()
+
+      const run = await releasedOverTime({
+        input: { revision: 'abc123' },
+        verifications: {
+          'gate/verify': failingBusy,
+          'gate/retry': unstarted,
+          'gate/retry:2': unstarted,
+          'gate/retry:3': unstarted
+        },
+        activities
+      })
+
+      expect(value(run.result)).toMatchObject({
+        status: 'services_not_started',
+        reason: `The services the checks need did not start in 3 tries, so what failed once at abc123 (test) could not run again to tell whether the code fails it: ${reason}`
+      })
+      expect(stored).toEqual([])
+    })
+
+    it('fails at once, with no other try, when the verify fails for another reason', async () => {
+      const run = await releasedOverTime({
+        input: { revision: 'abc123' },
+        verifications: { 'gate/verify': scriptedFailure('bun install failed') },
+        activities: host().activities
+      })
+
+      expect(Exit.isFailure(run.result)).toBe(true)
+      expect(run.verifyLaunches.map(launch => launch.step)).toEqual(['gate/verify'])
+      expect(waitsOf(run)).toEqual([])
+    })
+  })
 
   it('does not charge the code with a retry that failed beside other work', () =>
     Effect.runPromise(
