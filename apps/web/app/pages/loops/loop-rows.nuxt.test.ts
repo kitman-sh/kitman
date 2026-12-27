@@ -2,9 +2,8 @@ import { AtomRegistry, registryKey } from '@effect/atom-vue'
 import type { ProgramLoopList } from '@kitman/core'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
-import { setFlagsFromString } from 'node:v8'
-import { runInNewContext } from 'node:vm'
 import { afterEach, describe, expect, test, vi } from 'vitest'
+import { forgetUnheld } from '~~/test/forget-unheld'
 import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
 import LoopsPage from './index.vue'
 
@@ -46,15 +45,6 @@ afterEach(() => {
 })
 
 enableAutoUnmount(afterEach)
-
-declare const Bun: { readonly gc: (force: boolean) => void }
-
-setFlagsFromString('--expose-gc')
-
-// The root run is under Bun, which has no `gc` global, and the workspace's own under Node.
-const collectGarbage: () => void = 'Bun' in globalThis ? () => Bun.gc(true) : runInNewContext('gc')
-
-const nextTurn = () => new Promise(resolve => setTimeout(resolve))
 
 describe('a Loop row', () => {
   test('describes the Loop in one line and says when it last ran', async () => {
@@ -134,10 +124,7 @@ describe('a Loop row', () => {
       expect(wrapper.findAll('li.kitman-resource-row time')).toHaveLength(1)
     })
 
-    // A WeakRef keeps its target through the turn that read it.
-    await nextTurn()
-    collectGarbage()
-    await nextTurn()
+    await forgetUnheld()
 
     live.refresh()
     await flushPromises()

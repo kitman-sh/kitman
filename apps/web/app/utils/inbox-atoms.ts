@@ -4,6 +4,7 @@ import * as Arr from 'effect/Array'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
+import { innerFamily } from './inner-family'
 import { kitmanRuntime, withApi } from './kitman-atoms'
 import { memoriesKey } from './knowledge'
 import { scopeKey } from './live-invalidation'
@@ -22,8 +23,8 @@ const inboxReactivity = (workspaceId: string, userId: string) => [
 
 /** The person's Inbox items under a filter. */
 export const inboxAtom = Atom.family((workspaceId: string) =>
-  Atom.family((userId: string) =>
-    Atom.family((filter: InboxFilter) =>
+  innerFamily((userId: string) =>
+    innerFamily((filter: InboxFilter) =>
       kitmanRuntime
         .atom(withApi(api => api.listInbox(workspaceId, { filter })))
         .pipe(Atom.withReactivity(inboxReactivity(workspaceId, userId)))
@@ -33,7 +34,7 @@ export const inboxAtom = Atom.family((workspaceId: string) =>
 
 /** How many items the person's Inbox shows, and how many have something unread. */
 export const inboxCountsAtom = Atom.family((workspaceId: string) =>
-  Atom.family((userId: string) =>
+  innerFamily((userId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.inboxCounts(workspaceId)))
       .pipe(Atom.withReactivity(inboxReactivity(workspaceId, userId)))
@@ -42,7 +43,7 @@ export const inboxCountsAtom = Atom.family((workspaceId: string) =>
 
 /** The Runs of the person's Teams, and Runs with no Task, by what they need. */
 export const myTeamsAtom = Atom.family((workspaceId: string) =>
-  Atom.family((userId: string) =>
+  innerFamily((userId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.showMyTeams(workspaceId, {})))
       .pipe(Atom.withReactivity(inboxReactivity(workspaceId, userId)))
@@ -51,7 +52,7 @@ export const myTeamsAtom = Atom.family((workspaceId: string) =>
 
 /** Everything waiting on the person, oldest first; it is read again when they act on an item here or in Knowledge. */
 export const reviewQueueAtom = Atom.family((workspaceId: string) =>
-  Atom.family((userId: string) =>
+  innerFamily((userId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.showReviewQueue(workspaceId)))
       .pipe(Atom.withReactivity([...inboxReactivity(workspaceId, userId), memoriesKey(workspaceId)]))

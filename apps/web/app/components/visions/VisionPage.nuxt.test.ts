@@ -5,6 +5,7 @@ import VisionsPage from '~/pages/visions/index.vue'
 import VisionRoutePage from '~/pages/visions/[id].vue'
 import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, test, vi } from 'vitest'
+import { forgetUnheld } from '~~/test/forget-unheld'
 import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
 import { measureChart, visionAtom, visionMeasuresAtom } from '~/utils/visions'
 import VisionPage from './VisionPage.vue'
@@ -246,6 +247,7 @@ const mountVision = async (vision: Vision = growth) => {
 }
 
 const readAgainAnswering = async (wrapper: Awaited<ReturnType<typeof mountVision>>, status: number) => {
+  await forgetUnheld()
   visionStatus = status
   wrapper.registry.refresh(visionAtom('ws-1')('growth'))
   await flushPromises()
@@ -588,6 +590,7 @@ describe('the Vision routes', () => {
     expect(wrapper.find('ul[aria-label="Measures"]').exists()).toBe(true)
 
     for (const status of [403, 503]) {
+      await forgetUnheld()
       measuresStatus = status
       wrapper.registry.refresh(measuresRead)
       await vi.waitFor(() => expect(wrapper.registry.get(measuresRead).waiting).toBe(false))

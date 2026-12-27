@@ -2,6 +2,7 @@ import { Atom } from '@effect/atom-vue'
 import type { KitPreview, MarketplaceAdd, MarketplaceItem, MarketplaceItemKind } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
+import { innerFamily } from './inner-family'
 import { kitmanRuntime, withApi, type ReadView } from './kitman-atoms'
 
 /** `check` is Add again: it checks npm for a newer version now. */
@@ -208,7 +209,7 @@ const marketplaceKey = (workspaceId: string) => `workspace:${workspaceId}:market
 
 /** The Marketplace as seen from a Team, or from the Workspace when `teamId` is empty. */
 export const marketplaceAtom = Atom.family((workspaceId: string) =>
-  Atom.family((teamId: string) =>
+  innerFamily((teamId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.listMarketplace(workspaceId, teamId === '' ? {} : { teamId })))
       .pipe(Atom.withReactivity([marketplaceKey(workspaceId)]))
@@ -225,8 +226,8 @@ export const addToMarketplaceAtom = kitmanRuntime.fn((input: MarketplaceAdd & { 
 
 /** What version `version` of npm Kit `name` brings, or its latest for an empty version; nothing for an empty name. */
 export const kitPreviewAtom = Atom.family((workspaceId: string) =>
-  Atom.family((name: string) =>
-    Atom.family((version: string) =>
+  innerFamily((name: string) =>
+    innerFamily((version: string) =>
       kitmanRuntime.atom(
         name === ''
           ? Effect.undefined
