@@ -1578,7 +1578,7 @@ describe('agentStepExecutor', () => {
           rootDir,
           heartbeat: () => Effect.die('a sync that ran no agent asked for a heartbeat'),
           runAgent: () => Effect.die('a clean sync started the agent'),
-          runAfterMerge: (_work, worktree, command, args) =>
+          runAfterMerge: (_work, _repositoryHosts, worktree, command, args) =>
             Effect.gen(function* () {
               ran.push({
                 command: command.command,
@@ -1626,7 +1626,7 @@ describe('agentStepExecutor', () => {
           rootDir,
           heartbeat: () => Effect.die('a sync that ran no agent asked for a heartbeat'),
           runAgent: () => Effect.die('a clean sync started the agent'),
-          runAfterMerge: (_work, _worktree, command, args) =>
+          runAfterMerge: (_work, _repositoryHosts, _worktree, command, args) =>
             Effect.sync(() => {
               ran.push({ ...command, args })
 
@@ -1652,7 +1652,7 @@ describe('agentStepExecutor', () => {
           rootDir,
           heartbeat: () => Effect.die('a sync that ran no agent asked for a heartbeat'),
           runAgent: () => Effect.die('a clean sync started the agent'),
-          runAfterMerge: (_work, _worktree, command, args, setup) =>
+          runAfterMerge: (_work, _repositoryHosts, _worktree, command, args, setup) =>
             Effect.sync(() => {
               ran.push({ command: command.command, args, setup })
 
@@ -1708,7 +1708,7 @@ describe('agentStepExecutor', () => {
 
               return { status: 'finished' as const }
             }),
-          runAfterMerge: (_work, worktree) =>
+          runAfterMerge: (_work, _repositoryHosts, worktree) =>
             Effect.all([
               fs.writeFileString(`${worktree}/HALF.sql`, 'half\n'),
               fs.writeFileString(`${worktree}/README.md`, 'half\n'),
@@ -1805,7 +1805,7 @@ describe('agentStepExecutor', () => {
           rootDir,
           heartbeat: () => Effect.die('a sync that ran no agent asked for a heartbeat'),
           runAgent: () => Effect.die('a clean sync started the agent'),
-          runAfterMerge: (_work, worktree, _command, args) =>
+          runAfterMerge: (_work, _repositoryHosts, worktree, _command, args) =>
             runCommand('git', ['-C', worktree, 'update-ref', 'refs/remotes/origin/main', branchHead]).pipe(
               Effect.andThen(Effect.sync(() => given.push(args))),
               Effect.as({ exitCode: 0, output: '' }),

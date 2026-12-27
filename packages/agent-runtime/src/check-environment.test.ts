@@ -1019,6 +1019,35 @@ export default defineRepository({
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
+    it.live('are held to the newest list of hosts when they are taken up', () =>
+      Effect.gen(function* () {
+        const repository = yield* checkedOrigin(none)
+        const { here, gated: check, open, stoppedDuring, again } = yield* underWay
+        const verification = { ...checkedWork(repository, [check]), hosts: ['listed.example'] }
+        yield* stoppedDuring('gated', verification)
+        const madeWith = here.memory.spec('environment-1')?.network
+        // As when a change was applied that Kitman took back while no Runner followed the list.
+        yield* here.engine.setNetwork('environment-1', { allowed: ['since-removed.example'], blocked: [] })
+        yield* open
+        const applied: EnvironmentNetwork[] = []
+
+        const engine: EngineValue = {
+          ...here.engine,
+          setNetwork: (environment, network) =>
+            Effect.andThen(
+              Effect.sync(() => applied.push(network)),
+              here.engine.setNetwork(environment, network)
+            )
+        }
+
+        yield* again(verification, { sandbox: inVm(engine) })
+
+        expect(madeWith?.allowed).toContain('listed.example')
+        expect(applied).toEqual([madeWith])
+        expect(here.removed).toEqual(['environment-1'])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
     it.live('start over when their repository no longer lists a private host', () =>
       Effect.gen(function* () {
         const repository = yield* checkedOrigin({

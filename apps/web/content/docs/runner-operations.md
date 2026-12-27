@@ -76,7 +76,7 @@ kitman network-host list --team <team>
 kitman network-host remove github.com --team <team>
 ```
 
-To allow a host for one Run and its Child Runs only, name the Run. This takes a person who may answer the Run's Questions: who requested it, whom one of its open Questions is addressed to, or a Workspace owner or admin. The Work Units handed out from then on get the host. It stops counting when the Run settles, stays listed for that Run, and counts again if the Run is resumed.
+To allow a host for one Run and its Child Runs only, name the Run. This takes a person who may answer the Run's Questions: who requested it, whom one of its open Questions is addressed to, or a Workspace owner or admin. The allowance stops counting when the Run settles, stays listed for that Run, and counts again if the Run is resumed.
 
 ```sh
 kitman network-host add docs.example.com --run <run>
@@ -85,6 +85,8 @@ kitman network-host remove docs.example.com --run <run>
 ```
 
 A Workspace or a Team can also block a host, in the same settings or with the CLI. A block wins over every allowance: a Run's, a repository's, an Agent's own hosts, a Runner's check hosts and an Agent with an open network. `*.example.com` blocks every name under it, and a host without a port is blocked on every port. A block holds for the name, not for the addresses behind it. Neither a repository nor a Run can block.
+
+In `srt` and `docker`, a change to what Kitman allows or blocks holds from the next Step or check on. Work that runs in `vm` has it from its next connection: a connection that is already open goes on when its host is removed, and is closed when its host is blocked.
 
 ```sh
 kitman network-host block evil.example --workspace   # or --team <team>

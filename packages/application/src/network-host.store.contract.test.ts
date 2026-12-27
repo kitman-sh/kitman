@@ -12,7 +12,12 @@ import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Redacted from 'effect/Redacted'
 import { KitmanDb, KitmanDbLive } from './db'
 import { ApplicationError } from './errors'
-import { NetworkHostStore, NetworkHostStoreLive, type NetworkHostChange } from './network-host.store'
+import {
+  NetworkHostStore,
+  NetworkHostStoreLive,
+  networkHostsRevision,
+  type NetworkHostChange
+} from './network-host.store'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
@@ -266,6 +271,26 @@ contract('Network hosts against Postgres', () => {
         'network_host.blocked',
         'network_host.unblocked'
       ])
+    })
+  )
+
+  it.live('gives each list its own revision, and one that is back to what it was the same', () =>
+    Effect.gen(function* () {
+      const revision = Effect.map(effective(teamId), networkHostsRevision)
+      const host = { teamId, host: 'revised.example', actor: member } as const
+      const before = yield* revision
+
+      yield* run(change('add', host))
+      const allowed = yield* revision
+      yield* run(change('add', { ...host, effect: 'block' }))
+      const blocked = yield* revision
+
+      expect(new Set([before, allowed, blocked]).size).toBe(3)
+
+      yield* run(change('remove', { ...host, effect: 'block' }))
+      expect(yield* revision).toBe(allowed)
+      yield* run(change('remove', host))
+      expect(yield* revision).toBe(before)
     })
   )
 

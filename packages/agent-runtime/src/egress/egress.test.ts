@@ -5,7 +5,7 @@ import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as Schedule from 'effect/Schedule'
-import { connect as open, createServer } from 'node:net'
+import { connect as open, createServer, type Socket } from 'node:net'
 import { lateService, listening, portOf } from '../half-close.test-support'
 import { unixSocketsAllowed } from '../unix-sockets.test-support'
 import { egressControl, EgressPolicyRefused, EgressUnavailable } from './control'
@@ -597,65 +597,70 @@ describe.skipIf(!unixSocketsAllowed)('Egress', () => {
     }).pipe(Effect.provide(BunServices.layer))
   )
 
-  it.live('closes the open connections that a changed or removed policy refuses, and no others', () =>
-    Effect.gen(function* () {
-      let opened = 0
+  it.live(
+    'goes on with the open connections to a host that is removed, and closes those that are blocked or of a removed VM',
+    () =>
+      Effect.gen(function* () {
+        const opened: Socket[] = []
 
-      const port = yield* portOf(
-        yield* listening(
-          createServer(socket => {
-            opened += 1
-            socket.resume()
-            socket.on('error', () => socket.destroy())
-          })
-        )
-      )
-
-      const { control, connect, refusals } = yield* startedEgress()
-      const to = { ...elsewhere, port }
-
-      const openConnection = (host: string) =>
-        Effect.gen(function* () {
-          const before = opened
-          const program = yield* Effect.forkChild(connect(to, { firstBytes: get(host) }), { startImmediately: true })
-          yield* Effect.sync(() => opened > before).pipe(
-            Effect.repeat({ until: done => done, schedule: Schedule.spaced('5 millis') }),
-            Effect.timeout('5 seconds')
+        const port = yield* portOf(
+          yield* listening(
+            createServer(socket => {
+              opened.push(socket)
+              socket.resume()
+              socket.on('error', () => socket.destroy())
+            })
           )
+        )
 
-          return program
-        })
+        const { control, connect, refusals } = yield* startedEgress()
+        const to = { ...elsewhere, port }
 
-      const closed = (program: Fiber.Fiber<unknown>) => Fiber.join(program).pipe(Effect.timeout('5 seconds'))
+        const openConnection = (host: string) =>
+          Effect.gen(function* () {
+            const before = opened.length
+            const program = yield* Effect.forkChild(connect(to, { firstBytes: get(host) }), { startImmediately: true })
+            yield* Effect.sync(() => opened.length > before).pipe(
+              Effect.repeat({ until: done => done, schedule: Schedule.spaced('5 millis') }),
+              Effect.timeout('5 seconds')
+            )
 
-      yield* control.setPolicy(vm, policy(['kept.example', 'unlisted.example', 'blocked.example']))
-      const kept = yield* openConnection('kept.example')
-      const unlisted = yield* openConnection('unlisted.example')
-      const blocked = yield* openConnection('blocked.example')
+            return program
+          })
 
-      yield* control.setPolicy(
-        vm,
-        policy(['kept.example', 'blocked.example'], [{ host: 'blocked.example', level: 'team' }])
-      )
-      yield* closed(unlisted)
-      yield* closed(blocked)
-      expect(kept.pollUnsafe()).toBeUndefined()
+        const closed = (program: Fiber.Fiber<unknown>) => Fiber.join(program).pipe(Effect.timeout('5 seconds'))
 
-      yield* control.setPolicy(vm, policy(['kept.example'], [{ host: '127.0.0.1', level: 'workspace' }]))
-      yield* closed(kept)
+        yield* control.setPolicy(vm, policy(['kept.example', 'unlisted.example', 'blocked.example']))
+        const kept = yield* openConnection('kept.example')
+        const unlisted = yield* openConnection('unlisted.example')
+        const blocked = yield* openConnection('blocked.example')
 
-      yield* control.setPolicy(vm, policy(['kept.example']))
-      const removed = yield* openConnection('kept.example')
-      yield* control.removePolicy(vm)
-      yield* closed(removed)
+        yield* control.setPolicy(
+          vm,
+          policy(['kept.example', 'blocked.example'], [{ host: 'blocked.example', level: 'team' }])
+        )
+        yield* closed(blocked)
+        expect(yield* connect(to, { firstBytes: get('unlisted.example') })).toEqual({ answer: 'deny', read: '' })
 
-      expect(refusals).toEqual([
-        { vm, host: 'unlisted.example', port, reason: 'not_allowed' },
-        { vm, host: 'blocked.example', port, reason: 'blocked_by_team' },
-        { vm, host: 'kept.example', port, reason: 'blocked_by_workspace' },
-        { vm, host: 'kept.example', port, reason: 'unknown_vm' }
-      ])
-    }).pipe(Effect.provide(BunServices.layer))
+        opened[1]?.end('still open')
+        expect(yield* closed(unlisted)).toEqual({ answer: 'redirect', read: 'still open' })
+        expect(kept.pollUnsafe()).toBeUndefined()
+
+        yield* control.setPolicy(vm, policy(['kept.example'], [{ host: '127.0.0.1', level: 'workspace' }]))
+        yield* closed(kept)
+
+        yield* control.setPolicy(vm, policy(['kept.example']))
+        const removed = yield* openConnection('kept.example')
+        yield* control.removePolicy(vm)
+        yield* closed(removed)
+
+        expect(refusals).toEqual([
+          { vm, host: 'blocked.example', port, reason: 'blocked_by_team' },
+          { vm, host: 'unlisted.example', port, reason: 'not_allowed' },
+          { vm, host: 'kept.example', port, reason: 'blocked_by_workspace' },
+          { vm, host: 'kept.example', port, reason: 'unknown_vm' }
+        ])
+      }).pipe(Effect.provide(BunServices.layer))
   )
 
   it.live('refuses a connection whose policy is removed while its name is looked up', () =>
