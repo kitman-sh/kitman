@@ -89,6 +89,30 @@ export const isHostBlocked = (blocked: readonly string[], entry: string) => bloc
 export const withoutBlockedHosts = (hosts: readonly string[], blocked: readonly string[]) =>
   hosts.filter(host => !isHostBlocked(blocked, host))
 
+/** The hosts no Workspace or Team can block, as without them no work runs at all. */
+export type UnblockableHosts = {
+  /** Kitman's API and storage. */
+  readonly kitman: readonly string[]
+  /** Where the Workspace's agents reach their models. */
+  readonly models: readonly string[]
+}
+
+/** Why `host` cannot be blocked, or undefined if it can. A block that covers only part of such a host is refused too. */
+export const unblockableReason = (host: string, { kitman, models }: UnblockableHosts) => {
+  const protectedHosts = [
+    ...kitman.map(name => ({ name, why: "it is Kitman's own, which every Step and check has to reach" })),
+    ...models.map(name => ({ name, why: 'agents reach their models there' }))
+  ]
+
+  const found = protectedHosts.find(({ name }) => networkHostsOverlap(host, name))
+
+  if (found === undefined) return undefined
+
+  return host.toLowerCase() === found.name.toLowerCase()
+    ? `${host} cannot be blocked: ${found.why}`
+    : `${host} cannot be blocked, as ${found.name} is needed: ${found.why}`
+}
+
 /** What a network host does: `allow` adds to what may be reached, and `block` wins over every allowance. */
 export const NetworkHostEffect = Schema.Literals(['allow', 'block'])
 

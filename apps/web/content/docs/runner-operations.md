@@ -68,7 +68,7 @@ Kitman never copies, swaps or renews a Claude subscription login. To run Claude 
 
 `srt` cannot reach Unix sockets or the host's loopback, so tests that need docker, an SSH agent or a database on your machine cannot run in a Step or a check, apart from the Postgres a repository's `kitman.config.ts` gives its checks (below). Checks run with `KITMAN_CHECK_SANDBOX` set, so a repository's tests can skip those. A Runner offers no Codex while its agents run in `srt`.
 
-A check reaches Kitman, package registries and the repository's git host. Where a Team's agent Steps and checks need another host, such as a git dependency on `github.com`, allow it to that Team, or to the whole Workspace, in **Settings → Agent boundaries → Network hosts**, which lists every allowed and blocked host with its level, who approved it and when. The CLI does the same:
+In `srt` and `docker` a check reaches Kitman, package registries and the repository's git host; in `vm` it reaches [more](#what-a-virtual-machine-reaches). Where a Team's agent Steps and checks need another host, such as a git dependency on `github.com`, allow it to that Team, or to the whole Workspace, in **Settings → Agent boundaries → Network hosts**, which lists every allowed and blocked host with its level, who approved it and when. The CLI does the same:
 
 ```sh
 kitman network-host add github.com --team <team>   # or --workspace
@@ -84,7 +84,7 @@ kitman network-host list --run <run>
 kitman network-host remove docs.example.com --run <run>
 ```
 
-A Workspace or a Team can also block a host, in the same settings or with the CLI. A block wins over every allowance: a Run's, a repository's, an Agent's own hosts, a Runner's check hosts and an Agent with an open network. `*.example.com` blocks every name under it, and a host without a port is blocked on every port. A block holds for the name, not for the addresses behind it. Neither a repository nor a Run can block.
+A Workspace or a Team can also block a host, in the same settings or with the CLI. A block wins over every allowance: a Run's, a repository's, an Agent's own hosts, a Runner's check hosts and an Agent with an open network. `*.example.com` blocks every name under it, and a host without a port is blocked on every port. A block holds for the name, not for the addresses behind it. Neither a repository nor a Run can block. Kitman's own hosts can't be blocked, nor can the model hosts of the Harnesses your Runners offer: Kitman refuses and says why. For a Harness that works with many model providers, such as Pi, that is every provider Kitman supports in it. Remove a block of a model host before you add a Harness that needs it.
 
 In `srt` and `docker`, a change to what Kitman allows or blocks holds from the next Step or check on. Work that runs in `vm` has it from its next connection: a connection that is already open goes on when its host is removed, and is closed when its host is blocked.
 
@@ -100,6 +100,72 @@ A repository names its own hosts in the `network` list of the `kitman.config.ts`
 To let its virtual machines reach one host on your private network, a repository marks it: `{ host: '10.0.0.4:5432', private: true }`, or a name such as `db.internal`. Ranges, wildcards and an address without a port are refused. It counts only where the default branch lists it as well as the Run's base branch. Every other private address stays refused, and so do loopback, link-local, cloud metadata and the Runner's own addresses, whatever the file lists. Only the `vm` sandbox reaches it: with `srt` or `docker`, a Step's Transcript and the output of a check that fails name the hosts it ignored.
 
 A plain host is a name, `name:port` or `*.domain`. A host kept in Kitman is reached only by that Workspace's, Team's or Run's Steps and checks, on any Runner, and each change to it is in the audit log; one in `kitman.config.ts` changes as the file merges. A member of the Team, or a Workspace owner or admin, may change a Team's hosts; the Workspace's own take an owner or admin. Only a person can change them: Kitman refuses an agent. A host never opens the network: only an Agent that declares `network: 'open'` does.
+
+#### What a virtual machine reaches
+
+With nothing set, work in `vm` reaches Kitman's API and storage, the repository's git host, and the hosts below, which common projects need to install, test and build. An agent also reaches its model's hosts; a check does not. Nothing else is open.
+
+```sh
+kitman network-host list --defaults
+```
+
+A Workspace or Team can block any host in this list, such as `kitman network-host block conda.anaconda.org --workspace`. A host for usage data is never in it. One that anyone with an account can upload to is in it only where a kind of project can't install without it. So `ghcr.io`, `pkg-containers.githubusercontent.com`, which serves its image layers, and `registry.yarnpkg.com` are not: if your images need them, allow them, or list them under `network` in `kitman.config.ts`.
+
+<!-- Generated by `bun packages/loop-docs/scripts/generate-default-hosts.ts` from EnvironmentDefaultHosts; do not edit. -->
+
+**Registries and their file hosts**
+
+- `registry.npmjs.org`, which takes uploads: npm, pnpm and Bun install packages from it
+- `pypi.org`
+- `files.pythonhosted.org`
+- `proxy.golang.org`
+- `sum.golang.org`
+- `index.crates.io`
+- `static.crates.io`
+- `repo.maven.apache.org`
+- `plugins.gradle.org`, which takes uploads: Gradle installs plugins from it
+- `plugins-artifacts.gradle.org`
+- `api.nuget.org`
+- `repo.packagist.org`
+- `rubygems.org`, which takes uploads: Bundler installs gems from it
+- `index.rubygems.org`
+
+**Docker Hub and other public image registries**
+
+- `registry-1.docker.io`, which takes uploads: Docker pulls the services of a Compose project from it
+- `auth.docker.io`
+- `production.cloudfront.docker.com`
+- `mcr.microsoft.com`
+- `*.data.mcr.microsoft.com`
+
+**Debian and Ubuntu packages**
+
+- `deb.debian.org`
+
+**GitHub downloads**
+
+- `github.com`, which takes uploads: mise installs tools from its releases
+- `api.github.com`, which takes uploads: Composer installs packages from it
+- `codeload.github.com`
+- `release-assets.githubusercontent.com`
+
+**Toolchain downloads**
+
+- `mise-versions.jdx.dev`
+- `mise-java.jdx.dev`
+- `tuf-repo-cdn.sigstore.dev`
+- `nodejs.org`
+- `deb.nodesource.com`
+- `dl.google.com`
+- `sh.rustup.rs`
+- `static.rust-lang.org`
+- `services.gradle.org`
+- `dot.net`
+- `builds.dotnet.microsoft.com`
+- `getcomposer.org`
+- `conda.anaconda.org`
+
+<!-- End of the generated list. -->
 
 #### Switch web search off
 
@@ -175,7 +241,7 @@ While no online Runner runs the project's platform, the Run says so. Kitman keep
 
 A check marked as the repository's pipeline, such as one running `gitlab-ci-local`, gets a rootless Docker daemon of its own, never your machine's: the sandbox still blocks `/var/run/docker.sock`, and the check's `DOCKER_HOST` points at its own daemon. Set the Runner's checks' Docker image to a `docker:*-dind-rootless` image, and its checks' registry image to a `registry:3` image, each pinned by digest, then restart it. The Runner starts that daemon with docker on its host, unprivileged, with none of your files mounted and an empty image store each time, and lets its containers reach only the check's allowed hosts. It pulls Docker Hub's images through a registry mirror whose cache it keeps between checks, in the `kitman-check-registry-cache-<runner>` volume, which no check can push to. Neither your Docker logins nor your `~/.gitlab-ci-local/variables.yml` reach it. Without both settings, a pipeline check's verification fails and says why.
 
-In `vm` a pipeline check uses the virtual machine's own Docker, and neither setting does anything. What the check leaves there, such as containers and tagged images, is removed once it ends. Images come from Docker Hub without a login. For an image from another registry, list that registry's hosts under `network` in `kitman.config.ts`; a check that fails on a refused pull names the host in its output.
+In `vm` a pipeline check uses the virtual machine's own Docker, and neither setting does anything. What the check leaves there, such as containers and tagged images, is removed once it ends. Images come from Docker Hub or Microsoft's registry without a login. For an image from another registry, such as `ghcr.io`, list that registry's hosts under `network` in `kitman.config.ts`; a check that fails on a refused pull names the host in its output.
 
 When it starts, a Runner whose agents run in `srt` runs each detected Harness's `--version` there, trying each binary of that name on its `PATH` in order, and launches the first that starts. A launcher that writes to your home directory or downloads first, such as a `mise use -g` or `mise x tool@latest` wrapper, cannot start in `srt`, so put the installed binary's directory on the Runner's `PATH` as well. A Harness none of whose binaries start is not offered, and the Runners tab and `kitman runner doctor` say which binaries were tried. Each binary that does not start adds up to 10 seconds to the Runner's start.
 

@@ -653,6 +653,16 @@ export const harnessNetworkHosts = (adapter: HarnessAdapter | undefined) => [
   ])
 ]
 
+/** Where these Harnesses reach their models. GitHub's API is not among them: it only renews a Copilot login. */
+export const modelHosts = (harnesses: readonly string[]): readonly string[] => [
+  ...new Set(
+    HarnessAdapters.filter(({ id }) => harnesses.includes(id)).flatMap(({ providerHosts, loginHosts = {} }) => [
+      ...providerHosts,
+      ...Object.values(loginHosts).flat()
+    ])
+  )
+]
+
 /**
  * Where each provider key a Harness signs in with may be sent: its own provider's hosts, never another provider's.
  * `ANTHROPIC_AUTH_TOKEN` also reaches the hosts Claude Code signs in through.

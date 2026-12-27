@@ -15,6 +15,7 @@ import {
   NetworkHostStore,
   type NetworkHostChange,
   NetworkHostStoreLive,
+  NeverBlockedHosts,
   PolicyStoreLive,
   ProgramRunStore,
   ProgramRunStoreLive,
@@ -583,6 +584,10 @@ contract('Runner RPC group against Postgres', () => {
     Layer.provide(Layer.mergeAll(db, forgeConnections, encryption, config))
   )
 
+  const networkHostStore = NetworkHostStoreLive.pipe(
+    Layer.provide(Layer.merge(kitmanDb, Layer.succeed(NeverBlockedHosts, { kitman: [], modelsOf: () => [] })))
+  )
+
   const gitlab = fakeGitlab()
 
   const runnerService = RunnerServiceLive.pipe(
@@ -598,7 +603,7 @@ contract('Runner RPC group against Postgres', () => {
         storage,
         runFiles,
         secrets,
-        NetworkHostStoreLive.pipe(Layer.provide(kitmanDb)),
+        networkHostStore,
         PolicyStoreLive.pipe(Layer.provide(kitmanDb)),
         TranscriptStoreLive.pipe(Layer.provide(Layer.merge(kitmanDb, secrets))),
         forgeTokens,
@@ -5963,7 +5968,7 @@ contract('Runner RPC group against Postgres', () => {
               workspaceId: runner.workspaceId,
               actor: { actorType: 'human', actorId: runner.ownerId, userId: runner.ownerId, workspaceRole: 'owner' }
             })
-          ).pipe(Effect.provide(NetworkHostStoreLive.pipe(Layer.provide(kitmanDb))))
+          ).pipe(Effect.provide(networkHostStore))
 
         const before = yield* read
         expect(before).toEqual({ revision: expect.any(String), allowed: [], blocked: [] })
