@@ -316,6 +316,27 @@ const runnerServes = (
                 .limit(1)).length > 0
   })
 
+/**
+ * The Harnesses the Runners of a Workspace offer once their owners' settings take some away: its own Runners and the
+ * personal ones attached to it, online or not, since one that is off may come back.
+ */
+export const harnessesOffered = (db: Pick<Transaction, 'select'>, workspaceId: string) =>
+  db
+    .select({ capabilities: runners.capabilitiesJson, settings: runners.settingsJson })
+    .from(runners)
+    .where(
+      and(eq(runners.status, 'active'), or(eq(runners.workspaceId, workspaceId), attachedToWorkspace(db, workspaceId)))
+    )
+    .pipe(
+      Effect.map(rows => [
+        ...new Set(
+          rows.flatMap(
+            ({ capabilities, settings }) => claimCapabilities(capabilities, null, settings?.disabledHarnesses).harnesses
+          )
+        )
+      ])
+    )
+
 const offersHarness = (harness: string) =>
   sql`${runners.capabilitiesJson}->'harnesses' @> jsonb_build_array(${harness}::text)`
 

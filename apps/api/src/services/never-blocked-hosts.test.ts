@@ -28,7 +28,8 @@ const live = NeverBlockedHostsLive.pipe(
 describe('NeverBlockedHosts', () => {
   it.effect("has Kitman's API and storage and the models' hosts, and leaves the default hosts to be blocked", () =>
     Effect.gen(function* () {
-      const never = yield* NeverBlockedHosts
+      const { kitman, modelsOf } = yield* NeverBlockedHosts
+      const never = { kitman, models: modelsOf(['claude', 'codex', 'pi', 'opencode', 'antigravity']) }
 
       for (const host of ['api.kitman.example', 's3.kitman.example', '*.kitman.example'])
         expect(unblockableReason(host, never)).toContain("Kitman's own")
@@ -37,6 +38,18 @@ describe('NeverBlockedHosts', () => {
         expect(unblockableReason(host, never)).toContain('agents reach their models there')
 
       for (const host of EnvironmentDefaultHosts.flatMap(({ hosts }) => hosts.map(entry => entry.host)))
+        expect(unblockableReason(host, never)).toBeUndefined()
+    }).pipe(Effect.provide(live))
+  )
+
+  it.effect("leaves the hosts of providers a Workspace's Harnesses do not reach to be blocked", () =>
+    Effect.gen(function* () {
+      const { kitman, modelsOf } = yield* NeverBlockedHosts
+      const never = { kitman, models: modelsOf(['claude']) }
+
+      expect(unblockableReason('api.anthropic.com', never)).toContain('agents reach their models there')
+
+      for (const host of ['openrouter.ai', 'api.x.ai', 'api.openai.com', '*.githubcopilot.com', '*.googleapis.com'])
         expect(unblockableReason(host, never)).toBeUndefined()
     }).pipe(Effect.provide(live))
   )

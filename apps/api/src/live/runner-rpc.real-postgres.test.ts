@@ -583,7 +583,7 @@ contract('Runner RPC group against Postgres', () => {
   )
 
   const networkHostStore = NetworkHostStoreLive.pipe(
-    Layer.provide(Layer.merge(kitmanDb, Layer.succeed(NeverBlockedHosts, { kitman: [], models: [] })))
+    Layer.provide(Layer.merge(kitmanDb, Layer.succeed(NeverBlockedHosts, { kitman: [], modelsOf: () => [] })))
   )
 
   const gitlab = fakeGitlab()

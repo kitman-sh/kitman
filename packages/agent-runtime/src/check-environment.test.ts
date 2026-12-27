@@ -193,7 +193,8 @@ describe.skipIf(process.platform !== 'linux')("a Verification's checks in an Env
       yield* verifying({ sandbox: inVm(recording) }, checkedWork(yield* checkedOrigin(none), [passing]))
 
       expect(reached).toContain('registry.npmjs.org')
-      expect(reached.filter(host => modelHosts.includes(host))).toEqual([])
+      const everyModelHost = modelHosts(HarnessAdapters.map(({ id }) => id))
+      expect(reached.filter(host => everyModelHost.includes(host))).toEqual([])
 
       for (const harness of HarnessAdapters) {
         const providerHosts = harnessNetworkHosts(harness)

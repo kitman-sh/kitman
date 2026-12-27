@@ -84,7 +84,7 @@ describe('agentNetworkAllowlist', () => {
 })
 
 describe('environmentNetworkHosts', () => {
-  const check = { apiUrl: 'https://api.kitman.dev:8443', repoBindingHost: 'gitlab.com' }
+  const check = { apiUrl: 'https://api.kitman.dev:8443', repoBindingHost: 'gitlab.com', providerHosts: [] }
 
   it('has what common projects need, Kitman and its storage, the git host and what is added, and no more', () => {
     const hosts = environmentNetworkHosts({
@@ -115,6 +115,7 @@ describe('environmentNetworkHosts', () => {
     const hosts = environmentNetworkHosts({
       apiUrl: 'http://kitman-api:3000',
       repoBindingHost: 'github.com',
+      providerHosts: [],
       hosts: ['[::1]:5432', 'example.com']
     })
 

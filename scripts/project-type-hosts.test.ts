@@ -309,6 +309,9 @@ test('the page is the one its files give, and has every type', () =>
     for (const { title } of projectTypes.values()) expect(page).toContain(`## ${title}\n`)
   }).pipe(Effect.scoped, Effect.provide(BunServices.layer), Effect.runPromise))
 
+/** Hosts that serve only the image layers of a registry, by that registry: of no use without it. */
+const layerHosts = new Map([['pkg-containers.githubusercontent.com', 'ghcr.io']])
+
 test('EnvironmentDefaultHosts has what the types need, in the groups of the page, and nothing else', () =>
   Effect.gen(function* () {
     const results = yield* readResults(projectTypesDirectory)
@@ -319,24 +322,33 @@ test('EnvironmentDefaultHosts has what the types need, in the groups of the page
     const installsWith = (host: string) =>
       needed.some(({ address, neededBy }) => address === host && neededBy === 'install')
 
-    const missing = needed.filter(
-      ({ address, uploads }) => !names.includes(address) && (uploads === undefined || installsWith(address))
-    )
+    const isOfNoUse = (host: string) => {
+      const registry = layerHosts.get(host)
 
-    expect(missing.map(({ address }) => address)).toEqual([])
+      return registry !== undefined && !names.includes(registry)
+    }
+
+    // The types only install what they have locked; a note that starts with a host says when a change to that needs it.
+    const neededByChanges = results
+      .flatMap(({ notes }) => notes)
+      .flatMap(note => /^`([^`]+)`.*\badds or updates\b/su.exec(note)?.[1] ?? [])
+
+    const required = [
+      ...needed
+        .filter(({ address, uploads }) => !isOfNoUse(address) && (uploads === undefined || installsWith(address)))
+        .map(({ address }) => address),
+      ...neededByChanges
+    ]
+
+    expect(neededByChanges).not.toEqual([])
+    expect(required.filter(host => !names.includes(host))).toEqual([])
+    expect(names.filter(isOfNoUse)).toEqual([])
     expect(names).toEqual([...new Set(names)])
 
     for (const { host, group, takesUploads } of listed) {
       const facts = needed.find(({ address }) => address === host)
 
-      // The types only install what they have locked; their notes name what a change to that needs too.
-      if (facts === undefined)
-        expect(
-          results
-            .flatMap(({ notes }) => notes)
-            .filter(note => note.includes(`\`${host}\``) && /adds or updates/u.test(note)),
-          host
-        ).not.toEqual([])
+      if (facts === undefined) expect(neededByChanges).toContain(host)
       else expect({ host, group }).toEqual({ host, group: facts.class })
 
       expect({ host, hasReason: takesUploads !== undefined }).toEqual({ host, hasReason: facts?.uploads !== undefined })

@@ -11,6 +11,6 @@ export const NeverBlockedHostsLive = Layer.effect(
     const { betterAuthUrl } = yield* AppConfig
     const { publicOrigin } = yield* ObjectStorage
 
-    return { kitman: kitmanHosts({ apiUrl: betterAuthUrl, storageOrigin: publicOrigin }), models: modelHosts }
+    return { kitman: kitmanHosts({ apiUrl: betterAuthUrl, storageOrigin: publicOrigin }), modelsOf: modelHosts }
   })
 )

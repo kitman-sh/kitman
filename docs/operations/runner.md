@@ -1076,8 +1076,10 @@ refuses them. In `srt` and `docker` the list is the one Kitman had when the Step
 applies from the next connection ([Egress](#egress)). A Runner too old to know blocks gets the allowed hosts without the blocked ones. The `host` sandbox
 enforces no network, so it enforces no block either.
 
-Kitman refuses a block that covers its own API or storage host, or a host any Harness reaches its models at, and says
-why. A block made before Kitman refused these stays until someone lifts it.
+Kitman refuses a block that covers its own API or storage host, or a model host of a Harness that the Workspace's Runners
+offer, online or not, and says why. A model host of any other Harness can be blocked. A block stays until someone lifts
+it, so one made before a Runner offered a Harness holds for that Harness's agents too. When such an agent Step fails in a
+sandbox, its failure names the blocked model host and whether the Workspace or the Team blocks it.
 
 Web search is a [Policy](../../CONTEXT.md#policy), not a host: it runs at the model provider, which the sandbox lets
 through. Where the Run's Workspace, Team, the Run or its Agent blocks it, Kitman sends the highest level that does with

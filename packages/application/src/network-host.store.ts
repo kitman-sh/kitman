@@ -24,6 +24,7 @@ import { ApplicationError, ApplicationNotFoundError } from './errors'
 import type { Transaction } from './program-journal'
 import { unsettledStatuses } from './program-run/shared'
 import { requireRunResponder } from './run-responder'
+import { harnessesOffered } from './runner-eligibility'
 import { managesWorkspace, requireTeamResourceChangeable, type TeamResourceActor } from './team-resource'
 
 export type NetworkHostChange = NetworkHostScope & {
@@ -82,8 +83,15 @@ export interface NetworkHostStoreValue {
 
 export class NetworkHostStore extends Context.Service<NetworkHostStore, NetworkHostStoreValue>()('NetworkHostStore') {}
 
-/** What `NetworkHostStore` refuses to block. */
-export class NeverBlockedHosts extends Context.Service<NeverBlockedHosts, UnblockableHosts>()('NeverBlockedHosts') {}
+export type NeverBlockedHostsValue = Pick<UnblockableHosts, 'kitman'> & {
+  /** Where agents on these Harnesses reach their models. */
+  readonly modelsOf: (harnesses: readonly string[]) => readonly string[]
+}
+
+/** What `NetworkHostStore` refuses to block: Kitman's hosts, and the models' of the Harnesses a Workspace's Runners offer. */
+export class NeverBlockedHosts extends Context.Service<NeverBlockedHosts, NeverBlockedHostsValue>()(
+  'NeverBlockedHosts'
+) {}
 
 const ofWorkspace = and(isNull(networkHosts.teamId), isNull(networkHosts.runId))
 
@@ -248,9 +256,14 @@ export const NetworkHostStoreLive = Layer.effect(
         Effect.gen(function* () {
           yield* requireChangeable(input)
 
-          const refused = input.effect === 'block' ? unblockableReason(input.host, neverBlocked) : undefined
+          if (input.effect === 'block') {
+            const refused = unblockableReason(input.host, {
+              kitman: neverBlocked.kitman,
+              models: neverBlocked.modelsOf(yield* harnessesOffered(db, input.workspaceId))
+            })
 
-          if (refused !== undefined) return yield* new ApplicationError('validation_failed', refused)
+            if (refused !== undefined) return yield* new ApplicationError('validation_failed', refused)
+          }
 
           const now = yield* currentDate
 

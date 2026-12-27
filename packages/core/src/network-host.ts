@@ -93,7 +93,7 @@ export const withoutBlockedHosts = (hosts: readonly string[], blocked: readonly 
 export type UnblockableHosts = {
   /** Kitman's API and storage. */
   readonly kitman: readonly string[]
-  /** Where any Harness reaches its models. */
+  /** Where the Workspace's agents reach their models. */
   readonly models: readonly string[]
 }
 

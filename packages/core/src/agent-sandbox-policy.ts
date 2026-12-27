@@ -135,8 +135,7 @@ export const EnvironmentDefaultHosts: readonly EnvironmentDefaultHostGroup[] = [
       { host: 'auth.docker.io' },
       { host: 'production.cloudfront.docker.com' },
       { host: 'mcr.microsoft.com' },
-      { host: '*.data.mcr.microsoft.com' },
-      { host: 'pkg-containers.githubusercontent.com' }
+      { host: '*.data.mcr.microsoft.com' }
     ]
   },
   {
@@ -255,15 +254,11 @@ export const environmentNetworkHosts = (input: {
   readonly apiUrl: string
   readonly storageOrigin?: string | undefined
   readonly repoBindingHost: string | undefined
-  /** Where an agent reaches its models; a check has none. */
-  readonly providerHosts?: readonly string[]
+  /** `harnessNetworkHosts` for an agent, and none for a check. */
+  readonly providerHosts: readonly string[]
   readonly hosts?: readonly string[]
   readonly blocked?: readonly string[]
-}): readonly string[] =>
-  allowlist(environmentDefaultHosts, input.hosts ?? [], {
-    ...input,
-    providerHosts: input.providerHosts ?? []
-  }).filter(isNetworkHost)
+}): readonly string[] => allowlist(environmentDefaultHosts, input.hosts ?? [], input).filter(isNetworkHost)
 
 /** The hostnames a program may call, Kitman's and its Loop's not blocked; `undefined` for a Loop that opens the network. */
 export const programNetworkHosts = (input: {

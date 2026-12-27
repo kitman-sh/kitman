@@ -1,6 +1,7 @@
 import {
   findForbiddenRepoBindingSecretPath,
   loopSafeTextMaxLength,
+  networkHostsOverlap,
   platformNotRun,
   redactCredentials,
   withPolicyBlock,
@@ -69,7 +70,7 @@ import { ChangeNotBroughtBack, type CheckEnvironmentLost } from './check-environ
 import { preparing } from './checks-under-way'
 import { conflictMarker, conflictRegions, reformatsMergedLines } from './conflict-resolution'
 import { appliedMessage, authorOf, changeSpan, needsNothing } from './merged-change'
-import { harnessAdapter, type HarnessAdapter } from './harness-adapters'
+import { harnessAdapter, modelHosts, type HarnessAdapter } from './harness-adapters'
 import { dockerHome } from './docker-sandbox'
 import { warmBases, type SeedWorktreeResult, type WarmBases } from './warm-bases'
 import { workspaceRetention, type SettledRunInfo, type WorkspaceRetention } from './workspace-retention'
@@ -1540,6 +1541,26 @@ const profileOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit, repoBin
     )
   )
 
+/**
+ * `summary` of a failed Step after the blocks that keep its Harness from its models, each with the level that has to
+ * lift it, since a proxy's own refusal may name neither.
+ */
+const withModelBlocks = (work: AgentStepWorkUnit, summary: string) => {
+  const { harness } = work.brief
+  const models = harness === undefined ? [] : modelHosts([harness])
+
+  const blocks = (work.blockedHosts ?? [])
+    .filter(({ host }) => models.some(model => networkHostsOverlap(host, model)))
+    .map(({ host, level }) => `${host} (by the ${level === 'workspace' ? 'Workspace' : 'Team'})`)
+
+  return blocks.length === 0
+    ? summary
+    : `Blocked hosts where ${harness} reaches its models: ${blocks.join(', ')}. ${summary}`.slice(
+        0,
+        loopSafeTextMaxLength
+      )
+}
+
 const hasNoWebSearch = (adapter: HarnessAdapter | undefined): adapter is HarnessAdapter =>
   adapter !== undefined && adapter.webSearchOff === undefined
 
@@ -2816,10 +2837,16 @@ const stepAttempt =
           )
         )
 
+        // The host enforces no block, and a provider that names a limit was reached.
+        const explained = (summary: string, hold: HarnessHold['reason'] | undefined) =>
+          backend === 'host' || ran.status !== 'failed' || hold === 'out_of_quota' || hold === 'rate_limited'
+            ? summary
+            : withModelBlocks(agentWork, summary)
+
         if (refused !== undefined)
           return {
             status: 'failed',
-            failureSummary: refused.summary,
+            failureSummary: explained(refused.summary, refused.kind),
             harnessHold: refusalHold(refused),
             ...spent
           } satisfies WorkUnitOutcome
@@ -2827,7 +2854,7 @@ const stepAttempt =
         if (backend === 'docker' && 'restart' in ran && ran.restart?.reason === 'login_revoked')
           return {
             status: 'failed',
-            failureSummary: ran.summary,
+            failureSummary: explained(ran.summary, undefined),
             harnessHold: refusalHold({ summary: ran.summary, kind: 'login_refused' }),
             ...spent
           } satisfies WorkUnitOutcome
@@ -2836,10 +2863,12 @@ const stepAttempt =
 
         return {
           status: ran.status,
-          failureSummary:
+          failureSummary: explained(
             harnessErrorSaid === undefined || ran.summary.length + recordedWhy.length > loopSafeTextMaxLength
               ? ran.summary
               : `${ran.summary}${recordedWhy}`,
+            'harnessHold' in ran ? ran.harnessHold?.reason : undefined
+          ),
           ...('harnessHold' in ran && ran.harnessHold !== undefined ? { harnessHold: ran.harnessHold } : undefined),
           ...('harnessStarted' in ran && ran.harnessStarted === false ? { harnessStarted: false as const } : undefined),
           ...('restart' in ran && ran.restart !== undefined ? { restart: ran.restart } : undefined),

@@ -653,10 +653,10 @@ export const harnessNetworkHosts = (adapter: HarnessAdapter | undefined) => [
   ])
 ]
 
-/** Where every Harness reaches its models. GitHub's API is not among them: it only renews a Copilot login. */
-export const modelHosts: readonly string[] = [
+/** Where these Harnesses reach their models. GitHub's API is not among them: it only renews a Copilot login. */
+export const modelHosts = (harnesses: readonly string[]): readonly string[] => [
   ...new Set(
-    HarnessAdapters.flatMap(({ providerHosts, loginHosts = {} }) => [
+    HarnessAdapters.filter(({ id }) => harnesses.includes(id)).flatMap(({ providerHosts, loginHosts = {} }) => [
       ...providerHosts,
       ...Object.values(loginHosts).flat()
     ])

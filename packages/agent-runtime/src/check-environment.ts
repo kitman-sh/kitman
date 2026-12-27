@@ -247,6 +247,7 @@ const networkNow = ({ network, listed }: Pick<CheckEnvironmentSpec, 'network' | 
     return {
       allowed: environmentNetworkHosts({
         ...reached,
+        providerHosts: [],
         hosts: [...(reached.hosts ?? []), ...allowed],
         blocked: blocked.map(({ host }) => host)
       }),

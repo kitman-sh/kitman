@@ -1,7 +1,20 @@
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { createId, type NetworkHostScope } from '@kitman/core'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { auditEvents, organizations, questions, runs, teamMembers, teams, users } from '@kitman/db'
+import {
+  agentHosts,
+  agents,
+  auditEvents,
+  members,
+  organizations,
+  questions,
+  runners,
+  runnerWorkspaceAttachments,
+  runs,
+  teamMembers,
+  teams,
+  users
+} from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { TeamReader } from '@kitman/db/team-reader'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
@@ -48,6 +61,74 @@ const requester = person('requester', 'member')
 
 const people = [member, outsider, admin, requester].map(actor => actor.userId)
 
+/** A Workspace whose Runners serve `workspaceId` only where their owner attached them to it. */
+const elsewhere = `${id}-elsewhere`
+
+const runnersSeeded = [
+  { name: 'own', workspaceId, status: 'active', harnesses: ['claude', 'codex'], disabledHarnesses: ['codex'] },
+  { name: 'switched-off', workspaceId, status: 'disabled', harnesses: ['antigravity'] },
+  { name: 'attached', workspaceId: elsewhere, status: 'active', harnesses: ['pi'], ownerUserId: requester.userId },
+  { name: 'unattached', workspaceId: elsewhere, status: 'active', harnesses: ['opencode'] }
+] as const
+
+const seedRunners = Effect.fnUntraced(function* (now: Date) {
+  const db = yield* KitmanDb
+  const hostId = `${id}-host`
+
+  yield* db.insert(organizations).values({ id: elsewhere, name: elsewhere, slug: elsewhere, createdAt: now })
+  yield* db.insert(agentHosts).values({ id: hostId, createdAt: now, updatedAt: now })
+
+  for (const organizationId of [workspaceId, elsewhere])
+    yield* db.insert(members).values({
+      id: `${organizationId}-requester`,
+      organizationId,
+      userId: requester.userId,
+      createdAt: now
+    })
+
+  for (const runner of runnersSeeded) {
+    const runnerId = `${id}-runner-${runner.name}`
+
+    yield* db.insert(agents).values({
+      id: `${runnerId}-agent`,
+      name: runnerId,
+      hostId,
+      mode: 'autonomous',
+      publicKey: '{}',
+      createdAt: now,
+      updatedAt: now
+    })
+    yield* db.insert(runners).values({
+      id: runnerId,
+      workspaceId: runner.workspaceId,
+      agentIdentityId: `${runnerId}-agent`,
+      ...('ownerUserId' in runner
+        ? { scopeKind: 'personal', ownerUserId: runner.ownerUserId }
+        : { scopeKind: 'workspace' }),
+      teamAccessMode: 'all',
+      name: runnerId,
+      status: runner.status,
+      capabilitiesJson: {
+        harnesses: [...runner.harnesses],
+        configWriters: [],
+        sandboxBackends: [],
+        deliveryTools: [],
+        bun: { available: true },
+        secretProviderTypes: []
+      },
+      ...('disabledHarnesses' in runner
+        ? { settingsJson: { disabledHarnesses: [...runner.disabledHarnesses] } }
+        : undefined),
+      createdAt: now,
+      updatedAt: now
+    })
+  }
+
+  yield* db
+    .insert(runnerWorkspaceAttachments)
+    .values({ runnerId: `${id}-runner-attached`, workspaceId, createdAt: now })
+})
+
 const seed = Effect.gen(function* () {
   const db = yield* KitmanDb
   const now = toDate(wallClockMillis())
@@ -63,6 +144,7 @@ const seed = Effect.gen(function* () {
     yield* db.insert(users).values({ id: userId, name: userId, email: `${userId}@example.com` })
 
   yield* db.insert(teamMembers).values({ id: `${id}-membership`, teamId, userId: member.userId, createdAt: now })
+  yield* seedRunners(now)
 })
 
 contract('Network hosts against Postgres', () => {
@@ -71,7 +153,10 @@ contract('Network hosts against Postgres', () => {
   const runtime = ManagedRuntime.make(
     NetworkHostStoreLive.pipe(
       Layer.provide(
-        Layer.succeed(NeverBlockedHosts, { kitman: ['api.kitman.example'], models: ['api.model.example'] })
+        Layer.succeed(NeverBlockedHosts, {
+          kitman: ['api.kitman.example'],
+          modelsOf: harnesses => harnesses.map(harness => `api.${harness}.example`)
+        })
       ),
       Layer.provideMerge(KitmanDbLive.pipe(Layer.provide(client)))
     )
@@ -146,7 +231,8 @@ contract('Network hosts against Postgres', () => {
             .delete(runs)
             .where(eq(runs.workspaceId, workspaceId))
             .pipe(
-              Effect.andThen(db.delete(organizations).where(eq(organizations.id, workspaceId))),
+              Effect.andThen(db.delete(runners).where(inArray(runners.workspaceId, [workspaceId, elsewhere]))),
+              Effect.andThen(db.delete(organizations).where(inArray(organizations.id, [workspaceId, elsewhere]))),
               Effect.andThen(db.delete(users).where(inArray(users.id, people)))
             )
         )
@@ -282,7 +368,7 @@ contract('Network hosts against Postgres', () => {
     })
   )
 
-  it.live("blocks no host of Kitman's own or of a model, for a Workspace or a Team, and says why", () =>
+  it.live("blocks no host of Kitman's own or of its agents' models, for a Workspace or a Team, and says why", () =>
     Effect.gen(function* () {
       const reasonFor = (scope: NetworkHostScope, host: string) =>
         refusedWith(change('add', { ...scope, host, effect: 'block', actor: admin }))
@@ -294,17 +380,37 @@ contract('Network hosts against Postgres', () => {
             message: expect.stringContaining("it is Kitman's own, which every Step and check has to reach")
           })
 
-        expect(yield* reasonFor(scope, 'api.model.example')).toMatchObject({
-          code: 'validation_failed',
-          message: 'api.model.example cannot be blocked: agents reach their models there'
-        })
+        for (const host of ['api.claude.example', 'api.pi.example'])
+          expect(yield* reasonFor(scope, host)).toMatchObject({
+            code: 'validation_failed',
+            message: `${host} cannot be blocked: agents reach their models there`
+          })
       }
 
-      expect((yield* effective(teamId)).blocked.filter(({ host }) => /kitman|model/u.test(host))).toEqual([])
+      expect((yield* effective(teamId)).blocked.filter(({ host }) => /kitman|claude|pi\.example/u.test(host))).toEqual(
+        []
+      )
       expect(yield* audited('api.kitman.example')).toEqual([])
 
       yield* run(change('add', { teamId, host: 'api.kitman.example', actor: admin }))
       yield* run(change('remove', { teamId, host: 'api.kitman.example', actor: admin }))
+    })
+  )
+
+  it.live.each([
+    { harness: 'its Runner has switched off', host: 'api.codex.example' },
+    { harness: 'only a Runner that is switched off offers', host: 'api.antigravity.example' },
+    { harness: "only another Workspace's Runner offers", host: 'api.opencode.example' },
+    { harness: 'no Runner offers', host: 'api.other.example' }
+  ])('blocks the model hosts of a Harness that $harness', ({ host }) =>
+    Effect.gen(function* () {
+      for (const scope of [{ level: 'workspace' }, { teamId }] as const) {
+        const block = { ...scope, host, effect: 'block', actor: admin } as const
+
+        yield* run(change('add', block))
+        expect((yield* effective(teamId)).blocked.map(blocked => blocked.host)).toContain(host)
+        yield* run(change('remove', block))
+      }
     })
   )
 
