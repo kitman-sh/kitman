@@ -45,6 +45,7 @@ import { questionFromRow, questionRow } from '../run.service'
 import { isPmRunIn, pmQuestionRecipientIn, runHiddenFromIn } from '../pm-questions'
 import { questionSettledIn, runQuestionAskedIn, runSubjectsIn } from '../run-events'
 import { teamDelivery } from '../team-delivery'
+import { type DeliverySettings, deliverySettingsIn } from '../delivery-settings'
 import { announceQuestionApprovalIn, reviewThroughQuestionIn } from '../approval-questions'
 import { approveDeployThroughQuestionIn } from '../deploy-approvals'
 import { confirmThroughQuestionIn, sendOption } from '../feedback-confirm-questions'
@@ -198,6 +199,7 @@ export type PmQuestionGrounds = {
     readonly releaseTrigger?: ReleaseTrigger
     readonly targetBranch?: string
   }
+  readonly deliverySettings?: readonly DeliverySettings[]
 }
 
 /** The ChangeRequest a Run's Input names, as a Conductor's does. */
@@ -1086,7 +1088,8 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
             ...(mission.promise === null ? undefined : { promise: mission.promise }),
             releaseTrigger,
             ...(mission.targetBranch === null ? undefined : { targetBranch: mission.targetBranch })
-          }
+          },
+          deliverySettings: yield* deliverySettingsIn(tx, asking, mission.id)
         }
       })
     ),

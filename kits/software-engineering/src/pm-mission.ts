@@ -49,6 +49,7 @@ import {
   pmTakeoverPurpose
 } from './pm-nonconvergence'
 import { clipped, Reason, reasonChars } from './pm-reason'
+import { releaseDecisionOf } from './pm-reserved'
 import {
   answerReleaseQuestion,
   askAboutFailedRelease,
@@ -535,6 +536,9 @@ export const PmDecision = Schema.Struct({ decision: Schema.Union([PmAnswer, PmHa
 
 export type PmDecision = typeof PmDecision.Type
 
+/** What the PM gives on a release it decides itself: an answer, and no way to hand it on. */
+const PmReleaseDecision = Schema.Struct({ decision: PmAnswer })
+
 /** A Question whose answer merges a ChangeRequest, as a Conductor's `merge`. */
 const mergeQuestionName = /(^|\/)merge$/
 
@@ -563,6 +567,12 @@ const mergeHandOff = (grounds: PmQuestionGrounds, because: string) => ({
   reason: `Handed on: a merge is a person's to make when ${because}; no earlier answer approves it.`
 })
 
+const releaseHandOff = (grounds: PmQuestionGrounds, because: string) => ({
+  kind: 'irreversible' as const,
+  recommendation: grounds.question.recommended ?? 'Wait',
+  reason: clipped(`Handed on: ${because}.`)
+})
+
 const changeRequestLine = ({ changeRequest, mission }: PmQuestionGrounds) =>
   changeRequest === undefined
     ? undefined
@@ -570,12 +580,15 @@ const changeRequestLine = ({ changeRequest, mission }: PmQuestionGrounds) =>
         changeRequest.targetBranch === mission.targetBranch ? ", the Mission's integration branch" : ''
       }; the repository's default branch is ${changeRequest.defaultBranch}.`
 
-/** The answer Step's prompt: the Question, the Run that asked it and its Task, the Mission's Promise, and a person's steer. */
-export const answerPrompt = (grounds: PmQuestionGrounds, steer?: string) => {
+/**
+ * The answer Step's prompt: the Question, the Run that asked it and its Task, the Mission's Promise, and a person's steer;
+ * with `automaticBecause`, the settings under which it decides a release itself.
+ */
+export const answerPrompt = (grounds: PmQuestionGrounds, steer?: string, automaticBecause?: string) => {
   const { question, run, task, mission } = grounds
 
   return [
-    `A Run of the Mission ${mission.name} (${mission.id}) asks a Question, and you have the first turn on it. Answer it, or hand it on to a person.`,
+    `A Run of the Mission ${mission.name} (${mission.id}) asks a Question, and you have the first turn on it. ${automaticBecause === undefined ? 'Answer it, or hand it on to a person.' : 'Answer it yourself.'}`,
     '## Mission',
     mission.promise === undefined ? 'Its Promise is not set.' : `Its Promise: ${mission.promise}`,
     '## Question',
@@ -627,10 +640,16 @@ export const answerPrompt = (grounds: PmQuestionGrounds, steer?: string) => {
       steer === undefined
         ? 'Follow the standing orders in your brief.'
         : "Follow the standing orders in your brief, and the person's steer where they allow it.",
-      "Hand it on, with its kind, the answer you recommend and why, when the decision changes the Mission's scope (mission_scope), cannot be undone (irreversible), needs a person's approval (person_approval) or moves a deadline (deadline). Never answer one of those yourself.",
-      "A person's earlier answer approves only the same kind of Question on the same ChangeRequest or target branch; never read it as approval of another merge or decision.",
-      'Otherwise answer it, with one of its options when it has them, and say why in one sentence a person can check against the record.'
-    ].join('\n')
+      automaticBecause === undefined
+        ? "Hand it on, with its kind, the answer you recommend and why, when the decision changes the Mission's scope (mission_scope), cannot be undone (irreversible), needs a person's approval (person_approval) or moves a deadline (deadline). Never answer one of those yourself."
+        : `A person switched automatic delivery on for this work: ${automaticBecause}. So releasing and deploying it, to production too, is yours to decide, and it cannot be handed on.`,
+      automaticBecause === undefined
+        ? "A person's earlier answer approves only the same kind of Question on the same ChangeRequest or target branch; never read it as approval of another merge or decision."
+        : undefined,
+      `${automaticBecause === undefined ? 'Otherwise answer' : 'Answer'} it, with one of its options when it has them, and say why in one sentence a person can check against the record.`
+    ]
+      .filter(line => line !== undefined)
+      .join('\n')
   ].join('\n\n')
 }
 
@@ -731,31 +750,58 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
         ? skipped(refused)
         : pass(`Kitman refused ${what}: ${refused.reason}`)
 
-    const grounds = yield* pmQuestionGrounds(`grounds:${questionId}`, questionId).pipe(
-      Effect.asSome,
-      Effect.catchTag('StepFailed', refused =>
-        Effect.as(refusedWith('its read of the Question')(refused), Option.none())
+    const readGrounds = (step: string) =>
+      pmQuestionGrounds(`${step}:${questionId}`, questionId).pipe(
+        Effect.asSome,
+        Effect.catchTag('StepFailed', refused =>
+          Effect.as(refusedWith('its read of the Question')(refused), Option.none())
+        )
       )
-    )
+
+    const grounds = yield* readGrounds('grounds')
 
     if (Option.isNone(grounds)) return
 
-    const mergeBecause = mergeQuestionName.test(asked.name ?? '') ? mergeReservedBecause(grounds.value) : undefined
-
-    if (mergeBecause !== undefined) {
-      const handOff = mergeHandOff(grounds.value, mergeBecause)
-
-      yield* handOn(`hand_on:${questionId}`, questionId, handOff).pipe(
+    const handOnAs = (handOff: ReturnType<typeof releaseHandOff>) =>
+      handOn(`hand_on:${questionId}`, questionId, handOff).pipe(
         Effect.andThen(journal('handed_on', handOff.reason)),
         Effect.catchTag('StepFailed', refusedWith('its hand-on'))
       )
 
-      return
-    }
+    const mergeBecause = mergeQuestionName.test(asked.name ?? '') ? mergeReservedBecause(grounds.value) : undefined
+
+    if (mergeBecause !== undefined) return yield* handOnAs(mergeHandOff(grounds.value, mergeBecause))
+
+    const release = releaseDecisionOf(grounds.value, asked.name ?? '')
+
+    if (release?.by === 'person') return yield* handOnAs(releaseHandOff(grounds.value, release.because))
+
+    const answerWith = (value: string, reason: string) =>
+      pmAnswer(`decide:${questionId}`, questionId, value, reason).pipe(
+        Effect.andThen(journal('answered', reason)),
+        Effect.catchTag('StepFailed', refusedWith('its answer'))
+      )
+
+    /** Answers a release only if the settings, which may have changed while the agent decided, still leave it to the PM. */
+    const answerRelease = ({ value, reason }: typeof PmAnswer.Type) =>
+      Effect.gen(function* () {
+        const now = yield* readGrounds('settings')
+
+        if (Option.isNone(now)) return
+
+        const still = releaseDecisionOf(now.value, asked.name ?? '')
+
+        if (still?.by !== 'pm')
+          return yield* handOnAs(
+            releaseHandOff(now.value, still?.because ?? 'Kitman could not read the delivery settings')
+          )
+
+        yield* answerWith(value, clipped(`Answered, as ${still.because}: ${reason}`))
+      })
 
     const decided = yield* pm(`answer:${questionId}`, {
-      prompt: answerPrompt(grounds.value, steer),
-      output: PmDecision
+      prompt: answerPrompt(grounds.value, steer, release?.because),
+      output: release === undefined ? PmDecision : PmReleaseDecision
     }).pipe(
       Effect.asSome,
       Effect.catchTags({
@@ -769,12 +815,9 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
     const { decision } = decided.value
 
     if (decision._tag === 'Answer') {
-      yield* pmAnswer(`decide:${questionId}`, questionId, decision.value, decision.reason).pipe(
-        Effect.andThen(journal('answered', decision.reason)),
-        Effect.catchTag('StepFailed', refusedWith('its answer'))
-      )
+      if (release !== undefined) return yield* answerRelease(decision)
 
-      return
+      return yield* answerWith(decision.value, decision.reason)
     }
 
     const { kind, recommendation, reason } = decision
