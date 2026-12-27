@@ -52,6 +52,14 @@ describe('model-routing web helpers', () => {
     expect(policiesEqual(policy, normalizeModelRoutingPolicy({}))).toBe(true)
   })
 
+  test('keeps the accepted providers, and sees a change to them', () => {
+    const accepted = normalizeModelRoutingPolicy({ acceptedProviders: ['opencode/google-ai-plan'] })
+
+    expect(toggleHarnessInPolicy(accepted, 'codex', false).acceptedProviders).toEqual(['opencode/google-ai-plan'])
+    expect(normalizeModelRoutingPolicy(accepted)).toEqual(accepted)
+    expect(policiesEqual(accepted, normalizeModelRoutingPolicy())).toBe(false)
+  })
+
   test('toggles harnesses and models on and off cleanly', () => {
     const initial = normalizeModelRoutingPolicy()
     const disabledHarness = toggleHarnessInPolicy(initial, 'antigravity', false)
@@ -135,7 +143,8 @@ describe('model-routing web helpers', () => {
 
   test('previews a draft’s OpenCode model as unavailable, naming the provider no online Runner is signed in to', () => {
     const policy = normalizeModelRoutingPolicy({
-      overrides: { implementer: [{ harness: 'opencode', model: 'google-ai-plan/gemini-4-neon' }] }
+      overrides: { implementer: [{ harness: 'opencode', model: 'google-ai-plan/gemini-4-neon' }] },
+      acceptedProviders: ['opencode/google-ai-plan']
     })
 
     const implementerOn = (harnessProviders: Readonly<Record<string, readonly string[]>>) =>

@@ -1,4 +1,4 @@
-import type { ModelRoutingChoice, WorkDomain, WorkspaceModelRouting } from '@kitman/core'
+import type { LeftOutChoice, ModelRoutingChoice, WorkDomain, WorkspaceModelRouting } from '@kitman/core'
 import { WorkDomains } from '@kitman/core'
 import { signInWords } from '@kitman/core/run-queue'
 
@@ -75,6 +75,10 @@ const formatChoice = (choice: ModelRoutingChoice): string => {
   return 'default'
 }
 
+const leftOutReasons: Record<LeftOutChoice['reason'], string> = { not_accepted: 'not accepted' }
+
+const formatLeftOut = (choice: LeftOutChoice): string => `${formatChoice(choice)} (${leftOutReasons[choice.reason]})`
+
 export const formatWorkspaceModelRouting = (routing: WorkspaceModelRouting): string => {
   const posture = routing.policy.posture ?? 'best'
   const crossVendor = routing.policy.crossVendorReview === false ? 'off' : 'on'
@@ -99,6 +103,13 @@ export const formatWorkspaceModelRouting = (routing: WorkspaceModelRouting): str
     lines.push(`  - ${runner.name}: ${offered}${suffix}`)
   }
 
+  if (routing.providerAcceptance !== undefined && routing.providerAcceptance.length > 0) {
+    lines.push('Providers that need an admin’s acceptance:')
+
+    for (const { id, label, terms, accepted } of routing.providerAcceptance)
+      lines.push(`  - ${id}: ${accepted ? 'accepted' : 'not accepted'} · ${label}. ${terms}`)
+  }
+
   lines.push('')
 
   const rows = routing.preview.cells.map(cell => ({
@@ -109,7 +120,8 @@ export const formatWorkspaceModelRouting = (routing: WorkspaceModelRouting): str
     availability:
       cell.missingSignIns === undefined || cell.missingSignIns.length === 0
         ? cell.availability
-        : `${cell.availability} (no online Runner is signed in to ${signInWords(cell.missingSignIns)})`
+        : `${cell.availability} (no online Runner is signed in to ${signInWords(cell.missingSignIns)})`,
+    leftOut: cell.leftOut === undefined ? '-' : cell.leftOut.map(formatLeftOut).join(', ')
   }))
 
   if (rows.length === 0) {
@@ -123,25 +135,27 @@ export const formatWorkspaceModelRouting = (routing: WorkspaceModelRouting): str
     domain: 'DOMAIN',
     primary: 'PRIMARY',
     fallbacks: 'FALLBACKS',
-    availability: 'AVAILABILITY'
+    availability: 'AVAILABILITY',
+    leftOut: 'LEFT OUT'
   }
+
+  const anyLeftOut = routing.preview.cells.some(cell => cell.leftOut !== undefined)
 
   const widths = {
     role: Math.max(headers.role.length, ...rows.map(row => row.role.length)),
     domain: Math.max(headers.domain.length, ...rows.map(row => row.domain.length)),
     primary: Math.max(headers.primary.length, ...rows.map(row => row.primary.length)),
-    fallbacks: Math.max(headers.fallbacks.length, ...rows.map(row => row.fallbacks.length))
+    fallbacks: Math.max(headers.fallbacks.length, ...rows.map(row => row.fallbacks.length)),
+    availability: Math.max(headers.availability.length, ...rows.map(row => row.availability.length))
   }
 
   const pad = (value: string, width: number) => value.padEnd(width)
 
-  lines.push(
-    `${pad(headers.role, widths.role)}  ${pad(headers.domain, widths.domain)}  ${pad(headers.primary, widths.primary)}  ${pad(headers.fallbacks, widths.fallbacks)}  ${headers.availability}`
-  )
+  for (const row of [headers, ...rows]) {
+    const availability = anyLeftOut ? `${pad(row.availability, widths.availability)}  ${row.leftOut}` : row.availability
 
-  for (const row of rows) {
     lines.push(
-      `${pad(row.role, widths.role)}  ${pad(row.domain, widths.domain)}  ${pad(row.primary, widths.primary)}  ${pad(row.fallbacks, widths.fallbacks)}  ${row.availability}`
+      `${pad(row.role, widths.role)}  ${pad(row.domain, widths.domain)}  ${pad(row.primary, widths.primary)}  ${pad(row.fallbacks, widths.fallbacks)}  ${availability}`
     )
   }
 
