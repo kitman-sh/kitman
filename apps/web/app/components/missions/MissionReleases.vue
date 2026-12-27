@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { missionCopy } from '~~/shared/types/mission-copy'
-import { injectRegistry, useAtomSet } from '@effect/atom-vue'
+import { useAtomSet } from '@effect/atom-vue'
 import {
   changeRequestReference,
   deliveryStateWords,
@@ -26,8 +26,6 @@ const props = defineProps<{
   project: Pick<ProjectDetail, 'milestones' | 'repositories'>
 }>()
 
-const registry = injectRegistry()
-
 const release = useAtomSet(() => releaseMissionAtom, { mode: 'promiseExit' })
 
 const toast = useToast()
@@ -41,7 +39,7 @@ useRunScopeLive({
   workspaceId: computed(() => props.workspaceId),
   teamId: computed(() => undefined),
   changed: event => isMissionReleaseRunChange(event, shownRunIds.value),
-  refresh: () => registry.refresh(missionAtom(props.workspaceId)(props.projectId))
+  refresh: useReadInTurn(() => missionAtom(props.workspaceId)(props.projectId))
 })
 
 const projectScope = 'project'
