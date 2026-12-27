@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from '@effect/vitest'
-import type { ProjectPlatform, ResourceClass, ResourcePool, RunnerCapabilities } from '@kitman/core'
+import type { HarnessProviders, ProjectPlatform, ResourceClass, ResourcePool, RunnerCapabilities } from '@kitman/core'
 import { createId, journalSuccess, queueWords, type RunDisplayState } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { mergeTurnResource } from '@kitman/core/resource-claim'
@@ -448,6 +448,7 @@ const runner = (
   space: Workspace,
   overrides: {
     readonly harnesses?: readonly string[]
+    readonly harnessProviders?: HarnessProviders
     readonly measures?: boolean
     readonly teamIds?: readonly string[]
     readonly projectPlatforms?: readonly ProjectPlatform[]
@@ -476,7 +477,8 @@ const runner = (
     harnesses: overrides.harnesses ?? ['pi'],
     sandboxBackends: ['host'],
     ...(overrides.projectPlatforms === undefined ? undefined : { projectPlatforms: overrides.projectPlatforms }),
-    ...(overrides.harnessesInSrt === undefined ? undefined : { harnessesInSrt: overrides.harnessesInSrt })
+    ...(overrides.harnessesInSrt === undefined ? undefined : { harnessesInSrt: overrides.harnessesInSrt }),
+    ...(overrides.harnessProviders === undefined ? undefined : { harnessProviders: overrides.harnessProviders })
   }
 
   const measures = overrides.measures ?? true
@@ -999,6 +1001,7 @@ const secondRunner = (
     readonly deploySecrets?: boolean
     readonly harnesses?: readonly string[]
     readonly projectPlatforms?: readonly ProjectPlatform[]
+    readonly harnessProviders?: HarnessProviders
   }
 ) =>
   Effect.gen(function* () {
@@ -4249,6 +4252,93 @@ contract('Claiming the oldest Run first', () => {
       expect((yield* run(queuedOf(runId)))[0]).not.toHaveProperty('unrunnable')
     })
   )
+
+  describe('of an OpenCode model', () => {
+    const google = { harness: 'opencode', model: 'google-ai-plan/gemini-4-neon' }
+    const go = { harness: 'opencode', model: 'opencode-go/deepseek-v4.1-flash' }
+
+    const reports = (space: Workspace, capabilities: Pick<RunnerCapabilities, 'harnesses' | 'harnessProviders'>) =>
+      Effect.flatMap(KitmanDb, db =>
+        db
+          .update(runners)
+          .set({
+            capabilitiesJson: sql`${runners.capabilitiesJson} || ${encodeJsonStringSync(capabilities)}::jsonb`
+          })
+          .where(eq(runners.id, `${space.id}-runner`))
+      )
+
+    const withGoogle = { harnesses: ['opencode'], harnessProviders: { opencode: ['google-ai-plan'] } }
+    const withGo = { harnesses: ['opencode'], harnessProviders: { opencode: ['opencode-go'] } }
+
+    const queuedStep = (space: Workspace, ...choices: NonNullable<ProgramStepLaunch['choices']>) =>
+      Effect.gen(function* () {
+        const runId = yield* openRun(space, hoursAgo(1))
+        const stepAttemptId = yield* agentStep(space, runId, { harness: 'opencode', choices })
+
+        return { runId, stepAttemptId }
+      })
+
+    it.live('gives a Step to the Runner signed in to its best choice’s provider, and not to the other', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        yield* run(reports(space, withGoogle))
+        yield* run(secondRunner(space, withGo))
+        const best = yield* run(queuedStep(space, google, go))
+
+        expect(yield* run(runner(space, { ...withGo, second: true }).claim())).toBeUndefined()
+        expect(yield* run(runner(space, withGoogle).claim())).toMatchObject({ id: best.stepAttemptId })
+
+        const only = yield* run(queuedStep(space, go))
+
+        expect(yield* run(runner(space, withGoogle).claim())).toBeUndefined()
+        expect(yield* run(runner(space, { ...withGo, second: true }).claim())).toMatchObject({ id: only.stepAttemptId })
+      })
+    )
+
+    it.live('gives the second choice at once when no online Runner is signed in to the first’s provider', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        yield* run(reports(space, { harnesses: ['opencode'] }))
+        yield* run(secondRunner(space, withGo))
+        const { stepAttemptId } = yield* run(queuedStep(space, google, go))
+
+        expect(yield* run(runner(space, { harnesses: ['opencode'] }).claim())).toBeUndefined()
+        expect(yield* run(runner(space, { ...withGo, second: true }).claim())).toMatchObject({ id: stepAttemptId })
+      })
+    )
+
+    it.live('leaves a Runner that reports no providers its other Harnesses, and Pi’s models with a slash', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const silent = { harnesses: ['opencode', 'pi'] }
+        yield* run(reports(space, silent))
+        yield* run(queuedStep(space, google))
+
+        const { stepAttemptId } = yield* run(
+          queuedStep(space, google, { harness: 'pi', model: 'openai-codex/gpt-6.3-astra' })
+        )
+
+        expect(yield* run(runner(space, silent).claim())).toMatchObject({ id: stepAttemptId })
+        expect(yield* run(runner(space, silent).claim())).toBeUndefined()
+      })
+    )
+
+    it.live('names the provider a waiting Step needs while no online Runner is signed in to it', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        yield* run(reports(space, withGo))
+        const { runId } = yield* run(queuedStep(space, google))
+
+        expect(yield* run(queuedOf(runId))).toMatchObject([
+          { unrunnable: 'Runner "One-slot runner" is not signed in to google-ai-plan on opencode' }
+        ])
+
+        yield* run(secondRunner(space, withGoogle))
+
+        expect((yield* run(queuedOf(runId)))[0]).not.toHaveProperty('unrunnable')
+      })
+    )
+  })
 
   it.live('keeps an applyChange Step for a Runner that applies changes, and says so where none is online', () =>
     Effect.gen(function* () {

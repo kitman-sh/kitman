@@ -212,7 +212,7 @@ export const launchableAt = (
     const launches = choices.map(choice => {
       const offering = claimantsOf(counted, run, {
         kind: 'agent_step',
-        harnesses: [choice.harness ?? null],
+        choices: [choice],
         sandbox: step.launch.sandbox ?? null,
         projectPlatform,
         capabilities: agentStepCapabilities({

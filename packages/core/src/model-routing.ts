@@ -1,9 +1,13 @@
 import * as Schema from 'effect/Schema'
 import { AgentEfforts, agentChoices, type AgentChoice, type AgentEffort, type AgentFields } from './loop-layers'
 import {
+  choiceLack,
   choicesThatCanRun,
+  harnessesThatCanRun,
   harnessMeets,
   JudgementNeeds,
+  ProviderSignIn,
+  type HarnessSupply,
   type RunnerHarnessHold,
   type StepNeeds
 } from './runner-eligibility'
@@ -1209,6 +1213,8 @@ export const RoutingPreviewCell = Schema.Struct({
   availability: RoutingAvailabilityStatus,
   activeChoice: Schema.optionalKey(ModelRoutingChoice),
   activeChoiceIndex: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  /** The provider sign-ins its choices need and no online Runner has, though a later choice may be available. */
+  missingSignIns: Schema.optionalKey(Schema.Array(ProviderSignIn)),
   leftOut: Schema.optionalKey(Schema.Array(LeftOutChoice))
 })
 
@@ -1225,7 +1231,8 @@ export type RoutingPreviewMatrix = (typeof RoutingPreviewMatrix)['Type']
 
 export interface BuildRoutingPreviewInput {
   readonly policy?: WorkspaceModelRoutingPolicy | undefined
-  readonly fleetHarnesses?: readonly string[] | undefined
+  /** What each online Runner offers; left out when the fleet is unknown. */
+  readonly fleetRunners?: readonly HarnessSupply[] | undefined
   readonly fleetHolds?: readonly RunnerHarnessHold[] | undefined
   readonly domain?: WorkDomain | undefined
   readonly roles?: readonly RoutingRole[] | undefined
@@ -1238,25 +1245,38 @@ interface PreviewAvailability {
   readonly activeChoiceIndex?: number | undefined
 }
 
+const fleetOffers = (fleetRunners: readonly HarnessSupply[], choice: AgentChoice) =>
+  fleetRunners.some(runner =>
+    choice.harness === undefined ? runner.harnesses.length > 0 : choiceLack(runner, choice) === undefined
+  )
+
+const signInsMissing = (choices: readonly AgentChoice[], fleetRunners: readonly HarnessSupply[]) => {
+  const missing = choices.flatMap(choice => {
+    if (fleetOffers(fleetRunners, choice)) return []
+
+    // A Runner with no Harness lacks the sign-in too, which names it for a fleet without the Harness.
+    return [...fleetRunners, { harnesses: [] }].flatMap(runner => {
+      const lack = choiceLack(runner, choice)
+
+      return lack !== undefined && 'signIn' in lack && lack.signIn !== undefined ? [lack.signIn] : []
+    })
+  })
+
+  return [...new Map(missing.map(signIn => [`${signIn.harness}/${signIn.provider}`, signIn])).values()]
+}
+
 const evaluatePreviewAvailability = (
   choices: readonly AgentChoice[],
-  fleetHarnesses: readonly string[] | undefined,
+  fleetRunners: readonly HarnessSupply[] | undefined,
   fleetHolds: readonly RunnerHarnessHold[] | undefined
 ): PreviewAvailability => {
-  const harnesses = fleetHarnesses === undefined ? undefined : new Set(fleetHarnesses)
   const holds = fleetHolds ?? []
   let anyHeld = false
 
   for (const [index, choice] of choices.entries()) {
     const harness = choice.harness
 
-    if (harnesses !== undefined) {
-      if (harness === undefined) {
-        if (harnesses.size === 0) continue
-      } else if (!harnesses.has(harness)) {
-        continue
-      }
-    }
+    if (fleetRunners !== undefined && !fleetOffers(fleetRunners, choice)) continue
 
     const isHeld =
       harness !== undefined &&
@@ -1284,7 +1304,7 @@ export const buildRoutingPreview = (input: BuildRoutingPreviewInput = {}): Routi
     const effort = input.effortByRole?.[role]
 
     const needs: StepNeeds = role === 'judge' ? JudgementNeeds : {}
-    const fleetHarnesses = input.fleetHarnesses?.filter(harness => harnessMeets(harness, needs))
+    const fleetRunners = input.fleetRunners?.map(runner => harnessesThatCanRun(runner, needs))
 
     for (const domain of domains) {
       const routed = routeModelChoices({
@@ -1298,7 +1318,8 @@ export const buildRoutingPreview = (input: BuildRoutingPreviewInput = {}): Routi
 
       const choices = choicesThatCanRun(routed.choices, needs)
 
-      const status = evaluatePreviewAvailability(choices, fleetHarnesses, input.fleetHolds)
+      const status = evaluatePreviewAvailability(choices, fleetRunners, input.fleetHolds)
+      const missingSignIns = fleetRunners === undefined ? [] : signInsMissing(choices, fleetRunners)
 
       cells.push({
         role,
@@ -1310,6 +1331,7 @@ export const buildRoutingPreview = (input: BuildRoutingPreviewInput = {}): Routi
         availability: status.availability,
         ...(status.activeChoice === undefined ? undefined : { activeChoice: status.activeChoice }),
         ...(status.activeChoiceIndex === undefined ? undefined : { activeChoiceIndex: status.activeChoiceIndex }),
+        ...(missingSignIns.length === 0 ? undefined : { missingSignIns }),
         ...(routed.leftOut.length === 0 ? undefined : { leftOut: routed.leftOut })
       })
     }

@@ -1,5 +1,6 @@
 import type { LeftOutChoice, ModelRoutingChoice, WorkDomain, WorkspaceModelRouting } from '@kitman/core'
 import { WorkDomains } from '@kitman/core'
+import { signInWords } from '@kitman/core/run-queue'
 
 export type RoutingCommandOptions = {
   readonly domain?: WorkDomain
@@ -116,7 +117,10 @@ export const formatWorkspaceModelRouting = (routing: WorkspaceModelRouting): str
     domain: cell.domain,
     primary: cell.choices.length === 0 ? 'none' : formatChoice(cell.primary),
     fallbacks: cell.choices.length > 1 ? cell.choices.slice(1).map(formatChoice).join(' -> ') : '-',
-    availability: cell.availability,
+    availability:
+      cell.missingSignIns === undefined || cell.missingSignIns.length === 0
+        ? cell.availability
+        : `${cell.availability} (no online Runner is signed in to ${signInWords(cell.missingSignIns)})`,
     leftOut: cell.leftOut === undefined ? '-' : cell.leftOut.map(formatLeftOut).join(', ')
   }))
 
