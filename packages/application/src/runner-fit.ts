@@ -1,5 +1,8 @@
 import {
+  type AgentChoice,
+  type ChoiceLack,
   type RunnerUpdateDrainReport,
+  choiceLack,
   claimCapabilities,
   harnessesThatCanRun,
   projectNeeds,
@@ -318,10 +321,10 @@ export type WorkNeed = {
   /** An `open` Loop's orchestration, which a shared Runner runs only in docker. */
   (
     | { readonly kind: 'orchestration'; readonly openNetwork: boolean }
-    /** The Harnesses the Step may launch on, null for its Runner's default, and the sandbox it requires. */
+    /** The choices the Step may launch on, and the sandbox it requires. */
     | {
         readonly kind: 'agent_step'
-        readonly harnesses: readonly (string | null)[]
+        readonly choices: readonly Pick<AgentChoice, 'harness' | 'model'>[]
         readonly sandbox: string | null
       }
     /**
@@ -430,6 +433,25 @@ const isOffered = (runner: OnlineRunner, work: WorkFor, need: WorkNeed) => {
   )
 }
 
+const choicesLack = (lacks: readonly ChoiceLack[]): RunnerLack => {
+  const signIns = new Map(
+    lacks.flatMap(lack =>
+      (lack.kind === 'harness' || lack.kind === 'provider') && lack.signIn !== undefined
+        ? [[`${lack.signIn.harness}/${lack.signIn.provider}`, lack.signIn] as const]
+        : []
+    )
+  )
+
+  const models = new Set(lacks.flatMap(lack => (lack.kind === 'model' ? [lack.model] : [])))
+
+  return {
+    kind: 'harness',
+    harnesses: [...new Set(lacks.flatMap(lack => (lack.kind === 'harness' ? [lack.harness] : [])))],
+    ...(signIns.size === 0 ? undefined : { signIns: [...signIns.values()] }),
+    ...(models.size === 0 ? undefined : { models: [...models] })
+  }
+}
+
 /** Why the Runner cannot run work that needs `need`, as the claim's offer would leave it out; undefined when it can. */
 const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined => {
   const { capabilities } = runner
@@ -452,17 +474,11 @@ const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined =>
       if (missing !== undefined) return { kind: 'capability', capability: missing }
 
       const needs = projectNeeds(projectPlatform)
-      const { harnesses, defaultHarness } = harnessesThatCanRun(capabilities, needs)
+      const supply = harnessesThatCanRun(capabilities, needs)
 
-      const launchable = need.harnesses.some(harness =>
-        harness === null ? defaultHarness !== undefined : harnesses.includes(harness)
-      )
+      const lacks = need.choices.map(choice => choiceLack(supply, choice))
 
-      if (!launchable)
-        return {
-          kind: 'harness',
-          harnesses: [...new Set(need.harnesses.flatMap(harness => (harness === null ? [] : [harness])))]
-        }
+      if (!lacks.includes(undefined)) return choicesLack(lacks.filter(lack => lack !== undefined))
 
       return need.sandbox === null || needs.srt === true || capabilities.sandboxBackends.includes(need.sandbox)
         ? undefined

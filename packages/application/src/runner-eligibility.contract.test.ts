@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
-import { createId, type AgentChoice, type StepNeeds } from '@kitman/core'
+import { choiceLack, createId, type AgentChoice, type HarnessProviders, type StepNeeds } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { toDate, wallClockMillis } from '@kitman/core/time'
@@ -26,7 +26,7 @@ import * as Redacted from 'effect/Redacted'
 import { KitmanDb, KitmanDbLive } from './db'
 import { deployedLoop } from './deployed-loop.test-support'
 import { ProgramRunStore, ProgramRunStoreLive } from './program-run.store'
-import { agentWorkClaimable, repoBindingUnreachable } from './runner-eligibility'
+import { agentWorkClaimable, launchesModel, repoBindingUnreachable } from './runner-eligibility'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
@@ -367,5 +367,110 @@ contract('Runners that could claim a Run’s agent work', () => {
       expect(yield* claimableFor(toolless, {})).toBe(true)
       expect(yield* claimableFor(toolless, { harness: 'antigravity' }, { harness: 'claude' })).toBe(true)
     }).pipe(Effect.ensuring(offer(['pi'])))
+  )
+
+  const signIn = (harnessProviders: HarnessProviders | undefined) =>
+    Effect.promise(() =>
+      runtime.runPromise(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .update(runners)
+            .set({
+              capabilitiesJson:
+                harnessProviders === undefined
+                  ? sql`${runners.capabilitiesJson} - 'harnessProviders'`
+                  : sql`jsonb_set(${runners.capabilitiesJson}, '{harnessProviders}', ${encodeJsonStringSync(harnessProviders)}::jsonb)`
+            })
+            .where(eq(runners.id, runnerId))
+        )
+      )
+    )
+
+  const google = { harness: 'opencode', model: 'google-ai-plan/gemini-4-neon' }
+  const go = { harness: 'opencode', model: 'opencode-go/deepseek-v4.1-flash' }
+  const pi = { harness: 'pi', model: 'openai-codex/gpt-6.3-astra' }
+
+  it.effect('counts for an OpenCode model only a Runner signed in to its provider', () =>
+    Effect.gen(function* () {
+      yield* offer(['opencode', 'pi'])
+
+      yield* signIn({ opencode: ['google-ai-plan'] })
+      expect(yield* claimable(google)).toBe(true)
+      expect(yield* claimable(go)).toBe(false)
+      expect(yield* claimable(go, google)).toBe(true)
+
+      yield* signIn(undefined)
+      expect(yield* claimable(google, go)).toBe(false)
+      expect(yield* claimable({ harness: 'opencode' })).toBe(true)
+      expect(yield* claimable(google, pi)).toBe(true)
+    }).pipe(Effect.ensuring(Effect.all([signIn(undefined), offer(['pi'])])))
+  )
+
+  it.effect('reads which models a Runner’s sign-ins launch in SQL as choiceLack does', () =>
+    Effect.gen(function* () {
+      const reports: readonly (HarnessProviders | undefined)[] = [
+        undefined,
+        {},
+        { opencode: [] },
+        { opencode: ['google-ai-plan'] },
+        { opencode: ['opencode-go', 'openrouter'] },
+        { pi: ['openai-codex'] },
+        { pi: ['deepseek'], opencode: ['google-ai-plan'] }
+      ]
+
+      const models = [
+        undefined,
+        google.model,
+        go.model,
+        pi.model,
+        'openrouter/google/gemini',
+        'google/gemini',
+        'google-ai-plan',
+        '/gemini',
+        'google-ai-plan/'
+      ]
+
+      const judged = reports.flatMap(harnessProviders =>
+        ['opencode', 'pi'].flatMap(harness => models.map(model => ({ harnessProviders, harness, model })))
+      )
+
+      const inSql = yield* Effect.promise(() =>
+        runtime.runPromise(
+          Effect.flatMap(KitmanDb, db =>
+            Effect.forEach(judged, ({ harnessProviders, harness, model }) =>
+              Effect.map(
+                db
+                  .select({
+                    launches: launchesModel({
+                      providers:
+                        harnessProviders === undefined
+                          ? sql`NULL::jsonb`
+                          : sql`${encodeJsonStringSync(harnessProviders)}::jsonb`,
+                      harness: sql`${harness}::text`,
+                      model: sql`${model ?? ''}::text`
+                    })
+                  })
+                  .from(runners)
+                  .where(eq(runners.id, runnerId)),
+                rows => rows[0]?.launches
+              )
+            )
+          )
+        )
+      )
+
+      expect(judged.map((each, index) => ({ ...each, launches: inSql[index] }))).toEqual(
+        judged.map(({ harnessProviders, harness, model }) => ({
+          harnessProviders,
+          harness,
+          model,
+          launches:
+            choiceLack(
+              { harnesses: ['opencode', 'pi'], harnessProviders },
+              model === undefined ? { harness } : { harness, model }
+            ) === undefined
+        }))
+      )
+    })
   )
 })

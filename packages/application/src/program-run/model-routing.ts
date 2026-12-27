@@ -432,7 +432,7 @@ export const canClaimAttemptAtFleetBest = (input: {
 
   const eligibleFleet = claimantsOf(input.onlineRunners, input.work, {
     kind: 'agent_step',
-    harnesses: choices.map(choice => choice.harness ?? null),
+    choices,
     sandbox: input.launch.sandbox ?? null,
     projectPlatform: input.projectPlatform,
     capabilities: agentStepCapabilities({
