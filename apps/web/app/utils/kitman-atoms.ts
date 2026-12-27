@@ -1,4 +1,4 @@
-import { AsyncResult, Atom } from '@effect/atom-vue'
+import { AsyncResult, Atom, AtomRegistry } from '@effect/atom-vue'
 import { KitmanClientError, KitmanEffectClient, type KitmanFetch } from '@kitman-sh/sdk/effect'
 import * as Cause from 'effect/Cause'
 import * as Context from 'effect/Context'
@@ -59,6 +59,39 @@ export const kitmanRuntimeLayer = (api: Layer.Layer<KitmanApi>) => Layer.provide
 
 /** Makes the reads tagged with any of `keys` fetch again; the live bridge calls it. */
 export const invalidateKeysAtom = kitmanRuntime.fn((keys: readonly string[]) => Reactivity.invalidate(keys))
+
+/**
+ * Reads `atom` again for a change. A read under way may have begun before the change, so one more follows it, however
+ * many changes come meanwhile: a page whose reads started over for each would show none while changes keep coming.
+ */
+export const readInTurn = async <A, E>(
+  registry: AtomRegistry.AtomRegistry,
+  atom: Atom.Atom<AsyncResult.AsyncResult<A, E>>
+) => {
+  if (registry.get(atom).waiting)
+    await Effect.runPromiseExit(AtomRegistry.getResult(registry, atom, { suspendOnWaiting: true }))
+
+  // Another change that waited may have begun the read already.
+  if (!registry.get(atom).waiting) registry.refresh(atom)
+}
+
+const reactivityAtom = kitmanRuntime.atom(Effect.service(Reactivity.Reactivity))
+
+/** Tags a read with `keys`: it is read again, in turn, when one of them is invalidated. */
+export const taggedWith =
+  (keys: readonly string[]) =>
+  <A, E>(atom: Atom.Atom<AsyncResult.AsyncResult<A, E>>) =>
+    Atom.transform(
+      atom,
+      get => {
+        const reactivity = AsyncResult.getOrThrow(get(reactivityAtom))
+        get.addFinalizer(reactivity.registerUnsafe(keys, () => void readInTurn(get.registry, atom)))
+        get.subscribe(atom, value => get.setSelf(value))
+
+        return get.once(atom)
+      },
+      { initialValueTarget: atom }
+    )
 
 /** What a failed read or write says to a person. */
 export const failureMessage = <E>(cause: Cause.Cause<E>) => {

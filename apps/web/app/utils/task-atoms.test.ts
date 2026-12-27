@@ -364,22 +364,21 @@ describe('Task atoms', () => {
       })
 
       const read = myTasksAtom('ws-1')('user-1')('assigned')
-      const settled = AtomRegistry.getResult(registry, read, { suspendOnWaiting: true })
 
       registry.mount(read)
-      yield* settled
+      yield* AtomRegistry.getResult(registry, read, { suspendOnWaiting: true })
+      requests.length = 0
 
-      for (const keys of [['user:user-1:tasks'], ['user:someone-else:tasks'], ['workspace:ws-1']]) {
-        registry.set(invalidateKeysAtom, keys)
-        yield* AtomRegistry.getResult(registry, invalidateKeysAtom, { suspendOnWaiting: true })
-        yield* settled
+      for (const [key, reads] of [
+        ['user:user-1:tasks', ['/v1/workspaces/ws-1/my-tasks/assigned']],
+        ['user:someone-else:tasks', []],
+        ['workspace:ws-1', ['/v1/workspaces/ws-1/my-tasks/assigned']]
+      ] as const) {
+        registry.set(invalidateKeysAtom, [key])
+        // The answer comes at once, and one asked for before it came would wait for it.
+        yield* Effect.promise(() => new Promise(resolve => setTimeout(resolve, 20)))
+        expect(requests.splice(0)).toEqual(reads)
       }
-
-      expect(requests).toEqual([
-        '/v1/workspaces/ws-1/my-tasks/assigned',
-        '/v1/workspaces/ws-1/my-tasks/assigned',
-        '/v1/workspaces/ws-1/my-tasks/assigned'
-      ])
     })
   )
 

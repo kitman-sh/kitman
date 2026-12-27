@@ -5,9 +5,20 @@ import { isRunLiveChange, isRunnerEligibilityChange, runLiveScope } from '~/util
 
 type RunLiveEvent = Parameters<typeof isRunLiveChange>[0]
 
+/** What `readInTurn` does for an atom, for the queries on the page that match `filters`. */
+export function useRefetchInTurn() {
+  const client = useQueryClient()
+
+  return async (filters: { readonly queryKey: readonly unknown[]; readonly exact?: boolean }) => {
+    await client.refetchQueries({ ...filters, fetchStatus: 'fetching' }, { cancelRefetch: false })
+    await client.invalidateQueries(filters, { cancelRefetch: false })
+  }
+}
+
 /**
- * A subscription starts at the head, so `attached` reads what changed before it. When the subscription missed something,
- * the same is read again, or `refresh` is called without an event.
+ * Calls `refresh` for every event, also while the page still reads for the one before, so it reads in turn: with
+ * `readInTurn` or `useRefetchInTurn`. A subscription starts at the head, so `attached` reads what changed before it. When
+ * the subscription missed something, the same is read again, or `refresh` is called without an event.
  */
 export function useScopeLive(input: {
   readonly workspaceId: Ref<string>

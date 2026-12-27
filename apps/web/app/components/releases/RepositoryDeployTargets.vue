@@ -11,7 +11,7 @@ import {
   runningWords,
   waitingSummary
 } from '~/utils/deploy-targets'
-import { readValue, readView } from '~/utils/kitman-atoms'
+import { readInTurn, readValue, readView } from '~/utils/kitman-atoms'
 import { contentsSummary } from '~/utils/releases'
 import { taskLoopsAtom } from '~/utils/task-atoms'
 import DeployFileLink from './DeployFileLink.vue'
@@ -37,7 +37,7 @@ const deployOffered = computed(
   () => readValue(readView(loops.value))?.items.some(loop => loop.id === deployLoop) ?? false
 )
 
-const reload = () => registry.refresh(viewAtom())
+const reload = () => void readInTurn(registry, viewAtom())
 
 const actorName = useActorName(() => props.workspaceId)
 

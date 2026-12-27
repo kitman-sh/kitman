@@ -17,7 +17,7 @@ import {
 import type { ProjectDetail } from '@kitman-sh/sdk/effect'
 import * as Exit from 'effect/Exit'
 import { formatKitmanDate } from '~~/shared/types/date-format'
-import { failureMessage } from '~/utils/kitman-atoms'
+import { failureMessage, readInTurn } from '~/utils/kitman-atoms'
 import { isMissionReleaseRunChange, missionAtom, releaseMissionAtom } from '~/utils/missions'
 
 const props = defineProps<{
@@ -41,7 +41,7 @@ useRunScopeLive({
   workspaceId: computed(() => props.workspaceId),
   teamId: computed(() => undefined),
   changed: event => isMissionReleaseRunChange(event, shownRunIds.value),
-  refresh: () => registry.refresh(missionAtom(props.workspaceId)(props.projectId))
+  refresh: () => void readInTurn(registry, missionAtom(props.workspaceId)(props.projectId))
 })
 
 const projectScope = 'project'

@@ -2,7 +2,7 @@
 import { injectRegistry, useAtomValue } from '@effect/atom-vue'
 import type { ProgramLoopList } from '@kitman/core'
 import { browserFetchJson } from '~/utils/browser-request'
-import { readValue, readView } from '~/utils/kitman-atoms'
+import { readInTurn, readValue, readView } from '~/utils/kitman-atoms'
 import { latestLoopRunsAtom } from '~/utils/loop-page'
 import { programCatalogPath } from '~/utils/program-catalog'
 import { linkKeepingRouteTeam } from '~/utils/route-team'
@@ -54,7 +54,7 @@ useRunScopeLive({
   workspaceId,
   teamId: computed(() => undefined),
   changed: isRunListChange,
-  refresh: () => registry.refresh(latestRunsAtom())
+  refresh: () => void readInTurn(registry, latestRunsAtom())
 })
 
 useSeoMeta({ title: 'Loops' })

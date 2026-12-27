@@ -17,7 +17,7 @@ import type * as Exit from 'effect/Exit'
 import * as Reactivity from 'effect/reactivity/Reactivity'
 import { missionsKey } from './missions'
 import { innerFamily } from './inner-family'
-import { kitmanRuntime, withApi } from './kitman-atoms'
+import { kitmanRuntime, taggedWith, withApi } from './kitman-atoms'
 import { labelsChange } from './labels'
 import { scopeKey } from './live-invalidation'
 import { applyBoardMove, withLaterCards, type BoardChange, type BoardMove } from './task-board'
@@ -107,7 +107,7 @@ export const teamTasksAtom = Atom.family((workspaceId: string) =>
               )
             )
           )
-          .pipe(Atom.withReactivity([taskKeys.teamTasks(teamId), taskKeys.workspace(workspaceId)]))
+          .pipe(taggedWith([taskKeys.teamTasks(teamId), taskKeys.workspace(workspaceId)]))
       )
     )
   )
@@ -157,7 +157,7 @@ export const teamBoardAtom = Atom.family((workspaceId: string) =>
               return withLaterCards(board, new Map(later))
             })
           )
-          .pipe(Atom.withReactivity([taskKeys.teamTasks(teamId), taskKeys.workspace(workspaceId)]))
+          .pipe(taggedWith([taskKeys.teamTasks(teamId), taskKeys.workspace(workspaceId)]))
       )
     )
   )
@@ -180,7 +180,7 @@ export const taskAtom = Atom.family((workspaceId: string) =>
             return task
           })
         )
-        .pipe(Atom.withReactivity([taskKeys.task(ref), taskKeys.workspace(workspaceId)]))
+        .pipe(taggedWith([taskKeys.task(ref), taskKeys.workspace(workspaceId)]))
     )
   )
 )
@@ -196,7 +196,7 @@ export const taskTimelineAtom = Atom.family((workspaceId: string) =>
           })
         )
       )
-      .pipe(Atom.withReactivity([taskKeys.timeline(taskId), taskKeys.task(taskId), taskKeys.workspace(workspaceId)]))
+      .pipe(taggedWith([taskKeys.timeline(taskId), taskKeys.task(taskId), taskKeys.workspace(workspaceId)]))
   )
 )
 
@@ -231,7 +231,7 @@ export const myTasksAtom = Atom.family((workspaceId: string) =>
             )
           )
           .pipe(
-            Atom.withReactivity([
+            taggedWith([
               relation === 'subscribed' ? taskKeys.anyTask(workspaceId) : taskKeys.mine(userId),
               taskKeys.workspace(workspaceId)
             ])
@@ -482,7 +482,7 @@ export const taskRunsAtom = Atom.family((workspaceId: string) =>
   innerFamily((taskId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.listTaskRuns(workspaceId, taskId)))
-      .pipe(Atom.withReactivity([taskKeys.runs(taskId), taskKeys.workspace(workspaceId)]))
+      .pipe(taggedWith([taskKeys.runs(taskId), taskKeys.workspace(workspaceId)]))
   )
 )
 
@@ -504,7 +504,7 @@ export const runTitlesAtom = Atom.family((runIds: string) => {
         )
       ).pipe(Effect.map(read => new Map(read.flat())))
     )
-    .pipe(Atom.withReactivity(ids.map(runId => `run:${runId}`)))
+    .pipe(taggedWith(ids.map(runId => `run:${runId}`)))
 })
 
 /** The latest Run of each listed Task, by the Tasks' ids joined with commas; no Tasks need no request. */
@@ -516,7 +516,7 @@ export const latestTaskRunsAtom = Atom.family((workspaceId: string) =>
           ? Effect.succeed({ items: [] })
           : withApi(api => api.listLatestTaskRuns(workspaceId, taskIds.split(',')))
       )
-      .pipe(Atom.withReactivity([taskKeys.latestRuns(workspaceId), taskKeys.workspace(workspaceId)]))
+      .pipe(taggedWith([taskKeys.latestRuns(workspaceId), taskKeys.workspace(workspaceId)]))
   )
 )
 

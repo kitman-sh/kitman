@@ -5,7 +5,7 @@ import { keyIsTaken } from '~/composables/use-task-list-keys'
 import { useRunScopeLive } from '~/composables/use-run-live-refresh'
 import { reviewQueueAtom } from '~/utils/inbox-atoms'
 import { focusAfterLeaving } from '~/utils/inbox-view'
-import { readValue, readView } from '~/utils/kitman-atoms'
+import { readInTurn, readValue, readView } from '~/utils/kitman-atoms'
 import { isReviewQueueChange, queueOrder, reviewActions, reviewCommandFor } from '~/utils/review-queue'
 import { focusAfter } from '~/utils/task-list-keys'
 import ReviewQueuePane from './ReviewQueuePane.vue'
@@ -27,7 +27,7 @@ const view = computed(() => readView(queue.value))
 
 const registry = injectRegistry()
 
-const refresh = () => registry.refresh(reviewQueueAtom(props.workspaceId)(props.userId))
+const refresh = () => void readInTurn(registry, reviewQueueAtom(props.workspaceId)(props.userId))
 
 useRunScopeLive({
   workspaceId: toRef(() => props.workspaceId),

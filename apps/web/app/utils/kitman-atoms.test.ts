@@ -1,14 +1,19 @@
 import { AtomRegistry } from '@effect/atom-vue'
 import { KitmanClientError } from '@kitman-sh/sdk/effect'
 import * as Cause from 'effect/Cause'
+import * as Effect from 'effect/Effect'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import {
   failureMessage,
+  invalidateKeysAtom,
   kitmanRuntime,
   kitmanRuntimeLayer,
   kitmanServerApiLayer,
   queryReadView,
+  readInTurn,
+  readValue,
   readView,
+  taggedWith,
   withApi
 } from './kitman-atoms'
 
@@ -63,6 +68,60 @@ describe('queryReadView', () => {
       value: [],
       refreshing: true
     })
+  })
+})
+
+describe('a read that is asked for again', () => {
+  /** A read that brings the changes there were when it began, once the test lets it finish. */
+  const read = () => {
+    const began: { readonly finish: () => void; readonly signal: AbortSignal }[] = []
+    let changes = 0
+
+    const atom = kitmanRuntime
+      .atom(
+        Effect.promise(signal => {
+          const { promise, resolve } = Promise.withResolvers<number>()
+          const seen = changes
+          began.push({ finish: () => resolve(seen), signal })
+
+          return promise
+        })
+      )
+      .pipe(taggedWith(['runs']))
+
+    const registry = AtomRegistry.make()
+    registry.mount(atom)
+
+    return {
+      atom,
+      registry,
+      began,
+      change: () => void (changes += 1),
+      shown: () => readValue(readView(registry.get(atom)))
+    }
+  }
+
+  test.each<[string, (page: ReturnType<typeof read>) => void]>([
+    ['by its keys', ({ registry }) => registry.set(invalidateKeysAtom, ['runs'])],
+    ['by its page', ({ registry, atom }) => void readInTurn(registry, atom)]
+  ])('%s shows every answer, and begins once more however many changes came meanwhile', async (_, ask) => {
+    const page = read()
+
+    for (const [index, shown] of [0, 3, 6].entries()) {
+      for (let change = 0; change < 3; change += 1) {
+        page.change()
+        ask(page)
+      }
+
+      page.began[index]?.finish()
+      await vi.waitFor(() => expect(page.began).toHaveLength(index + 2))
+      expect(page.shown()).toBe(shown)
+    }
+
+    page.began[3]?.finish()
+    await vi.waitFor(() => expect(page.shown()).toBe(9))
+
+    expect(page.began.map(({ signal }) => signal.aborted)).toEqual([false, false, false, false])
   })
 })
 

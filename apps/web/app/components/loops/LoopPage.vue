@@ -5,7 +5,7 @@ import * as Exit from 'effect/Exit'
 import type { LoopDetail } from '@kitman/core'
 import { runOutline } from '@kitman/core/run-outline'
 import { browserFetchJson } from '~/utils/browser-request'
-import { failureMessage, readValue, readView } from '~/utils/kitman-atoms'
+import { failureMessage, readInTurn, readValue, readView } from '~/utils/kitman-atoms'
 import {
   loopHealth,
   loopRunsAtom,
@@ -87,7 +87,7 @@ const typical = computed(() => {
 
 const registry = injectRegistry()
 
-const refresh = () => registry.refresh(atom())
+const refresh = () => void readInTurn(registry, atom())
 
 useRunScopeLive({
   workspaceId: computed(() => props.workspaceId),

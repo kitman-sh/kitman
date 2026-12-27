@@ -7,7 +7,7 @@ import { formatKitmanDate } from '~~/shared/types/date-format'
 import DeployTargetRunners from '~/components/releases/DeployTargetRunners.vue'
 import { isRunnerReport, runnerRoleWords } from '~/utils/deploy-targets'
 import { runnersAtom } from '~/utils/inbox-atoms'
-import { readValue, readView } from '~/utils/kitman-atoms'
+import { readInTurn, readValue, readView } from '~/utils/kitman-atoms'
 import { deployTargetRunnersChangeAtom, deployTargetsAtom, deployTargetsChangeAtom } from '~/utils/settings-atoms'
 
 /** A repository's ordered Deploy Targets, and any other a Deploy named, each with what it runs. */
@@ -36,7 +36,7 @@ const view = computed(() => readView(deployTargets.value))
 
 const read = computed(() => readValue(view.value))
 
-const reload = () => registry.refresh(deployTargetsAtom(props.workspaceId)(repoBindingId.value))
+const reload = () => void readInTurn(registry, deployTargetsAtom(props.workspaceId)(repoBindingId.value))
 
 const draft = ref('')
 
@@ -116,7 +116,7 @@ useRunScopeLive({
   changed: isRunnerReport,
   refresh: () => {
     reload()
-    registry.refresh(runnersOfWorkspace())
+    void readInTurn(registry, runnersOfWorkspace())
   }
 })
 
