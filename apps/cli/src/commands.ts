@@ -95,6 +95,7 @@ import type {
 } from '@kitman/core'
 import {
   DefaultReleaseChannel,
+  EnvironmentDefaultHosts,
   deliveryProviderActions,
   type ReleaseChannel,
   ReleaseChannels,
@@ -445,6 +446,8 @@ type CommandFlags = {
   fromCurrentRepo?: boolean
   /** `--workspace` without a value, as `network-host` and `policy` take it: the Workspace's own level. */
   workspaceLevel?: boolean
+  /** `network-host list`: what every Environment reaches with nothing set. */
+  defaults?: boolean
   /** `registry add`: the user name the credential logs in with. */
   username?: string
   /** `registry add`: the repositories the connection pushes to are this path and those below it. */
@@ -712,6 +715,7 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
     else if (arg === '--stdin') flags.stdin = true
     else if (arg === '--from-current-repo') flags.fromCurrentRepo = true
     else if (arg === '--workspace' && (group === 'network-host' || group === 'policy')) flags.workspaceLevel = true
+    else if (arg === '--defaults' && group === 'network-host') flags.defaults = true
     else if (arg === '--apply') flags.apply = true
     else if (arg === '--await') flags.awaitResult = true
     else if (arg === '--detach') flags.detach = true
@@ -7808,9 +7812,36 @@ function registryCommand(args: readonly string[]): CliEffect {
   })
 }
 
+const defaultNetworkHostLines = [
+  'Every Environment, which is work in the vm sandbox, reaches these unless its Workspace or Team blocks them:',
+  ...EnvironmentDefaultHosts.flatMap(({ group, hosts }) => [
+    '',
+    group,
+    ...hosts.map(({ host, takesUploads }) =>
+      takesUploads === undefined ? `  ${host}` : `  ${host}  (takes uploads; ${takesUploads})`
+    )
+  ]),
+  '',
+  "It also reaches Kitman's API and storage, its repository's git host and, for an agent, its model's hosts."
+]
+
 function networkHostCommand(args: readonly string[]): CliEffect {
   return Effect.gen(function* () {
     const command = parseCommand(args.length === 1 ? [...args, 'list'] : args)
+
+    if (command.flags.defaults === true) {
+      const { team, workspaceLevel, runId } = command.flags
+
+      if (command.action !== 'list' || command.args.length > 0 || (team ?? workspaceLevel ?? runId) !== undefined)
+        return yield* new CliError({
+          message: '--defaults goes with network-host list alone: the defaults are the same for every Workspace'
+        })
+
+      return yield* command.flags.json
+        ? printJson(EnvironmentDefaultHosts)
+        : Effect.forEach(defaultNetworkHostLines, line => Console.log(line), { discard: true })
+    }
+
     const client = yield* loopClientFor(yield* resolveApiUrl(command.flags.apiUrl))
     const workspaceId = yield* activeWorkspaceId(command.flags)
 

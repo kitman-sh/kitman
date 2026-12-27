@@ -1,7 +1,7 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it, vi } from '@effect/vitest'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
-import type { ResolvedChecks, VerificationWorkUnit } from '@kitman/core'
+import { environmentNetworkHosts, type ResolvedChecks, type VerificationWorkUnit } from '@kitman/core'
 import * as Config from 'effect/Config'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
@@ -18,6 +18,7 @@ import type { ReportedEnvironmentEnd } from '@kitman/core/runner-environment'
 import { CheckStalled, makeCheckHistory } from './check-stall'
 import { checkedOrigin, checkedWork, declaringCommands } from './checked-origin.test-support'
 import { runCommand } from './command'
+import { HarnessAdapters, harnessNetworkHosts, modelHosts } from './harness-adapters'
 import { lfsObject, withLfsObject } from './git-lfs.test-support'
 import { EngineUnavailable, EnvironmentImage, type EngineValue, type EnvironmentNetwork } from './environment/engine'
 import { resolvesKit, unlinkAlways, unlinkedWorkspace, unlinkOnce } from './unlinked-workspace.test-support'
@@ -147,6 +148,41 @@ describe.skipIf(process.platform !== 'linux')("a Verification's checks in an Env
       expect(specs).not.toMatchObject([{ network: { allowed: expect.arrayContaining(['nodejs.org']) } }])
       expect(yield* here.engine.list({})).toEqual([])
       expect(here.removed).toHaveLength(1)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live("may not reach the model's hosts, which an agent Step in one may", () =>
+    Effect.gen(function* () {
+      const here = yield* engineRunningHere()
+      const reached: string[] = []
+
+      const recording: EngineValue = {
+        ...here.engine,
+        create: spec => {
+          reached.push(...(spec.network?.allowed ?? []))
+
+          return here.engine.create(spec)
+        }
+      }
+
+      yield* verifying({ sandbox: inVm(recording) }, checkedWork(yield* checkedOrigin(none), [passing]))
+
+      expect(reached).toContain('registry.npmjs.org')
+      const everyModelHost = modelHosts(HarnessAdapters.map(({ id }) => id))
+      expect(reached.filter(host => everyModelHost.includes(host))).toEqual([])
+
+      for (const harness of HarnessAdapters) {
+        const providerHosts = harnessNetworkHosts(harness)
+
+        const agent = environmentNetworkHosts({
+          apiUrl: 'https://kitman.test',
+          repoBindingHost: 'github.com',
+          providerHosts
+        })
+
+        expect(providerHosts).not.toEqual([])
+        expect(agent).toEqual(expect.arrayContaining([...providerHosts, 'registry.npmjs.org', 'kitman.test']))
+      }
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

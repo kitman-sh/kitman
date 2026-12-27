@@ -98,23 +98,13 @@ import {
 
 type QueueEntry = Extract<RunWaiting, { kind: 'queue' }>
 
-/** The Harnesses an agent Step may launch on, as `offeredAttempt` reads its choices; null for the default. */
-export const stepHarnesses = sql<readonly (string | null)[] | null>`CASE
-  WHEN ${stepAttempts.startedAt} IS NOT NULL AND ${workUnits.leaseId} IS NULL
-    THEN jsonb_build_array(${stepAttempts.launchJson}->'harness')
-  ELSE coalesce(
-    (SELECT jsonb_agg(choice.value->'harness') FROM jsonb_array_elements(${stepAttempts.launchJson}->'choices') AS choice(value)),
-    jsonb_build_array(${stepAttempts.launchJson}->'harness')
-  )
-END`
-
 const launchedChoice = sql`jsonb_build_array(jsonb_strip_nulls(jsonb_build_object(
   'harness', ${stepAttempts.launchJson}->'harness',
   'model', ${stepAttempts.launchJson}->'model'
 )))`
 
 /** What an agent Step may launch on, as `offeredAttempt` reads its choices. */
-const launchable = sql<readonly AgentChoice[]>`CASE
+export const launchable = sql<readonly AgentChoice[]>`CASE
   WHEN ${stepAttempts.startedAt} IS NOT NULL AND ${workUnits.leaseId} IS NULL THEN ${launchedChoice}
   ELSE coalesce(${stepAttempts.launchJson}->'choices', ${launchedChoice})
 END`
@@ -169,7 +159,7 @@ const workNeed = (
       return {
         kind: 'agent_step',
         pool: resourcePool(row.resourceClass),
-        harnesses: openChoices(stepLaunch(row)).map(choice => choice.harness ?? null),
+        choices: openChoices(stepLaunch(row)),
         sandbox: row.sandbox,
         capabilities: agentStepCapabilities(row),
         projectPlatform: row.stepPlatform

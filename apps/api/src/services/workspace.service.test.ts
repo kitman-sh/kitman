@@ -10,6 +10,7 @@ import {
   defaultWorkspaceModelRoutingPolicy,
   type AgentFeedbackBugs,
   type KitmanHosting,
+  type WorkspaceModelRoutingFleetRunner,
   type WorkspaceUpdate
 } from '@kitman/core'
 import { workspaceModelRouting } from '@kitman/application'
@@ -931,6 +932,69 @@ describe('workspace model routing preview', () => {
       expect(plannerDevops?.availability).toBe('available')
       expect(plannerDevops?.activeChoiceIndex).toBe(0)
       expect(plannerDevops?.activeChoice).toMatchObject({ harness: 'antigravity', model: 'gemini-4-neon' })
+    })
+  )
+
+  it.effect('pairs an OpenCode provider with the online Runner signed in to it, and its holds with that Runner', () =>
+    Effect.gen(function* () {
+      const google = { harness: 'opencode', model: 'google-ai-plan/gemini-4-neon' }
+
+      const online = (name: string, provider: string, holds: WorkspaceModelRoutingFleetRunner['holds'] = []) => ({
+        id: name,
+        name,
+        harnesses: ['opencode'],
+        harnessProviders: { opencode: [provider] },
+        disabledHarnesses: [],
+        disabledModels: [],
+        holds
+      })
+
+      const previewed = (...fleet: readonly WorkspaceModelRoutingFleetRunner[]) =>
+        Effect.map(
+          modelRoutingForActor(
+            {
+              findById: () =>
+                Effect.succeed(
+                  organization(
+                    encodeJsonStringSync({
+                      modelRouting: {
+                        overrides: { implementer: [google] },
+                        acceptedProviders: ['opencode/google-ai-plan']
+                      }
+                    })
+                  )
+                ),
+              findBySlug: () => Effect.succeed(null),
+              fleet: () => Effect.succeed(fleet)
+            },
+            actor,
+            'workspace-1',
+            { domain: 'backend' }
+          ),
+          ({ preview }) => preview.cells.find(cell => cell.role === 'implementer')
+        )
+
+      expect(yield* previewed(online('a', 'opencode-go'))).toMatchObject({
+        availability: 'unavailable',
+        missingSignIns: [{ harness: 'opencode', provider: 'google-ai-plan' }]
+      })
+      expect(yield* previewed(online('a', 'opencode-go'), online('b', 'google-ai-plan'))).toMatchObject({
+        availability: 'available',
+        activeChoice: google
+      })
+      expect(
+        yield* previewed(
+          online('a', 'opencode-go'),
+          online('b', 'google-ai-plan', [
+            {
+              ...google,
+              reason: 'out_of_quota',
+              until: '2026-12-24T00:00:00.000Z',
+              since: '2026-12-23T12:00:00.000Z'
+            }
+          ])
+        )
+      ).toMatchObject({ availability: 'held' })
     })
   )
 })

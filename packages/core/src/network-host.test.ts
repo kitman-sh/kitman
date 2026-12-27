@@ -1,6 +1,12 @@
 import * as Schema from 'effect/Schema'
 import { describe, expect, it } from 'vitest'
-import { networkHostsOverlap, NetworkHost, PrivateNetworkHost, withoutBlockedHosts } from './network-host'
+import {
+  networkHostsOverlap,
+  NetworkHost,
+  PrivateNetworkHost,
+  unblockableReason,
+  withoutBlockedHosts
+} from './network-host'
 
 const valid = Schema.is(NetworkHost)
 
@@ -105,4 +111,31 @@ describe('networkHostsOverlap', () => {
     expect(networkHostsOverlap(one, other)).toBe(shared)
     expect(networkHostsOverlap(other, one)).toBe(shared)
   })
+})
+
+describe('unblockableReason', () => {
+  const never = { kitman: ['api.kitman.dev', 's3.kitman.dev:9000'], models: ['api.anthropic.com', '*.copilot.example'] }
+
+  it.each([
+    [
+      "Kitman's own host",
+      'API.kitman.dev',
+      "API.kitman.dev cannot be blocked: it is Kitman's own, which every Step and check has to reach"
+    ],
+    [
+      'a wildcard over it',
+      '*.kitman.dev',
+      "*.kitman.dev cannot be blocked, as api.kitman.dev is needed: it is Kitman's own, which every Step and check has to reach"
+    ],
+    ["a model's host", 'api.anthropic.com', 'api.anthropic.com cannot be blocked: agents reach their models there'],
+    [
+      "one name under a model's wildcard",
+      'eu.copilot.example',
+      'eu.copilot.example cannot be blocked, as *.copilot.example is needed: agents reach their models there'
+    ]
+  ])('says why %s cannot be blocked', (_what, host, reason) => expect(unblockableReason(host, never)).toBe(reason))
+
+  it.each(['registry.npmjs.org', 'kitman.dev', 's3.kitman.dev:22', 'anthropic.com'])('lets %s be blocked', host =>
+    expect(unblockableReason(host, never)).toBeUndefined()
+  )
 })
