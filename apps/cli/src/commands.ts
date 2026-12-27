@@ -3523,6 +3523,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       effectiveMemoryBytes,
       hostPressureProblems,
       hostThrottle,
+      holdsClaim,
       makeHostPressureMonitor,
       makeOthersMeter,
       readHostPressureSample,
@@ -4963,13 +4964,21 @@ function startCanonicalHerdrRunnerCommand(input: {
 
           const claims = claimWatch(signals.generation)
 
+          const claimHeld = (options?: Parameters<RunnerReplicaControl['claim']>[1]) =>
+            holdsClaim(
+              {
+                claiming: updater.claiming(),
+                diskLow,
+                memorySaturated: pressureMonitor.current().memorySaturated
+              },
+              options
+            )
+
           const control = (capacitySlot: string): RunnerReplicaControl => {
             return {
               claim: (idempotencyKey, options) =>
                 Effect.suspend(() => {
-                  // Memory pressure holds every new claim; CPU contention only throttles compute work.
-                  if (!updater.claiming() || diskLow || pressureMonitor.current().memorySaturated)
-                    return Effect.succeed({})
+                  if (claimHeld(options)) return Effect.succeed({})
 
                   claimsInFlight += 1
 
@@ -5040,10 +5049,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                     return controlPlane.client
                       .heartbeatRunnerReplica(input.runnerId, replica.id, {
                         healthStatus: degraded ? 'degraded' : 'healthy',
-                        drainState:
-                          updater.claiming() && !diskLow && !pressureMonitor.current().memorySaturated
-                            ? 'accepting'
-                            : 'draining',
+                        drainState: claimHeld() ? 'draining' : 'accepting',
                         capacity: reportedCapacity(capacity),
                         telemetry: {
                           activeWorkUnits: [...activeWork.values()].filter(

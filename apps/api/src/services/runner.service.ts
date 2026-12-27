@@ -2139,14 +2139,15 @@ export const RunnerServiceLive = Layer.effect(
         return row
       })
 
-    const requireClaimableReplica = (runner: RunnerRow, replicaId: string) =>
+    const requireClaimableReplica = (runner: RunnerRow, replicaId: string, deployOnly: boolean) =>
       Effect.gen(function* () {
         const row = yield* requireRunnerReplica(runner, replicaId)
 
         const admission = matchRunnerReplicaForWork({
           runner: yield* runnerView(db, runner),
           replica: toRunnerReplica(row),
-          now: yield* currentDate
+          now: yield* currentDate,
+          deployOnly
         })
 
         if (!admission.match)
@@ -4913,7 +4914,8 @@ export const RunnerServiceLive = Layer.effect(
           const input = parseWorkUnitClaimInput(candidate)
           const runnerRow = yield* findRunner(runnerId)
           yield* requireRunnerCredential(actor, runnerRow)
-          const replicaRow = yield* requireClaimableReplica(runnerRow, input.runnerReplicaId)
+          const deployOnly = input.deployOnly === true
+          const replicaRow = yield* requireClaimableReplica(runnerRow, input.runnerReplicaId, deployOnly)
 
           // A degraded replica is under host pressure: it takes io work, never compute.
           const heldOnly =
@@ -4935,7 +4937,6 @@ export const RunnerServiceLive = Layer.effect(
           } = yield* claimantOf(runnerRow, input.teamId)
 
           const resolveOnly = input.resolveOnly === true
-          const deployOnly = input.deployOnly === true
 
           // An older Runner would run the base branch's script, or run it without the target's Secrets.
           if (deployOnly && !deploysToNamedTargets) return {}

@@ -386,7 +386,8 @@ export const evaluateHostPressure = (
 }
 
 /**
- * What the Runner holds back under host pressure. Memory pressure holds every new claim and all queued compute work.
+ * What the Runner holds back under host pressure. Memory pressure holds all queued compute work and every new claim but
+ * one for deploys, as `holdsClaim` says.
  * Contention from other processes for the CPU runs compute work one at a time; it never holds `io` work, which mostly
  * waits on something else.
  */
@@ -404,6 +405,15 @@ export const hostThrottle = (state: HostPressureState, computeConcurrency: numbe
       ? computeSlotsUnderCpuContention(computeConcurrency)
       : computeConcurrency
 })
+
+/**
+ * Whether the Runner sends no claim that asks for `options` now. Memory pressure holds every claim but one for deploys:
+ * a deploy mostly waits on another machine, while the Builds that cause the pressure can run for hours.
+ */
+export const holdsClaim = (
+  runner: { readonly claiming: boolean; readonly diskLow: boolean; readonly memorySaturated: boolean },
+  options: { readonly deployOnly?: boolean } = {}
+) => !runner.claiming || runner.diskLow || (runner.memorySaturated && options.deployOnly !== true)
 
 /** The throttle lets more work start than it did: held work and idle slots should look again now. */
 export const throttleEased = (previous: HostThrottle, current: HostThrottle) =>
@@ -424,7 +434,7 @@ export const hostPressureProblems = (
 
     problems.push({
       code: 'memory_pressure',
-      message: `The host is under memory pressure (${reading}); the Runner paused claiming new Steps and starting queued verifications until memory recovers.`,
+      message: `The host is under memory pressure (${reading}); until memory recovers, the Runner claims only deploys to targets that name it and starts no queued verification.`,
       fix: 'Wait for in-flight work to finish, lower the io or compute concurrency of this Runner, or free memory on the host.',
       reading
     })

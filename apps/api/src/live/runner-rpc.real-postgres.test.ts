@@ -3398,6 +3398,38 @@ contract('Runner RPC group against Postgres', () => {
           }
 
           yield* reporting(current)
+
+          // Its replica drains under memory pressure, which holds every claim but this one.
+          const problem = { message: 'x', fix: 'x', startedAt: '2026-12-26T22:40:00.000Z' }
+          const memory = { ...problem, code: 'memory_pressure' } as const
+
+          const draining = (problemsJson: (typeof runners.$inferInsert)['problemsJson']) =>
+            change(db =>
+              Effect.andThen(
+                db.update(runners).set({ problemsJson }).where(eq(runners.id, runnerId)),
+                db
+                  .update(runnerReplicas)
+                  .set({ healthStatus: 'degraded', drainState: 'draining' })
+                  .where(eq(runnerReplicas.id, replicaId))
+              )
+            )
+
+          yield* draining([memory, { ...problem, code: 'disk_low' }])
+          expect((yield* refusalOf(claim('disk-low'))).message).toContain('replica_not_accepting')
+
+          yield* draining([memory])
+
+          for (const pool of ['io', 'compute'] as const) {
+            const inSlot = mine.rpc.Claim({
+              runnerReplicaId: replicaId,
+              capacitySlot: `${pool}-1`,
+              pool,
+              idempotencyKey: `${runnerId}-${pool}`
+            })
+
+            expect((yield* refusalOf(mine.as(inSlot))).message).toContain('replica_not_accepting')
+          }
+
           expect((yield* claim('newer')).workUnit).toMatchObject({
             deploy: {
               tag: released.tag,
