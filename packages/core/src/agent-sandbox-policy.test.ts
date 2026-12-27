@@ -98,7 +98,10 @@ describe('environmentNetworkHosts', () => {
         'mise-versions.jdx.dev',
         'github.com',
         'release-assets.githubusercontent.com',
-        'nodejs.org'
+        'nodejs.org',
+        'registry-1.docker.io',
+        'auth.docker.io',
+        'production.cloudfront.docker.com'
       ])
     )
   })

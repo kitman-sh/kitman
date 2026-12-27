@@ -6,6 +6,7 @@ import { runStateSeverity } from '@kitman/core/run-graph'
 import type { RunListOptions } from '@kitman-sh/sdk/effect'
 import * as Effect from 'effect/Effect'
 import { readRouteString, type RouteQueryRecord } from '~~/shared/types/route-state'
+import { innerFamily } from './inner-family'
 import { kitmanRuntime, withApi } from './kitman-atoms'
 import { workingRunStates } from './my-work'
 import { elapsed, readableLoopTitle, untaggedFailure } from './run-page'
@@ -186,7 +187,7 @@ export type RunListRow = ReturnType<typeof runListRow>
 
 /** The Runs still working for one person, newest first. */
 export const workingRunsAtom = Atom.family((workspaceId: string) =>
-  Atom.family((userId: string) =>
+  innerFamily((userId: string) =>
     kitmanRuntime.atom(
       withApi(api => api.listRuns(workspaceId, { states: workingRunStates, requestedBy: userId, limit: 100 }))
     )
@@ -229,11 +230,11 @@ export const runLoopsAtom = Atom.family((workspaceId: string) =>
 )
 
 /** How many pages of a Workspace's Runs, per scope key, are loaded. */
-export const runListPagesAtom = Atom.family((_workspaceId: string) => Atom.family((_scopeKey: string) => Atom.make(1)))
+export const runListPagesAtom = Atom.family((_workspaceId: string) => innerFamily((_scopeKey: string) => Atom.make(1)))
 
 /** A Workspace's Runs, newest first, in the scope `runScopeKey` names. */
 export const runListAtom = Atom.family((workspaceId: string) =>
-  Atom.family((scopeKey: string) =>
+  innerFamily((scopeKey: string) =>
     kitmanRuntime.atom(get =>
       readPages(get(runListPagesAtom(workspaceId)(scopeKey)), cursor =>
         withApi(api =>
