@@ -96,7 +96,7 @@ export const PackageRegistryHosts = [
 
 /**
  * What a checkout's setup in an Environment fetches its tools from: mise's versions, GitHub's releases and Node.js, with
- * the public signing roots mise checks a release's signature against.
+ * the public signing roots mise checks a release's signature against, and Docker Hub for its images.
  */
 export const EnvironmentSetupHosts = [
   'mise-versions.jdx.dev',
@@ -106,7 +106,10 @@ export const EnvironmentSetupHosts = [
   'release-assets.githubusercontent.com',
   'nodejs.org',
   'tuf-repo.github.com',
-  'tuf-repo-cdn.sigstore.dev'
+  'tuf-repo-cdn.sigstore.dev',
+  'registry-1.docker.io',
+  'auth.docker.io',
+  'production.cloudfront.docker.com'
 ] as const
 
 /** Kitman's hosts: its API and, where Kitman gave one, the storage origin Run Files upload to. */

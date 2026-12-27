@@ -191,10 +191,10 @@ async function save() {
       <UFormField label="Check hosts" description="Hosts a sandboxed check may also reach, comma-separated.">
         <UInput v-model="form.checkHosts" aria-label="Check hosts" class="w-full" placeholder="None" />
       </UFormField>
-      <UFormField label="Checks' Docker image" description="The docker:*-dind-rootless image a pipeline check runs.">
+      <UFormField label="Checks' Docker image" description="The docker:*-dind-rootless image a pipeline check runs. Does nothing for checks in a VM.">
         <UInput v-model="form.checkDockerImage" aria-label="Checks' Docker image" class="w-full" placeholder="None" />
       </UFormField>
-      <UFormField label="Checks' registry image" description="The registry:3 image a pipeline check pulls through.">
+      <UFormField label="Checks' registry image" description="The registry:3 image a pipeline check pulls through. Does nothing for checks in a VM.">
         <UInput v-model="form.checkRegistryImage" aria-label="Checks' registry image" class="w-full" placeholder="None" />
       </UFormField>
       <UFormField

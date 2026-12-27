@@ -6,8 +6,12 @@ import * as Config from 'effect/Config'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
+import * as Result from 'effect/Result'
 import { engineRunningHere } from './check-engine.test-support'
+import { dockerCheckDaemon } from './check-docker'
 import { CheckEnvironmentLost } from './check-environment'
+import { dockerCheckPostgres } from './check-postgres'
+import { CheckPostgresImage } from './check-postgres-container'
 import { CheckStalled, makeCheckHistory } from './check-stall'
 import { checkedOrigin, checkedWork } from './checked-origin.test-support'
 import { EnvironmentImage, type EngineValue } from './environment/engine'
@@ -52,6 +56,10 @@ const budget = {
 
 const none = { main: {}, feature: {} }
 
+/** What Docker prints for an image of a registry that Egress refuses. */
+const refusal = (host: string) =>
+  `Error response from daemon: failed to resolve reference "${host}/a:1": failed to do request: Head "https://${host}/v2/a/manifests/1": read tcp 100.96.0.2:49024->198.18.0.2:443: read: connection reset by peer`
+
 // The scripts are written for the GNU tools of an Environment, and read Linux's /proc.
 describe.skipIf(process.platform !== 'linux')("a Verification's checks in an Environment", () => {
   const passing = { name: 'test', command: 'echo ok; echo again >&2' }
@@ -68,12 +76,21 @@ describe.skipIf(process.platform !== 'linux')("a Verification's checks in an Env
       const outside = yield* verifying({}, verification)
       const inside = yield* verifying({ sandbox: inVm(here.engine) }, verification)
 
+      // Outside, a check's two output streams are read from two pipes, so which of them comes first is chance.
+      const sortedLines = (output?: string) => output?.split('\n').toSorted()
+
       const timeless = (outcome: typeof inside) => ({
         ...outcome,
         evidence: Object.fromEntries(
           Object.entries({ head: outcome.evidence?.head, baseline: outcome.evidence?.baseline }).map(([at, tree]) => [
             at,
-            { ...tree, checks: tree?.checks.map(({ durationMs: _took, ...check }) => check) }
+            {
+              ...tree,
+              checks: tree?.checks.map(({ durationMs: _took, outputTail, ...check }) => ({
+                ...check,
+                output: sortedLines(outputTail)
+              }))
+            }
           ])
         )
       })
@@ -512,6 +529,201 @@ setsid sleep 300 >/dev/null 2>&1 & echo $! >/tmp/${repository.feature}`
       ])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
+
+  describe('that need Postgres or Docker', () => {
+    const onPostgres = { name: 'database', command: 'printf %s "$POSTGRES_URL"' }
+
+    /** Verifies as a Runner whose own Docker no check may reach: each use of it is recorded, and fails. */
+    const verifyingApart = Effect.fnUntraced(function* (
+      options: Partial<Executor>,
+      verification: VerificationWorkUnit
+    ) {
+      const fs = yield* FileSystem.FileSystem
+      const bin = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-machine-' })
+      yield* fs.writeFileString(`${bin}/docker`, `#!/bin/sh\necho "$*" >>"${bin}/used"\nexit 1\n`)
+      yield* fs.chmod(`${bin}/docker`, 0o755)
+      vi.stubEnv('PATH', `${bin}:${yield* Config.String('PATH')}`)
+
+      const outcome = yield* Effect.result(
+        verifying(
+          {
+            postgres: dockerCheckPostgres('runner-1', 'replica-1'),
+            docker: dockerCheckDaemon({ runnerId: 'runner-1', replicaId: 'replica-1', image, registryImage: image }),
+            ...options
+          },
+          verification
+        )
+      ).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllEnvs())))
+
+      return { outcome, machineDockerUsed: yield* fs.exists(`${bin}/used`) }
+    })
+
+    const resolving =
+      (checks: VerificationWorkUnit['checks']): NonNullable<Executor['resolveChecks']> =>
+      () =>
+        Effect.succeed({ checks })
+
+    const withPostgres = {
+      main: {
+        'kitman.config.ts': `import { defineRepository } from '@kitman-sh/sdk/repository'
+
+export default defineRepository({
+  checks: { database: 'true' },
+  sandbox: { services: [{ kind: 'postgres', checks: ['database'] }] }
+})
+`
+      },
+      feature: {}
+    }
+
+    const completed = (outcome: Effect.Success<ReturnType<typeof verifyingApart>>['outcome']) =>
+      Result.getOrThrow(outcome).evidence
+
+    it.live("get a Postgres of each checkout's own from the Environment's Docker, and none of the machine's", () =>
+      Effect.gen(function* () {
+        const here = yield* engineRunningHere()
+
+        const { outcome, machineDockerUsed } = yield* verifyingApart(
+          { sandbox: inVm(here.engine), resolveChecks: resolving([onPostgres, passing]) },
+          checkedWork(yield* checkedOrigin(withPostgres), [])
+        )
+
+        const evidence = completed(outcome)
+        const url = (port: number) => new RegExp(`^postgres://kitman:.*@127\\.0\\.0\\.1:${port}/kitman$`, 'u')
+        expect(evidence?.head.checks).toMatchObject([{ outputTail: expect.stringMatching(url(40_001)) }, {}])
+        expect(evidence?.baseline?.checks).toMatchObject([{ outputTail: expect.stringMatching(url(40_002)) }, {}])
+        expect(machineDockerUsed).toBe(false)
+
+        const calls = yield* here.dockerCalls
+        const starts = calls.filter(call => /^(pull|run|rm) /u.test(call)).map(call => call.split(' ')[0])
+        expect(starts).toEqual(['pull', 'run', 'rm', 'run', 'rm'])
+        expect(calls.find(call => call.startsWith('pull '))).toContain(CheckPostgresImage)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live('fail the Verification when their Postgres does not start, naming a registry that is not listed', () =>
+      Effect.gen(function* () {
+        const here = yield* engineRunningHere()
+        yield* here.refusePulls(refusal('registry-1.docker.io'))
+
+        const { outcome, machineDockerUsed } = yield* verifyingApart(
+          { sandbox: inVm(here.engine), resolveChecks: resolving([onPostgres]) },
+          {
+            ...checkedWork(yield* checkedOrigin(withPostgres), []),
+            blockedHosts: [{ host: 'registry-1.docker.io', level: 'team' }]
+          }
+        )
+
+        expect(Result.getOrThrow(outcome)).toMatchObject({
+          status: 'failed',
+          failureSummary: expect.stringMatching(
+            /^The checks need a Postgres, which this Runner could not start: docker pull failed.*Docker was refused registry-1\.docker\.io/su
+          ),
+          hostCause: 'docker'
+        })
+        expect(machineDockerUsed).toBe(false)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live('are lost, and none fails, when Egress stops under the pull of their Postgres', () =>
+      Effect.gen(function* () {
+        let stop: Effect.Effect<void> = Effect.void
+
+        const here = yield* engineRunningHere({
+          before: ({ command }) => Effect.suspend(() => (command[1] === 'pull' ? stop : Effect.void))
+        })
+
+        stop = here.memory.stopEgress
+        yield* here.refusePulls(refusal('registry-1.docker.io'))
+
+        const { outcome } = yield* verifyingApart(
+          { sandbox: inVm(here.engine), resolveChecks: resolving([onPostgres]) },
+          checkedWork(yield* checkedOrigin(withPostgres), [])
+        )
+
+        expect(outcome).toEqual(
+          Result.fail(new CheckEnvironmentLost({ reason: 'its Egress stopped while they ran, and one of them failed' }))
+        )
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live("leave the Environment's Docker as a pipeline check found it, for the baseline's", () =>
+      Effect.gen(function* () {
+        const here = yield* engineRunningHere()
+        const kinds = ['container', 'network', 'volume', 'image']
+        const make = (name: string) => kinds.map(kind => `docker create ${kind} ${name}`).join('; ')
+        const list = 'docker ps; docker network ls; docker volume ls; docker image ls'
+
+        const { outcome, machineDockerUsed } = yield* verifyingApart(
+          {
+            sandbox: inVm(here.engine),
+            resolveChecks: resolving([
+              { name: 'keeps', command: make('kept') },
+              { name: 'pipeline', command: `${list}; ${make('left')}; exit 1`, pipeline: true }
+            ])
+          },
+          checkedWork(yield* checkedOrigin(none), [])
+        )
+
+        const evidence = completed(outcome)
+
+        const found = (tree: NonNullable<typeof evidence>['head'] | undefined) =>
+          tree?.checks.find(({ name }) => name === 'pipeline')?.outputTail
+
+        expect(found(evidence?.head)).toBe('kept\n'.repeat(4))
+        expect(found(evidence?.baseline)).not.toContain('left')
+        expect(machineDockerUsed).toBe(false)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live('are lost, and none fails, when that Docker does not answer in time', () =>
+      Effect.gen(function* () {
+        const here = yield* engineRunningHere()
+
+        const { outcome } = yield* verifyingApart(
+          {
+            sandbox: { ...inVm(here.engine), dockerReadyWithin: '1 second' },
+            resolveChecks: resolving([
+              { name: 'stops', command: 'docker stop' },
+              { ...passing, pipeline: true }
+            ])
+          },
+          checkedWork(yield* checkedOrigin(none), [])
+        )
+
+        expect(outcome).toEqual(
+          Result.fail(
+            new CheckEnvironmentLost({
+              reason: 'its Docker did not answer within 1s: Cannot connect to the Docker daemon'
+            })
+          )
+        )
+        expect(here.removed).toHaveLength(1)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live('say which registry a pull was refused, unless it is listed or the check passes', () =>
+      Effect.gen(function* () {
+        const here = yield* engineRunningHere()
+        const pull = (host: string) => `echo '${refusal(host)}' >&2`
+
+        const outcome = yield* verifying(
+          { sandbox: inVm(here.engine) },
+          checkedWork(yield* checkedOrigin(none), [
+            { name: 'unlisted', command: `${pull('registry.example.test')}; exit 1` },
+            { name: 'listed', command: `${pull('mirror.example.test')}; exit 1` },
+            { name: 'passes', command: pull('registry.example.test') }
+          ])
+        )
+
+        expect(outcome.evidence?.head.checks).toMatchObject([
+          { outputTail: expect.stringMatching(/Docker was refused registry\.example\.test: .*`network`/u) },
+          { outputTail: expect.not.stringContaining('Docker was refused') },
+          { outputTail: expect.not.stringContaining('Docker was refused') }
+        ])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+  })
 
   describe('what cannot run in one yet', () => {
     const named = { ...passing, secrets: ['API_TOKEN'] }

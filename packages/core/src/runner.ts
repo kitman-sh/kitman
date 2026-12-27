@@ -557,9 +557,9 @@ export const RunnerSettings = Schema.Struct({
   dockerImage: Schema.NullOr(PinnedImage),
   /** Hosts a sandboxed check may also reach. */
   checkHosts: Schema.Array(NetworkHost).check(Schema.isMaxLength(50)),
-  /** The `docker:*-dind-rootless` image a pipeline check's own Docker daemon runs. */
+  /** The `docker:*-dind-rootless` image a pipeline check's own Docker daemon runs; unused in `vm`. */
   checkDockerImage: Schema.NullOr(PinnedImage),
-  /** The `registry:3` image a pipeline check's daemon pulls Docker Hub through. */
+  /** The `registry:3` image a pipeline check's daemon pulls Docker Hub through; unused in `vm`. */
   checkRegistryImage: Schema.NullOr(PinnedImage),
   /** Hours to keep a failed Run's workspace for debugging before deleting it; 0 deletes it immediately. */
   failedWorkspaceRetentionHours: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).pipe(

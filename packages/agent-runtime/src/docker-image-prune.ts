@@ -1,7 +1,7 @@
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Predicate from 'effect/Predicate'
-import { CheckPostgresImage } from './check-postgres'
+import { CheckPostgresImage } from './check-postgres-container'
 import { runCommand } from './command'
 import { EgressProxyImage } from './docker-sandbox'
 

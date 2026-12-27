@@ -116,14 +116,12 @@ import {
 } from './check-docker'
 import {
   checkPostgresAlias,
-  checkPostgresSandboxPort,
   checkPostgresSocketUrl,
-  checkPostgresUrl,
   postgresSocketForwarder,
   srtPostgresTunnel,
-  type CheckPostgres,
   type StartCheckPostgres
 } from './check-postgres'
+import { type CheckPostgres, checkPostgresSandboxPort, checkPostgresUrl } from './check-postgres-container'
 import { startHalfCloseDecoder } from './half-close-relay'
 import { helperScriptPath } from './helper-scripts'
 import { loopbackSocketForwarder, srtLoopbackTunnel } from './loopback-tunnel'
@@ -225,6 +223,8 @@ export type EnvironmentSandbox = {
   readonly runnerId: string
   /** By digest, or an archive in the Engine's `images` directory; Kitman's own image by default. */
   readonly image?: EnvironmentImage
+  /** How long the Environment's Docker may take to answer; 60 seconds by default. */
+  readonly dockerReadyWithin?: Duration.Input
   readonly otherwise: VerificationSandbox | undefined
 }
 
@@ -276,6 +276,8 @@ type CheckCall = {
   readonly stallAfter?: Duration.Input
   readonly postgres?: CheckDatabase
   readonly docker?: CheckDaemon
+  /** Uses the Docker of the Environment it runs in. */
+  readonly usesEnvironmentDocker?: boolean
   /** Keeps the Runner user's git config, whose credential or `insteadOf` a deploy script clones the repository with. */
   readonly runnerGitConfig?: boolean
   /** Stops every process the command started once it ends. What a setup starts instead may serve the checks after it. */
@@ -499,6 +501,7 @@ const checkRunner =
     stallAfter,
     postgres,
     docker,
+    usesEnvironmentDocker = false,
     runnerGitConfig,
     reaped = false
   }: CheckCall) =>
@@ -560,7 +563,14 @@ const checkRunner =
             command,
             cwd,
             name,
-            env: { ...env, KITMAN_CHECK_SANDBOX: 'vm' },
+            env: {
+              ...env,
+              KITMAN_CHECK_SANDBOX: 'vm',
+              ...(postgres === undefined
+                ? undefined
+                : { POSTGRES_URL: checkPostgresUrl(postgres, '127.0.0.1', postgres.hostPort) })
+            },
+            usesDocker: usesEnvironmentDocker,
             processesId,
             reaped,
             filesDir,
@@ -826,21 +836,26 @@ const runnableSandbox = (sandbox: VerificationSandbox | undefined) =>
     : Effect.succeed(sandbox)
 
 /**
- * The Postgres a checkout's checks share when its Repository Profile gives them one, started by the Runner outside the
- * sandbox; a fresh one per checkout, so the head's schema never meets the baseline's.
+ * The Postgres a checkout's checks share when its Repository Profile gives them one, started in their Environment, or by
+ * the Runner outside the sandbox; a fresh one per checkout, so the head's schema never meets the baseline's.
  */
 const checkoutPostgres = (services: CheckServices) =>
   Effect.gen(function* () {
     if (services.postgresChecks === undefined || services.postgresChecks.length === 0) return undefined
 
-    if (services.postgres === undefined)
+    const start = services.environment?.postgres ?? services.postgres
+
+    if (start === undefined)
       return yield* new ServicesUnavailable({
         reason: `${repositoryConfigFile} gives checks a Postgres, and this Runner cannot start one.`
       })
 
-    return yield* services
-      .postgres(services.id)
-      .pipe(Effect.mapError(error => new ServicesUnavailable({ reason: error.message, hostCause: 'docker' })))
+    return yield* start(services.id).pipe(
+      Effect.catchTag(
+        'CheckPostgresUnavailable',
+        error => new ServicesUnavailable({ reason: error.message, hostCause: 'docker' })
+      )
+    )
   })
 
 type CheckServices = {
@@ -1200,7 +1215,11 @@ const runCheck = <E, R>(
               ...(held.env === undefined ? undefined : { env: held.env }),
               ...(held.secretRegistry === undefined ? undefined : { secretRegistry: held.secretRegistry }),
               ...(database === undefined ? undefined : { postgres: database }),
-              ...(check.pipeline === true ? { docker: yield* pipelineDaemon(services, check.name) } : undefined),
+              ...(check.pipeline !== true
+                ? undefined
+                : services.environment === undefined
+                  ? { docker: yield* pipelineDaemon(services, check.name) }
+                  : { usesEnvironmentDocker: true }),
               onOutput: chunk => sink.writeAll(chunk),
               reaped: true,
               ...(services.checkTimeout === undefined ? undefined : { timeout: services.checkTimeout }),
@@ -3111,15 +3130,7 @@ export const verificationExecutor =
             const chosen = yield* sandboxFor(atBase.constraints.platform)
 
             const inEnvironment =
-              chosen?.backend === 'vm' &&
-              !given.some(
-                check =>
-                  check.pipeline === true ||
-                  (check.secrets ?? []).length > 0 ||
-                  atBase.postgresChecks?.includes(check.name) === true
-              )
-                ? chosen
-                : undefined
+              chosen?.backend === 'vm' && !given.some(check => (check.secrets ?? []).length > 0) ? chosen : undefined
 
             const sandbox = inEnvironment === undefined ? yield* runnableSandbox(outsideEnvironment(chosen)) : undefined
 
@@ -3176,12 +3187,17 @@ export const verificationExecutor =
               ? head
               : yield* baselineAt(work.baseline).pipe(Effect.catch(() => baselineAt()))
 
-            if (given.some(check => check.pipeline === true))
-              yield* ownRepository(
-                head,
-                repositoryClone(input.rootDir, work.repoBinding.id),
-                work.repoBinding.defaultTargetBranch
-              )
+            /** A checkout in an Environment is a repository of its own already. */
+            const ownRepositoryFor = (worktree: string, due: readonly RepositoryCheck[]) =>
+              inEnvironment === undefined && due.some(check => check.pipeline === true)
+                ? ownRepository(
+                    worktree,
+                    repositoryClone(input.rootDir, work.repoBinding.id),
+                    work.repoBinding.defaultTargetBranch
+                  )
+                : Effect.void
+
+            yield* ownRepositoryFor(head, given)
 
             const environment =
               inEnvironment === undefined
@@ -3360,12 +3376,7 @@ export const verificationExecutor =
               check => !baselineKnown.some(entry => entry.tree === baselineTree && sameCheck(check)(entry))
             )
 
-            if (comparable && baselineDue.some(check => check.pipeline === true))
-              yield* ownRepository(
-                baseline,
-                repositoryClone(input.rootDir, work.repoBinding.id),
-                work.repoBinding.defaultTargetBranch
-              )
+            if (comparable) yield* ownRepositoryFor(baseline, baselineDue)
 
             const baselineRan = comparable
               ? yield* runChecks(
@@ -3402,12 +3413,7 @@ export const verificationExecutor =
                   { removeOnClose: true, seed }
                 )
 
-                if (check.pipeline === true)
-                  yield* ownRepository(
-                    worktree,
-                    repositoryClone(input.rootDir, work.repoBinding.id),
-                    work.repoBinding.defaultTargetBranch
-                  )
+                yield* ownRepositoryFor(worktree, [check])
 
                 const run = runHeadChecksIn(worktree)
                 const fresh = services(`${work.id}-rerun-${attempt}`)

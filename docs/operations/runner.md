@@ -371,8 +371,8 @@ and new value: `kitman runner settings history <runner>`, `runners.settingsHisto
 | `checkSandbox`          | Where checks run instead: any value of `sandbox`, or null (default) to follow it                                                                                                              | For the checks it starts after the next heartbeat                              |
 | `dockerImage`           | The image `docker` runs agents in, pinned by digest                                                                                                                                           | When the Runner starts                                                         |
 | `checkHosts`            | Hosts a sandboxed check may also reach                                                                                                                                                        | For the checks it starts after the next heartbeat                              |
-| `checkDockerImage`      | The `docker:*-dind-rootless` image of a pipeline check's own Docker daemon, pinned by digest                                                                                                  | When the Runner starts                                                         |
-| `checkRegistryImage`    | The `registry:3` image a pipeline check pulls Docker Hub through, pinned by digest                                                                                                            | When the Runner starts                                                         |
+| `checkDockerImage`      | The `docker:*-dind-rootless` image of a pipeline check's own Docker daemon, pinned by digest; does nothing in `vm`                                                                            | When the Runner starts                                                         |
+| `checkRegistryImage`    | The `registry:3` image a pipeline check pulls Docker Hub through, pinned by digest; does nothing in `vm`                                                                                      | When the Runner starts                                                         |
 | `memoryGib`, `cpuCores` | How much of its machine the Runner may use: `auto` (default) or a number from 1; see [Memory and processor](#memory-and-processor)                                                            | Nothing starts by them yet; it reports what they come to in each heartbeat     |
 | `previousHarnesses`     | The Harnesses an Environment gets at their previous pinned version (default none); see [Harnesses in Environments](#harnesses-in-environments)                                                | For the next Environment; one that exists keeps its own                        |
 
@@ -415,16 +415,24 @@ In `vm`, the checks of one Verification, and their baseline, run in a new Enviro
 - A file over 256 MiB that a check leaves in `KITMAN_RUN_FILES_DIR` is not kept; the Runner logs `check_run_file_not_kept`.
 - It has the processors and memory one Verification may use, the memory rounded up to whole GiB and at least 2.
 - It reaches the hosts a check may reach, and those `mise` fetches tools from: `mise-versions.jdx.dev`, GitHub and its
-  release files, `nodejs.org`, and `tuf-repo.github.com` and `tuf-repo-cdn.sigstore.dev` for the keys of their signatures.
+  release files, `nodejs.org`, and `tuf-repo.github.com` and `tuf-repo-cdn.sigstore.dev` for the keys of their signatures. For
+  images it reaches Docker Hub: `registry-1.docker.io`, `auth.docker.io` and `production.cloudfront.docker.com`.
   The Engine lists names without ports, so a host listed with a port is open on every port, and a host that a block covers
   in part is closed whole. An address, or `localhost`, is not reached.
+- A check that `sandbox.services` gives a Postgres gets one in the Environment's own Docker, on a random `127.0.0.1` port
+  there that its `POSTGRES_URL` names. Each checkout gets a fresh one. One that does not start fails the Verification.
+- A pipeline check uses that Docker too, with no `DOCKER_HOST` set. The containers, networks, volumes and image tags it adds are
+  removed when it ends, so the baseline's checks never meet the head's.
+- Nothing is made in the machine's Docker, and `checkDockerImage` and `checkRegistryImage` do nothing. The Environment
+  pulls its images itself, without a login. An image from another registry needs that registry's hosts in `network` of
+  `kitman.config.ts`; a check that fails on a refused pull names the host in its output.
+- When a check needs that Docker and it does not answer within 60 seconds, the Environment counts as lost.
 - An Environment that does not start, or ends under a check, is logged as `runner_check_environment_lost`. The Verification
   is offered again, and no check fails for it.
 - A Runner deletes the Environments its checks left when it starts again after a crash.
 
-A Verification whose checks name Secrets, use the Postgres of `kitman.config.ts` or include a pipeline check still runs in
-the Runner's other sandbox, as do measures, `command` Steps, `after-merge` and `kitman verify`. A shared Runner with no other
-sandbox refuses them.
+A Verification with a check that names Secrets still runs in the Runner's other sandbox, as do measures, `command` Steps,
+`after-merge` and `kitman verify`. A shared Runner with no other sandbox refuses them.
 
 ### Resource classes
 
@@ -1338,7 +1346,8 @@ reused, the check runs once more whatever the baseline showed. It
 reports one result per check and tree: status, exit code, duration and the last 4,000 characters of output
 with credentials redacted. A verification whose lease runs out is claimed again under a new lease.
 
-A check marked as the pipeline (`pipeline: true`, such as `scripts/check.sh`) never reaches the
+In [`vm`](#vms-for-agents-and-checks) the Postgres and a pipeline check's Docker are the Environment's own; what follows is
+of the other sandboxes. A check marked as the pipeline (`pipeline: true`, such as `scripts/check.sh`) never reaches the
 host's Docker: srt still blocks `/var/run/docker.sock`, and the check's `DOCKER_HOST` names a rootless Docker daemon of
 its own instead. The Replica starts it with docker on its host from the `checkDockerImage` setting, a
 `docker:*-dind-rootless` image pinned by digest, unprivileged, with no capability added, no device but the
