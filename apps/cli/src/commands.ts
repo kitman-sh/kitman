@@ -141,6 +141,7 @@ import { TaskKey } from '@kitman/core/task-key'
 import { RunDisplayStates } from '@kitman/core/loop'
 import { MaxMemoryListLimit, MemoryScopes, MemoryStatuses } from '@kitman/core/memory'
 import { ProposalStatuses, ProposalTargetTypes } from '@kitman/core/proposal'
+import { webAddress } from '@kitman/core/web-address'
 import { RepoBindingCredentialProviderTypes, RepoBindingProviders } from '@kitman/core/repo-binding'
 import { runDisplayLabels } from '@kitman/core/run-display'
 import { runGraphLayout, ticketOutcomeLabels } from '@kitman/core/run-tickets'
@@ -256,6 +257,7 @@ import {
   stepCredentialFromEnv,
   userAuthPath,
   userConfigPath,
+  webUrlFor,
   writeUserConfig
 } from './config'
 import { syncKits } from './harness-sync'
@@ -5995,6 +5997,18 @@ function proposalCommand(args: readonly string[]) {
     if (command.action === 'approve') {
       const proposalId = requiredArg(command, 'proposal')
       const revisionId = command.args[1]
+      const { proposal: named } = yield* client.getProposal(proposalId)
+
+      if (named.target.type === 'mission') {
+        const accepted = yield* acceptMission({ client, apiUrl, proposal: named, revisionId })
+
+        if (command.flags.json) return yield* printJson({ items: [accepted] })
+
+        const done = named.status === 'applied' ? 'Mission already created' : 'Mission created'
+
+        return yield* Console.log(`${done}: ${accepted.missionName}\n${accepted.missionLink}`)
+      }
+
       const proposal = yield* client.approveProposal(proposalId, revisionId === undefined ? {} : { revisionId })
 
       return yield* printRows([proposalRow(proposal)], command.flags.json)
@@ -6014,6 +6028,53 @@ function proposalCommand(args: readonly string[]) {
     return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
   })
 }
+
+/** Accepts a mission Proposal as the web does, and answers with its row and the Mission it created. */
+const acceptMission = ({
+  client,
+  apiUrl,
+  proposal,
+  revisionId
+}: {
+  readonly client: KitmanEffectClient
+  readonly apiUrl: string
+  readonly proposal: Proposal
+  readonly revisionId: string | undefined
+}) =>
+  Effect.gen(function* () {
+    if (revisionId === undefined)
+      return yield* new CliError({
+        message: `Name the revision of the mission Proposal you reviewed: kitman proposal approve ${proposal.id} <revision>`
+      })
+
+    const { missionId, appliedAt } = yield* client.acceptMissionProposal(proposal, revisionId).pipe(
+      Effect.mapError(error =>
+        error.operation === 'applyProposal' && proposal.status !== 'applied'
+          ? new CliError({
+              message: `Proposal ${proposal.id} is approved but has no Mission yet: ${error.responseMessage ?? error.message}. Run the command again to create it.`,
+              ...(error.status === undefined ? undefined : { status: error.status }),
+              cause: error
+            })
+          : error
+      )
+    )
+
+    if (missionId === undefined)
+      return yield* new CliError({ message: `Kitman applied Proposal ${proposal.id} but named no Mission` })
+
+    // The Mission exists by now, so failing to read its name must not fail the command.
+    const missionName = yield* client.getMission(proposal.workspaceId, missionId).pipe(
+      Effect.map(mission => mission.name),
+      Effect.orElseSucceed(() => proposal.title)
+    )
+
+    return {
+      ...proposalRow({ ...proposal, status: 'applied', updatedAt: appliedAt }),
+      missionId,
+      missionName,
+      missionLink: webAddress((yield* webUrlFor(apiUrl)) ?? '', `/missions/${missionId}`)
+    }
+  })
 
 function decisionCommand(args: readonly string[]) {
   return Effect.gen(function* () {
