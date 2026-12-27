@@ -439,11 +439,57 @@ describe.skipIf(!unixSocketsAllowed)('Egress', () => {
     }).pipe(Effect.provide(BunServices.layer))
   )
 
+  it.live('says where the Engine asks it, and what the Engine shows it', () =>
+    Effect.gen(function* () {
+      const { control, port, token } = yield* startedEgress()
+
+      expect(yield* control.binding).toEqual({ address: `127.0.0.1:${port}`, token })
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('names each of its starts, and the VMs it holds a policy for', () =>
+    Effect.gen(function* () {
+      const files = egressFilesIn(yield* directory)
+
+      const first = yield* Effect.gen(function* () {
+        const { control } = yield* startedEgress({ files })
+        const start = yield* control.start
+
+        expect(yield* control.start).toBe(start)
+        expect(yield* control.policies).toEqual([])
+        yield* control.setPolicy(vm, policy([]))
+        yield* control.setPolicy(otherVm, policy([]))
+        yield* control.removePolicy(vm)
+
+        return start
+      }).pipe(Effect.scoped)
+
+      const { control } = yield* startedEgress({ files })
+
+      expect(yield* control.start).not.toBe(first)
+      expect(yield* control.policies).toEqual([otherVm])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('gives the policy it holds a VM to, and none for one it does not know', () =>
+    Effect.gen(function* () {
+      const { control } = yield* startedEgress()
+      const held = policy(['listed.example', '*.example.com:443'])
+
+      expect(yield* control.policy(vm)).toBeUndefined()
+      yield* control.setPolicy(vm, held)
+      expect(yield* control.policy(vm)).toEqual(held)
+      yield* control.removePolicy(vm)
+      expect(yield* control.policy(vm)).toBeUndefined()
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
   it.live('says that it does not answer once it has ended', () =>
     Effect.gen(function* () {
       const { control } = yield* Effect.scoped(startedEgress())
 
       expect(yield* Effect.flip(control.setPolicy(vm, policy([])))).toBeInstanceOf(EgressUnavailable)
+      expect(yield* Effect.flip(control.binding)).toBeInstanceOf(EgressUnavailable)
     }).pipe(Effect.provide(BunServices.layer))
   )
 

@@ -147,12 +147,16 @@ const startAndStopVm = (engine: EngineValue, runnerId: string) =>
 /** udev handles the event of a VM's stop some time after it, so access is looked at for a while. */
 const udevSettles = { every: '250 millis', times: 8 } as const
 
+/** The Problem of an Egress that does not answer `within` so long, if any. */
+export type EgressLook = (within: Duration.Input) => Effect.Effect<RunnerProblemReport | undefined>
+
 /**
  * Whether a machine can start VMs, over the life of one process. Joining, `kitman runner doctor` and a Runner's start
- * `check`; each heartbeat only opens the device.
+ * `check`; each heartbeat only opens the device and looks for Egress.
  */
-export const makeVmHost = (device: KvmDevice) => {
+export const makeVmHost = (device: KvmDevice, egressProblem: EgressLook) => {
   let hadOpened = false
+  let hasEngine = false
   let unstartable: RunnerProblemReport | undefined
 
   const openDevice = Effect.map(device.open, access => {
@@ -176,7 +180,7 @@ export const makeVmHost = (device: KvmDevice) => {
   return {
     /**
      * Opens the device, starts and stops a small VM on `engine`, and opens the device again: udev may take access away
-     * at any VM. Without an Engine it only opens the device.
+     * at any VM. Without an Engine it only opens the device, and while Egress is down it starts no VM.
      */
     check: (options: {
       readonly usesVm: boolean
@@ -188,11 +192,16 @@ export const makeVmHost = (device: KvmDevice) => {
       Effect.gen(function* () {
         const { engine, engineFix, runnerId } = options
         unstartable = undefined
+        hasEngine = engine !== undefined
 
         if (!options.usesVm) return undefined
         const before = yield* openDevice
 
         if (before !== undefined || engine === undefined) return before
+        // Both may have just started with the machine.
+        const down = yield* egressProblem('15 seconds')
+
+        if (down !== undefined) return down
 
         const failure = yield* startAndStopVm(engine, runnerId).pipe(
           Effect.as(undefined),
@@ -201,14 +210,21 @@ export const makeVmHost = (device: KvmDevice) => {
 
         const after = yield* openWhileUdevSettles
 
-        if (after !== undefined) return after
+        if (after !== undefined || failure === undefined) return after
+        const downSince = yield* egressProblem('2 seconds')
+
+        if (downSince !== undefined) return downSince
         unstartable = failure
 
         return failure
       }),
-    /** Access as it is now, else the VM that did not start at the last `check`. */
+    /** Access as it is now, else Egress, else the VM that did not start at the last `check`. */
     heartbeat: (usesVm: boolean): Effect.Effect<RunnerProblemReport | undefined> =>
-      usesVm ? Effect.map(openDevice, problem => problem ?? unstartable) : Effect.undefined
+      Effect.gen(function* () {
+        if (!usesVm) return undefined
+
+        return (yield* openDevice) ?? (hasEngine ? yield* egressProblem('2 seconds') : undefined) ?? unstartable
+      })
   }
 }
 

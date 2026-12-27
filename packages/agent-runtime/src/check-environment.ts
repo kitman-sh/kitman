@@ -1,9 +1,10 @@
-import { environmentNetworkHosts, missingDirectoryOutput } from '@kitman/core'
+import { type BlockedNetworkHost, environmentNetworkHosts, missingDirectoryOutput } from '@kitman/core'
 import { networkHostsOverlap } from '@kitman/core/network-host'
 import * as Data from 'effect/Data'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
 import * as Schedule from 'effect/Schedule'
 import * as Scope from 'effect/Scope'
@@ -78,7 +79,9 @@ export type CheckEnvironmentSpec = {
     readonly repoBindingId: string
   }
   /** What they may connect to. */
-  readonly network: Parameters<typeof environmentNetworkHosts>[0]
+  readonly network: Omit<Parameters<typeof environmentNetworkHosts>[0], 'blocked'> & {
+    readonly blocked: readonly BlockedNetworkHost[]
+  }
   readonly budget?: VerificationBudget | undefined
   /** How long the Environment's Docker may take to answer; 60 seconds by default. */
   readonly dockerReadyWithin?: Duration.Input | undefined
@@ -345,12 +348,12 @@ const dockerKinds = [
 
 const dockerTimeout = '2 minutes'
 
-/** Go's words for a name that is not listed, which the Engine does not look up. */
-const refusedLookup = /"https?:\/\/[^"\s]+": dial tcp: lookup (\S+)(?: on \S+)?: no such host/gu
+/** Go's words for a connection that Egress closed, by the host it was for. */
+const refusedConnection = /"https?:\/\/([^/"\s:]+)[^"\s]*": (?:read tcp \S+: read: connection reset by peer|EOF)/gu
 
 /** Names the registries Docker could not pull from because they are not among `hosts`; `undefined` without any. */
 export const refusedPull = (output: string, hosts: readonly string[]) => {
-  const refused = [...new Set([...output.matchAll(refusedLookup)].flatMap(([, host]) => host ?? []))].filter(
+  const refused = [...new Set([...output.matchAll(refusedConnection)].flatMap(([, host]) => host ?? []))].filter(
     host => !hosts.some(listed => networkHostsOverlap(listed, host))
   )
 
@@ -491,9 +494,10 @@ export const removeLeftCheckEnvironments = (engine: EngineValue, runnerId: strin
 export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
   Effect.gen(function* () {
     const { engine } = spec
+    const { blocked } = spec.network
     const scope = yield* Effect.scope
     const checkouts = new Map<string, { readonly directory: `/${string}`; readonly revision: string }>()
-    const hosts = environmentNetworkHosts(spec.network)
+    const hosts = environmentNetworkHosts({ ...spec.network, blocked: blocked.map(({ host }) => host) })
     let made = 0
     let postgresId: string | undefined
 
@@ -535,6 +539,22 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
 
     /** A failure loses the Environment. */
     const own = ownOr(reason => new CheckEnvironmentLost({ reason }))
+
+    /** What `running` gives, unless it failed with its connections cut or refused because Egress stopped meanwhile. */
+    const unlessEgressStopped = <A extends { readonly exitCode: number | undefined }, E, R>(
+      running: Effect.Effect<A, E, R>
+    ) =>
+      Effect.gen(function* () {
+        const start = yield* Effect.option(engine.egressStart)
+        const ran = yield* running
+
+        if (ran.exitCode === 0) return ran
+        const now = yield* Effect.option(engine.egressStart)
+
+        return Option.isSome(start) && Option.isSome(now) && start.value === now.value
+          ? ran
+          : yield* new CheckEnvironmentLost({ reason: 'its Egress stopped while it ran, and it failed' })
+      })
 
     const bringLinkProbe = (environment: string) =>
       Effect.gen(function* () {
@@ -592,7 +612,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
             work: { workUnitId, ...work },
             image,
             ...environmentSize(spec.budget),
-            hosts
+            network: { allowed: hosts, blocked }
           })
         ),
         environment =>
@@ -623,6 +643,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           EngineUnavailable: endedBy,
           EngineRefused: endedBy,
           EnvironmentLost: endedBy,
+          EgressUnavailable: endedBy,
           EnvironmentFileMissing: () => Effect.undefined,
           EnvironmentFileTooLarge: () => tooLarge
         })
@@ -763,6 +784,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
 
           const inside = (args: readonly string[], timeout: Duration.Input) =>
             docker(environment, args, timeout).pipe(
+              unlessEgressStopped,
               Effect.filterOrFail(
                 ({ exitCode }) => exitCode === 0,
                 ({ exitCode, output }) =>
@@ -848,7 +870,10 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
                       )
                     }
             }
-          ).pipe(Effect.timeoutOrElse({ duration: call.timeout, orElse: () => Effect.succeed(timedOut) }))
+          ).pipe(
+            Effect.timeoutOrElse({ duration: call.timeout, orElse: () => Effect.succeed(timedOut) }),
+            unlessEgressStopped
+          )
 
           const refused = ended.exitCode === 0 ? undefined : refusedPull(ended.output, hosts)
           const ran = refused === undefined ? ended : { ...ended, output: `${ended.output.trimEnd()}\n${refused}\n` }
