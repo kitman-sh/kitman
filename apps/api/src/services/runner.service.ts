@@ -3020,6 +3020,9 @@ export const RunnerServiceLive = Layer.effect(
             ...(runner.capabilities.harnessesInSrt === undefined
               ? undefined
               : { harnessesInSrt: runner.capabilities.harnessesInSrt }),
+            ...(runner.capabilities.harnessProviders === undefined
+              ? undefined
+              : { harnessProviders: runner.capabilities.harnessProviders }),
             sandboxBackends: runner.capabilities.sandboxBackends,
             appliesChanges: runner.capabilities.applyChange === true,
             isolates: runner.capabilities.isolate === true,

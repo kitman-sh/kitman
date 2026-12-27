@@ -144,7 +144,7 @@ export type CheckEnvironmentSpec = {
   readonly files: EngineFiles
   readonly work: CheckEnvironmentWork
   /** What they may connect to whatever Kitman lists, and may not once it blocks it. */
-  readonly network: Omit<Parameters<typeof environmentNetworkHosts>[0], 'blocked'> & {
+  readonly network: Omit<Parameters<typeof environmentNetworkHosts>[0], 'blocked' | 'providerHosts'> & {
     /** Those that may have a private address. */
     readonly privateHosts?: readonly string[]
   }
@@ -281,6 +281,7 @@ const networkNow = ({ network, listed }: Pick<CheckEnvironmentSpec, 'network' | 
     return {
       allowed: environmentNetworkHosts({
         ...reached,
+        providerHosts: [],
         hosts: [...(reached.hosts ?? []), ...allowed],
         blocked: blocked.map(({ host }) => host)
       }),

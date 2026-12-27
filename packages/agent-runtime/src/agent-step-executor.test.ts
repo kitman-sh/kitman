@@ -6843,6 +6843,42 @@ describe('agent Step Transcript', () => {
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 
+  it.live.each([
+    { sandbox: 'docker', names: true },
+    { sandbox: 'host', names: false }
+  ] as const)('names the blocks between a Harness and its models when its Step fails in $sandbox: $names', given =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const summary = 'The Harness stopped in its error state before it submitted its Output.'
+
+      const outcome = yield* agentStepExecutor({
+        rootDir,
+        sandbox: given.sandbox,
+        heartbeat: () => Effect.succeed({ settled: false }),
+        runAgent: () => Effect.succeed({ status: 'failed', summary, restart: { reason: 'harness_error' } } as const)
+      })(
+        work('unused', {
+          checkout: 'none',
+          brief: { stepAttemptId: 'attempt-1', harness: 'codex', prompt: 'Draft it', outputSchema: { type: 'object' } },
+          blockedHosts: [
+            { host: 'api.openai.com', level: 'workspace' },
+            { host: '*.chatgpt.com', level: 'team' },
+            { host: 'chatgpt.com', level: 'team' },
+            { host: 'openrouter.ai', level: 'workspace' }
+          ]
+        })
+      )
+
+      expect(outcome).toMatchObject({
+        status: 'failed',
+        failureSummary: given.names
+          ? `Blocked hosts where codex reaches its models: api.openai.com (by the Workspace), chatgpt.com (by the Team). ${summary}`
+          : summary
+      })
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
   const antigravityStoppedOnItsLog = (logLines: readonly string[]) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem

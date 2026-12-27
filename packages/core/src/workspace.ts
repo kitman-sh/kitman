@@ -9,6 +9,7 @@ import {
 } from './model-routing'
 import { ReleaseChannel } from './release-channel'
 import {
+  HarnessProviders,
   RunnerCreate,
   RunnerCredentialProvisionInput,
   RunnerHarnessHoldEntry,
@@ -112,6 +113,7 @@ export const WorkspaceModelRoutingFleetRunner = Schema.Struct({
   id: Id,
   name: Schema.String,
   harnesses: Schema.Array(Schema.String),
+  harnessProviders: Schema.optionalKey(HarnessProviders),
   disabledHarnesses: Schema.Array(Schema.String),
   disabledModels: Schema.Array(Schema.String),
   holds: Schema.Array(RunnerHarnessHoldEntry)

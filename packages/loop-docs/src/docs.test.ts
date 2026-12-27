@@ -3,6 +3,7 @@ import * as Effect from 'effect/Effect'
 import { spawnSync } from 'node:child_process'
 import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
+import { defaultHostsGuide, withDefaultHosts } from './default-hosts'
 import { regions, typescriptBlocks } from './regions'
 import { loopPages, loopPagesDirectory } from './loop-pages'
 import { generated, repositoryRoot, shippedSteps } from './shipped-steps'
@@ -44,6 +45,14 @@ describe('the guides', () => {
 
     expect(checked.stdout + checked.stderr).toContain('No type errors')
     expect(checked.status).toBe(0)
+  })
+})
+
+describe('the Runner guide', () => {
+  test('lists what every Environment reaches with nothing set; run generate:default-hosts when it fails', () => {
+    const guide = read(defaultHostsGuide)
+
+    expect(guide).toBe(withDefaultHosts(guide))
   })
 })
 

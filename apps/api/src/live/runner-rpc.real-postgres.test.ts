@@ -15,6 +15,7 @@ import {
   NetworkHostStore,
   type NetworkHostChange,
   NetworkHostStoreLive,
+  NeverBlockedHosts,
   PolicyStoreLive,
   ProgramRunStore,
   ProgramRunStoreLive,
@@ -36,6 +37,7 @@ import {
   mintProgramCredential,
   mintStepCredential,
   type DeployFile,
+  type HarnessProviders,
   type ReportedSize,
   type RunnerCapabilities,
   type RunnerHeartbeatInput
@@ -582,6 +584,10 @@ contract('Runner RPC group against Postgres', () => {
     Layer.provide(Layer.mergeAll(db, forgeConnections, encryption, config))
   )
 
+  const networkHostStore = NetworkHostStoreLive.pipe(
+    Layer.provide(Layer.merge(kitmanDb, Layer.succeed(NeverBlockedHosts, { kitman: [], modelsOf: () => [] })))
+  )
+
   const gitlab = fakeGitlab()
 
   const runnerService = RunnerServiceLive.pipe(
@@ -597,7 +603,7 @@ contract('Runner RPC group against Postgres', () => {
         storage,
         runFiles,
         secrets,
-        NetworkHostStoreLive.pipe(Layer.provide(kitmanDb)),
+        networkHostStore,
         PolicyStoreLive.pipe(Layer.provide(kitmanDb)),
         TranscriptStoreLive.pipe(Layer.provide(Layer.merge(kitmanDb, secrets))),
         forgeTokens,
@@ -5670,6 +5676,81 @@ contract('Runner RPC group against Postgres', () => {
   )
 
   it.live(
+    'claims an OpenCode Step for a Runner only once it reports being signed in to the model’s provider',
+    () =>
+      Effect.gen(function* () {
+        const mine = yield* claimedRun(`${id}-provider`)
+
+        const reports = (harnessProviders?: HarnessProviders) =>
+          inRuntime(
+            Effect.flatMap(Db, db =>
+              db
+                .update(runners)
+                .set({
+                  capabilitiesJson: {
+                    ...capabilities,
+                    harnesses: ['opencode'],
+                    ...(harnessProviders === undefined ? undefined : { harnessProviders })
+                  }
+                })
+                .where(eq(runners.id, mine.runner.runnerId))
+            )
+          )
+
+        const { stepAttemptId } = yield* inRuntime(
+          Effect.gen(function* () {
+            const store = yield* ProgramRunStore
+
+            const started = yield* store.startAgentStep(mine.lease, {
+              step: 'build',
+              deferredName: 'agent_work/build',
+              role: 'implementer',
+              agentId: 'agent-implementer',
+              prompt: 'Build it',
+              outputSchema: { type: 'object' }
+            })
+
+            const choice = { harness: 'opencode', model: 'google-ai-plan/gemini-4-neon' }
+
+            yield* (yield* Db)
+              .update(stepAttempts)
+              .set({
+                launchJson: sql`${stepAttempts.launchJson} || ${encodeJsonStringSync({ ...choice, choices: [choice] })}::jsonb`
+              })
+              .where(eq(stepAttempts.id, started.stepAttemptId))
+            yield* store.suspend(mine.lease)
+
+            return started
+          })
+        )
+
+        const claim = (key: string) =>
+          Effect.map(
+            mine.as(
+              mine.rpc.Claim({
+                runnerReplicaId: mine.runner.replicaId,
+                capacitySlot: 'slot-2',
+                pool: 'io',
+                idempotencyKey: `${id}-provider-${key}`,
+                leaseDurationSeconds: 60
+              })
+            ),
+            ({ workUnit }) => workUnit?.id
+          )
+
+        yield* reports()
+        expect(yield* claim('silent')).not.toBe(stepAttemptId)
+
+        yield* reports({ opencode: ['opencode-go'] })
+        expect(yield* claim('elsewhere')).not.toBe(stepAttemptId)
+
+        yield* reports({ opencode: ['opencode-go', 'google-ai-plan'] })
+        expect(yield* claim('signed-in')).toBe(stepAttemptId)
+      }).pipe(Effect.scoped),
+    30_000
+  )
+
+  it.live(
     "hands a claimed agent Step and check its own levels' network hosts, no other Team's or Run's, and each blocked host with its level",
     () =>
       Effect.gen(function* () {
@@ -5887,7 +5968,7 @@ contract('Runner RPC group against Postgres', () => {
               workspaceId: runner.workspaceId,
               actor: { actorType: 'human', actorId: runner.ownerId, userId: runner.ownerId, workspaceRole: 'owner' }
             })
-          ).pipe(Effect.provide(NetworkHostStoreLive.pipe(Layer.provide(kitmanDb))))
+          ).pipe(Effect.provide(networkHostStore))
 
         const before = yield* read
         expect(before).toEqual({ revision: expect.any(String), allowed: [], blocked: [] })
