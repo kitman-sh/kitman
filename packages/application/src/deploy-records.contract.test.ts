@@ -47,6 +47,7 @@ import {
 } from './deploy-records'
 import { EventService, EventServiceLive } from './event.service'
 import { ProgramEventsLive } from './program-events'
+import { newTestKey } from './secret-keyring.fixture'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
@@ -59,6 +60,9 @@ const ada = UserId.make(`${id}-ada`)
 const repoBindingId = `${id}-repo`
 
 const secretRepoBindingId = `${id}-secret-repo`
+
+/** The key the rotation test re-wraps every Secret in the shared database under, so it leaves this test's rows alone. */
+const rewrappedKeyId = newTestKey.slice(0, newTestKey.indexOf(':'))
 
 const client = kitmanPgClientLayer({ url: Redacted.make(testPostgresUrl ?? 'postgres://unused') })
 
@@ -693,7 +697,7 @@ contract('Deploy records against Postgres', () => {
                 deployRepoBindingId: repoBindingId,
                 ciphertext: 'x',
                 wrappedKey: 'x',
-                keyId: 'x',
+                keyId: rewrappedKeyId,
                 setByActorType: 'human' as const,
                 setByActorId: ada,
                 setAt: toDate(wallClockMillis())
