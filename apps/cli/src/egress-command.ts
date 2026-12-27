@@ -5,6 +5,7 @@ import * as Console from 'effect/Console'
 import * as Effect from 'effect/Effect'
 import * as Path from 'effect/Path'
 import { CliError } from './errors'
+import { RunningKitmanVersion } from './running-kitman-version'
 
 export type EgressCommand = {
   readonly action: string
@@ -30,7 +31,7 @@ export const egressCommand = ({ action, runnerId, port, directory }: EgressComma
         ? egressFiles((yield* resolveRunnerDataDir).dataDir, runnerId)
         : egressFilesIn((yield* Path.Path).resolve(directory))
 
-    yield* startEgress({ files, port })
+    yield* startEgress({ files, port, kitman: yield* RunningKitmanVersion })
     yield* Console.log(`Egress decides on 127.0.0.1:${port} and takes policies on ${files.socket}`)
 
     return yield* Effect.never

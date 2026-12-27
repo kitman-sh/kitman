@@ -3033,6 +3033,51 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live(
+    'runner show reports the update of its Engine and Egress a Runner waits to make, and the Runs it waits on',
+    () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const servicesUpdate = {
+            engine: '1.46.0',
+            egress: '0.126.12',
+            since: '2026-12-17T09:20:00.000Z',
+            claimsUntil: '2026-12-18T09:20:00.000Z',
+            waitingFor: [{ runId: 'run-1', loopId: 'build', taskKey: 'KIT-756' }],
+            othersWaitingFor: 1
+          }
+
+          const fetch = fakeFetch(input => {
+            const pathname = new URL(input.toString()).pathname
+
+            if (pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [runner()] })
+
+            return pathname === '/v1/runners/runner-1/state'
+              ? Response.json(runner({ servicesUpdate }))
+              : new Response(null, { status: 404 })
+          })
+
+          yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+          yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+          yield* run(['runner', 'show', 'Kitman Loop runner', '--json', '--api-url', 'https://api.kitman.test'], fetch)
+
+          expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toMatchObject({
+            items: [
+              {
+                id: 'runner-1',
+                updatingEngineTo: '1.46.0',
+                updatingEgressTo: '0.126.12',
+                servicesUpdateSince: '2026-12-17T09:20:00.000Z',
+                claimsChecksUntil: '2026-12-18T09:20:00.000Z',
+                servicesUpdateWaitingOn: 'KIT-756 build, 1 other Run'
+              }
+            ]
+          })
+        })
+      )
+  )
+
   it.live('runner show reports what host pressure makes the Runner hold back, and the throttle it applies', () =>
     cliTest(() =>
       Effect.gen(function* () {

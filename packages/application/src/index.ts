@@ -105,7 +105,7 @@ export { agentWorkClaimable, attachedToWorkspace, attachedWork, runnerServesRepo
 
 export { servedRepository } from './step-checkpoints'
 
-export { drainWaits, onlineRunnersOf, runsHeldBy, type OnlineRunner } from './runner-fit'
+export { drainWaits, onlineRunnersOf, runsHeldBy, runsNamed, type OnlineRunner } from './runner-fit'
 
 export { notifyRunnerPeople } from './runner-people'
 

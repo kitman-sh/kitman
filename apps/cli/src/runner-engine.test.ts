@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@effect/vitest'
-import { CommandFailed, runCommand } from '@kitman/agent-runtime/command'
+import { CommandFailed } from '@kitman/agent-runtime/command'
 import { egressControl } from '@kitman/agent-runtime/egress/control'
 import { askEngine as health } from '@kitman/agent-runtime/environment/engine-health'
 import { EngineRelease, type EngineReleaseValue, pinnedEngine } from '@kitman/agent-runtime/environment/engine-release'
@@ -7,15 +7,13 @@ import { KitmanProgram } from '@kitman/agent-runtime/environment/harnesses'
 import { EnvironmentImageRelease } from '@kitman/agent-runtime/environment/environment-image'
 import { unixSocketsAllowed } from '@kitman/agent-runtime/unix-sockets.test-support'
 import { RunnerProblemReport } from '@kitman/core'
-import { digestSha256 } from '@kitman/core/crypto'
 import * as Effect from 'effect/Effect'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import * as FileSystem from 'effect/FileSystem'
 import * as Schema from 'effect/Schema'
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- a server of the test's own, for the real fetch to download from
-import { createServer } from 'node:http'
-import { type AddressInfo, createServer as createTcpServer, type Server as TcpServer } from 'node:net'
+import { createServer as createTcpServer, type Server as TcpServer } from 'node:net'
 import { runEffect } from './commands'
+import { archiveOf, archiveServer, sha256 } from './fake-engine-release.test-support'
 import { ServiceManager } from './init'
 import { RunnerEgressProblem } from './runner-egress'
 import { openMeasuredEngine } from './runner-engine'
@@ -48,69 +46,6 @@ const unitPath = (home: string, unit: string) => `${home}/.config/systemd/user/$
 const engineDirectory = (home: string, runnerId = runner1) => `${home}/.kitman/runner/data/engines/${runnerId}`
 
 const socketPath = (home: string, runnerId?: string) => `${engineDirectory(home, runnerId)}/engine.sock`
-
-/** Stands in for smolvm: answers `/health` on the socket `--listen` names, and holds its loopback port as smolvm does, over a socket file a killed one left. */
-const engineProgram = (version: string) => `
-import { rmSync } from 'node:fs'
-import { createServer } from 'node:http'
-const option = name => process.argv[process.argv.indexOf(name) + 1]
-createServer(() => {}).listen(Number(option('--guest-rollout-port')), '127.0.0.1')
-const socket = option('--listen').replace('unix://', '')
-rmSync(socket, { force: true })
-createServer((request, response) => {
-  response.setHeader('content-type', 'application/json')
-  response.end(JSON.stringify({ status: 'ok', version: '${version}', pid: process.pid }))
-}).listen(socket)
-process.on('SIGTERM', () => process.exit(0))
-`
-
-/** A release archive laid out as smolvm's own, one directory holding the `smolvm` launcher. */
-const archiveOf = (directory: string, version: string) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-    const name = `smolvm-${version}-linux`
-
-    yield* makeDir(`${directory}/${name}`, { recursive: true })
-    yield* writeText(`${directory}/${name}/engine.mjs`, engineProgram(version))
-    yield* writeText(
-      `${directory}/${name}/smolvm`,
-      `#!/bin/sh\nexec '${process.execPath}' "${'$'}{0%/*}/engine.mjs" "$@"\n`,
-      { mode: 0o755 }
-    )
-
-    yield* runCommand('tar', ['-czf', `${directory}/${name}.tar.gz`, '-C', directory, name])
-
-    return yield* fs.readFile(`${directory}/${name}.tar.gz`)
-  })
-
-/** Serves `archive` on this machine's loopback, counting its downloads. */
-const archiveServer = (archive: Uint8Array) =>
-  Effect.acquireRelease(
-    Effect.callback<{ readonly url: string; readonly downloads: () => number; readonly close: () => void }>(resume => {
-      let downloads = 0
-
-      const server = createServer((_, response) => {
-        downloads += 1
-        response.end(archive)
-      })
-
-      server.listen(0, '127.0.0.1', () => {
-        // SAFETY: a server listening on TCP has an AddressInfo.
-        const { port } = server.address() as AddressInfo
-
-        resume(
-          Effect.succeed({
-            url: `http://127.0.0.1:${port}/smolvm.tar.gz`,
-            downloads: () => downloads,
-            close: () => server.close()
-          })
-        )
-      })
-    }),
-    server => Effect.sync(server.close)
-  )
-
-const sha256 = (bytes: Uint8Array) => digestSha256(bytes, 'hex')
 
 /** This machine with `runnerIds` running as services, and a release server holding `archive`, pinned at `sha256`. */
 const setup = (home: string, options: { readonly runnerIds?: readonly string[]; readonly changed?: boolean } = {}) =>

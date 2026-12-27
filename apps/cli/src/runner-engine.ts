@@ -9,6 +9,7 @@ import { Engine as EngineService, type EngineValue } from '@kitman/agent-runtime
 import { engineLayer } from '@kitman/agent-runtime/environment/engine-http'
 import { installEngineVersion } from '@kitman/agent-runtime/environment/engine-install'
 import { EngineRelease } from '@kitman/agent-runtime/environment/engine-release'
+import { environmentRuns } from '@kitman/agent-runtime/environment/engine-pause'
 import { SizeReportFailed, SizeReports } from '@kitman/agent-runtime/environment/environment-sizes'
 import { defaultEnvironmentImage } from '@kitman/agent-runtime/environment/environment-image'
 import { measuredEngine } from '@kitman/agent-runtime/environment/measured-engine'
@@ -28,10 +29,12 @@ import {
   egressControlOf,
   egressInstalled,
   egressStatus,
+  egressUpdate,
   ensureEgress,
   installEgress,
   removeEgress
 } from './runner-egress'
+import { cutOffSwitch, forgetCutOffSwitch, type ServiceUpdate, switchService } from './service-switch'
 import {
   commandWord,
   freePort,
@@ -228,11 +231,101 @@ export const openMeasuredEngine = (runnerId: string, report: (size: ReportedSize
     Effect.catch(error => Effect.as(Effect.logWarning('runner_engine_not_opened', { error: String(error) }), undefined))
   )
 
+/** The pinned Engine for Runner `runnerId`, when its Engine is another; undefined without one installed. */
+const engineUpdate = (runnerId: string) =>
+  Effect.gen(function* () {
+    const { definition, files, unit, unitFile } = yield* engineOf(runnerId)
+    const installed = unitSays(definition).version
+
+    if (definition === undefined || installed === undefined) return undefined
+    const { version } = yield* EngineRelease
+    const running = yield* askEngine(files.socket)
+    const replaced = yield* cutOffSwitch(files.directory)
+    const cutOff = running === undefined && replaced !== undefined
+
+    if (!cutOff && (running?.version ?? installed) === version) {
+      yield* forgetCutOffSwitch(files.directory)
+
+      return undefined
+    }
+
+    const previous = replaced ?? definition
+
+    return {
+      service: 'Engine',
+      version,
+      cutOff,
+      unusable: false,
+      prepare: installEngineVersion(files),
+      take: Effect.gen(function* () {
+        const port = unitSays(previous).port ?? (yield* freePort(runnerId))
+
+        yield* switchService({
+          unit,
+          unitFile,
+          directory: files.directory,
+          versions: files.versions,
+          previous: { definition: previous, version: unitSays(previous).version },
+          next: { definition: engineUnit({ runnerId, files, version, port }), version },
+          answers: (expected, within) =>
+            expected === undefined ? Effect.succeed(false) : engineAnswers(files.socket, expected, within)
+        })
+      })
+    } satisfies ServiceUpdate
+  })
+
+/** The services beside Runner `runnerId` that run at another version than this `kitman` brings. */
+export const serviceUpdates = (runnerId: string) =>
+  Effect.gen(function* () {
+    if ((yield* ServiceManager).platform !== 'linux' || !isServiceId(runnerId)) return []
+
+    const updates: readonly (ServiceUpdate | undefined)[] = [
+      yield* egressUpdate(runnerId),
+      yield* engineUpdate(runnerId)
+    ]
+
+    return updates.filter(update => update !== undefined)
+  })
+
+/** The file that keeps since when Runner `runnerId` waits to update its services, through restarts of it. */
+export const servicesWaitFile = (runnerId: string) =>
+  Effect.map(engineOf(runnerId), ({ files }) => `${files.directory}/update-waits-since`)
+
+/** The Environments that run on an installed Engine, which is started to ask it. */
+const runningEnvironments = (engine: Engine) =>
+  Effect.gen(function* () {
+    if (!(yield* loadedUnit(engine.unit)).active) yield* Effect.ignore(systemctl('start', engine.unit))
+
+    const { list } = yield* Effect.provide(
+      Effect.service(EngineService),
+      engineLayer(engine.files.socket, yield* egressControlOf(engine.runnerId))
+    )
+
+    return (yield* list({}).pipe(Effect.timeout('20 seconds'))).filter(environmentRuns)
+  }).pipe(
+    Effect.mapError(
+      ({ message }) =>
+        new CliError({
+          message: `The Engine of Runner ${engine.runnerId} does not say whether Environments run on it, so it was not updated: ${message}. \`kitman runner engine remove --runner ${engine.runnerId}\` ends any that do; then run this again.`
+        })
+    )
+  )
+
 const install = (engine: Engine) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const { version } = yield* EngineRelease
     const { files, runnerId, unit } = engine
+    const installed = unitSays(engine.definition).version
+
+    if (installed !== undefined && installed !== version) {
+      const running = yield* runningEnvironments(engine)
+
+      if (running.length > 0)
+        return yield* Console.log(
+          `Runner ${runnerId}: its Engine stays at smolvm ${installed} while Environments run on it (${running.length} now). The Runner switches to smolvm ${version} by itself once none runs.`
+        )
+    }
 
     if (new TextEncoder().encode(files.socket).length > socketPathMaxBytes)
       return yield* new CliError({
@@ -297,7 +390,7 @@ const status = (engine: Engine) =>
     yield* Console.log(
       [
         `Engine of Runner ${engine.runnerId}`,
-        `  smolvm: ${version ?? 'not installed'}${version === pinned ? '' : `; this kitman runs ${pinned}: \`kitman runner engine install --runner ${engine.runnerId}\``}`,
+        `  smolvm: ${version ?? 'not installed'}${version === pinned ? '' : `; this kitman runs ${pinned}, which the Runner switches to once no Environment runs`}`,
         `  service: ${yield* runnerServiceState(engine.name)}`,
         `  socket: ${engine.files.socket} (${answers ? 'answers' : 'does not answer'})`,
         `  Environment image: ${image}`
