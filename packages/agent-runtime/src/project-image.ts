@@ -93,6 +93,14 @@ export const imageFailure = (project: ProjectImage | undefined) =>
     return reason === undefined ? endedBy(error) : refuse(reason)
   })
 
+/** What `lookForRequirements` looks for beside `programs`, as a refusal names it, with the packages that have it. */
+const essentials = {
+  glibc: { name: 'glibc', packages: [] },
+  git: { name: 'git', packages: ['git'] },
+  ca: { name: 'a CA store', packages: ['ca-certificates'] },
+  user: { name: 'a normal user to run as (uid 1000 or higher)', packages: [] }
+} as const
+
 /** What Kitman's own scripts run in an Environment, with the package that has each. */
 const programs = {
   tar: 'tar',
@@ -153,16 +161,11 @@ const requirementsRefusal = (project: ProjectImage, report: string, needsGitLfs:
   const lines = report.split('\n')
   const said = (key: string) => lines.find(line => line.startsWith(`${key} `))?.slice(key.length + 1)
   const lacks = (what: string) => lines.includes(`missing ${what}`)
+  const lackedEssentials = Object.entries(essentials).flatMap(([what, essential]) => (lacks(what) ? [essential] : []))
   const needed = needsGitLfs ? { ...programs, 'git-lfs': 'git-lfs' } : programs
   const lackedPrograms = Object.entries(needed).filter(([program]) => lacks(program))
 
-  const missing = [
-    ...(lacks('glibc') ? ['glibc'] : []),
-    ...(lacks('git') ? ['git'] : []),
-    ...(lacks('ca') ? ['a CA store'] : []),
-    ...(lacks('user') ? ['a normal user to run as (uid 1000 or higher)'] : []),
-    ...lackedPrograms.map(([program]) => `\`${program}\``)
-  ]
+  const missing = [...lackedEssentials.map(({ name }) => name), ...lackedPrograms.map(([program]) => `\`${program}\``)]
 
   if (missing.length === 0) return undefined
   const named = `${nameOf(project)} is missing ${listed(missing)}.`
@@ -173,8 +176,7 @@ const requirementsRefusal = (project: ProjectImage, report: string, needsGitLfs:
       : `${named} Build it from an image with glibc, such as \`FROM debian:stable-slim\`.`
 
   const packages = [
-    ...(lacks('git') ? ['git'] : []),
-    ...(lacks('ca') ? ['ca-certificates'] : []),
+    ...lackedEssentials.flatMap(essential => essential.packages),
     ...new Set(lackedPrograms.map(([, name]) => name))
   ]
 
