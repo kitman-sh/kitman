@@ -2594,9 +2594,9 @@ const pushCommandChange = (
 
 const treeOf = (worktree: string) => Effect.map(gitAt(worktree)('rev-parse', 'HEAD^{tree}'), tree => tree.trim())
 
-/** The commit `revision` names in `worktree`; undefined when it names none. */
 const commitOf = (worktree: string) => Effect.map(gitAt(worktree)('rev-parse', 'HEAD'), commit => commit.trim())
 
+/** The commit `revision` names in `worktree`; undefined when it names none. */
 const commitAt = (worktree: string, revision: string) =>
   gitAt(worktree)('rev-parse', '--quiet', '--verify', `${revision}^{commit}`).pipe(
     Effect.map(commit => commit.trim()),
@@ -3214,7 +3214,10 @@ export const verificationExecutor =
                     }
                   }
 
-            const leftBehind = inVm === undefined ? undefined : yield* takeLeftChecks({ ...inVm, workUnitId: work.id })
+            const leftBehind =
+              inVm === undefined
+                ? undefined
+                : yield* takeLeftChecks({ ...inVm, budget: input.budget, workUnitId: work.id })
 
             /** The commits an earlier attempt checks, whatever its branches name now. */
             const checkedOutAt = (revisions: CheckRevisions) =>

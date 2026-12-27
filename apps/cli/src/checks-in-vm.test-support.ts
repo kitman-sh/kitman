@@ -34,7 +34,7 @@ export const verifyingOn = Effect.fnUntraced(function* (
     files,
     image,
     runnerId,
-    environments: makeCheckEnvironments({ engine, runnerId }),
+    environments: makeCheckEnvironments({ engine, runnerId, noteKey: 'note-key' }),
     otherwise: srt
   }
 

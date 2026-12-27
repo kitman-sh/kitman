@@ -383,7 +383,9 @@ In `vm`, the checks of one Verification, and their baseline, run in an Environme
   is offered again, and no check fails for it.
 - A Runner that stops or crashes leaves its Environments running. When the same Runner claims the Verification again, it
   follows the checks in the Environment from the start of their output and runs none a second time; a check that finished
-  meanwhile counts. The checks keep the commits they began with. They start over when what they may reach has changed.
+  meanwhile counts, unless it ran for longer than it may. The checks keep the commits they began with. They start over
+  when what they may reach, or the image or size of their Environment, has changed, and when something other than the
+  Runner wrote among its notes of what ran there.
 - After a restart of the Engine the Runner reads on. An Engine that does not answer for 60 seconds gives the Verification
   back, and its Environment stays for the next claim.
 - At its start and every minute, a Runner deletes those of its Environments it does not use whose Verification is settled,

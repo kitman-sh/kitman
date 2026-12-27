@@ -190,6 +190,7 @@ import { commandHelp, Usage } from './command-help'
 import {
   createHerdrRunnerClient,
   readRunnerCredentialFile,
+  runnerNoteKey,
   storedHerdrRunnerCredential
 } from './herdr-runner-credential'
 import { kitmanVersion } from './kitman-version'
@@ -3871,7 +3872,13 @@ function startCanonicalHerdrRunnerCommand(input: {
     if (unready !== undefined) return yield* stopOn(unready)
 
     const checkEnvironments =
-      runnerEngine === undefined ? undefined : makeCheckEnvironments({ engine: runnerEngine, runnerId: input.runnerId })
+      runnerEngine === undefined
+        ? undefined
+        : makeCheckEnvironments({
+            engine: runnerEngine,
+            runnerId: input.runnerId,
+            noteKey: runnerNoteKey(credential)
+          })
 
     const teamId = input.teamId
 

@@ -26,7 +26,7 @@ const left = Effect.gen(function* () {
 
   return {
     make,
-    environments: makeCheckEnvironments({ engine, runnerId: 'runner-1' }),
+    environments: makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' }),
     units: Effect.map(engine.list({}), found => found.map(({ work }) => work.workUnitId))
   }
 })
@@ -64,6 +64,39 @@ describe("a Runner's check Environments", () => {
       )
 
       expect(yield* units).toEqual(['used', 'taken-up'])
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect(
+    'are kept from when an attempt finds what another left, and taken up by none once a sweep deletes them',
+    () =>
+      Effect.gen(function* () {
+        const { make, environments, units } = yield* left
+        const settled = (workUnitId: string) => Effect.succeed([{ workUnitId, state: 'settled' as const }])
+        const found = yield* make('found')
+
+        expect(yield* environments.leftBy('found')).toMatchObject([{ id: found }])
+        yield* environments.sweep(() => settled('found'))
+        expect(yield* units).toEqual(['found'])
+
+        yield* environments.remove(found)
+        const swept = yield* make('swept')
+        yield* environments.sweep(() => settled('swept'))
+        expect(yield* environments.leftBy('swept')).toEqual([])
+        expect(swept).not.toBe(found)
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect('have notes only their Runner can write, each for one Environment', () =>
+    Effect.gen(function* () {
+      const { environments } = yield* left
+      const note = environments.sign('environment-1', 'what ran')
+
+      expect(environments.signed('environment-1', note)).toBe('what ran')
+      expect(environments.signed('environment-2', note)).toBeUndefined()
+      expect(environments.signed('environment-1', note.replace('what', 'more'))).toBeUndefined()
+      expect(environments.signed('environment-1', 'what ran')).toBeUndefined()
+      expect(environments.signed('environment-1', '')).toBeUndefined()
     }).pipe(Effect.scoped)
   )
 

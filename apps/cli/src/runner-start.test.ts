@@ -2525,7 +2525,7 @@ describe('a Runner whose checks run in vm', () => {
               engine: here.engine,
               files: engineFiles(home, 'runner-2'),
               runnerId: 'runner-2',
-              environments: makeCheckEnvironments({ engine: here.engine, runnerId: 'runner-2' }),
+              environments: makeCheckEnvironments({ engine: here.engine, runnerId: 'runner-2', noteKey: 'note-key' }),
               image: environmentImage,
               otherwise: undefined
             }

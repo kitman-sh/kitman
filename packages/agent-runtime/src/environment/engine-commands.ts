@@ -16,8 +16,9 @@ const processIdentity = `identity() {
 
 /**
  * Runs the command after its directory, its note and its working directory. It keeps in the directory when it began, its
- * output and, once it has ended, when that was, its exit code and how long its output was then. The traps keep it alive through a signal to its whole group; the
- * command does not inherit them, as it would an ignored signal. Only the first wrapper of a command runs it.
+ * output and, once it has ended, when that was, its exit code and how long its output was then. The traps keep it alive
+ * through a signal to its whole group; the command does not inherit them, as it would an ignored signal. Only the first
+ * wrapper of a command runs it.
  */
 const wrapper = `${processIdentity}
 ${uptime}

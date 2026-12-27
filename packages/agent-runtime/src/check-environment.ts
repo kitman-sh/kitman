@@ -128,7 +128,7 @@ const StepNote = Schema.Struct({
 const Note = Schema.Union([
   StepNote,
   /** The Environment has all the checks need. */
-  Schema.Struct({ opened: CheckRevisions, network: Schema.String }),
+  Schema.Struct({ opened: CheckRevisions, made: Schema.String }),
   /** The step of this number ran for as long as it may. */
   Schema.Struct({ timedOut: Schema.Int })
 ])
@@ -154,9 +154,6 @@ export type LeftChecks = {
 
 const digestOf = (...parts: readonly unknown[]) => sha256Hex(encodeUnknownJsonStringSync(parts))
 
-const networkDigest = (network: CheckEnvironmentSpec['network']) =>
-  digestOf(...environmentNetworkHosts(network).toSorted())
-
 const checkoutPath = (number: number) => `${root}/checkout-${number}`
 
 const scratchPath = (number: number) => `${root}/run-${number}` as const
@@ -168,6 +165,21 @@ const environmentSize = (budget: VerificationBudget = verificationBudget({ compu
   cpus: Math.ceil(budget.cpuCores),
   memory: GiB.make(Math.min(1024, Math.max(2, Math.ceil(budget.memoryMaxBytes / gibibyte))))
 })
+
+/** What an Environment for these checks is made of. */
+const makingOf = (spec: Pick<CheckEnvironmentSpec, 'image' | 'files' | 'network' | 'budget'>) =>
+  Effect.gen(function* () {
+    const making = {
+      image: spec.image ?? (yield* defaultEnvironmentImage(spec.files)),
+      ...environmentSize(spec.budget),
+      hosts: environmentNetworkHosts(spec.network)
+    }
+
+    return {
+      making,
+      digest: digestOf(making.image, making.cpus, making.memory, making.hosts.toSorted())
+    }
+  })
 
 /** The Engine refuses a file over 1 GiB, and holds each whole in memory. */
 const partBytes = 64 * 1024 * 1024
@@ -411,26 +423,36 @@ type HostError = Effect.Error<ReturnType<typeof gitAlone>>
 
 type HostServices = FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
 
-/** What was done in an Environment that is ready for the checks; undefined for one they cannot carry on in. */
-const leftIn = (engine: EngineValue, environment: string, network: string) =>
+/**
+ * What was done in an Environment that is ready for the checks; undefined for one they cannot carry on in. A check can
+ * write among the notes, so one the Runner did not sign, or steps that are not all there in order, leave none to trust.
+ */
+const leftIn = (
+  { engine, environments }: Pick<CheckEnvironmentSpec, 'engine' | 'environments'>,
+  environment: string,
+  made: string
+) =>
   Effect.gen(function* () {
     let revisions: CheckRevisions | undefined
     const steps: LeftStep[] = []
 
     for (const { command, note, ranMillis, exit } of yield* engine.noted(environment)) {
-      const read = Option.getOrUndefined(decodeNote(note))
+      const read = Option.getOrUndefined(decodeNote(environments.signed(environment, note)))
 
       if (read === undefined) return undefined
 
       if ('opened' in read) {
-        if (exit?.exitCode !== 0 || read.network !== network) return undefined
+        if (exit?.exitCode !== 0 || read.made !== made) return undefined
         revisions = read.opened
       } else if ('timedOut' in read) {
         const at = steps.findIndex(({ number }) => number === read.timedOut)
         const step = steps[at]
 
         if (step !== undefined) steps[at] = { ...step, timedOut: true }
-      } else steps.push({ ...read, command, ranMillis, ended: exit !== undefined, timedOut: false })
+      } else {
+        if (read.number !== steps.length + 1) return undefined
+        steps.push({ ...read, command, ranMillis, ended: exit !== undefined, timedOut: false })
+      }
     }
 
     return revisions === undefined ? undefined : { environment, revisions, steps }
@@ -446,22 +468,23 @@ const leftIn = (engine: EngineValue, environment: string, network: string) =>
  * deletes any its checks cannot carry on in.
  */
 export const takeLeftChecks = (
-  spec: Pick<CheckEnvironmentSpec, 'engine' | 'environments' | 'network'> & { readonly workUnitId: string }
+  spec: Pick<CheckEnvironmentSpec, 'engine' | 'environments' | 'image' | 'files' | 'network' | 'budget'> & {
+    readonly workUnitId: string
+  }
 ) =>
   Effect.gen(function* () {
+    const found = yield* spec.environments.leftBy(spec.workUnitId)
+
+    if (found.length === 0) return undefined
+    const { digest } = yield* makingOf(spec)
     let taken: LeftChecks | undefined
 
-    for (const { id, state } of yield* spec.environments.leftBy(spec.workUnitId)) {
-      const left =
-        taken === undefined && state === 'running'
-          ? yield* leftIn(spec.engine, id, networkDigest(spec.network))
-          : undefined
+    for (const { id, state } of found) {
+      const left = taken === undefined && state === 'running' ? yield* leftIn(spec, id, digest) : undefined
 
       if (left === undefined) yield* spec.environments.remove(id)
       else taken = left
     }
-
-    if (taken !== undefined) yield* spec.environments.using(spec.workUnitId, Effect.succeed(taken.environment))
 
     return taken
   }).pipe(lost)
@@ -515,6 +538,8 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         Effect.map(({ output }) => output)
       )
 
+    const signedNote = (environment: string, note: typeof Note.Type) => environments.sign(environment, encodeNote(note))
+
     const own = (environment: string, script: string, ...args: readonly string[]) =>
       succeeding(engine.run(environment, { command: ['sh', '-c', script, 'sh', ...args] }))
 
@@ -544,7 +569,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         made += 1
         const place = { number: made, checkout: noted.checkout ?? made }
         const note = { ...noted, ...place, step }
-        const command = yield* lost(engine.run(environment, { ...spec(place), note: encodeNote(note) }))
+        const command = yield* lost(engine.run(environment, { ...spec(place), note: signedNote(environment, note) }))
 
         return { ...note, command, ranMillis: undefined, ended: false, timedOut: false }
       })
@@ -596,7 +621,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
 
     const opened = yield* Effect.gen(function* () {
       if (spec.left !== undefined) return spec.left.environment
-      const image = spec.image ?? (yield* lost(defaultEnvironmentImage(spec.files)))
+      const { making, digest } = yield* lost(makingOf(spec))
       const { id: workUnitId, ...work } = spec.work
 
       const id = yield* environments.using(
@@ -605,9 +630,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           engine.create({
             runnerId: spec.runnerId,
             work: { kind: 'check', workUnitId, ...work },
-            image,
-            ...environmentSize(spec.budget),
-            hosts: environmentNetworkHosts(spec.network)
+            ...making
           })
         ).pipe(Effect.map(environment => environment.id))
       )
@@ -619,7 +642,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
       yield* succeeding(
         engine.run(id, {
           command: ['true'],
-          note: encodeNote({ opened: spec.revisions, network: networkDigest(spec.network) })
+          note: signedNote(id, { opened: spec.revisions, made: digest })
         })
       )
 
@@ -716,11 +739,10 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           const command = Effect.succeed(started.command)
           const takenUpAt = yield* Clock.currentTimeMillis
 
-          // One that ended while no Runner followed it counts, however long ago it started.
-          const timeout =
-            ranMillis === undefined || started.ended
-              ? call.timeout
-              : Math.max(0, Duration.toMillis(Duration.fromInputUnsafe(call.timeout)) - ranMillis)
+          const limitMillis = Duration.toMillis(Duration.fromInputUnsafe(call.timeout))
+          // How long it ran decides, not how long ago it started: it may have ended while no Runner followed it.
+          const ranTooLong = started.timedOut || (started.ended && (ranMillis ?? 0) > limitMillis)
+          const timeout = started.ended ? limitMillis : Math.max(0, limitMillis - (ranMillis ?? 0))
 
           const followed = observed(command, {
             name: call.name,
@@ -741,7 +763,9 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
               duration: timeout,
               orElse: () =>
                 Effect.as(
-                  lost(engine.run(environment, { command: ['true'], note: encodeNote({ timedOut: number }) })),
+                  lost(
+                    engine.run(environment, { command: ['true'], note: signedNote(environment, { timedOut: number }) })
+                  ),
                   timedOut
                 )
             })
@@ -754,7 +778,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
             return timedOut
           })
 
-          const ran = yield* started.timedOut ? stoppedBefore : followed
+          const ran = yield* ranTooLong ? stoppedBefore : followed
 
           const ranFor =
             ranMillis === undefined

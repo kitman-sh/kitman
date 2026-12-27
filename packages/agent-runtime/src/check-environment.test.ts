@@ -23,7 +23,7 @@ const image = EnvironmentImage.make(`registry.test/environment@sha256:${'0'.repe
 const inVm = (
   engine: EngineValue,
   otherwise?: VerificationSandbox,
-  environments = makeCheckEnvironments({ engine, runnerId: 'runner-1' })
+  environments = makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' })
 ): EnvironmentSandbox => ({
   backend: 'vm',
   apiUrl: 'https://kitman.test',
@@ -497,7 +497,11 @@ setsid sleep 300 >/dev/null 2>&1 & echo $! >/tmp/${repository.feature}`
         /** Verifies until the check `name` runs, then stops as a Runner does. */
         stoppedDuring: (name: string, verification: VerificationWorkUnit, options: Partial<Executor> = {}) =>
           Effect.gen(function* () {
-            const environments = makeCheckEnvironments({ engine: here.engine, runnerId: 'runner-1' })
+            const environments = makeCheckEnvironments({
+              engine: here.engine,
+              runnerId: 'runner-1',
+              noteKey: 'note-key'
+            })
 
             const running = yield* Effect.forkChild(
               verifying({ sandbox: inVm(here.engine, undefined, environments), ...options }, verification)
@@ -654,6 +658,82 @@ setsid sleep 300 >/dev/null 2>&1 & echo $! >/tmp/${repository.feature}`
         ])
         expect(left.at(-1)?.exit).toBeUndefined()
         expect(names().slice(0, 4)).toEqual(['@setup', 'test', 'gated', 'lint'])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live('have timed out when they ran for longer than they may while no Runner followed them', () =>
+      Effect.gen(function* () {
+        const repository = yield* checkedOrigin(none)
+        const { here, gated: check, open, stoppedDuring, again } = yield* underWay
+        const verification = checkedWork(repository, [check])
+        yield* stoppedDuring('gated', verification)
+        yield* Effect.sleep('2500 millis')
+        yield* open
+        const ended = Effect.map(here.engine.noted('environment-1'), noted => noted.at(-1)?.exit !== undefined)
+
+        while (!(yield* ended)) yield* Effect.sleep('20 millis')
+
+        expect((yield* again(verification, { checkTimeout: '2 seconds' })).evidence?.head.checks).toMatchObject([
+          { name: 'gated', status: 'failed', outputTail: 'Timed out' }
+        ])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live('start over when a check wrote among the notes of what ran', () =>
+      Effect.gen(function* () {
+        const repository = yield* checkedOrigin(none)
+        const { here, gated: check, open, names, stoppedDuring, again } = yield* underWay
+        const verification = checkedWork(repository, [check])
+        yield* stoppedDuring('gated', verification)
+        const [opened] = yield* here.engine.noted('environment-1')
+        const forged = opened?.note.replaceAll(repository.feature, repository.other) ?? ''
+        expect(forged).toContain(repository.other)
+        yield* here.engine.run('environment-1', { command: ['true'], note: forged })
+        yield* open
+
+        expect((yield* again(verification)).evidence?.head.revision).toBe(repository.feature)
+        expect(names()).toHaveLength(6)
+        expect(here.removed).toEqual(['environment-1', 'environment-2'])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live('start over when the note of a step is gone', () =>
+      Effect.gen(function* () {
+        const repository = yield* checkedOrigin(none)
+        const { here, gated: check, open, stoppedDuring, again } = yield* underWay
+        const verification = checkedWork(repository, [check])
+        yield* stoppedDuring('gated', verification)
+        yield* open
+
+        const without: EngineValue = {
+          ...here.engine,
+          noted: environment => Effect.map(here.engine.noted(environment), noted => noted.toSpliced(1, 1))
+        }
+
+        expect((yield* again(verification, { sandbox: inVm(without) })).evidence?.head.checks).toMatchObject([
+          { status: 'passed' }
+        ])
+        expect(here.removed).toEqual(['environment-1', 'environment-2'])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live.each([
+      ['image', { sandbox: { image: EnvironmentImage.make(`registry.test/environment@sha256:${'1'.repeat(64)}`) } }],
+      ['size', { budget }]
+    ] as const)('start over when their Environment would now have another %s', ([, changed]) =>
+      Effect.gen(function* () {
+        const repository = yield* checkedOrigin(none)
+        const { here, gated: check, open, stoppedDuring, again } = yield* underWay
+        const verification = checkedWork(repository, [check])
+        yield* stoppedDuring('gated', verification)
+        yield* open
+
+        yield* again(verification, {
+          ...changed,
+          sandbox: { ...inVm(here.engine), ...('sandbox' in changed ? changed.sandbox : undefined) }
+        })
+
+        expect(here.removed).toEqual(['environment-1', 'environment-2'])
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
