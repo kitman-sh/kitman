@@ -243,8 +243,8 @@ export const diagnosisGrounds = (name: string, taskId: string, missionId: string
 
 /**
  * Leaves the Task the criteria in `keep` and moves those of `splitOff` to a new Backlog Task in its Mission, related to
- * it, both or neither. A Task narrowed before keeps its split-off Task and changes no further. The same authority and
- * refusals as `parkTask`; it also fails with `narrow_criteria_mismatch` unless every criterion the Task lists goes to
+ * it, both or neither. A second `splitOff` changes no further, and fails with `narrowed_before` when it would also drop
+ * a criterion. The same authority and refusals as `parkTask`; it also fails with `narrow_criteria_mismatch` unless every criterion the Task lists goes to
  * exactly one place, `narrow_takes_all` when the Task would keep none, and `narrow_not_approved` when `dropped` names a
  * criterion with no person's answer to a human-only Question of the calling Run.
  */

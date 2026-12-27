@@ -115,6 +115,8 @@ export type Stuck = {
   readonly changeRequestId?: string | undefined
   /** The Run is idle rather than failed, so it is stopped before its Task goes on. */
   readonly idle?: true
+  /** What stopped its landing, told in each action on it. */
+  readonly cause?: string
 }
 
 /** How a narrowing leaves each criterion the Task lists: `dropped` are those it places nowhere. */
@@ -243,14 +245,23 @@ export const park = (stuck: Stuck, note: string) =>
     return refused?.code === 'task_closed' ? undefined : refused
   })
 
-/** Another Run works on the Task by now, so the PM leaves it to that one; any other refusal parks the Task. */
+const withCause = ({ cause }: Stuck, note: string) => (cause === undefined ? note : `${note}. Cause: ${cause}`)
+
+/**
+ * Another Run works on the Task by now, so the PM leaves it to that one; any other refusal parks the Task, and succeeds as
+ * `park` does.
+ */
 const refusedStart = (stuck: Stuck, what: string, refused: StepFailed) =>
   Effect.gen(function* () {
-    if (refused.code === 'task_run_unsettled')
-      yield* journal(stuck, 'not_needed', `${what} not started: ${refused.reason}`)
-    else yield* park(stuck, `Kitman refused its ${what.toLowerCase()}: ${refused.reason}`)
+    if (refused.code !== 'task_run_unsettled')
+      return yield* park(stuck, withCause(stuck, `Kitman refused its ${what.toLowerCase()}: ${refused.reason}`))
+
+    yield* journal(stuck, 'not_needed', withCause(stuck, `${what} not started: ${refused.reason}`))
+
+    return undefined
   })
 
+/** Starts the Task's one narrowed rebuild, and succeeds with Kitman's refusal when it also refused to park the Task. */
 export const rebuildNarrowed = (
   stuck: Stuck,
   { narrowing, approvedByQuestionId }: Extract<Outcome, { _tag: 'Narrow' }>
@@ -272,7 +283,8 @@ export const rebuildNarrowed = (
             ...(approvedByQuestionId === undefined ? undefined : { approvedByQuestionId })
           }).pipe(Effect.catchTag('StepFailed', refused => Effect.succeed({ refused: refused.reason })))
 
-    if ('refused' in narrowed) return yield* park(stuck, `Kitman refused to narrow it: ${narrowed.refused}`)
+    if ('refused' in narrowed)
+      return yield* park(stuck, withCause(stuck, `Kitman refused to narrow it: ${narrowed.refused}`))
 
     const started = yield* startRun(
       `rebuild:${key}`,
@@ -285,26 +297,31 @@ export const rebuildNarrowed = (
         ...(steer === undefined ? undefined : { steer })
       }
     ).pipe(
-      Effect.map(run => run.runId),
-      Effect.catchTag('StepFailed', refused => Effect.as(refusedStart(stuck, 'Narrowed rebuild', refused), undefined))
+      Effect.map(({ runId }) => ({ runId })),
+      Effect.catchTag('StepFailed', refused =>
+        Effect.map(refusedStart(stuck, 'Narrowed rebuild', refused), unparked => ({ unparked }))
+      )
     )
 
-    if (started === undefined) return
+    if ('unparked' in started) return started.unparked
 
     yield* journal(
       stuck,
       'narrowed',
       [
-        `Started Build ${started} of it, once`,
+        `Started Build ${started.runId} of it, once`,
         narrowed.splitOff === undefined ? undefined : `moved its other criteria to ${narrowed.splitOff.taskKey}`,
         dropped.length === 0 ? undefined : `dropped ${quoted(dropped)} as a person approved`,
-        steer
+        steer ?? stuck.cause
       ]
         .filter(part => part !== undefined)
         .join('; ')
     )
+
+    return undefined
   })
 
+/** Takes the Task over in a Child Run, and succeeds with Kitman's refusal when it also refused to park the Task. */
 export const takeOver = (stuck: Stuck, { steer, because }: Extract<Outcome, { _tag: 'TakeOver' }>) =>
   startChild(
     `take_over:${stuck.key}`,
@@ -316,7 +333,7 @@ export const takeOver = (stuck: Stuck, { steer, because }: Extract<Outcome, { _t
     { purpose: pmTakeoverPurpose, ...(steer === undefined ? undefined : { steer }) }
   ).pipe(
     Effect.flatMap(child =>
-      Effect.asVoid(journal(stuck, 'took_over', `Took it over in Child Run ${child.runId}, once: ${because}`))
+      Effect.as(journal(stuck, 'took_over', `Took it over in Child Run ${child.runId}, once: ${because}`), undefined)
     ),
     Effect.catchTag('StepFailed', refused => refusedStart(stuck, 'Take-over', refused))
   )

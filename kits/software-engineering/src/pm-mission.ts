@@ -244,7 +244,7 @@ const askAboutStalled = (stalled: Stalled, situation: string, asked: Asked, reco
             at,
             kind: 'not_asked',
             subject,
-            reason: clipped(`Not asked: Kitman refused its Question: ${refused}: ${why}`)
+            reason: clipped(`Not asked: Kitman refused its Question: ${refused}: ${situation}: ${why}`)
           }
     )
   })

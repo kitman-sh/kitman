@@ -355,6 +355,20 @@ describe('pm-mission and a stopped landing', () => {
       })
     })
 
+    it('starts its own Conductor for a landing whose head or base it cannot read', async () => {
+      const keyOf = async (runId: string) => {
+        const ran = await run({
+          recordedEvents: [partial({ runId }), completed()],
+          outputs: { [`landing_move:landing:partial:${runId}:1`]: again },
+          hostSteps: { [`landing_grounds:landing:partial:${runId}:1`]: { readAt: facts().readAt } }
+        })
+
+        return Schema.decodeUnknownSync(StartedUnder)(conductors(ran)[0]).idempotencyKey
+      }
+
+      expect(await keyOf('conductor-1')).not.toBe(await keyOf('conductor-2'))
+    })
+
     it('tells the PM what it tried, on which head', async () => {
       const ran = await run(stops({ output: again }))
       const prompt = ran.agentLaunches.find(launch => launch.step === `landing_move:${second}`)?.prompt
@@ -882,13 +896,12 @@ describe('pm-mission and a stopped landing', () => {
       const later = partial({ runId: 'conductor-2', reason: 'The lint check failed' })
       const resumed = 'landing:partial:conductor-2:1:resumed'
 
-      const ask = (answer: string | undefined, hostSteps: Script['hostSteps'] = {}) =>
+      const ask = (answer: string | undefined, stopped = later) =>
         onStop(approval, askToMerge, {
           recordedEvents: [partial()],
           hostSteps: {
-            'events:2': { events: [later], cursor: 5000 },
-            'events:3': { events: [settled(question, answer), completed()], cursor: 10_000 },
-            ...hostSteps
+            'events:2': { events: [stopped], cursor: 5000 },
+            'events:3': { events: [settled(question, answer), completed()], cursor: 10_000 }
           },
           outputs: { [`landing_move:${resumed}`]: again }
         })
@@ -907,6 +920,27 @@ describe('pm-mission and a stopped landing', () => {
         expect(conductors(ran)).toHaveLength(1)
         expect(conductors(ran)[0]).toMatchObject({ input: { merge: true, head } })
       })
+
+      it.each([
+        ['another', { changeRequestId: 'cr-2' }],
+        ['none', { changeRequestId: null }]
+      ])('merges the ChangeRequest they were shown when that Run left %s', async (_what, left) => {
+        const ran = await ask('Merge it', partial({ runId: 'conductor-2', ...left }))
+
+        expect(conductors(ran)).toEqual([
+          expect.objectContaining({ input: { changeRequestId: 'cr-1', taskId: 'task-1', merge: true, head } })
+        ])
+      })
+    })
+
+    it('but for no merge while it cannot read the head they would agree to', async () => {
+      const { head: _, ...headless } = facts()
+      const ran = await onStop(approval, askToMerge, { hostSteps: { [`landing_grounds:${landing}`]: headless } })
+
+      expect(ran.openedQuestions).toEqual([])
+      expect(conductors(ran)).toEqual([])
+      expect(kinds(ran)).toEqual(['parked'])
+      expect(actions(ran)[0]?.reason).toContain('whose head the PM cannot read')
     })
 
     it('and follows a later Run of the Task after a Question it asked is canceled', async () => {
@@ -973,6 +1007,39 @@ describe('pm-mission and a stopped landing', () => {
     expect(ran.openedQuestions).toEqual([])
     expect(kinds(ran)).toEqual([kind])
     expect(actions(ran)[0]?.reason).toContain(ranOut.words)
+  })
+
+  describe('when Kitman refuses its rebuild or take-over', () => {
+    const noBacklog = { [`park:${landing}`]: scriptedFailure('Its Team has no Backlog state', 'no_backlog_state') }
+    const noRepository = scriptedFailure('Its repository is gone', 'repo_binding_not_found')
+
+    const refused = {
+      Rebuild: { [`rebuild:${landing}`]: noRepository },
+      TakeOver: {
+        [`take_over:${landing}`]: noRepository,
+        [`diagnosis_grounds:${landing}`]: grounds(
+          { requestedByPerson: true },
+          { narrowed: { runId: 'rebuild-1', status: 'completed' } }
+        )
+      }
+    }
+
+    it.each(['Rebuild', 'TakeOver'] as const)('parks the Task with the cause after a refused %s', async move => {
+      const ran = await onStop(ranOut, { _tag: move }, { hostSteps: refused[move] })
+
+      expect(kinds(ran)).toEqual(['parked'])
+      expect(actions(ran)[0]?.reason).toContain('Its repository is gone')
+      expect(actions(ran)[0]?.reason).toContain(ranOut.words)
+    })
+
+    it.each(['Rebuild', 'TakeOver'] as const)('asks when it may not park it either after a %s', async move => {
+      const ran = await onStop(ranOut, { _tag: move }, { hostSteps: { ...refused[move], ...noBacklog } })
+
+      expect(ran.openedQuestions).toHaveLength(1)
+      expect(kinds(ran)).toEqual(['not_parked', 'asked'])
+
+      for (const { reason } of actions(ran)) expect(reason).toContain(ranOut.words)
+    })
   })
 
   it('leaves a Task its rebuild or take-over works on alone', async () => {

@@ -9,6 +9,7 @@ import {
   missions,
   proposalRevisions,
   questions,
+  repoBindings,
   runs,
   stepAttempts,
   taskLabels,
@@ -31,7 +32,7 @@ import {
   TeamId,
   WorkflowStateId
 } from '@kitman/tasks/domain'
-import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { actsForOf, type CitedSubject, proposedAt, recordCitations } from '../cited-proposals'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
@@ -176,16 +177,18 @@ export interface PmNonconvergenceStore {
   ) => Effect.Effect<DiagnosisGrounds, Error>
   /**
    * Leaves the Task the criteria in `keep` and files those of `splitOff` as a Backlog Task of its Mission related to it,
-   * in one transaction. A Task narrowed before keeps its split-off Task and is not edited. The same authority as
-   * `parkTask`; refused with task_closed, with narrow_criteria_mismatch unless each criterion goes to exactly one place,
+   * in one transaction. A second `splitOff` returns the Task split off before and edits nothing, or is refused with
+   * narrowed_before when it would also drop a criterion the Task still lists. The same authority as `parkTask`; refused
+   * with task_closed, with narrow_criteria_mismatch unless each criterion goes to exactly one place,
    * with narrow_takes_all when the Task would keep none, and with narrow_not_approved when it drops one that no person's
    * answer to `approvedByQuestionId`, a human-only Question of the calling Run, approved.
    */
   readonly narrowTask: (lease: ProgramLease, request: NarrowTaskRequest) => Effect.Effect<TaskNarrowed, Error>
   /**
    * What the landing of a Task of the Mission depends on: its ChangeRequest's branches, the oldest and newest version its
-   * Team's online Runners report, and how `blocker` stands. The same authority as `parkTask`; a ChangeRequest its Delivery
-   * Owner may not read is left out, and so is a blocker not every reader of the calling Run may read.
+   * Team's online Runners report, and how `blocker` stands. The same authority as `parkTask`; a ChangeRequest of another
+   * Team is left out, and so is a ChangeRequest, its repository or a blocker that its Delivery Owner or any reader of the
+   * calling Run may not read.
    */
   readonly landingTarget: (lease: ProgramLease, of: LandingGroundsRequest) => Effect.Effect<LandingTarget, Error>
   /** Stops a Run of the Mission that is idle now; one that settled, or moves again, is left as it is. */
@@ -301,24 +304,41 @@ const purposedRunOf = (
 
 const landingBranchesOf = (
   tx: Transaction,
-  of: { readonly workspaceId: string; readonly person: string | undefined; readonly changeRequestId: string }
+  of: {
+    readonly workspaceId: string
+    readonly person: string | undefined
+    readonly callerId: string
+    /** The Team of the Task it lands. */
+    readonly teamId: string
+    readonly changeRequestId: string
+  }
 ) =>
   Effect.gen(function* () {
-    const [changeRequest] = yield* tx
-      .select()
+    const [found] = yield* tx
+      .select({ changeRequest: changeRequests, repositoryTeamId: repoBindings.teamId })
       .from(changeRequests)
+      .innerJoin(repoBindings, eq(repoBindings.id, changeRequests.repoBindingId))
       .where(
         and(
           eq(changeRequests.id, of.changeRequestId),
           eq(changeRequests.workspaceId, of.workspaceId),
-          readableTeam(changeRequests.teamId, { person: of.person })
+          or(isNull(changeRequests.teamId), eq(changeRequests.teamId, of.teamId)),
+          readableTeam(changeRequests.teamId, { person: of.person }),
+          readableTeam(repoBindings.teamId, { person: of.person })
         )
       )
       .limit(1)
 
-    const repository = changeRequest === undefined ? undefined : forgeRepositoryOf(changeRequest)
+    if (found === undefined) return undefined
 
-    return changeRequest === undefined || repository === undefined
+    const { changeRequest, repositoryTeamId } = found
+
+    for (const teamId of new Set([changeRequest.teamId, repositoryTeamId]))
+      if (!(yield* sharedWithReadersOf(tx, of.callerId, teamId))) return undefined
+
+    const repository = forgeRepositoryOf(changeRequest)
+
+    return repository === undefined
       ? undefined
       : {
           repository,
@@ -562,7 +582,18 @@ export const pmNonconvergenceStore = ({
           )
           .limit(1)
 
-        if (earlier !== undefined) return { taskId: task.id, splitOff: earlier }
+        const listed = new Set(substantiveCriteria(task.acceptanceCriteriaJson))
+        const dropped = substantiveCriteria(request.dropped ?? [])
+
+        if (earlier !== undefined && request.splitOff !== undefined) {
+          if (dropped.some(criterion => listed.has(criterion)))
+            return yield* new ApplicationError(
+              'narrowed_before',
+              `Task ${task.id} already split criteria off to ${earlier.taskKey}, so this narrowing was not applied`
+            )
+
+          return { taskId: task.id, splitOff: earlier }
+        }
 
         if (isClosedTask(task))
           return yield* new ApplicationError(
@@ -570,10 +601,8 @@ export const pmNonconvergenceStore = ({
             `Task ${task.id} is ${task.stateCategory}, so it is not narrowed`
           )
 
-        const listed = new Set(substantiveCriteria(task.acceptanceCriteriaJson))
         const keep = new Set(substantiveCriteria(request.keep))
         const moved = substantiveCriteria(request.splitOff?.criteria ?? [])
-        const dropped = substantiveCriteria(request.dropped ?? [])
 
         const narrowedAlready =
           request.splitOff === undefined &&
@@ -671,7 +700,13 @@ export const pmNonconvergenceStore = ({
         const branches =
           changeRequestId === undefined
             ? undefined
-            : yield* landingBranchesOf(tx, { workspaceId, person, changeRequestId })
+            : yield* landingBranchesOf(tx, {
+                workspaceId,
+                person,
+                callerId: run.id,
+                teamId: task.teamId,
+                changeRequestId
+              })
 
         const waitsFor =
           blocker === undefined ? undefined : yield* blockerOf(tx, { workspaceId, person, callerId: run.id, blocker })

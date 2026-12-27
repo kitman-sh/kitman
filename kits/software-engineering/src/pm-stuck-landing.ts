@@ -153,8 +153,8 @@ type NextAttempt = {
   readonly facts: Facts
   readonly since: string | undefined
   readonly steer?: string | undefined
-  /** A person agreed to merge it, at this head when Kitman could read it. */
-  readonly merge?: { readonly head: string | undefined }
+  /** A person agreed to merge it at this head. */
+  readonly merge?: { readonly head: string }
   readonly agreed?: AskMove['agreed']['_tag']
 }
 
@@ -178,12 +178,17 @@ type Wait = {
 
 type AskMove = Extract<LandingMove, { _tag: 'Ask' }>
 
+/** What a person agrees to: a merge is of the ChangeRequest and head they were shown, whatever stops or is pushed later. */
+type Agreed =
+  | { readonly _tag: 'Merge'; readonly changeRequestId: string; readonly head: string }
+  | Exclude<AskMove['agreed'], { _tag: 'Merge' }>
+
 /** A Question whose answer the PM carries out. */
 type Agreement = {
   readonly landing: StuckLanding
   readonly cause: LandingCause
   readonly move: AskMove
-  readonly head: string | undefined
+  readonly agreed: Agreed
 }
 
 /** How long a wait goes unchecked when no Event tells that its cause may be gone. */
@@ -437,6 +442,15 @@ export const stuckLandings = (person: Person) => {
 
   const triedOn = (taskId: string) => attempts.get(taskId) ?? []
 
+  /** Asks a person how it goes on once Kitman refused to park its Task. */
+  const askUnparked = (landing: StuckLanding, stuck: Stuck, cause: LandingCause, refused: StepFailed | undefined) =>
+    refused === undefined
+      ? Effect.void
+      : person.ask(
+          { ...landing, why: stuck.why },
+          `${cause.words} The PM has no move left, and Kitman refused to park its Task: ${refused.reason}`
+        )
+
   const parkOrAsk = (landing: StuckLanding, stuck: Stuck, cause: LandingCause, needed: string) =>
     Effect.gen(function* () {
       const refused = yield* park(
@@ -444,12 +458,7 @@ export const stuckLandings = (person: Person) => {
         `Its landing stopped. Needed: ${needed} Cause: ${causeWords(cause, stuck.why)}`
       )
 
-      if (refused === undefined) return
-
-      yield* person.ask(
-        { ...landing, why: stuck.why },
-        `${cause.words} The PM has no move left, and Kitman refused to park its Task: ${refused.reason}`
-      )
+      yield* askUnparked(landing, stuck, cause, refused)
     })
 
   /** Builds the Task anew: its one rebuild, else its take-over, else parks it. */
@@ -459,28 +468,33 @@ export const stuckLandings = (person: Person) => {
     cause: LandingCause,
     steer: string | undefined
   ) => {
-    const stopped = `Its landing stopped: ${causeWords(cause, stuck.why)}`
+    const words = causeWords(cause, stuck.why)
+    const caused = { ...stuck, cause: words }
+    const stopped = `Its landing stopped: ${words}`
     const told = steer === undefined ? stopped : `${stopped}\n\n${steer}`
     const left = buildLeft(grounds)
 
     if (grounds === undefined || left === undefined)
       return parkOrAsk(landing, stuck, cause, 'a person to say how to build it, as the PM has no Build of it left.')
 
-    return left === 'Rebuild'
-      ? Effect.asVoid(rebuildNarrowed(stuck, { _tag: 'Narrow', narrowing: unchanged(grounds, told) }))
-      : Effect.asVoid(
-          takeOver(stuck, {
-            _tag: 'TakeOver',
-            steer: steerOf(told),
-            because: `a person asked for it, and its rebuild did not land: ${causeWords(cause, stuck.why)}`
-          })
-        )
+    return Effect.gen(function* () {
+      const refused =
+        left === 'Rebuild'
+          ? yield* rebuildNarrowed(caused, { _tag: 'Narrow', narrowing: unchanged(grounds, told) })
+          : yield* takeOver(caused, {
+              _tag: 'TakeOver',
+              steer: steerOf(told),
+              because: `a person asked for it, and its rebuild did not land: ${words}`
+            })
+
+      yield* askUnparked(landing, stuck, cause, refused)
+    })
   }
 
   /** Starts a Conductor on its ChangeRequest, unless one was for the same cause on the same head and base. */
   const tryAgain = (landing: StuckLanding, open: OpenLanding, cause: LandingCause, attempt: NextAttempt) =>
     Effect.gen(function* () {
-      const { taskId, changeRequestId, what } = landing
+      const { taskId, changeRequestId, what, runId, attempt: runAttempt } = landing
       const { stuck } = open
       const { move, facts, since, merge } = attempt
       const freshMerge = move === 'FreshMerge' && facts?.behind !== false
@@ -504,7 +518,9 @@ export const stuckLandings = (person: Person) => {
           taskId,
           cause.kind,
           ...[facts?.head, facts?.baseHead].map(revision => revision?.slice(0, 12) ?? ''),
-          since?.slice(0, 80) ?? ''
+          since?.slice(0, 80) ?? '',
+          // Kitman finds the Run under a key for good, so a landing whose revisions it could not read has its own.
+          ...(facts?.head === undefined || facts.baseHead === undefined ? [runId, runAttempt] : [])
         ].join(':')
 
       const steer = steerOf(attempt.steer)
@@ -516,9 +532,7 @@ export const stuckLandings = (person: Person) => {
           changeRequestId,
           taskId,
           ...(freshMerge ? { freshMerge: true } : undefined),
-          ...(merge === undefined
-            ? undefined
-            : { merge: true, ...(merge.head === undefined ? undefined : { head: merge.head }) })
+          ...(merge === undefined ? undefined : { merge: true, head: merge.head })
         },
         { purpose: pmConductorPurpose, idempotencyKey, taskId, ...(steer === undefined ? undefined : { steer }) }
       ).pipe(
@@ -654,6 +668,23 @@ export const stuckLandings = (person: Person) => {
       }
     })
 
+  /** What a person would agree to, or what is needed when the PM cannot show them all of it. */
+  const agreedOf = (
+    { changeRequestId }: StuckLanding,
+    facts: Facts,
+    { agreed, decision }: AskMove
+  ): { readonly agreed: Agreed } | { readonly needed: string } => {
+    if (agreed._tag !== 'Merge') return { agreed }
+
+    if (changeRequestId === undefined) return { needed: `an open ChangeRequest to merge: ${decision}` }
+
+    return facts?.head === undefined
+      ? {
+          needed: `a person to merge ChangeRequest ${changeRequestId}, whose head the PM cannot read to ask about: ${decision}`
+        }
+      : { agreed: { _tag: 'Merge', changeRequestId, head: facts.head } }
+  }
+
   /** What keeps the PM from doing what a person would agree to; undefined when it can. */
   const unaskable = (
     landing: StuckLanding,
@@ -671,8 +702,6 @@ export const stuckLandings = (person: Person) => {
     if (agreedBefore !== undefined)
       return `a change to its head, its base or its cause, as Conductor ${agreedBefore.runId} did not land it after a person agreed: ${decision}`
 
-    if (agreed._tag === 'Merge') return changeRequestId === undefined ? 'an open ChangeRequest to merge.' : undefined
-
     if (
       agreed._tag === 'DropCriteria' &&
       (grounds === undefined || keptWithout(grounds, agreed.criteria) === undefined)
@@ -689,7 +718,12 @@ export const stuckLandings = (person: Person) => {
     Effect.gen(function* () {
       const { stuck } = open
       const { taskId, runId, missionId, what, ended, at } = landing
-      const { agreed, because, decision, recommendation, reason } = move
+      const { because, decision, recommendation, reason } = move
+      const shown = agreedOf(landing, facts, move)
+
+      if ('needed' in shown) return yield* parkOrAsk(landing, stuck, cause, shown.needed)
+
+      const { agreed } = shown
       const cannot = unaskable(landing, open, cause, facts, move)
 
       if (cannot !== undefined) return yield* parkOrAsk(landing, stuck, cause, cannot)
@@ -701,7 +735,7 @@ export const stuckLandings = (person: Person) => {
 
       const about =
         agreed._tag === 'Merge'
-          ? `\n\nIt merges ChangeRequest ${landing.changeRequestId}${facts?.head === undefined ? '' : ` at ${facts.head}`}.`
+          ? `\n\nIt merges ChangeRequest ${agreed.changeRequestId} at ${agreed.head}.`
           : agreed._tag === 'DropCriteria'
             ? `\n\nIt drops:\n${agreed.criteria.map(criterion => `- ${criterion}`).join('\n')}`
             : ''
@@ -716,9 +750,7 @@ export const stuckLandings = (person: Person) => {
         missionId,
         ...(kind === 'mission_scope' ? { humanOnly: true as const } : undefined)
       }).pipe(
-        Effect.tap(({ questionId }) =>
-          Effect.sync(() => agreements.set(questionId, { landing, cause, move, head: facts?.head }))
-        ),
+        Effect.tap(({ questionId }) => Effect.sync(() => agreements.set(questionId, { landing, cause, move, agreed }))),
         Effect.as<string | undefined>(undefined),
         Effect.catchTags({
           StepFailed: failed => Effect.succeed(failed.reason),
@@ -905,10 +937,11 @@ export const stuckLandings = (person: Person) => {
       }
     })
 
-  const doAgreed = (landing: StuckLanding, open: OpenLanding, { cause, move, head }: Agreement, questionId: string) =>
+  const doAgreed = (stopped: StuckLanding, open: OpenLanding, { cause, move, agreed }: Agreement, questionId: string) =>
     Effect.gen(function* () {
       const { stuck, grounds } = open
-      const { agreed, decision } = move
+      const { decision } = move
+      const landing = agreed._tag === 'Merge' ? { ...stopped, changeRequestId: agreed.changeRequestId } : stopped
       const facts = yield* factsOf(`landing_grounds:${stuck.key}`, landing)
       const since = `a person agreed on Question ${questionId}`
 
@@ -918,7 +951,7 @@ export const stuckLandings = (person: Person) => {
           facts,
           since,
           agreed: agreed._tag,
-          merge: { head }
+          merge: { head: agreed.head }
         })
 
       if (agreed._tag === 'DropCriteria') {
