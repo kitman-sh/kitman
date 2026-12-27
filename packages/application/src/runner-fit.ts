@@ -10,6 +10,7 @@ import {
   runnerOwnershipFromStorage,
   runnerTakesAgentSteps,
   servesSelectedTeams,
+  stopsNamedDeploys,
   type ProjectPlatform,
   type RunnerCapabilities,
   type RunnerRole
@@ -47,7 +48,13 @@ import { namedDeploy, runsBesideSlots } from './named-deploys'
 import type { Transaction } from './program-journal'
 import { runRequester } from './program-run/shared'
 import { stepPlatform, verificationPlatform } from './project-platform'
-import { attachedToWorkspace, ownerReadsTeam, takesCompute, takesWork } from './runner-eligibility'
+import {
+  attachedToWorkspace,
+  drainsUnderMemoryPressure,
+  ownerReadsTeam,
+  takesCompute,
+  takesWork
+} from './runner-eligibility'
 
 /** A replica that has not heartbeated for this long is not online. */
 const replicaStaleMillis = 120_000
@@ -88,6 +95,8 @@ export interface OnlineRunner {
   readonly takesWork: boolean
   /** A claim of it may take compute work: one under host pressure takes none. */
   readonly takesCompute: boolean
+  /** It makes the claim for deploys to targets that name it, and that claim is admitted. */
+  readonly takesNamedDeploys: boolean
   /** The host pressure it reports, under which it holds work back. */
   readonly hostPressure?: readonly HostPressureReport[]
   readonly updateDrain?: RunnerUpdateDrainReport
@@ -119,6 +128,7 @@ export const onlineRunnersOf = (
         settings: runners.settingsJson,
         takesWork: sql<boolean>`bool_or(${takesWork(input.now)})`,
         takesCompute: sql<boolean>`bool_or(${takesCompute(input.now)})`,
+        drainsUnderMemoryPressure: sql<boolean>`bool_or(${drainsUnderMemoryPressure(input.now)})`,
         updateDrain: runners.updateDrainJson,
         problems: runners.problemsJson,
         workspaceId: runners.workspaceId,
@@ -216,6 +226,11 @@ export const onlineRunnersOf = (
           reach,
           takesWork: runner.takesWork,
           takesCompute: runner.takesCompute,
+          takesNamedDeploys:
+            runner.takesWork ||
+            (runner.capabilities.deployUnderMemoryPressure === true &&
+              runner.drainsUnderMemoryPressure &&
+              !stopsNamedDeploys({ updating: runner.updateDrain !== null, problems: runner.problems })),
           ...(runner.updateDrain === null ? undefined : { updateDrain: runner.updateDrain }),
           ...(runner.problems.some(problem => problem.code === 'disk_low') ? { diskLow: true } : undefined),
           ...hostPressureOf(runner.problems)
@@ -564,7 +579,8 @@ export const pausedForDiskLow = (
 /**
  * The `online` Runners that could run work that needs `need` and hold it back under host pressure: while none that
  * could run it takes it, those under pressure; while every one that takes it is full, those whose compute slots
- * `cpuThrottled` names as lowered under CPU contention. The work waits for the pressure to subside.
+ * `cpuThrottled` names as lowered under CPU contention. The work waits for the pressure to subside. A
+ * deploy to a target that names its Runners waits only for memory pressure, on those without `deployUnderMemoryPressure`.
  */
 export const heldBackByHostPressure = (
   online: readonly OnlineRunner[],
@@ -574,12 +590,29 @@ export const heldBackByHostPressure = (
 ) => {
   const able = ableRunners(online, work, need)
   const taking = able.filter(runner => takesNeed(runner, need))
+
+  if (isNamedDeployNeed(need)) return taking.length === 0 ? able.flatMap(holdingDeploysForMemory) : []
+
   const pressured = taking.length === 0 ? able : taking.filter(runner => cpuThrottled.has(runner.id))
 
   return pressured.flatMap(runner =>
     runner.hostPressure === undefined ? [] : [{ ...runner, hostPressure: runner.hostPressure }]
   )
 }
+
+const holdingDeploysForMemory = (runner: OnlineRunner) => {
+  const memory = runner.hostPressure?.filter(({ code }) => code === 'memory_pressure') ?? []
+
+  return runner.capabilities.deployUnderMemoryPressure === true || memory.length === 0
+    ? []
+    : [{ ...runner, hostPressure: memory }]
+}
+
+const isNamedDeployNeed = (need: WorkNeed) => need.kind === 'verification' && need.named !== undefined
+
+/** Whether a claim of the Runner that asks for work that needs `need` is admitted now, whatever its pool has free. */
+export const admitsClaimFor = (runner: OnlineRunner, need: WorkNeed) =>
+  isNamedDeployNeed(need) ? runner.takesNamedDeploys : runner.takesWork
 
 /** Whether the Runner claims work that needs `need` beside its slots, so neither they nor its CPU gate hold it back. */
 export const takesBesideSlots = (runner: OnlineRunner, need: WorkNeed) =>
@@ -588,9 +621,9 @@ export const takesBesideSlots = (runner: OnlineRunner, need: WorkNeed) =>
     ? runner.capabilities.deployBesideSlots === true
     : need.capabilities?.includes('resolve') === true && runner.capabilities.resolveBesideSlots === true)
 
-/** Whether a claim of the Runner takes work that needs `need` now; host pressure only ever holds back compute work alone. */
+/** Whether a claim of the Runner takes work that needs `need` now: one under CPU pressure may take no compute work. */
 export const takesNeed = (runner: OnlineRunner, need: WorkNeed) =>
-  poolOf(need) === 'compute' && !takesBesideSlots(runner, need) ? runner.takesCompute : runner.takesWork
+  poolOf(need) === 'compute' && !takesBesideSlots(runner, need) ? runner.takesCompute : admitsClaimFor(runner, need)
 
 /**
  * The `online` Runners that reach work that needs `need` and can run it, whether or not they take work now; `heldIn` is

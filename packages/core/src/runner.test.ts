@@ -335,6 +335,54 @@ describe('Runner core contracts', () => {
     expect(admitted('draining')).toEqual(['replica_not_accepting'])
   })
 
+  test('admits a claim for deploys alone while its replica drains only under memory pressure', () => {
+    const now = new Date('2026-06-01T12:01:00.000Z')
+
+    const refused = (
+      healthStatus: 'healthy' | 'degraded',
+      overrides: Partial<RunnerValue> = {},
+      deployOnly: boolean | undefined = true
+    ) =>
+      matchRunnerReplicaForWork({
+        runner: runner(overrides),
+        replica: {
+          id: 'replica-1',
+          workspaceId: 'ws-1',
+          runnerId: 'runner-1',
+          name: 'replica',
+          status: 'active',
+          healthStatus,
+          drainState: 'draining',
+          capacity: { ioConcurrency: 1 },
+          cacheHints: [],
+          telemetry: { activeWorkUnits: 1 },
+          lastHeartbeatAt: now.toISOString(),
+          createdAt: now.toISOString(),
+          updatedAt: now.toISOString()
+        },
+        now,
+        ...(deployOnly === undefined ? undefined : { deployOnly })
+      }).reasons
+
+    const problem = (code: 'memory_pressure' | 'disk_low') =>
+      ({ code, message: code, fix: 'Wait.', startedAt: now.toISOString() }) as const
+
+    const reporting = (...codes: ('memory_pressure' | 'disk_low')[]) => ({
+      state: { kind: 'needs_attention' as const, problems: codes.map(problem) }
+    })
+
+    expect(refused('degraded', reporting('memory_pressure'))).toEqual([])
+    expect(refused('degraded', reporting('memory_pressure'), false)).toEqual(['replica_not_accepting'])
+    expect(refused('degraded', reporting('memory_pressure', 'disk_low'))).toEqual(['replica_not_accepting'])
+    expect(
+      refused('degraded', {
+        ...reporting('memory_pressure'),
+        updateDrain: { version: '0.176.1', since: now.toISOString(), until: now.toISOString(), waitingFor: [] }
+      })
+    ).toEqual(['replica_not_accepting'])
+    expect(refused('healthy')).toEqual(['replica_not_accepting'])
+  })
+
   test('accepts only safe cache hints and warm-start timing metadata', () => {
     const digest = 'a'.repeat(64)
     const key = `runner-cache:dependency:${digest}`

@@ -3675,6 +3675,7 @@ describe('kitman runner start for a Runner with the role deploy', () => {
               deploy: true,
               command: true,
               deployBesideSlots: true,
+              deployUnderMemoryPressure: true,
               deployFromRelease: true,
               deploySecrets: true
             }
@@ -3971,6 +3972,64 @@ describe('kitman runner start for a Runner with the role deploy', () => {
             sandboxBackends: []
           }
         })
+      })
+    )
+  )
+})
+
+describe('kitman runner start under host memory pressure', () => {
+  it.effect('claims a waiting deploy, and no agent Step or check until memory recovers', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* storeRunnerCredential
+        const kitman = fakeKitman()
+        const rpc = yield* fakeRunnerRpc(undefined)
+        const waiting = new Set(['deploy-1', 'io-1', 'compute-1'])
+        const claimed: string[] = []
+        let availableGib = 2
+
+        const open: (typeof OpenRunnerRpc)['Service'] = () =>
+          Effect.map(rpc.open(), client => ({
+            ...client,
+            claim: ({ capacitySlot }) =>
+              Effect.suspend(() => {
+                if (waiting.delete(capacitySlot)) claimed.push(capacitySlot)
+
+                return Effect.never
+              })
+          }))
+
+        const pressured = () => ({
+          ...idleHost(),
+          memory: { ...idleHost().memory, availableBytes: availableGib * 1024 ** 3 }
+        })
+
+        const runner = yield* Effect.forkChild(
+          start(kitman.fetch, open).pipe(Effect.provideService(RunnerHostPressureReader, pressured))
+        )
+
+        const advance = (seconds: number, until: () => boolean = () => false) =>
+          Effect.gen(function* () {
+            for (let second = 0; second < seconds && !until(); second += 1) {
+              yield* settle
+              yield* TestClock.adjust('1 second')
+            }
+          })
+
+        yield* advance(60, () => claimed.length > 0)
+        yield* advance(30)
+
+        const underPressure = [...claimed]
+        const beats = kitman.calls.filter(call => call.route === replicaHeartbeatRoute)
+
+        availableGib = 40
+        yield* advance(90, () => waiting.size === 0)
+        yield* Fiber.interrupt(runner)
+
+        expect(underPressure).toEqual(['deploy-1'])
+        // Kitman holds everything else back from a replica that says so.
+        expect(beats.at(-1)?.body).toMatchObject({ healthStatus: 'degraded', drainState: 'draining' })
+        expect(claimed.toSorted()).toEqual(['compute-1', 'deploy-1', 'io-1'])
       })
     )
   )

@@ -6,13 +6,16 @@ export type RefusalReason =
   | 'not_the_engine'
   | 'wrong_token'
   | 'unknown_vm'
-  /** Neither a ClientHello nor an HTTP request named one host in time. */
+  /** Neither a ClientHello nor an HTTP request named one host in time, and the policy does not list its address. */
   | 'no_name'
   | `blocked_by_${BlockedNetworkHost['level']}`
   | 'not_allowed'
   /** The name could not be looked up, or has no address. */
   | 'not_found'
-  /** The name has only addresses that are private, loopback, link-local, cloud metadata or the machine's own. */
+  /**
+   * The host has only addresses that are loopback, link-local, cloud metadata or the machine's own, or private ones the
+   * policy does not list it for.
+   */
   | 'private_address'
   | 'unreachable'
 

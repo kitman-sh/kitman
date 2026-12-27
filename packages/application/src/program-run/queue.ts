@@ -65,6 +65,7 @@ import { attachedWork, unpausedRun } from '../runner-eligibility'
 import {
   ableRunners,
   acceptingReplicasOf,
+  admitsClaimFor,
   agentStepCapabilities,
   agentStepNeedColumns,
   claimantsOf,
@@ -384,8 +385,9 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
 
     /** Whether `runner`, which reaches the work, would claim it now: it takes work, and a Harness Hold leaves a choice open. */
     const claimsOn = (row: Queued, runner: OnlineRunner) => {
-      if (!runner.takesWork) return false
       const need = workNeed(row)
+
+      if (!admitsClaimFor(runner, need)) return false
 
       if (need.kind !== 'agent_step') return true
       const launch = stepLaunch(row)
@@ -402,7 +404,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
     const needsNoSlot = (row: Queued) => {
       const need = workNeed(row)
 
-      return ableOf(row).some(runner => runner.takesWork && takesBesideSlots(runner, need))
+      return ableOf(row).some(runner => admitsClaimFor(runner, need) && takesBesideSlots(runner, need))
     }
 
     const sameLane = (row: Queued, other: Queued) =>
@@ -412,12 +414,13 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
 
     /** Whether a Runner that would claim `row` would also claim `other` now. */
     const sharesClaimingRunner = (row: Queued, other: Queued) => {
+      const need = workNeed(row)
       const others = ableOf(other)
 
       return ableOf(row).some(runner => {
         const same = others.find(each => each.id === runner.id)
 
-        return runner.takesWork && same !== undefined && claimsOn(other, same)
+        return admitsClaimFor(runner, need) && same !== undefined && claimsOn(other, same)
       })
     }
 
@@ -548,7 +551,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
     const unseenBy = (row: Queued) => [
       ...new Set(
         ableOf(row)
-          .filter(runner => runner.takesWork && servesUnseen(row, runner))
+          .filter(runner => admitsClaimFor(runner, workNeed(row)) && servesUnseen(row, runner))
           .map(runner => runner.name)
       )
     ]

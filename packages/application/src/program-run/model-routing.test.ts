@@ -76,7 +76,8 @@ const onlineRunner = (
   ...(more.disabledModels === undefined ? undefined : { disabledModels: more.disabledModels }),
   reach: more.reach ?? workspaceReach,
   takesWork: more.takesWork ?? true,
-  takesCompute: true
+  takesCompute: true,
+  takesNamedDeploys: true
 })
 
 describe('dynamic step routing and domain inference', () => {
