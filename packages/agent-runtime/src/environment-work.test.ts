@@ -7,7 +7,8 @@ import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import { agentStepExecutor } from './agent-step-executor'
 import { engineRunningHere } from './check-engine.test-support'
-import { CheckEnvironmentLost, removeLeftCheckEnvironments } from './check-environment'
+import { CheckEnvironmentLost } from './check-environment'
+import { makeCheckEnvironments } from './check-environments'
 import { checkedOrigin, checkedWork, declaringCommands, syncWork } from './checked-origin.test-support'
 import {
   type EngineValue,
@@ -28,6 +29,7 @@ const inVm = (engine: EngineValue): EnvironmentSandbox => ({
   files: engineFiles('/nowhere', 'runner-1'),
   runnerId: 'runner-1',
   image,
+  environments: makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' }),
   otherwise: undefined
 })
 
@@ -529,7 +531,7 @@ it.live('a Runner that starts deletes every kind of Environment it left of its o
 
     yield* Effect.forEach(['check', 'measure', 'command', 'after_merge'] as const, kind => made('runner-1', kind))
     const others = [yield* made('runner-1', 'agent'), yield* made('runner-2', 'command')]
-    yield* removeLeftCheckEnvironments(engine, 'runner-1')
+    yield* makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' }).sweep(() => Effect.succeed([]))
 
     expect((yield* engine.list({})).map(({ id }) => id).toSorted()).toEqual(others.map(({ id }) => id).toSorted())
   }).pipe(Effect.scoped, Effect.provide(BunServices.layer))

@@ -99,9 +99,13 @@ import {
   CheckEnvironmentLost,
   readingLockfile,
   setupScript,
+  takeLeftChecks,
   type CheckEnvironment,
-  type CheckEnvironmentSpec
+  type CheckEnvironmentSpec,
+  type CheckRevisions,
+  type EnvironmentResult
 } from './check-environment'
+import type { CheckEnvironments } from './check-environments'
 import { isKeepableCheckFile } from './check-files'
 import { deployTag } from './deploy-script'
 import { refusedToStart, releasedDeployCommand, setupFailed, type NotStarted } from './released-deploy'
@@ -236,6 +240,8 @@ export type EnvironmentSandbox = {
   readonly runnerId: string
   /** By digest, or an archive in the Engine's `images` directory; Kitman's own image by default. */
   readonly image?: EnvironmentImage
+  /** The Runner's own, for its checks to outlive its process. */
+  readonly environments: CheckEnvironments
   /** How long the Environment's Docker may take to answer; 60 seconds by default. */
   readonly dockerReadyWithin?: Duration.Input
   readonly otherwise: VerificationSandbox | undefined
@@ -498,28 +504,36 @@ type OpenedEnvironment = { readonly backend: 'vm'; readonly environment: CheckEn
 const originBranches = (revisions: readonly (string | undefined)[]) =>
   revisions.flatMap(revision => (revision?.startsWith('origin/') === true ? [revision.slice('origin/'.length)] : []))
 
-/** An Environment for `work`, which may reach what its checks may in any sandbox. */
+/** What `work` may reach in an Environment: what its checks may in any sandbox. */
+const environmentNetwork = (
+  sandbox: EnvironmentSandbox,
+  work: SandboxedWork & { readonly blockedHosts?: readonly BlockedNetworkHost[] }
+): CheckEnvironmentSpec['network'] => ({
+  apiUrl: sandbox.apiUrl,
+  storageOrigin: work.storageOrigin,
+  repoBindingHost: work.repoBinding.host,
+  hosts: [...(sandbox.hosts ?? []), ...(work.hosts ?? [])],
+  privateHosts: work.privateHosts ?? [],
+  blocked: work.blockedHosts ?? []
+})
+
+/** An Environment for `work`, or the one an earlier attempt left, for checks that can be `carriedOn`. */
 const openEnvironment = (
   sandbox: EnvironmentSandbox,
   kind: CheckEnvironmentSpec['work']['kind'],
   work: SandboxedWork & { readonly runId: string; readonly blockedHosts?: readonly BlockedNetworkHost[] },
   budget: VerificationBudget | undefined,
-  repository: CheckEnvironmentSpec['repository']
+  repository: CheckEnvironmentSpec['repository'],
+  carriedOn?: Pick<CheckEnvironmentSpec, 'revisions' | 'left'>
 ) =>
   Effect.map(
     checkEnvironment({
       ...sandbox,
       work: { kind, id: work.id, runId: work.runId, repoBindingId: work.repoBinding.id },
-      network: {
-        apiUrl: sandbox.apiUrl,
-        storageOrigin: work.storageOrigin,
-        repoBindingHost: work.repoBinding.host,
-        hosts: [...(sandbox.hosts ?? []), ...(work.hosts ?? [])],
-        privateHosts: work.privateHosts ?? [],
-        blocked: work.blockedHosts ?? []
-      },
+      network: environmentNetwork(sandbox, work),
       budget,
-      repository
+      repository,
+      ...carriedOn
     }),
     (environment): OpenedEnvironment => ({ backend: 'vm', environment })
   )
@@ -620,6 +634,7 @@ const checkRunner =
                 ? undefined
                 : { POSTGRES_URL: checkPostgresUrl(postgres, '127.0.0.1', postgres.hostPort) })
             },
+            inputs: declared,
             usesDocker: usesEnvironmentDocker,
             processesId,
             reaped,
@@ -1244,7 +1259,7 @@ const startedCheckPostgres = <E, R>(
 const runCheck = <E, R>(
   worktree: string,
   check: VerificationWorkUnit['checks'][number],
-  run: (call: CheckCall) => Effect.Effect<ProcessResult, E, R>,
+  run: (call: CheckCall) => Effect.Effect<EnvironmentResult, E, R>,
   keeper: { readonly keep: CheckFileKeeper; readonly prefix: string } | undefined,
   services: CheckServices,
   postgres: CheckDatabase | undefined
@@ -1274,7 +1289,7 @@ const runCheck = <E, R>(
     const historic = { repository: history?.repository ?? '', name: check.name, command: check.command }
     const stallAfter = history === undefined ? undefined : yield* history.of.stallBound(historic)
 
-    const ranUnredacted: ProcessResult =
+    const ranUnredacted: EnvironmentResult =
       'failed' in held
         ? { exitCode: 1, output: held.failed }
         : isDirectory
@@ -1298,7 +1313,7 @@ const runCheck = <E, R>(
             })
           : { exitCode: 127, output: missingDirectoryOutput(check.workingDirectory ?? '.') }
 
-    const durationMs = (yield* Clock.currentTimeMillis) - startedAt
+    const durationMs = ranUnredacted.ranMillis ?? (yield* Clock.currentTimeMillis) - startedAt
 
     if ('stalled' in ranUnredacted) return yield* new CheckStalled({ check: check.name, after: ranUnredacted.stalled })
 
@@ -2723,6 +2738,8 @@ const pushCommandChange = (
 
 const treeOf = (worktree: string) => Effect.map(gitAt(worktree)('rev-parse', 'HEAD^{tree}'), tree => tree.trim())
 
+const commitOf = (worktree: string) => Effect.map(gitAt(worktree)('rev-parse', 'HEAD'), commit => commit.trim())
+
 /** The commit `revision` names in `worktree`; undefined when it names none. */
 const commitAt = (worktree: string, revision: string) =>
   gitAt(worktree)('rev-parse', '--quiet', '--verify', `${revision}^{commit}`).pipe(
@@ -3352,12 +3369,13 @@ export const verificationExecutor =
 
             const keeper = (prefix: string) => (keep === undefined ? undefined : { keep, prefix })
 
-            const head = yield* checkouts.checkout(
-              { runId: work.runId, id: work.id, baseRevision: work.revision },
-              work.repoBinding,
-              undefined,
-              { seed }
-            )
+            const headAt = (baseRevision: string | undefined) =>
+              checkouts.checkout(
+                { runId: work.runId, id: work.id, ...(baseRevision === undefined ? undefined : { baseRevision }) },
+                work.repoBinding,
+                undefined,
+                { seed }
+              )
 
             const baselineAt = (baseRevision?: string) =>
               checkouts.checkout(
@@ -3375,14 +3393,59 @@ export const verificationExecutor =
             const pipelineOnly = given.length > 0 && given.every(check => check.pipeline === true)
 
             // Read before any check reads it: should it move meanwhile, their evidence counts for the older head alone.
-            const targetHead = given.some(check => check.readsTarget === true)
-              ? yield* commitAt(head, work.baseline ?? `origin/${work.repoBinding.defaultTargetBranch}`)
-              : undefined
+            const targetHeadIn = (worktree: string) =>
+              given.some(check => check.readsTarget === true)
+                ? commitAt(worktree, work.baseline ?? `origin/${work.repoBinding.defaultTargetBranch}`)
+                : Effect.undefined
 
-            // A branch merged and deleted since the Run began leaves the default branch to compare with.
-            const baseline = pipelineOnly
-              ? head
-              : yield* baselineAt(work.baseline).pipe(Effect.catch(() => baselineAt()))
+            const checkedOut = Effect.gen(function* () {
+              const worktree = yield* headAt(work.revision)
+
+              return {
+                head: worktree,
+                targetHead: yield* targetHeadIn(worktree),
+                // A branch merged and deleted since the Run began leaves the default branch to compare with.
+                baseline: pipelineOnly
+                  ? worktree
+                  : yield* baselineAt(work.baseline).pipe(Effect.catch(() => baselineAt()))
+              }
+            })
+
+            const leftBehind =
+              inEnvironment === undefined
+                ? undefined
+                : yield* takeLeftChecks({
+                    ...inEnvironment,
+                    network: environmentNetwork(inEnvironment, checkedWork),
+                    budget: input.budget,
+                    workUnitId: work.id
+                  })
+
+            /** The commits an earlier attempt checks, whatever its branches name now. */
+            const checkedOutAt = (revisions: CheckRevisions) =>
+              Effect.gen(function* () {
+                const worktree = yield* headAt(revisions.head)
+
+                return {
+                  head: worktree,
+                  targetHead: revisions.targetHead ?? (yield* targetHeadIn(worktree)),
+                  baseline: yield* baselineAt(revisions.baseline)
+                }
+              })
+
+            const { head, targetHead, baseline, left } = yield* leftBehind === undefined
+              ? Effect.map(checkedOut, at => ({ ...at, left: undefined }))
+              : checkedOutAt(leftBehind.revisions).pipe(
+                  Effect.map(at => ({ ...at, left: leftBehind })),
+                  Effect.catch(error =>
+                    Effect.gen(function* () {
+                      yield* Effect.logWarning('check_environment_not_taken_up', error.message)
+                      yield* inEnvironment?.environments.remove(leftBehind.environment) ?? Effect.void
+
+                      return { ...(yield* checkedOut), left: undefined }
+                    })
+                  )
+                )
 
             /** A checkout in an Environment is a repository of its own already. */
             const ownRepositoryFor = (worktree: string, due: readonly RepositoryCheck[]) =>
@@ -3399,11 +3462,25 @@ export const verificationExecutor =
             const opened =
               inEnvironment === undefined
                 ? undefined
-                : yield* openEnvironment(inEnvironment, 'check', { ...checkedWork, runId: work.runId }, input.budget, {
-                    clone: repositoryClone(input.rootDir, work.repoBinding.id),
-                    worktrees: [head, baseline],
-                    branches: [work.repoBinding.defaultTargetBranch, ...originBranches([work.baseline])]
-                  })
+                : yield* openEnvironment(
+                    inEnvironment,
+                    'check',
+                    { ...checkedWork, runId: work.runId },
+                    input.budget,
+                    {
+                      clone: repositoryClone(input.rootDir, work.repoBinding.id),
+                      worktrees: [head, baseline],
+                      branches: [work.repoBinding.defaultTargetBranch, ...originBranches([work.baseline])]
+                    },
+                    {
+                      left,
+                      revisions: {
+                        head: yield* commitOf(head),
+                        baseline: yield* commitOf(baseline),
+                        ...(targetHead === undefined ? undefined : { targetHead })
+                      }
+                    }
+                  )
 
             const environment = opened?.environment
             const runChecksIn = hostedRunner(atBase.network ?? noRepositoryNetwork, opened ?? sandbox)
