@@ -870,7 +870,7 @@ _Avoid_: VM, container, sandbox, for the thing a Run works in
 
 ## Engine
 
-The program beside a Runner that runs its Environments. It is a service of its own, at one pinned version, so Environments keep working while the Runner restarts.
+The program beside a Runner that runs its Environments. It is a service of its own, at one pinned version, so Environments keep working while the Runner restarts, and a new version is taken into use only while none runs.
 
 _Avoid_: hypervisor, smolvm, except where the program itself is meant
 

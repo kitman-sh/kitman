@@ -37,7 +37,8 @@ import {
   mintStepCredential,
   type DeployFile,
   type ReportedSize,
-  type RunnerCapabilities
+  type RunnerCapabilities,
+  type RunnerHeartbeatInput
 } from '@kitman/core'
 import { Compression } from '@kitman/core/compression'
 import { digestSha256 } from '@kitman/core/crypto'
@@ -2449,6 +2450,47 @@ contract('Runner RPC group against Postgres', () => {
     20_000
   )
 
+  it.live(
+    'shows the Runs whose Environments an update of the Engine waits for, until a heartbeat leaves the update out',
+    () =>
+      Effect.gen(function* () {
+        const { runner, runId } = yield* verifying('services-update')
+
+        const servicesUpdate = {
+          engine: '1.46.0',
+          since: '2026-11-28T15:13:00.000Z',
+          claimsUntil: '2026-11-29T15:13:00.000Z'
+        }
+
+        const heartbeat = (input: RunnerHeartbeatInput) =>
+          inRuntime(
+            Effect.flatMap(RunnerService, service =>
+              service.heartbeat(
+                {
+                  actorType: 'agent',
+                  actorId: runner.agentId,
+                  agentId: runner.agentId,
+                  runnerId: runner.runnerId,
+                  workspaceId: runner.workspaceId,
+                  activeWorkspaceId: runner.workspaceId
+                },
+                runner.runnerId,
+                input
+              )
+            )
+          )
+
+        const waiting = yield* heartbeat({ servicesUpdate: { ...servicesUpdate, runIds: [runId, createId()] } })
+
+        expect(waiting.servicesUpdate).toEqual({
+          ...servicesUpdate,
+          waitingFor: [expect.objectContaining({ runId })]
+        })
+        expect((yield* heartbeat({})).servicesUpdate).toBeUndefined()
+      }),
+    20_000
+  )
+
   const revocations = [
     {
       name: 'revoking its agent',
@@ -2652,6 +2694,7 @@ contract('Runner RPC group against Postgres', () => {
       )
 
       return {
+        runner,
         runId,
         verificationId,
         admitNewer,
@@ -5359,7 +5402,7 @@ contract('Runner RPC group against Postgres', () => {
     })
   )
 
-  it.live('hands a claim without checks no verify Step', () =>
+  it.live('hands a claim without checks no verify Step but one it carries on', () =>
     Effect.gen(function* () {
       const mine = yield* claimedRun(`${id}-without-checks`, true)
 
@@ -5375,7 +5418,13 @@ contract('Runner RPC group against Postgres', () => {
         })
       )
 
-      const claim = (options: { readonly withoutChecks?: true }) =>
+      const [verification] = yield* inRuntime(
+        Effect.flatMap(Db, db =>
+          db.select({ id: runVerifications.id }).from(runVerifications).where(eq(runVerifications.runId, mine.run.id))
+        )
+      )
+
+      const claim = (options: { readonly withoutChecks?: true; readonly carriesOn?: readonly string[] }) =>
         Effect.map(
           mine.as(
             mine.rpc.Claim({
@@ -5390,7 +5439,7 @@ contract('Runner RPC group against Postgres', () => {
         )
 
       expect(yield* claim({ withoutChecks: true })).toBeUndefined()
-      expect(yield* claim({})).toBe('verification')
+      expect(yield* claim({ withoutChecks: true, carriesOn: [verification?.id ?? ''] })).toBe('verification')
     })
   )
 
