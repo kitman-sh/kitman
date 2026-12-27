@@ -1131,7 +1131,8 @@ describe('kitman live runtime', () => {
     const runtime = createKitmanLiveRuntime({
       apiBaseUrl: 'http://localhost:3000',
       random: () => 1,
-      fetchToken: async () => liveToken({ expiresAt: new Date(Date.now() + 3_600_000).toISOString() }),
+      fetchToken: async ({ workspaceId }) =>
+        liveToken({ workspaceId, expiresAt: new Date(Date.now() + 3_600_000).toISOString() }),
       createRoot: () => ({
         authenticate: async () => {
           openedAt.push(Date.now())
@@ -1164,7 +1165,7 @@ describe('kitman live runtime', () => {
         if (ready)
           void runtime
             .subscribe(
-              { scope: { kind: 'workspace', workspaceId: 'ws_1' } },
+              { scope: { kind: 'workspace', workspaceId: runtime.workspaceId.value } },
               { deliver: async () => undefined, deliverBatch: async () => undefined, ping: async () => undefined }
             )
             .catch(() => undefined)
@@ -1183,6 +1184,12 @@ describe('kitman live runtime', () => {
     openedAt.length = 0
     refused = true
     drop()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(waits()).toEqual([250, 500])
+
+    // Another Workspace starts over: what failed was the one it left.
+    openedAt.length = 0
+    await runtime.connect({ workspaceId: 'ws_2' })
     await vi.advanceTimersByTimeAsync(1_000)
     expect(waits()).toEqual([250, 500])
 

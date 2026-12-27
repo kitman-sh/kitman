@@ -127,6 +127,8 @@ export class KitmanLiveClient {
   private readonly webSubscriptions: WebRecord[] = []
   private readonly presenceSubscriptions: PresenceRecord[] = []
   private nextIntentId = 0
+  /** Counts how often its owner let go of it, after which nobody would close a connection that is still being opened. */
+  private disconnects = 0
 
   constructor(private readonly options: KitmanLiveClientOptions) {}
 
@@ -166,20 +168,21 @@ export class KitmanLiveClient {
   }
 
   /** Reconnects after a dropped connection, backing off while the control plane is unreachable. */
-  private reconnectAfterDrop(attempt: number) {
-    // Disconnected while it tried: its owner has let go of it, so nobody would ever close another connection.
-    if (this.stateValue === 'disconnected') return
+  private reconnectAfterDrop(attempt: number, disconnects = this.disconnects) {
+    if (disconnects !== this.disconnects) return
     this.setState('degraded')
     setTimeout(
       () => {
-        if (this.stateValue === 'disconnected') return
-        this.reconnect().catch(() => this.reconnectAfterDrop(attempt + 1))
+        if (disconnects !== this.disconnects) return
+        this.reconnect().catch(() => this.reconnectAfterDrop(attempt + 1, disconnects))
       },
       attempt === 0 ? 0 : Math.min(1_000 * 2 ** (attempt - 1), 30_000)
     )
   }
 
   async disconnect() {
+    this.disconnects += 1
+
     // A connect under way retries while the API is unreachable; closing the root ends it rather than wait forever.
     if (this.session === undefined && this.connectionPromise !== undefined) this.options.root[Symbol.dispose]?.()
     await this.connectionPromise?.catch(() => {})
@@ -214,6 +217,7 @@ export class KitmanLiveClient {
   }
 
   async reconnect() {
+    const { disconnects } = this
     const legacy = this.legacySubscriptions.filter(record => !record.closed)
     const web = this.webSubscriptions.filter(record => !record.closed)
     const presence = this.presenceSubscriptions.filter(record => !record.closed)
@@ -232,6 +236,8 @@ export class KitmanLiveClient {
     }
 
     for (const record of presence) await this.disposePresence(record)
+
+    if (disconnects !== this.disconnects) return
     this.session = undefined
     await this.connect()
 
@@ -492,6 +498,9 @@ export class KitmanLiveClient {
       const remote = await session.subscribeWeb(input, exportedFrameSink)
       record.remote = remote
       record.subscriptionId = remote.subscriptionId
+
+      // Closed while it subscribed, when there was nothing to dispose yet.
+      if (record.closed) return await this.disposeWeb(record)
       const pendingFrames = record.pendingFrames.splice(0)
       const replayFrames = remote.frames
 
@@ -500,7 +509,8 @@ export class KitmanLiveClient {
       record.ready = true
 
       for (const frame of record.pendingFrames.splice(0)) await enqueueFrame(record, frame, this)
-      this.startHeartbeat(record)
+
+      if (!record.closed) this.startHeartbeat(record)
     } catch (error) {
       await this.recover(record, classifyRecovery(error))
       throw error
@@ -508,7 +518,6 @@ export class KitmanLiveClient {
   }
 
   private async recover(record: WebRecord, reason = 'recovery_required') {
-    if (record.closed) return
     record.authValid = false
     record.streamGeneration += 1
     record.replayComplete = false
@@ -533,6 +542,7 @@ export class KitmanLiveClient {
       record.frameSink = undefined
     }
 
+    if (record.closed) return
     this.setState('degraded')
 
     const context: LiveRecoveryContext = {

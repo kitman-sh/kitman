@@ -124,6 +124,8 @@ const unwritten = [
   'A2aBridgeArtifactUpdated'
 ] as const
 
+const taskData = { kind: 'task', workspaceId, taskId: 'task-1', entityVersion: '1' }
+
 const runData = { kind: 'run', workspaceId, runId: 'run-1' }
 
 const runnerData = { kind: 'runner', workspaceId, runnerId: 'runner-1', status: 'online', health: 'healthy' }
@@ -141,9 +143,9 @@ const notificationData = {
 
 /** What each type is written with: the event builder's input, or with an `operation` the stored data itself. */
 const writtenData: Record<Exclude<keyof typeof LiveEventTypes, (typeof unwritten)[number]>, LiveEvent['data']> = {
-  TaskCreated: { title: 'Ship it' },
-  TaskUpdated: { title: 'Ship it', changedFields: ['priority'] },
-  TaskStatusChanged: { title: 'Ship it', from: 'state-1', to: 'state-2' },
+  TaskCreated: { ...taskData, operation: 'created' },
+  TaskUpdated: { ...taskData, operation: 'updated', changedFields: ['priority'] },
+  TaskStatusChanged: { ...taskData, operation: 'status_changed', from: 'state-1', to: 'state-2' },
   TaskMemberChanged: { changedFields: ['members'] },
   TaskThreadEntryCreated: { threadEntryId: 'entry-1', kind: 'note' },
   TaskThreadReactionChanged: { threadEntryId: 'entry-1', reaction: 'thumbs_up' },
@@ -1139,7 +1141,8 @@ contract('LiveEventService real PostgreSQL ordering and retention', () => {
         runtime.runPromise(
           subscribeWeb(
             actor,
-            { scope: { kind: 'workspace', workspaceId }, afterCursor },
+            // Other suites write to the same log, so more than these events can lie past the cursor.
+            { scope: { kind: 'workspace', workspaceId }, afterCursor, limit: 500 },
             { deliverFrame: () => undefined }
           )
         )

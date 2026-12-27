@@ -413,7 +413,11 @@ export function createKitmanLiveRuntime(options: KitmanLiveRuntimeOptions): Kitm
     clearDeferredRetry()
     const scopeChanged = workspaceId.value !== '' && workspaceId.value !== input.workspaceId
 
-    if (scopeChanged) subscriptionIntents = []
+    if (scopeChanged) {
+      subscriptionIntents = []
+      retryAttempt = 0
+    }
+
     await closeActive()
 
     if (connectGeneration !== generation) return
