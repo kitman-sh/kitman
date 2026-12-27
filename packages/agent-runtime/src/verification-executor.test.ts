@@ -2663,6 +2663,379 @@ describe('verificationExecutor', () => {
         expect(evidence?.baseline?.checks).toEqual([])
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
+
+    describe('and skips a test there', () => {
+      const testcase = (file: string, name: string, outcome: 'passed' | 'skipped' | 'failed' = 'passed') =>
+        `<testcase classname="${file}" name="${name}">${{ passed: '', skipped: '<skipped/>', failed: '<failure/>' }[outcome]}</testcase>`
+
+      const reads = 'pkg/reads.test.ts'
+      const other = 'pkg/other.test.ts'
+
+      /** At the baseline, reports `atBase` of each test file that git says changed, and prints those files. */
+      const skipping = (head: string, atBase: Readonly<Record<string, string>> = {}, more = '') => ({
+        name: 'test',
+        command: [
+          'report="$KITMAN_RUN_FILES_DIR/junit.xml"',
+          `if test -f feature.txt; then printf '%s' '${head}' > "$report"; ${more} exit; fi`,
+          'for file in $(git diff --name-only "$KITMAN_BASE_REVISION" HEAD); do echo "$file"; case "$file" in',
+          ...Object.entries(atBase).map(([file, cases]) => `${file}) printf '%s' '${cases}' >> "$report";;`),
+          'esac; done'
+        ].join('\n'),
+        fullCommand: `printf '%s' '${Object.values(atBase).join('')}' > "$KITMAN_RUN_FILES_DIR/junit.xml"; echo whole`
+      })
+
+      const verifySkipping = (
+        check: VerificationWorkUnit['checks'][number],
+        options: {
+          readonly files?: Readonly<Record<string, string>>
+          readonly checks?: VerificationWorkUnit['checks']
+          readonly known?: (host: { readonly tree: string; readonly baselineTree: string }) => readonly KnownEvidence[]
+          readonly sandbox?: Parameters<typeof verificationExecutor>[0]['sandbox']
+        } = {}
+      ) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const host = yield* withManifest(options.files ?? { [reads]: 'reads', [other]: 'other' })
+          const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+
+          const outcome = yield* verificationExecutor({
+            rootDir,
+            known: () => Effect.succeed(options.known?.(host) ?? []),
+            ...(options.sandbox === undefined ? undefined : { sandbox: options.sandbox })
+          })({ ...work(host.origin, host.revision), checks: [...(options.checks ?? []), check] })
+
+          expect(outcome.failureSummary).toBeUndefined()
+
+          return { evidence: outcome.evidence, host }
+        })
+
+      it.effect('asks the baseline only of the files that hold those tests, and reports one that ran there', () =>
+        Effect.gen(function* () {
+          const check = skipping(testcase(reads, 'reads', 'skipped') + testcase(other, 'passes'), {
+            [reads]: testcase(reads, 'reads'),
+            [other]: testcase(other, 'passes')
+          })
+
+          const { evidence, host } = yield* verifySkipping(check)
+
+          expect(evidence?.baseline).toMatchObject({
+            tree: host.baselineTree,
+            checks: [{ name: 'test', status: 'passed', outputTail: `${reads}\n`, tests: { passed: 1 } }]
+          })
+          // Neither the whole check's evidence nor that of what a change affects.
+          expect([check.command, check.fullCommand]).not.toContain(evidence?.baseline?.checks[0]?.command)
+          expect(evidence?.head.checks).toMatchObject([
+            {
+              status: 'passed',
+              tests: {
+                skippedRerun: { skippedTests: [`${reads} > reads`] },
+                skipsSince: {
+                  baselineTree: host.baselineTree,
+                  skippedSinceBaseline: [`${reads} > reads`],
+                  newNotRun: []
+                }
+              }
+            }
+          ])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.effect('reports none that the baseline skips too, beside checks that run whole there', () =>
+        Effect.gen(function* () {
+          const history = { name: 'history', command: 'git rev-parse HEAD' }
+
+          const { evidence } = yield* verifySkipping(
+            skipping(testcase(reads, 'reads', 'skipped') + testcase(other, 'passes'), {
+              [reads]: testcase(reads, 'reads', 'skipped')
+            }),
+            { checks: [history] }
+          )
+
+          expect(evidence?.baseline?.checks).toMatchObject([
+            { name: 'history', outputTail: `${evidence?.baseline?.revision}\n` },
+            { name: 'test', outputTail: `${reads}\n` }
+          ])
+          expect(evidence?.head.checks[1]?.tests).toMatchObject({
+            skipsSince: { skippedSinceBaseline: [], newNotRun: [] }
+          })
+          expect(evidence?.head.checks[1]?.tests).not.toHaveProperty('skippedRerun')
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.effect('reports a new test it skipped, running nothing at the baseline for one in a new file', () =>
+        Effect.gen(function* () {
+          const inNewFile = yield* verifySkipping(skipping(testcase('feature.txt', 'fresh', 'skipped')))
+
+          expect(inNewFile.evidence?.baseline?.checks).toEqual([])
+          expect(inNewFile.evidence?.head.checks[0]?.tests?.skipsSince).toMatchObject({
+            skippedSinceBaseline: [],
+            newNotRun: ['feature.txt > fresh']
+          })
+
+          const inOldFile = yield* verifySkipping(
+            skipping(testcase(reads, 'fresh', 'skipped'), { [reads]: testcase(reads, 'reads') })
+          )
+
+          expect(inOldFile.evidence?.baseline?.checks).toMatchObject([{ outputTail: `${reads}\n` }])
+          expect(inOldFile.evidence?.head.checks[0]?.tests?.skipsSince).toMatchObject({
+            skippedSinceBaseline: [],
+            newNotRun: [`${reads} > fresh`]
+          })
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.effect('asks nothing of the baseline for a test another check ran at the head', () =>
+        Effect.gen(function* () {
+          const { evidence } = yield* verifySkipping(skipping(testcase(reads, 'reads', 'skipped')), {
+            checks: [
+              { name: 'lone', command: `printf '%s' '${testcase(reads, 'reads')}' > "$KITMAN_RUN_FILES_DIR/junit.xml"` }
+            ]
+          })
+
+          expect(evidence?.baseline?.checks).toMatchObject([{ name: 'lone' }])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.effect('has the whole check run at the baseline when a report names no file for one', () =>
+        Effect.gen(function* () {
+          const check = skipping(testcase('db', 'reads', 'skipped'), { [reads]: testcase('db', 'reads') })
+          const { evidence } = yield* verifySkipping(check)
+
+          expect(evidence?.baseline?.checks).toMatchObject([{ command: check.fullCommand, outputTail: 'whole\n' }])
+          expect(evidence?.head.checks[0]?.tests).toMatchObject({ skippedRerun: { skippedTests: ['db > reads'] } })
+          expect(evidence?.head.checks[0]?.tests).not.toHaveProperty('skipsSince')
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.effect(
+        'has the whole check run at the baseline, on its own history, when those files tell nothing of one',
+        () =>
+          Effect.gen(function* () {
+            const wholeReport = testcase(reads, 'reads') + testcase(other, 'passes')
+
+            const untold = [
+              skipping(testcase(reads, 'reads', 'skipped')),
+              {
+                ...skipping(testcase(reads, 'reads', 'skipped')),
+                command: `if test -f feature.txt; then printf '%s' '${testcase(reads, 'reads', 'skipped')}' > "$KITMAN_RUN_FILES_DIR/junit.xml"; else missing-script; fi`
+              },
+              // Its report is of another file.
+              skipping(testcase(reads, 'reads', 'skipped'), { [reads]: testcase(other, 'passes') })
+            ]
+
+            for (const narrowed of untold) {
+              const check = {
+                ...narrowed,
+                fullCommand: `printf '%s' '${wholeReport}' > "$KITMAN_RUN_FILES_DIR/junit.xml"; git rev-parse HEAD`
+              }
+
+              const { evidence } = yield* verifySkipping(check)
+
+              expect(evidence?.baseline?.checks).toMatchObject([
+                { command: check.fullCommand, outputTail: `${evidence?.baseline?.revision}\n`, tests: { passed: 2 } }
+              ])
+              expect(evidence?.head.checks[0]?.tests).toMatchObject({
+                skippedRerun: { skippedTests: [`${reads} > reads`] }
+              })
+              expect(evidence?.head.checks[0]?.tests).not.toHaveProperty('skipsSince')
+            }
+          }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.effect('has the whole check run at the baseline when a path a report names is of several files', () =>
+        Effect.gen(function* () {
+          const named = 'src/reads.test.ts'
+
+          const check = {
+            ...skipping(testcase(named, 'reads', 'skipped'), { ['a/' + named]: testcase(named, 'other') }),
+            fullCommand: `printf '%s' '${testcase(named, 'reads')}' > "$KITMAN_RUN_FILES_DIR/junit.xml"`
+          }
+
+          const { evidence } = yield* verifySkipping(check, {
+            files: { ['a/' + named]: 'reads', ['b/' + named]: 'reads' }
+          })
+
+          expect(evidence?.baseline?.checks).toMatchObject([{ command: check.fullCommand }])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.effect('compares a skipped test its rerun fails with the whole check at the baseline', () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const marker = `${yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-marker-' })}/ran-once`
+          const failing = testcase(reads, 'reads', 'failed')
+          const report = '"$KITMAN_RUN_FILES_DIR/junit.xml"'
+
+          const check = {
+            name: 'test',
+            command: [
+              `if test -f feature.txt && ! test -f ${marker}; then`,
+              `touch ${marker}; printf '%s' '${testcase(reads, 'reads', 'skipped')}' > ${report}; exit; fi`,
+              `printf '%s' '${failing}' > ${report}; exit 1`
+            ].join('\n'),
+            fullCommand: `printf '%s' '${failing}' > ${report}; echo whole; exit 1`
+          }
+
+          const { evidence } = yield* verifySkipping(check)
+
+          expect(evidence?.head.checks).toMatchObject([
+            { status: 'failed', tests: { failedTests: [`${reads} > reads`] } }
+          ])
+          expect(evidence?.baseline?.checks).toMatchObject([
+            { command: check.fullCommand, status: 'failed', outputTail: 'whole\n' }
+          ])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.effect('reruns a skipped test no rerun has settled, without asking the baseline again', () =>
+        Effect.gen(function* () {
+          const id = `${reads} > reads`
+
+          const reverified = (onRerun: 'passed' | 'skipped') => {
+            const check = skipping(testcase(reads, 'reads', onRerun))
+
+            return verifySkipping(check, {
+              known: ({ tree, baselineTree }) => [
+                {
+                  tree,
+                  name: 'test',
+                  command: check.command,
+                  evidence: {
+                    name: 'test',
+                    command: check.command,
+                    status: 'passed',
+                    exitCode: 0,
+                    durationMs: 10,
+                    outputTail: 'held',
+                    tests: {
+                      ...checkTests([testcase(reads, 'reads', 'skipped')]),
+                      skippedRerun: { rerunFailed: true },
+                      skipsSince: { baselineTree, skippedSinceBaseline: [id], newNotRun: [] }
+                    }
+                  }
+                }
+              ]
+            })
+          }
+
+          const ran = yield* reverified('passed')
+
+          expect(ran.evidence?.baseline?.checks).toEqual([])
+          expect(ran.evidence?.head.checks).toMatchObject([{ rechecked: true, tests: { passed: 1, skippedTests: [] } }])
+          expect(ran.evidence?.head.checks[0]?.tests).not.toHaveProperty('skippedRerun')
+
+          const skipped = yield* reverified('skipped')
+
+          expect(skipped.evidence?.baseline?.checks).toEqual([])
+          expect(skipped.evidence?.head.checks[0]?.tests).toMatchObject({
+            skippedRerun: { skippedTests: [id] },
+            skipsSince: { baselineTree: skipped.host.baselineTree, skippedSinceBaseline: [id] }
+          })
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.effect('has the whole check run at the baseline when it fails', () =>
+        Effect.gen(function* () {
+          const check = skipping(
+            testcase(reads, 'reads', 'skipped') + testcase(other, 'passes', 'failed'),
+            { [reads]: testcase(reads, 'reads'), [other]: testcase(other, 'passes') },
+            'exit 1;'
+          )
+
+          const { evidence } = yield* verifySkipping(check)
+
+          expect(evidence?.head.checks).toMatchObject([{ status: 'failed' }])
+          expect(evidence?.baseline?.checks).toMatchObject([
+            { command: check.fullCommand, outputTail: 'whole\n', tests: { passed: 2 } }
+          ])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.effect('compares with what Kitman holds of the baseline, of the whole check or of those files', () =>
+        Effect.gen(function* () {
+          const check = skipping(testcase(reads, 'reads', 'skipped'), { [reads]: testcase(reads, 'reads') })
+          const first = yield* verifySkipping(check)
+          const [asked] = first.evidence?.baseline?.checks ?? []
+          const ran = { skippedTests: [], ranDigests: [testDigest(`${reads} > reads`)] }
+
+          const ofFiles = yield* verifySkipping(check, {
+            known: ({ baselineTree }) => [{ tree: baselineTree, name: 'test', command: asked?.command ?? '', ...ran }]
+          })
+
+          expect(ofFiles.evidence?.baseline?.checks).toEqual([])
+          expect(ofFiles.evidence?.head.checks[0]?.tests).toMatchObject({
+            skippedRerun: { skippedTests: [`${reads} > reads`] },
+            skipsSince: { skippedSinceBaseline: [`${reads} > reads`] }
+          })
+
+          const ofWhole = yield* verifySkipping(check, {
+            known: ({ baselineTree }) => [{ tree: baselineTree, name: 'test', command: check.fullCommand, ...ran }]
+          })
+
+          expect(ofWhole.evidence?.baseline?.checks).toEqual([])
+          expect(ofWhole.evidence?.head.checks[0]?.tests).toMatchObject({
+            skippedRerun: { skippedTests: [`${reads} > reads`] }
+          })
+
+          // Such evidence without a report says nothing of the tests, so the files run again.
+          const ofNothing = yield* verifySkipping(check, {
+            known: ({ baselineTree }) => [{ tree: baselineTree, name: 'test', command: asked?.command ?? '' }]
+          })
+
+          expect(ofNothing.evidence?.head.checks[0]?.tests).toMatchObject({
+            skipsSince: { skippedSinceBaseline: [`${reads} > reads`] }
+          })
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.effect('asks a baseline of the evidence Kitman holds for the head once', () =>
+        Effect.gen(function* () {
+          const check = skipping(testcase(reads, 'reads', 'skipped'), { [reads]: testcase(reads, 'reads') })
+          const first = yield* verifySkipping(check)
+          const [held] = first.evidence?.head.checks ?? []
+
+          if (held?.tests?.skipsSince === undefined) return yield* Effect.die('the head was not compared')
+          const { tests } = held
+
+          const comparedWith = (baselineTreeOf: (host: { readonly baselineTree: string }) => string) =>
+            verifySkipping(check, {
+              known: host => [
+                {
+                  tree: host.tree,
+                  name: 'test',
+                  command: check.command,
+                  evidence: {
+                    ...held,
+                    tests: {
+                      ...tests,
+                      skipsSince: { baselineTree: baselineTreeOf(host), skippedSinceBaseline: [], newNotRun: [] }
+                    }
+                  }
+                }
+              ]
+            })
+
+          const again = yield* comparedWith(host => host.baselineTree)
+
+          expect(again.evidence).toMatchObject({ head: { checks: [] }, baseline: { checks: [] } })
+
+          const moved = yield* comparedWith(() => 'an older baseline')
+
+          expect(moved.evidence?.baseline?.checks).toMatchObject([{ outputTail: `${reads}\n` }])
+          expect(moved.evidence?.head.checks).toMatchObject([
+            {
+              rechecked: true,
+              tests: {
+                skipsSince: {
+                  baselineTree: moved.host.baselineTree,
+                  skippedSinceBaseline: [`${reads} > reads`]
+                }
+              }
+            }
+          ])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+    })
   })
 
   it.effect('completes a verify that has nothing to run, still naming what it would compare with', () =>
