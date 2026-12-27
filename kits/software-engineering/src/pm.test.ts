@@ -1507,6 +1507,47 @@ describe('pm planning an accepted Mission', () => {
     expect(activations(ran)).toEqual([`activate:m-1:${retryRunId}`])
   })
 
+  it('says why a Plan whose review did not converge failed, and plans again from more than its Proposal', async () => {
+    const question = `plan_again:m-1:${planRunId}`
+
+    const ran = await run({
+      input: { visionId },
+      attended: true,
+      hostSteps: {
+        ...listed(),
+        ...onAcceptance,
+        'proposal:m-1#1': revision,
+        ...withGate(planRunId, null),
+        [`replan:test-question/${question}`]: read('m-1'),
+        'proposal:m-1#2': revision,
+        ...endingAt(5)
+      },
+      answers: { [question]: 'Plan again' },
+      childSettlements: {
+        'plan:m-1#1': {
+          status: 'failed',
+          failure: {
+            summary:
+              'ReviewNotConverging: Plan review did not converge after 1 revision: it left no fewer concerns. Still raised: api is too big',
+            code: 'ReviewNotConverging'
+          }
+        }
+      },
+      recordedEvents: [acceptance]
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(ran.startedRuns).toMatchObject([{ request: { loop: 'plan' } }, { request: { loop: 'plan' } }])
+
+    const requestOf = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))
+
+    const [first, again] = ran.startedRuns.map(({ request }) => ({ ...requestOf(request), idempotencyKey: '' }))
+    const prompt = ran.openedQuestions[0]?.request.prompt.replaceAll('ReviewNotConverging', '')
+
+    expect(prompt).toMatch(/review/i)
+    expect(again).not.toEqual(first)
+  })
+
   it('plans nothing for an acceptance of a Mission no longer planned, however often it is read', async () => {
     const again = accepted()
 
