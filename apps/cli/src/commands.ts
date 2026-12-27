@@ -3877,7 +3877,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     const sandbox = deploysOnly ? 'host' : chosen.sandbox
 
     const stopOn = (problem: RunnerProblemReport) =>
-      siblings.beside
+      !siblings.speaksForRunner
         ? // The worker beside it goes on, and reports why the update failed.
           Effect.fail(new RunnerStopped({ problem }))
         : startupStep(
@@ -5240,6 +5240,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                           activeWork.set(result.workUnit.lease.leaseId, result.workUnit)
                       })
                     ),
+                    Effect.tap(({ workUnit }) => (workUnit === undefined ? Effect.void : siblings.reportNow(held))),
                     Effect.ensuring(Effect.sync(() => (claimsInFlight -= 1))),
                     Effect.tapError(onProtocolRefusal)
                   )
@@ -5497,7 +5498,7 @@ function startCanonicalHerdrRunnerCommand(input: {
         Effect.asSome,
         Effect.catchTag('ClientProtocolOutdated', () =>
           Effect.gen(function* () {
-            // The worker beside it goes on, and tries again later.
+            // Switching restarts the service, which would cut the work beside it; its supervisor or sibling tries again.
             if (siblings.beside) return yield* new ClientProtocolOutdated()
             const container = yield* runsInContainer(input.credential !== undefined)
             yield* updateRefusedRunner({

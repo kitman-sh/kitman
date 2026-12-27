@@ -192,8 +192,14 @@ export const listenForWorkers = (input: {
   )
 }
 
-/** How a supervisor starts a worker: `cold` alone, or by `handoff` beside others. */
-export type WorkerMode = 'cold' | 'handoff'
+/**
+ * How a supervisor starts a worker: `cold` alone, by `handoff` beside the one that claims, or as the `replacement` of
+ * one that crashed, beside workers that only finish.
+ */
+export type WorkerMode = 'cold' | 'handoff' | 'replacement'
+
+export const workerModeOf = (mode: string | undefined): WorkerMode =>
+  mode === 'handoff' || mode === 'replacement' ? mode : 'cold'
 
 export type WorkerEnvironment = {
   readonly port: number
@@ -238,7 +244,7 @@ export const takeWorkerEnvironment = Effect.gen(function* () {
     port: found.port.value,
     token: found.token.value,
     workerId: found.workerId.value,
-    mode: Option.getOrUndefined(found.mode) === 'handoff' ? 'handoff' : 'cold'
+    mode: workerModeOf(Option.getOrUndefined(found.mode))
   } satisfies WorkerEnvironment
 })
 

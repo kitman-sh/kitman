@@ -125,7 +125,7 @@ export const superviseWorkers = <R, R2>(input: {
   readonly program: WorkerProgram
   readonly args: readonly string[]
   readonly spawn: SpawnWorker<R>
-  /** Points the machine's `kitman` at a binary, and keeps those that still run. */
+  /** Points the machine's `kitman` at a binary, and keeps those that still run or are to start. */
   readonly link: (kitman: string, keep: readonly string[]) => Effect.Effect<void, Error, R2>
 }) =>
   Effect.gen(function* () {
@@ -181,7 +181,7 @@ export const superviseWorkers = <R, R2>(input: {
           Effect.forkScoped
         )
 
-        if (mode === 'handoff')
+        if (mode !== 'cold')
           yield* Effect.sleep(readyWithin).pipe(
             Effect.andThen(Queue.offer(events, { kind: 'late', worker })),
             Effect.forkScoped
@@ -308,22 +308,34 @@ export const superviseWorkers = <R, R2>(input: {
         if (stopping || worker.state !== 'starting') return
 
         if (handoff?.to !== worker) return yield* letClaim(worker)
+        const { from } = handoff
+
+        const inUse = [...workers.values()].flatMap(({ program: { command }, wants }) =>
+          wants === undefined ? [command] : [command, wants.kitman]
+        )
+
+        const linkError = yield* input
+          .link(worker.program.command, [...inUse, input.program.command])
+          .pipe(Effect.as(undefined), Effect.catch(Effect.succeed))
+
+        if (linkError !== undefined) {
+          yield* Console.error(`Runner supervisor: \`kitman\` still links to the version before: ${linkError.message}`)
+
+          // The next start of the service would return to the version before, so the one that claims goes on instead.
+          if (from?.state === 'claiming') {
+            worker.reason = `\`kitman\` could not be linked to it: ${linkError.message}`
+            yield* Effect.forkScoped(worker.process.stop)
+
+            return
+          }
+        }
+
         worker.state = 'waiting'
 
-        const running = [...workers.values()].map(({ program: { command } }) => command)
-
-        yield* input
-          .link(worker.program.command, [...running, input.program.command])
-          .pipe(
-            Effect.catch(error =>
-              Console.error(`Runner supervisor: \`kitman\` still links to the version before: ${error.message}`)
-            )
-          )
-
         // One that follows a crash finds it draining already.
-        if (handoff.from === undefined || handoff.from.state === 'draining') return yield* letClaim(worker)
+        if (from === undefined || from.state === 'draining') return yield* letClaim(worker)
 
-        yield* send(handoff.from, SupervisorMessage.cases.handoff_ready.make({}))
+        yield* send(from, SupervisorMessage.cases.handoff_ready.make({}))
       })
 
     const received = (worker: Worker, message: WorkerMessage) =>
@@ -469,7 +481,7 @@ export const superviseWorkers = <R, R2>(input: {
           return Effect.gen(function* () {
             if (stopping || [...workers.values()].every(({ leaving }) => leaving !== undefined)) return
             restarting = false
-            yield* start(program, 'handoff').pipe(
+            yield* start(program, 'replacement').pipe(
               Effect.matchEffect({
                 onSuccess: to =>
                   Effect.sync(() => {

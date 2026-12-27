@@ -35,6 +35,8 @@ type Pools = Readonly<Record<ResourcePool, number>>
 export type RunnerSiblings = {
   /** Whether it started beside a worker whose work goes on, which what it does as it starts must leave alone. */
   readonly beside: boolean
+  /** Whether it reports what stops its start: no other worker claims, and one that only finishes reports nothing. */
+  readonly speaksForRunner: boolean
   /** The process a service manager started: the supervisor's, when it has one. */
   readonly servicePid: number
   /** What is left of `pools` beside the work of older workers. */
@@ -56,6 +58,8 @@ export type RunnerSiblings = {
   }) => Effect.Effect<void, never, Scope.Scope>
   /** Reports what `held` says each time it changed. */
   readonly report: (held: Effect.Effect<WorkerHeld>) => Effect.Effect<never>
+  /** Reports it at once, so what it just claimed is stopped even if it crashes before the next report. */
+  readonly reportNow: (held: Effect.Effect<WorkerHeld>) => Effect.Effect<void>
   /** Starts `release` beside this worker, and returns once that one is ready and this one is to claim nothing more. */
   readonly handOff: ((release: PreparedRelease) => Effect.Effect<void, HandoffFailed>) | undefined
   /** Tells the new worker that no claim of this one is open, so what `held` says now only shrinks. */
@@ -73,6 +77,7 @@ const noRuns: ReadonlySet<string> = new Set()
 /** A Runner without a supervisor, as in a container. */
 export const noSiblings: RunnerSiblings = {
   beside: false,
+  speaksForRunner: true,
   servicePid: process.pid,
   remaining: pools => pools,
   older: () => ({ compute: 0, exclusive: 0 }),
@@ -82,6 +87,7 @@ export const noSiblings: RunnerSiblings = {
   alone: () => true,
   activate: () => Effect.void,
   report: () => Effect.never,
+  reportNow: () => Effect.void,
   handOff: undefined,
   settled: () => Effect.void,
   stopped: () => Effect.void,
@@ -98,7 +104,7 @@ export const supervisedSiblings = (
   Effect.gen(function* () {
     const connection = yield* connectToSupervisor(environment)
     const scope = yield* Effect.scope
-    const beside = environment.mode === 'handoff'
+    const beside = environment.mode !== 'cold'
     const servicePid = process.ppid
 
     let older: Pick<Extract<SupervisorMessage, { _tag: 'occupied' }>, 'io' | 'compute' | 'exclusive'> = {
@@ -224,6 +230,7 @@ export const supervisedSiblings = (
 
     return {
       beside,
+      speaksForRunner: environment.mode !== 'handoff',
       servicePid,
       remaining: pools => ({
         io: Math.max(0, pools.io - older.io),
@@ -242,6 +249,7 @@ export const supervisedSiblings = (
           if (beside) yield* Deferred.await(activated)
         }),
       report: held => Effect.forever(Effect.andThen(send(held, false), Effect.sleep(reportEvery))),
+      reportNow: held => send(held, false),
       handOff: ({ version, kitman }) =>
         Effect.gen(function* () {
           const asked = yield* Deferred.make<void, HandoffFailed>()

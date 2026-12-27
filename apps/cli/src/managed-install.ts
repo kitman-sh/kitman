@@ -1,3 +1,4 @@
+import { newerKitmanVersion } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import * as Config from 'effect/Config'
 import * as Effect from 'effect/Effect'
@@ -150,7 +151,8 @@ export const downloadManagedKitman = (
 
 /**
  * Points `~/.local/bin/kitman` at `kitman` in one rename, so the link never goes missing. Then removes every installed
- * version but this one, the one it replaced and those of the binaries in `keep`, which still run.
+ * version but this one, the one it replaced, those of the binaries in `keep`, and later ones, which an update may have
+ * downloaded and not started yet.
  */
 export const linkManagedKitman = (kitman: string, keep: readonly string[] = []) =>
   Effect.gen(function* () {
@@ -170,6 +172,7 @@ export const linkManagedKitman = (kitman: string, keep: readonly string[] = []) 
     yield* fs.rename(nextLink, link)
 
     const versions = path.dirname(path.dirname(kitman))
+    const linkedVersion = path.basename(path.dirname(kitman))
 
     if (previous === kitman || path.basename(versions) !== 'versions') return
 
@@ -183,7 +186,7 @@ export const linkManagedKitman = (kitman: string, keep: readonly string[] = []) 
       const directory = path.join(versions, version)
       const managed = yield* fs.exists(path.join(directory, 'kitman')).pipe(Effect.orElseSucceed(() => false))
 
-      if (managed && !version.startsWith('.') && !kept.has(directory))
+      if (managed && !version.startsWith('.') && !kept.has(directory) && !newerKitmanVersion(version, linkedVersion))
         yield* Effect.ignore(fs.remove(directory, { recursive: true }))
     }
   })

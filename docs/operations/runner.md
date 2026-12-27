@@ -893,8 +893,8 @@ checks and removes their containers; a Runner started as a unit Kitman wrote wit
 restart, whatever slice it runs in, and leaves a unit that sets its own; `kitman init` run again over such a running
 unit does the same.
 
-If the new version does not start, or is not ready within 10 minutes, the old one goes on as before and reports an
-`update_failed` Runner Problem naming the version and the step. It does not try that version again by itself until it
+If the new version does not start, is not ready within 10 minutes, or `~/.local/bin/kitman` cannot be pointed at it, the
+old one goes on as before and reports an `update_failed` Runner Problem naming the version and the step. It does not try that version again by itself until it
 restarts; `kitman runner restart <runner-id>`, "Switch now" and "Update now" try again. If the release it downloads is not
 newer than its own, as mid-deploy, it keeps claiming and checks again every 2 minutes. A release offered while an old
 worker still finishes updates the Runner again, with a third worker beside the two.

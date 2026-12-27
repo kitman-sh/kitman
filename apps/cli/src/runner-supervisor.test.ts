@@ -5,8 +5,10 @@ import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
+import * as FileSystem from 'effect/FileSystem'
 import * as Stream from 'effect/Stream'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
+import { linkManagedKitman } from './managed-install'
 import { HandoffFailed, type RunnerSiblings, supervisedSiblings } from './runner-siblings'
 import { RunnerWorkerExited, type SpawnWorker, superviseWorkers } from './runner-supervisor'
 import {
@@ -15,8 +17,10 @@ import {
   SupervisorUnavailable,
   type WorkerEnvironment,
   type WorkerHeld,
-  WorkerMessage
+  WorkerMessage,
+  workerModeOf
 } from './runner-supervisor-ipc'
+import { cliTest, installKitmanVersions } from './test-support'
 
 const until = (what: string, holds: () => boolean) =>
   Effect.gen(function* () {
@@ -96,6 +100,12 @@ describe('the connection of a worker to its supervisor', () => {
 
       expect(connected).toEqual(['worker'])
       expect(received).toEqual([WorkerMessage.cases.ready.make({})])
+
+      // A crash right after a claim leaves no time for the next periodic report.
+      const held = holding({ io: 1, activeAttemptIds: ['just-claimed'] })
+      yield* siblings.reportNow(Effect.succeed(held))
+      yield* until('its report', () => received.length > 1)
+      expect(received[1]).toEqual(WorkerMessage.cases.occupied.make({ ...held, final: false }))
     }).pipe(Effect.scoped)
   )
 })
@@ -109,8 +119,13 @@ const holding = (held: Partial<WorkerHeld>): WorkerHeld => ({
   ...held
 })
 
+type Link<R> = Parameters<typeof superviseWorkers<never, R>>[0]['link']
+
 /** A supervisor of workers in this process, each of which a test drives through its `RunnerSiblings`. */
-const supervised = Effect.gen(function* () {
+const supervisedWith = Effect.fnUntraced(function* <R = never>({
+  link = () => Effect.void,
+  first = 'v1'
+}: { readonly link?: Link<R>; readonly first?: string } = {}) {
   const workers: {
     readonly command: string
     readonly environment: WorkerEnvironment
@@ -133,7 +148,7 @@ const supervised = Effect.gen(function* () {
           port: Number(env.KITMAN_SUPERVISOR_PORT),
           token: env.KITMAN_SUPERVISOR_TOKEN ?? '',
           workerId: env.KITMAN_WORKER_ID ?? '',
-          mode: env.KITMAN_WORKER_MODE === 'handoff' ? ('handoff' as const) : ('cold' as const)
+          mode: workerModeOf(env.KITMAN_WORKER_MODE)
         }
       }
 
@@ -143,10 +158,14 @@ const supervised = Effect.gen(function* () {
     })
 
   const supervisor = yield* superviseWorkers({
-    program: { command: 'v1', args: [] },
+    program: { command: first, args: [] },
     args: [],
     spawn,
-    link: (kitman, keep) => Effect.sync(() => void linked.push({ kitman, keep }))
+    link: (kitman, keep) =>
+      Effect.andThen(
+        Effect.sync(() => void linked.push({ kitman, keep })),
+        link(kitman, keep)
+      )
   }).pipe(Effect.forkScoped)
 
   /** The `nth` worker the supervisor started, with `compute` slots for checks. */
@@ -184,6 +203,8 @@ const supervised = Effect.gen(function* () {
 
   return { supervisor, workers, linked, worker }
 })
+
+const supervised = supervisedWith()
 
 /** `from` hands over to the next worker, which claims beside it. */
 const handedOver = (
@@ -357,6 +378,8 @@ describe('workers of one Runner beside each other', () => {
         yield* next.activate
 
         expect(next.command).toBe('v2')
+        expect(next.siblings).toMatchObject({ beside: true, speaksForRunner: true })
+        expect(fresh.siblings).toMatchObject({ beside: true, speaksForRunner: false })
         yield* until('the reaped attempt', () => next.reaped.includes('attempt-2'))
         expect(next.siblings.remaining(slots).io).toBe(2)
         expect(old.siblings.draining()).toBe(true)
@@ -397,6 +420,55 @@ describe('workers of one Runner beside each other', () => {
       expect(next.command).toBe('v3')
       expect(next.siblings.remaining(slots).io).toBe(2)
     }).pipe(Effect.scoped)
+  )
+
+  it.live('keep a release the new one has downloaded when `kitman` is linked to the new one', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const versions = `${home}/.local/share/kitman/versions`
+        const [v1, v2, v3] = ['1.0.0', '2.0.0', '3.0.0'].map(version => `${versions}/${version}/kitman`)
+
+        if (v1 === undefined || v2 === undefined || v3 === undefined) return yield* Effect.die('no versions')
+        yield* installKitmanVersions({ home, versions, names: ['0.9.0', '1.0.0', '2.0.0', '3.0.0'], linked: v1 })
+
+        const runner = yield* supervisedWith({ link: linkManagedKitman, first: v1 })
+        const old = yield* runner.worker(1)
+        yield* old.activate
+        const handingOff = yield* Effect.forkScoped(old.handOff(v2))
+        const fresh = yield* runner.worker(2)
+        yield* Effect.forkScoped(fresh.handOff(v3))
+        yield* Effect.forkScoped(fresh.activate)
+        yield* Fiber.join(handingOff)
+
+        expect(runner.linked[0]?.keep).toContain(v3)
+        expect((yield* fs.readDirectory(versions)).toSorted()).toEqual(['1.0.0', '2.0.0', '3.0.0'])
+
+        yield* old.settle
+        expect((yield* runner.worker(3)).command).toBe(v3)
+      }).pipe(Effect.scoped)
+    )
+  )
+
+  it.live('go on as before when `kitman` cannot be linked to the new one, which ends', () =>
+    Effect.gen(function* () {
+      const runner = yield* supervisedWith({
+        link: () => Effect.fail(new HandoffFailed({ reason: 'read-only file system' }))
+      })
+
+      const old = yield* runner.worker(1)
+      yield* old.activate
+      const handingOff = yield* Effect.forkScoped(Effect.flip(old.handOff('v2')))
+      const fresh = yield* runner.worker(2)
+      yield* Effect.forkScoped(fresh.activate)
+
+      expect((yield* Fiber.join(handingOff)).reason).toContain('read-only file system')
+      expect(old.siblings.claims()).toBe(true)
+      expect(old.siblings.draining()).toBe(false)
+      expect(fresh.siblings.claims()).toBe(false)
+      expect(runner.workers).toHaveLength(2)
+      expect(runner.supervisor.pollUnsafe()).toBeUndefined()
+    }).pipe(Effect.scoped, Effect.timeout('15 seconds'))
   )
 })
 

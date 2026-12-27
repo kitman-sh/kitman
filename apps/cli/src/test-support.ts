@@ -161,6 +161,30 @@ export const writeText = (path: string, data: string, options?: { readonly mode?
 export const makeDir = (path: string, options?: { readonly recursive?: boolean; readonly mode?: number }) =>
   Effect.flatMap(FileSystem.FileSystem, fs => fs.makeDirectory(path, options))
 
+/** Puts each version in the managed install's `versions` and links `~/.local/bin/kitman` to `linked` as written. */
+export const installKitmanVersions = ({
+  home,
+  versions,
+  names,
+  linked
+}: {
+  readonly home: string
+  readonly versions: string
+  readonly names: readonly string[]
+  readonly linked: string
+}) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+
+    for (const name of names) {
+      yield* makeDir(`${versions}/${name}`, { recursive: true })
+      yield* writeText(`${versions}/${name}/kitman`, `#!/bin/sh\necho ${name}\n`, { mode: 0o755 })
+    }
+
+    yield* makeDir(`${home}/.local/bin`, { recursive: true })
+    yield* fs.symlink(linked, `${home}/.local/bin/kitman`)
+  })
+
 export const exists = (path: string) => Effect.flatMap(FileSystem.FileSystem, fs => fs.exists(path))
 
 /** Joins POSIX path segments; tests run on POSIX hosts. */
