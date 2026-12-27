@@ -23,7 +23,8 @@ import {
 } from './runner-start.test-support'
 import { cliTest, withFetch } from './test-support'
 
-const [home, socket, egressSocket, image, repository, revision, command, created, completion] = process.argv.slice(2)
+const [home, socket, egressSocket, image, repository, revision, workUnitId, command, created, completion] =
+  process.argv.slice(2)
 
 if (
   home === undefined ||
@@ -32,17 +33,18 @@ if (
   image === undefined ||
   repository === undefined ||
   revision === undefined ||
+  workUnitId === undefined ||
   command === undefined ||
   created === undefined ||
   completion === undefined
 )
   throw new Error(
-    'Usage: <home> <socket> <egress socket> <image> <repository> <revision> <command> <created> <completion>'
+    'Usage: <home> <socket> <egress socket> <image> <repository> <revision> <work unit id> <command> <created> <completion>'
   )
 
 const checks = [{ name: 'counts', command }]
 
-const work = checkedWork({ url: repository, feature: revision }, checks)
+const work = { ...checkedWork({ url: repository, feature: revision }, checks), id: workUnitId }
 
 /**
  * `kitman runner start` on a real Engine, given one Verification, whose completion it writes to a file. It adds the id of
