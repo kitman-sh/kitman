@@ -62,7 +62,7 @@ export type RunnerSiblings = {
   readonly settled: (permits: ComputePermits, held: Effect.Effect<WorkerHeld>) => Effect.Effect<void>
   /** Says that it stops for a Problem only a person can fix. */
   readonly stopped: (reason: string) => Effect.Effect<void>
-  /** Whether it leaves nobody behind as it stops, for which it gives siblings that stop too a moment. */
+  /** Whether it is the last worker to leave as it stops, which its supervisor knows; asked once its work ended. */
   readonly leavesNobody: Effect.Effect<boolean>
   /** Fails once its supervisor is gone. */
   readonly lost: Effect.Effect<never, SupervisorUnavailable>
@@ -91,9 +91,6 @@ export const noSiblings: RunnerSiblings = {
 
 const reportEvery = '1 second'
 
-/** How long a worker that stops waits for its siblings to stop first. */
-const siblingsStopWithin = '10 seconds'
-
 /** This worker's siblings, as its supervisor tells it of them. */
 export const supervisedSiblings = (
   environment: WorkerEnvironment
@@ -114,12 +111,11 @@ export const supervisedSiblings = (
     let othersRun = beside
     let mayClaim = !beside
     let draining = false
-    let everClaimed = !beside
     let handoff: Deferred.Deferred<void, HandoffFailed> | undefined
     let active: Parameters<RunnerSiblings['activate']>[0] | undefined
     let lastReport = ''
     const activated = yield* Deferred.make<void>()
-    const aloneNow = yield* Deferred.make<void>()
+    let mayLeave: Deferred.Deferred<boolean> | undefined
     /** What it lends its older siblings, by request, and whether each was granted. */
     const lent = new Map<string, Loan>()
     const borrowed = new Map<string, Deferred.Deferred<void>>()
@@ -166,16 +162,8 @@ export const supervisedSiblings = (
             drainingRunIds = new Set(occupied.drainingRunIds)
             othersRun = occupied.hasDrainingWork
             mayClaim = !draining
-            everClaimed = true
 
-            return Effect.all(
-              [
-                othersRun ? Effect.void : Deferred.succeed(aloneNow, undefined),
-                active?.permits.notify ?? Effect.void,
-                Deferred.succeed(activated, undefined)
-              ],
-              { discard: true }
-            )
+            return Effect.andThen(active?.permits.notify ?? Effect.void, Deferred.succeed(activated, undefined))
           }),
         handoff_ready: () =>
           Effect.suspend(() => {
@@ -188,6 +176,8 @@ export const supervisedSiblings = (
           Effect.suspend(() =>
             handoff === undefined ? Effect.void : Deferred.fail(handoff, new HandoffFailed({ reason }))
           ),
+        may_leave: ({ last }) =>
+          Effect.suspend(() => (mayLeave === undefined ? Effect.void : Deferred.succeed(mayLeave, last))),
         request_compute_permit: ({ requestId }) =>
           Effect.suspend(() => (active === undefined || draining ? Effect.void : lend(requestId, active.permits))),
         release_compute_permit: ({ requestId }) => endLoan(requestId),
@@ -267,14 +257,15 @@ export const supervisedSiblings = (
           yield* send(held, true)
         }),
       stopped: reason => connection.send(WorkerMessage.cases.stopped.make({ reason })),
-      leavesNobody: Effect.suspend(() => {
-        if (draining || !everClaimed) return Effect.succeed(false)
+      leavesNobody: Effect.gen(function* () {
+        const answer = yield* Deferred.make<boolean>()
+        mayLeave = answer
+        yield* connection.send(WorkerMessage.cases.leaving.make({}))
 
-        if (!othersRun) return Effect.succeed(true)
-
-        return Deferred.await(aloneNow).pipe(
-          Effect.timeoutOption(siblingsStopWithin),
-          Effect.map(() => !othersRun)
+        return yield* Effect.raceFirst(
+          Deferred.await(answer),
+          // Without its supervisor, what it heard last has to do.
+          connection.lost.pipe(Effect.orElseSucceed(() => !draining && !othersRun))
         )
       }),
       lost: connection.lost

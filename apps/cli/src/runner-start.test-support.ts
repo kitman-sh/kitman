@@ -1,4 +1,4 @@
-import type { RunnerSettings } from '@kitman/core'
+import type { Runner, RunnerSettings } from '@kitman/core'
 import { decodeJsonStringSync } from '@kitman/core/json'
 import type { RunnerRpcClient } from '@kitman/live/rpc/runner-client'
 import * as Effect from 'effect/Effect'
@@ -44,9 +44,10 @@ export const defaultSettings: Omit<RunnerSettings, 'failedWorkspaceRetentionHour
 
 /** Kitman answering the Runner's heartbeat with these settings. */
 export const withSettings =
-  (settings: (nth: number) => Partial<typeof defaultSettings>) => (route: string, nth: number) =>
+  (settings: (nth: number) => Partial<typeof defaultSettings>, runner: Partial<Pick<Runner, 'ownership'>> = {}) =>
+  (route: string, nth: number) =>
     route === 'POST /v1/runners/runner-1/heartbeat'
-      ? Response.json({ ...personalRunner, settings: { ...defaultSettings, ...settings(nth) } })
+      ? Response.json({ ...personalRunner, ...runner, settings: { ...defaultSettings, ...settings(nth) } })
       : undefined
 
 export const replica = { id: 'replica-1', runnerId: 'runner-1', workspaceId: 'ws-1', status: 'active', name: 'replica' }

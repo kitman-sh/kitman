@@ -10,6 +10,7 @@ import type * as Scope from 'effect/Scope'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { linkManagedKitman } from './managed-install'
+import type { PreparedRelease } from './runner-siblings'
 import {
   listenForWorkers,
   SupervisorMessage,
@@ -92,6 +93,9 @@ type Worker = {
   /** Why it stopped, or was stopped, when it said so. */
   reason?: string
   stopped: boolean
+  /** The release it asked to hand over to, until that one is started. */
+  wants?: PreparedRelease
+  leaving?: 'asked' | 'answered'
 }
 
 type Permit = { readonly borrower: Worker; lender?: Worker; granted: boolean }
@@ -136,6 +140,7 @@ export const superviseWorkers = <R, R2>(input: {
     let lastExit = 0
     let crashes = 0
     let restarting = false
+    let stopping = false
     let unreaped: string[] = []
 
     const port = yield* listenForWorkers({
@@ -233,16 +238,58 @@ export const superviseWorkers = <R, R2>(input: {
         : send(worker, SupervisorMessage.cases.reap_attempts.make({ attemptIds }))
     }
 
+    /** Starts the release the claiming worker asked for, once no other update is under way. */
+    const startWanted = Effect.gen(function* () {
+      const worker = claimingWorker()
+
+      if (stopping || handoff !== undefined || worker?.wants === undefined) return
+      const { version, kitman } = worker.wants
+      delete worker.wants
+
+      yield* Console.error(`Runner supervisor: starting kitman ${version} beside the one that runs`)
+      yield* start({ command: kitman, args: [] }, 'handoff').pipe(
+        Effect.matchEffect({
+          onSuccess: to => Effect.sync(() => (handoff = { from: worker, to })),
+          onFailure: ({ message }) => send(worker, SupervisorMessage.cases.handoff_failed.make({ reason: message }))
+        })
+      )
+    })
+
     /** Lets `worker` claim, once it knows what is left to it. */
     const letClaim = (worker: Worker) =>
       Effect.gen(function* () {
+        if (stopping) return
         worker.state = 'claiming'
         program = worker.program
         handoff = undefined
         yield* reapLeft(worker)
         yield* tellOccupied
         yield* askForPermits(worker)
+        yield* startWanted
       })
+
+    /**
+     * Tells each worker that leaves whether it is the last. One still starting may end without asking, so the answer
+     * waits until that one is ready, asks or ends.
+     */
+    const answerLeaving = Effect.suspend(() => {
+      const all = [...workers.values()]
+      const staying = all.filter(({ leaving }) => leaving === undefined)
+
+      if (staying.length > 0 && staying.every(({ state }) => state === 'starting')) return Effect.void
+      const asked = all.filter(({ leaving }) => leaving === 'asked')
+      const last = staying.length === 0 ? asked.at(-1) : undefined
+
+      return Effect.forEach(
+        asked,
+        worker => {
+          worker.leaving = 'answered'
+
+          return send(worker, SupervisorMessage.cases.may_leave.make({ last: worker === last }))
+        },
+        { discard: true }
+      )
+    })
 
     const endPermits = (worker: Worker) =>
       Effect.gen(function* () {
@@ -258,7 +305,7 @@ export const superviseWorkers = <R, R2>(input: {
 
     const becameReady = (worker: Worker) =>
       Effect.gen(function* () {
-        if (worker.state !== 'starting') return
+        if (stopping || worker.state !== 'starting') return
 
         if (handoff?.to !== worker) return yield* letClaim(worker)
         worker.state = 'waiting'
@@ -281,7 +328,13 @@ export const superviseWorkers = <R, R2>(input: {
 
     const received = (worker: Worker, message: WorkerMessage) =>
       Match.valueTags(message, {
-        ready: () => becameReady(worker),
+        ready: () =>
+          Effect.suspend(() => {
+            // One that Kitman refused starts over in its process.
+            delete worker.leaving
+
+            return becameReady(worker)
+          }),
         stopped: ({ reason }) =>
           Effect.sync(() => {
             worker.stopped = true
@@ -300,22 +353,12 @@ export const superviseWorkers = <R, R2>(input: {
             yield* handoff?.from === worker && handoff.to.state === 'waiting' ? letClaim(handoff.to) : tellOccupied
           }),
         handoff: ({ version, kitman }) =>
-          Effect.gen(function* () {
-            if (handoff !== undefined || worker.state !== 'claiming')
-              return yield* send(
-                worker,
-                SupervisorMessage.cases.handoff_failed.make({ reason: 'another update is under way' })
-              )
+          Effect.suspend(() => {
+            worker.wants = { version, kitman }
 
-            yield* Console.error(`Runner supervisor: starting kitman ${version} beside the one that runs`)
-            yield* start({ command: kitman, args: [] }, 'handoff').pipe(
-              Effect.matchEffect({
-                onSuccess: to => Effect.sync(() => (handoff = { from: worker, to })),
-                onFailure: ({ message }) =>
-                  send(worker, SupervisorMessage.cases.handoff_failed.make({ reason: message }))
-              })
-            )
+            return startWanted
           }),
+        leaving: () => Effect.sync(() => (worker.leaving = 'asked')),
         request_compute_permit: ({ requestId }) =>
           Effect.suspend(() => {
             permits.set(requestId, { borrower: worker, granted: false })
@@ -345,6 +388,7 @@ export const superviseWorkers = <R, R2>(input: {
       })
 
     const restartSoon = Effect.gen(function* () {
+      if (stopping) return
       crashes += 1
       restarting = true
       yield* Effect.sleep(restartAfter(crashes)).pipe(
@@ -393,6 +437,7 @@ export const superviseWorkers = <R, R2>(input: {
 
         if (claiming !== undefined) yield* reapLeft(claiming)
         yield* tellOccupied
+        yield* startWanted
       })
 
     const handle = (event: Event) => {
@@ -422,6 +467,7 @@ export const superviseWorkers = <R, R2>(input: {
 
         case 'restart':
           return Effect.gen(function* () {
+            if (stopping || [...workers.values()].every(({ leaving }) => leaving !== undefined)) return
             restarting = false
             yield* start(program, 'handoff').pipe(
               Effect.matchEffect({
@@ -440,16 +486,23 @@ export const superviseWorkers = <R, R2>(input: {
 
     yield* start(program, 'cold')
 
-    const stopWorkers = Effect.suspend(() =>
-      Effect.forEach(workers.values(), ({ process: { stop, exitCode } }) => Effect.andThen(stop, exitCode), {
-        concurrency: 'unbounded',
-        discard: true
+    /** Only its wait for the next event can be interrupted, so each one is handled whole. */
+    const untilAllEnded = Effect.uninterruptibleMask(restore =>
+      Effect.gen(function* () {
+        while (workers.size > 0) {
+          yield* handle(yield* restore(Queue.take(events)))
+          yield* answerLeaving
+        }
       })
     )
 
-    yield* Effect.gen(function* () {
-      while (workers.size > 0) yield* Effect.flatMap(Queue.take(events), handle)
-    }).pipe(Effect.onInterrupt(() => stopWorkers))
+    const stopWorkers = Effect.gen(function* () {
+      stopping = true
+      yield* Effect.forEach(workers.values(), ({ process }) => Effect.forkScoped(process.stop), { discard: true })
+      yield* untilAllEnded
+    })
+
+    yield* untilAllEnded.pipe(Effect.onInterrupt(() => stopWorkers))
 
     if (restarting) yield* Effect.logWarning('runner_worker_not_restarted', 'its last sibling ended first')
 

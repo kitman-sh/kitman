@@ -43,6 +43,8 @@ export const WorkerMessage = Schema.Union([
   Schema.TaggedStruct('stopped', { reason: Schema.String }),
   /** Asks for a worker of release `version` beside it. */
   Schema.TaggedStruct('handoff', { version: Schema.String, kitman: Schema.String }),
+  /** Its work ended and it is about to exit; asks whether it is the last to. */
+  Schema.TaggedStruct('leaving', {}),
   /** `final` once it claims nothing more, so what it holds only shrinks. */
   Schema.TaggedStruct('occupied', { ...WorkerHeld.fields, final: Schema.Boolean }),
   Schema.TaggedStruct('request_compute_permit', PermitRequest),
@@ -62,6 +64,8 @@ export const SupervisorMessage = Schema.Union([
   }),
   Schema.TaggedStruct('handoff_ready', {}),
   Schema.TaggedStruct('handoff_failed', { reason: Schema.String }),
+  /** The answer to `leaving`: whether no worker goes on or still leaves after it. */
+  Schema.TaggedStruct('may_leave', { last: Schema.Boolean }),
   Schema.TaggedStruct('request_compute_permit', PermitRequest),
   Schema.TaggedStruct('release_compute_permit', PermitRequest),
   Schema.TaggedStruct('compute_permit_granted', PermitRequest),

@@ -115,6 +115,8 @@ const supervised = Effect.gen(function* () {
     readonly command: string
     readonly environment: WorkerEnvironment
     readonly ended: Deferred.Deferred<number>
+    /** What it does once told to stop; by default it exits at once. */
+    onStop: Effect.Effect<void>
   }[] = []
 
   const linked: { readonly kitman: string; readonly keep: readonly string[] }[] = []
@@ -123,18 +125,21 @@ const supervised = Effect.gen(function* () {
     Effect.gen(function* () {
       const ended = yield* Deferred.make<number>()
 
-      workers.push({
+      const started = {
         command,
         ended,
+        onStop: Effect.asVoid(Deferred.succeed(ended, 0)),
         environment: {
           port: Number(env.KITMAN_SUPERVISOR_PORT),
           token: env.KITMAN_SUPERVISOR_TOKEN ?? '',
           workerId: env.KITMAN_WORKER_ID ?? '',
-          mode: env.KITMAN_WORKER_MODE === 'handoff' ? 'handoff' : 'cold'
+          mode: env.KITMAN_WORKER_MODE === 'handoff' ? ('handoff' as const) : ('cold' as const)
         }
-      })
+      }
 
-      return { exitCode: Deferred.await(ended), stop: Effect.asVoid(Deferred.succeed(ended, 0)) }
+      workers.push(started)
+
+      return { exitCode: Deferred.await(ended), stop: Effect.suspend(() => started.onStop) }
     })
 
   const supervisor = yield* superviseWorkers({
@@ -172,7 +177,8 @@ const supervised = Effect.gen(function* () {
             Effect.sync(() => held)
           )
         ),
-        exit: (code: number) => Deferred.succeed(started.ended, code)
+        exit: (code: number) => Deferred.succeed(started.ended, code),
+        onStop: (stopping: Effect.Effect<unknown>) => void (started.onStop = Effect.asVoid(stopping))
       }
     })
 
@@ -363,5 +369,120 @@ describe('workers of one Runner beside each other', () => {
         expect(yield* Effect.flip(Fiber.join(runner.supervisor))).toEqual(new RunnerWorkerExited({ exitCode: 7 }))
       }).pipe(Effect.scoped),
     30_000
+  )
+
+  it.live('start a release the new one is offered before it claims, once it does', () =>
+    Effect.gen(function* () {
+      const runner = yield* supervised
+      const old = yield* runner.worker(1)
+      yield* old.activate
+      old.hold({ io: 1 })
+      const handingOff = yield* Effect.forkScoped(old.handOff('v2'))
+      const fresh = yield* runner.worker(2)
+      const handingOn = yield* Effect.forkScoped(fresh.handOff('v3'))
+      yield* Effect.forkScoped(fresh.activate)
+      yield* Fiber.join(handingOff)
+      yield* Effect.sleep('100 millis')
+
+      expect(handingOn.pollUnsafe()).toBeUndefined()
+      expect(runner.workers).toHaveLength(2)
+
+      yield* old.settle
+      const next = yield* runner.worker(3)
+      yield* Effect.forkScoped(next.activate)
+      yield* Fiber.join(handingOn)
+      yield* fresh.settle
+      yield* until('the third claiming', () => next.siblings.claims())
+
+      expect(next.command).toBe('v3')
+      expect(next.siblings.remaining(slots).io).toBe(2)
+    }).pipe(Effect.scoped)
+  )
+})
+
+describe('the last worker to leave', () => {
+  /** Has `worker` take `after` to end its work once it is told to stop, and then ask whether it is the last. */
+  const leavesOnStop = (
+    { siblings, onStop, exit }: Effect.Success<ReturnType<Effect.Success<typeof supervised>['worker']>>,
+    after: '0 millis' | '200 millis'
+  ) => {
+    const answers: boolean[] = []
+
+    onStop(
+      Effect.gen(function* () {
+        yield* Effect.sleep(after)
+        answers.push(yield* siblings.leavesNobody)
+        yield* exit(0)
+      })
+    )
+
+    return answers
+  }
+
+  it.live.each([
+    { slower: 'old', oldAfter: '200 millis', freshAfter: '0 millis' },
+    { slower: 'new', oldAfter: '0 millis', freshAfter: '200 millis' }
+  ] as const)('is the $slower one when a stop during an update ends it last', ({ slower, oldAfter, freshAfter }) =>
+    Effect.gen(function* () {
+      const runner = yield* supervised
+      const old = yield* runner.worker(1)
+      yield* old.activate
+      old.hold({ io: 1 })
+      const fresh = yield* handedOver(runner, old, 2)
+      const oldAnswers = leavesOnStop(old, oldAfter)
+      const freshAnswers = leavesOnStop(fresh, freshAfter)
+
+      yield* Fiber.interrupt(runner.supervisor).pipe(Effect.timeout('5 seconds'))
+
+      expect({ old: oldAnswers, new: freshAnswers }).toEqual({ old: [slower === 'old'], new: [slower === 'new'] })
+    }).pipe(Effect.scoped)
+  )
+
+  it.live('is the old one when the new one is stopped before it can ask', () =>
+    Effect.gen(function* () {
+      const runner = yield* supervised
+      const old = yield* runner.worker(1)
+      yield* old.activate
+      yield* Effect.forkScoped(Effect.ignore(old.handOff('v2')))
+      const fresh = yield* runner.worker(2)
+      const answers = leavesOnStop(old, '0 millis')
+      fresh.onStop(Effect.andThen(Effect.sleep('200 millis'), fresh.exit(0)))
+
+      yield* Fiber.interrupt(runner.supervisor).pipe(Effect.timeout('5 seconds'))
+
+      expect(answers).toEqual([true])
+      expect(runner.workers).toHaveLength(2)
+    }).pipe(Effect.scoped)
+  )
+
+  it.live('is the old one when the new one stops by itself first', () =>
+    Effect.gen(function* () {
+      const runner = yield* supervised
+      const old = yield* runner.worker(1)
+      yield* old.activate
+      old.hold({ io: 1 })
+      const fresh = yield* handedOver(runner, old, 2)
+
+      yield* fresh.siblings.stopped('its credential was refused')
+      expect(yield* fresh.siblings.leavesNobody).toBe(false)
+      yield* fresh.exit(0)
+
+      expect(yield* old.siblings.leavesNobody).toBe(true)
+      yield* old.exit(0)
+      expect(Exit.isSuccess(yield* Fiber.await(runner.supervisor))).toBe(true)
+    }).pipe(Effect.scoped, Effect.timeout('5 seconds'))
+  )
+
+  it.live('is no longer leaving once it starts over in its process', () =>
+    Effect.gen(function* () {
+      const runner = yield* supervised
+      const old = yield* runner.worker(1)
+      expect(yield* old.siblings.leavesNobody).toBe(true)
+      yield* old.activate
+
+      const fresh = yield* handedOver(runner, old, 2)
+      expect(yield* fresh.siblings.leavesNobody).toBe(false)
+      expect(yield* old.siblings.leavesNobody).toBe(true)
+    }).pipe(Effect.scoped, Effect.timeout('5 seconds'))
   )
 })

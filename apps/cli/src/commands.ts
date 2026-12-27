@@ -3805,6 +3805,9 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     let handingOff = false
 
+    /** Whether no other worker runs or starts, so whatever of this Runner is on this machine is this one's. */
+    const aloneHere = () => siblings.alone() && !handingOff
+
     const services =
       pausable === undefined
         ? undefined
@@ -3812,7 +3815,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             runnerId: input.runnerId,
             engine: pausable,
             vmsRun: engineVmsRun(input.runnerId),
-            maySwitch: () => siblings.alone() && !handingOff,
+            maySwitch: aloneHere,
             waitFile: yield* servicesWaitFile(input.runnerId)
           })
 
@@ -4035,14 +4038,21 @@ function startCanonicalHerdrRunnerCommand(input: {
             noteKey: runnerNoteKey(credential)
           })
 
-    /** Removes the policies of Environments that were deleted while Egress did not answer. */
-    const forgetLeftPolicies =
-      runnerEngine === undefined
-        ? Effect.void
-        : runnerEngine.forgetLeftPolicies.pipe(
-            Effect.timeout('10 seconds'),
-            Effect.catch(({ message }) => Effect.logWarning('egress_policies_left', message))
-          )
+    let policiesMayBeLeft = true
+
+    /**
+     * Removes the policies of Environments that were deleted while Egress did not answer. Another worker's policy may be
+     * of an Environment it still makes, so beside one this waits.
+     */
+    const forgetLeftPolicies = Effect.suspend(() => {
+      if (runnerEngine === undefined || !policiesMayBeLeft || !aloneHere()) return Effect.void
+      policiesMayBeLeft = false
+
+      return runnerEngine.forgetLeftPolicies.pipe(
+        Effect.timeout('10 seconds'),
+        Effect.catch(({ message }) => Effect.logWarning('egress_policies_left', message))
+      )
+    })
 
     yield* forgetLeftPolicies
 
@@ -4465,10 +4475,9 @@ function startCanonicalHerdrRunnerCommand(input: {
 
           // Only this process's own Environments are known to be in use here.
           if (checkEnvironments !== undefined)
-            yield* Effect.suspend(() =>
-              siblings.alone() ? checkEnvironments.sweep(rpc.workUnitHolds) : Effect.void
-            ).pipe(
+            yield* Effect.suspend(() => (aloneHere() ? checkEnvironments.sweep(rpc.workUnitHolds) : Effect.void)).pipe(
               Effect.catchCause(cause => Effect.logWarning('check_environments_not_swept', cause)),
+              Effect.andThen(forgetLeftPolicies),
               Effect.andThen(reportEnvironments),
               Effect.andThen(Effect.sleep(checkEnvironmentsSweepInterval)),
               Effect.forever,
@@ -4891,7 +4900,10 @@ function startCanonicalHerdrRunnerCommand(input: {
 
               if (changed) yield* applySettings(live.settings)
 
-              if (egressReturned) yield* Effect.forkIn(forgetLeftPolicies, scope)
+              if (egressReturned) {
+                policiesMayBeLeft = true
+                yield* Effect.forkIn(forgetLeftPolicies, scope)
+              }
 
               if (waited && !checksWaitForVms()) yield* signals.push(WorkAvailable.make({}))
             })

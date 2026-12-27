@@ -1,8 +1,10 @@
 import { describe, expect, it } from '@effect/vitest'
 import { checkedOrigin, checkedWork } from '@kitman/agent-runtime/checked-origin.test-support'
+import { engineRunningHere } from '@kitman/agent-runtime/check-engine.test-support'
 import { HerdrCore } from '@kitman/agent-runtime/herdr-core-connection'
 import { makeFakeHerdrCore } from '@kitman/agent-runtime/herdr-core-connection.test-support'
 import type { VerificationWorkUnit, WorkUnit } from '@kitman/core'
+import { createId } from '@kitman/core/id'
 import { RunnerRpcError, UpdateAvailable } from '@kitman/live/rpc/runner'
 import type { RunnerRpcClient } from '@kitman/live/rpc/runner-client'
 import * as ConfigProvider from 'effect/ConfigProvider'
@@ -13,6 +15,7 @@ import * as FileSystem from 'effect/FileSystem'
 import { ContainerMarkers, OpenRunnerRpc, runEffect, RunningKitmanVersion, SandboxHostProbe } from './commands'
 import { ServiceManager } from './init'
 import { linkManagedKitman } from './managed-install'
+import { OpenRunnerEngine } from './runner-engine'
 import {
   apiUrl,
   fakeKitman,
@@ -53,6 +56,7 @@ const endlessQueue = (home: string, checked: VerificationWorkUnit) => {
   const givenBack: string[] = []
   const finished = new Set<string>()
   const peak = { io: 0, compute: 0 }
+  const queueId = createId()
   let emptied = 0
 
   const waits = (id: string) => [{ name: 'waits', command: `until [ -f ${home}/finished-${id} ]; do sleep 0.05; done` }]
@@ -61,7 +65,8 @@ const endlessQueue = (home: string, checked: VerificationWorkUnit) => {
 
   const next = (pool: Claimed['pool'], capacitySlot: string, by: string): WorkUnit => {
     const nth = claimed.length + 1
-    const id = `${pool}-${nth}`
+    // Runners stop leftover processes by Work Unit id, also those of this test in another checkout.
+    const id = `${pool}-${nth}-${queueId}`
     const work = { id, pool, by, nth }
 
     claimed.push(work)
@@ -166,7 +171,10 @@ const until = (what: string, holds: () => boolean) =>
   }).pipe(Effect.timeoutOrElse({ duration: '60 seconds', orElse: () => Effect.die(`never saw ${what}`) }))
 
 /** A Runner on v1.9.0 with two agent slots and one check slot, whose `kitman` can be given a release. */
-const busyRunner = Effect.fnUntraced(function* (home: string, freshStarts = true) {
+const busyRunner = Effect.fnUntraced(function* (
+  home: string,
+  { freshStarts = true, shared = false }: { readonly freshStarts?: boolean; readonly shared?: boolean } = {}
+) {
   const fs = yield* FileSystem.FileSystem
   const context = yield* Effect.context<CliTestServices>()
   const versions = versionsIn(home)
@@ -184,12 +192,15 @@ const busyRunner = Effect.fnUntraced(function* (home: string, freshStarts = true
   const release = runnerRelease(apiUrl, 'v2.0.0')
   let published = false
 
-  const settings = withSettings(() => ({
-    ioConcurrency: 2,
-    computeConcurrency: 1,
-    sandbox: 'host',
-    checkSandbox: 'host'
-  }))
+  const settings = withSettings(
+    () => ({
+      ioConcurrency: 2,
+      computeConcurrency: 1,
+      sandbox: 'host',
+      checkSandbox: 'host'
+    }),
+    shared ? { ownership: { kind: 'workspace', teamAccess: 'all' } } : {}
+  )
 
   const kitman = fakeKitman((route, nth) => release.answer(route.replace(/^GET /u, '')) ?? settings(route, nth))
 
@@ -202,6 +213,10 @@ const busyRunner = Effect.fnUntraced(function* (home: string, freshStarts = true
     })
 
   const workers: { readonly version: string; ended: boolean }[] = []
+  const { engine } = yield* engineRunningHere()
+  /** The version that did it, each time. */
+  const forgotPolicies: string[] = []
+  const stoppedCore: string[] = []
 
   /** `kitman runner start` in this process, as the `kitman` at the program's path. */
   const spawn: SpawnWorker<CliTestServices> = ({ command }, args, env) =>
@@ -217,7 +232,15 @@ const busyRunner = Effect.fnUntraced(function* (home: string, freshStarts = true
         Effect.provideService(OpenRunnerRpc, () => Effect.succeed(queue.rpc(version, offersOncePublished))),
         Effect.provideService(RunningKitmanVersion, version),
         Effect.provideService(ContainerMarkers, []),
-        Effect.provideService(OpenHerdrCore, () => Effect.provide(Effect.service(HerdrCore), queue.core.layer)),
+        Effect.provideService(OpenHerdrCore, () =>
+          Effect.service(HerdrCore).pipe(
+            Effect.map(core => ({ ...core, stopServer: Effect.sync(() => void stoppedCore.push(version)) })),
+            Effect.provide(queue.core.layer)
+          )
+        ),
+        Effect.provideService(OpenRunnerEngine, () =>
+          Effect.succeed({ ...engine, forgetLeftPolicies: Effect.sync(() => void forgotPolicies.push(version)) })
+        ),
         Effect.provideService(ServiceManager, fakeServiceManager(platform).manager),
         Effect.provideService(SandboxHostProbe, Effect.succeed(srtHost)),
         Effect.provideService(
@@ -258,6 +281,8 @@ const busyRunner = Effect.fnUntraced(function* (home: string, freshStarts = true
     queue,
     workers,
     supervisor,
+    forgotPolicies,
+    stoppedCore,
     linked: fs.readLink(`${home}/.local/bin/kitman`),
     /** What the Runner told Kitman of itself. */
     reported: () => kitman.calls.filter(({ route }) => route === heartbeatRoute).map(({ body }) => body),
@@ -332,10 +357,9 @@ describe('a Runner whose slots queued work keeps full', () => {
     () =>
       cliTest(home =>
         Effect.gen(function* () {
-          const { old, queue, workers, supervisor, linked, reported, publish, endOneByOne } = yield* busyRunner(
-            home,
-            false
-          )
+          const { old, queue, workers, supervisor, linked, reported, publish, endOneByOne } = yield* busyRunner(home, {
+            freshStarts: false
+          })
 
           const ending = yield* Effect.forkChild(endOneByOne)
           yield* publish
@@ -351,6 +375,33 @@ describe('a Runner whose slots queued work keeps full', () => {
           expect(queue.peak).toEqual({ io: 2, compute: 1 })
 
           yield* Fiber.interrupt(supervisor)
+        })
+      ),
+    120_000
+  )
+
+  it.live(
+    'leaves what the old version uses alone while both run, and stops a shared herdr-core once when both stop',
+    () =>
+      cliTest(home =>
+        Effect.gen(function* () {
+          const { queue, supervisor, forgotPolicies, stoppedCore, publish, endOneByOne } = yield* busyRunner(home, {
+            shared: true
+          })
+
+          const ending = yield* Effect.forkChild(endOneByOne)
+          yield* publish
+          yield* until(
+            'both versions at work at once',
+            () => queue.runningBy('v1.9.0').length > 0 && queue.runningBy('v2.0.0').length > 0
+          )
+          yield* Fiber.interrupt(ending)
+
+          expect(new Set(forgotPolicies)).toEqual(new Set(['v1.9.0']))
+          expect(stoppedCore).toEqual([])
+
+          yield* Fiber.interrupt(supervisor)
+          expect(stoppedCore).toHaveLength(1)
         })
       ),
     120_000
