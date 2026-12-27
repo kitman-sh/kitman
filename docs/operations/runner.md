@@ -455,6 +455,9 @@ In `vm`, the checks of one Verification, and their baseline, run in an Environme
   forced once, and the Verification fails when that does not link it.
 - A file over 256 MiB that a check leaves in `KITMAN_RUN_FILES_DIR` is not kept; the Runner logs `check_run_file_not_kept`.
 - It has the processors and memory one Verification may use, the memory rounded up to whole GiB and at least 2.
+- A program may reserve more address space than that memory: every Environment starts with `vm.overcommit_memory` at 1.
+  By default Linux refused oxlint's JavaScript plugins their reservation in Environments of 2 and 5 GiB, with over 90% of
+  the memory free. A program that uses more than there is still ends for memory.
 - It reaches the hosts a check may reach, and those `mise` fetches tools from: `mise-versions.jdx.dev`, GitHub and its
   release files, `nodejs.org`, and `tuf-repo.github.com` and `tuf-repo-cdn.sigstore.dev` for the keys of their signatures. For
   images it reaches Docker Hub: `registry-1.docker.io`, `auth.docker.io` and `production.cloudfront.docker.com`.
