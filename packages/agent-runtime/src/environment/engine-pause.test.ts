@@ -4,7 +4,7 @@ import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as Layer from 'effect/Layer'
-import { Engine, EnvironmentImage, GiB } from './engine'
+import { Engine, EngineUnavailable, EnvironmentImage, GiB } from './engine'
 import { pausableEngine } from './engine-pause'
 import { makeInMemoryEngine } from './in-memory-engine.test-support'
 
@@ -62,6 +62,20 @@ describe('an Engine that pauses', () => {
 
       expect(yield* Fiber.join(working)).toBe('it broke')
       expect(yield* Fiber.join(making)).toMatchObject({ state: 'created' })
+    })
+  )
+
+  it.effect('does work while the Engine is away only when none of its VMs may run', () =>
+    Effect.gen(function* () {
+      const memory = makeInMemoryEngine()
+      const real = Context.get(yield* Layer.build(memory.layer), Engine)
+      const away = { ...real, list: () => Effect.fail(new EngineUnavailable({ reason: 'it is stopped' })) }
+      const none = pausableEngine(away, Effect.succeed(false))
+
+      expect(yield* none.whileNoneRuns(Effect.succeed('worked'))).toEqual({ done: true, value: 'worked' })
+      expect(yield* Effect.flip(pausableEngine(away).whileNoneRuns(Effect.succeed('worked')))).toMatchObject({
+        reason: 'it is stopped'
+      })
     })
   )
 

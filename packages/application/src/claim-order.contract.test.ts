@@ -494,6 +494,7 @@ const runner = (
       readonly deploys?: boolean
       readonly deployOnly?: boolean
       readonly withoutChecks?: boolean
+      readonly checksLeft?: readonly string[]
     } = {},
     capacitySlot = slotOf(idempotencyKey)
   ) =>
@@ -504,7 +505,8 @@ const runner = (
       const deploying = {
         ...(takes.deploys === true ? { deploys: true, runsCommands: true } : undefined),
         ...(takes.deployOnly === undefined ? undefined : { deployOnly: takes.deployOnly }),
-        ...(takes.withoutChecks === undefined ? undefined : { withoutChecks: takes.withoutChecks })
+        ...(takes.withoutChecks === undefined ? undefined : { withoutChecks: takes.withoutChecks }),
+        ...(takes.checksLeft === undefined ? undefined : { checksLeft: takes.checksLeft })
       }
 
       const order = store.claimOrder({
@@ -1563,30 +1565,49 @@ contract('Claiming the oldest Run first', () => {
     })
   )
 
-  it.live('offers a claim without checks only what needs no Environment, and a lease on checks it already holds', () =>
-    Effect.gen(function* () {
-      const space = yield* run(workspace)
-      const resourceClass = 'compute'
-      const held = yield* run(verifying(space, hoursAgo(6), { resourceClass }))
-      const { claim } = runner(space)
-      const takes = { pool: 'compute', deploys: true } as const
-      const retried = createId()
+  it.live(
+    'offers a claim without checks only what needs no Environment, the checks its Runner left, and a lease it already holds',
+    () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const resourceClass = 'compute'
+        const held = yield* run(verifying(space, hoursAgo(6), { resourceClass }))
+        const { claim } = runner(space)
+        const takes = { pool: 'compute', deploys: true } as const
+        const retried = createId()
 
-      expect((yield* run(claim(retried, false, takes)))?.runId).toBe(held)
-      expect((yield* run(claim(retried, false, { ...takes, withoutChecks: true })))?.runId).toBe(held)
+        expect((yield* run(claim(retried, false, takes)))?.runId).toBe(held)
+        expect((yield* run(claim(retried, false, { ...takes, withoutChecks: true })))?.runId).toBe(held)
 
-      const checks = yield* run(verifying(space, hoursAgo(5), { resourceClass }))
-      const measured = yield* run(verifying(space, hoursAgo(4), { resourceClass, measure: true }))
-      const commanded = yield* run(commanding(space, hoursAgo(3)))
-      const deployed = yield* run(deployingTo(space, undefined, hoursAgo(2)))
-      const withoutChecks = () => run(claim(createId(), false, { ...takes, withoutChecks: true }))
+        const checks = yield* run(verifying(space, hoursAgo(5), { resourceClass }))
+        const measured = yield* run(verifying(space, hoursAgo(4), { resourceClass, measure: true }))
+        const commanded = yield* run(commanding(space, hoursAgo(3)))
+        const deployed = yield* run(deployingTo(space, undefined, hoursAgo(2)))
+        const withoutChecks = () => run(claim(createId(), false, { ...takes, withoutChecks: true }))
 
-      expect((yield* withoutChecks())?.runId).toBe(deployed)
-      expect(yield* withoutChecks()).toBeUndefined()
+        expect((yield* withoutChecks())?.runId).toBe(deployed)
+        expect(yield* withoutChecks()).toBeUndefined()
 
-      for (const waited of [checks, measured, commanded])
-        expect((yield* run(claim(createId(), false, takes)))?.runId).toBe(waited)
-    })
+        const left = yield* run(verifying(space, hoursAgo(1), { resourceClass }))
+
+        const [unit] = yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .select({ id: workUnits.id })
+              .from(workUnits)
+              .where(and(eq(workUnits.runId, left), eq(workUnits.kind, 'verification')))
+          )
+        )
+
+        const checksLeft = [createId(), unit?.id ?? '']
+        const withLeft = () => run(claim(createId(), false, { ...takes, withoutChecks: true, checksLeft }))
+
+        expect((yield* withLeft())?.runId).toBe(left)
+        expect(yield* withLeft()).toBeUndefined()
+
+        for (const waited of [checks, measured, commanded])
+          expect((yield* run(claim(createId(), false, takes)))?.runId).toBe(waited)
+      })
   )
 
   it.live('counts a resolveRevisions Step against the slots of a Runner that takes it in one', () =>

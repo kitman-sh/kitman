@@ -12,9 +12,9 @@ export type WhileNoneRuns<A> =
 
 /**
  * `engine`, and a way to do work while none of its Environments runs: whatever makes, starts or resumes one through the
- * `engine` this gives waits until that work is done.
+ * `engine` this gives waits until that work is done. `mayRun` says whether any may run while `engine` does not.
  */
-export const pausableEngine = (engine: EngineValue) => {
+export const pausableEngine = (engine: EngineValue, mayRun: Effect.Effect<boolean> = Effect.succeed(true)) => {
   const open = Latch.makeUnsafe(true)
   let launching = 0
 
@@ -28,6 +28,10 @@ export const pausableEngine = (engine: EngineValue) => {
         Effect.sync(() => (launching -= 1))
       )
     })
+
+  const listed = engine
+    .list({})
+    .pipe(Effect.catch(error => Effect.flatMap(mayRun, may => (may ? Effect.fail(error) : Effect.succeed([])))))
 
   /** Does `work` while no Environment can start, whether or not one runs. */
   const whilePaused = <A, E, R>(work: Effect.Effect<A, E, R>) =>
@@ -51,7 +55,7 @@ export const pausableEngine = (engine: EngineValue) => {
         Effect.gen(function* () {
           // The list may be from before one that is being launched now.
           const launches = launching > 0
-          const running = (yield* engine.list({})).filter(environmentRuns)
+          const running = (yield* listed).filter(environmentRuns)
 
           return launches || running.length > 0
             ? { done: false as const, running }

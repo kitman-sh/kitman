@@ -100,6 +100,7 @@ import {
   ReleaseChannels,
   poolConcurrency,
   defaultRunnerSettings,
+  MaxChecksLeft,
   vmWorkOf,
   resourcePool,
   type ResourcePool,
@@ -287,6 +288,7 @@ import { machineEngineCommand, machineRunnerCommand } from './machine-runners'
 import { hostCauseOfReason } from '@kitman/agent-runtime/host-cause-reasons'
 import { RunnerEgressProblem } from './runner-egress'
 import {
+  engineVmsMayRun,
   openMeasuredEngine,
   OpenRunnerEngine,
   runnerEngineFix,
@@ -3726,7 +3728,11 @@ function startCanonicalHerdrRunnerCommand(input: {
           Effect.flatMap(Deferred.await(sizeReports), rpc => rpc.reportSizes({ sizes: [size] }))
         )
 
-    const pausable = installedEngine === undefined ? undefined : pausableEngine(installedEngine)
+    const pausable =
+      installedEngine === undefined
+        ? undefined
+        : pausableEngine(installedEngine, yield* engineVmsMayRun(input.runnerId))
+
     const runnerEngine = pausable?.engine
 
     const services =
@@ -4020,6 +4026,33 @@ function startCanonicalHerdrRunnerCommand(input: {
     const checksWaitForVms = () =>
       hostNow('checks').backends.includes('vm') &&
       (live.vmProblem?.code === 'egress_down' || vmTest === 'owed' || services?.claiming() === false)
+
+    /**
+     * What a claim leaves out while its checks wait. An update of the services waits for those an earlier process left
+     * running, so it still takes them; Egress has to run for them, though not at a version it can use.
+     */
+    const checksHeldBack = Effect.gen(function* () {
+      if (!checksWaitForVms()) return undefined
+
+      const takesLeft =
+        services !== undefined &&
+        !services.claiming() &&
+        !services.switching() &&
+        (live.vmProblem?.code !== 'egress_down' || services.replacesUnusable())
+
+      const checksLeft =
+        takesLeft && checkEnvironments !== undefined
+          ? yield* checkEnvironments.unclaimed.pipe(
+              Effect.timeout('5 seconds'),
+              Effect.orElseSucceed((): readonly string[] => [])
+            )
+          : []
+
+      return {
+        withoutChecks: true,
+        ...(checksLeft.length === 0 ? undefined : { checksLeft: checksLeft.slice(0, MaxChecksLeft) })
+      }
+    })
 
     /** Where the checks it starts now run, and with `withoutVm` those that cannot run in it. */
     const checksNow = (withoutVm = false) => {
@@ -5007,14 +5040,16 @@ function startCanonicalHerdrRunnerCommand(input: {
                       options,
                       loggedClaim(
                         capacitySlot,
-                        rpc.claim({
-                          ...options,
-                          ...(checksWaitForVms() ? { withoutChecks: true } : undefined),
-                          ...(input.teamId === undefined ? undefined : { teamId: input.teamId }),
-                          runnerReplicaId: replica.id,
-                          capacitySlot,
-                          idempotencyKey: `${replica.id}:${idempotencyKey}`
-                        })
+                        Effect.flatMap(checksHeldBack, heldBack =>
+                          rpc.claim({
+                            ...options,
+                            ...heldBack,
+                            ...(input.teamId === undefined ? undefined : { teamId: input.teamId }),
+                            runnerReplicaId: replica.id,
+                            capacitySlot,
+                            idempotencyKey: `${replica.id}:${idempotencyKey}`
+                          })
+                        )
                       )
                     )
                     .pipe(

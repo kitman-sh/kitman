@@ -15,13 +15,15 @@ const words = (command: string) =>
 /**
  * A systemd user manager over the units in `home` that runs each one's `ExecStart` as a real process. As systemd does,
  * it runs the definition last loaded, and stopping or restarting a unit does the same to those bound to it by
- * `Requires=`, `BindsTo=` or `PartOf=`. Every process ends with the scope.
+ * `Requires=`, `BindsTo=` or `PartOf=`. Every process ends with the scope. A unit has a cgroup, below `cgroups`, only
+ * while `setOtherProcesses` gave it processes beside its main one.
  */
 export const makeProcessServiceManager = (home: string) =>
   Effect.gen(function* () {
     const platform: NodeJS.Platform = 'linux'
     const fs = yield* FileSystem.FileSystem
     const directory = `${home}/.config/systemd/user`
+    const cgroups = `${home}/cgroup`
     const calls: string[] = []
     const units = new Map<string, Unit>()
     const enabled = new Set<string>()
@@ -116,8 +118,11 @@ export const makeProcessServiceManager = (home: string) =>
         if (verb === 'show') {
           const file = yield* read(name)
           const loaded = units.get(name)?.definition
+          const inCgroup = yield* fs.exists(`${cgroups}/${name}`).pipe(Effect.orElseSucceed(() => false))
 
           return [
+            `MainPID=${pid(name) ?? 0}`,
+            `ControlGroup=${inCgroup ? `/${name}` : ''}`,
             `ActiveState=${pid(name) === undefined ? 'inactive' : 'active'}`,
             `FragmentPath=${units.has(name) || file !== undefined ? `${directory}/${name}` : ''}`,
             `NeedDaemonReload=${loaded !== undefined && loaded !== file ? 'yes' : 'no'}`,
@@ -151,6 +156,20 @@ export const makeProcessServiceManager = (home: string) =>
       calls,
       enabled,
       pid,
+      cgroups,
+      /** Has `name` hold these processes beside its main one, in a cgroup of their own as an Engine's VMs are. */
+      setOtherProcesses: (name: string, pids: readonly number[]) =>
+        Effect.gen(function* () {
+          const cgroup = `${cgroups}/${name}`
+          yield* fs.remove(cgroup, { recursive: true, force: true })
+
+          if (pids.length === 0) return
+          yield* fs.makeDirectory(`${cgroup}/supervisor`, { recursive: true })
+          yield* fs.makeDirectory(`${cgroup}/vm-1`)
+          yield* fs.writeFileString(`${cgroup}/cgroup.procs`, '')
+          yield* fs.writeFileString(`${cgroup}/supervisor/cgroup.procs`, `${pid(name) ?? ''}\n`)
+          yield* fs.writeFileString(`${cgroup}/vm-1/cgroup.procs`, pids.map(each => `${each}\n`).join(''))
+        }),
       manager: {
         platform,
         run,

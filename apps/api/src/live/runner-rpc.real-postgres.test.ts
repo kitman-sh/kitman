@@ -5314,23 +5314,27 @@ contract('Runner RPC group against Postgres', () => {
     })
   )
 
-  it.live('hands a claim without checks no verify Step', () =>
+  it.live('hands a claim without checks no verify Step but one whose checks its Runner left', () =>
     Effect.gen(function* () {
       const mine = yield* claimedRun(`${id}-without-checks`, true)
 
-      yield* inRuntime(
+      const verificationId = yield* inRuntime(
         Effect.gen(function* () {
           const store = yield* ProgramRunStore
-          yield* store.startVerification(mine.lease, {
+
+          const started = yield* store.startVerification(mine.lease, {
             step: 'verify',
             deferredName: 'verify/verify',
             revision: 'head-1'
           })
+
           yield* store.suspend(mine.lease)
+
+          return started.verificationId
         })
       )
 
-      const claim = (options: { readonly withoutChecks?: true }) =>
+      const claim = (options: { readonly withoutChecks: true; readonly checksLeft?: readonly string[] }) =>
         Effect.map(
           mine.as(
             mine.rpc.Claim({
@@ -5345,7 +5349,7 @@ contract('Runner RPC group against Postgres', () => {
         )
 
       expect(yield* claim({ withoutChecks: true })).toBeUndefined()
-      expect(yield* claim({})).toBe('verification')
+      expect(yield* claim({ withoutChecks: true, checksLeft: [verificationId] })).toBe('verification')
     })
   )
 

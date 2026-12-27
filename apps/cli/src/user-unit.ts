@@ -1,3 +1,4 @@
+import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
@@ -39,6 +40,37 @@ export const loadedUnit = (unit: string) =>
     current: !/^NeedDaemonReload=yes$/mu.test(shown),
     enabled: /^UnitFileState=enabled$/mu.test(shown)
   }))
+
+/** Where this machine's cgroups are; tests substitute a directory. */
+export const CgroupRoot = Context.Reference<string>('kitman/cli/CgroupRoot', { defaultValue: () => '/sys/fs/cgroup' })
+
+/** Whether `unit` holds a process beside its main one, such as one that outlived it. Fails where that cannot be told. */
+export const hasOtherProcesses = (unit: string) =>
+  Effect.gen(function* () {
+    const shown = yield* systemctl('show', unit, '--property=MainPID,ControlGroup')
+    const cgroup = /^ControlGroup=(.*)$/mu.exec(shown)?.[1]
+
+    if (cgroup === undefined) return yield* new CliError({ message: `systemd does not say where ${unit} runs` })
+
+    // systemd lets go of a unit's cgroup only once no process is left in it.
+    if (cgroup === '') return false
+    const fs = yield* FileSystem.FileSystem
+    const directory = `${yield* CgroupRoot}${cgroup}`
+    const main = /^MainPID=(\d+)$/mu.exec(shown)?.[1]
+
+    const lists = (yield* fs.readDirectory(directory, { recursive: true })).filter(
+      file => file === 'cgroup.procs' || file.endsWith('/cgroup.procs')
+    )
+
+    const processes = yield* Effect.forEach(lists, file =>
+      fs.readFileString(`${directory}/${file}`).pipe(
+        // A VM's cgroup goes with it.
+        Effect.catchReason('PlatformError', 'NotFound', () => Effect.succeed(''))
+      )
+    )
+
+    return processes.some(list => list.split('\n').some(pid => pid !== '' && pid !== main))
+  })
 
 export const portIsFree = (port: number) =>
   Effect.callback<boolean>(resume => {

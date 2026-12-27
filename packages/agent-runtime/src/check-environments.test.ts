@@ -3,14 +3,15 @@ import type { WorkUnitHold } from '@kitman/core'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
+import * as TestClock from 'effect/testing/TestClock'
 import { makeCheckEnvironments } from './check-environments'
 import { Engine, EnvironmentImage, GiB } from './environment/engine'
 import { makeInMemoryEngine } from './environment/in-memory-engine.test-support'
 
 const minutes = (count: number) => count * 60_000
 
-const left = Effect.gen(function* () {
-  const engine = Context.get(yield* Layer.build(makeInMemoryEngine().layer), Engine)
+const leftOn = Effect.fnUntraced(function* (memory: ReturnType<typeof makeInMemoryEngine>) {
+  const engine = Context.get(yield* Layer.build(memory.layer), Engine)
 
   const make = (workUnitId: string, runnerId = 'runner-1', kind: 'check' | 'command' | 'agent' = 'check') =>
     Effect.map(
@@ -26,10 +27,13 @@ const left = Effect.gen(function* () {
 
   return {
     make,
+    engine,
     environments: makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' }),
     units: Effect.map(engine.list({}), found => found.map(({ work }) => work.workUnitId))
   }
 })
+
+const left = Effect.suspend(() => leftOn(makeInMemoryEngine()))
 
 describe("a Runner's check Environments", () => {
   it.effect('are deleted once no Runner will carry on in them', () =>
@@ -87,6 +91,45 @@ describe("a Runner's check Environments", () => {
         expect(yield* environments.leftBy('swept')).toEqual([])
         expect(swept).not.toBe(found)
       }).pipe(Effect.scoped)
+  )
+
+  it.effect('are named by their Work Units until an attempt takes them up, unless they stopped', () =>
+    Effect.gen(function* () {
+      const memory = makeInMemoryEngine()
+      const { make, environments } = yield* leftOn(memory)
+      yield* make('left')
+      yield* make('taken-up')
+      yield* make('starts-over', 'runner-1', 'command')
+      yield* make('of-another', 'runner-2')
+      yield* memory.kill(yield* make('stopped'))
+      yield* environments.leftBy('taken-up')
+
+      expect(yield* environments.unclaimed).toEqual(['left'])
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect('are deleted with a test VM that outlived its test, whose maker is gone', () =>
+    Effect.gen(function* () {
+      const { engine, environments } = yield* left
+
+      yield* engine.create({
+        runnerId: 'runner-1',
+        work: { kind: 'other' },
+        image: EnvironmentImage.make(`registry.test/environment@sha256:${'0'.repeat(64)}`),
+        cpus: 1,
+        memory: GiB.make(1)
+      })
+
+      const sweep = environments.sweep(() => Effect.die('no checks were left'))
+      yield* sweep
+      yield* TestClock.adjust('4 minutes')
+      yield* sweep
+      expect(yield* engine.list({})).toHaveLength(1)
+
+      yield* TestClock.adjust('1 minute')
+      yield* sweep
+      expect(yield* engine.list({})).toEqual([])
+    }).pipe(Effect.scoped)
   )
 
   it.effect('have notes only their Runner can write, each for one Environment', () =>

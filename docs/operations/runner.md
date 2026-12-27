@@ -100,7 +100,9 @@ the one version Kitman pins, for x86_64 or arm64, from smolvm's own release,
 checks its sha256 and unpacks it beside earlier versions. Run again, it changes
 nothing while that version runs and answers; otherwise it repairs what is wrong.
 While Environments run on another version it leaves that one, and the Runner
-[updates it](#updates-of-the-engine-and-egress).
+[updates it](#updates-of-the-engine-and-egress). An Engine of another version that does not
+answer is replaced once no VM is left in its service's cgroup; while one is, the command
+refuses and prints the one that ends those VMs.
 A download with another hash is deleted, and the error names both hashes.
 
 Each Runner has an Engine of its own, in `engines/<runner-id>` of the Runner's
@@ -167,12 +169,14 @@ Runner starts, as it does after its own update, it compares both with those that
 and takes a new one into use only while no Environment runs on it:
 
 1. It downloads the new version and checks it, beside the one that runs. A download
-   that fails is tried again every 10 minutes.
+   that fails is tried again every 10 minutes, also while the other service's update waits.
 2. It looks every second for a moment without Environments, and claims work as usual
    meanwhile. An Environment paused between two Steps of a Run counts as running.
 3. After 24 hours it claims no more work that needs an Environment: its claims carry
    `withoutChecks: true`, as while [Egress](#egress) is down. The 24 hours go on
-   through a restart of the Runner. Where it cannot use the Egress that runs, it stops at once.
+   through a restart of the Runner. Checks that an earlier process of the Runner left
+   running are what the update waits for, so its claims name their Work Units in
+   `checksLeft` and Kitman offers it those all the same. Where it cannot use the Egress that runs, it stops at once.
 4. Once none runs, it holds back new Environments, switches the service and has it
    answer at the new version within 60 seconds. It then deletes the older versions,
    starts a test VM and claims that work again.
@@ -181,6 +185,12 @@ If the new version does not answer in time, the Runner puts the old one back and
 reports `update_failed`, which names the service, the version and the step. It tries
 that version again when it next restarts. A Runner that is stopped in the middle of a
 switch ends it when it starts.
+
+An Engine that does not answer cannot say which Environments run. The Runner then looks for
+their VMs in the cgroup of the Engine's service: with none left it switches, and while one is
+left it waits on and reports `update_failed` with the command that ends them. A test VM whose
+test was cut off is deleted 5 minutes after the Runner first finds it, so no update waits
+for it longer.
 
 While it waits, its heartbeat reports `servicesUpdate`: the versions it will switch to,
 since when it waits, when it stops claiming that work, and the Runs whose Environments

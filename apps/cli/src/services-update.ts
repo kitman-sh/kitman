@@ -6,6 +6,7 @@ import * as Clock from 'effect/Clock'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import { endEngineVms } from './runner-engine'
 import type { ServiceUpdate } from './service-switch'
 
 /** How long a Runner looks for a moment without Environments before it stops claiming work that needs one. */
@@ -53,6 +54,21 @@ const problemOf = (
   }
 }
 
+/** The Problem of an Engine that does not answer while VMs of it may run, for which `updates` wait. */
+const notAnswering = (
+  runnerId: string,
+  updates: readonly ServiceUpdate[],
+  { message }: { readonly message: string }
+): RunnerProblemReport => ({
+  code: 'update_failed',
+  message:
+    `Updating the ${updates.map(({ service, version }) => `${service} to ${version}`).join(' and the ')} waits: the Engine does not say which Environments run on it, and VMs of it may. ${message}`.slice(
+      0,
+      500
+    ),
+  fix: `If this stays, end its VMs with \`${endEngineVms(runnerId)}\` here. Their work starts over, and the Runner then makes the update.`
+})
+
 /** `problems` with every `update_failed` in one, as Kitman keeps one Problem of a code. */
 export const joinedUpdateFailures = (problems: readonly RunnerProblemReport[]): readonly RunnerProblemReport[] => {
   const failures = problems.filter(({ code }) => code === 'update_failed')
@@ -87,6 +103,8 @@ export const servicesUpdater = (input: {
   let switching = false
   let notDownloaded: readonly RunnerProblemReport[] = []
   let notSwitched: readonly RunnerProblemReport[] = []
+  let engineSilent: RunnerProblemReport | undefined
+  let replacesUnusable = false
   let report: RunnerServicesUpdateReport | undefined
 
   /** Downloads and checks each of `updates`, and gives those that are ready. */
@@ -148,28 +166,48 @@ export const servicesUpdater = (input: {
     } satisfies RunnerServicesUpdateReport
   }
 
-  const takeOnceNoneRuns = (updates: readonly ServiceUpdate[]) =>
+  /** Takes what `ready` gives at the first moment without Environments, and gives what it took. */
+  const takeOnceNoneRuns = (ready: () => readonly ServiceUpdate[]) =>
     Effect.gen(function* () {
       const since = yield* wait.since
-      report = waitingFor(updates, since, [])
+      let running: readonly Environment[] = []
 
       while (true) {
-        claiming = (yield* Clock.currentTimeMillis) < Date.parse(report.claimsUntil)
+        // A download that failed before may be ready by now.
+        const updates = ready()
+        const waiting = waitingFor(updates, since, running)
+        report = waiting
+        replacesUnusable = updates.some(({ unusable }) => unusable)
+        claiming = (yield* Clock.currentTimeMillis) < Date.parse(waiting.claimsUntil)
 
         const looked = yield* input.engine.whileNoneRuns(take(updates)).pipe(
-          // Environments outlive an Engine that is away, so whether any runs is not known.
-          Effect.catch(() => Effect.undefined)
+          Effect.tap(() => Effect.sync(() => (engineSilent = undefined))),
+          Effect.catch(error => {
+            engineSilent = notAnswering(input.runnerId, updates, error)
+
+            return Effect.undefined
+          })
         )
 
-        if (looked?.done === true) return yield* wait.end
+        if (looked?.done === true) {
+          yield* wait.end
 
-        if (looked !== undefined) report = waitingFor(updates, since, looked.running)
+          return updates
+        }
+
+        if (looked !== undefined) {
+          running = looked.running
+          report = waitingFor(updates, since, running)
+        }
+
         yield* Effect.sleep(looksEvery)
       }
     }).pipe(
       Effect.ensuring(
         Effect.sync(() => {
           claiming = true
+          replacesUnusable = false
+          engineSilent = undefined
           report = undefined
         })
       )
@@ -178,32 +216,51 @@ export const servicesUpdater = (input: {
   return {
     /** False while the Runner is to claim no work that needs an Environment. */
     claiming: () => claiming && !switching,
+    /** Whether it waits to replace an Egress that this Runner cannot use. */
+    replacesUnusable: () => replacesUnusable,
     /** Whether a service is being switched, and so may not answer. */
     switching: () => switching,
     /** The update it waits to make, and what for, which its heartbeat reports. */
     report: () => report,
-    problems: () => [...notDownloaded, ...notSwitched],
+    problems: () => [...notDownloaded, ...notSwitched, ...(engineSilent === undefined ? [] : [engineSilent])],
     /** Makes `updates`, and runs `switched` after each switch, also one that put the old version back. */
     update: <E, R>(updates: readonly ServiceUpdate[], switched: Effect.Effect<void, E, R>) =>
       Effect.gen(function* () {
         if (updates.length === 0) return yield* wait.end
         let left = updates
+        let ready: readonly ServiceUpdate[] = []
 
-        while (true) {
-          const ready = yield* prepare(left)
-          const cutOff = ready.filter(update => update.cutOff)
-          const waiting = ready.filter(update => !update.cutOff)
-          left = left.filter(update => !ready.includes(update))
+        const download = Effect.gen(function* () {
+          const prepared = yield* prepare(left)
+          left = left.filter(update => !prepared.includes(update))
+          ready = [...ready, ...prepared]
+        })
 
-          if (cutOff.length > 0) yield* input.engine.whilePaused(take(cutOff))
+        const downloadLeft = Effect.gen(function* () {
+          while (left.length > 0) {
+            yield* Effect.sleep(downloadRetryAfter)
+            yield* download
+          }
+        })
 
-          if (waiting.length > 0) yield* takeOnceNoneRuns(waiting)
+        const takeReady = Effect.gen(function* () {
+          while (ready.length > 0 || left.length > 0) {
+            if (ready.length === 0) {
+              yield* Effect.sleep(looksEvery)
+              continue
+            }
 
-          if (ready.length > 0) yield* switched
+            const cutOff = ready.filter(update => update.cutOff)
 
-          if (left.length === 0) return
-          yield* Effect.sleep(downloadRetryAfter)
-        }
+            if (cutOff.length > 0) yield* input.engine.whilePaused(take(cutOff))
+            const taken = cutOff.length > 0 ? cutOff : yield* takeOnceNoneRuns(() => ready)
+            ready = ready.filter(update => !taken.includes(update))
+            yield* switched
+          }
+        })
+
+        yield* download
+        yield* Effect.all([downloadLeft, takeReady], { concurrency: 'unbounded', discard: true })
       })
   }
 }

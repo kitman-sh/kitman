@@ -1,11 +1,14 @@
 import { hmacSha256, timingSafeEqualText } from '@kitman/core/crypto'
 import * as Cause from 'effect/Cause'
+import * as Clock from 'effect/Clock'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import type { WorkUnitHold } from '@kitman/core'
 import { CheckEnvironmentLost, type CheckEnvironmentKind, checkEnvironmentKinds } from './check-environment'
 import type { EngineValue, Environment } from './environment/engine'
+import { environmentRuns } from './environment/engine-pause'
+import { testVmTime } from './kvm-host'
 
 /** How long an Environment waits for a Runner to claim its Work Unit again. */
 export const unclaimedEnvironmentTime = Duration.minutes(30)
@@ -30,6 +33,8 @@ export type CheckEnvironments = ReturnType<typeof makeCheckEnvironments>
 /** Whether a later attempt carries on in an Environment of `kind`; work of any other kind starts over. */
 const isCarriedOn = (kind: Environment['work']['kind']) => kind === 'check'
 
+const isTestVm = ({ work }: Environment) => work.kind === 'other' && work.workUnitId === undefined
+
 /**
  * The Environments of a Runner's checks and commands. Those of checks outlive the process that made them. One process has
  * one of these.
@@ -48,6 +53,8 @@ export const makeCheckEnvironments = ({
   const leaving = new Set<string>()
   /** The Work Units an Environment is being made for: the Engine may list one before `inUse` has it. */
   const making = new Set<string>()
+  /** When a sweep first found each test VM: this process's own, or one of `kitman runner doctor`, may still be in use. */
+  let testVmsSince: ReadonlyMap<string, number> = new Map()
 
   const signatureOf = (environment: string, text: string) => hmacSha256(noteKey, `${environment}:${text}`, 'base64url')
 
@@ -95,6 +102,15 @@ export const makeCheckEnvironments = ({
       { concurrency: 'unbounded', discard: true }
     )
 
+  /** The test VMs of `found` whose test was cut off, so nothing else removes them. */
+  const leftTestVms = (found: readonly Environment[]) =>
+    Effect.map(Clock.currentTimeMillis, now => {
+      const testVms = found.filter(isTestVm)
+      testVmsSince = new Map(testVms.map(({ id }) => [id, testVmsSince.get(id) ?? now]))
+
+      return testVms.filter(({ id }) => now - (testVmsSince.get(id) ?? now) >= Duration.toMillis(testVmTime))
+    })
+
   return {
     /** `text` as a note that `signed` takes for this Runner's own: what runs in an Environment can write notes too. */
     sign: (environment: string, text: string) => `${signatureOf(environment, text)} ${text}`,
@@ -120,6 +136,14 @@ export const makeCheckEnvironments = ({
           return found
         })
       ),
+    /** The Work Units whose checks an earlier process left running, which no attempt has taken up yet. */
+    unclaimed: Effect.map(engine.list({ runnerId, kind: 'check' }), found => [
+      ...new Set(
+        found.flatMap(environment =>
+          environmentRuns(environment) && isUnused(environment) ? (environment.work.workUnitId ?? []) : []
+        )
+      )
+    ]),
     remove,
     isLeft,
     /**
@@ -143,10 +167,16 @@ export const makeCheckEnvironments = ({
       ),
     /** Leaves a Work Unit's Environment running when its execution ends, for whoever claims the Work Unit next. */
     leave: (workUnitId: string) => Effect.sync(() => void leaving.add(workUnitId)),
-    /** Deletes the unused ones that no Runner will carry on in: those of checks by who holds their Work Units. */
+    /**
+     * Deletes the unused ones that no Runner will carry on in, those of checks by who holds their Work Units, and the
+     * test VMs that outlived their test.
+     */
     sweep: <E, R>(holdsOf: (workUnitIds: readonly string[]) => Effect.Effect<readonly WorkUnitHold[], E, R>) =>
       Effect.gen(function* () {
-        const found = (yield* engine.list({ runnerId })).filter(
+        const listed = yield* engine.list({ runnerId })
+        yield* removeUnused(yield* leftTestVms(listed))
+
+        const found = listed.filter(
           environment => checkEnvironmentKinds.some(kind => kind === environment.work.kind) && isUnused(environment)
         )
 

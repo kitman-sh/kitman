@@ -250,8 +250,9 @@ export interface VerificationsStore {
     readonly resolveOnly?: boolean
     /** Offered only a deploy to a target that names the Runner, however many leases its replica holds. */
     readonly deployOnly?: boolean
-    /** Offered no verify Step, measure or command but `deploy`. */
+    /** Offered no verify Step, measure or command but `deploy`, and the Work Units of `checksLeft`. */
     readonly withoutChecks?: boolean
+    readonly checksLeft?: readonly string[]
     /** Takes back only a lease this claim already holds, never offered work. */
     readonly heldOnly?: boolean
     /** The turn the claim's order was read on: it fails with `ClaimTurnPassed` once the replica is on another. */
@@ -502,6 +503,7 @@ export const offeredVerification = (
     readonly resolveOnly?: boolean | undefined
     readonly deployOnly?: boolean | undefined
     readonly withoutChecks?: boolean | undefined
+    readonly checksLeft?: readonly string[] | undefined
     readonly deploys?: boolean | undefined
     readonly readsVersions?: boolean | undefined
     readonly compares?: boolean | undefined
@@ -618,11 +620,14 @@ export const offeredVerification = (
     or(isNull(workUnits.leaseExpiresAt), deployLost(now), notExists(deployCommandWhere())),
     input.resolveOnly === true ? resolvesRevisions(workUnits.id) : undefined,
     input.withoutChecks === true
-      ? exists(
-          q
-            .select({ id: runVerifications.id })
-            .from(runVerifications)
-            .where(and(eq(runVerifications.id, workUnits.id), needsNoEnvironment))
+      ? or(
+          inArray(workUnits.id, [...(input.checksLeft ?? [])]),
+          exists(
+            q
+              .select({ id: runVerifications.id })
+              .from(runVerifications)
+              .where(and(eq(runVerifications.id, workUnits.id), needsNoEnvironment))
+          )
         )
       : undefined,
     supported,

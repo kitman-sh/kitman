@@ -4,7 +4,7 @@ import * as FileSystem from 'effect/FileSystem'
 import type { PlatformError } from 'effect/PlatformError'
 import * as Predicate from 'effect/Predicate'
 import type { ChildProcessSpawner } from 'effect/process'
-import type * as Duration from 'effect/Duration'
+import * as Duration from 'effect/Duration'
 import { runCommand } from './command'
 import { type EngineError, EngineUnavailable, type EngineValue, EnvironmentImage, GiB } from './environment/engine'
 
@@ -127,11 +127,17 @@ const smallImage = EnvironmentImage.make(
   'mirror.gcr.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f'
 )
 
+/** How long each step of a test VM may take: `testVmTime` together. */
+const testVmSteps = { creating: '90 seconds', starting: '2 minutes', stopping: '90 seconds' } as const
+
+/** How long a test VM lives at most, unless the test was cut off. */
+export const testVmTime = Duration.minutes(5)
+
 const startAndStopVm = (engine: EngineValue, runnerId: string) =>
   Effect.acquireUseRelease(
     within(
       'creating',
-      '90 seconds',
+      testVmSteps.creating,
       engine.create({
         runnerId,
         work: { kind: 'other' },
@@ -140,8 +146,8 @@ const startAndStopVm = (engine: EngineValue, runnerId: string) =>
         memory: GiB.make(1)
       })
     ),
-    ({ id }) => within('starting', '2 minutes', engine.start(id)),
-    ({ id }) => within('stopping', '90 seconds', engine.remove(id))
+    ({ id }) => within('starting', testVmSteps.starting, engine.start(id)),
+    ({ id }) => within('stopping', testVmSteps.stopping, engine.remove(id))
   )
 
 /** udev handles the event of a VM's stop some time after it, so access is looked at for a while. */

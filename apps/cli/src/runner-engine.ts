@@ -22,6 +22,7 @@ import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import type * as Path from 'effect/Path'
+import type { ChildProcessSpawner } from 'effect/process'
 import type { ReportedSize } from '@kitman/core'
 import { CliError } from './errors'
 import { runnerServiceFile, runnerServiceState, ServiceManager } from './init'
@@ -38,6 +39,7 @@ import { cutOffSwitch, forgetCutOffSwitch, type ServiceUpdate, switchService } f
 import {
   commandWord,
   freePort,
+  hasOtherProcesses,
   literal,
   loadedUnit,
   portIsFree,
@@ -291,7 +293,24 @@ export const serviceUpdates = (runnerId: string) =>
 export const servicesWaitFile = (runnerId: string) =>
   Effect.map(engineOf(runnerId), ({ files }) => `${files.directory}/update-waits-since`)
 
-/** The Environments that run on an installed Engine, which is started to ask it. */
+/** What ends the VMs of an Engine that does not answer, and leaves everything else of it. */
+export const endEngineVms = (runnerId: string) =>
+  `systemctl --user kill --signal=SIGKILL ${engineServiceName(runnerId)}.service`
+
+/** Whether VMs of Runner `runnerId`'s Engine may run, by the processes of its service, so the Engine need not answer. */
+export const engineVmsMayRun = (runnerId: string) =>
+  Effect.map(
+    Effect.context<FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner>(),
+    (services): Effect.Effect<boolean> =>
+      hasOtherProcesses(`${engineServiceName(runnerId)}.service`).pipe(
+        Effect.catch(error =>
+          Effect.as(Effect.logWarning('runner_engine_vms_unknown', { error: String(error) }), true)
+        ),
+        Effect.provideContext(services)
+      )
+  )
+
+/** The Environments that run on an installed Engine, which is started to ask it; none when it does not answer and has no VM. */
 const runningEnvironments = (engine: Engine) =>
   Effect.gen(function* () {
     if (!(yield* loadedUnit(engine.unit)).active) yield* Effect.ignore(systemctl('start', engine.unit))
@@ -303,11 +322,14 @@ const runningEnvironments = (engine: Engine) =>
 
     return (yield* list({}).pipe(Effect.timeout('20 seconds'))).filter(environmentRuns)
   }).pipe(
-    Effect.mapError(
-      ({ message }) =>
-        new CliError({
-          message: `The Engine of Runner ${engine.runnerId} does not say whether Environments run on it, so it was not updated: ${message}. \`kitman runner engine remove --runner ${engine.runnerId}\` ends any that do; then run this again.`
+    Effect.catch(({ message }) =>
+      Effect.gen(function* () {
+        if (!(yield* yield* engineVmsMayRun(engine.runnerId))) return []
+
+        return yield* new CliError({
+          message: `The Engine of Runner ${engine.runnerId} does not say which Environments run on it, and VMs of it may, so it was not updated: ${message}. \`${endEngineVms(engine.runnerId)}\` ends them, and their work starts over; then run this again.`
         })
+      })
     )
   )
 
