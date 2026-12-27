@@ -227,6 +227,46 @@ describe('localVerificationQueue', () => {
     }).pipe(Effect.scoped)
   )
 
+  it.live('names the Steps whose checks hold compute permits, once per permit, until the checks end', () =>
+    Effect.gen(function* () {
+      const executing: string[] = []
+
+      const queue = makeLocalVerificationQueue({
+        permits: computePermits(Effect.succeed(3)),
+        scope: yield* Effect.scope,
+        holdsComputeSlot: attemptId => attemptId === 'compute-step',
+        execute: ({ input }) =>
+          Effect.andThen(
+            Effect.sync(() => executing.push(input.checkout)),
+            Effect.never
+          )
+      })
+
+      const running = (count: number) =>
+        Effect.repeat(Effect.yieldNow, { until: () => executing.length === count }).pipe(Effect.timeout('2 seconds'))
+
+      expect(queue.stepsHoldingPermits()).toEqual([])
+
+      const first = yield* queue.submit({ checkout: 'first', attemptId: 'io-step' }, 'io-token')
+      yield* queue.submit({ checkout: 'second', attemptId: 'io-step' }, 'io-token')
+      yield* queue.submit({ checkout: 'in its own slot', attemptId: 'compute-step' }, 'compute-token')
+      yield* queue.submit({ checkout: 'of the Runner', attemptId: 'io-step' })
+      yield* running(4)
+      yield* queue.submit({ checkout: 'queued', attemptId: 'other-step' }, 'other-token')
+      yield* Effect.yieldNow
+
+      expect(queue.stepsHoldingPermits()).toEqual(['io-step', 'io-step'])
+
+      yield* queue.cancel(first.jobId)
+      yield* running(5)
+      expect(queue.stepsHoldingPermits()).toEqual(['io-step', 'other-step'])
+
+      yield* queue.cancelOwnedBy('io-token')
+      yield* queue.cancelOwnedBy('other-token')
+      expect(queue.stepsHoldingPermits()).toEqual([])
+    }).pipe(Effect.scoped)
+  )
+
   it.live('ends an io agent Step that waits for its own check while an exclusive check is claimed', () =>
     Effect.gen(function* () {
       const ended = yield* besideExclusive('io')

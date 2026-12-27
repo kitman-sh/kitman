@@ -94,6 +94,8 @@ export { withSourceResolutionCache } from './source-resolver'
 
 export * from './runner-replica'
 
+export * from './replica-telemetry'
+
 export * from './network-host-watch'
 
 export * from './deploy-consent'

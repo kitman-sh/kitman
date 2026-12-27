@@ -2991,7 +2991,8 @@ describe('a Runner whose checks run in vm', () => {
 
           const now = yield* DateTime.now
           const checks = [{ name: 'waits', command: 'true' }]
-          const unit = checkedWork(origin, checks)
+          // The Runner stops every process on this machine that is marked with the id.
+          const unit = { ...checkedWork(origin, checks), id: `verification-${process.pid}` }
 
           const queued = [
             {
@@ -3912,6 +3913,7 @@ describe('kitman runner start for a Runner with the role deploy', () => {
               deploy: true,
               command: true,
               deployBesideSlots: true,
+              unnamedDeployBesideSlots: true,
               deployUnderMemoryPressure: true,
               deployFromRelease: true,
               deploySecrets: true
@@ -4215,13 +4217,13 @@ describe('kitman runner start for a Runner with the role deploy', () => {
 })
 
 describe('kitman runner start under host memory pressure', () => {
-  it.effect('claims a waiting deploy, and no agent Step or check until memory recovers', () =>
+  it.effect('claims a waiting deploy to a target that names it, and nothing else until memory recovers', () =>
     cliTest(() =>
       Effect.gen(function* () {
         yield* storeRunnerCredential
         const kitman = fakeKitman()
         const rpc = yield* fakeRunnerRpc(undefined)
-        const waiting = new Set(['deploy-1', 'io-1', 'compute-1'])
+        const waiting = new Set(['deploy-1', 'unnamed-deploy-1', 'io-1', 'compute-1'])
         const claimed: string[] = []
         let availableGib = 2
 
@@ -4266,7 +4268,7 @@ describe('kitman runner start under host memory pressure', () => {
         expect(underPressure).toEqual(['deploy-1'])
         // Kitman holds everything else back from a replica that says so.
         expect(beats.at(-1)?.body).toMatchObject({ healthStatus: 'degraded', drainState: 'draining' })
-        expect(claimed.toSorted()).toEqual(['compute-1', 'deploy-1', 'io-1'])
+        expect(claimed.toSorted()).toEqual(['compute-1', 'deploy-1', 'io-1', 'unnamed-deploy-1'])
       })
     )
   )
@@ -4297,7 +4299,7 @@ describe('kitman runner start under host CPU pressure', () => {
 
         const resolving = () => claims.filter(claim => claim.resolveOnly === true)
 
-        for (let seconds = 0; seconds < 60 && (claims.length < 3 || resolving().length === 0); seconds += 1) {
+        for (let seconds = 0; seconds < 60 && (claims.length < 5 || resolving().length === 0); seconds += 1) {
           yield* settle
           yield* TestClock.adjust('1 second')
         }
@@ -4308,7 +4310,8 @@ describe('kitman runner start under host CPU pressure', () => {
         expect(claims.flatMap(claim => (claim.resolveOnly === true ? [] : [claim.capacitySlot])).toSorted()).toEqual([
           'compute-1',
           'deploy-1',
-          'io-1'
+          'io-1',
+          'unnamed-deploy-1'
         ])
       })
     )
