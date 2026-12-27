@@ -231,9 +231,10 @@ What it decides:
 
 - **The name decides.** Egress reads it from the TLS server name or the HTTP
   `Host`, waiting up to 10 seconds for it, and refuses a connection that names no
-  host. A blocked host is refused even where it is also allowed. Egress looks an
+  host, but for one to a listed private address (below). A blocked host is refused
+  even where it is also allowed. Egress looks an
   allowed name up on this machine and connects to what it finds, at the port the
-  program dialled. The address the program dialled is ignored.
+  program dialled. The address the program dialled is ignored where there is a name.
 - **It decides once for each connection**, by the first name in it. A later request
   on the same connection, or a `Host` inside TLS, is not seen.
 - **A change of policy closes connections.** An open connection that the new policy
@@ -243,6 +244,17 @@ What it decides:
 - **Private addresses are refused**, also for an allowed name: private networks,
   loopback, link-local, cloud metadata, this machine's own addresses and its Docker
   networks.
+- **A repository can list one private host at a time**, as `{ host, private: true }` in
+  `network` of its `kitman.config.ts`. Egress then lets that host, for that
+  repository's Environments alone, have an address in a private network; the other
+  addresses above stay refused. The base branch and the default branch must both list
+  it, since a Run can be given a base no one merged; one only the base lists is logged
+  as `private_hosts_not_on_default_branch`. A listed IP address is matched by the
+  address and port the program dialled when the connection names no host, as
+  PostgreSQL's does, which is the only connection without a name that is let through.
+  Egress waits 1 second for a name on such a connection. A connection to a listed name
+  has to carry that name, so list the address of a service that speaks neither TLS nor
+  HTTP. A Workspace's or Team's block of the name or the address wins.
 - **A wildcard lets a name out.** With `*.example.com` allowed, a program can put
   data in a name below it, which this machine then looks up
   ([research](../research/environments/dns.md#wildcard-entries)). List exact hosts
@@ -253,8 +265,8 @@ It keeps its files in `egress/<runner-id>` of the Runner's data directory, which
 only the Runner's user can open:
 
 - `control.sock`: where the Runner gives and removes the policy of each VM: its
-  allowed hosts, its blocked hosts with the level that blocks each, and whose work
-  is in it. A VM without a policy reaches nothing.
+  allowed hosts, its private hosts, its blocked hosts with the level that blocks each,
+  and whose work is in it. A VM without a policy reaches nothing.
 - `policies/<vm>.json`: those policies, which a restart reads again. One it cannot
   read is logged as `egress_policy_unreadable`, and its VM reaches nothing. The Runner
   removes those of Environments deleted while Egress was down when it starts, and when
@@ -277,7 +289,7 @@ Each refusal is one line of JSON, with no content of the connection:
 | `not_allowed`                             | the host is not listed, or not at that port                               |
 | `blocked_by_workspace`, `blocked_by_team` | that level blocks the host, or the address it has                         |
 | `no_name`                                 | the connection named no host, or named it in a way servers may read apart |
-| `private_address`                         | every address of the host is one of those above                           |
+| `private_address`                         | every address of the host is one of those above, and not listed           |
 | `not_found`, `unreachable`                | the host has no address, or none that answers                             |
 | `unknown_vm`                              | the VM has no policy                                                      |
 | `wrong_token`, `not_the_engine`           | another program connected, not this Runner's Engine                       |
@@ -504,7 +516,7 @@ once, and at least 4, since a first clone or an unreachable forge can keep one b
 take turns at its clone, and each keeps its place while it waits, so enough of them behind a slow first clone hold back
 another repository's until it ends. Neither its slots, CPU pressure nor `exclusive`
 work holds them back, and a Verification's `environment` does not count them as other work. Memory pressure, a
-low disk and an update hold them like every other claim. Kitman leaves them out of the leases it counts against
+low disk and an update hold them like the claims of its slots. Kitman leaves them out of the leases it counts against
 `ioConcurrency` and out of the queue throughput that ages other work. A Runner without that capability takes them in its `io`
 slots.
 
@@ -512,7 +524,8 @@ A deploy to a Deploy Target that names its Runners holds none of these slots eit
 `deployBesideSlots` capability keeps one claim open per process as capacity slot `deploy-1`, with `deployOnly: true`:
 Kitman offers that claim only a deploy to a target that names the Runner, whoever started the Run and while the Runner
 still serves the repository, and offers such a deploy to no other claim. It runs beside `compute` and `exclusive` work,
-and CPU pressure does not hold it back; memory pressure, a low disk and an update do. A target, and a Runner across its
+and neither CPU nor memory pressure holds it back; a low disk and an update do. An older Runner that does not report
+`deployUnderMemoryPressure` holds that claim under memory pressure too, and a deploy that waits for it says so. A target, and a Runner across its
 replicas, runs one such deploy at a time. One whose Run was stopped, or whose Runner was lost, holds both until 30 seconds after its
 lease ended, since it may still be running, except against the slot that ran it. An older Runner without the capability is
 offered none, and the Run says so while it waits. The Runner must report `deployFromRelease` too: it runs the script of a
@@ -711,10 +724,15 @@ once they exceed it and no work is running.
 Every 5 seconds the Runner reads its host's memory and CPU pressure, each with an enter and a lower exit level so it
 does not flap. It has no setting for either.
 
-Memory pressure holds every new claim: `/proc/pressure/memory` (`full` avg10 at least 10% or avg60 at least 5%, or
-`some` avg10 at least 25%), 10% of RAM or less available, or 15% or less with half the swap used. The Runner claims
-no new Work Unit and starts no queued Verification, reports its replica `degraded` and `draining`, and resumes once
-memory recovers.
+Memory pressure holds every new claim but the one for deploys to targets that name the Runner. It is
+`/proc/pressure/memory` (`full` avg10 at least 10% or avg60 at least 5%, or `some` avg10 at least 25%), 10% of RAM or
+less available, or 15% or less with half the swap used. The Runner claims no other Work Unit and starts no queued Verification, reports its replica `degraded` and `draining`, and resumes once
+memory recovers. A deploy mostly waits on another machine, so it does not wait for that: Kitman admits a claim with
+`deployOnly: true` from a `degraded` replica that drains, unless the Runner also reports an update or a low disk.
+
+A slot whose claim Kitman refuses, as while its replica still drains, asks again after 1 second, then twice as long each
+time up to 30 seconds, and at the latest after the replica's next heartbeat, at most 10 seconds later. An answered claim
+starts that wait over.
 
 CPU pressure counts only contention the Runner did not cause. Between two readings it takes the host's busy CPU time
 from `/proc/stat` and subtracts the CPU time of the Runner's slice (`usage_usec` in its `cpu.stat`), which holds its
@@ -1021,7 +1039,9 @@ herdr-core's environment does not reach the agent. It reaches only:
 - the network hosts the Run's Workspace and Team allow in Kitman (`kitman network-host`, the API, the SDK, or Settings →
   Agent boundaries), and those allowed for the Run or a Run above it that has not settled, which Kitman sends with each
   of their Work Units;
-- the `network` hosts of the `kitman.config.ts` at the head of the Run's base branch.
+- the `network` hosts of the `kitman.config.ts` at the head of the Run's base branch, but for those marked
+  `private`, which only an Environment reaches: the Step's Transcript names the ones `srt` or `docker` ignores, and a
+  check or command that fails there names them at the end of its output.
 
 It never reaches a host its Workspace or Team blocks, whichever of these, a repository's `network` or a Runner's
 `checkHosts` allows it. A block on `*.example.com` covers every name under it, and one without a port covers every

@@ -2,23 +2,21 @@ import { Atom } from '@effect/atom-vue'
 import type { SavedViewCreate, SavedViewUpdate } from '@kitman-sh/sdk/effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
 import { innerFamily } from './inner-family'
-import { kitmanRuntime, withApi } from './kitman-atoms'
+import { kitmanRuntime, taggedWith, withApi } from './kitman-atoms'
 import { changeInList, readPages, taskKeys } from './task-atoms'
 import { readQueryParam } from './task-query'
 
 export const savedViewsKey = (workspaceId: string) => `workspace:${workspaceId}:saved-views`
 
 export const savedViewsAtom = Atom.family((workspaceId: string) =>
-  kitmanRuntime
-    .atom(withApi(api => api.listSavedViews(workspaceId)))
-    .pipe(Atom.withReactivity([savedViewsKey(workspaceId)]))
+  kitmanRuntime.atom(withApi(api => api.listSavedViews(workspaceId))).pipe(taggedWith([savedViewsKey(workspaceId)]))
 )
 
 export const savedViewAtom = Atom.family((workspaceId: string) =>
   innerFamily((viewId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.getSavedView(workspaceId, viewId)))
-      .pipe(Atom.withReactivity([savedViewsKey(workspaceId)]))
+      .pipe(taggedWith([savedViewsKey(workspaceId)]))
   )
 )
 
@@ -51,11 +49,7 @@ export const savedViewTasksAtom = Atom.family((workspaceId: string) =>
             )
           )
           .pipe(
-            Atom.withReactivity([
-              savedViewsKey(workspaceId),
-              taskKeys.anyTask(workspaceId),
-              taskKeys.workspace(workspaceId)
-            ])
+            taggedWith([savedViewsKey(workspaceId), taskKeys.anyTask(workspaceId), taskKeys.workspace(workspaceId)])
           )
       )
     )

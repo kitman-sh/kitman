@@ -506,7 +506,7 @@ export const defaultLocalVerificationExecutor =
                   yield* gitAt(input.checkout)('remote', 'get-url', 'origin').pipe(Effect.orElseSucceed(() => ''))
                 )
               }
-            : { network: hosts, repositoryHost: undefined }
+            : { network: { hosts, privateHosts: resolved.network.privateHosts }, repositoryHost: undefined }
 
         const activeBudget = options.budget?.()
 

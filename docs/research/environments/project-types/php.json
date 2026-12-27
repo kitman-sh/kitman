@@ -1,0 +1,110 @@
+{
+  "title": "PHP with Composer",
+  "repository": "https://github.com/JustSteveKing/kit",
+  "commit": "04fca8f44aa6317cc3533f0bf6edd2bbb94daf47",
+  "date": "2026-12-27",
+  "image": "sha256:f625d191d8c0db2d305caef5a53aa2b39d2495c7fc4ea2638d0df5ec44f0bfa4",
+  "engine": "smolvm 1.45.0",
+  "architecture": "x64",
+  "cpus": 2,
+  "memoryMib": 4096,
+  "steps": [
+    {
+      "step": "install",
+      "command": "mise use --global conda:php@8.5.14 && curl -fsSLo ~/composer.phar https://getcomposer.org/download/2.11.4/composer.phar && cp .env.example .env && php ~/composer.phar install --no-interaction --no-progress && php artisan key:generate",
+      "exitCode": 0,
+      "seconds": 25,
+      "refused": [
+        "repo.packagist.org",
+        "packagist.org"
+      ]
+    },
+    {
+      "step": "test",
+      "command": "php artisan test",
+      "exitCode": 0,
+      "seconds": 7,
+      "refused": []
+    },
+    {
+      "step": "build",
+      "command": "docker build .",
+      "exitCode": 0,
+      "seconds": 253,
+      "refused": [
+        "pecl.php.net",
+        "packagist.org"
+      ]
+    }
+  ],
+  "addresses": [
+    {
+      "address": "conda.anaconda.org",
+      "class": "toolchain downloads",
+      "countsUse": {
+        "how": "counts of the downloads of each package are published by the hour",
+        "source": "https://github.com/anaconda/anaconda-package-data"
+      },
+      "neededBy": "install",
+      "failure": "mise ERROR Failed to install conda:php@8.5.14: failed to list versions for 'php': error sending request for url (https://conda.anaconda.org/conda-forge/linux-64/repodata_shards.msgpack.zst)"
+    },
+    {
+      "address": "getcomposer.org",
+      "class": "toolchain downloads",
+      "neededBy": "install",
+      "failure": "curl: (35) Recv failure: Connection reset by peer"
+    },
+    {
+      "address": "api.github.com",
+      "class": "GitHub downloads",
+      "uploads": {
+        "how": "anyone with an account can write files, gists and issues",
+        "source": "https://docs.github.com/en/rest/gists/gists"
+      },
+      "neededBy": "install",
+      "failure": "Failed to download readalizer/readalizer from dist: curl error 35 while downloading https://api.github.com/repos/readalizer/readalizer/zipball/a14f98402b100ee63924de5d2deea4b6b04b0d9d: Recv failure: Connection reset by peer"
+    },
+    {
+      "address": "codeload.github.com",
+      "class": "GitHub downloads",
+      "neededBy": "install",
+      "failure": "Failed to download pestphp/pest-plugin-type-coverage from dist: curl error 35 while downloading https://codeload.github.com/pestphp/pest-plugin-type-coverage/legacy.zip/f485d40ec4e2081f9d3456c00f2c008f145d7896: Recv failure: Connection reset by peer"
+    },
+    {
+      "address": "registry-1.docker.io",
+      "class": "Docker Hub and other public image registries",
+      "uploads": {
+        "how": "anyone with an account can push an image",
+        "source": "https://docs.docker.com/docker-hub/repos/manage/hub-images/push/"
+      },
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: failed to resolve source metadata for docker.io/docker/dockerfile:1: failed to do request: Head \"https://registry-1.docker.io/v2/docker/dockerfile/manifests/1\": read tcp 100.96.0.2:56378->198.18.0.2:443: read: connection reset by peer"
+    },
+    {
+      "address": "auth.docker.io",
+      "class": "Docker Hub and other public image registries",
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: failed to fetch anonymous token: Get \"https://auth.docker.io/token\": read tcp 100.96.0.2:34578->198.18.0.2:443: read: connection reset by peer"
+    },
+    {
+      "address": "production.cloudfront.docker.com",
+      "class": "Docker Hub and other public image registries",
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: failed to resolve source metadata for docker.io/docker/dockerfile:1: failed to copy: httpReadSeeker: failed open: failed to do request: Get \"https://production.cloudfront.docker.com/registry-v2/docker/registry/v2/blobs/sha256/9f/9f6532f13aff6f7b95b5a64912de3a…"
+    },
+    {
+      "address": "deb.debian.org",
+      "class": "Debian and Ubuntu packages",
+      "neededBy": "build",
+      "failure": "#10 10.89 W: Failed to fetch http://deb.debian.org/debian-security/dists/trixie-security/InRelease  Connection failed [IP: 198.18.0.2 80]"
+    }
+  ],
+  "notes": [
+    "`mise use php` cannot install PHP here: it compiles PHP from source, and the image has neither `autoconf` nor a C compiler. mise fetches a compiled PHP from `conda.anaconda.org` instead, with the extensions this project needs. mise's list of tools has no Composer, so the install step fetches it from `getcomposer.org`.",
+    "A project that does without `conda.anaconda.org` needs an image of its own that holds PHP with its extensions, and Composer. Measured by hand on 2026-12-27 with [another project](https://github.com/Grazulex/laravel-api-kit/tree/4f98344f94bbf30774f797428eb67cdd25205eba), for PHP 8.4: with Debian's `php-cli`, `php-curl`, `php-mbstring`, `php-xml`, `php-sqlite3`, `php-zip`, `unzip` and `composer` added to this image, all of its tests passed.",
+    "mise can also fetch Composer from GitHub's releases, but then asks `api.github.com`, which takes only 60 requests an hour from an address without a login. That ran out while this was measured. Composer's own downloads from `api.github.com` did not count towards it.",
+    "`repo.packagist.org` is not needed to install what `composer.lock` names. Measured by hand on 2026-12-27: `composer require` failed when it could not reach it, so a change that adds or updates a package needs it.",
+    "`packagist.org` is told [which packages were installed](https://getcomposer.org/doc/05-repositories.md#notify-batch), and also answers which have known security holes. The steps pass without it.",
+    "`deb.debian.org` is asked over plain HTTP, on port 80."
+  ]
+}

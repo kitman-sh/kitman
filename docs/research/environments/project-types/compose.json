@@ -1,0 +1,111 @@
+{
+  "title": "Docker Compose with Postgres and Redis",
+  "repository": "https://github.com/nickjj/docker-rails-example",
+  "commit": "a9ea6ed6a27c78168b9fb3d2e85609e69bc34262",
+  "date": "2026-12-27",
+  "image": "sha256:f625d191d8c0db2d305caef5a53aa2b39d2495c7fc4ea2638d0df5ec44f0bfa4",
+  "engine": "smolvm 1.45.0",
+  "architecture": "x64",
+  "cpus": 2,
+  "memoryMib": 4096,
+  "steps": [
+    {
+      "step": "install",
+      "command": "cp .env.example .env && docker compose pull postgres redis",
+      "exitCode": 0,
+      "seconds": 20,
+      "refused": []
+    },
+    {
+      "step": "build",
+      "command": "docker compose build",
+      "exitCode": 0,
+      "seconds": 294,
+      "refused": [
+        "index.rubygems.org"
+      ]
+    },
+    {
+      "step": "test",
+      "command": "docker compose up --detach postgres redis && timeout 120 bash -c 'until docker compose exec -T postgres pg_isready --host localhost; do sleep 1; done' && docker compose run --rm --no-TTY --env RAILS_ENV=test js bash -c 'yarn build && yarn build:css && rails db:test:prepare test'",
+      "exitCode": 0,
+      "seconds": 18,
+      "refused": []
+    }
+  ],
+  "addresses": [
+    {
+      "address": "registry.npmjs.org",
+      "class": "registries and their file hosts",
+      "uploads": {
+        "how": "anyone with an account can publish a package",
+        "source": "https://docs.npmjs.com/creating-and-publishing-unscoped-public-packages"
+      },
+      "neededBy": "build",
+      "failure": "#15 1.119 Error: Error when performing the request to https://registry.npmjs.org/yarn/latest; for troubleshooting help, see https://github.com/nodejs/corepack#troubleshooting"
+    },
+    {
+      "address": "rubygems.org",
+      "class": "registries and their file hosts",
+      "uploads": {
+        "how": "anyone with an account can push a gem",
+        "source": "https://guides.rubygems.org/publishing/"
+      },
+      "countsUse": {
+        "how": "the download counts of gems are made from its logs",
+        "source": "https://github.com/rubygems/rubygems.org/blob/44ea8e9a44e72d98790e63ab2b453308bd3317cd/app/jobs/fastly_log_processor.rb"
+      },
+      "neededBy": "build",
+      "failure": "#13 470.8 Retrying download gem from https://rubygems.org/ due to error (4/4): Gem::RemoteFetcher::FetchError Errno::ECONNRESET: Connection reset by peer - SSL_connect (https://rubygems.org/gems/web-console-4.3.0.gem)"
+    },
+    {
+      "address": "registry-1.docker.io",
+      "class": "Docker Hub and other public image registries",
+      "uploads": {
+        "how": "anyone with an account can push an image",
+        "source": "https://docs.docker.com/docker-hub/repos/manage/hub-images/push/"
+      },
+      "neededBy": "install",
+      "failure": "Error response from daemon: failed to resolve reference \"docker.io/library/postgres:19.0-trixie\": failed to do request: Head \"https://registry-1.docker.io/v2/library/postgres/manifests/19.0-trixie\": read tcp 100.96.0.2:50246->198.18.0.2:443: read: connection reset by peer"
+    },
+    {
+      "address": "auth.docker.io",
+      "class": "Docker Hub and other public image registries",
+      "neededBy": "install",
+      "failure": "Error response from daemon: failed to resolve reference \"docker.io/library/postgres:19.0-trixie\": failed to authorize: failed to fetch anonymous token: Get \"https://auth.docker.io/token\": read tcp 100.96.0.2:33498->198.18.0.2:443: read: connection reset by peer"
+    },
+    {
+      "address": "production.cloudfront.docker.com",
+      "class": "Docker Hub and other public image registries",
+      "neededBy": "install",
+      "failure": "failed to copy: httpReadSeeker: failed open: failed to do request: Get \"https://production.cloudfront.docker.com/registry-v2/docker/registry/v2/blobs/sha256/aa/aaedd39cfb96d19ad2b279709e36360b25a6e1fd6251e65979eb71d3e96dd021/data\": read tcp 100.96.0.2:36098->198.18.0.2:443: read: connection reset by…"
+    },
+    {
+      "address": "deb.debian.org",
+      "class": "Debian and Ubuntu packages",
+      "neededBy": "build",
+      "failure": "9.011 W: Failed to fetch http://deb.debian.org/debian-security/dists/trixie-security/InRelease  Connection failed [IP: 198.18.0.2 80]"
+    },
+    {
+      "address": "deb.nodesource.com",
+      "class": "toolchain downloads",
+      "neededBy": "build",
+      "failure": "target web: failed to solve: process \"/bin/sh -c bash -c \\\"set -o pipefail && apt-get update   && apt-get install -y --no-install-recommends build-essential curl git libpq-dev libyaml-dev   && curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key -o /etc/apt/keyrings/nodesource.asc   …"
+    },
+    {
+      "address": "registry.yarnpkg.com",
+      "class": "registries and their file hosts",
+      "uploads": {
+        "how": "it is another name of npm's registry, where anyone with an account can publish a package",
+        "source": "https://yarnpkg.com/getting-started/qa"
+      },
+      "neededBy": "build",
+      "failure": "#15 1.280 Error: Error when performing the request to https://registry.yarnpkg.com/yarn/-/yarn-1.22.22.tgz; for troubleshooting help, see https://github.com/nodejs/corepack#troubleshooting"
+    }
+  ],
+  "notes": [
+    "The image holds Docker Compose, so a project that runs its services with it needs nothing more of the image. The build comes before the test, which runs in a container of the project beside Postgres and Redis, and asks both.",
+    "Postgres and Redis need only the three addresses of Docker Hub. The others are what this project's own image is built from: Debian, Node.js, Yarn and gems, as it is a Rails project.",
+    "`deb.debian.org` is asked over plain HTTP, on port 80."
+  ]
+}
