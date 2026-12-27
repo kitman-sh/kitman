@@ -153,7 +153,8 @@ import {
   deployCommandName,
   type RunnerUpdateDrain,
   withPolicyBlock,
-  type WorkUnitHold
+  type WorkUnitHold,
+  type WorkUnitNetworkHosts
 } from '@kitman/core'
 import {
   auditEvents,
@@ -194,6 +195,7 @@ import { BadRequestError, ConflictError, ForbiddenError, InternalError, NotFound
 import { loggedFailure } from '../logged-failure'
 import { invalidateAgentSessionCache } from '../plugins/actor'
 import { Db } from '../infra/db'
+import { inRunsBelow } from '@kitman/db/runs-below'
 import { readableTeam, TeamReader } from '@kitman/db/team-reader'
 import {
   humanUserIdForSelfJoin,
@@ -222,6 +224,7 @@ import {
   ProgramRunStore,
   SecretStore,
   NetworkHostStore,
+  networkHostsRevision,
   type NetworkHostStoreValue,
   PolicyStore,
   TranscriptStore,
@@ -592,6 +595,18 @@ export interface RunnerServiceValue {
     runnerId: string,
     input: { readonly workUnitId: string; readonly leaseId: string }
   ) => Effect.Effect<'held' | 'revoked' | 'settled', Error>
+  /** The network hosts of a Work Unit the Runner holds as they are now, under its lease. */
+  readonly networkHosts?: (
+    actor: ActorContext,
+    runnerId: string,
+    lease: ProgramLease
+  ) => Effect.Effect<WorkUnitNetworkHosts, Error>
+  /** The Work Units a replica of the Runner holds that a change of network hosts applies to. */
+  readonly heldUnderNetworkHosts?: (
+    runnerId: string,
+    runnerReplicaId: string,
+    changed: Pick<WorkSignalFanoutNotification, 'workspaceId' | 'teamId' | 'runId'>
+  ) => Effect.Effect<readonly string[], Error>
   /** Steers waiting to be pushed into the live Session of an agent Step this Runner holds. */
   readonly pendingSteers?: (
     actor: ActorContext,
@@ -1544,17 +1559,29 @@ export const RunnerServiceLive = Layer.effect(
         Effect.mapError(error => new InternalError({ message: 'Policies could not be read', cause: error }))
       )
 
-    /** What a Work Unit's Workspace, Team and Run allow, and its Workspace and Team block, as its `hosts` and `blockedHosts`. */
-    const networkHostsOf = (input: Parameters<NetworkHostStoreValue['allowed']>[0]) =>
+    /** What a Run's Workspace, Team and Run allow, and its Workspace and Team block. */
+    const effectiveNetworkHosts = (input: Parameters<NetworkHostStoreValue['allowed']>[0]) =>
       (networkHostStore === undefined
         ? Effect.succeed({ allowed: [], blocked: [] })
         : networkHostStore.allowed(input)
-      ).pipe(
-        Effect.map(({ allowed, blocked }) => ({
-          ...(allowed.length === 0 ? undefined : { hosts: [...allowed] }),
-          ...(blocked.length === 0 ? undefined : { blockedHosts: [...blocked] })
-        })),
-        Effect.mapError(error => new InternalError({ message: 'Network hosts could not be read', cause: error }))
+      ).pipe(Effect.mapError(error => new InternalError({ message: 'Network hosts could not be read', cause: error })))
+
+    /** `effectiveNetworkHosts` as a Work Unit's `hosts` and `blockedHosts`. */
+    const networkHostsOf = (input: Parameters<NetworkHostStoreValue['allowed']>[0]) =>
+      Effect.map(effectiveNetworkHosts(input), ({ allowed, blocked }) => ({
+        ...(allowed.length === 0 ? undefined : { hosts: [...allowed] }),
+        ...(blocked.length === 0 ? undefined : { blockedHosts: [...blocked] })
+      }))
+
+    /** The network hosts of a Work Unit as they are now, with the revision its heartbeats carry. */
+    const currentNetworkHosts = (unit: {
+      readonly runId: string
+      readonly runWorkspaceId: string
+      readonly runTeamId: string | null
+    }) =>
+      Effect.map(
+        effectiveNetworkHosts({ workspaceId: unit.runWorkspaceId, teamId: unit.runTeamId, runId: unit.runId }),
+        hosts => ({ revision: networkHostsRevision(hosts), ...hosts })
       )
 
     const latestVersion = Option.getOrUndefined(yield* Config.option(Config.NonEmptyString('KITMAN_VERSION')))
@@ -2274,6 +2301,9 @@ export const RunnerServiceLive = Layer.effect(
           notification.claimable === false || notification.sessionUpdated === true
             ? undefined
             : { workspaceId: notification.workspaceId }
+
+        // `heldUnderNetworkHosts` tells the Runner only of Work Units it holds.
+        if (notification.networkHostsChange !== undefined) return notification
 
         if (notification.runId === undefined && notification.workUnitId === undefined) return wake
         const [runner] = yield* db.select().from(runners).where(eq(runners.id, runnerId)).limit(1)
@@ -5090,9 +5120,20 @@ export const RunnerServiceLive = Layer.effect(
           yield* requireRunnerRunOf(runner, unit)
           const lease = { ...input.lease, workUnitId: input.workUnitId, leaseOwnerId: runner.id }
 
+          /** The lease is renewed by now, so hosts that cannot be read leave out their revision and fail nothing. */
+          const withNetworkRevision = <State extends { readonly settled: boolean }>(state: State) =>
+            state.settled
+              ? Effect.succeed(state)
+              : currentNetworkHosts(unit).pipe(
+                  Effect.map(({ revision }) => ({ ...state, networkRevision: revision })),
+                  Effect.catch(error =>
+                    Effect.as(Effect.logWarning('network_revision_unread', loggedFailure(error)), state)
+                  )
+                )
+
           switch (unit.kind) {
             case 'orchestration':
-              return yield* programs.heartbeat(lease, input.leaseDurationSeconds)
+              return yield* withNetworkRevision(yield* programs.heartbeat(lease, input.leaseDurationSeconds))
             case 'agent_step': {
               const claimant = Effect.map(
                 claimantOf(runner, undefined),
@@ -5123,10 +5164,8 @@ export const RunnerServiceLive = Layer.effect(
               if (yield* programs.yieldFinishedJudgement(lease, claimant))
                 return { settled: true, outputSubmitted: false, outputMerged: false, questionOpen: false }
 
-              const state = yield* programs.heartbeatAgentStep(
-                lease,
-                input.leaseDurationSeconds,
-                input.harnessStarted === true
+              const state = yield* withNetworkRevision(
+                yield* programs.heartbeatAgentStep(lease, input.leaseDurationSeconds, input.harnessStarted === true)
               )
 
               if (
@@ -5143,7 +5182,9 @@ export const RunnerServiceLive = Layer.effect(
             }
 
             case 'verification': {
-              const state = yield* programs.heartbeatVerification(lease, input.leaseDurationSeconds)
+              const state = yield* withNetworkRevision(
+                yield* programs.heartbeatVerification(lease, input.leaseDurationSeconds)
+              )
 
               // A command holds Secret references, which stop working once revoked, as an agent Step's do.
               if (
@@ -5190,6 +5231,43 @@ export const RunnerServiceLive = Layer.effect(
                   : Effect.void
           )
         }),
+      networkHosts: (actor, runnerId, lease) =>
+        Effect.gen(function* () {
+          const { runner, replica, unit } = yield* leaseRows(runnerId, lease)
+          yield* requireRunnerCredential(actor, runner)
+          yield* requireLiveReplica(runner, replica)
+
+          if (unit === undefined) return yield* new NotFoundError('Work Unit not found')
+          yield* requireRunnerRunOf(runner, unit)
+
+          if (
+            unit.status !== 'active' ||
+            !unit.holderServes ||
+            unit.leaseOwnerId !== runner.id ||
+            unit.leaseId !== lease.leaseId
+          )
+            return yield* new ApplicationError('stale_lease', 'The Work Unit is no longer held by this lease')
+
+          return yield* currentNetworkHosts(unit)
+        }),
+      heldUnderNetworkHosts: (runnerId, runnerReplicaId, { workspaceId, teamId, runId }) =>
+        db
+          .select({ id: workUnits.id })
+          .from(workUnits)
+          .innerJoin(runRecords, eq(runRecords.id, workUnits.runId))
+          .where(
+            and(
+              // The status is a literal so a cached plan still reads the partial lease index, not every row.
+              sql`${workUnits.status} = 'active'`,
+              isNotNull(workUnits.leaseId),
+              eq(workUnits.leaseOwnerId, runnerId),
+              eq(workUnits.leaseRunnerReplicaId, runnerReplicaId),
+              eq(runRecords.workspaceId, workspaceId),
+              teamId === undefined ? undefined : eq(runRecords.teamId, teamId),
+              runId === undefined ? undefined : or(eq(runRecords.id, runId), inRunsBelow([runId], undefined))
+            )
+          )
+          .pipe(Effect.map(held => held.map(unit => unit.id))),
       workUnitLeaseState: (actor, runnerId, input) =>
         Effect.gen(function* () {
           const runner = yield* findRunner(runnerId)

@@ -604,6 +604,46 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
     })
   )
 
+  it.live('holds an Environment to another network whatever it is doing, and one that is gone to none', () =>
+    Effect.gen(function* () {
+      const stub = yield* servedStub('keng-')
+      const egress = makeInMemoryEgress()
+
+      const networkOf = (...allowed: (typeof NetworkHost.Type)[]): EnvironmentNetwork => ({
+        allowed,
+        blocked: network.blocked
+      })
+
+      yield* Effect.gen(function* () {
+        const engine = yield* Engine
+        const { id } = yield* engine.create({ ...spec, network })
+        const policies = () => [...egress.policies.values()]
+
+        yield* engine.setNetwork(id, networkOf('created.example'))
+        expect(policies()).toEqual([{ ...networkOf('created.example'), work: spec.work }])
+
+        yield* engine.start(id)
+        expect(policies()).toEqual([{ ...networkOf('created.example'), work: spec.work }])
+
+        yield* engine.setNetwork(id, networkOf('running.example'))
+        expect([...egress.policies]).toEqual([
+          ['1'.padStart(32, '0'), { ...networkOf('running.example'), work: spec.work }]
+        ])
+
+        yield* engine.pause(id)
+        yield* engine.setNetwork(id, networkOf('paused.example'))
+        yield* engine.resume(id)
+        expect([...egress.policies]).toEqual([
+          ['2'.padStart(32, '0'), { ...networkOf('paused.example'), work: spec.work }]
+        ])
+
+        yield* engine.remove(id)
+        expect((yield* Effect.flip(engine.setNetwork(id, network)))._tag).toBe('EnvironmentLost')
+        expect(egress.policies.size).toBe(0)
+      }).pipe(Effect.provide(engineLayer(stub.socket, egress.control)))
+    })
+  )
+
   it.live('removes the policy of an Environment whose VM ended by itself', () =>
     Effect.gen(function* () {
       const stub = yield* servedStub('keng-')
@@ -622,41 +662,45 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
     })
   )
 
-  it.live('gives an Environment to other work while a resume moves its policy, and resumes it twice at once', () =>
-    Effect.gen(function* () {
-      const stub = yield* servedStub('keng-')
-      const egress = makeInMemoryEgress()
-      const other = { kind: 'check', runId: 'run-2', workUnitId: 'unit-2', repoBindingId: 'binding-2' } as const
+  it.live(
+    'gives an Environment to other work and another network while a resume moves its policy, and resumes it twice at once',
+    () =>
+      Effect.gen(function* () {
+        const stub = yield* servedStub('keng-')
+        const egress = makeInMemoryEgress()
+        const other = { kind: 'check', runId: 'run-2', workUnitId: 'unit-2', repoBindingId: 'binding-2' } as const
 
-      // Leaves room between each read of a policy and the change that follows it.
-      const slowly = <A, E>(asking: Effect.Effect<A, E>) => Effect.tap(asking, () => Effect.sleep('20 millis'))
+        // Leaves room between each read of a policy and the change that follows it.
+        const slowly = <A, E>(asking: Effect.Effect<A, E>) => Effect.tap(asking, () => Effect.sleep('20 millis'))
 
-      const control: typeof egress.control = {
-        ...egress.control,
-        policy: vm => slowly(egress.control.policy(vm)),
-        setPolicy: (vm, policy) => slowly(egress.control.setPolicy(vm, policy))
-      }
-
-      yield* Effect.gen(function* () {
-        const engine = yield* Engine
-        const { id } = yield* engine.create({ ...spec, network })
-        yield* engine.start(id)
-
-        for (const work of [other, spec.work, other, spec.work]) {
-          yield* engine.pause(id)
-          yield* Effect.all([engine.resume(id), engine.assign(id, work), engine.resume(id)], {
-            concurrency: 'unbounded'
-          })
-
-          expect([...egress.policies.values()]).toEqual([{ ...network, work }])
+        const control: typeof egress.control = {
+          ...egress.control,
+          policy: vm => slowly(egress.control.policy(vm)),
+          setPolicy: (vm, policy) => slowly(egress.control.setPolicy(vm, policy))
         }
 
-        yield* Effect.all([engine.assign(id, other).pipe(Effect.ignore), engine.remove(id)], {
-          concurrency: 'unbounded'
-        })
-        expect(egress.policies.size).toBe(0)
-      }).pipe(Effect.provide(engineLayer(stub.socket, control)))
-    })
+        yield* Effect.gen(function* () {
+          const engine = yield* Engine
+          const { id } = yield* engine.create({ ...spec, network })
+          yield* engine.start(id)
+
+          for (const [turn, work] of [other, spec.work, other, spec.work].entries()) {
+            const changed = { ...network, allowed: [`turn-${turn}.example`] }
+            yield* engine.pause(id)
+            yield* Effect.all(
+              [engine.resume(id), engine.assign(id, work), engine.setNetwork(id, changed), engine.resume(id)],
+              { concurrency: 'unbounded' }
+            )
+
+            expect([...egress.policies.values()]).toEqual([{ ...changed, work }])
+          }
+
+          yield* Effect.all([engine.assign(id, other).pipe(Effect.ignore), engine.remove(id)], {
+            concurrency: 'unbounded'
+          })
+          expect(egress.policies.size).toBe(0)
+        }).pipe(Effect.provide(engineLayer(stub.socket, control)))
+      })
   )
 
   it.live('forgets the policies of Environments deleted while Egress was down, and no other', () =>

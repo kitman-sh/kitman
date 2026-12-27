@@ -13,7 +13,12 @@ import {
 } from '@kitman/agent-runtime'
 import { makeCheckEnvironments } from '@kitman/agent-runtime/check-environments'
 import { engineRunningHere } from '@kitman/agent-runtime/check-engine.test-support'
-import { checkedOrigin, declaringCommands, syncWork } from '@kitman/agent-runtime/checked-origin.test-support'
+import {
+  checkedOrigin,
+  checkedWork,
+  declaringCommands,
+  syncWork
+} from '@kitman/agent-runtime/checked-origin.test-support'
 import { runCommand } from '@kitman/agent-runtime/command'
 import { type EngineValue, EnvironmentImage, GiB } from '@kitman/agent-runtime/environment/engine'
 import { engineFiles } from '@kitman/agent-runtime/environment/engine-files'
@@ -43,6 +48,7 @@ import { encodeJsonStringSync, encodeUnknownJsonStringSync } from '@kitman/core/
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { makeRunnerRpcClient, type RunnerRpcClient } from '@kitman/live/rpc/runner-client'
 import * as ConfigProvider from 'effect/ConfigProvider'
+import * as DateTime from 'effect/DateTime'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
@@ -73,7 +79,7 @@ import {
   runEffect,
   SandboxHostProbe
 } from './commands'
-import { RunnerRpcError, UpdateAvailable } from '@kitman/live/rpc/runner'
+import { NetworkHostsChanged, RunnerRpcError, UpdateAvailable } from '@kitman/live/rpc/runner'
 import { RunnerEgressProblem } from './runner-egress'
 import { OpenRunnerEngine } from './runner-engine'
 import { OpenHerdrCore, UpdateHerdrCore } from './runner-startup'
@@ -2818,6 +2824,84 @@ describe('a Runner whose checks run in vm', () => {
         })
       ),
     60_000
+  )
+
+  it.live.each(['a signal', 'a heartbeat'])(
+    'lets a check at work in an Environment reach a host allowed meanwhile, as %s names it',
+    by =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const origin = yield* checkedOrigin({ main: {}, feature: {} })
+          const underWay = yield* Deferred.make<void>()
+          const reachable = yield* Deferred.make<void>()
+
+          const here = yield* engineRunningHere({
+            before: ({ name }) =>
+              name === 'waits'
+                ? Effect.andThen(Deferred.succeed(underWay, undefined), Deferred.await(reachable))
+                : Effect.void
+          })
+
+          const engine: EngineValue = {
+            ...here.engine,
+            setNetwork: (id, network) =>
+              Effect.andThen(
+                here.engine.setNetwork(id, network),
+                network.allowed.includes('added.example') ? Deferred.succeed(reachable, undefined) : Effect.void
+              )
+          }
+
+          const now = yield* DateTime.now
+          const checks = [{ name: 'waits', command: 'true' }]
+          const unit = checkedWork(origin, checks)
+
+          const queued = [
+            {
+              ...unit,
+              lease: {
+                ...unit.lease,
+                capacitySlot: 'compute-1',
+                lastHeartbeatAt: DateTime.formatIso(now),
+                leaseExpiresAt: DateTime.formatIso(DateTime.add(now, { seconds: 2 }))
+              }
+            }
+          ]
+
+          const { runner, completed } = yield* runnerInVm(
+            engine,
+            slot => (slot === 'compute-1' ? queued.shift() : undefined),
+            {
+              resolveChecks: () => Effect.succeed({ checks }),
+              networkHosts: ({ lease }) =>
+                Effect.succeed({
+                  revision: 'revision-2',
+                  allowed: lease.workUnitId === unit.id ? ['added.example'] : [],
+                  blocked: []
+                }),
+              heartbeat: () =>
+                Effect.map(Deferred.isDone(underWay), isUnderWay => ({
+                  settled: false,
+                  ...(by === 'a heartbeat' && isUnderWay ? { networkRevision: 'revision-2' } : undefined)
+                })),
+              listen: (_replica, onSignal) =>
+                by === 'a signal'
+                  ? Deferred.await(underWay).pipe(
+                      Effect.andThen(onSignal(NetworkHostsChanged.make({ workUnitId: unit.id }))),
+                      Effect.andThen(Effect.never)
+                    )
+                  : Effect.never
+            }
+          )
+
+          expect(yield* completed).toMatchObject({
+            workUnitId: unit.id,
+            outcome: { evidence: { head: { checks: [{ name: 'waits', status: 'passed' }] } } }
+          })
+
+          yield* Fiber.interrupt(runner)
+        })
+      ),
+    30_000
   )
 })
 

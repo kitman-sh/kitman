@@ -15,9 +15,11 @@ import {
   EnvironmentFileTooLarge,
   EnvironmentImage,
   type EnvironmentKind,
+  type EnvironmentNetwork,
   GiB
 } from './environment/engine'
 import { engineFiles } from './environment/engine-files'
+import { type FollowNetworkHosts, makeNetworkHostWatch } from './network-host-watch'
 import { afterMergeRunner, type EnvironmentSandbox, verificationExecutor } from './verification-executor'
 
 const image = EnvironmentImage.make(`registry.test/environment@sha256:${'0'.repeat(64)}`)
@@ -419,7 +421,19 @@ describe.skipIf(process.platform !== 'linux')("a base sync's after-merge in an E
   const syncing = Effect.fnUntraced(function* (
     afterMerge: string,
     changed: (engine: EngineValue) => EngineValue,
-    setup = leaves
+    {
+      setup = leaves,
+      network = [],
+      hosts = [],
+      followHosts
+    }: {
+      readonly setup?: string
+      /** The hosts its repository allows. */
+      readonly network?: readonly string[]
+      /** The hosts Kitman listed when it handed the Step out. */
+      readonly hosts?: readonly string[]
+      readonly followHosts?: FollowNetworkHosts
+    } = {}
   ) {
     const fs = yield* FileSystem.FileSystem
     const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-syncing-' })
@@ -428,7 +442,10 @@ describe.skipIf(process.platform !== 'linux')("a base sync's after-merge in an E
     const notes: string[] = []
 
     const repository = yield* checkedOrigin({
-      main: { ...declaringCommands({ setup, 'after-merge': afterMerge }, [privateHost]), '.gitignore': '*.log\n' },
+      main: {
+        ...declaringCommands({ setup, 'after-merge': afterMerge }, [privateHost, ...network]),
+        '.gitignore': '*.log\n'
+      },
       feature: {}
     })
 
@@ -440,8 +457,8 @@ describe.skipIf(process.platform !== 'linux')("a base sync's after-merge in an E
           Effect.sync(() => notes.push(...(session.notes ?? []))),
           { status: 'finished' as const }
         ),
-      runAfterMerge: afterMergeRunner(inVm(engine))
-    })(syncWork(repository)).pipe(Effect.provide(Compression.layer))
+      runAfterMerge: afterMergeRunner(inVm(engine), undefined, undefined, undefined, undefined, undefined, followHosts)
+    })({ ...syncWork(repository), hosts }).pipe(Effect.provide(Compression.layer))
 
     return { repository, synced, here, kinds, notes, privateHosts }
   })
@@ -466,6 +483,49 @@ echo more >>left.txt; ${changesFiles}; true`,
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live('keeps the hosts its repository allows when the list of Kitman is read again', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const applied = `${yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-applied-' })}/applied`
+      const networks: EnvironmentNetwork[] = []
+
+      const watch = makeNetworkHostWatch(() =>
+        Effect.succeed({ revision: 'revision-2', allowed: ['added.example'], blocked: [] })
+      )
+
+      const { synced } = yield* syncing(
+        `until [ -e '${applied}' ]; do sleep 0.05; done; true`,
+        engine => ({
+          ...engine,
+          create: spec =>
+            Effect.andThen(
+              Effect.sync(() => networks.push(spec.network ?? { allowed: [], blocked: [] })),
+              engine.create(spec)
+            ),
+          setNetwork: (_environment, network) =>
+            Effect.andThen(
+              Effect.sync(() => networks.push(network)),
+              Effect.orDie(fs.writeFileString(applied, ''))
+            )
+        }),
+        {
+          network: ['repository.example'],
+          hosts: ['listed.example'],
+          followHosts: work => Effect.tap(watch.follow(work), () => watch.changed(work.id))
+        }
+      )
+
+      expect(yield* synced).toMatchObject({ status: 'completed', cleanSync: 'merged' })
+
+      const own = ['repository.example', 'listed.example', 'added.example']
+      expect(networks.map(({ allowed }) => own.filter(host => allowed.includes(host)))).toEqual([
+        ['repository.example', 'listed.example'],
+        ['repository.example', 'added.example']
+      ])
+      expect(networks.map(({ privateHosts }) => privateHosts)).toEqual([[privateHost.host], [privateHost.host]])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('brings nothing back from a command that fails, and gives the agent its output', () =>
     Effect.gen(function* () {
       const { repository, synced, notes } = yield* syncing(
@@ -481,7 +541,9 @@ echo more >>left.txt; ${changesFiles}; true`,
 
   it.live('does not run in a checkout its setup left locked, and tells the agent why', () =>
     Effect.gen(function* () {
-      const { synced, notes } = yield* syncing('echo ran >ran.txt; exit 4', asItIs, 'touch .git/index.lock')
+      const { synced, notes } = yield* syncing('echo ran >ran.txt; exit 4', asItIs, {
+        setup: 'touch .git/index.lock'
+      })
 
       expect(yield* synced).toMatchObject({ status: 'completed' })
       expect(notes.join('\n')).toMatch(/it could not run.*could not be put back.*index\.lock/su)

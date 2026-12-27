@@ -112,6 +112,7 @@ export const idleRunnerRpc: RunnerRpcClient = {
   knownEvidence: unexpected('knownEvidence'),
   resolveChecks: unexpected('resolveChecks'),
   holdConstraints: unexpected('holdConstraints'),
+  networkHosts: unexpected('networkHosts'),
   createRunFile: unexpected('createRunFile'),
   runFileParts: unexpected('runFileParts'),
   completeRunFile: unexpected('completeRunFile'),
