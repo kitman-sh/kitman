@@ -804,7 +804,9 @@ export const WorkUnitClaimInput = Schema.Struct({
   /** `true` to take only a `resolveRevisions` Step, which holds none of the Runner's slots. */
   resolveOnly: Schema.optionalKey(Schema.Boolean),
   /** `true` to take only a deploy to a target that names the Runner, which holds none of its slots. */
-  deployOnly: Schema.optionalKey(Schema.Boolean)
+  deployOnly: Schema.optionalKey(Schema.Boolean),
+  /** `true` to be offered no verify Step, measure or command but `deploy`, as while the Runner can start no Environment. */
+  withoutChecks: Schema.optionalKey(Schema.Boolean)
 })
 
 /** Canonical lease-renewal payload for any externally executed Work Unit. */
@@ -824,6 +826,17 @@ export const WorkUnitHeartbeatInput = Schema.Struct({
   )
 })
 
+/** Who holds a Work Unit, as its Runner sees it: `held` by that Runner itself, under a lease that has not ended. */
+export const WorkUnitHold = Schema.Union([
+  Schema.Struct({ workUnitId: Schema.String, state: Schema.Literals(['settled', 'held', 'held_elsewhere']) }),
+  Schema.Struct({
+    workUnitId: Schema.String,
+    state: Schema.Literal('unclaimed'),
+    /** How long ago its last lease ended, or it was first offered. */
+    unclaimedMillis: Schema.Finite
+  })
+])
+
 /** `settled` means the control plane already recorded this Work Unit's outcome; the Runner stops and reports nothing. */
 export const WorkUnitHeartbeatResult = Schema.Struct({
   settled: Schema.Boolean,
@@ -837,7 +850,9 @@ export const WorkUnitHeartbeatResult = Schema.Struct({
   /** An agent Step's agent waits on a Question: the Runner parks the Step rather than hold its slot. */
   questionOpen: Schema.optionalKey(Schema.Boolean),
   /** Those of the heartbeat's `secrets` deleted or replaced since they were delivered: their references stop working. */
-  revokedSecrets: Schema.optionalKey(Schema.Array(SecretName))
+  revokedSecrets: Schema.optionalKey(Schema.Array(SecretName)),
+  /** The `revision` of the Work Unit's `WorkUnitNetworkHosts`; a Runner that applied another reads them again. */
+  networkRevision: Schema.optionalKey(Schema.String)
 })
 
 export const programCrashOutputChars = 4000
@@ -1183,6 +1198,8 @@ export type WorkUnitClaimInput = (typeof WorkUnitClaimInput)['Type']
 export type WorkUnitHeartbeatInput = (typeof WorkUnitHeartbeatInput)['Type']
 
 export type WorkUnitHeartbeatResult = (typeof WorkUnitHeartbeatResult)['Type']
+
+export type WorkUnitHold = (typeof WorkUnitHold)['Type']
 
 export type WorkUnitReleaseInput = (typeof WorkUnitReleaseInput)['Type']
 

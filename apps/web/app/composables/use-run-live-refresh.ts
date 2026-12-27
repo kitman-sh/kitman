@@ -1,3 +1,4 @@
+import { type AsyncResult, type Atom, injectRegistry, useAtomValue } from '@effect/atom-vue'
 import type { LiveScope } from '@kitman/core'
 import type { ManagedLiveSubscription } from '@kitman/live'
 import type { Ref } from 'vue'
@@ -5,7 +6,39 @@ import { isRunLiveChange, isRunnerEligibilityChange, runLiveScope } from '~/util
 
 type RunLiveEvent = Parameters<typeof isRunLiveChange>[0]
 
-/** A subscription starts at the head, so `attached` reads what changed before it. */
+/** Reads the page's `atom` again for a change, in turn as `taggedWith` does. */
+export function useReadInTurn<A, E>(atom: () => Atom.Atom<AsyncResult.AsyncResult<A, E>>) {
+  const registry = injectRegistry()
+  const read = useAtomValue(atom)
+  const due = ref(false)
+
+  watchEffect(() => {
+    if (!due.value || read.value.waiting) return
+
+    due.value = false
+    registry.refresh(atom())
+  })
+
+  return () => {
+    due.value = true
+  }
+}
+
+/** The same for the queries on the page that match `filters`. */
+export function useRefetchInTurn() {
+  const client = useQueryClient()
+
+  return async (filters: { readonly queryKey: readonly unknown[]; readonly exact?: boolean }) => {
+    await client.refetchQueries({ ...filters, fetchStatus: 'fetching' }, { cancelRefetch: false })
+    await client.invalidateQueries(filters, { cancelRefetch: false })
+  }
+}
+
+/**
+ * Calls `refresh` for every event, also while the page still reads for the one before, so it reads in turn: with
+ * `useReadInTurn` or `useRefetchInTurn`. A subscription starts at the head, so `attached` reads what changed before it. When
+ * the subscription missed something, the same is read again, or `refresh` is called without an event.
+ */
 export function useScopeLive(input: {
   readonly workspaceId: Ref<string>
   /** Follows nothing while undefined. */
@@ -39,7 +72,8 @@ export function useScopeLive(input: {
 
             if (changed.length > 0) input.refresh(changed)
           },
-          ping: async () => {}
+          ping: async () => {},
+          reset: async () => (input.attached === undefined ? input.refresh([]) : input.attached())
         }
       )
       .then(managed => {

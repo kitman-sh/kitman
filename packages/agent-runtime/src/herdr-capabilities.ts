@@ -172,6 +172,7 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
     resolveBesideSlots: true,
     deploy: true,
     deployBesideSlots: true,
+    deployUnderMemoryPressure: true,
     deployFromRelease: true,
     deploySecrets: true,
     ...(input.acceptedDeploys === undefined ? undefined : { acceptedDeploys: input.acceptedDeploys }),

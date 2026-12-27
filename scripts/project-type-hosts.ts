@@ -64,7 +64,10 @@ const telling = (output: string, address?: string) => {
     return requested === undefined ? hostsIn(line).some(isAddress) : isAddress(requested)
   }
 
-  const failing = saying(/error|fail|cannot/iu)
+  const failing = saying(/error|fail|cannot|could not|exception/iu).filter(
+    line => line !== 'FAILURE: Build failed with an exception.'
+  )
+
   const cutOff = saying(/reset|refused|closed/iu)
 
   const line =

@@ -1,4 +1,6 @@
-import type { VerificationWorkUnit } from '@kitman/core'
+import type { AgentStepWorkUnit, VerificationWorkUnit } from '@kitman/core'
+import { encodeUnknownJsonStringSync } from '@kitman/core/json'
+import type { RepositoryProfile } from '@kitman-sh/sdk/repository'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import { runCommand } from './command'
@@ -37,7 +39,24 @@ export const checkedOrigin = Effect.fnUntraced(function* (
   yield* git('checkout', '--quiet', '-b', 'feature', 'main')
   const feature = yield* commit('feature', { 'feature.txt': 'new\n', ...files.feature })
 
-  return { url: seed, main, other, feature }
+  /** The files a commit or branch of the origin changed since its first parent, as `git diff --name-status` lists them. */
+  const changed = (revision: string) =>
+    Effect.map(git('diff', '--name-status', '--no-renames', `${revision}^`, revision), said => said.split('\n'))
+
+  const branches = Effect.map(git('for-each-ref', '--format=%(refname:short)', 'refs/heads'), said => said.split('\n'))
+
+  return { url: seed, main, other, feature, git, changed, branches }
+})
+
+/** A `kitman.config.ts` that declares `commands`, and `network`. */
+export const declaringCommands = (
+  commands: Readonly<Record<string, string>>,
+  network: RepositoryProfile['network'] = []
+) => ({
+  'kitman.config.ts': `import { defineRepository } from '@kitman-sh/sdk/repository'
+
+export default defineRepository(${encodeUnknownJsonStringSync({ commands, network })})
+`
 })
 
 /** A Verification of the origin's `feature`. */
@@ -74,3 +93,22 @@ export const checkedWork = (
   revision: repository.feature,
   checks
 })
+
+/** An agent Step that merges the origin's `other` into its `feature`, and pushes that to `synced`. */
+export const syncWork = (repository: { readonly url: string; readonly feature: string }): AgentStepWorkUnit => {
+  const { kind: _kind, revision, checks: _checks, ...unit } = checkedWork(repository, [])
+
+  return {
+    ...unit,
+    kind: 'agent_step',
+    id: 'attempt-1',
+    stepKey: 'sync',
+    attempt: 1,
+    brief: { stepAttemptId: 'attempt-1', harness: 'pi', prompt: 'Sync', outputSchema: { type: 'object' } },
+    stepCredential: 'credential',
+    checkout: 'write',
+    baseRevision: revision,
+    mergeTarget: 'other',
+    branch: 'synced'
+  }
+}

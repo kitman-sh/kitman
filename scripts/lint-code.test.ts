@@ -75,6 +75,34 @@ test(
 )
 
 test(
+  'refuses an Atom.family inside another family, however deep, and takes innerFamily there',
+  () =>
+    lintFixture(
+      [
+        "import { Atom } from '@effect/atom-vue'",
+        "import { innerFamily } from './inner-family'",
+        '',
+        'export const nested = Atom.family((_a: string) => Atom.family((_b: string) => Atom.make(1)))',
+        '',
+        'export const deep = Atom.family((_a: string) =>',
+        '  innerFamily((_b: string) => Atom.family((_c: string) => Atom.make(1)))',
+        ')',
+        '',
+        'export const held = Atom.family((_a: string) => innerFamily((_b: string) => Atom.make(1)))',
+        '',
+        'export const beside = Atom.family((_a: string) => Atom.make(1))',
+        ''
+      ].join('\n')
+    ).then(({ file, exitCode, lines }) => {
+      expect(exitCode).toBe(1)
+      expect(
+        lines.filter(line => line.includes('no-nested-atom-family')).map(line => line.slice(0, line.indexOf(' error ')))
+      ).toEqual([`${file}:4:51:`, `${file}:7:31:`])
+    }),
+  60_000
+)
+
+test(
   'passes a clean run',
   () =>
     lintFixture('const a = 1\n\nexport { a }\n').then(({ exitCode, lines }) => {

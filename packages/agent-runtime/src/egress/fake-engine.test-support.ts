@@ -9,7 +9,7 @@ const answers = ['direct', 'deny', 'redirect'] as const
 export type FakeConnection = {
   readonly token: string
   readonly vm: string
-  /** The IPv4 address and port the program dialled. */
+  /** The address and port the program dialled. */
   readonly to: { readonly address: string; readonly port: number }
   /** What the Engine read before it asked. */
   readonly firstBytes?: Uint8Array | string
@@ -20,12 +20,21 @@ export type FakeConnection = {
   readonly magic?: string
 }
 
+/** `address` as smolvm writes it: its family, and the bytes of the address. */
+const dialled = (address: string) => {
+  if (!address.includes(':')) return { family: 4, bytes: Buffer.from(address.split('.').map(Number)) }
+  const [head = [], tail = []] = address.split('::').map(half => half.split(':').filter(group => group !== ''))
+  const groups = [...head, ...Array.from({ length: 8 - head.length - tail.length }, () => '0'), ...tail]
+
+  return { family: 6, bytes: Buffer.from(groups.map(group => group.padStart(4, '0')).join(''), 'hex') }
+}
+
 export const preludeBytes = ({ token, vm, to, firstBytes = '', magic = 'SMOLMEG2' }: FakeConnection) => {
   const payload = Buffer.from(firstBytes)
-  const destination = Buffer.alloc(7)
-  destination.writeUInt8(4, 0)
+  const { family, bytes } = dialled(to.address)
+  const destination = Buffer.alloc(3)
+  destination.writeUInt8(family, 0)
   destination.writeUInt16BE(to.port, 1)
-  to.address.split('.').forEach((part, index) => destination.writeUInt8(Number(part), 3 + index))
   const length = Buffer.alloc(2)
   length.writeUInt16BE(payload.length)
 
@@ -35,6 +44,7 @@ export const preludeBytes = ({ token, vm, to, firstBytes = '', magic = 'SMOLMEG2
     Buffer.from(vm, 'hex'),
     Buffer.alloc(16),
     destination,
+    bytes,
     length,
     payload
   ])

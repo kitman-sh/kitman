@@ -130,7 +130,7 @@
 }
 
 .kitman-task-description a {
-  color: var(--ui-primary);
+  color: var(--kitman-link);
   font-weight: 600;
   text-decoration: underline;
   text-underline-offset: 0.15em;
@@ -230,7 +230,7 @@
 }
 
 .kitman-markdown a {
-  color: var(--ui-primary);
+  color: var(--kitman-link);
   font-weight: 600;
   text-decoration: underline;
   text-underline-offset: 0.15em;

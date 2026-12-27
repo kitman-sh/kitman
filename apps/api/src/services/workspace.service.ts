@@ -11,6 +11,7 @@ import {
   ImageUrl,
   type AgentFeedbackBugs,
   type KitmanHosting,
+  providerAcceptance,
   type RunnerHarnessHold,
   type RunnerHarnessHoldEntry,
   resolveAgentFeedback,
@@ -399,6 +400,7 @@ export function modelRoutingForActor(
 
     return {
       policy,
+      providerAcceptance: providerAcceptance(policy),
       catalogue: [...CuratedModelCatalogue],
       fleet: {
         onlineRunnerCount: fleetRunners.length,

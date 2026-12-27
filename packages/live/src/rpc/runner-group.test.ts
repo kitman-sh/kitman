@@ -32,6 +32,7 @@ const protocolOneTags = [
   'PublishRelease',
   'ReportSteer',
   'ReportSizes',
+  'ReportEnvironments',
   'SaveCheckpoint',
   'ResumeCheckpoint',
   'SettledCheckpoints',
