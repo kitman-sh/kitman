@@ -1,6 +1,6 @@
 import { claimRankOf, compareClaimOrder, type ClaimTurn, type RunnerCapability } from '@kitman/core/run-queue'
 import { currentDate } from '@kitman/core/time'
-import type { ProjectPlatform, WorkUnitClaimInput } from '@kitman/core'
+import type { HarnessProviders, ProjectPlatform, WorkUnitClaimInput } from '@kitman/core'
 import type { ResourcePool } from '@kitman/core/resource-class'
 import { kitVersions, runs, runVerifications, stepAttempts, workUnits, type WorkUnitKind } from '@kitman/db'
 import { and, asc, eq, inArray, isNotNull, isNull, like, lte, or, sql, type SQL } from 'drizzle-orm'
@@ -19,7 +19,7 @@ import {
 } from '../runner-fit'
 import { offeredFinishedJudgement, offeredStep, requireStepLease } from './agent-steps'
 import { offeredOrchestration } from './lifecycle'
-import { stepHarnesses } from './queue'
+import { launchable } from './queue'
 import {
   asksBesideSlots,
   claimOrderBy,
@@ -55,6 +55,7 @@ type Claimant = TeamReach & {
   readonly defaultHarness?: string
   /** Which of them start in `srt`, where the Runner reports it. */
   readonly harnessesInSrt?: readonly string[]
+  readonly harnessProviders?: HarnessProviders
   readonly sandboxBackends: readonly string[]
   /** The Runner benchmarks a measure. */
   readonly measures: boolean
@@ -355,7 +356,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
               .select({
                 ...unitColumns,
                 step: stepAttempts.stepKey,
-                harnesses: stepHarnesses,
+                choices: launchable,
                 sandbox: sql<string | null>`${stepAttempts.launchJson}->>'sandbox'`,
                 ...agentStepNeedColumns,
                 requestedByUserId: runRequester
@@ -377,11 +378,11 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
               .limit(20)
 
       const waiting = [
-        ...steps.map(({ harnesses, sandbox, appliesChange, inRepository, stepPlatform, ...step }) => ({
+        ...steps.map(({ choices, sandbox, appliesChange, inRepository, stepPlatform, ...step }) => ({
           ...step,
           need: {
             kind: 'agent_step',
-            harnesses: harnesses ?? [null],
+            choices,
             sandbox,
             capabilities: agentStepCapabilities({ appliesChange, inRepository }),
             projectPlatform: stepPlatform
