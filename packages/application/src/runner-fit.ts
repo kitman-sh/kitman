@@ -709,6 +709,41 @@ export interface HeldRun extends DrainWaitRun {
   readonly readable: boolean
 }
 
+/** What names a Run and decides who may see it, read of `runs` with its Task and Team. */
+const namedRunColumns = Effect.map(TeamReader, reader => ({
+  runId: runs.id,
+  loopId: runs.loopId,
+  taskKey: tasks.taskKey,
+  workspaceId: runs.workspaceId,
+  teamId: runs.teamId,
+  privateTeam: sql<boolean>`coalesce(${teams.visibility} = 'private', false)`,
+  readable: sql<boolean>`${readableRun(reader) ?? sql`true`}`
+}))
+
+const heldRunOf = ({ taskKey, ...run }: Omit<HeldRun, 'taskKey'> & { readonly taskKey: string | null }): HeldRun => ({
+  ...run,
+  ...(taskKey === null || taskKey === '' ? undefined : { taskKey })
+})
+
+/** The Runs of `runIds` that exist, by id, oldest first. */
+export const runsNamed = (
+  db: Pick<KitmanDb['Service'] | Transaction, 'select'>,
+  runIds: readonly string[]
+): Effect.Effect<ReadonlyMap<string, HeldRun>, Error> =>
+  runIds.length === 0
+    ? Effect.succeed(new Map())
+    : Effect.gen(function* () {
+        const rows = yield* db
+          .select(yield* namedRunColumns)
+          .from(runs)
+          .leftJoin(tasks, eq(tasks.id, runs.taskId))
+          .leftJoin(teams, eq(teams.id, runs.teamId))
+          .where(inArray(runs.id, [...runIds]))
+          .orderBy(asc(runs.createdAt), asc(runs.id))
+
+        return new Map(rows.map(row => [row.runId, heldRunOf(row)]))
+      })
+
 /** The Runs whose work each of `runnerIds` holds a live lease on at `now`: what a Runner draining for an update waits for. */
 export const runsHeldBy = (
   db: Pick<KitmanDb['Service'] | Transaction, 'select'>,
@@ -718,19 +753,8 @@ export const runsHeldBy = (
   runnerIds.length === 0
     ? Effect.succeed(new Map())
     : Effect.gen(function* () {
-        const reader = yield* TeamReader
-
         const rows = yield* db
-          .select({
-            runnerId: runnerReplicas.runnerId,
-            runId: runs.id,
-            loopId: runs.loopId,
-            taskKey: tasks.taskKey,
-            workspaceId: runs.workspaceId,
-            teamId: runs.teamId,
-            privateTeam: sql<boolean>`coalesce(${teams.visibility} = 'private', false)`,
-            readable: sql<boolean>`${readableRun(reader) ?? sql`true`}`
-          })
+          .select({ runnerId: runnerReplicas.runnerId, ...(yield* namedRunColumns) })
           .from(workUnits)
           .innerJoin(runnerReplicas, eq(runnerReplicas.id, workUnits.leaseRunnerReplicaId))
           .innerJoin(runs, eq(runs.id, workUnits.runId))
@@ -748,20 +772,11 @@ export const runsHeldBy = (
 
         const held = new Map<string, HeldRun[]>()
 
-        for (const row of rows)
-          if (!(held.get(row.runnerId) ?? []).some(run => run.runId === row.runId))
-            held.set(row.runnerId, [
-              ...(held.get(row.runnerId) ?? []),
-              {
-                runId: row.runId,
-                loopId: row.loopId,
-                ...(row.taskKey === null || row.taskKey === '' ? undefined : { taskKey: row.taskKey }),
-                workspaceId: row.workspaceId,
-                teamId: row.teamId,
-                privateTeam: row.privateTeam,
-                readable: row.readable
-              }
-            ])
+        for (const { runnerId, ...row } of rows) {
+          const runsSoFar = held.get(runnerId) ?? []
+
+          if (!runsSoFar.some(run => run.runId === row.runId)) held.set(runnerId, [...runsSoFar, heldRunOf(row)])
+        }
 
         return held
       })

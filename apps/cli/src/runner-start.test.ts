@@ -22,6 +22,7 @@ import {
 import { runCommand } from '@kitman/agent-runtime/command'
 import { type EngineValue, EnvironmentImage, GiB } from '@kitman/agent-runtime/environment/engine'
 import { engineFiles } from '@kitman/agent-runtime/environment/engine-files'
+import { EngineRelease } from '@kitman/agent-runtime/environment/engine-release'
 import { EnvironmentImageRelease } from '@kitman/agent-runtime/environment/environment-image'
 import {
   HerdrCore,
@@ -2537,6 +2538,142 @@ describe('a Runner whose Egress stops', () => {
         expect(forgot).toBe(forgotWhileDown + 1)
         // The Environment every start tries.
         expect(here.removed).toHaveLength(1)
+      })
+    )
+  )
+})
+
+describe('a Runner whose Engine waits for an update', () => {
+  const ServicesUpdate = Schema.Struct({ servicesUpdate: Schema.Struct({ runIds: Schema.Array(Schema.String) }) })
+
+  it.effect('says what it waits for, claims no checks after a day, and does again once no Environment runs', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        const engine = `${home}/.kitman/runner/data/engines/runner-1`
+        const units = `${home}/.config/systemd/user`
+        const heartbeatRoute = 'POST /v1/runners/runner-1/heartbeat'
+        yield* makeDir(units, { recursive: true })
+        yield* makeDir(`${engine}/versions/2.0.0`, { recursive: true })
+        yield* writeText(`${engine}/versions/2.0.0/smolvm`, '')
+        yield* writeText(`${engine}/update-waits-since`, '1969-12-30T00:00:00.000Z')
+        yield* writeText(
+          `${units}/kitman-engine-runner-1.service`,
+          `[Service]\nExecStart=${engine}/versions/1.0.0/smolvm serve --guest-rollout-port 20001\nWorkingDirectory=${engine}\n`
+        )
+        yield* writeText(`${units}/kitman-egress-runner-1.service`, '[Service]\n')
+
+        let refuses = true
+        const settings = withSettings(() => ({ checkSandbox: 'vm' }))
+
+        const kitman: ReturnType<typeof fakeKitman> = fakeKitman((route, nth) => {
+          const { body } = kitman.calls.filter(call => call.route === route)[nth - 1] ?? {}
+
+          // As a Kitman from before the report does.
+          return route === heartbeatRoute && refuses && Schema.is(ServicesUpdate)(body)
+            ? new Response('unexpected servicesUpdate', { status: 400 })
+            : settings(route, nth)
+        })
+
+        yield* storeRunnerCredential
+        const rpc = yield* fakeRunnerRpc(undefined)
+        const here = yield* engineRunningHere()
+
+        const { id } = yield* here.engine.create({
+          runnerId: 'runner-1',
+          work: { kind: 'check', runId: 'run-1', workUnitId: 'unit-1', repoBindingId: undefined },
+          image: environmentImage,
+          cpus: 1,
+          memory: GiB.make(1)
+        })
+
+        yield* here.engine.start(id)
+
+        const claimed: { readonly checks: boolean; readonly carriesOn?: readonly string[] | undefined }[] = []
+
+        const open: (typeof OpenRunnerRpc)['Service'] = () =>
+          Effect.map(rpc.open(), client => ({
+            ...client,
+            claim: ({ withoutChecks, carriesOn }) =>
+              Effect.as(
+                Effect.sync(() => void claimed.push({ checks: withoutChecks !== true, carriesOn })),
+                {}
+              ),
+            workUnitHolds: ids => Effect.succeed(ids.map(workUnitId => ({ workUnitId, state: 'held' as const })))
+          }))
+
+        const runner = yield* Effect.forkChild(
+          start(kitman.fetch, open).pipe(
+            onCore(makeFakeHerdrCore()),
+            Effect.provideService(ServiceManager, fakeServiceManager('linux').manager),
+            Effect.provideService(EngineRelease, {
+              version: '2.0.0',
+              archives: { [process.arch]: { url: '', sha256: '' } }
+            }),
+            Effect.provideService(OpenRunnerEngine, () => Effect.succeed(here.engine)),
+            Effect.provideService(RunnerHostPressureReader, idleHost),
+            Effect.provideService(RunnerEgressProblem, () => Effect.undefined),
+            Effect.provideService(EnvironmentImageRelease, environmentImage),
+            Effect.provideService(
+              RunnerKvmDevice,
+              Effect.succeed({ open: Effect.succeed<KvmAccess>({ kind: 'open' }) })
+            )
+          )
+        )
+
+        /** What it sent in the second of two minutes. */
+        const later = Effect.gen(function* () {
+          let from = 0
+
+          for (let seconds = 0; seconds < 120; seconds += 1) {
+            if (seconds === 60) {
+              claimed.length = 0
+              from = kitman.calls.length
+            }
+
+            yield* settle
+            yield* TestClock.adjust('1 second')
+          }
+
+          return {
+            claims: claimed.slice(),
+            heartbeats: kitman.calls.slice(from).flatMap(({ route, body }) => (route === heartbeatRoute ? [body] : []))
+          }
+        })
+
+        const refused = yield* later
+        refuses = false
+        const waiting = yield* later
+        yield* here.engine.remove(id)
+        yield* later
+        const over = yield* later
+        yield* Fiber.interrupt(runner)
+
+        expect(refused.heartbeats.filter(body => !Schema.is(ServicesUpdate)(body)).length).toBeGreaterThan(0)
+
+        for (const { claims, heartbeats } of [refused, waiting]) {
+          expect(claims.length).toBeGreaterThan(0)
+          // The checks that run on here, left by an earlier process, are what the update waits for.
+          expect(claims.filter(({ checks, carriesOn }) => checks || carriesOn?.join() !== 'unit-1')).toEqual([])
+          expect(heartbeats).toContainEqual(
+            expect.objectContaining({
+              servicesUpdate: {
+                engine: '2.0.0',
+                since: '1969-12-30T00:00:00.000Z',
+                claimsUntil: '1969-12-31T00:00:00.000Z',
+                runIds: ['run-1']
+              }
+            })
+          )
+        }
+
+        expect(waiting.heartbeats.every(Schema.is(ServicesUpdate))).toBe(true)
+        expect(over.claims.length).toBeGreaterThan(0)
+        expect(over.claims.filter(({ checks, carriesOn }) => !checks || carriesOn !== undefined)).toEqual([])
+        expect(over.heartbeats.some(Schema.is(ServicesUpdate))).toBe(false)
+        // Nothing started the new Engine here, so none answered.
+        expect(over.heartbeats.at(-1)).toMatchObject({
+          problems: [{ code: 'update_failed', message: expect.stringContaining('Updating the Engine to 2.0.0 failed') }]
+        })
       })
     )
   )

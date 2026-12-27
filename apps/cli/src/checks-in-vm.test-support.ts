@@ -62,7 +62,10 @@ export const verifyingOn = Effect.fnUntraced(function* (
 
   const verify = (
     work: VerificationWorkUnit,
-    options: Pick<Parameters<typeof verificationExecutor>[0], 'checkHistory' | 'checkTimeout' | 'resolveChecks'> & {
+    options: Pick<
+      Parameters<typeof verificationExecutor>[0],
+      'budget' | 'checkHistory' | 'checkTimeout' | 'resolveChecks'
+    > & {
       readonly in?: 'srt' | 'vm'
     } = {}
   ) => {

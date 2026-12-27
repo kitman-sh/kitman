@@ -9,7 +9,8 @@ import {
   CuratedModelCatalogue,
   defaultWorkspaceModelRoutingPolicy,
   type AgentFeedbackBugs,
-  type KitmanHosting
+  type KitmanHosting,
+  type WorkspaceUpdate
 } from '@kitman/core'
 import { workspaceModelRouting } from '@kitman/application'
 import type { ActorContext } from '../auth/actor-context'
@@ -575,7 +576,8 @@ describe('workspace update', () => {
         disabledModels: ['claude/haiku'],
         customModels: [],
         overrides: {},
-        crossVendorReview: false
+        crossVendorReview: false,
+        acceptedProviders: []
       })
       expect(updated.releaseChannel).toBe('next')
       expect(workspaceModelRouting(undefined)).toEqual(defaultWorkspaceModelRoutingPolicy)
@@ -614,6 +616,90 @@ describe('workspace update', () => {
       ).toMatchObject({ message: expect.stringContaining('Workspace owner or admin role required') })
     })
   )
+})
+
+describe('accepting a provider in the model routing policy', () => {
+  const acceptance: WorkspaceUpdate = { modelRouting: { acceptedProviders: ['opencode/google-ai-plan'] } }
+
+  const workspaceOf = (role: string) => {
+    const stored = { metadata: encodeJsonStringSync({ plan: 'free' }), writes: 0 }
+
+    const organization = () => ({
+      id: 'workspace-1',
+      name: 'Kitman',
+      slug: 'kitman',
+      metadata: stored.metadata,
+      createdAt: toDate(0),
+      members: [{ userId: 'user-1', role }]
+    })
+
+    const lookup = { findById: () => Effect.sync(organization), findBySlug: () => Effect.succeed(null) }
+
+    return {
+      stored,
+      update: (input: WorkspaceUpdate) =>
+        updateWorkspaceForActor(
+          {
+            ...lookup,
+            updateOrganization: ({ settings }) =>
+              Effect.sync(() => {
+                stored.metadata = encodeJsonStringSync({ plan: 'free', ...settings })
+                stored.writes += 1
+
+                return organization()
+              })
+          },
+          actor,
+          'workspace-1',
+          input
+        ),
+      routing: modelRoutingForActor({ ...lookup, fleet: () => Effect.succeed([]) }, actor, 'workspace-1')
+    }
+  }
+
+  it.effect.each(['owner', 'admin'])('an %s accepts it and withdraws it again', role =>
+    Effect.gen(function* () {
+      const { update, routing } = workspaceOf(role)
+
+      expect((yield* routing).providerAcceptance).toEqual([
+        {
+          id: 'opencode/google-ai-plan',
+          label: expect.any(String),
+          terms: expect.stringContaining('human review'),
+          accepted: false
+        }
+      ])
+
+      expect((yield* update(acceptance)).modelRouting?.acceptedProviders).toEqual(['opencode/google-ai-plan'])
+      expect((yield* routing).providerAcceptance).toMatchObject([{ accepted: true }])
+
+      yield* update({ modelRouting: { acceptedProviders: [] } })
+      expect((yield* routing).providerAcceptance).toMatchObject([{ accepted: false }])
+    })
+  )
+
+  it.effect('a member is refused', () =>
+    Effect.gen(function* () {
+      const { stored, update } = workspaceOf('member')
+
+      expect(yield* Effect.flip(update(acceptance))).toBeInstanceOf(ForbiddenError)
+      expect(stored.writes).toBe(0)
+    })
+  )
+
+  it('a stored provider that is no longer on the list leaves the rest of the policy standing', () => {
+    const metadata = {
+      modelRouting: {
+        disabledHarnesses: ['codex'],
+        acceptedProviders: ['opencode/retired-plan', 'opencode/google-ai-plan']
+      }
+    }
+
+    expect(workspaceModelRouting(metadata)).toMatchObject({
+      disabledHarnesses: ['codex'],
+      acceptedProviders: ['opencode/google-ai-plan']
+    })
+  })
 })
 
 describe('agent Kitman Feedback bugs', () => {

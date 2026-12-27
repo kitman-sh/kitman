@@ -38,6 +38,8 @@ export * from './check-environments'
 
 export * from './environment-snapshots'
 
+export * from './environment/engine-pause'
+
 export * from './step-containers'
 
 export * from './workspace-retention'
