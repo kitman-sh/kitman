@@ -27,6 +27,8 @@ Your home directory is hidden, apart from the tools on its path and the agent's 
 - the repository's git host
 - the hosts you allow
 
+Work in a virtual machine also reaches what common projects install from: see [the list](/docs/runner-operations#what-a-virtual-machine-reaches), or run `kitman network-host list --defaults`.
+
 > [!WARNING]
 > An agent can use its own login. If you give the Runner a Claude token from `claude setup-token`, the agent can read it. An `ANTHROPIC_API_KEY` it can use, but not read. On a Mac, Claude Code signs in from your Keychain, and the agent can reach that login.
 
