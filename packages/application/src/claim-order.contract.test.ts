@@ -12,6 +12,7 @@ import {
 } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { mergeTurnResource } from '@kitman/core/resource-claim'
+import { agedUrgency, claimRankOf, compareClaimOrder, passedBoundAt, type ClaimTurn } from '@kitman/core/run-queue'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import {
@@ -52,7 +53,7 @@ import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { TeamReader } from '@kitman/db/team-reader'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { TasksLive } from '@kitman/tasks/infrastructure'
-import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm'
+import { and, eq, getTableName, inArray, isNotNull, sql } from 'drizzle-orm'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
@@ -65,7 +66,15 @@ import { approveUnchangedDeployFiles, UnchangedDeployFiles } from './deploy-appr
 import { deployedLoop } from './deployed-loop.test-support'
 import { insertAgentStepUnit, insertOrchestration } from './program-journal'
 import { claimInOrder, ProgramRunStore, ProgramRunStoreLive, type ClaimedOrchestration } from './program-run.store'
-import { claimQueued, claimServed } from './program-run/shared'
+import {
+  claimHoursPerPriorityLevel,
+  claimLatestOverdue,
+  claimOrderBy,
+  claimOverdueSince,
+  claimPriority,
+  claimQueued,
+  claimServed
+} from './program-run/shared'
 import { recordProjectPlatform } from './project-platform'
 import { runDisplays } from './run-displays'
 import { runHeaderOf } from './run-header'
@@ -495,6 +504,7 @@ const runner = (
       readonly isolates?: boolean
       readonly deploys?: boolean
       readonly deployOnly?: boolean
+      readonly withoutChecks?: boolean
     } = {},
     capacitySlot = slotOf(idempotencyKey)
   ) =>
@@ -504,7 +514,8 @@ const runner = (
 
       const deploying = {
         ...(takes.deploys === true ? { deploys: true, runsCommands: true } : undefined),
-        ...(takes.deployOnly === undefined ? undefined : { deployOnly: takes.deployOnly })
+        ...(takes.deployOnly === undefined ? undefined : { deployOnly: takes.deployOnly }),
+        ...(takes.withoutChecks === undefined ? undefined : { withoutChecks: takes.withoutChecks })
       }
 
       const order = store.claimOrder({
@@ -804,6 +815,18 @@ const deployingTo = (space: Workspace, target: string | undefined, createdAt = h
     return runId
   })
 
+/** A Run whose command other than `deploy` waits for a Runner. */
+const commanding = (space: Workspace, createdAt: Date) =>
+  Effect.gen(function* () {
+    const runId = yield* openRun(space, createdAt)
+    yield* orchestrate(space, runId)
+    yield* program(space, (store, lease) =>
+      store.startVerification(lease, { step: 'seed', deferredName: 'command/seed', command: { run: 'seed' } })
+    )
+
+    return runId
+  })
+
 /** Names the Runners of the Workspace's Deploy Targets, whose deploy files a person has approved. */
 const namesRunners = (space: Workspace, byTarget: Readonly<Record<string, readonly string[]>>) =>
   Effect.gen(function* () {
@@ -853,6 +876,95 @@ const throughputOf = (runId: string) =>
       .from(workUnits)
       .innerJoin(runs, eq(runs.id, workUnits.runId))
       .where(and(eq(workUnits.runId, runId), eq(workUnits.kind, 'verification')))
+  })
+
+/**
+ * Has the Workspace's Runner lose the lease of every agent Step that waits, in a transaction that rolls back: committed,
+ * another test file's sweep would take them. Locks in the order a claim does.
+ */
+const expireStepLeases = (space: Workspace) =>
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+    const runnerReplicaId = `${space.id}-replica`
+
+    yield* db
+      .select({ id: runnerReplicas.id })
+      .from(runnerReplicas)
+      .where(eq(runnerReplicas.id, runnerReplicaId))
+      .for('no key update')
+
+    const waiting = yield* db
+      .select({ id: stepAttempts.id })
+      .from(stepAttempts)
+      .where(and(eq(stepAttempts.workspaceId, space.id), eq(stepAttempts.status, 'waiting')))
+      .orderBy(stepAttempts.id)
+      .for('update')
+
+    const expired = yield* db
+      .update(workUnits)
+      .set({
+        leaseOwnerId: `${space.id}-runner`,
+        leaseRunnerReplicaId: runnerReplicaId,
+        leaseId: sql`'lease-' || ${workUnits.id}`,
+        fencingToken: '1',
+        capacitySlot: 'lost-slot',
+        claimIdempotencyKey: sql`'claim-' || ${workUnits.id}`,
+        leaseAttempt: 1,
+        claimRank: 0,
+        lastHeartbeatAt: hoursAgo(0.5),
+        leaseExpiresAt: hoursAgo(0.25)
+      })
+      .where(
+        inArray(
+          workUnits.id,
+          waiting.map(({ id }) => id)
+        )
+      )
+      .returning({ id: workUnits.id })
+
+    return expired.length
+  })
+
+/** The rows of `work_units` that `effect` reads after `setUp`, in a transaction rolled back after both. */
+const workUnitRowsRead = <A, E, R, E2, R2>(setUp: Effect.Effect<unknown, E2, R2>, effect: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+    const rolledBack = Symbol('rolled back')
+
+    // Planned with statistics of what the test inserted, as a claim in production is.
+    yield* db.execute(sql`ANALYZE ${workUnits}, ${stepAttempts}, ${runs}`)
+
+    const soFar = Effect.map(
+      db
+        .select({
+          rows: sql<number>`coalesce(sum(seq_tup_read + coalesce(idx_tup_fetch, 0)), 0)`.mapWith(Number)
+        })
+        .from(sql`pg_stat_xact_user_tables`)
+        .where(sql`relname = ${getTableName(workUnits)}`),
+      ([row]) => row?.rows ?? 0
+    )
+
+    let read = 0
+
+    yield* db
+      .transaction(() =>
+        Effect.gen(function* () {
+          yield* setUp
+          const before = yield* soFar
+          yield* effect
+          read = (yield* soFar) - before
+
+          return yield* Effect.fail(rolledBack)
+        })
+      )
+      .pipe(
+        Effect.catchIf(
+          error => error === rolledBack,
+          () => Effect.void
+        )
+      )
+
+    return read
   })
 
 /** Has the Workspace's Runner report kitman `version`. */
@@ -1460,6 +1572,32 @@ contract('Claiming the oldest Run first', () => {
       // The same work, once the Runner has no role.
       yield* inRole(null)
       expect((yield* offered).every(unit => unit !== undefined)).toBe(true)
+    })
+  )
+
+  it.live('offers a claim without checks only what needs no Environment, and a lease on checks it already holds', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const resourceClass = 'compute'
+      const held = yield* run(verifying(space, hoursAgo(6), { resourceClass }))
+      const { claim } = runner(space)
+      const takes = { pool: 'compute', deploys: true } as const
+      const retried = createId()
+
+      expect((yield* run(claim(retried, false, takes)))?.runId).toBe(held)
+      expect((yield* run(claim(retried, false, { ...takes, withoutChecks: true })))?.runId).toBe(held)
+
+      const checks = yield* run(verifying(space, hoursAgo(5), { resourceClass }))
+      const measured = yield* run(verifying(space, hoursAgo(4), { resourceClass, measure: true }))
+      const commanded = yield* run(commanding(space, hoursAgo(3)))
+      const deployed = yield* run(deployingTo(space, undefined, hoursAgo(2)))
+      const withoutChecks = () => run(claim(createId(), false, { ...takes, withoutChecks: true }))
+
+      expect((yield* withoutChecks())?.runId).toBe(deployed)
+      expect(yield* withoutChecks()).toBeUndefined()
+
+      for (const waited of [checks, measured, commanded])
+        expect((yield* run(claim(createId(), false, takes)))?.runId).toBe(waited)
     })
   )
 
@@ -2758,6 +2896,200 @@ contract('Claiming the oldest Run first', () => {
         expect((yield* run(privateClaim()))?.runId).toBe(privateTeamRun)
         expect((yield* run(privateClaim()))?.runId).toBe(privateUrgent)
       })
+  )
+
+  it.live(
+    "orders a claim as compareClaimOrder does, each Work Unit bound by the queue its Run's every reader sees",
+    () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const task = yield* run(taskBoard(space))
+        const privateTeam = yield* run(otherTeam(space))
+        const privateMission = `${space.id}-private-mission`
+
+        const ofTheMission = {
+          contextJson: sql`jsonb_build_object('mission', jsonb_build_object('id', ${privateMission}::text))`
+        }
+
+        // A `resolveRevisions` Step counts in its own bound alone, and one that settled in none.
+        const [settled, ...pins] = [
+          yield* run(verifying(space, hoursAgo(5), { resolve: true })),
+          yield* run(verifying(space, hoursAgo(5), { resolve: true })),
+          yield* run(verifying(space, hoursAgo(5), { resolve: true }))
+        ]
+
+        const now = toDate(wallClockMillis())
+        const queuedAt = (step: number) => toDate(now.getTime() - (330 - step * 50) * 60_000)
+
+        yield* run(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+            const unitOf = (runId: string | undefined) => eq(workUnits.runId, runId ?? '')
+
+            yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, privateTeam))
+            yield* db.insert(missions).values({
+              id: privateMission,
+              workspaceId: space.id,
+              name: privateMission,
+              status: 'active',
+              visibility: 'private'
+            })
+            yield* db
+              .update(workUnits)
+              .set({ status: 'completed', settledAt: hoursAgo(1) })
+              .where(and(unitOf(settled), eq(workUnits.kind, 'verification')))
+
+            for (const [index, pin] of pins.entries())
+              yield* db
+                .update(workUnits)
+                .set({ createdAt: queuedAt(1 + index * 1.8) })
+                .where(unitOf(pin))
+
+            // Two Runs of each kind are queued at once: any reader's, the private Team's, and those two in a private Mission.
+            for (let index = 0; index < 48; index++) {
+              const teamId = index % 4 === 1 || index % 4 === 3 ? privateTeam : space.teamId
+              const ofMission = index % 4 >= 2
+
+              const runId = yield* openRun(space, toDate(now.getTime() - (index + 1) * 60_000), {
+                teamId,
+                ...(index % 3 === 0 && !ofMission ? { taskId: yield* task(1 + (index % 4)) } : undefined),
+                ...(index % 5 === 0 ? { input: { changeRequestId: `change-request-${index}` } } : undefined)
+              })
+
+              yield* db
+                .update(runs)
+                .set({ pausedAt: index % 11 === 4 ? now : null, ...(ofMission ? ofTheMission : undefined) })
+                .where(eq(runs.id, runId))
+              yield* orchestrate(space, runId, teamId, queuedAt(Math.floor(index / 8)))
+
+              // A Run counts what it was served itself, though its Mission's Runs are nobody else's to count.
+              if (ofMission && index % 8 < 4) yield* served(space, 1 + (index % 5), 2, { teamId, runId })
+
+              if (index % 13 === 6 || index % 13 === 9)
+                yield* db
+                  .update(workUnits)
+                  .set({ overdueSince: toDate(now.getTime() - index * 60_000) })
+                  .where(and(unitOf(runId), eq(workUnits.status, 'active')))
+
+              // Two that a Runner holds are not in the queue, though one went past its bound while it was.
+              if (index === 24 || index === 44)
+                yield* db
+                  .update(workUnits)
+                  .set({
+                    leaseExpiresAt: toDate(now.getTime() + 60_000),
+                    overdueSince: index === 44 ? toDate(now.getTime() - 60_000) : null
+                  })
+                  .where(and(unitOf(runId), eq(workUnits.status, 'active')))
+            }
+
+            yield* served(space, 26, 1)
+            yield* served(space, 9, 1, { teamId: privateTeam })
+            // Settled before the window, or by a Runner whose clock is ahead.
+            yield* served(space, 40, 7)
+            yield* served(space, 40, -1)
+          })
+        )
+
+        for (const turn of ['overdue', 'in_progress'] satisfies ClaimTurn[]) {
+          const claimed = yield* run(
+            Effect.flatMap(KitmanDb, db =>
+              db
+                .select({
+                  id: workUnits.id,
+                  claimRank: workUnits.claimRank,
+                  priority: claimPriority,
+                  hoursPerPriorityLevel: claimHoursPerPriorityLevel,
+                  queued: claimQueued(now),
+                  served: claimServed(now),
+                  latestOverdue: claimLatestOverdue(now),
+                  recorded: workUnits.overdueSince,
+                  overdueSince: claimOverdueSince(now, { workspaceId: space.id }),
+                  rootRunCreatedAt: workUnits.rootRunCreatedAt,
+                  createdAt: workUnits.createdAt
+                })
+                .from(workUnits)
+                .innerJoin(runs, eq(runs.id, workUnits.runId))
+                .where(and(eq(workUnits.workspaceId, space.id), eq(workUnits.status, 'active')))
+                .orderBy(...claimOrderBy(now, turn, claimOverdueSince(now, { workspaceId: space.id })))
+            )
+          )
+
+          const expected = claimed.map(work => ({
+            ...work,
+            rank: claimRankOf(work.claimRank, false),
+            urgency: agedUrgency(work, now),
+            overdueRecorded: work.recorded !== null,
+            overdueSince: passedBoundAt({ ...work, overdueSince: work.recorded, throughput: work }, now)
+          }))
+
+          expect(claimed.map(work => work.overdueSince ?? undefined)).toEqual(expected.map(work => work.overdueSince))
+          expect(claimed.map(work => work.id)).toEqual(
+            expected.toSorted((a, b) => compareClaimOrder(a, b, turn)).map(work => work.id)
+          )
+          expect(expected.filter(work => work.overdueSince === undefined).length).toBeGreaterThan(5)
+          expect(new Set(expected.map(work => work.overdueSince?.getTime())).size).toBeGreaterThan(5)
+        }
+      })
+  )
+
+  it.live("takes overdue work first in a Workspace its owner attached the Runner to, by that Workspace's queue", () =>
+    Effect.gen(function* () {
+      const home = yield* run(workspace)
+      const away = yield* run(workspace)
+
+      const older = yield* run(verifying(away, hoursAgo(8)))
+      const overdue = yield* run(verifying(away, hoursAgo(4)))
+      const unitOf = (runId: string) => and(eq(workUnits.runId, runId), eq(workUnits.kind, 'verification'))
+
+      // 36 served and 1 queued before the other: a 20 min bound, which only the younger Run's check has waited past.
+      yield* run(served(away, 36, 1))
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .update(workUnits)
+            .set({ createdAt: hoursAgo(0.5) })
+            .where(unitOf(overdue))
+        )
+      )
+      yield* run(sharePersonalRunner(home, away))
+
+      const [unit] = yield* run(Effect.flatMap(KitmanDb, db => db.select().from(workUnits).where(unitOf(overdue))))
+
+      expect(yield* run(queuedOf(older))).toMatchObject([{ position: 2 }])
+      expect(yield* run(personalRunner(home).claim)).toBe(unit?.id)
+    })
+  )
+
+  it.live('reads its queue a few times a claim, however many leases ran out or Work Units were served', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+
+      const claimExpired = Effect.gen(function* () {
+        const work = yield* runner(space).claim()
+        const attempt = yield* attemptRow(work?.id ?? '')
+
+        expect(attempt?.retryOfAttemptId).toEqual(expect.any(String))
+      })
+
+      const rowsRead = (expired: number) =>
+        workUnitRowsRead(
+          Effect.tap(expireStepLeases(space), count => Effect.sync(() => expect(count).toBe(expired))),
+          claimExpired
+        )
+
+      const grow = Effect.gen(function* () {
+        for (let index = 0; index < 50; index++) yield* stepping(space, hoursAgo(1))
+        yield* served(space, 950, 1)
+      })
+
+      yield* run(grow)
+      const before = yield* run(rowsRead(50))
+      yield* run(grow)
+      const after = yield* run(rowsRead(100))
+
+      // Of the 1000 more. Counting the queue again for each Work Unit that waits would read each of them 300 times.
+      expect((after - before) / 1000).toBeLessThan(25)
+    })
   )
 
   it.live("says when aging gives a Run with no priority a slot ahead of a more urgent Task's Run", () =>

@@ -7531,13 +7531,18 @@ contract('ProgramRunStore journal against Postgres', () => {
       const announced = yield* run(
         withDb(db =>
           db
-            .select({ keys: liveEvents.invalidationKeys })
+            .select({ keys: liveEvents.invalidationKeys, data: liveEvents.dataJson })
             .from(liveEvents)
             .where(and(eq(liveEvents.taskId, taskId), eq(liveEvents.type, 'dev.kitman.task.thread_entry.created.v1')))
         )
       )
 
-      expect(announced).toEqual([{ keys: [`task:${taskId}`, `task:${taskId}:timeline`] }])
+      expect(announced).toEqual([
+        {
+          keys: [`task:${taskId}`, `task:${taskId}:timeline`],
+          data: expect.objectContaining({ kind: 'task_detail', operation: 'created', detailId: entries[0]?.id })
+        }
+      ])
     })
   )
 

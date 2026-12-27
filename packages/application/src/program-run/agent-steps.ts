@@ -101,6 +101,7 @@ import {
   requireGranted,
   anyRow,
   claimOrderBy,
+  claimOverdueSince,
   reachedWorkUnit,
   heldByClaim,
   inPool,
@@ -745,7 +746,7 @@ export const agentStepsStore = ({
 
             const candidates = yield* leased()
               .where(offeredWhere(tx))
-              .orderBy(...claimOrderBy(now, turn))
+              .orderBy(...claimOrderBy(now, turn, claimOverdueSince(now, input)))
               .limit(20)
 
             for (const candidateRow of candidates) {

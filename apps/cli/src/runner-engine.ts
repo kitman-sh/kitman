@@ -20,11 +20,28 @@ import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
-import * as Path from 'effect/Path'
+import type * as Path from 'effect/Path'
 import type { ReportedSize } from '@kitman/core'
-import { createServer } from 'node:net'
 import { CliError } from './errors'
 import { runnerServiceFile, runnerServiceState, ServiceManager } from './init'
+import {
+  egressControlOf,
+  egressInstalled,
+  egressStatus,
+  ensureEgress,
+  installEgress,
+  removeEgress
+} from './runner-egress'
+import {
+  commandWord,
+  freePort,
+  literal,
+  loadedUnit,
+  portIsFree,
+  requireUserManager,
+  systemctl,
+  writeUnit
+} from './user-unit'
 
 export type EngineAction = 'install' | 'status' | 'remove'
 
@@ -32,24 +49,6 @@ const engineServiceName = (runnerId: string) => `kitman-engine-${runnerId}`
 
 /** Linux keeps a Unix socket's path, with its closing NUL, in 108 bytes. */
 const socketPathMaxBytes = 107
-
-/** smolvm's own default, 10081, would let one Engine run per machine. These are below the ports Linux hands out itself. */
-const loopbackPorts = { first: 20_000, count: 10_000 }
-
-const systemctl = (...args: readonly string[]) =>
-  Effect.gen(function* () {
-    return yield* (yield* ServiceManager).run('systemctl', ['--user', ...args])
-  })
-
-/** `text` with systemd's specifiers taken literally. */
-const literal = (text: string) => text.replaceAll('%', '%%')
-
-/** One word of an `ExecStart=`, as systemd reads it back unchanged. */
-const commandWord = (word: string) => {
-  const escaped = literal(word).replaceAll('$', () => '$$')
-
-  return /[\s"'\\;]/u.test(escaped) ? `"${escaped.replace(/["\\]/gu, String.raw`\$&`)}"` : escaped
-}
 
 /** The systemd unit of a Runner's Engine. */
 export const engineUnit = (spec: {
@@ -72,6 +71,7 @@ export const engineUnit = (spec: {
       'start',
       '--listen',
       `unix://${spec.files.socket}`,
+      // Its own default, 10081, would let one Engine run per machine.
       '--guest-rollout-port',
       String(spec.port),
       '--local-image-dir',
@@ -132,18 +132,25 @@ const present = (engine: Engine) =>
     return engine.definition !== undefined || (yield* (yield* FileSystem.FileSystem).exists(engine.files.directory))
   })
 
+/** Whether `runnerId` can name a unit and a directory. */
+const isServiceId = (runnerId: string) => /^[\w-]+$/u.test(runnerId)
+
 /** Runner `runnerId`'s Engine on this machine, or part of one; undefined when it has none. */
 const installedEngine = (runnerId: string) =>
   Effect.gen(function* () {
-    if (!/^[\w-]+$/u.test(runnerId)) return undefined
+    if (!isServiceId(runnerId)) return undefined
     const engine = yield* engineOf(runnerId)
 
     return (yield* present(engine)) ? engine : undefined
   })
 
-/** Whether Runner `runnerId` has an Engine on this machine, or part of one. */
+/** Whether Runner `runnerId` has an Engine on this machine, or part of one or of its Egress. */
 export const engineInstalled = (runnerId: string) =>
-  Effect.map(installedEngine(runnerId), engine => engine !== undefined)
+  Effect.gen(function* () {
+    if (!isServiceId(runnerId)) return false
+
+    return (yield* present(yield* engineOf(runnerId))) || (yield* egressInstalled(runnerId))
+  })
 
 /** What to do when Runner `runnerId`'s own Engine starts no VM. */
 export const runnerEngineFix = (runnerId: string) =>
@@ -172,7 +179,10 @@ export const OpenRunnerEngine = Context.Reference<
 
       return engine === undefined
         ? undefined
-        : yield* Effect.provide(Effect.service(EngineService), engineLayer(engine.files.socket))
+        : yield* Effect.provide(
+            Effect.service(EngineService),
+            engineLayer(engine.files.socket, yield* egressControlOf(runnerId))
+          )
     })
 })
 
@@ -190,6 +200,11 @@ export const openMeasuredEngine = (runnerId: string, report: (size: ReportedSize
     const { definition, dataDir } = yield* engineOf(runnerId)
 
     if (definition === undefined) return engine
+
+    // Without one the Runner reports `egress_down`, whose fix installs it.
+    yield* ensureEgress(runnerId).pipe(
+      Effect.catch(error => Effect.logWarning('runner_egress_not_installed', { error: String(error) }))
+    )
 
     const measured = yield* Layer.build(
       measuredEngine({ runnerId, file: `${runnerDataLayout(dataDir).sizes}/${runnerId}.json` }).pipe(
@@ -213,62 +228,6 @@ export const openMeasuredEngine = (runnerId: string, report: (size: ReportedSize
     Effect.catch(error => Effect.as(Effect.logWarning('runner_engine_not_opened', { error: String(error) }), undefined))
   )
 
-const requireUserManager = systemctl('show', '--property=Version').pipe(
-  Effect.mapError(
-    error =>
-      new CliError({
-        message: `This machine has no systemd user manager Kitman can reach, and the Engine runs as one of its services: ${error.message}`
-      })
-  )
-)
-
-/** What systemd has loaded of `unit`. */
-const loadedEngine = (unit: string) =>
-  Effect.map(systemctl('show', unit, '--property=ActiveState,NeedDaemonReload,UnitFileState'), shown => ({
-    active: /^ActiveState=active$/mu.test(shown),
-    current: !/^NeedDaemonReload=yes$/mu.test(shown),
-    enabled: /^UnitFileState=enabled$/mu.test(shown)
-  }))
-
-const portIsFree = (port: number) =>
-  Effect.callback<boolean>(resume => {
-    const server = createServer()
-
-    server.once('error', () => resume(Effect.succeed(false)))
-    server.listen(port, '127.0.0.1', () => server.close(() => resume(Effect.succeed(true))))
-  })
-
-/** The first free loopback port, from one that differs between Runners, so two stopped Engines rarely share one. */
-export const freePort = (runnerId: string) =>
-  Effect.gen(function* () {
-    const offset = Array.from(runnerId).reduce(
-      (hash, char) => (hash * 31 + (char.codePointAt(0) ?? 0)) % loopbackPorts.count,
-      0
-    )
-
-    for (let tried = 0; tried < loopbackPorts.count; tried += 1) {
-      const port = loopbackPorts.first + ((offset + tried) % loopbackPorts.count)
-
-      if (yield* portIsFree(port)) return port
-    }
-
-    return yield* new CliError({ message: 'No loopback port is free for the Engine' })
-  })
-
-/** Replaces the unit file whole, so systemd never reads half of one. */
-const writeUnit = (engine: Engine, definition: string) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-    const path = yield* Path.Path
-    const temporary = path.join(path.dirname(engine.unitFile), `.${engine.unit}.${process.pid}.tmp`)
-
-    yield* fs.makeDirectory(path.dirname(engine.unitFile), { recursive: true })
-    yield* fs.writeFileString(temporary, definition).pipe(
-      Effect.andThen(fs.rename(temporary, engine.unitFile)),
-      Effect.tapError(() => Effect.ignore(fs.remove(temporary, { force: true })))
-    )
-  })
-
 const install = (engine: Engine) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
@@ -280,7 +239,7 @@ const install = (engine: Engine) =>
         message: `The Engine's socket ${files.socket} would have a path longer than the ${socketPathMaxBytes} bytes Linux allows. Set KITMAN_HOME to a shorter directory.`
       })
 
-    const loaded = yield* loadedEngine(unit)
+    const loaded = yield* loadedUnit(unit)
     const { port: ownPort } = unitSays(engine.definition)
 
     const port =
@@ -306,7 +265,7 @@ const install = (engine: Engine) =>
       // smolvm does not start without it.
       yield* fs.makeDirectory(files.images, { recursive: true })
 
-      if (!written) yield* writeUnit(engine, definition)
+      if (!written) yield* writeUnit(engine.unitFile, definition)
       yield* systemctl('daemon-reload')
     }
 
@@ -360,7 +319,10 @@ const remove = (engine: Engine) =>
     }
 
     yield* fs.remove(engine.files.directory, { recursive: true, force: true })
-    yield* Console.log(`Runner ${engine.runnerId}: removed its Engine, with every version and Environment of it`)
+    yield* removeEgress(engine.runnerId)
+    yield* Console.log(
+      `Runner ${engine.runnerId}: removed its Engine, with every version and Environment of it, and its Egress`
+    )
   })
 
 /** `kitman runner engine install | status | remove` for Runner `runnerId`, which runs on this machine. */
@@ -372,12 +334,15 @@ export const runnerEngineCommand = (action: EngineAction, runnerId: string) =>
     yield* requireUserManager
     const engine = yield* engineOf(runnerId)
 
-    if (action === 'install') return yield* install(engine)
+    if (action === 'install') return yield* Effect.andThen(install(engine), installEgress(runnerId))
 
-    if (!(yield* present(engine)))
+    if (!(yield* engineInstalled(runnerId)))
       return yield* Console.log(
         `No Engine is installed for Runner ${runnerId}. \`kitman runner engine install --runner ${runnerId}\` installs it.`
       )
 
-    return yield* action === 'status' ? status(engine) : remove(engine)
+    if (action === 'remove') return yield* remove(engine)
+    yield* status(engine)
+
+    return yield* Console.log(yield* egressStatus(runnerId))
   })

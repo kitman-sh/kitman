@@ -3,7 +3,7 @@ import { currentDate } from '@kitman/core/time'
 import type { HarnessProviders, ProjectPlatform, WorkUnitClaimInput } from '@kitman/core'
 import type { ResourcePool } from '@kitman/core/resource-class'
 import { kitVersions, runs, runVerifications, stepAttempts, workUnits, type WorkUnitKind } from '@kitman/db'
-import { and, asc, eq, getTableName, inArray, isNotNull, isNull, like, lte, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNotNull, isNull, like, lte, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError } from '../errors'
 import { judgementPrefix } from '../oversight'
@@ -30,11 +30,12 @@ import {
   claimUrgency,
   ClaimTurnPassed,
   heldByClaim,
-  queuedForSlot,
+  passedBounds,
   replicaClaimTurn,
   replicaHasRoom,
   replicaLooksFull,
   runRequester,
+  type ClaimScope,
   type ProgramLease,
   type StoreContext,
   type TeamReach
@@ -161,8 +162,8 @@ export interface ClaimOrderStore {
    * comes first, whatever the kind, and a completed Run's Judgement after all that moves a Run forward. A lease the
    * claim already holds, from a retry, is the only kind: claiming anything else would take a second Work Unit for the
    * slot, and it comes back whatever pool it is in. With `heldOnly` there is no other. With `resolveOnly` the only work
-   * is a `resolveRevisions` Step, and with `deployOnly` a deploy to a target that names the Runner. Claim by it with
-   * `claimInOrder`.
+   * is a `resolveRevisions` Step, and with `deployOnly` a deploy to a target that names the Runner. With
+   * `withoutChecks` no verify Step, measure or command but `deploy` is among it. Claim by it with `claimInOrder`.
    */
   readonly claimOrder: (
     input: Claimant &
@@ -172,6 +173,7 @@ export interface ClaimOrderStore {
         readonly heldOnly?: boolean | undefined
         readonly resolveOnly?: boolean | undefined
         readonly deployOnly?: boolean | undefined
+        readonly withoutChecks?: boolean | undefined
         readonly capacitySlot?: string | undefined
       }
   ) => Effect.Effect<ClaimOrder, Error>
@@ -183,7 +185,7 @@ export interface ClaimOrderStore {
   /** Whether the replica's live leases fill every slot of `pool` it reported, so that pool is offered no new work. */
   readonly replicaFull: (runnerReplicaId: string, pool: ResourcePool) => Effect.Effect<boolean, Error>
   /**
-   * Records when queued work went past its overdue bound, as `claimOverdueSince` reads it now, so its place among
+   * Records when queued work went past its overdue bound, as `passedBounds` reads it now, so its place among
    * overdue work holds however its bound moves after. How many Work Units it recorded.
    */
   readonly recordOverdueWork: (now?: Date) => Effect.Effect<number, Error>
@@ -200,14 +202,16 @@ export interface ClaimOrderStore {
 
 const yieldedReason = 'It gave its Runner slot to a Run still working'
 
-const units = (q: Pick<Transaction, 'select'>, now: Date) =>
+const overdueSinceName = 'claim_overdue_since'
+
+const units = (q: Pick<Transaction, 'select'>, scope: ClaimScope, now: Date) =>
   q
     .select({
       kind: workUnits.kind,
       claimRank: workUnits.claimRank,
       ships: claimShips,
       urgency: claimUrgency(now),
-      overdueSince: claimOverdueSince(now),
+      overdueSince: claimOverdueSince(now, scope).as(overdueSinceName),
       overdueRecorded: claimOverdueRecorded,
       priority: claimPriority,
       rootRunCreatedAt: workUnits.rootRunCreatedAt,
@@ -216,30 +220,45 @@ const units = (q: Pick<Transaction, 'select'>, now: Date) =>
     })
     .from(workUnits)
 
-const oldest = (q: Pick<Transaction, 'select'>, now: Date, turn: ClaimTurn, where: SQL | undefined) =>
-  units(q, now)
+/** The order of `units`, by the `overdueSince` they select. */
+const unitsOrderBy = (now: Date, turn: ClaimTurn) => claimOrderBy(now, turn, sql.raw(overdueSinceName))
+
+const oldest = (
+  q: Pick<Transaction, 'select'>,
+  scope: ClaimScope,
+  now: Date,
+  turn: ClaimTurn,
+  where: SQL | undefined
+) =>
+  units(q, scope, now)
     .where(where)
-    .orderBy(...claimOrderBy(now, turn))
+    .orderBy(...unitsOrderBy(now, turn))
     .limit(1)
 
-const oldestStep = (q: Pick<Transaction, 'select'>, now: Date, turn: ClaimTurn, where: SQL | undefined) =>
-  units(q, now)
+const oldestStep = (
+  q: Pick<Transaction, 'select'>,
+  scope: ClaimScope,
+  now: Date,
+  turn: ClaimTurn,
+  where: SQL | undefined
+) =>
+  units(q, scope, now)
     .innerJoin(stepAttempts, eq(stepAttempts.id, workUnits.id))
     .where(where)
-    .orderBy(...claimOrderBy(now, turn))
+    .orderBy(...unitsOrderBy(now, turn))
     .limit(1)
 
 /** The first Work Unit of each kind that moves a Run forward and that a slot of `pool` on this Runner can claim. */
 const liveHeads = (
   q: Pick<Transaction, 'select'>,
-  input: Claimant & { readonly pool: ResourcePool },
+  input: Claimant & { readonly pool: ResourcePool; readonly withoutChecks?: boolean | undefined },
   now: Date,
   turn: ClaimTurn
 ) =>
   Effect.all([
-    input.pool === 'io' ? oldest(q, now, turn, offeredOrchestration(q, input, now)) : Effect.succeed([]),
-    oldestStep(q, now, turn, offeredStep(q, input, now)),
-    oldest(q, now, turn, offeredVerification(q, input, now))
+    input.pool === 'io' ? oldest(q, input, now, turn, offeredOrchestration(q, input, now)) : Effect.succeed([]),
+    oldestStep(q, input, now, turn, offeredStep(q, input, now)),
+    oldest(q, input, now, turn, offeredVerification(q, input, now))
   ])
 
 export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore => ({
@@ -256,11 +275,15 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
       const turn = yield* replicaClaimTurn(db, input.runnerReplicaId, input.pool)
 
       if (asksBesideSlots(input))
-        return { kinds: (yield* oldest(db, now, turn, offeredVerification(db, input, now))).map(head => head.kind) }
+        return {
+          kinds: (yield* oldest(db, input, now, turn, offeredVerification(db, input, now))).map(head => head.kind)
+        }
 
       const [[orchestration, step, verification], judgement] = yield* Effect.all([
         liveHeads(db, input, now, turn),
-        input.pool === 'io' ? oldestStep(db, now, turn, offeredFinishedJudgement(db, input, now)) : Effect.succeed([])
+        input.pool === 'io'
+          ? oldestStep(db, input, now, turn, offeredFinishedJudgement(db, input, now))
+          : Effect.succeed([])
       ])
 
       const heads = [...orchestration, ...step, ...verification]
@@ -317,7 +340,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
                   or(...lacked.map(capability => needsCapability[capability]))
                 )
               )
-              .orderBy(...claimOrderBy(now, 'overdue'))
+              .orderBy(...claimOrderBy(now, 'overdue', claimOverdueSince(now, claimant)))
               .limit(20)
 
       const steps =
@@ -345,7 +368,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
                   )
                 )
               )
-              .orderBy(...claimOrderBy(now, 'overdue'))
+              .orderBy(...claimOrderBy(now, 'overdue', claimOverdueSince(now, claimant)))
               .limit(20)
 
       const waiting = [
@@ -385,17 +408,10 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
       const recordBatch = Effect.gen(function* () {
         // Read without a lock: claims skip locked rows, and would pass over the overdue work at the head of the queue.
         const due = yield* db
-          .select({ id: workUnits.id, at: sql<string>`(${claimOverdueSince(now)})::text` })
-          .from(workUnits)
-          .innerJoin(runs, eq(runs.id, workUnits.runId))
-          .where(
-            and(
-              isNull(workUnits.overdueSince),
-              queuedForSlot(getTableName(workUnits), getTableName(runs), now),
-              isNotNull(claimOverdueSince(now))
-            )
-          )
-          .orderBy(asc(claimOverdueSince(now)), asc(workUnits.id))
+          .select({ id: sql<string>`passed.id`, at: sql<string>`passed.at::text` })
+          .from(sql`${passedBounds(now)} AS passed`)
+          .where(sql`passed.queued`)
+          .orderBy(sql`passed.at`, sql`passed.id`)
           .limit(overdueRecordBatch)
 
         if (due.length === 0) return { due: 0, recorded: 0 }

@@ -15,7 +15,7 @@ ADR-0052 already streams live events from the durable outbox and resumes from it
 - **Every live event carries the keys it invalidates**, such as `task:<id>`, `team:<id>:tasks` or `inbox:<userId>`. The server computes them next to the event.
 - **Reads are atoms tagged with keys.** One module connects the live channel to Effect's `Reactivity`: an event invalidates its keys, and the atoms that read them fetch again. Lists are never patched in place.
 - **Writes are atom functions that invalidate their keys when they succeed.** An optimistic edit shows its pending value until the write settles. Then the fetched server value replaces it, or a failure drops it and shows the typed error.
-- **A reconnect resumes from the outbox cursor.** When the cursor can no longer be resumed, the client invalidates every key of that scope.
+- **A reconnect resumes from the outbox cursor.** When the cursor can no longer be resumed, the client invalidates every key of that scope. It does the same when it passes over an event that it can't read, so one such event never ends the subscription.
 - **Screens write no sync code.** They read atoms and call atom functions.
 - `effect` and `@effect/atom-vue` are pinned to matching versions, as Effect RPC already is (ADR-0052).
 - Task management and Inbox screens use this from the start. Other pages move to it when they are next changed, and the unused TanStack DB dependency is removed.

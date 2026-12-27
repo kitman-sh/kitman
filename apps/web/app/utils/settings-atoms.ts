@@ -11,6 +11,7 @@ import type {
 } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
+import { innerFamily } from './inner-family'
 import { kitmanRuntime, withApi } from './kitman-atoms'
 import { releasesKey } from './releases'
 import { repositoryConfigLink } from './repository-config'
@@ -32,7 +33,7 @@ type RepositoryScope = { readonly workspaceId: string; readonly repoBindingId: s
 
 /** The Secrets listed for a Team, or for the Workspace when `teamId` is empty. */
 export const secretsAtom = Atom.family((workspaceId: string) =>
-  Atom.family((teamId: string) =>
+  innerFamily((teamId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.listSecrets(workspaceId, scopeOptions(teamId))))
       .pipe(Atom.withReactivity([secretsKey(workspaceId, teamId)]))
@@ -46,7 +47,7 @@ type SecretChange =
 
 /** Sets or deletes a Secret at one scope; each scope has its own, so one scope's write never cancels another's. */
 export const secretChangeAtom = Atom.family((workspaceId: string) =>
-  Atom.family((teamId: string) =>
+  innerFamily((teamId: string) =>
     kitmanRuntime.fn((change: SecretChange) =>
       withApi<unknown, KitmanClientError>(api =>
         change.kind === 'set'
@@ -91,7 +92,7 @@ export const claimHoldAtom = Atom.family((workspaceId: string) =>
 
 /** Each Kit of a Team, or of the Workspace when `teamId` is empty, with its detail. */
 export const kitsAtom = Atom.family((workspaceId: string) =>
-  Atom.family((teamId: string) =>
+  innerFamily((teamId: string) =>
     kitmanRuntime
       .atom(
         withApi(api =>
@@ -133,7 +134,7 @@ export const deployBindingChangeAtom = kitmanRuntime.fn(
 
 /** Whether a repository resolves checks, which says whether to offer the Task that makes it ready for agents. */
 export const repositoryReadinessAtom = Atom.family((workspaceId: string) =>
-  Atom.family((repoBindingId: string) =>
+  innerFamily((repoBindingId: string) =>
     kitmanRuntime.atom(withApi(api => api.getRepositoryReadiness(workspaceId, repoBindingId)))
   )
 )
@@ -214,7 +215,7 @@ const repoTokensKey = (workspaceId: string) => `workspace:${workspaceId}:repo-to
  * undefined for one that could not be read.
  */
 export const repoTokensAtom = Atom.family((workspaceId: string) =>
-  Atom.family((repoBindingIds: string) =>
+  innerFamily((repoBindingIds: string) =>
     kitmanRuntime
       .atom(
         withApi(api =>
@@ -255,7 +256,7 @@ export const repoTokenChangeAtom = Atom.family((_connectionId: string) =>
 
 /** A repository's Deploy Targets, in its order and with what each runs; none for an empty repository. */
 export const deployTargetsAtom = Atom.family((workspaceId: string) =>
-  Atom.family((repoBindingId: string) =>
+  innerFamily((repoBindingId: string) =>
     kitmanRuntime
       .atom(repoBindingId === '' ? Effect.undefined : withApi(api => api.getDeployTargets(workspaceId, repoBindingId)))
       .pipe(Atom.withReactivity([deployTargetsKey(repoBindingId)]))
