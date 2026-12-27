@@ -11,6 +11,7 @@ import type {
 } from '@kitman-sh/sdk/effect'
 import * as Effect from 'effect/Effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
+import { innerFamily } from './inner-family'
 import { withApi, kitmanRuntime } from './kitman-atoms'
 import { taskKeys } from './task-atoms'
 
@@ -37,7 +38,7 @@ export const teamDirectoryAtom = Atom.family((workspaceId: string) =>
 
 /** A Team; it waits while the id is empty, as before one is chosen. */
 export const teamAtom = Atom.family((workspaceId: string) =>
-  Atom.family((teamId: string) =>
+  innerFamily((teamId: string) =>
     kitmanRuntime
       .atom(teamId === '' ? Effect.never : withApi(api => api.getTeam(workspaceId, teamId)))
       .pipe(Atom.withReactivity([teamKeys.team(teamId)]))
@@ -128,7 +129,7 @@ export const setTriageRotationAtom = kitmanRuntime.fn((input: TeamRef & { readon
 )
 
 export const triageRulesAtom = Atom.family((workspaceId: string) =>
-  Atom.family((teamId: string) =>
+  innerFamily((teamId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.listTriageRules(workspaceId, teamId)))
       .pipe(Atom.withReactivity([teamKeys.triageRules(teamId)]))

@@ -249,7 +249,7 @@ export interface VerificationsStore {
     readonly resolveOnly?: boolean
     /** Offered only a deploy to a target that names the Runner, however many leases its replica holds. */
     readonly deployOnly?: boolean
-    /** Offered no verify Step. */
+    /** Offered no verify Step, measure or command but `deploy`. */
     readonly withoutChecks?: boolean
     /** Takes back only a lease this claim already holds, never offered work. */
     readonly heldOnly?: boolean
@@ -471,18 +471,17 @@ export const readsBaseProfile = or(
   isNotNull(runVerifications.measureJson)
 )
 
-/** The verifications that run no check. */
-const runsNoCheck = or(
-  isNotNull(runVerifications.commandJson),
-  isNotNull(runVerifications.measureJson),
+const isDeployCommand = sql`${runVerifications.commandJson}->>'run' = ${deployCommandName}`
+
+/** The verifications that never run in an Environment. */
+const needsNoEnvironment = or(
+  isDeployCommand,
   isNotNull(runVerifications.deployJson),
   isNotNull(runVerifications.resolveJson),
   isNotNull(runVerifications.versionsJson),
   isNotNull(runVerifications.compareJson),
   isNotNull(runVerifications.trainJson)
 )
-
-const isDeployCommand = sql`${runVerifications.commandJson}->>'run' = ${deployCommandName}`
 
 const deployLost = (now: Date) => lte(workUnits.leaseExpiresAt, deployLostBefore(now))
 
@@ -622,7 +621,7 @@ export const offeredVerification = (
           q
             .select({ id: runVerifications.id })
             .from(runVerifications)
-            .where(and(eq(runVerifications.id, workUnits.id), runsNoCheck))
+            .where(and(eq(runVerifications.id, workUnits.id), needsNoEnvironment))
         )
       : undefined,
     supported,

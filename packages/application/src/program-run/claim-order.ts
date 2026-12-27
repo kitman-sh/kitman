@@ -161,7 +161,7 @@ export interface ClaimOrderStore {
    * claim already holds, from a retry, is the only kind: claiming anything else would take a second Work Unit for the
    * slot, and it comes back whatever pool it is in. With `heldOnly` there is no other. With `resolveOnly` the only work
    * is a `resolveRevisions` Step, and with `deployOnly` a deploy to a target that names the Runner. With
-   * `withoutChecks` no verify Step is among it. Claim by it with `claimInOrder`.
+   * `withoutChecks` no verify Step, measure or command but `deploy` is among it. Claim by it with `claimInOrder`.
    */
   readonly claimOrder: (
     input: Claimant &

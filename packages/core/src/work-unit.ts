@@ -805,7 +805,7 @@ export const WorkUnitClaimInput = Schema.Struct({
   resolveOnly: Schema.optionalKey(Schema.Boolean),
   /** `true` to take only a deploy to a target that names the Runner, which holds none of its slots. */
   deployOnly: Schema.optionalKey(Schema.Boolean),
-  /** `true` to be offered no verify Step, as while the Runner can start no Environment for its checks. */
+  /** `true` to be offered no verify Step, measure or command but `deploy`, as while the Runner can start no Environment. */
   withoutChecks: Schema.optionalKey(Schema.Boolean)
 })
 

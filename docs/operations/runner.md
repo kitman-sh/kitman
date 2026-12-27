@@ -213,15 +213,16 @@ runs it from that checkout.
   command runs there, and removes it with the Environment. Until then the VM reaches
   nothing.
 - **While it is down, every connection is refused.** The Runner starts no new
-  Environment and reports `egress_down`, with the command that restarts it. Checks
-  set to `vm` wait rather than run in another sandbox: its claims carry
-  `withoutChecks: true`, and Kitman offers those no verify Step. Which checks a verify
-  Step runs is known only once a Runner has read the Repository Profile, so one whose
-  checks would run outside an Environment, such as a pipeline check, waits too. Its
-  other work goes on: commands, measures, deploys and agent Steps. A check that fails
-  after Egress stopped under it counts for nothing, and its Verification is offered
-  again. Within a heartbeat of Egress answering again, the Problem clears and the Runner takes
-  checks again, after its test VM if it could not try one when it started. systemd
+  Environment and reports `egress_down`, with the command that restarts it. Checks,
+  measures and commands set to `vm` wait rather than run in another sandbox: its claims
+  carry `withoutChecks: true`, and Kitman offers those no verify Step, measure or command
+  but `deploy`. What a Step needs is known only once a Runner has read the Repository
+  Profile, so one that would run outside an Environment, such as a check that names
+  Secrets, waits too. Deploys and agent Steps go on; a base sync that has to run
+  `after-merge` is given back until Egress answers. A check or measure that fails after
+  Egress stopped under it counts for nothing and is offered again, and a command ends
+  interrupted. Within a heartbeat of Egress answering again, the Problem clears and the Runner takes
+  that work again, after its test VM if it could not try one when it started. systemd
   restarts Egress when it ends on its own, so it stays down only when someone
   stopped it or it cannot start: `journalctl --user --unit
   kitman-egress-<runner-id>.service` shows why.
@@ -400,8 +401,8 @@ than these settings is not sent them.
 
 ### VMs for agents and checks
 
-`sandbox: vm` runs agents and checks in VMs, and `checkSandbox: vm` checks alone. This kitman runs checks in a VM, and
-agents not yet. Work set to `vm` that cannot run there runs in `srt` or `docker` instead, as with any sandbox that is
+`sandbox: vm` runs agents and checks in VMs, and `checkSandbox: vm` checks alone. This kitman runs checks in a VM, with
+measures, `command` Steps and `after-merge`, and agents not yet. Work set to `vm` that cannot run there runs in `srt` or `docker` instead, as with any sandbox that is
 missing, and the Runner reports `sandbox_missing` with everything that is missing: working [access to KVM](#access-to-kvm),
 an [Engine](#the-engine), an image to boot, or a kitman that runs the work. A shared Runner reports it too. `capabilities.sandboxUnavailable` lists the same, and
 `appliedSettings` the sandboxes it uses. A Runner whose kitman is older than `vm` is sent its default sandbox instead.
@@ -429,10 +430,24 @@ In `vm`, the checks of one Verification, and their baseline, run in a new Enviro
 - When a check needs that Docker and it does not answer within 60 seconds, the Environment counts as lost.
 - An Environment that does not start, or ends under a check, is logged as `runner_check_environment_lost`. The Verification
   is offered again, and no check fails for it.
-- A Runner deletes the Environments its checks left when it starts again after a crash.
+- A Runner deletes the Environments its checks and commands left when it starts again after a crash.
 
-A Verification with a check that names Secrets still runs in the Runner's other sandbox, as do measures, `command` Steps,
-`after-merge` and `kitman verify`. A shared Runner with no other sandbox refuses them.
+A measure, a `command` Step and a base sync's `after-merge` each get such an Environment of their own too:
+
+- A measure prepares and samples both revisions in one Environment. Only its metrics and output leave it.
+- A `command` Step starts from a clean checkout of its revision, with the tools its version files name and nothing else
+  installed. It has no tags, and of origin's branches only the default one and those the Step names.
+- `after-merge` starts from a copy of the merged checkout, set up as anywhere else.
+- When a command exits 0, what it changed comes back as one patch, without what git ignores, what setup left and
+  repositories nested in the checkout, and the Runner pushes it. Commits it made come back as part of that change. A
+  command that failed brings nothing back.
+- A patch over 100 MiB, or one that does not apply or names a path outside the checkout, changes nothing and fails the
+  Step, which names the reason. For `after-merge` no agent starts.
+- Work whose Environment does not start, or ends under it, is given back as a Verification is.
+
+A Verification with a check that names Secrets still runs in the Runner's other sandbox, as do `command` Steps that name
+Secrets or have further repositories, and `kitman verify`. A shared Runner with no other sandbox refuses them. A deploy
+never runs in a VM.
 
 ### Resource classes
 

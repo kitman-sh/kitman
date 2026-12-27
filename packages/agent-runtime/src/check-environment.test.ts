@@ -642,7 +642,7 @@ export default defineRepository({
         )
 
         expect(outcome).toEqual(
-          Result.fail(new CheckEnvironmentLost({ reason: 'its Egress stopped while they ran, and one of them failed' }))
+          Result.fail(new CheckEnvironmentLost({ reason: 'its Egress stopped while it ran, and it failed' }))
         )
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )

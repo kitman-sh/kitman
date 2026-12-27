@@ -12,6 +12,7 @@ import {
   type EnvironmentImage,
   type EnvironmentLabels,
   EnvironmentFileMissing,
+  EnvironmentFileTooLarge,
   EnvironmentLost,
   type EnvironmentSpec,
   type EnvironmentWork,
@@ -267,18 +268,22 @@ export const engineSuite = <E, More = never>(
         })
       )
 
-      it.effect('reads back the bytes it writes, and names a file that is missing', () =>
+      it.effect('reads back the bytes it writes, and names a file that is missing or over the limit', () =>
         Effect.gen(function* () {
           const engine = yield* Engine
           const environment = yield* started
           const bytes = Uint8Array.from({ length: 300_000 }, (_, index) => index % 256)
-          yield* engine.writeFile(environment, '/var/tmp/a dir/f#1?.bin', bytes)
+          const path = '/var/tmp/a dir/f#1?.bin'
+          yield* engine.writeFile(environment, path, bytes)
 
-          expect(Buffer.from(yield* engine.readFile(environment, '/var/tmp/a dir/f#1?.bin')).equals(bytes)).toBe(true)
-          expect(yield* Effect.flip(engine.readFile(environment, '/var/tmp/none'))).toEqual(
+          expect(Buffer.from(yield* engine.readFile(environment, path, 300_000)).equals(bytes)).toBe(true)
+          expect(yield* Effect.flip(engine.readFile(environment, path, 299_999))).toEqual(
+            new EnvironmentFileTooLarge({ path, limit: 299_999 })
+          )
+          expect(yield* Effect.flip(engine.readFile(environment, '/var/tmp/none', 1))).toEqual(
             new EnvironmentFileMissing({ environment, path: '/var/tmp/none' })
           )
-          expect((yield* Effect.flip(engine.readFile(environment, '/var/tmp')))._tag).toBe('EngineRefused')
+          expect((yield* Effect.flip(engine.readFile(environment, '/var/tmp', 1000)))._tag).toBe('EngineRefused')
         })
       )
 
@@ -325,7 +330,7 @@ export const engineSuite = <E, More = never>(
 
           const operations = [
             engine.run(environment, { command: suiteCommands.fails }),
-            engine.readFile(environment, '/etc/passwd'),
+            engine.readFile(environment, '/etc/passwd', 100_000),
             engine.writeFile(environment, '/var/tmp/file', new Uint8Array()),
             engine.sample(environment),
             engine.pause(environment),

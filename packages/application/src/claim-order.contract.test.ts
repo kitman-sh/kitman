@@ -795,6 +795,18 @@ const deployingTo = (space: Workspace, target: string | undefined, createdAt = h
     return runId
   })
 
+/** A Run whose command other than `deploy` waits for a Runner. */
+const commanding = (space: Workspace, createdAt: Date) =>
+  Effect.gen(function* () {
+    const runId = yield* openRun(space, createdAt)
+    yield* orchestrate(space, runId)
+    yield* program(space, (store, lease) =>
+      store.startVerification(lease, { step: 'seed', deferredName: 'command/seed', command: { run: 'seed' } })
+    )
+
+    return runId
+  })
+
 /** Names the Runners of the Workspace's Deploy Targets, whose deploy files a person has approved. */
 const namesRunners = (space: Workspace, byTarget: Readonly<Record<string, readonly string[]>>) =>
   Effect.gen(function* () {
@@ -1453,7 +1465,7 @@ contract('Claiming the oldest Run first', () => {
     })
   )
 
-  it.live('offers a claim without checks every other work of its pool, and a lease on checks it already holds', () =>
+  it.live('offers a claim without checks only what needs no Environment, and a lease on checks it already holds', () =>
     Effect.gen(function* () {
       const space = yield* run(workspace)
       const resourceClass = 'compute'
@@ -1467,13 +1479,15 @@ contract('Claiming the oldest Run first', () => {
 
       const checks = yield* run(verifying(space, hoursAgo(5), { resourceClass }))
       const measured = yield* run(verifying(space, hoursAgo(4), { resourceClass, measure: true }))
-      const commanded = yield* run(deployingTo(space, undefined, hoursAgo(3)))
+      const commanded = yield* run(commanding(space, hoursAgo(3)))
+      const deployed = yield* run(deployingTo(space, undefined, hoursAgo(2)))
       const withoutChecks = () => run(claim(createId(), false, { ...takes, withoutChecks: true }))
 
-      expect((yield* withoutChecks())?.runId).toBe(measured)
-      expect((yield* withoutChecks())?.runId).toBe(commanded)
+      expect((yield* withoutChecks())?.runId).toBe(deployed)
       expect(yield* withoutChecks()).toBeUndefined()
-      expect((yield* run(claim(createId(), false, takes)))?.runId).toBe(checks)
+
+      for (const waited of [checks, measured, commanded])
+        expect((yield* run(claim(createId(), false, takes)))?.runId).toBe(waited)
     })
   )
 
