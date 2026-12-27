@@ -14,6 +14,8 @@ import {
   HeldRepository,
   MeasurePlan,
   QuestionEvidence,
+  ReportedEnvironmentEnd,
+  reportedEnvironmentEndsMax,
   ReportedSize,
   reportedSizesMax,
   ResolveSpec,
@@ -40,6 +42,7 @@ import {
   WorkUnitCompletion,
   WorkUnitHeartbeatInput,
   WorkUnitHeartbeatResult,
+  WorkUnitNetworkHosts,
   WorkUnitReleaseInput,
   WorkUnitRepoBinding,
   WorkUnitHold
@@ -112,6 +115,9 @@ export const Steer = Schema.TaggedStruct('Steer', {
 /** The agent of this StepAttempt recorded a SessionUpdate: a moment to checkpoint. */
 export const SessionUpdated = Schema.TaggedStruct('SessionUpdated', { workUnitId: Schema.String })
 
+/** The network hosts of this Work Unit may have changed: read them again. */
+export const NetworkHostsChanged = Schema.TaggedStruct('NetworkHostsChanged', { workUnitId: Schema.String })
+
 /**
  * The control plane serves another `kitman` version; update to it at a moment when no Step runs, or, with `requested`,
  * which a person asked for on a Runner without automatic updates, drain for it at once. With `now`, switch without
@@ -132,6 +138,7 @@ export const RunnerSignal = Schema.Union([
   RunSettled,
   Steer,
   SessionUpdated,
+  NetworkHostsChanged,
   UpdateAvailable
 ])
 
@@ -216,10 +223,20 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
     error: RunnerRpcError
   }),
   Rpc.make('Signals', {
-    payload: { runnerReplicaId: Schema.String },
+    payload: {
+      runnerReplicaId: Schema.String,
+      /** The replica reads `NetworkHostsChanged`, which one from before it cannot decode and so is never sent. */
+      networkHosts: Schema.optionalKey(Schema.Literal(true))
+    },
     success: RunnerSignal,
     error: RunnerRpcError,
     stream: true
+  }),
+  /** The network hosts of a Work Unit as Kitman holds them now, under its lease. */
+  Rpc.make('NetworkHosts', {
+    payload: { lease: ProgramLease },
+    success: WorkUnitNetworkHosts,
+    error: RunnerRpcError
   }),
   /** Whether a pushed steer reached its agent Session. */
   Rpc.make('ReportSteer', {
@@ -239,6 +256,15 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
    */
   Rpc.make('ReportSizes', {
     payload: { sizes: Schema.Array(ReportedSize).check(Schema.isMaxLength(reportedSizesMax)) },
+    success: Schema.Void,
+    error: RunnerRpcError
+  }),
+  /**
+   * How Environments of this Runner ended. Each is stored once, so resending one changes nothing. It names no lease: the
+   * Runner also deletes Environments whose Work Unit it no longer holds.
+   */
+  Rpc.make('ReportEnvironments', {
+    payload: { ends: Schema.Array(ReportedEnvironmentEnd).check(Schema.isMaxLength(reportedEnvironmentEndsMax)) },
     success: Schema.Void,
     error: RunnerRpcError
   }),

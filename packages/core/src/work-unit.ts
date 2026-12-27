@@ -855,7 +855,9 @@ export const WorkUnitHeartbeatResult = Schema.Struct({
   /** An agent Step's agent waits on a Question: the Runner parks the Step rather than hold its slot. */
   questionOpen: Schema.optionalKey(Schema.Boolean),
   /** Those of the heartbeat's `secrets` deleted or replaced since they were delivered: their references stop working. */
-  revokedSecrets: Schema.optionalKey(Schema.Array(SecretName))
+  revokedSecrets: Schema.optionalKey(Schema.Array(SecretName)),
+  /** The `revision` of the Work Unit's `WorkUnitNetworkHosts`; a Runner that applied another reads them again. */
+  networkRevision: Schema.optionalKey(Schema.String)
 })
 
 export const programCrashOutputChars = 4000

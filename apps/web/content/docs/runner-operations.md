@@ -27,7 +27,7 @@ Kitman keeps how your Runner behaves, so you change it on the Runner's page in t
 - **Checks run in**: a sandbox for checks alone, or **Same as agents**, the default; with the CLI, `--check-sandbox`, where `none` is the same as agents. `vm` runs a Verification's checks, a measure, a `command` Step and a base sync's `after-merge` each in a new virtual machine, which sees nothing of your machine; what a command that succeeds changed comes back to be pushed. Checks that use Postgres or Docker get both inside it. A Verification with a check that names Secrets, and commands that name Secrets or have further repositories, still run in another sandbox, and so do agents. Deploys never run in a virtual machine. When your machine cannot run `vm`, all of these run in another sandbox too, and the `sandbox_missing` Runner Problem says what is missing, such as KVM.
 - **Docker image**: the image `docker` runs agents in, pinned by digest. It applies when the Runner restarts.
 - **Check hosts**: hosts every check this Runner runs, for any Team, may also reach.
-- **Memory** and **processor**: how much of its machine your Runner may use, set with `--memory` in GiB and `--cpu` in cores. By default, `auto`, it leaves room for the machine's other users: 2 GiB or a tenth of the memory, whichever is more, and whatever other processes use now, so it falls when they need more. A number applies as it is, up to what the machine has. They change nothing about what your Runner starts yet; IO and compute concurrency still decide that. `kitman runner show <runner>` prints what it may use now, and what others use.
+- **Memory** and **processor**: how much of its machine your Runner may use, set with `--memory` in GiB and `--cpu` in cores. By default, `auto`, it leaves room for the machine's other users: 2 GiB or a tenth of the memory, whichever is more, and whatever other processes use now, so it falls when they need more. A number applies as it is, up to what the machine has. They change nothing about what your Runner starts yet; IO and compute concurrency still decide that. `kitman runner show <runner>` prints what it may use now, and what others use. For a Runner that uses `vm` it also prints how many Environments its last 200 such Runs used and lost, and to what: `engine`, `vm_exited`, `out_of_memory`, `machine_restarted` or `unknown`; `--since <time>` counts every such Run that began after that time instead.
 - **Harness versions**, with the CLI: each `kitman` release pins two versions of Claude Code, Codex, Pi, OpenCode and Antigravity for work in VMs, and downloads them from their makers. `--harness-version codex=previous` gives the next VM the older one, for when a new version misbehaves; `codex=current` undoes it. Work outside a VM uses the Harness installed on your machine. No version of kitman runs agents in a VM yet, so this changes nothing until one does.
 - **Checks' Docker image** and **checks' registry image**: for a pipeline check's own Docker daemon (below), each pinned by digest. They apply when the Runner restarts, and do nothing for checks in `vm`.
 
@@ -76,7 +76,7 @@ kitman network-host list --team <team>
 kitman network-host remove github.com --team <team>
 ```
 
-To allow a host for one Run and its Child Runs only, name the Run. This takes a person who may answer the Run's Questions: who requested it, whom one of its open Questions is addressed to, or a Workspace owner or admin. The Work Units handed out from then on get the host. It stops counting when the Run settles, stays listed for that Run, and counts again if the Run is resumed.
+To allow a host for one Run and its Child Runs only, name the Run. This takes a person who may answer the Run's Questions: who requested it, whom one of its open Questions is addressed to, or a Workspace owner or admin. The allowance stops counting when the Run settles, stays listed for that Run, and counts again if the Run is resumed.
 
 ```sh
 kitman network-host add docs.example.com --run <run>
@@ -85,6 +85,8 @@ kitman network-host remove docs.example.com --run <run>
 ```
 
 A Workspace or a Team can also block a host, in the same settings or with the CLI. A block wins over every allowance: a Run's, a repository's, an Agent's own hosts, a Runner's check hosts and an Agent with an open network. `*.example.com` blocks every name under it, and a host without a port is blocked on every port. A block holds for the name, not for the addresses behind it. Neither a repository nor a Run can block.
+
+In `srt` and `docker`, a change to what Kitman allows or blocks holds from the next Step or check on. Work that runs in `vm` has it from its next connection: a connection that is already open goes on when its host is removed, and is closed when its host is blocked.
 
 ```sh
 kitman network-host block evil.example --workspace   # or --team <team>

@@ -102,6 +102,16 @@ export const BlockedNetworkHost = Schema.Struct({
 
 export type BlockedNetworkHost = (typeof BlockedNetworkHost)['Type']
 
+/** What a Work Unit may reach and may not as Kitman holds it now, read by the Runner that has its lease. */
+export const WorkUnitNetworkHosts = Schema.Struct({
+  /** Names this list: another list has another. */
+  revision: Schema.String,
+  allowed: Schema.Array(NetworkHost),
+  blocked: Schema.Array(BlockedNetworkHost)
+})
+
+export type WorkUnitNetworkHosts = (typeof WorkUnitNetworkHosts)['Type']
+
 const WorkspaceLevel = Schema.Literal('workspace')
 
 /**

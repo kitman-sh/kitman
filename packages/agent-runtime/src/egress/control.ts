@@ -113,7 +113,7 @@ export const egressControl = (socket: string) => {
       Effect.flatMap(ask({ method: 'GET', path: policyPath(vm) }), ({ status, body }) =>
         status === 404 ? Effect.undefined : decoded(PolicyBody, body)
       ),
-    /** Holds a VM to `policy`, through restarts of Egress. Its open connections that `policy` refuses are closed. */
+    /** Holds a VM to `policy`, through restarts of Egress. Its open connections that `policy` blocks are closed. */
     setPolicy: (vm: VmId, policy: EnvironmentPolicy) =>
       send({
         method: 'PUT',

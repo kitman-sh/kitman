@@ -142,6 +142,25 @@ what is expected and the highest seen, for the repositories you may read. Nothin
 starts by it yet
 ([ADR-0127](../adr/0127-start-work-by-its-learned-size-and-the-room-a-runner-has.md)).
 
+A Runner also reports how each of its Environments ended, before it settles or gives
+back the Work Unit: `ended`, or `lost` with a reason. What Kitman does not take, the
+Runner sends again within a minute, until it restarts. Kitman keeps it with the Work
+Unit, its Run and the backend, and counts:
+`kitman runner show <runner>`, or `runners.environments` in the API, SDK and MCP,
+gives the Runs, the Environments and the losses by reason over the Runner's last 200
+Runs that used `vm`. With `--since` or `since`, a time, they cover every such Run that
+began after it.
+
+- `engine`: the Engine did not answer, or refused what the work needed.
+- `vm_exited`: the VM ended without being asked to.
+- `out_of_memory`: the machine's kernel ended the VM for memory.
+- `machine_restarted`: the VM was gone after a restart of the machine.
+- `unknown`: anything else, such as its Docker or Egress failing under the work.
+
+An Environment that later work carries on in after a restart of the Runner or the
+Engine is not lost, and neither is one the Runner deletes itself. One that was never
+created is not counted.
+
 Without a systemd user manager it can reach, install fails and says so. The
 service's log is `journalctl --user --unit kitman-engine-<runner-id>.service`.
 Run these commands with the same `KITMAN_HOME` or `KITMAN_HERDR_ROOT_DIR` as the
@@ -279,9 +298,16 @@ What it decides:
   program dialled. The address the program dialled is ignored where there is a name.
 - **It decides once for each connection**, by the first name in it. A later request
   on the same connection, or a `Host` inside TLS, is not seen.
-- **A change of policy closes connections.** An open connection that the new policy
-  refuses is closed and logged like any other refusal, as are all of a VM's when its
-  policy is removed.
+- **A changed policy decides the connections after it.** An open connection goes on
+  when its host is no longer listed. It is closed, and logged like any other refusal,
+  when the new policy blocks its host or address, as are all of a VM's when its policy
+  is removed.
+- **A changed host list reaches running work.** Kitman signals the Runners that hold
+  work the change applies to, and the Runner reads that work's hosts again and gives
+  Egress the new policy. Each heartbeat of the work names the revision of its list, so
+  a change whose signal was missed applies at the next heartbeat, and a Runner that was
+  offline reads the list when it is back. What a `kitman.config.ts` and `checkHosts`
+  allow stays as it was when the work began, unless Kitman blocks it.
 - **A name with an underscore is refused** as `no_name`, also below a wildcard.
 - **Private addresses are refused**, also for an allowed name: private networks,
   loopback, link-local, cloud metadata, this machine's own addresses and its Docker
@@ -562,7 +588,7 @@ once, and at least 4, since a first clone or an unreachable forge can keep one b
 take turns at its clone, and each keeps its place while it waits, so enough of them behind a slow first clone hold back
 another repository's until it ends. Neither its slots, CPU pressure nor `exclusive`
 work holds them back, and a Verification's `environment` does not count them as other work. Memory pressure, a
-low disk and an update hold them like every other claim. Kitman leaves them out of the leases it counts against
+low disk and an update hold them like the claims of its slots. Kitman leaves them out of the leases it counts against
 `ioConcurrency` and out of the queue throughput that ages other work. A Runner without that capability takes them in its `io`
 slots.
 
@@ -570,7 +596,8 @@ A deploy to a Deploy Target that names its Runners holds none of these slots eit
 `deployBesideSlots` capability keeps one claim open per process as capacity slot `deploy-1`, with `deployOnly: true`:
 Kitman offers that claim only a deploy to a target that names the Runner, whoever started the Run and while the Runner
 still serves the repository, and offers such a deploy to no other claim. It runs beside `compute` and `exclusive` work,
-and CPU pressure does not hold it back; memory pressure, a low disk and an update do. A target, and a Runner across its
+and neither CPU nor memory pressure holds it back; a low disk and an update do. An older Runner that does not report
+`deployUnderMemoryPressure` holds that claim under memory pressure too, and a deploy that waits for it says so. A target, and a Runner across its
 replicas, runs one such deploy at a time. One whose Run was stopped, or whose Runner was lost, holds both until 30 seconds after its
 lease ended, since it may still be running, except against the slot that ran it. An older Runner without the capability is
 offered none, and the Run says so while it waits. The Runner must report `deployFromRelease` too: it runs the script of a
@@ -769,10 +796,15 @@ once they exceed it and no work is running.
 Every 5 seconds the Runner reads its host's memory and CPU pressure, each with an enter and a lower exit level so it
 does not flap. It has no setting for either.
 
-Memory pressure holds every new claim: `/proc/pressure/memory` (`full` avg10 at least 10% or avg60 at least 5%, or
-`some` avg10 at least 25%), 10% of RAM or less available, or 15% or less with half the swap used. The Runner claims
-no new Work Unit and starts no queued Verification, reports its replica `degraded` and `draining`, and resumes once
-memory recovers.
+Memory pressure holds every new claim but the one for deploys to targets that name the Runner. It is
+`/proc/pressure/memory` (`full` avg10 at least 10% or avg60 at least 5%, or `some` avg10 at least 25%), 10% of RAM or
+less available, or 15% or less with half the swap used. The Runner claims no other Work Unit and starts no queued Verification, reports its replica `degraded` and `draining`, and resumes once
+memory recovers. A deploy mostly waits on another machine, so it does not wait for that: Kitman admits a claim with
+`deployOnly: true` from a `degraded` replica that drains, unless the Runner also reports an update or a low disk.
+
+A slot whose claim Kitman refuses, as while its replica still drains, asks again after 1 second, then twice as long each
+time up to 30 seconds, and at the latest after the replica's next heartbeat, at most 10 seconds later. An answered claim
+starts that wait over.
 
 CPU pressure counts only contention the Runner did not cause. Between two readings it takes the host's busy CPU time
 from `/proc/stat` and subtracts the CPU time of the Runner's slice (`usage_usec` in its `cpu.stat`), which holds its
@@ -1086,7 +1118,8 @@ herdr-core's environment does not reach the agent. It reaches only:
 It never reaches a host its Workspace or Team blocks, whichever of these, a repository's `network` or a Runner's
 `checkHosts` allows it. A block on `*.example.com` covers every name under it, and one without a port covers every
 port. Kitman sends the blocked hosts beside the allowed ones, each with the level that blocks it, and the sandbox's proxy
-refuses them. A Runner too old to know blocks gets the allowed hosts without the blocked ones. The `host` sandbox
+refuses them. In `srt` and `docker` the list is the one Kitman had when the Step or check started. In `vm` a change
+applies from the next connection ([Egress](#egress)). A Runner too old to know blocks gets the allowed hosts without the blocked ones. The `host` sandbox
 enforces no network, so it enforces no block either.
 
 Web search is a [Policy](../../CONTEXT.md#policy), not a host: it runs at the model provider, which the sandbox lets

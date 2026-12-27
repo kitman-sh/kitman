@@ -92,6 +92,8 @@ export { withSourceResolutionCache } from './source-resolver'
 
 export * from './runner-replica'
 
+export * from './network-host-watch'
+
 export * from './deploy-consent'
 
 export * from './runner-host-cause'

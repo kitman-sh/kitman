@@ -56,6 +56,7 @@ import type {
   EffectObservationKind,
   EffectOwnerKind,
   EffectReservationPhase,
+  EnvironmentLoss,
   ExternalEffect,
   ExternalEffectLookupIdentity,
   ExternalEffectOutcome,
@@ -109,6 +110,7 @@ import type {
   TaskMemberCapability,
   TaskMemberRole,
   QuestionSplit,
+  ReportedEnvironmentEnd,
   DeployFilesQuestion,
   AgentSandboxNetwork,
   LoopLayer,
@@ -1726,6 +1728,32 @@ export const runnerLosses = pgTable(
   table => [
     index('runner_losses_runner_idx').on(table.runnerId, table.lostAt),
     index('runner_losses_step_idx').on(table.runId, table.deferredName)
+  ]
+)
+
+/** How each Environment of a Runner ended. */
+export const runnerEnvironments = pgTable(
+  'runner_environments',
+  {
+    runnerId: text('runner_id')
+      .notNull()
+      .references(() => runners.id, { onDelete: 'cascade' }),
+    environment: text('environment').notNull(),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    /** No reference: a Work Unit is deleted 14 days after it settles, and the count needs its Environments for longer. */
+    workUnitId: text('work_unit_id').notNull(),
+    /** The SandboxBackend it ran in. */
+    backend: text('backend').$type<ReportedEnvironmentEnd['backend']>().notNull(),
+    /** Why its work lost it; null for one that was not lost. */
+    loss: text('loss').$type<EnvironmentLoss>(),
+    reportedAt: timestamp('reported_at').notNull()
+  },
+  table => [
+    primaryKey({ columns: [table.runnerId, table.environment] }),
+    index('runner_environments_runner_run_idx').on(table.runnerId, table.runId),
+    index('runner_environments_run_idx').on(table.runId)
   ]
 )
 

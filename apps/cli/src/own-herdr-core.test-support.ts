@@ -18,10 +18,28 @@ export type WindowSize = { readonly cols: number; readonly rows: number }
 /** What detaches `herdr-core attach`, ctrl+\ */
 const detachKey = '\u001C'
 
-/** The herdr-core this machine runs: one static binary, which runs in an Environment too. */
-export const herdrCoreProgram = Effect.suspend(() => Effect.fromNullishOr(Bun.which('herdr-core'))).pipe(
-  Effect.mapError(() => new CliError({ message: 'herdr-core is not installed' }))
-)
+/** Whether `file` is a Linux program rather than a script: it starts with ELF's mark. */
+const isProgram = (file: string) =>
+  Effect.tryPromise(() => Bun.file(file).slice(0, 4).text()).pipe(
+    Effect.map(start => start === '\u007FELF'),
+    Effect.orElseSucceed(() => false)
+  )
+
+/**
+ * The herdr-core this machine runs: one static binary, which runs in an Environment too. A script of that name earlier
+ * on the PATH, such as a guard that refuses to stop the machine's own core, only starts it, so it is passed over.
+ */
+export const herdrCoreProgram = Effect.gen(function* () {
+  const folders = ((yield* optionalEnv('PATH')) ?? '').split(':').filter(folder => folder !== '')
+
+  for (const folder of folders) {
+    const found = Bun.which('herdr-core', { PATH: folder })
+
+    if (found !== null && (yield* isProgram(found))) return found
+  }
+
+  return yield* new CliError({ message: 'herdr-core is not installed' })
+})
 
 /** A `herdr-core attach` in a pseudo-terminal of this machine, as a person's window is one. It ends with the scope. */
 const attachedWindow = (env: Readonly<Record<string, string>>, address: string, size: WindowSize) =>

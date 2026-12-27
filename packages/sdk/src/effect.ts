@@ -130,6 +130,8 @@ import type {
   RunnerWorkspaceAttachmentList,
   RunnerDefaultHarnessInput,
   RunnerSettingsHistory,
+  RunnerEnvironments,
+  RunnerEnvironmentsQuery,
   RunnerSizes,
   RunnerSettingsUpdate,
   RunnerRescope,
@@ -4220,6 +4222,18 @@ export class KitmanEffectClient {
 
   listRunnerSizes(runnerId: string): Effect.Effect<RunnerSizes, KitmanClientError> {
     return this.request('listRunnerSizes', `/runners/${segment(runnerId)}/sizes`, {
+      headers: this.headers()
+    })
+  }
+
+  /** Over the Runner's last 200 Runs that used `vm`, or with `since` over every such Run that began after it. */
+  getRunnerEnvironments(
+    runnerId: string,
+    options: RunnerEnvironmentsQuery = {}
+  ): Effect.Effect<RunnerEnvironments, KitmanClientError> {
+    const query = options.since === undefined ? '' : `?${new URLSearchParams({ since: options.since }).toString()}`
+
+    return this.request('getRunnerEnvironments', `/runners/${segment(runnerId)}/environments${query}`, {
       headers: this.headers()
     })
   }

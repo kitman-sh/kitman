@@ -394,6 +394,29 @@ export const engineSuite = <E, More = never>(
         })
       )
 
+      it.effect("says why an Environment's VM ended", () =>
+        Effect.gen(function* () {
+          const engine = yield* Engine
+          const { kill } = yield* EngineUnderTest
+          const environment = yield* started
+
+          expect(yield* engine.lossOf(environment)).toBeUndefined()
+
+          yield* kill(environment)
+          yield* Effect.sleep('50 millis').pipe(
+            Effect.andThen(engine.lossOf(environment)),
+            Effect.repeat({ until: loss => loss !== undefined }),
+            Effect.tap(loss => Effect.sync(() => expect(loss).toBe('vm_exited')))
+          )
+
+          yield* engine.start(environment)
+          expect(yield* engine.lossOf(environment)).toBeUndefined()
+
+          yield* engine.remove(environment)
+          expect(yield* engine.lossOf(environment)).toBe('unknown')
+        })
+      )
+
       options.more?.(it)
     })
   })
