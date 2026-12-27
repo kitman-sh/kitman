@@ -965,8 +965,8 @@ export function superviseReplica(
     readonly resolvesBesideSlots?: boolean
     /** Also claims deploys to targets that name the Runner, one at a time, outside its slots. */
     readonly deploysBesideSlots?: boolean
-    /** Also claims deploys to targets that name no Runner, as many at once as it has compute slots, outside those slots. */
-    readonly unnamedDeploysBesideSlots?: boolean
+    /** Also claims deploys to targets that name no Runner, at most this many at once, outside its slots. */
+    readonly unnamedDeploysBesideSlots?: Effect.Effect<number>
   } & (
     | {
         /** A fixed set of slots of `pool`, `io` when left out. */
@@ -1374,16 +1374,9 @@ export function superviseReplica(
       : Effect.void
 
   const deployingUnnamed =
-    input.unnamedDeploysBesideSlots === true
-      ? slotsOnDemand({
-          concurrency:
-            input.concurrency === undefined
-              ? Effect.succeed(input.pool === 'compute' ? input.slots.length : 0)
-              : Effect.map(input.concurrency, ({ compute }) => compute),
-          pool: 'io',
-          beside: 'unnamed-deploy'
-        })
-      : Effect.void
+    input.unnamedDeploysBesideSlots === undefined
+      ? Effect.void
+      : slotsOnDemand({ concurrency: input.unnamedDeploysBesideSlots, pool: 'io', beside: 'unnamed-deploy' })
 
   return Effect.all([replicaHeartbeat, slots, resolving, deploying, deployingUnnamed], {
     concurrency: 'unbounded',

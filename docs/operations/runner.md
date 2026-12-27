@@ -885,7 +885,7 @@ build is never offered, and neither is an older release, as an API task mid-depl
 candidate counts as older than its release, and one on a dev build (`X.Y.Z-N-gSHA`) as newer than X.Y.Z.
 
 On a machine, `kitman runner start` is a small supervisor, and the Runner is a worker process it starts
-([ADR-0137](../adr/0137-hand-off-runner-updates-side-by-side-under-a-local-supervisor.md)). An update runs the new version
+([ADR-0138](../adr/0138-hand-off-runner-updates-side-by-side-under-a-local-supervisor.md)). An update runs the new version
 beside the old one, so it cuts no Step and stops no claims, however full the Runner's slots are:
 
 1. The Runner downloads that `kitman`, checks its sha256 and that it starts, and goes on claiming.
@@ -893,7 +893,7 @@ beside the old one, so it cuts no Step and stops no claims, however full the Run
    the supervisor points `~/.local/bin/kitman` at it.
 3. The old worker stops claiming and waits for the claims it has open. The new one then claims each slot as it frees up.
    Together they never hold more than the Runner's `io` and `compute` slots, and a check that an old agent Step asks for
-   counts against the same limit.
+   counts against the same limit. Deploys take no slot, so the new one claims them at once, whatever the old one still runs.
 4. The old worker exits after its last Step, however long that takes, once its programs have ended or a minute has passed.
    Until then its replica reports `draining` with no capacity, and the Runner shows the new version.
 

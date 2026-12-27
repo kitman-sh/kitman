@@ -5433,7 +5433,12 @@ function startCanonicalHerdrRunnerCommand(input: {
             permits,
             resolvesBesideSlots: !deploysOnly,
             deploysBesideSlots: true,
-            unnamedDeploysBesideSlots: !deploysOnly,
+            ...(deploysOnly
+              ? undefined
+              : {
+                  // Not less what older workers hold: a deploy never waits behind their checks.
+                  unnamedDeploysBesideSlots: Effect.sync(() => currentPools().compute)
+                }),
             control,
             executor: {
               execute: work =>

@@ -5,7 +5,7 @@ import { HerdrCore } from '@kitman/agent-runtime/herdr-core-connection'
 import { makeFakeHerdrCore } from '@kitman/agent-runtime/herdr-core-connection.test-support'
 import type { VerificationWorkUnit, WorkUnit } from '@kitman/core'
 import { createId } from '@kitman/core/id'
-import { RunnerRpcError, UpdateAvailable } from '@kitman/live/rpc/runner'
+import { RunnerRpcError, UpdateAvailable, WorkAvailable } from '@kitman/live/rpc/runner'
 import type { RunnerRpcClient } from '@kitman/live/rpc/runner-client'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
@@ -57,6 +57,7 @@ const endlessQueue = (home: string, checked: VerificationWorkUnit) => {
   const finished = new Set<string>()
   const peak = { io: 0, compute: 0 }
   const queueId = createId()
+  const queuedDeploys: string[] = []
   let emptied = 0
 
   const waits = (id: string) => [{ name: 'waits', command: `until [ -f ${home}/finished-${id} ]; do sleep 0.05; done` }]
@@ -96,6 +97,14 @@ const endlessQueue = (home: string, checked: VerificationWorkUnit) => {
         }
   }
 
+  const deploy = (id: string, capacitySlot: string): WorkUnit => ({
+    ...checked,
+    id,
+    runId: `run-${id}`,
+    lease: { ...checked.lease, leaseId: `lease-${id}`, capacitySlot },
+    checks: [{ name: 'deploys', command: 'true' }]
+  })
+
   const end = (id: string) => {
     running.delete(id)
 
@@ -104,8 +113,12 @@ const endlessQueue = (home: string, checked: VerificationWorkUnit) => {
 
   const rpc = (by: string, listen: RunnerRpcClient['listen']): RunnerRpcClient => ({
     ...idleRunnerRpc,
-    claim: ({ capacitySlot, pool }) =>
+    claim: ({ capacitySlot, pool, unnamedDeployOnly }) =>
       Effect.suspend(() => {
+        const deployId = unnamedDeployOnly === true ? queuedDeploys.shift() : undefined
+
+        if (deployId !== undefined) return Effect.succeed({ workUnit: deploy(deployId, capacitySlot) })
+
         // A claim beside the slots looks only for work of a kind this queue has none of.
         if ((pool !== 'io' && pool !== 'compute') || !capacitySlot.startsWith(`${pool}-`))
           return Effect.as(Effect.sleep('1 second'), {})
@@ -126,7 +139,12 @@ const endlessQueue = (home: string, checked: VerificationWorkUnit) => {
     workUnitHolds: ids => Effect.succeed(ids.map(workUnitId => ({ workUnitId, state: 'held' as const }))),
     holdConstraints: () => Effect.succeed({ added: [] }),
     knownEvidence: () => Effect.succeed([]),
-    resolveChecks: ({ lease }) => Effect.succeed({ checks: waits(lease.workUnitId) }),
+    resolveChecks: ({ lease }) =>
+      Effect.succeed({
+        checks: lease.workUnitId.startsWith('deploy-')
+          ? [{ name: 'deploys', command: 'true' }]
+          : waits(lease.workUnitId)
+      }),
     createRunFile: () => Effect.fail(new RunnerRpcError({ code: 'refused', message: 'no files', status: 409 })),
     listen
   })
@@ -137,6 +155,14 @@ const endlessQueue = (home: string, checked: VerificationWorkUnit) => {
     givenBack,
     peak,
     emptied: () => emptied,
+    deployWaits: () => queuedDeploys.length > 0,
+    /** Queues a deploy to a target that names no Runner. */
+    queueDeploy: () => {
+      const id = `deploy-${queueId}`
+      queuedDeploys.push(id)
+
+      return id
+    },
     runningIn,
     runningBy: (by: string) => [...running.values()].filter(work => work.by === by),
     /** Ends the check of `id`, or has its agent submit its Output. */
@@ -208,6 +234,9 @@ const busyRunner = Effect.fnUntraced(function* (
     Effect.gen(function* () {
       while (!published) yield* Effect.sleep('20 millis')
       yield* onSignal(UpdateAvailable.make({ version: 'v2.0.0' }))
+
+      while (!queue.deployWaits()) yield* Effect.sleep('20 millis')
+      yield* onSignal(WorkAvailable.make({}))
 
       return yield* Effect.never
     })
@@ -347,6 +376,38 @@ describe('a Runner whose slots queued work keeps full', () => {
 
           yield* Fiber.interrupt(supervisor)
           expect(workers.every(({ ended }) => ended)).toBe(true)
+        })
+      ),
+    120_000
+  )
+
+  it.live(
+    'claims a deploy at once on the new version while a check of the old one fills the check limit',
+    () =>
+      cliTest(home =>
+        Effect.gen(function* () {
+          const { queue, supervisor, publish } = yield* busyRunner(home)
+          const [check] = queue.runningIn('compute')
+
+          yield* publish
+
+          while (queue.runningBy('v2.0.0').length === 0) {
+            yield* until('both agent slots busy', () => queue.runningIn('io').length === 2)
+            const [oldest] = queue.runningIn('io')
+
+            if (oldest !== undefined) yield* queue.finish(oldest.id)
+            yield* until('the slot taken again', () => queue.runningIn('io').every(({ id }) => id !== oldest?.id))
+            yield* until('both agent slots busy again', () => queue.runningIn('io').length === 2)
+          }
+
+          const deployed = queue.queueDeploy()
+          yield* until('the deploy', () => queue.completed.some(({ id }) => id === deployed))
+
+          expect(queue.completed.find(({ id }) => id === deployed)).toMatchObject({ by: 'v2.0.0', status: 'completed' })
+          expect(queue.runningIn('compute')).toEqual([check])
+          expect(check?.by).toBe('v1.9.0')
+
+          yield* Fiber.interrupt(supervisor)
         })
       ),
     120_000

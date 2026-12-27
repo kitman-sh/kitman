@@ -2902,7 +2902,7 @@ describe('replica signals', () => {
                 concurrency: Effect.succeed(computeSlots(2)),
                 permits,
                 deploysBesideSlots: true,
-                unnamedDeploysBesideSlots: true,
+                unnamedDeploysBesideSlots: Effect.succeed(2),
                 control: capacitySlot => ({
                   ...idleControl([])(capacitySlot),
                   claim: (_idempotencyKey, options) =>
@@ -2965,7 +2965,7 @@ describe('replica signals', () => {
       }).pipe(Effect.scoped)
     )
 
-    it.effect('runs as many unnamed deploys at once as it has compute slots', () =>
+    it.effect('runs as many unnamed deploys at once as it is told, with no compute slot left', () =>
       Effect.gen(function* () {
         const claims: string[] = []
         const queued = ['deploy-a', 'deploy-b', 'deploy-c']
@@ -2974,8 +2974,8 @@ describe('replica signals', () => {
           Effect.gen(function* () {
             yield* Effect.forkScoped(
               superviseReplica({
-                concurrency: Effect.succeed(computeSlots(2)),
-                unnamedDeploysBesideSlots: true,
+                concurrency: Effect.succeed(computeSlots(0)),
+                unnamedDeploysBesideSlots: Effect.succeed(2),
                 control: slot => ({
                   ...idleControl([])(slot),
                   claim: (_idempotencyKey, options) =>
