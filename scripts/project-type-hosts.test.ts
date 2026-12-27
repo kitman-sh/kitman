@@ -163,6 +163,21 @@ test.each([
     'the first failure when none is of a connection',
     'npm error Exit\nnpm error A complete log is elsewhere',
     'npm error Exit'
+  ],
+  [
+    'the request that Gradle could not make, and not the reset below it',
+    "> Could not GET 'https://tools.test/a.pom'.\n> Connection reset\nBUILD FAILED in 32s",
+    "> Could not GET 'https://tools.test/a.pom'."
+  ],
+  [
+    'what follows the heading Gradle puts above every failure',
+    "FAILURE: Build failed with an exception.\n- Plugin Repositories (could not resolve plugin artifact 'a')\nBUILD FAILED in 15s",
+    "- Plugin Repositories (could not resolve plugin artifact 'a')"
+  ],
+  [
+    'an exception, and not the end of its stack trace',
+    'Exception in thread "main" javax.net.ssl.SSLHandshakeException: Remote host terminated the handshake\nat a.b(C.java:1)\n... 11 more',
+    'Exception in thread "main" javax.net.ssl.SSLHandshakeException: Remote host terminated the handshake'
   ]
 ])('quotes %s', (_, says, failure) =>
   Effect.runPromise(find({ install: reaches => reaches('tools.test') }, { says: () => says })).then(({ needed }) => {

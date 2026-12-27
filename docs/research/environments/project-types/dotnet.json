@@ -1,0 +1,98 @@
+{
+  "title": ".NET",
+  "repository": "https://github.com/sanjusss/aliyun-ddns",
+  "commit": "a738b580fe6edab78c659d5cc9c19f7ddc2781f7",
+  "date": "2026-12-27",
+  "image": "sha256:f625d191d8c0db2d305caef5a53aa2b39d2495c7fc4ea2638d0df5ec44f0bfa4",
+  "engine": "smolvm 1.45.0",
+  "architecture": "x64",
+  "cpus": 2,
+  "memoryMib": 4096,
+  "steps": [
+    {
+      "step": "install",
+      "command": "export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 && mise install && dotnet restore aliyun-ddns.sln --locked-mode",
+      "exitCode": 0,
+      "seconds": 19,
+      "refused": [
+        "mise-versions.jdx.dev",
+        "ci.dot.net",
+        "crl3.digicert.com",
+        "ts-crl.ws.symantec.com",
+        "ocsp.digicert.com",
+        "s.symcb.com",
+        "crl4.digicert.com",
+        "s.symcd.com",
+        "ts-ocsp.ws.symantec.com"
+      ]
+    },
+    {
+      "step": "test",
+      "command": "export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 && dotnet test aliyun-ddns.sln --no-restore",
+      "exitCode": 0,
+      "seconds": 8,
+      "refused": [
+        "dc.services.visualstudio.com"
+      ]
+    },
+    {
+      "step": "build",
+      "command": "docker build .",
+      "exitCode": 0,
+      "seconds": 50,
+      "refused": [
+        "crl3.digicert.com",
+        "ocsp.digicert.com",
+        "ts-crl.ws.symantec.com",
+        "s.symcb.com",
+        "s.symcd.com",
+        "ts-ocsp.ws.symantec.com",
+        "crl4.digicert.com",
+        "dc.services.visualstudio.com"
+      ]
+    }
+  ],
+  "addresses": [
+    {
+      "address": "builds.dotnet.microsoft.com",
+      "class": "toolchain downloads",
+      "neededBy": "install",
+      "failure": "mise WARN  HTTP GET https://builds.dotnet.microsoft.com/dotnet/release-metadata/releases-index.json attempt 3 failed after 2.3ms (transient): error sending request; retrying in 3.621608823s"
+    },
+    {
+      "address": "dot.net",
+      "class": "toolchain downloads",
+      "neededBy": "install",
+      "failure": "mise WARN  HTTP GET https://dot.net/v1/dotnet-install.sh attempt 3 failed after 2.3ms (transient): error sending request; retrying in 3.432684634s"
+    },
+    {
+      "address": "api.nuget.org",
+      "class": "registries and their file hosts",
+      "countsUse": {
+        "how": "the download counts of packages are made from its logs, with the client of each download",
+        "source": "https://github.com/NuGet/NuGetGallery/blob/e7340a6efd1b81e20fbd6d1406575009b6685d80/src/Stats.AzureCdnLogs.Common/PackageStatistics.cs"
+      },
+      "neededBy": "install",
+      "failure": "/home/kitman/project/src/AliyunDdns/AliyunDdns.csproj : error NU1301: Unable to load the service index for source https://api.nuget.org/v3/index.json. [/home/kitman/project/aliyun-ddns.sln]"
+    },
+    {
+      "address": "mcr.microsoft.com",
+      "class": "Docker Hub and other public image registries",
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: mcr.microsoft.com/dotnet/sdk:10.0: failed to resolve source metadata for mcr.microsoft.com/dotnet/sdk:10.0: failed to do request: Head \"https://mcr.microsoft.com/v2/dotnet/sdk/manifests/10.0\": read tcp 100.96.0.2:55352->198.18.0.2:443: read: connection reset …"
+    },
+    {
+      "address": "*.data.mcr.microsoft.com",
+      "class": "Docker Hub and other public image registries",
+      "wildcard": "the image layers come from a host per region, and [Microsoft asks for the wildcard](https://github.com/microsoft/ContainerRegistry/blob/eb98065e3b860d9cc87c6ab8613fc13662d07557/docs/client-firewall-rules.md)",
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: mcr.microsoft.com/dotnet/runtime:10.0: failed to resolve source metadata for mcr.microsoft.com/dotnet/runtime:10.0: failed to copy: httpReadSeeker: failed open: failed to do request: Get \"https://westeurope.data.mcr.microsoft.com/42012bb2682a4d76ba7fa17a9d9a9…"
+    }
+  ],
+  "notes": [
+    "mise fetches .NET, but not the ICU library it needs for languages and cultures, which the image does not have: without it `dotnet` stops with `Couldn't find a valid ICU package installed on the system`. The commands set `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1`, with which .NET does without it.",
+    "A project that needs cultures needs an image of its own that holds Debian's `libicu76`. Measured by hand on 2026-12-26: with that added to this image, all of its tests passed without the variable.",
+    "`dc.services.visualstudio.com` gets the usage data of the `dotnet` command, which [`DOTNET_CLI_TELEMETRY_OPTOUT=1` turns off](https://learn.microsoft.com/en-us/dotnet/core/tools/telemetry).",
+    "The refused names of DigiCert and Symantec are those of certificate authorities, and `ci.dot.net` is a second place .NET's install script looks. The steps pass without them."
+  ]
+}
