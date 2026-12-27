@@ -63,7 +63,9 @@ A Child Run keeps its Mission's work moving, as far as its Delivery Owner may: i
 
 #### Who releases and deploys
 
-Whether the PM decides a release itself follows the settings of the work, read again right before it answers:
+A Team that delivers in full auto is asked nothing about most releases, whatever its release trigger: approving a release, releasing a merge and going on to the next Deploy Target take their full-auto answer at once, before the PM has a turn. So a `manual` trigger keeps Kitman from starting a release by itself, but does not make a started one wait for a person; `gated` delivery does. In such a Team the PM mostly decides what follows a failed deploy, which has no full-auto answer.
+
+Whether the PM decides a release Question it does get follows the settings of the work, read again right before it answers:
 
 | Delivery of the Team | Release trigger that applies | Approving a release, releasing a merge, going on to the next Deploy Target, and what follows a failed deploy |
 | -------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------ |
@@ -71,7 +73,7 @@ Whether the PM decides a release itself follows the settings of the work, read a
 | `auto`               | `manual`                     | A person decides                                                                                             |
 | `gated`              | any                          | A person decides                                                                                             |
 
-A deploy that would take live work away from its target is always a person's to decide. So is a release whose settings Kitman cannot read. Releasing several repositories together is the PM's only when it is for the Teams of all of them. The reason the PM records names the setting that decided. Merging into the default branch stays a person's to decide.
+A Question about a deploy that would take live work away from its target is always a person's to decide, as is every Question of a rollback. So is a release whose settings Kitman cannot read. A release that ships the work of several Teams, in one repository or several together, is the PM's only when it is for all of those Teams, also one whose Tasks the release does not show. The reason the PM records names the setting that decided. Merging into the default branch stays a person's to decide.
 
 #### When a Task does not converge
 

@@ -1,6 +1,6 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { readOutlines } from '@kitman-sh/sdk/build'
-import { defineLoop, type PmQuestionGrounds, type RecordedEvent, testLoop } from '@kitman-sh/sdk/loop'
+import { defineLoop, type PmQuestionGrounds, type RecordedEvent, scriptedFailure, testLoop } from '@kitman-sh/sdk/loop'
 import type { LoopOutline } from '@kitman/core/loop-outline'
 import { describe, expect, it, setDefaultTimeout } from 'bun:test'
 import * as Effect from 'effect/Effect'
@@ -44,14 +44,20 @@ type Asked = {
   readonly name: string
   readonly options: readonly string[]
   readonly recommended: string
+  readonly rollback?: true
 }
 
 const groundsOf = (
-  { loop, name, options, recommended }: Asked,
+  { loop, name, options, recommended, rollback }: Asked,
   deliverySettings: readonly Settings[] | undefined
 ): PmQuestionGrounds => ({
   question: { id: 'question-1', prompt: 'Go on?', options, recommended },
-  run: { id: 'run-1', loop, steps: [{ name, status: 'running' }] },
+  run: {
+    id: 'run-1',
+    loop,
+    ...(rollback === undefined ? undefined : { rollback }),
+    steps: [{ name, status: 'running' }]
+  },
   mission: { id: missionId, name: 'Launch', releaseTrigger: 'merge' },
   ...(deliverySettings === undefined ? undefined : { deliverySettings })
 })
@@ -81,6 +87,7 @@ const pmAskedOn = (
       ],
       hostSteps: {
         'grounds:question-1': groundsOf(asked, settings),
+        'grounds_again:question-1': groundsOf(asked, settings),
         'settings:question-1': groundsOf(asked, settled)
       },
       outputs: {
@@ -400,6 +407,69 @@ describe('a Question that tags or deploys', () => {
         handedOn: ['hand_on:question-1'],
         journaled: [{ kind: 'handed_on', reason: expect.stringContaining("always a person's to decide") }]
       })
+  })
+
+  it.each(cases.filter(([, { loop }]) => loop === 'deploy'))(
+    'is handed on in every mode when a rollback asks it: %s',
+    async (_, question) => {
+      for (const settings of [[automatic], [gated], [manual], undefined])
+        for (const answer of question.options)
+          expect(await Effect.runPromise(pmAskedOn({ ...question, rollback: true }, answer, settings))).toMatchObject({
+            prompts: [],
+            answers: [],
+            handedOn: ['hand_on:question-1'],
+            journaled: [{ kind: 'handed_on', reason: expect.stringContaining("always a person's to decide") }]
+          })
+    }
+  )
+
+  describe('whose grounds an earlier version of the PM journaled, without settings', () => {
+    const [promotion] = releaseQuestions.filter(question => question.name === 'promote:production')
+
+    if (promotion === undefined) throw new Error('No promotion is listed')
+
+    const movedPm = (again: PmQuestionGrounds | ReturnType<typeof scriptedFailure>) =>
+      Effect.runPromise(
+        testLoop(pmMission, {
+          input: { missionId },
+          recordedEvents: [
+            event(1, 'run.question_asked', {
+              runId: 'run-1',
+              loop: promotion.loop,
+              questionId: 'question-1',
+              name: promotion.name,
+              humanOnly: false
+            }),
+            event(2, 'mission.completed', {})
+          ],
+          hostSteps: {
+            'grounds:question-1': groundsOf(promotion, undefined),
+            'grounds_again:question-1': again,
+            'settings:question-1': groundsOf(promotion, [automatic])
+          },
+          outputs: {
+            'answer_again:question-1': {
+              decision: { _tag: 'Answer', value: promotion.recommended, reason: 'Its checks pass.' }
+            }
+          }
+        })
+      )
+
+    it.each(['question_not_open', 'pm_turn_not_open'])('is left as it was decided: %s', async code => {
+      const ran = await movedPm(scriptedFailure(`${code}: It is decided`, code))
+
+      expect(Exit.isSuccess(ran.result)).toBe(true)
+      expect(ran.steps.filter(step => ['hand_on', 'pm_answer', 'pass_turn'].includes(step.kind))).toEqual([])
+      expect(workLaunchesOf(ran.agentLaunches)).toEqual([])
+      expect(workActionsOf(ran.journal.activities).filter(({ entry }) => entry.subject.type === 'question')).toEqual([])
+    })
+
+    it('is decided by the settings read again while it is still open', async () => {
+      const ran = await movedPm(groundsOf(promotion, [automatic]))
+
+      expect(ran.steps.filter(step => step.kind === 'pm_answer').map(step => step.name)).toEqual(['decide:question-1'])
+      expect(ran.steps.filter(step => step.kind === 'hand_on')).toEqual([])
+    })
   })
 
   it.each([

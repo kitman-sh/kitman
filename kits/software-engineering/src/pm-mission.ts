@@ -516,6 +516,8 @@ const followFailedBuild = (
 /** Refusals that mean the Question no longer waits on the PM: settled, or its turn ended. */
 const settledCodes: ReadonlySet<string> = new Set(['question_not_open', 'pm_turn_not_open'])
 
+const isSettled = ({ code }: StepFailed) => code !== undefined && settledCodes.has(code)
+
 /** The PM answers the Question itself, with why. */
 export const PmAnswer = Schema.TaggedStruct('Answer', {
   value: Schema.String.check(Schema.isMinLength(1)).annotate({
@@ -746,19 +748,27 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
 
     /** Settled or ended: skipped; any other refusal passes the turn with it. */
     const refusedWith = (what: string) => (refused: StepFailed) =>
-      refused.code !== undefined && settledCodes.has(refused.code)
-        ? skipped(refused)
-        : pass(`Kitman refused ${what}: ${refused.reason}`)
+      isSettled(refused) ? skipped(refused) : pass(`Kitman refused ${what}: ${refused.reason}`)
 
-    const readGrounds = (step: string) =>
+    const refusedRead = (refused: StepFailed) => Effect.asVoid(refusedWith('its read of the Question')(refused))
+
+    const readGrounds = (step: string, onRefused = refusedRead) =>
       pmQuestionGrounds(`${step}:${questionId}`, questionId).pipe(
         Effect.asSome,
-        Effect.catchTag('StepFailed', refused =>
-          Effect.as(refusedWith('its read of the Question')(refused), Option.none())
-        )
+        Effect.catchTag('StepFailed', refused => Effect.as(onRefused(refused), Option.none()))
       )
 
-    const grounds = yield* readGrounds('grounds')
+    const first = yield* readGrounds('grounds')
+
+    if (Option.isNone(first)) return
+
+    // An earlier version of this Loop journaled grounds without settings, and may have decided the Question.
+    const readBefore =
+      first.value.deliverySettings === undefined && releaseDecisionOf(first.value, asked.name ?? '') !== undefined
+
+    const grounds = readBefore
+      ? yield* readGrounds('grounds_again', refused => (isSettled(refused) ? Effect.void : refusedRead(refused)))
+      : first
 
     if (Option.isNone(grounds)) return
 
@@ -799,7 +809,7 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
         yield* answerWith(value, clipped(`Answered, as ${still.because}: ${reason}`))
       })
 
-    const decided = yield* pm(`answer:${questionId}`, {
+    const decided = yield* pm(`${readBefore ? 'answer_again' : 'answer'}:${questionId}`, {
       prompt: answerPrompt(grounds.value, steer, release?.because),
       output: release === undefined ? PmDecision : PmReleaseDecision
     }).pipe(

@@ -62,7 +62,8 @@ export type ReleaseDecision = { readonly by: 'pm' | 'person'; readonly because: 
 
 /**
  * Who decides the Question `name` a Run asks, and the setting that says so: the PM only when delivery is `auto` and the
- * release trigger is not `manual` for all the work. Undefined for a Question that neither tags nor deploys.
+ * release trigger is not `manual` for all the work, and never for a rollback, whose Deploy asks nothing about the live
+ * work it takes away. Undefined for a Question that neither tags nor deploys.
  */
 export const releaseDecisionOf = (
   { run, deliverySettings = [] }: PmQuestionGrounds,
@@ -74,6 +75,12 @@ export const releaseDecisionOf = (
 
   if (question.decidedBy === 'person')
     return { by: 'person', because: `${question.act} is always a person's to decide` }
+
+  if (run.rollback === true)
+    return {
+      by: 'person',
+      because: `${question.act} is always a person's to decide in a rollback, which takes live work away`
+    }
 
   const [first] = deliverySettings
 

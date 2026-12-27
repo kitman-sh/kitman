@@ -5977,6 +5977,10 @@
               "loop": {
                 "type": "string"
               },
+              "rollback": {
+                "type": "boolean",
+                "enum": [true]
+              },
               "steps": {
                 "type": "array",
                 "items": {

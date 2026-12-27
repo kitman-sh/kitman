@@ -1923,6 +1923,8 @@ export const PmQuestionGrounds = Schema.Struct({
   run: Schema.Struct({
     id: Schema.String,
     loop: Schema.String,
+    /** It deploys an earlier tag on purpose, as its Input's `rollback` says. */
+    rollback: Schema.optionalKey(Schema.Literal(true)),
     /** Its Steps so far, oldest first, each by its latest attempt. */
     steps: Schema.Array(
       Schema.Struct({ name: Schema.String, status: Schema.String, failure: Schema.optionalKey(Schema.String) })

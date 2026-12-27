@@ -176,6 +176,8 @@ export type PmQuestionGrounds = {
   readonly run: {
     readonly id: string
     readonly loop: string
+    /** It deploys an earlier tag on purpose. */
+    readonly rollback?: true
     readonly steps: readonly { readonly name: string; readonly status: string; readonly failure?: string }[]
   }
   readonly task?: {
@@ -204,6 +206,8 @@ export type PmQuestionGrounds = {
 
 /** The ChangeRequest a Run's Input names, as a Conductor's does. */
 const changeRequestInput = Schema.decodeUnknownOption(Schema.Struct({ changeRequestId: Schema.String }))
+
+const isRollback = Schema.is(Schema.Struct({ rollback: Schema.Literal(true) }))
 
 /** The most of a Step's failure the PM's grounds carry. */
 const groundsFailureChars = 500
@@ -1059,6 +1063,7 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
           run: {
             id: asking.id,
             loop: asking.loopId,
+            ...(isRollback(asking.inputJson) ? { rollback: true as const } : undefined),
             steps: attempts
               .toSorted((a, b) => a.sequence - b.sequence)
               .map(({ name, status, failure }) => ({
