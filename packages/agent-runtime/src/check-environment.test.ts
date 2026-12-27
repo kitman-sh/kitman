@@ -36,9 +36,9 @@ const budget = {
 
 const none = { main: {}, feature: {} }
 
-/** What Docker prints for an image of a registry whose name is not looked up. */
+/** What Docker prints for an image of a registry that Egress refuses. */
 const refusal = (host: string) =>
-  `Error response from daemon: failed to resolve reference "${host}/a:1": failed to do request: Head "https://${host}/v2/a/manifests/1": dial tcp: lookup ${host} on 100.96.0.1:53: no such host`
+  `Error response from daemon: failed to resolve reference "${host}/a:1": failed to do request: Head "https://${host}/v2/a/manifests/1": read tcp 100.96.0.2:49024->198.18.0.2:443: read: connection reset by peer`
 
 // The scripts are written for the GNU tools of an Environment, and read Linux's /proc.
 describe.skipIf(process.platform !== 'linux')("a Verification's checks in an Environment", () => {
@@ -119,16 +119,19 @@ describe.skipIf(process.platform !== 'linux')("a Verification's checks in an Env
           image,
           cpus: 3,
           memory: 5,
-          hosts: expect.arrayContaining([
-            'kitman.test',
-            'github.com',
-            'registry.npmjs.org',
-            'mirror.example.test',
-            'mise-versions.jdx.dev'
-          ])
+          network: {
+            allowed: expect.arrayContaining([
+              'kitman.test',
+              'github.com',
+              'registry.npmjs.org',
+              'mirror.example.test',
+              'mise-versions.jdx.dev'
+            ]),
+            blocked: [{ host: 'nodejs.org', level: 'team' }]
+          }
         }
       ])
-      expect(encodeUnknownJsonStringSync(specs)).not.toContain('nodejs.org')
+      expect(specs).not.toMatchObject([{ network: { allowed: expect.arrayContaining(['nodejs.org']) } }])
       expect(yield* here.engine.list({})).toEqual([])
       expect(here.removed).toHaveLength(1)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
@@ -373,6 +376,47 @@ setsid sleep 300 >/dev/null 2>&1 & echo $! >/tmp/${repository.feature}`
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  for (const { returns, when } of [
+    { returns: false, when: 'stays down' },
+    { returns: true, when: 'is back before they end' }
+  ])
+    it.live(`are lost, and none fails, when Egress stops under one that then fails and ${when}`, () =>
+      Effect.gen(function* () {
+        const repository = yield* checkedOrigin(none)
+        let stop: Effect.Effect<void> = Effect.void
+
+        const here = yield* engineRunningHere({
+          before: ({ name }) => Effect.suspend(() => (name === 'downloads' ? stop : Effect.void))
+        })
+
+        const { stopEgress, startEgress } = here.memory
+        stop = returns ? Effect.andThen(stopEgress, startEgress) : stopEgress
+
+        const checks = [passing, { name: 'downloads', command: 'echo refused; exit 7' }]
+        const lost = yield* Effect.flip(verifying({ sandbox: inVm(here.engine) }, checkedWork(repository, checks)))
+
+        expect(lost).toBeInstanceOf(CheckEnvironmentLost)
+        expect(String(lost)).toContain('Egress stopped')
+        expect(yield* here.engine.list({})).toEqual([])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+  it.live('keep the results of checks that pass while Egress is down', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin(none)
+      let stop: Effect.Effect<void> = Effect.void
+
+      const here = yield* engineRunningHere({
+        before: ({ name }) => Effect.suspend(() => (name === 'test' ? stop : Effect.void))
+      })
+
+      stop = here.memory.stopEgress
+      const outcome = yield* verifying({ sandbox: inVm(here.engine) }, checkedWork(repository, [passing]))
+
+      expect(outcome.evidence?.head.checks).toMatchObject([{ name: 'test', status: 'passed' }])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('are lost when no Environment starts, which leaves none behind', () =>
     Effect.gen(function* () {
       const repository = yield* checkedOrigin(none)
@@ -539,6 +583,28 @@ export default defineRepository({
           hostCause: 'docker'
         })
         expect(machineDockerUsed).toBe(false)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live('are lost, and none fails, when Egress stops under the pull of their Postgres', () =>
+      Effect.gen(function* () {
+        let stop: Effect.Effect<void> = Effect.void
+
+        const here = yield* engineRunningHere({
+          before: ({ command }) => Effect.suspend(() => (command[1] === 'pull' ? stop : Effect.void))
+        })
+
+        stop = here.memory.stopEgress
+        yield* here.refusePulls(refusal('registry-1.docker.io'))
+
+        const { outcome } = yield* verifyingApart(
+          { sandbox: inVm(here.engine), resolveChecks: resolving([onPostgres]) },
+          checkedWork(yield* checkedOrigin(withPostgres), [])
+        )
+
+        expect(outcome).toEqual(
+          Result.fail(new CheckEnvironmentLost({ reason: 'its Egress stopped while it ran, and it failed' }))
+        )
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 

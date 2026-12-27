@@ -280,7 +280,7 @@ describe.skipIf(process.platform !== 'linux')("a project's own image", () => {
       const { here, verify } = yield* project({ main: built('FROM limited\n'), feature: {} }, {})
 
       const failure = yield* Effect.flip(verify([tool]))
-      expect(failure.message).toMatch(/lost their Environment.*toomanyrequests/su)
+      expect(failure.message).toMatch(/lost its Environment.*toomanyrequests/su)
       expect(yield* here.engine.list({})).toEqual([])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )

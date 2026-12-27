@@ -12,8 +12,9 @@ import {
   type StepScopes
 } from '@kitman/agent-runtime'
 import { engineRunningHere } from '@kitman/agent-runtime/check-engine.test-support'
+import { checkedOrigin, declaringCommands, syncWork } from '@kitman/agent-runtime/checked-origin.test-support'
 import { runCommand } from '@kitman/agent-runtime/command'
-import { EnvironmentImage, GiB } from '@kitman/agent-runtime/environment/engine'
+import { type EngineValue, EnvironmentImage, GiB } from '@kitman/agent-runtime/environment/engine'
 import { EnvironmentImageRelease } from '@kitman/agent-runtime/environment/environment-image'
 import {
   HerdrCore,
@@ -30,6 +31,7 @@ import {
   type AgentStepWorkUnit,
   type CommandWork,
   type RunnerPriority,
+  type RunnerProblemReport,
   type RunnerSettings,
   type VerificationWorkUnit,
   type WorkUnit
@@ -69,6 +71,7 @@ import {
   SandboxHostProbe
 } from './commands'
 import { RunnerRpcError, UpdateAvailable } from '@kitman/live/rpc/runner'
+import { RunnerEgressProblem } from './runner-egress'
 import { OpenRunnerEngine } from './runner-engine'
 import { OpenHerdrCore, UpdateHerdrCore } from './runner-startup'
 import { RootDockerSocket } from './accepted-deploys'
@@ -2532,7 +2535,156 @@ describe('a Runner whose access to KVM changes while it runs', () => {
     )
 })
 
+describe('a Runner whose Egress stops', () => {
+  it.effect('reports egress_down and its fix, starts no Environment, and goes on once it is back', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const egressDown: RunnerProblemReport = {
+          code: 'egress_down',
+          message: 'Egress does not run.',
+          fix: 'Restart it with `systemctl --user restart kitman-egress-runner-1.service`.'
+        }
+
+        let problem: RunnerProblemReport | undefined = egressDown
+        const kitman = fakeKitman(withSettings(() => ({ checkSandbox: 'vm' })))
+        yield* storeRunnerCredential
+        const rpc = yield* fakeRunnerRpc(undefined)
+        const here = yield* engineRunningHere()
+        const claimed: { readonly pool: string; readonly checks: boolean }[] = []
+        let created = 0
+        let forgot = 0
+
+        const open: (typeof OpenRunnerRpc)['Service'] = () =>
+          Effect.map(rpc.open(), client => ({
+            ...client,
+            claim: ({ pool, withoutChecks }) =>
+              Effect.as(
+                Effect.sync(() => claimed.push({ pool, checks: withoutChecks !== true })),
+                {}
+              )
+          }))
+
+        const runner = yield* Effect.forkChild(
+          start(kitman.fetch, open).pipe(
+            onCore(makeFakeHerdrCore()),
+            Effect.provideService(RunnerHostPressureReader, idleHost),
+            Effect.provideService(OpenRunnerEngine, () =>
+              Effect.succeed({
+                ...here.engine,
+                forgetLeftPolicies: Effect.sync(() => void (forgot += 1)),
+                create: spec =>
+                  Effect.suspend(() => {
+                    created += 1
+
+                    return here.engine.create(spec)
+                  })
+              })
+            ),
+            Effect.provideService(RunnerEgressProblem, () => Effect.sync(() => problem)),
+            Effect.provideService(EnvironmentImageRelease, environmentImage),
+            Effect.provideService(
+              RunnerKvmDevice,
+              Effect.succeed({ open: Effect.succeed<KvmAccess>({ kind: 'open' }) })
+            )
+          )
+        )
+
+        const ProblemOf = Schema.Struct({ code: Schema.String, message: Schema.String, fix: Schema.String })
+
+        /** Its last heartbeat after two minutes, and the claims it sent and the Environments made in the last. */
+        const later = Effect.gen(function* () {
+          for (let seconds = 0; seconds < 120; seconds += 1) {
+            if (seconds === 60) {
+              claimed.length = 0
+              created = 0
+            }
+
+            yield* settle
+            yield* TestClock.adjust('1 second')
+          }
+
+          const beat = kitman.calls.findLast(({ route }) => route === 'POST /v1/runners/runner-1/heartbeat')?.body
+          const problems = heartbeatProblems(kitman.calls).at(-1) ?? []
+
+          return { beat, problems: problems.filter(Schema.is(ProblemOf)), claims: claimed.slice(), created }
+        })
+
+        const down = yield* later
+        const forgotWhileDown = forgot
+        problem = undefined
+        const back = yield* later
+        problem = egressDown
+        const downAgain = yield* later
+        yield* Fiber.interrupt(runner)
+
+        for (const { beat, problems, claims, created: environments } of [down, downAgain]) {
+          expect(problems).toEqual([egressDown])
+          // Steps and deploys go on; a claim that takes checks, measures or other commands is never sent.
+          expect(new Set(claims.map(({ pool }) => pool))).toEqual(new Set(['io', 'compute']))
+          expect(claims.filter(({ checks }) => checks)).toEqual([])
+          expect(environments).toBe(0)
+          // Its checks wait, rather than run in another sandbox.
+          expect(beat).toMatchObject({ appliedSettings: { checkSandbox: 'vm' } })
+        }
+
+        expect(back.problems).toEqual([])
+        expect(back.claims).toContainEqual({ pool: 'compute', checks: true })
+        expect(back.claims.filter(({ checks }) => !checks)).toEqual([])
+        expect(forgot).toBe(forgotWhileDown + 1)
+        // The Environment every start tries.
+        expect(here.removed).toHaveLength(1)
+      })
+    )
+  )
+})
+
 describe('a Runner whose checks run in vm', () => {
+  type Client = Effect.Success<ReturnType<(typeof OpenRunnerRpc)['Service']>>
+
+  /** Starts one on `engine` that claims what `queued` gives a slot, and gives what it first completes and releases. */
+  const runnerInVm = (
+    engine: EngineValue,
+    queued: (capacitySlot: string) => WorkUnit | undefined,
+    answers: Partial<Client> = {}
+  ) =>
+    Effect.gen(function* () {
+      const kitman = fakeKitman(withSettings(() => ({ checkSandbox: 'vm' })))
+      yield* storeRunnerCredential
+      const rpc = yield* fakeRunnerRpc(undefined)
+      const completed = yield* Deferred.make<Parameters<RunnerRpcClient['complete']>[0]>()
+      const released = yield* Deferred.make<Parameters<RunnerRpcClient['release']>[0]>()
+
+      const open: (typeof OpenRunnerRpc)['Service'] = () =>
+        Effect.map(rpc.open(), client => ({
+          ...client,
+          claim: ({ capacitySlot }) =>
+            Effect.suspend(() => {
+              const workUnit = queued(capacitySlot)
+
+              return workUnit === undefined ? Effect.never : Effect.succeed({ workUnit })
+            }),
+          holdConstraints: () => Effect.succeed({ added: [] }),
+          knownEvidence: () => Effect.succeed([]),
+          createRunFile: () => Effect.fail(new RunnerRpcError({ code: 'refused', message: 'no files', status: 409 })),
+          complete: completion => Effect.asVoid(Deferred.succeed(completed, completion)),
+          release: input => Effect.asVoid(Deferred.succeed(released, input)),
+          ...answers
+        }))
+
+      const runner = yield* Effect.forkChild(
+        start(kitman.fetch, open).pipe(
+          onCore(makeFakeHerdrCore()),
+          Effect.provideService(RunnerHostPressureReader, idleHost),
+          Effect.provideService(OpenRunnerEngine, () => Effect.succeed(engine)),
+          Effect.provideService(RunnerEgressProblem, () => Effect.undefined),
+          Effect.provideService(EnvironmentImageRelease, environmentImage),
+          Effect.provideService(RunnerKvmDevice, Effect.succeed({ open: Effect.succeed<KvmAccess>({ kind: 'open' }) }))
+        )
+      )
+
+      return { runner, completed: Deferred.await(completed), released: Deferred.await(released) }
+    })
+
   it.live(
     'deletes what it left before, runs checks in an Environment, and gives a Verification whose Environment ends back unrun',
     () =>
@@ -2564,12 +2716,6 @@ describe('a Runner whose checks run in vm', () => {
             memory: GiB.make(1)
           })
 
-          const kitman = fakeKitman(withSettings(() => ({ checkSandbox: 'vm' })))
-          yield* storeRunnerCredential
-          const rpc = yield* fakeRunnerRpc(undefined)
-          const completed = yield* Deferred.make<Parameters<RunnerRpcClient['complete']>[0]>()
-          const released = yield* Deferred.make<Parameters<RunnerRpcClient['release']>[0]>()
-
           const checked = (id: string, command: string) => {
             const unit = verification(id, 'compute-1')
 
@@ -2582,53 +2728,84 @@ describe('a Runner whose checks run in vm', () => {
 
           const queued = [checked('kept', 'printf "$KITMAN_CHECK_SANDBOX"'), checked('lost', 'true')]
 
-          const open: (typeof OpenRunnerRpc)['Service'] = () =>
-            Effect.map(rpc.open(), client => ({
-              ...client,
-              claim: ({ capacitySlot }) =>
-                Effect.suspend(() => {
-                  const workUnit = capacitySlot === 'compute-1' ? queued.shift() : undefined
-
-                  return workUnit === undefined ? Effect.never : Effect.succeed({ workUnit })
-                }),
-              holdConstraints: () => Effect.succeed({ added: [] }),
-              knownEvidence: () => Effect.succeed([]),
+          const { runner, completed, released } = yield* runnerInVm(
+            here.engine,
+            slot => (slot === 'compute-1' ? queued.shift() : undefined),
+            {
               resolveChecks: ({ lease }) =>
                 Effect.succeed({
                   checks:
                     lease.workUnitId === 'kept'
                       ? checked('kept', 'printf "$KITMAN_CHECK_SANDBOX"').checks
                       : checked('lost', 'true').checks
-                }),
-              createRunFile: () =>
-                Effect.fail(new RunnerRpcError({ code: 'refused', message: 'no files', status: 409 })),
-              complete: completion => Effect.asVoid(Deferred.succeed(completed, completion)),
-              release: input => Effect.asVoid(Deferred.succeed(released, input))
-            }))
-
-          const runner = yield* Effect.forkChild(
-            start(kitman.fetch, open).pipe(
-              onCore(makeFakeHerdrCore()),
-              Effect.provideService(RunnerHostPressureReader, idleHost),
-              Effect.provideService(OpenRunnerEngine, () => Effect.succeed(here.engine)),
-              Effect.provideService(EnvironmentImageRelease, environmentImage),
-              Effect.provideService(
-                RunnerKvmDevice,
-                Effect.succeed({ open: Effect.succeed<KvmAccess>({ kind: 'open' }) })
-              )
-            )
+                })
+            }
           )
 
-          expect(yield* Deferred.await(completed)).toMatchObject({
+          expect(yield* completed).toMatchObject({
             workUnitId: 'kept',
             outcome: { evidence: { head: { checks: [{ name: 'kept', status: 'passed', outputTail: 'vm' }] } } }
           })
-          expect(yield* Deferred.await(released)).toMatchObject({
+          expect(yield* released).toMatchObject({
             workUnitId: 'lost',
-            crashed: { reason: expect.stringContaining('lost their Environment') }
+            crashed: { reason: expect.stringContaining('lost its Environment') }
           })
           expect(here.removed).toContain(left.id)
           expect(yield* here.engine.list({})).toEqual([])
+
+          yield* Fiber.interrupt(runner)
+        })
+      ),
+    60_000
+  )
+
+  it.live(
+    "runs a base sync's after-merge in an Environment, and gives a sync whose Environment ends back",
+    () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const origin = yield* checkedOrigin({
+            main: declaringCommands({ 'after-merge': 'printf "$KITMAN_CHECK_SANDBOX" >sandbox.txt; true' }),
+            feature: {}
+          })
+
+          const lose = yield* Deferred.make<string>()
+          let ran = 0
+
+          const here = yield* engineRunningHere({
+            before: ({ command, environment }) => {
+              if (!command.some(word => word.includes('>sandbox.txt'))) return Effect.void
+              ran += 1
+
+              return ran === 1 ? Effect.void : Effect.andThen(Deferred.succeed(lose, environment), Effect.never)
+            }
+          })
+
+          yield* Effect.forkChild(Effect.flatMap(Deferred.await(lose), here.memory.kill))
+
+          const sync = syncWork(origin)
+
+          const syncing = (id: string) => ({
+            ...sync,
+            id,
+            branch: id,
+            lease: { ...sync.lease, capacitySlot: 'io-1' },
+            brief: { ...sync.brief, stepAttemptId: id }
+          })
+
+          const queued = [syncing('kept'), syncing('lost')]
+
+          const { runner, completed, released } = yield* runnerInVm(here.engine, slot =>
+            slot === 'io-1' ? queued.shift() : undefined
+          )
+
+          expect(yield* completed).toMatchObject({ workUnitId: 'kept', outcome: { cleanSync: 'merged' } })
+          expect(yield* origin.git('show', 'kept:sandbox.txt')).toBe('vm')
+          expect(yield* released).toMatchObject({
+            workUnitId: 'lost',
+            crashed: { reason: expect.stringContaining('lost its Environment') }
+          })
+          expect(yield* origin.branches).not.toContain('lost')
 
           yield* Fiber.interrupt(runner)
         })

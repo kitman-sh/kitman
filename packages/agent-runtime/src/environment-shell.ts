@@ -1,20 +1,21 @@
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
+import * as Option from 'effect/Option'
 import * as Stream from 'effect/Stream'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { CommandFailed, observeCommand, timedOut } from './command'
 import { CommandEvent, type CommandSpec, type EngineValue } from './environment/engine'
 
-/** The Environment a Verification's checks run in could not start, or ended before they did: its Runner's failure. */
+/** The Environment that work runs in could not start, or ended before the work did: its Runner's failure. */
 export class CheckEnvironmentLost extends Data.TaggedError('CheckEnvironmentLost')<{ readonly reason: string }> {
   override get message() {
-    return `The checks lost their Environment: ${this.reason}`
+    return `The work lost its Environment: ${this.reason}`
   }
 }
 
-export const lost = Effect.mapError(
-  ({ message }: { readonly message: string }) => new CheckEnvironmentLost({ reason: message })
-)
+export const endedBy = ({ message }: { readonly message: string }) => new CheckEnvironmentLost({ reason: message })
+
+export const lost = Effect.mapError(endedBy)
 
 /** Where Kitman keeps what it brings into an Environment for checks. */
 export const environmentRoot = '/var/tmp/kitman-checks'
@@ -84,16 +85,37 @@ export const environmentShell = (engine: EngineValue) => {
       }).pipe(lost)
     )
 
-  /** What one of Kitman's own scripts prints; one that fails leaves the checks without an Environment they can use. */
-  const own = (environment: string, script: string, ...args: readonly string[]) =>
-    observed(environment, { command: ['sh', '-c', script, 'sh', ...args] }).pipe(
-      Effect.timeoutOrElse({ duration: transferTimeout, orElse: () => Effect.succeed(timedOut) }),
-      Effect.filterOrFail(
-        ({ exitCode }) => exitCode === 0,
-        ({ output }) => new CheckEnvironmentLost({ reason: output.trim().slice(-400) })
-      ),
-      Effect.map(({ output }) => output)
-    )
+  /** What one of Kitman's own scripts prints; `failed` says what it is when one fails. */
+  const ownOr =
+    <E>(failed: (reason: string) => E) =>
+    (environment: string, script: string, ...args: readonly string[]) =>
+      observed(environment, { command: ['sh', '-c', script, 'sh', ...args] }).pipe(
+        Effect.timeoutOrElse({ duration: transferTimeout, orElse: () => Effect.succeed(timedOut) }),
+        Effect.filterOrFail(
+          ({ exitCode }) => exitCode === 0,
+          ({ output }) => failed(output.trim().slice(-400))
+        ),
+        Effect.map(({ output }) => output)
+      )
+
+  /** A failure loses the Environment. */
+  const own = ownOr(reason => new CheckEnvironmentLost({ reason }))
+
+  /** What `running` gives, unless it failed with its connections cut or refused because Egress stopped meanwhile. */
+  const unlessEgressStopped = <A extends { readonly exitCode: number | undefined }, E, R>(
+    running: Effect.Effect<A, E, R>
+  ) =>
+    Effect.gen(function* () {
+      const start = yield* Effect.option(engine.egressStart)
+      const ran = yield* running
+
+      if (ran.exitCode === 0) return ran
+      const now = yield* Effect.option(engine.egressStart)
+
+      return Option.isSome(start) && Option.isSome(now) && start.value === now.value
+        ? ran
+        : yield* new CheckEnvironmentLost({ reason: 'its Egress stopped while it ran, and it failed' })
+    })
 
   /** Brings what is in `directory` of this machine into the Environment, as the directory `name` of `environmentRoot`. */
   const bringDirectory = (environment: string, directory: string, name: string, tarOptions: readonly string[] = []) =>
@@ -122,7 +144,7 @@ export const environmentShell = (engine: EngineValue) => {
       yield* own(environment, unpack, environmentRoot, name)
     }).pipe(Effect.scoped)
 
-  return { observed, own, bringDirectory }
+  return { observed, own, ownOr, unlessEgressStopped, bringDirectory }
 }
 
 export type EnvironmentShell = ReturnType<typeof environmentShell>

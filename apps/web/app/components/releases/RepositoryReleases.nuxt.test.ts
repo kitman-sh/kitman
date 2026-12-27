@@ -2,10 +2,9 @@ import { AtomRegistry, registryKey } from '@effect/atom-vue'
 import type { DeployStatus, ReleaseComparison, ReleaseListItem, UnreleasedBranches } from '@kitman/core'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
-import { setFlagsFromString } from 'node:v8'
-import { runInNewContext } from 'node:vm'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { formatKitmanDate } from '~~/shared/types/date-format'
+import { forgetUnheld } from '~~/test/forget-unheld'
 import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
 import RepositoryReleases from './RepositoryReleases.vue'
 
@@ -40,20 +39,6 @@ const release = (tag: string, prerelease: boolean, extra: Partial<ReleaseListIte
   deployTargets: [],
   ...extra
 })
-
-declare const Bun: { readonly gc: (force: boolean) => void }
-
-setFlagsFromString('--expose-gc')
-
-// The root run is under Bun, which has no `gc` global, and the workspace's own under Node.
-const collectGarbage: () => void = 'Bun' in globalThis ? () => Bun.gc(true) : runInNewContext('gc')
-
-/** Collects what nothing holds, in a later task: a WeakRef keeps its value until the task that made or read it ends. */
-const forgetUnheld = async () => {
-  await new Promise(resolve => setTimeout(resolve))
-  collectGarbage()
-  await new Promise(resolve => setTimeout(resolve))
-}
 
 const deploy = (target: string, status: DeployStatus) => ({
   id: `deploy-${target}`,

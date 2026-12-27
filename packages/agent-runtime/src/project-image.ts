@@ -16,6 +16,7 @@ import {
   EngineRefused,
   type EngineValue,
   EnvironmentImage,
+  type EnvironmentNetwork,
   type EnvironmentPath,
   type EnvironmentSpec
 } from './environment/engine'
@@ -237,12 +238,12 @@ export type ProjectImageSpec = {
   readonly needsGitLfs: boolean
   /** The Environment a Dockerfile is built in, which has Docker. */
   readonly builder: Effect.Effect<
-    Omit<EnvironmentSpec, 'work' | 'hosts'>,
+    Omit<EnvironmentSpec, 'work' | 'network'>,
     CheckEnvironmentLost,
     FileSystem.FileSystem | Path.Path
   >
   /** What a build may connect to. */
-  readonly hosts: readonly string[]
+  readonly network: EnvironmentNetwork
   readonly work: { readonly id: string; readonly runId: string; readonly repoBindingId: string }
 }
 
@@ -315,7 +316,7 @@ export const projectImage = (spec: ProjectImageSpec) =>
             engine.create({
               ...(yield* spec.builder),
               work: { kind: 'preparation', workUnitId, ...rest },
-              hosts: spec.hosts
+              network: spec.network
             })
           ),
           environment =>
@@ -335,6 +336,7 @@ export const projectImage = (spec: ProjectImageSpec) =>
         const built = yield* shell
           .observed(id, { command: ['sh', '-c', buildImage, 'sh', environmentRoot, from.dockerfile] })
           .pipe(
+            shell.unlessEgressStopped,
             Effect.timeoutOrElse({
               duration: Duration.minutes(buildMinutes + 1),
               orElse: () => new CheckEnvironmentLost({ reason: "the build of the project's image did not end in time" })
@@ -366,7 +368,7 @@ export const projectImage = (spec: ProjectImageSpec) =>
 
             for (const name of saved) {
               const part: EnvironmentPath = `${environmentRoot}/saved/${name}`
-              yield* sink.writeAll(yield* lost(engine.readFile(id, part)))
+              yield* sink.writeAll(yield* lost(engine.readFile(id, part, partBytes)))
               yield* shell.own(id, 'rm -f "$1"', part)
             }
           })

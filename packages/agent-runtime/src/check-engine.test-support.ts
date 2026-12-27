@@ -5,7 +5,13 @@ import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Stream from 'effect/Stream'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
-import { Engine, EnvironmentFileMissing, EnvironmentImage, type EngineValue } from './environment/engine'
+import {
+  Engine,
+  EnvironmentFileMissing,
+  EnvironmentFileTooLarge,
+  EnvironmentImage,
+  type EngineValue
+} from './environment/engine'
 import { engineFiles, type EngineFiles } from './environment/engine-files'
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- a test double, built once for each test
 import { type InMemoryCommand, makeInMemoryEngine } from './environment/in-memory-engine.test-support'
@@ -227,12 +233,16 @@ esac
         ),
       writeFile: (environment, path, bytes) =>
         Effect.andThen(engine.sample(environment), Effect.orDie(fs.writeFile(here(environment, path), bytes))),
-      readFile: (environment, path) =>
+      readFile: (environment, path, limit) =>
         Effect.andThen(
           engine.sample(environment),
-          fs
-            .readFile(here(environment, path))
-            .pipe(Effect.mapError(() => new EnvironmentFileMissing({ environment, path })))
+          fs.readFile(here(environment, path)).pipe(
+            Effect.mapError(() => new EnvironmentFileMissing({ environment, path })),
+            Effect.filterOrFail(
+              ({ byteLength }) => byteLength <= limit,
+              () => new EnvironmentFileTooLarge({ path, limit })
+            )
+          )
         )
     }
 
