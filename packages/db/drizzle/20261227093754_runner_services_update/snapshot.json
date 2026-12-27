@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "09061c44-d9cb-49d2-9f87-2e6c0972fbde",
+  "prevIds": [
+    "e1aa2e77-49d3-4614-b5db-3387b049e421"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "runners",
+        "services_update_json"
+      ],
+      "writes": [
+        "s|col|public.runners.services_update_json",
+        "n|col|public.runners.services_update_json",
+        "e|col|public.runners.services_update_json"
+      ],
+      "reads": [
+        "n|tbl|public.runners",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runners",
+        "name": "services_update_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

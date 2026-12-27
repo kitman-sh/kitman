@@ -801,6 +801,31 @@ export const RunnerUpdateDrain = Schema.Struct({
   othersWaitingFor: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)))
 })
 
+/** The most Runs a Runner names among what its services' update waits for. */
+export const MaxServicesUpdateRuns = 100
+
+/**
+ * An update of the Engine and Egress beside a Runner, to the version of each that is named, as the Runner reports it:
+ * it has waited since `since` for a moment when no Environment runs, and claims no work that needs one from
+ * `claimsUntil` on. `runIds` are the Runs of the Environments that run.
+ */
+export const RunnerServicesUpdateReport = Schema.Struct({
+  engine: Schema.optionalKey(RunnerVersion),
+  egress: Schema.optionalKey(RunnerVersion),
+  since: Timestamp,
+  claimsUntil: Timestamp,
+  runIds: Schema.Array(Id).check(Schema.isMaxLength(MaxServicesUpdateRuns))
+})
+
+const { runIds: _runIds, ...servicesUpdateFields } = RunnerServicesUpdateReport.fields
+
+/** An update of the services beside a Runner, and the Runs whose Environments it waits for. */
+export const RunnerServicesUpdate = Schema.Struct({
+  ...servicesUpdateFields,
+  waitingFor: RunnerUpdateDrain.fields.waitingFor,
+  othersWaitingFor: RunnerUpdateDrain.fields.othersWaitingFor
+})
+
 /** What a Runner is registered for, when not any work: `deploy` takes only deploys to targets that name it. */
 export const RunnerRole = Schema.Literals(['deploy'])
 
@@ -832,6 +857,8 @@ export const Runner = Schema.Struct({
   automaticUpdates: Schema.Boolean,
   /** While it is online and drains for an update: it takes no work until it switches. */
   updateDrain: Schema.optionalKey(RunnerUpdateDrain),
+  /** While it is online and waits to update the Engine or Egress beside it. */
+  servicesUpdate: Schema.optionalKey(RunnerServicesUpdate),
   /** Its Workspace's release channel, which decides the releases it updates itself to. */
   releaseChannel: Schema.optionalKey(ReleaseChannel),
   /** Absent from a control plane that keeps none. */
@@ -1191,7 +1218,9 @@ export const RunnerHeartbeatInput = Schema.Struct({
   environmentSettings: Schema.optionalKey(RunnerSettingsUpdate),
   appliedSettings: Schema.optionalKey(RunnerAppliedSettingsReport),
   /** Its drain for an update; left out while it takes work. */
-  updateDrain: Schema.optionalKey(RunnerUpdateDrainReport)
+  updateDrain: Schema.optionalKey(RunnerUpdateDrainReport),
+  /** The update of its Engine or Egress that waits for its Environments; left out while none does. */
+  servicesUpdate: Schema.optionalKey(RunnerServicesUpdateReport)
 })
 
 export const RunnerCapabilitiesUpdate = Schema.Struct({
@@ -2042,6 +2071,10 @@ export type RunnerUpdateRequested = (typeof RunnerUpdateRequested)['Type']
 export type RunnerUpdateDrainReport = (typeof RunnerUpdateDrainReport)['Type']
 
 export type RunnerUpdateDrain = (typeof RunnerUpdateDrain)['Type']
+
+export type RunnerServicesUpdateReport = (typeof RunnerServicesUpdateReport)['Type']
+
+export type RunnerServicesUpdate = (typeof RunnerServicesUpdate)['Type']
 
 export type RunnerRemoveResult = (typeof RunnerRemoveResult)['Type']
 

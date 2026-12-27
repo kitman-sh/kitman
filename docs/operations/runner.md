@@ -99,6 +99,10 @@ to `vm` run in them. `kitman runner engine install` downloads
 the one version Kitman pins, for x86_64 or arm64, from smolvm's own release,
 checks its sha256 and unpacks it beside earlier versions. Run again, it changes
 nothing while that version runs and answers; otherwise it repairs what is wrong.
+While Environments run on another version it leaves that one, and the Runner
+[updates it](#updates-of-the-engine-and-egress). When that Engine does not say what
+runs, it is replaced once no VM is left in its unit, with its state and images kept.
+While one is, the command changes nothing and prints how to end them.
 A download with another hash is deleted, and the error names both hashes.
 
 Each Runner has an Engine of its own, in `engines/<runner-id>` of the Runner's
@@ -110,6 +114,9 @@ data directory, which only the Runner's user can open:
 - `state`: its machines, images and database, apart from any smolvm you run.
 - `images`: the only directory whose image archives it boots. A released Runner
   leaves it empty.
+- `update-waits-since`: since when the Runner waits to update its services, so a
+  restart does not start the wait again.
+- `before-switch.service`: the unit from before a switch, while one is made.
 
 It runs as the systemd user unit `kitman-engine-<runner-id>.service`, in the
 [Runner's slice](#priority-and-the-runners-slice) but with no dependency on the
@@ -174,6 +181,40 @@ and deletes its unit, socket, state and every version, then does the same with
 the Runner's Egress. `kitman runner remove` leaves both and prints this command, which still works once the Runner is
 gone.
 
+#### Updates of the Engine and Egress
+
+A `kitman` release pins the Engine's version and carries Egress's program. When a
+Runner starts, as it does after its own update, it compares both with those that run,
+and takes a new one into use only while no Environment runs on it:
+
+1. It downloads the new version and checks it, beside the one that runs. A download
+   that fails is tried again every 10 minutes.
+2. It looks every second for a moment without Environments, and claims work as usual
+   meanwhile. An Environment paused between two Steps of a Run counts as running. When
+   the Engine does not list its Environments, the Runner looks for VMs in the cgroups of
+   the Engine's unit instead. While one is there it waits on and reports `update_failed`,
+   with how to end them.
+3. After 24 hours it claims no more work that needs an Environment: its claims carry
+   `withoutChecks: true`, as while [Egress](#egress) is down. Checks that an earlier
+   process of the Runner left running are named in `carriesOn`, and Kitman offers those
+   all the same, so they end rather than start over. The 24 hours go on
+   through a restart of the Runner. Where it cannot use the Egress that runs, it stops at once.
+4. Once none runs, it holds back new Environments, switches the service and has it
+   answer at the new version within 60 seconds. It then deletes the older versions,
+   starts a test VM and claims that work again.
+
+If the new version does not answer in time, the Runner puts the old one back and
+reports `update_failed`, which names the service, the version and the step. It tries
+that version again when it next restarts. A Runner that is stopped in the middle of a
+switch ends it when it starts.
+
+While it waits, its heartbeat reports `servicesUpdate`: the versions it will switch to,
+since when it waits, when it stops claiming that work, and the Runs whose Environments
+it waits for. `kitman runner show <runner>` and the Runner's panel show them. A control
+plane from before that field refuses it, and the Runner then sends its heartbeat without.
+
+A Runner from a checkout has no Egress version of its own and leaves the one that runs.
+
 #### Harnesses in Environments
 
 An Environment gets each Harness as its maker ships it, never the one installed on
@@ -222,8 +263,9 @@ of the Runner and the Engine, so connections go on while either restarts.
 `kitman runner engine install`, `status` and `remove` cover it with the Engine, and
 a Runner whose Engine was installed before there was an Egress installs one when it
 starts. The unit runs `kitman egress serve --runner <runner> --port <port>
---directory <directory>` from its own copy of the `kitman` it was installed with,
-which an update of the Runner's `kitman` leaves as it is. A Runner from a checkout
+--directory <directory>` from its own copy of a `kitman`. After an update of the
+Runner's `kitman` it runs on from the old copy until the Runner
+[switches it](#updates-of-the-engine-and-egress). A Runner from a checkout
 runs it from that checkout.
 
 - **Every start and resume of an Environment goes through it.** The Engine's rules
@@ -292,7 +334,10 @@ only the Runner's user can open:
 
 - `control.sock`: where the Runner gives and removes the policy of each VM: its
   allowed hosts, its private hosts, its blocked hosts with the level that blocks each,
-  and whose work is in it. A VM without a policy reaches nothing.
+  and whose work is in it. A VM without a policy reaches nothing. It names its own version at `/version`,
+  so a Runner and an Egress of neighbouring releases work together; one that names none is
+  version 1. A Runner that does not know the version leaves that Egress to the Environments that
+  run, starts no new one and reports `egress_down` until it has switched it.
 - `policies/<vm>.json`: those policies, which a restart reads again. One it cannot
   read is logged as `egress_policy_unreadable`, and its VM reaches nothing. The Runner
   removes those of Environments deleted while Egress was down when it starts, and when
@@ -455,6 +500,9 @@ In `vm`, the checks of one Verification, and their baseline, run in an Environme
   forced once, and the Verification fails when that does not link it.
 - A file over 256 MiB that a check leaves in `KITMAN_RUN_FILES_DIR` is not kept; the Runner logs `check_run_file_not_kept`.
 - It has the processors and memory one Verification may use, the memory rounded up to whole GiB and at least 2.
+- A program may reserve more address space than that memory: every Environment starts with `vm.overcommit_memory` at 1.
+  By default Linux refused oxlint's JavaScript plugins their reservation in Environments of 2 and 5 GiB, with over 90% of
+  the memory free. A program that uses more than there is still ends for memory.
 - It reaches Kitman's API and storage, the RepoBinding's git host, the hosts allowed in Kitman, by `kitman.config.ts` or
   `checkHosts`, and `EnvironmentDefaultHosts`: what [common projects need](../research/environments/project-types.md) to
   install, test and build. `kitman network-host list --defaults` prints that list. A Workspace or Team can block any of it.
@@ -489,7 +537,8 @@ In `vm`, the checks of one Verification, and their baseline, run in an Environme
 - A check's Postgres and what its Docker held before a pipeline check carry over too.
 - At its start and every minute, a Runner deletes those of its Environments it does not use whose Verification is settled,
   is held by another Runner, which starts it over, or has gone unclaimed for 30 minutes. While Kitman does not answer it
-  deletes none of them, and logs `check_environments_not_swept`. One left of an image's build is deleted at once.
+  deletes none of them, and logs `check_environments_not_swept`. The test VM of a Runner's start or of
+  `kitman runner doctor` that is still there after 10 minutes is deleted too, and one left of an image's build at once.
 
 A measure, a `command` Step and a base sync's `after-merge` each get such an Environment of their own too, but always from
 the default image:

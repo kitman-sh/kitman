@@ -28,6 +28,8 @@ export type EgressOptions = {
   readonly files: EgressFiles
   /** Its port on this machine's loopback, the only place smolvm asks. Running VMs hold it, so a restart must keep it. */
   readonly port: number
+  /** The version of the `kitman` that runs it, which it names on its control socket; undefined from a checkout. */
+  readonly kitman?: string | undefined
   /** Takes each refused connection; prints it as one line by default. */
   readonly report?: (refusal: Refusal) => Effect.Effect<void>
   /** How it looks a name up, if not as this machine does; a test seam. */
@@ -267,7 +269,11 @@ export const startEgress = (options: EgressOptions) =>
 
     // One that was killed leaves its socket, which nothing can listen on again.
     yield* fs.remove(files.socket, { force: true })
-    yield* serveControl(files.socket, policies, { address: `127.0.0.1:${port}`, token })
+    yield* serveControl(files.socket, {
+      policies,
+      binding: { address: `127.0.0.1:${port}`, token },
+      kitman: options.kitman
+    })
 
     return { port, token }
   }).pipe(

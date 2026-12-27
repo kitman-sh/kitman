@@ -15,6 +15,7 @@ export const makeInMemoryEgress = () => {
     )
 
   const control: EgressControl = {
+    version: answering(() => ({ control: 2 })),
     binding: answering(() => binding),
     start: answering(() => `start-${starts}`),
     policies: answering(() => [...policies.keys()]),

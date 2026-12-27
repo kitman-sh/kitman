@@ -253,6 +253,8 @@ export interface VerificationsStore {
     readonly deployOnly?: boolean
     /** Offered no verify Step, measure or command but `deploy`. */
     readonly withoutChecks?: boolean
+    /** The verify Steps a claim `withoutChecks` is offered all the same. */
+    readonly carriesOn?: readonly string[]
     /** Takes back only a lease this claim already holds, never offered work. */
     readonly heldOnly?: boolean
     /** The turn the claim's order was read on: it fails with `ClaimTurnPassed` once the replica is on another. */
@@ -506,6 +508,7 @@ export const offeredVerification = (
     readonly resolveOnly?: boolean | undefined
     readonly deployOnly?: boolean | undefined
     readonly withoutChecks?: boolean | undefined
+    readonly carriesOn?: readonly string[] | undefined
     readonly deploys?: boolean | undefined
     readonly readsVersions?: boolean | undefined
     readonly compares?: boolean | undefined
@@ -622,11 +625,14 @@ export const offeredVerification = (
     or(isNull(workUnits.leaseExpiresAt), deployLost(now), notExists(deployCommandWhere())),
     input.resolveOnly === true ? resolvesRevisions(workUnits.id) : undefined,
     input.withoutChecks === true
-      ? exists(
-          q
-            .select({ id: runVerifications.id })
-            .from(runVerifications)
-            .where(and(eq(runVerifications.id, workUnits.id), needsNoEnvironment))
+      ? or(
+          exists(
+            q
+              .select({ id: runVerifications.id })
+              .from(runVerifications)
+              .where(and(eq(runVerifications.id, workUnits.id), needsNoEnvironment))
+          ),
+          inArray(workUnits.id, [...(input.carriesOn ?? [])])
         )
       : undefined,
     supported,

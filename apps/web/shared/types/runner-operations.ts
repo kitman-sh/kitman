@@ -1,4 +1,4 @@
-import type { Runner } from '@kitman/core'
+import type { Runner, RunnerUpdateDrain } from '@kitman/core'
 import { DefaultReleaseChannel, runnerUpdate } from '@kitman/core/browser'
 import { drainWaitRunLabel, otherRunsWords } from '@kitman/core/run-queue'
 import { kitmanTimestamp, type KitmanDateOptions } from './date-format'
@@ -79,6 +79,40 @@ export function runnerUpdateOffer(runner: Runner) {
   }
 }
 
+/** The Runs an update waits for, as links, and how many more the reader cannot see. */
+function waitedRuns({ waitingFor, othersWaitingFor = 0 }: Pick<RunnerUpdateDrain, 'waitingFor' | 'othersWaitingFor'>) {
+  return {
+    waitingFor: waitingFor.map(run => ({ runId: run.runId, label: drainWaitRunLabel(run) })),
+    ...(othersWaitingFor === 0 ? undefined : { others: `${otherRunsWords(othersWaitingFor)} you cannot see` })
+  }
+}
+
+/** What an update of the Engine or Egress beside a Runner waits for. */
+export function runnerServicesUpdate(runner: Runner, options: KitmanDateOptions & { readonly now: Date }) {
+  const update = runner.servicesUpdate
+
+  if (update === undefined) return undefined
+
+  const services = [
+    ...(update.engine === undefined ? [] : [`its Engine to ${update.engine}`]),
+    ...(update.egress === undefined ? [] : [`its Egress to ${update.egress}`])
+  ].join(' and ')
+
+  const waited = waitedRuns(update)
+
+  const when =
+    waited.waitingFor.length > 0 || waited.others !== undefined
+      ? 'once no Environment of the Runs below runs'
+      : 'as soon as no Environment runs'
+
+  const claims =
+    options.now.getTime() < Date.parse(update.claimsUntil)
+      ? `It keeps taking work until ${kitmanTimestamp(update.claimsUntil, options).label}, then takes none that needs an Environment until it has switched.`
+      : 'Until then it takes no work that needs an Environment.'
+
+  return { text: `${runner.name} updates ${services} ${when}. ${claims}`, ...waited }
+}
+
 export function runnerUpdateDrain(runner: Runner, options: KitmanDateOptions = {}) {
   const drain = runner.updateDrain
 
@@ -86,15 +120,16 @@ export function runnerUpdateDrain(runner: Runner, options: KitmanDateOptions = {
 
   const until = kitmanTimestamp(drain.until, options).label
 
-  const others = drain.othersWaitingFor ?? 0
+  const waited = waitedRuns(drain)
 
   const switches =
-    drain.waitingFor.length + others === 0 ? 'as soon as its last work stops' : 'once the Runs below finish'
+    waited.waitingFor.length === 0 && waited.others === undefined
+      ? 'as soon as its last work stops'
+      : 'once the Runs below finish'
 
   return {
     text: `${runner.name} is draining to update to kitman ${drain.version}. It takes no new work, and switches ${switches}. A running Verification finishes first; an agent Step still running at ${until} goes back to the queue.`,
-    waitingFor: drain.waitingFor.map(run => ({ runId: run.runId, label: drainWaitRunLabel(run) })),
-    ...(others === 0 ? undefined : { others: `${otherRunsWords(others)} you cannot see` }),
+    ...waited,
     switchNow: !runner.container
   }
 }

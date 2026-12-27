@@ -9,6 +9,7 @@ import * as TestClock from 'effect/testing/TestClock'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- as below
 import { spawnSync } from 'node:child_process'
 import {
+  chmodSync,
   createReadStream,
   mkdirSync,
   readFileSync,
@@ -100,7 +101,8 @@ type Received = { readonly method: string; readonly path: string; readonly body:
 
 /**
  * Stands in for smolvm 1.45.0 on `socket`, with the answers recorded from it. Each machine's `/var/tmp` is a directory
- * of its own on this host, where its commands really run, with the programs in `bin` before the host's.
+ * of its own on this host, where its commands really run, with the programs in `bin` before the host's. So is its
+ * `/proc/sys/vm`, which only root may write.
  */
 const stubEngine = (directory: string) => {
   const machines = new Map<string, Machine>()
@@ -111,7 +113,10 @@ const stubEngine = (directory: string) => {
   let cutOff: ((request: Received) => boolean) | undefined
 
   const inMachine = (machine: Machine, text: string) =>
-    text.replaceAll('/var/tmp', () => machine.directory).replaceAll('/etc/hosts', () => `${machine.directory}/hosts`)
+    text
+      .replaceAll('/var/tmp', () => machine.directory)
+      .replaceAll('/proc/sys/vm', () => `${machine.directory}/sys-vm`)
+      .replaceAll('/etc/hosts', () => `${machine.directory}/hosts`)
 
   const end = (machine: Machine) => {
     for (const session of machine.sessions)
@@ -122,7 +127,15 @@ const stubEngine = (directory: string) => {
     machine.sessions.clear()
   }
 
+  /** As the guest's kernel has them at boot. */
+  const writeKernelSettings = ({ directory: own }: Machine) => {
+    mkdirSync(`${own}/sys-vm`, { recursive: true })
+    rmSync(`${own}/sys-vm/overcommit_memory`, { force: true })
+    writeFileSync(`${own}/sys-vm/overcommit_memory`, '0\n')
+  }
+
   const launch = (machine: Machine) => {
+    if (machine.state !== 'paused') writeKernelSettings(machine)
     launched += 1
     machine.state = 'running'
     machine.cpuMillis = 0
@@ -130,8 +143,9 @@ const stubEngine = (directory: string) => {
     machine.pid = 2 ** 22 + launched
   }
 
-  const exec = (machine: Machine, given: { command: string[]; env: Record<string, string> }) => {
+  const exec = (machine: Machine, given: { command: string[]; env: Record<string, string>; user?: string }) => {
     const command = given.command.map(word => inMachine(machine, word))
+    chmodSync(`${machine.directory}/sys-vm/overcommit_memory`, given.user === '0' ? 0o644 : 0o444)
 
     const { status, stdout, stderr } = spawnSync(
       'sh',
@@ -624,7 +638,7 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
         yield* engine.start(id)
       }).pipe(Effect.provide(engineLayer(stub.socket, egress.control)))
 
-      expect(policiesAtCommand).toEqual([1])
+      expect(new Set(policiesAtCommand)).toEqual(new Set([1]))
     })
   )
 
@@ -971,6 +985,28 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
         expect(yield* Effect.flip(engine.start(id))).toEqual(
           new EngineRefused({ operation: 'start an Environment', reason: 'Docker did not answer' })
         )
+      }).pipe(Effect.provide(engineLayer(stub.socket, makeInMemoryEgress().control)))
+    })
+  )
+
+  it.live('lets programs reserve more address space than an Environment has memory, at each boot', () =>
+    Effect.gen(function* () {
+      const stub = yield* servedStub('keng-')
+
+      yield* Effect.gen(function* () {
+        const engine = yield* Engine
+        const { id } = yield* engine.create(spec)
+
+        const overcommit = engine
+          .run(id, { command: ['cat', '/proc/sys/vm/overcommit_memory'] })
+          .pipe(Effect.flatMap(command => readCommandOutput(command)))
+
+        yield* engine.start(id)
+        expect(yield* overcommit).toMatchObject({ output: '1\n', exit: { exitCode: 0 } })
+
+        stub.kill(id)
+        yield* engine.start(id)
+        expect(yield* overcommit).toMatchObject({ output: '1\n', exit: { exitCode: 0 } })
       }).pipe(Effect.provide(engineLayer(stub.socket, makeInMemoryEgress().control)))
     })
   )

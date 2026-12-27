@@ -60,6 +60,7 @@
     "keeps a herdr-core terminal in an Environment through a restart of the Engine, to attach to and type into again",
     "keeps a herdr-core terminal in an Environment through a pause of its VM, to attach to and type into again",
     "runs a Verification's checks in an Environment of their own with the evidence srt gives them, and measures its setup and each check",
+    "lints Kitman's own repository with oxlint in an Environment of the default size, with the result srt gives",
     "gives a check in an Environment the tools only version files name and a clean checkout, and nothing of this machine's home directory",
     "installs and tests the node-pnpm project of the research in an Environment with nothing set",
     "installs and tests the python-uv project of the research in an Environment with nothing set",
