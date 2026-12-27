@@ -761,7 +761,14 @@ export type ComputePermits = {
   readonly shared: <A, E, R>(work: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
   /** Runs exclusive work: it waits for the compute work running to end, and none starts or is claimed until it ends. */
   readonly exclusive: <A, E, R>(work: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
+  /** How many permits are held now. */
+  readonly held: Effect.Effect<number>
+  /** From now on this process takes no permit of its own: what waits for one, or asks for one later, gets it from `lender`. */
+  readonly borrowFrom: (lender: PermitLender) => Effect.Effect<void>
 }
+
+/** Runs `work` under a permit of another process. */
+export type PermitLender = <A, E, R>(work: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
 
 /** A permit `take` gave a claim; it ends once. */
 export type ComputePermit = { readonly give: Effect.Effect<void> }
@@ -771,7 +778,14 @@ export type ComputePermitOptions = {
   readonly paused?: Effect.Effect<boolean>
   /** How much compute work starts at once under host pressure, less than the cap. */
   readonly throttle?: Effect.Effect<number>
+  /**
+   * The compute work that older processes of this Runner still run beside this one. It counts against the cap, and
+   * `notify` says that it changed.
+   */
+  readonly older?: () => { readonly compute: number; readonly exclusive: number }
 }
+
+const noOlderWork = { compute: 0, exclusive: 0 }
 
 export const computePermits = (cap: Effect.Effect<number>, options?: ComputePermitOptions): ComputePermits => {
   let held = 0
@@ -781,11 +795,20 @@ export const computePermits = (cap: Effect.Effect<number>, options?: ComputePerm
   const oneAlone = Semaphore.makeUnsafe(1)
   const isPaused = options?.paused ?? Effect.succeed(false)
   const throttle = options?.throttle ?? cap
+  const older = options?.older ?? (() => noOlderWork)
+  let lender: PermitLender | undefined
 
-  const hasRoom = Effect.map(
-    Effect.all([cap, isPaused, throttle]),
-    ([limit, paused, throttled]) => isolating === 0 && !paused && held < Math.min(limit, throttled)
-  )
+  const hasRoom = Effect.map(Effect.all([cap, isPaused, throttle]), ([limit, paused, throttled]) => {
+    const beside = older()
+
+    return (
+      lender === undefined &&
+      isolating === 0 &&
+      beside.exclusive === 0 &&
+      !paused &&
+      held + beside.compute < Math.min(limit, throttled)
+    )
+  })
 
   const change = Effect.sync(() => {
     const signalled = changed
@@ -839,7 +862,11 @@ export const computePermits = (cap: Effect.Effect<number>, options?: ComputePerm
   const withHeld = <A, E, R>(work: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
     Effect.acquireUseRelease(
       enter,
-      entered => (entered ? shared(work) : Effect.andThen(Deferred.await(changed), withHeld(work))),
+      entered => {
+        if (entered) return shared(work)
+
+        return lender === undefined ? Effect.andThen(Deferred.await(changed), withHeld(work)) : lender(shared(work))
+      },
       entered => (entered ? release : Effect.void)
     )
 
@@ -870,7 +897,7 @@ export const computePermits = (cap: Effect.Effect<number>, options?: ComputePerm
           Effect.sync(() => (isolating += 1)),
           () =>
             Effect.andThen(
-              until(() => running === 0),
+              until(() => running === 0 && older().compute === 0),
               work
             ),
           () =>
@@ -879,6 +906,12 @@ export const computePermits = (cap: Effect.Effect<number>, options?: ComputePerm
               change
             )
         )
+      ),
+    held: Effect.sync(() => held),
+    borrowFrom: from =>
+      Effect.andThen(
+        Effect.sync(() => (lender = from)),
+        change
       )
   }
 }

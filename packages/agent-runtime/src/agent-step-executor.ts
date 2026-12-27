@@ -93,6 +93,7 @@ import { harnessErrorDiagnosis, harnessLogErrors } from './harness-error-diagnos
 import type { SecretRefusal } from './secret-proxy'
 import { RepoMaterializationError, repositoryUrl } from './repo-materializer'
 import type { NetworkHostWatch } from './network-host-watch'
+import { withProcessLock } from './process-lock'
 import { controlFailureKind, type HarnessSpend, type ReplicaSignals } from './runner-replica'
 import { tempDirectoryScoped } from './temp-directory'
 import {
@@ -289,7 +290,13 @@ export const gitRemote = (repoBinding: RepoBinding, credential: GitCredential | 
 
 const clonePermits = new Map<string, Semaphore.Semaphore>()
 
-/** One at a time in a clone: a replica runs several Steps, and git cannot clone or fetch into one repository twice. */
+/** `<root>/locks/<repoBindingId>` for the clone `<root>/repos/<repoBindingId>`. */
+const cloneLock = (directory: string) => directory.replace(/\/repos\/([^/]+)$/u, '/locks/$1')
+
+/**
+ * One at a time in a clone: a replica runs several Steps, git cannot clone or fetch into one repository twice, and while
+ * a Runner updates two of its processes use the clone.
+ */
 const inClone =
   (directory: string) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>) => {
@@ -297,7 +304,7 @@ const inClone =
 
     clonePermits.set(directory, permit)
 
-    return permit.withPermits(1)(effect)
+    return permit.withPermits(1)(withProcessLock(cloneLock(directory))(effect))
   }
 
 /** Attempts whose worktrees are in use, by Run directory, shared by every `runCheckouts` of the process. */

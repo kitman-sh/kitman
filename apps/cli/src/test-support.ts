@@ -29,6 +29,7 @@ import {
   RunnerDockerDaemon,
   RunnerKvmDevice,
   RunnerMachine,
+  RunnerSupervision,
   type RunnerMachineValue,
   RunnerStepContainers
 } from './commands'
@@ -53,6 +54,7 @@ export function cliTest<A, E>(
       Effect.provideService(OpenHerdrCore, () => Effect.provide(Effect.service(HerdrCore), core.layer)),
       Effect.provideService(UpdateHerdrCore, () => Effect.undefined),
       Effect.provideService(RunnerMachine, Effect.succeed(plainMachine)),
+      Effect.provideService(RunnerSupervision, 'none'),
       Effect.provideService(RunnerDockerDaemon, { kind: 'none' }),
       Effect.provideService(RunnerStepContainers, () => Effect.succeed(noDockerContainers)),
       Effect.provideService(

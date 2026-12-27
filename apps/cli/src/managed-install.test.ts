@@ -53,6 +53,19 @@ describe('linkManagedKitman', () => {
     )
   )
 
+  it.effect('keeps the versions that still run', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        const versions = `${home}/.local/share/kitman/versions`
+        yield* installed(home, versions, ['v1.0.0', 'v1.1.0', 'v1.2.0', 'v1.3.0'], `${versions}/v1.2.0/kitman`)
+
+        yield* linkManagedKitman(`${versions}/v1.3.0/kitman`, [`${versions}/v1.0.0/kitman`])
+
+        expect(yield* remaining(versions)).toEqual(['v1.0.0', 'v1.2.0', 'v1.3.0'])
+      })
+    )
+  )
+
   it.effect('removes nothing when the new kitman is not in a versions store', () =>
     cliTest(home =>
       Effect.gen(function* () {

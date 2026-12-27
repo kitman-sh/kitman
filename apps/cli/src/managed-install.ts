@@ -150,9 +150,9 @@ export const downloadManagedKitman = (
 
 /**
  * Points `~/.local/bin/kitman` at `kitman` in one rename, so the link never goes missing. Then removes every installed
- * version but this one and the one it replaced.
+ * version but this one, the one it replaced and those of the binaries in `keep`, which still run.
  */
-export const linkManagedKitman = (kitman: string) =>
+export const linkManagedKitman = (kitman: string, keep: readonly string[] = []) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
@@ -173,7 +173,10 @@ export const linkManagedKitman = (kitman: string) =>
 
     if (previous === kitman || path.basename(versions) !== 'versions') return
 
-    const kept = new Set([kitman, ...(previous === undefined ? [] : [previous])].map(kept => path.dirname(kept)))
+    const kept = new Set(
+      [kitman, ...keep, ...(previous === undefined ? [] : [previous])].map(kept => path.dirname(kept))
+    )
+
     const installed = yield* fs.readDirectory(versions).pipe(Effect.orElseSucceed(() => []))
 
     for (const version of installed) {

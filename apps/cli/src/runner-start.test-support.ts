@@ -2,9 +2,10 @@ import type { RunnerSettings } from '@kitman/core'
 import { decodeJsonStringSync } from '@kitman/core/json'
 import type { RunnerRpcClient } from '@kitman/live/rpc/runner-client'
 import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
 import { storeAgentCredential } from './auth'
 import { generateAgentKeyPair } from './mcp-auth'
-import { fakeFetch } from './test-support'
+import { fakeFetch, writeText } from './test-support'
 
 export const apiUrl = 'https://api.kitman.test'
 
@@ -136,4 +137,34 @@ export const idleRunnerRpc: RunnerRpcClient = {
   repositoryFetchAccess: () => Effect.undefined,
   checkpointCleanupAccess: () => Effect.undefined,
   listen: () => Effect.never
+}
+
+/** `herdr`, which logs each call to `herdr.log`, and a `kitman` whose MCP server hands out the brief. */
+export const stubCommands = (home: string) =>
+  Effect.gen(function* () {
+    yield* (yield* FileSystem.FileSystem).makeDirectory(`${home}/bin`)
+    yield* writeText(`${home}/bin/herdr`, `#!/bin/sh\necho "herdr $*" >> "${home}/herdr.log"\n`, { mode: 0o755 })
+    yield* writeText(
+      `${home}/bin/kitman`,
+      `#!/bin/sh\nprintf '%s\\n' '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"brief"}]}}'\n`,
+      { mode: 0o755 }
+    )
+
+    yield* Effect.acquireRelease(
+      Effect.sync(() => prependToPath(`${home}/bin`)),
+      previous => Effect.sync(() => setPath(previous))
+    )
+  })
+
+export function prependToPath(directory: string) {
+  // oxlint-disable-next-line effecttsgo/process-env -- the Runner's children find commands on this process's PATH
+  const previous = process.env.PATH ?? ''
+  setPath(`${directory}:${previous}`)
+
+  return previous
+}
+
+export function setPath(path: string) {
+  // oxlint-disable-next-line effecttsgo/process-env -- as above
+  process.env.PATH = path
 }
