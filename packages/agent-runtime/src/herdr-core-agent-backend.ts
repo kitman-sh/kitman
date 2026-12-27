@@ -1,5 +1,5 @@
-import type { RunnerExecutionBackend } from '@kitman/core'
-import { redactCredentials } from '@kitman/core/redaction'
+import { redactSecretValues, type RunnerExecutionBackend } from '@kitman/core'
+import { redactCredentials, redactCredentialText } from '@kitman/core/redaction'
 import { resourcePool } from '@kitman/core/resource-class'
 import { availableParallelism, homedir, loadavg } from 'node:os'
 import * as Clock from 'effect/Clock'
@@ -135,21 +135,24 @@ const reconnectDelay = '250 millis'
 /** How much of a blocked agent's screen its failure summary quotes. */
 const blockedScreenChars = 600
 
-/**
- * The last rows of a screen that fit a failure summary, without padding or the blank and ruled rows of a Harness's
- * frame. Rows are kept whole, since Kitman redacts Secrets only in text it gets whole.
- */
-const screenEnd = (screen: string) => {
-  const rows = screen
+/** The end of a screen's text, without its frame. Redacted before it is cut, as part of a Secret is not recognized. */
+const screenEnd = (screen: string, secrets: Readonly<Record<string, string>>) => {
+  const rows = redactCredentialText(redactSecretValues(Object.entries(secrets))(screen))
     .split('\n')
-    .map(row => row.trimEnd())
+    .map(row => row.trimEnd().replaceAll(/\s{3,}/g, '  '))
     .filter(row => !/^[\s─━═│┃║╭╮╰╯┌┐└┘├┤┬┴┼\-_=|]*$/.test(row))
 
   const kept: string[] = []
+  let room = blockedScreenChars
 
   for (const row of rows.toReversed()) {
-    if ([row, ...kept].join('\n').length > blockedScreenChars) break
+    if (row.length > room) {
+      if (room > 1) kept.unshift(`${row.slice(0, room - 1)}…`)
+      break
+    }
+
     kept.unshift(row)
+    room -= row.length + 1
   }
 
   return kept.join('\n')
@@ -1325,7 +1328,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
             if (last.status === 'error') {
               yield* Effect.logWarning('agent_errored', { attempt: attempt.id, address, screen: shown })
-              const said = screenEnd(shown)
+              const said = screenEnd(shown, secrets)
 
               return failed(
                 'harness_error',
