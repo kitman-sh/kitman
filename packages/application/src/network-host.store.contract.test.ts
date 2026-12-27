@@ -13,6 +13,7 @@ import * as Redacted from 'effect/Redacted'
 import { KitmanDb, KitmanDbLive } from './db'
 import { ApplicationError } from './errors'
 import {
+  NeverBlockedHosts,
   NetworkHostStore,
   NetworkHostStoreLive,
   networkHostsRevision,
@@ -68,7 +69,12 @@ contract('Network hosts against Postgres', () => {
   const client = kitmanPgClientLayer({ url: Redacted.make(testPostgresUrl ?? 'postgres://unused') })
 
   const runtime = ManagedRuntime.make(
-    Layer.provideMerge(NetworkHostStoreLive, KitmanDbLive.pipe(Layer.provide(client)))
+    NetworkHostStoreLive.pipe(
+      Layer.provide(
+        Layer.succeed(NeverBlockedHosts, { kitman: ['api.kitman.example'], models: ['api.model.example'] })
+      ),
+      Layer.provideMerge(KitmanDbLive.pipe(Layer.provide(client)))
+    )
   )
 
   const run = <A, E>(effect: Effect.Effect<A, E, NetworkHostStore | KitmanDb>) =>
@@ -76,6 +82,8 @@ contract('Network hosts against Postgres', () => {
 
   const refusal = <A>(effect: Effect.Effect<A, Error, NetworkHostStore>) =>
     run(Effect.flip(effect)).pipe(Effect.map(error => (error instanceof ApplicationError ? error.code : error.message)))
+
+  const refusedWith = <A>(effect: Effect.Effect<A, Error, NetworkHostStore>) => run(Effect.flip(effect))
 
   const change = (kind: 'add' | 'remove', input: Omit<NetworkHostChange, 'workspaceId'> & NetworkHostScope) =>
     NetworkHostStore.use((store): Effect.Effect<unknown, Error> => store[kind]({ ...input, workspaceId }))
@@ -271,6 +279,45 @@ contract('Network hosts against Postgres', () => {
         'network_host.blocked',
         'network_host.unblocked'
       ])
+    })
+  )
+
+  it.live("blocks no host of Kitman's own or of a model, for a Workspace or a Team, and says why", () =>
+    Effect.gen(function* () {
+      const reasonFor = (scope: NetworkHostScope, host: string) =>
+        refusedWith(change('add', { ...scope, host, effect: 'block', actor: admin }))
+
+      for (const scope of [{ level: 'workspace' }, { teamId }] as const) {
+        for (const host of ['api.kitman.example', '*.kitman.example'])
+          expect(yield* reasonFor(scope, host)).toMatchObject({
+            code: 'validation_failed',
+            message: expect.stringContaining("it is Kitman's own, which every Step and check has to reach")
+          })
+
+        expect(yield* reasonFor(scope, 'api.model.example')).toMatchObject({
+          code: 'validation_failed',
+          message: 'api.model.example cannot be blocked: agents reach their models there'
+        })
+      }
+
+      expect((yield* effective(teamId)).blocked.filter(({ host }) => /kitman|model/u.test(host))).toEqual([])
+      expect(yield* audited('api.kitman.example')).toEqual([])
+
+      yield* run(change('add', { teamId, host: 'api.kitman.example', actor: admin }))
+      yield* run(change('remove', { teamId, host: 'api.kitman.example', actor: admin }))
+    })
+  )
+
+  it.live('blocks a default host for every Team of the Workspace', () =>
+    Effect.gen(function* () {
+      const block = { level: 'workspace', host: 'registry.npmjs.org', effect: 'block', actor: admin } as const
+
+      yield* run(change('add', block))
+
+      for (const team of [teamId, otherTeamId])
+        expect((yield* effective(team)).blocked).toContainEqual({ host: 'registry.npmjs.org', level: 'workspace' })
+
+      yield* run(change('remove', block))
     })
   )
 

@@ -110,7 +110,7 @@ export type CheckEnvironmentSpec = {
     readonly repoBindingId: string
   }
   /** What they may connect to whatever Kitman lists, and may not once it blocks it. */
-  readonly network: Omit<Parameters<typeof environmentNetworkHosts>[0], 'blocked'> & {
+  readonly network: Omit<Parameters<typeof environmentNetworkHosts>[0], 'blocked' | 'providerHosts'> & {
     /** Those that may have a private address. */
     readonly privateHosts?: readonly string[]
   }

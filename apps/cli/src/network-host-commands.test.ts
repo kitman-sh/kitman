@@ -1,4 +1,5 @@
 import { describe, expect, it } from '@effect/vitest'
+import { EnvironmentDefaultHosts } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import { writeAuthStore } from './auth'
 import { runEffect } from './commands'
@@ -167,6 +168,44 @@ describe('kitman network-host', () => {
           )
         ).toBe('Name one of --workspace, --team or --run')
         expect(api.requests).toEqual(requests)
+      })
+    )
+  )
+
+  it.live('lists by group what every Environment reaches, without a login, and as JSON', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const api = fakeApi()
+
+        yield* kitman(['network-host', 'list', '--defaults'], api.fetch)
+        const lines = (yield* logged).split('\n')
+
+        for (const { group, hosts } of EnvironmentDefaultHosts) {
+          const heading = lines.indexOf(group)
+
+          expect(heading).toBeGreaterThan(0)
+          expect(lines.slice(heading + 1, heading + 1 + hosts.length).map(line => line.trim().split('  ')[0])).toEqual(
+            hosts.map(({ host }) => host)
+          )
+        }
+
+        expect(lines).toContain('  registry.npmjs.org  (takes uploads; npm, pnpm and Bun install packages from it)')
+        expect(lines.at(-1)).toBe(
+          "It also reaches Kitman's API and storage, its repository's git host and, for an agent, its model's hosts."
+        )
+
+        yield* kitman(['network-host', 'list', '--defaults', '--json'], api.fetch)
+        expect(yield* logged).toContain('"group": "GitHub downloads"')
+
+        for (const args of [
+          ['list', '--defaults', '--workspace'],
+          ['add', 'github.com', '--defaults']
+        ])
+          expect(yield* failureMessage(kitman(['network-host', ...args], api.fetch))).toBe(
+            '--defaults goes with network-host list alone: the defaults are the same for every Workspace'
+          )
+
+        expect(api.requests).toEqual([])
       })
     )
   )

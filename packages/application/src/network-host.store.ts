@@ -1,12 +1,14 @@
 import {
   createId,
   isHostBlocked,
+  unblockableReason,
   withoutBlockedHosts,
   type BlockedNetworkHost,
   type NetworkHostEffect,
   type NetworkHostQuery,
   type NetworkHostScope,
-  type NetworkHostSummary
+  type NetworkHostSummary,
+  type UnblockableHosts
 } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
@@ -56,8 +58,9 @@ export interface NetworkHostStoreValue {
   /**
    * Allows a host for a Workspace's, a Team's or a Run's agent Steps and checks, or blocks one for a Workspace's or
    * Team's. A Team's takes a member of that Team or a Workspace owner or admin; the Workspace's takes an owner or admin;
-   * a Run's takes who may answer its Questions. Only a person changes any. Audited, and signalled to the Runners that
-   * hold work it applies to; adding a host twice changes nothing.
+   * a Run's takes who may answer its Questions. Only a person changes any. A block of any of `NeverBlockedHosts` is
+   * refused with the reason. Audited, and signalled to the Runners that hold work it applies to; adding a host twice
+   * changes nothing.
    */
   readonly add: (input: NetworkHostChange) => Effect.Effect<NetworkHostSummary, Error>
   /** Takes an allowance or a block away again, by the same rule as `add`. Audited and signalled as there. */
@@ -78,6 +81,9 @@ export interface NetworkHostStoreValue {
 }
 
 export class NetworkHostStore extends Context.Service<NetworkHostStore, NetworkHostStoreValue>()('NetworkHostStore') {}
+
+/** What `NetworkHostStore` refuses to block. */
+export class NeverBlockedHosts extends Context.Service<NeverBlockedHosts, UnblockableHosts>()('NeverBlockedHosts') {}
 
 const ofWorkspace = and(isNull(networkHosts.teamId), isNull(networkHosts.runId))
 
@@ -196,6 +202,7 @@ export const NetworkHostStoreLive = Layer.effect(
   NetworkHostStore,
   Effect.gen(function* () {
     const db = yield* KitmanDb
+    const neverBlocked = yield* NeverBlockedHosts
 
     /** Fails unless the scope is in the Workspace and the actor, a person, may change it. */
     const requireChangeable = (input: NetworkHostChange) =>
@@ -240,6 +247,11 @@ export const NetworkHostStoreLive = Layer.effect(
       add: input =>
         Effect.gen(function* () {
           yield* requireChangeable(input)
+
+          const refused = input.effect === 'block' ? unblockableReason(input.host, neverBlocked) : undefined
+
+          if (refused !== undefined) return yield* new ApplicationError('validation_failed', refused)
+
           const now = yield* currentDate
 
           return yield* db.transaction(tx =>

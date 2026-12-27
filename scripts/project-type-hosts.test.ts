@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { EnvironmentDefaultHosts } from '@kitman/core/agent-sandbox-policy'
 import * as Effect from 'effect/Effect'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import * as FileSystem from 'effect/FileSystem'
@@ -307,6 +308,43 @@ test('the page is the one its files give, and has every type', () =>
 
     for (const { title } of projectTypes.values()) expect(page).toContain(`## ${title}\n`)
   }).pipe(Effect.scoped, Effect.provide(BunServices.layer), Effect.runPromise))
+
+test('EnvironmentDefaultHosts has what the types need, in the groups of the page, and nothing else', () =>
+  Effect.gen(function* () {
+    const results = yield* readResults(projectTypesDirectory)
+    const needed = results.flatMap(({ addresses }) => addresses)
+    const listed = EnvironmentDefaultHosts.flatMap(({ group, hosts }) => hosts.map(entry => ({ group, ...entry })))
+    const names = listed.map(({ host }) => host)
+
+    const installsWith = (host: string) =>
+      needed.some(({ address, neededBy }) => address === host && neededBy === 'install')
+
+    const missing = needed.filter(
+      ({ address, uploads }) => !names.includes(address) && (uploads === undefined || installsWith(address))
+    )
+
+    expect(missing.map(({ address }) => address)).toEqual([])
+    expect(names).toEqual([...new Set(names)])
+
+    for (const { host, group, takesUploads } of listed) {
+      const facts = needed.find(({ address }) => address === host)
+
+      // The types only install what they have locked; their notes name what a change to that needs too.
+      if (facts === undefined)
+        expect(
+          results
+            .flatMap(({ notes }) => notes)
+            .filter(note => note.includes(`\`${host}\``) && /adds or updates/u.test(note)),
+          host
+        ).not.toEqual([])
+      else expect({ host, group }).toEqual({ host, group: facts.class })
+
+      expect({ host, hasReason: takesUploads !== undefined }).toEqual({ host, hasReason: facts?.uploads !== undefined })
+
+      if (takesUploads !== undefined) expect({ host, installs: installsWith(host) }).toEqual({ host, installs: true })
+      expect(usageDataAddresses).not.toContain(host)
+    }
+  }).pipe(Effect.provide(BunServices.layer), Effect.runPromise))
 
 test('a page marks uploads, wildcards and usage data, and says why a step cannot pass', () =>
   Effect.gen(function* () {

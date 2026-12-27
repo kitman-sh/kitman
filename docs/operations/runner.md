@@ -453,9 +453,9 @@ In `vm`, the checks of one Verification, and their baseline, run in an Environme
   forced once, and the Verification fails when that does not link it.
 - A file over 256 MiB that a check leaves in `KITMAN_RUN_FILES_DIR` is not kept; the Runner logs `check_run_file_not_kept`.
 - It has the processors and memory one Verification may use, the memory rounded up to whole GiB and at least 2.
-- It reaches the hosts a check may reach, and those `mise` fetches tools from: `mise-versions.jdx.dev`, GitHub and its
-  release files, `nodejs.org`, and `tuf-repo.github.com` and `tuf-repo-cdn.sigstore.dev` for the keys of their signatures. For
-  images it reaches Docker Hub: `registry-1.docker.io`, `auth.docker.io` and `production.cloudfront.docker.com`.
+- It reaches Kitman's API and storage, the RepoBinding's git host, the hosts allowed in Kitman, by `kitman.config.ts` or
+  `checkHosts`, and `EnvironmentDefaultHosts`: what [common projects need](../research/environments/project-types.md) to
+  install, test and build. `kitman network-host list --defaults` prints that list. A Workspace or Team can block any of it.
   The Engine lists names without ports, so a host listed with a port is open on every port, and a host that a block covers
   in part is closed whole. An address, or `localhost`, is not reached.
 - A check that `sandbox.services` gives a Postgres gets one in the Environment's own Docker, on a random `127.0.0.1` port
@@ -1075,6 +1075,9 @@ port. Kitman sends the blocked hosts beside the allowed ones, each with the leve
 refuses them. In `srt` and `docker` the list is the one Kitman had when the Step or check started. In `vm` a change
 applies from the next connection ([Egress](#egress)). A Runner too old to know blocks gets the allowed hosts without the blocked ones. The `host` sandbox
 enforces no network, so it enforces no block either.
+
+Kitman refuses a block that covers its own API or storage host, or a host any Harness reaches its models at, and says
+why. A block made before Kitman refused these stays until someone lifts it.
 
 Web search is a [Policy](../../CONTEXT.md#policy), not a host: it runs at the model provider, which the sandbox lets
 through. Where the Run's Workspace, Team, the Run or its Agent blocks it, Kitman sends the highest level that does with

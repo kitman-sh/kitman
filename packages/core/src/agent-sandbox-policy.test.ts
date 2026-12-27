@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   agentNetworkAllowlist,
+  EnvironmentDefaultHosts,
   environmentNetworkHosts,
   PackageRegistryHosts,
   programNetworkHosts,
@@ -85,23 +86,29 @@ describe('agentNetworkAllowlist', () => {
 describe('environmentNetworkHosts', () => {
   const check = { apiUrl: 'https://api.kitman.dev:8443', repoBindingHost: 'gitlab.com' }
 
-  it("adds what a checkout's setup fetches its tools from to a check's hosts, each with its port", () => {
-    expect(environmentNetworkHosts({ ...check, hosts: ['*.example.com:443', 'example.com'] })).toEqual(
-      expect.arrayContaining([
-        'api.kitman.dev:8443',
-        'gitlab.com',
-        'registry.npmjs.org',
-        '*.example.com:443',
-        'example.com',
-        'mise-versions.jdx.dev',
-        'github.com',
-        'release-assets.githubusercontent.com',
-        'nodejs.org',
-        'registry-1.docker.io',
-        'auth.docker.io',
-        'production.cloudfront.docker.com'
-      ])
+  it('has what common projects need, Kitman and its storage, the git host and what is added, and no more', () => {
+    const hosts = environmentNetworkHosts({
+      ...check,
+      storageOrigin: 'https://s3.kitman.dev',
+      hosts: ['*.example.com:443', 'example.com']
+    })
+
+    const defaults = EnvironmentDefaultHosts.flatMap(group => group.hosts.map(({ host }) => host))
+
+    expect(hosts.toSorted()).toEqual(
+      ['api.kitman.dev:8443', 's3.kitman.dev', 'gitlab.com', '*.example.com:443', 'example.com', ...defaults].toSorted()
     )
+    expect(defaults).toEqual(
+      expect.arrayContaining(['registry.npmjs.org', 'mise-versions.jdx.dev', 'registry-1.docker.io', 'deb.debian.org'])
+    )
+  })
+
+  it('leaves the lists of the other sandboxes as they were', () => {
+    expect(hostsOf(verificationNetworkAllowlist(check))).toEqual([
+      'api.kitman.dev:8443',
+      ...PackageRegistryHosts,
+      'gitlab.com'
+    ])
   })
 
   it('names nothing twice, and nothing that is no network host', () => {
@@ -126,7 +133,7 @@ describe('environmentNetworkHosts', () => {
 
     expect(hosts).toEqual(expect.arrayContaining(['github.com', 'gitlab.com', '*.example.com', 'git.example.org']))
 
-    for (const blocked of ['nodejs.org', 'objects.githubusercontent.com']) expect(hosts).not.toContain(blocked)
+    for (const blocked of ['nodejs.org', 'release-assets.githubusercontent.com']) expect(hosts).not.toContain(blocked)
   })
 })
 

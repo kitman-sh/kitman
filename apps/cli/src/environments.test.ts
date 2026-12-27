@@ -191,6 +191,30 @@ const kitmanImage = Effect.gen(function* () {
   return yield* defaultEnvironmentImage(files)
 })
 
+const ResearchedProject = Schema.fromJsonString(
+  Schema.Struct({
+    repository: Schema.String,
+    commit: Schema.String,
+    steps: Schema.Array(Schema.Struct({ step: Schema.String, command: Schema.String }))
+  })
+)
+
+/** An origin of the project that stands for `type` in docs/research/environments/project-types.md, at its commit. */
+const researchedProject = Effect.fnUntraced(function* (type: string) {
+  const fs = yield* FileSystem.FileSystem
+  const file = `${import.meta.dirname}/../../../docs/research/environments/project-types/${type}.json`
+
+  const { repository, commit, steps } = yield* Schema.decodeEffect(ResearchedProject)(yield* fs.readFileString(file))
+  const url = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-project-' })
+  const git = (...args: readonly string[]) => runCommand('git', ['-C', url, ...args], { timeout: '5 minutes' })
+
+  yield* git('init', '--quiet', '--initial-branch', 'main')
+  yield* git('fetch', '--quiet', repository, commit)
+  yield* git('reset', '--quiet', '--hard', 'FETCH_HEAD')
+
+  return { url, feature: commit, steps }
+})
+
 /** The Harnesses of a Runner on the Engine under test, and its `kitman`, built here once as for any checkout. */
 const runnerHarnesses = Effect.fnUntraced(function* (
   previous: Effect.Effect<readonly PinnedHarnessId[]> = Effect.succeed([])
@@ -1965,6 +1989,32 @@ timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
             })
         }).pipe(Effect.provide(BunServices.layer)),
       { timeout: 600_000 }
+    )
+
+    it.effect.each(['node-pnpm', 'python-uv', 'dotnet'])(
+      'installs and tests the %s project of the research in an Environment with nothing set',
+      (type, { skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const { verify, left } = yield* verifications
+          const { steps, ...origin } = yield* researchedProject(type)
+
+          const outcome = yield* verify({
+            ...checkedWork(
+              origin,
+              steps.flatMap(({ step, command }) => (step === 'build' ? [] : [{ name: step, command }]))
+            ),
+            id: `${type}-${SecureRandom.uuidV4Unsafe().slice(0, 8)}`
+          })
+
+          expect(outcome.failureSummary).toBeUndefined()
+          expect(outcome.evidence?.head.checks).toMatchObject([
+            { name: 'install', status: 'passed' },
+            { name: 'test', status: 'passed' }
+          ])
+          expect(yield* left).toEqual([])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
     )
 
     it.effect(
