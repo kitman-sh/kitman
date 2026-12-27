@@ -46,7 +46,7 @@ In a terminal, each is `--input <name>=<value>`. `kitman loop input release` set
 
 | Output | What it is |
 | --- | --- |
-| `status` | How the Release ended, such as deployed, published, gate_failed or not_due. |
+| `status` | How the Release ended, such as deployed, published, gate_failed, services_not_started or not_due. |
 | `reason` | Why it stopped, or what happened, in a line. |
 | `tag` | The tag it released, when it got that far. |
 | `url` | The published release, when the forge gave one. |

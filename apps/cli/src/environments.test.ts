@@ -2210,6 +2210,8 @@ echo "runs $(wc -l </var/tmp/runs)"`
           const home = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-killed-' })
           const created = `${home}/created`
           const completion = `${home}/completion.json`
+          // The Runner stops every process on this machine that is marked with the id.
+          const workUnitId = `verification-${process.pid}`
 
           const startRunner = spawner.spawn(
             ChildProcess.make(
@@ -2222,6 +2224,7 @@ echo "runs $(wc -l </var/tmp/runs)"`
                 image,
                 origin.url,
                 origin.feature,
+                workUnitId,
                 counts,
                 created,
                 completion
@@ -2242,7 +2245,7 @@ echo "runs $(wc -l </var/tmp/runs)"`
             .pipe(Effect.retry(Schedule.spaced('200 millis')), Effect.timeout('3 minutes'))
 
           expect(decodeJsonStringSync(completed)).toMatchObject({
-            workUnitId: 'verification-1',
+            workUnitId,
             outcome: { evidence: { head: { checks: [{ name: 'counts', status: 'passed', outputTail: wholeOutput }] } } }
           })
           expect(yield* fs.readFileString(created)).toBe(`${environment}\n`)

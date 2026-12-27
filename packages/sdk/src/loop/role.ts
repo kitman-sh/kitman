@@ -75,6 +75,8 @@ export const ReleaseRoleStatus = Schema.Literals([
   /** With `stopAfter: notes`: gated, cut and drafted, and nothing asked, landed or tagged. */
   'drafted',
   'gate_failed',
+  /** No Runner started the services the gate's checks need, such as PostgreSQL, so they proved nothing about the code. */
+  'services_not_started',
   /** With `land`, the Land Loop ended without merging. */
   'not_mergeable',
   'rejected',
