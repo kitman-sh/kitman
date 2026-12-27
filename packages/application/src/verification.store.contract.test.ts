@@ -11,6 +11,7 @@ import {
   decodeJournalExit,
   journalSuccess,
   redactSecretValues,
+  skippedFilesCheck,
   type ProfileChecks,
   missingDirectoryOutput,
   storableTestId,
@@ -3080,6 +3081,91 @@ contract('Evidence against Postgres', () => {
           ])
         )
       })
+  )
+
+  it.live('keeps what a check reads and where it runs for evidence of the files of its skipped tests', () =>
+    Effect.gen(function* () {
+      const affected = {
+        name: 'history-affected',
+        command: 'bun run history',
+        affected: 'bun run history:affected',
+        workingDirectory: 'packages/db',
+        readsTarget: true,
+        tier: 'inner' as const
+      }
+
+      const ofFiles = skippedFilesCheck(
+        { name: affected.name, command: affected.affected, fullCommand: affected.command },
+        'digest'
+      ).command
+
+      const [headTree, baselineTree] = [tree('files-head'), tree('files-main')]
+
+      const verifyAt = (targetHead: string, baseline: readonly TreeEvidence['checks'][number][]) =>
+        Effect.gen(function* () {
+          const { run: admitted, lease } = yield* run(orchestrate())
+
+          const store = <A>(use: (store: ProgramRunStore['Service']) => Effect.Effect<A, Error>) =>
+            run(Effect.flatMap(ProgramRunStore, use))
+
+          yield* store(programs =>
+            programs.startVerification(lease, {
+              step: 'verify',
+              deferredName: 'verify/verify',
+              revision: 'files-head',
+              tier: 'inner'
+            })
+          )
+          yield* store(programs => programs.suspend(lease))
+
+          let claimed = yield* run(claimVerification)
+
+          while (claimed !== undefined && claimed.verification.runId !== admitted.id) {
+            const leftover = verificationLease(claimed)
+            yield* store(programs => programs.releaseVerification(leftover))
+            claimed = yield* run(claimVerification)
+          }
+
+          if (claimed === undefined) return yield* Effect.die('no verification claimed')
+          const verifying = verificationLease(claimed)
+          yield* store(programs => programs.resolveChecks(verifying, { file: 'kitman.config.ts', checks: [affected] }))
+
+          const known = yield* store(programs =>
+            programs.knownEvidence(verifying, [headTree, baselineTree], { targetHead })
+          )
+
+          yield* store(programs =>
+            programs.completeVerification(verifying, {
+              status: 'completed',
+              evidence: {
+                head: evidence('files-head', headTree, [passed(affected.name, affected.affected)]),
+                baseline: evidence('files-main', baselineTree, baseline)
+              }
+            })
+          )
+
+          return known.filter(entry => entry.tree === baselineTree).map(entry => entry.command)
+        })
+
+      expect(yield* verifyAt('main-1', [passed(affected.name, ofFiles)])).toEqual([])
+
+      const [stored] = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db.select().from(verificationEvidence).where(eq(verificationEvidence.treeFingerprint, baselineTree))
+        )
+      )
+
+      expect(stored).toMatchObject({
+        command: ofFiles,
+        workingDirectory: 'packages/db',
+        readsTarget: true,
+        targetHead: 'main-1'
+      })
+      expect(yield* verifyAt('main-1', [])).toEqual([ofFiles])
+      expect(yield* verifyAt('main-2', [failed(affected.name, ofFiles)])).toEqual([])
+      // Its failure is never reused.
+      expect(yield* verifyAt('main-2', [])).toEqual([])
+    })
   )
 
   it.live(

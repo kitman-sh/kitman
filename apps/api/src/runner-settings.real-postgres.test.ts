@@ -1,6 +1,12 @@
 import { describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
-import { createId, LiveEventTypes, RunnerExecutionBackendKinds, RunnerSettingNames } from '@kitman/core'
+import {
+  createId,
+  LiveEventTypes,
+  RunnerExecutionBackendKinds,
+  RunnerSettingNames,
+  type RunnerReplicaTelemetry
+} from '@kitman/core'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import { agentHosts, agents, liveEvents, members, organizations, runners, users } from '@kitman/db'
@@ -397,6 +403,22 @@ contract('Runner settings on real PostgreSQL', () => {
           { setting: 'priority', from: 'normal', to: 'background', actorId: ada }
         ])
       })
+  )
+
+  it.effect("keeps the Steps whose agents' checks hold a replica's compute slots, until it reports none", () =>
+    Effect.gen(function* () {
+      const { laptop } = yield* seedWorkspace
+      const runner = asRunner(laptop)
+      const replica = yield* runner.registerRunnerReplica(laptop, { name: 'replica' })
+
+      const reported = (telemetry: RunnerReplicaTelemetry) =>
+        Effect.map(runner.heartbeatRunnerReplica(laptop, replica.id, { telemetry }), read => read.telemetry)
+
+      const holding = { activeWorkUnits: 1, stepChecks: ['step-a', 'step-a'] }
+
+      expect(yield* reported(holding)).toEqual(holding)
+      expect(yield* reported({ activeWorkUnits: 1 })).toEqual({ activeWorkUnits: 1 })
+    })
   )
 
   it.effect(

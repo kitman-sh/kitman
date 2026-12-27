@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@effect/vitest'
-import { testDigest, type CheckTests, type RepositoryCheck, type SelectedCheck } from '@kitman/core'
+import { checkTests, testDigest, type CheckTests, type RepositoryCheck, type SelectedCheck } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from '../db'
 import { selectChecks, verificationChecks } from './verifications'
@@ -209,6 +209,48 @@ describe('the tier a verify runs', () => {
       ])
 
       expect(entry?.notRun).toEqual({ skippedSinceBaseline: ['db > saves'], newNotRun: ['db > added'] })
+    })
+  )
+
+  it.effect(
+    'names the tests it skipped as its Runner compared them with that baseline, without the whole check there',
+    () =>
+      Effect.gen(function* () {
+        const tests: CheckTests = {
+          ...checkTests(['<testcase classname="s.test.ts" name="reads"><skipped/></testcase>']),
+          skipsSince: { baselineTree: 'base', skippedSinceBaseline: ['s.test.ts > reads'], newNotRun: [] }
+        }
+
+        const passed = { ...affectedRow, status: 'passed' as const, testsJson: tests }
+        const [compared] = yield* evidenceOf(ranAffected, [passed])
+
+        expect(compared?.notRun).toEqual({ skippedSinceBaseline: ['s.test.ts > reads'], newNotRun: [] })
+        expect(compared).not.toHaveProperty('baseline')
+
+        const older = {
+          ...tests,
+          skipsSince: { ...tests.skipsSince, baselineTree: 'older', newNotRun: [], skippedSinceBaseline: [] }
+        }
+
+        const [uncompared] = yield* evidenceOf(ranAffected, [{ ...passed, testsJson: older }])
+
+        expect(uncompared?.notRun).toBeUndefined()
+      })
+  )
+
+  it.effect('takes a skipped test its rerun failed as pre-existing where the whole check fails at that baseline', () =>
+    Effect.gen(function* () {
+      const id = 's.test.ts > reads'
+
+      const tests: CheckTests = {
+        ...checkTests(['<testcase classname="s.test.ts" name="reads"><failure/></testcase>']),
+        skippedRerun: { failedTests: [id] },
+        skipsSince: { baselineTree: 'base', skippedSinceBaseline: [], newNotRun: [] }
+      }
+
+      const [shared] = yield* evidenceOf(ranAffected, [{ ...affectedRow, testsJson: tests }, row('base', 'failed')])
+
+      expect(shared).toMatchObject({ baseline: 'failed', preExisting: true })
     })
   )
 
