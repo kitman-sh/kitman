@@ -379,6 +379,16 @@ contract('Runner access over HTTP on real PostgreSQL', () => {
             })
           }
 
+          // The build Step's agent runs two checks; the others hold nothing here, or a lease that has ended.
+          yield* db
+            .update(runnerReplicas)
+            .set({
+              telemetryJson: {
+                stepChecks: [`${run}-build`, `${run}-build`, `${run}-review`, `${run}-verify`, 'unknown']
+              }
+            })
+            .where(eq(runnerReplicas.id, `${build}-replica`))
+
           yield* db
             .insert(teams)
             .values({ id: `${workspace}-team`, organizationId: workspace, name: 'platform', createdAt: now })
@@ -391,6 +401,7 @@ contract('Runner access over HTTP on real PostgreSQL', () => {
             owner: 'acme',
             name: 'platform',
             defaultTargetBranch: 'master',
+            deployTargetRunnersJson: { named: [build] },
             createdAt: now,
             updatedAt: now
           })
@@ -398,15 +409,25 @@ contract('Runner access over HTTP on real PostgreSQL', () => {
           yield* db
             .update(runners)
             .set({
-              capabilitiesJson: sql`${runners.capabilitiesJson} || '{"resolve":true,"resolveBesideSlots":true}'::jsonb`
+              capabilitiesJson: sql`${runners.capabilitiesJson} || '{"resolve":true,"resolveBesideSlots":true,"unnamedDeployBesideSlots":true}'::jsonb`
             })
             .where(eq(runners.id, build))
 
-          for (const [step, status, replica, resolve] of [
-            ['verify', 'waiting', ci, undefined],
-            ['lint', 'completed', ci, undefined],
-            ['pin-in-slot', 'waiting', ci, { revisions: ['origin/main'] }],
-            ['pin-beside-slots', 'waiting', build, { revisions: ['origin/main'] }]
+          const resolve = { resolveJson: { revisions: ['origin/main'] } }
+          const deploy = { deployJson: { tag: 'v1.0.0' } }
+
+          const deployNamed = {
+            commandJson: { run: 'deploy', args: [], env: { KITMAN_DEPLOY_TARGET: 'named' } }
+          }
+
+          for (const [step, status, replica, work] of [
+            ['verify', 'waiting', ci, {}],
+            ['lint', 'completed', ci, {}],
+            ['pin-in-slot', 'waiting', ci, resolve],
+            ['pin-beside-slots', 'waiting', build, resolve],
+            ['deploy-in-slot', 'waiting', ci, deploy],
+            ['deploy-beside-slots', 'waiting', build, deploy],
+            ['deploy-named', 'waiting', build, deployNamed]
           ] as const) {
             yield* db.insert(runVerifications).values({
               id: `${run}-${step}-verification`,
@@ -418,7 +439,7 @@ contract('Runner access over HTTP on real PostgreSQL', () => {
               deferredName: `${step}/${step}`,
               revision: 'head',
               checksJson: [],
-              ...(resolve === undefined ? undefined : { resolveJson: resolve }),
+              ...work,
               status
             })
             yield* db.insert(workUnits).values({
@@ -446,7 +467,11 @@ contract('Runner access over HTTP on real PostgreSQL', () => {
             runnerId: build,
             working: [
               { runId: run, task: onTask },
-              { runId: run, stepKey: 'build', task: onTask }
+              { runId: run, stepKey: 'build', task: onTask },
+              { runId: run, stepKey: 'deploy-beside-slots', besideSlots: true, task: onTask },
+              { runId: run, stepKey: 'deploy-named', besideSlots: true, task: onTask },
+              { runId: run, stepKey: 'build', agentChecks: true, task: onTask },
+              { runId: run, stepKey: 'build', agentChecks: true, task: onTask }
             ],
             capacitySlots: 4
           },
@@ -454,7 +479,8 @@ contract('Runner access over HTTP on real PostgreSQL', () => {
             runnerId: ci,
             working: [
               { runId: run, stepKey: 'verify', task: onTask },
-              { runId: run, stepKey: 'pin-in-slot', task: onTask }
+              { runId: run, stepKey: 'pin-in-slot', task: onTask },
+              { runId: run, stepKey: 'deploy-in-slot', task: onTask }
             ],
             capacitySlots: 2
           }

@@ -172,6 +172,7 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
     resolveBesideSlots: true,
     deploy: true,
     deployBesideSlots: true,
+    unnamedDeployBesideSlots: true,
     deployUnderMemoryPressure: true,
     deployFromRelease: true,
     deploySecrets: true,
