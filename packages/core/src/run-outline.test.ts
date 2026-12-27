@@ -628,7 +628,7 @@ describe('runOutline', () => {
     expect(reachedBy({ done: true }, 'Green', 'Red')).toEqual(['not_taken', 'not_taken'])
   })
 
-  test('a list item that ended before a later one started reads its skipped Steps as not taken', () => {
+  test('a list item that ended before a later one started reads what it skipped as not taken', () => {
     const outline = outlineOf(
       running,
       [agent('build:KIT-1', 0, 2), agent('build:KIT-2', 3)],
@@ -650,13 +650,7 @@ describe('runOutline', () => {
     )
 
     expect(outline[0]?.visits?.map(visit => [visit.label, drawn(visit.nodes)])).toEqual([
-      [
-        'KIT-1',
-        [
-          'agentWork build:${task.key} as implementer: succeeded',
-          ['branch: not_taken', ['ok', 'ask merge:${task.key}: not_taken']]
-        ]
-      ],
+      ['KIT-1', ['agentWork build:${task.key} as implementer: succeeded', 'branch: not_taken']],
       [
         'KIT-2',
         [
@@ -665,6 +659,42 @@ describe('runOutline', () => {
         ]
       ]
     ])
+  })
+
+  test('only the latest visit holds what is inside a part the Run reached no Step in', () => {
+    const asking = branchOf({ blocked: [step('ask', 'unblock:${n}')] })
+
+    const reviewed = step('reviewed', 'reviewed', {
+      defined: true,
+      outline: [work('review'), asking]
+    })
+
+    const [repeat] = outlineOf(
+      running,
+      [agent('fix:1', 0, 1), question('unblock:1', 2), agent('fix:2', 3, 4), agent('fix:3', 5)],
+      [repeatOf('while (true)', [work('fix:${n}'), asking, reviewed])]
+    )
+
+    const inside = [
+      'agentWork fix:${n} as implementer: running',
+      ['branch: upcoming', ['blocked', 'ask unblock:${n}: upcoming']],
+      [
+        'step reviewed: upcoming',
+        'agentWork review as implementer: upcoming',
+        ['branch: upcoming', ['blocked', 'ask unblock:${n}: upcoming']]
+      ]
+    ]
+
+    expect(repeat?.visits?.map(visit => drawn(visit.nodes))).toEqual([
+      [
+        'agentWork fix:${n} as implementer: succeeded',
+        ['branch: needs_you', ['blocked (taken)', 'ask unblock:${n}: needs_you']],
+        'step reviewed: not_taken'
+      ],
+      ['agentWork fix:${n} as implementer: succeeded', 'branch: not_taken', 'step reviewed: not_taken'],
+      inside
+    ])
+    expect(drawn(repeat?.nodes ?? [])).toEqual(inside)
   })
 
   test('a list item is not over because a later one took the slot another item freed', () => {

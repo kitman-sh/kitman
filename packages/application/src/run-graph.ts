@@ -1,7 +1,7 @@
 import {
   decodeJournalExit,
   isRunTicketsPart,
-  runGraph,
+  runGraphInTurns,
   RunVisitRecord,
   safeFailureSummary,
   type RunGraph,
@@ -39,6 +39,7 @@ import { stepNode } from './program-journal'
 import type { ProgramRunStore } from './program-run.store'
 import { launchedColumns, runDisplaysWithSlots, stepFallback } from './run-displays'
 import { runFromRow } from './run.service'
+import { takingTurns } from './taking-turns'
 
 export const succeeded = (exit: JsonValue) =>
   Effect.option(decodeJournalExit(exit)).pipe(
@@ -513,13 +514,15 @@ export const runGraphsOf = (
           }
         })
 
-        return runGraph(
-          { status: run.status, output: run.outputJson },
-          [...steps, ...waits],
-          blocks,
-          visits,
-          outlineOf(run),
-          firsts
+        return yield* takingTurns(() =>
+          runGraphInTurns(
+            { status: run.status, output: run.outputJson },
+            [...steps, ...waits],
+            blocks,
+            visits,
+            outlineOf(run),
+            firsts
+          )
         )
       })
 

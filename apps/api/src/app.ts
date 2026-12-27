@@ -79,11 +79,14 @@ type RequestTelemetry = {
 
 type RequestTiming = {
   readonly requestId: string
-  readonly operation: string
   readonly startedAt: number
 }
 
 const SlowRequestThresholdMs = 1_500
+
+/** The route as registered, such as `/v1/runs/:runId`; a request no route took has none. */
+const routeOf = (request: Request, route: string | undefined) =>
+  route === undefined || route === '' ? templateRoute(new URL(request.url).pathname) : route
 
 type BetterAuthOpenApiOperation = { tags?: string[] }
 
@@ -232,7 +235,8 @@ function buildApp<R>(
   const finishRequest = (
     request: Request,
     set: { status?: unknown; headers: Record<string, string | number> },
-    status: number
+    status: number,
+    operation: string
   ) => {
     const timing = requestTiming.get(request)
 
@@ -246,7 +250,7 @@ function buildApp<R>(
             Effect.annotateLogs({
               'request.id': timing.requestId,
               method: request.method,
-              operation: timing.operation,
+              operation,
               status,
               duration_ms: durationMs
             })
@@ -356,7 +360,7 @@ function buildApp<R>(
       const requestId = normalizeRequestId(request.headers.get(RequestIdHeader))
       const operation = templateRoute(new URL(request.url).pathname)
       const startedAt = telemetry.now()
-      requestTiming.set(request, { requestId, operation, startedAt })
+      requestTiming.set(request, { requestId, startedAt })
 
       if (!telemetry.isTracePropagationEnabled()) return
       const parent = parseTraceparent(request.headers.get(TraceparentHeader))
@@ -374,9 +378,9 @@ function buildApp<R>(
       attachRequestTraceContext(request, span.context)
       requestTelemetry.set(request, { span, requestId, operation, startedAt })
     })
-    .onAfterHandle(({ request, set, response }) => {
+    .onAfterHandle(({ request, route, set, response }) => {
       const status = response instanceof Response ? response.status : Number(set.status ?? 200)
-      finishRequest(request, set, Number.isFinite(status) ? status : 200)
+      finishRequest(request, set, Number.isFinite(status) ? status : 200, routeOf(request, route))
     })
     .use(
       cors({
@@ -403,7 +407,7 @@ function buildApp<R>(
         Effect.runPromiseWith(appContext as Context.Context<R | RunnerService>)
       )
     )
-    .onError(({ error: raised, request, set }) => {
+    .onError(({ error: raised, request, route, set }) => {
       const error = raised instanceof InternalError && raised.cause instanceof Error ? raised.cause : raised
       const status = errorStatus(error)
 
@@ -414,9 +418,9 @@ function buildApp<R>(
         timing?.requestId ??
         normalizeRequestId(request.headers.get(RequestIdHeader))
 
-      const operation = timing?.operation ?? templateRoute(new URL(request.url).pathname)
+      const operation = routeOf(request, route)
       const requestState = requestTelemetry.get(request)
-      finishRequest(request, set, status)
+      finishRequest(request, set, status, operation)
       telemetry.log(
         'http.request.failed',
         {

@@ -2,6 +2,7 @@ import * as Effect from 'effect/Effect'
 import * as Context from 'effect/Context'
 import * as Logger from 'effect/Logger'
 import * as Redacted from 'effect/Redacted'
+import * as References from 'effect/References'
 import { afterEach, describe, expect, it } from '@effect/vitest'
 import { createApp } from './app'
 import { parseLogLevel } from './index'
@@ -199,6 +200,43 @@ describe('API observability', () => {
       expect(parseLogLevel('warn')).toBe('Warn')
       expect(parseLogLevel('DEBUG')).toBe('Debug')
       expect(parseLogLevel('unknown')).toBe('Info')
+    })
+  )
+
+  it.effect('names the route in the warning for a slow request, whatever its ids, and none it does not have', () =>
+    Effect.gen(function* () {
+      const operations: unknown[] = []
+
+      const captureLogger = Logger.make(({ message, fiber }) => {
+        if (String(message).includes('http.request.slow'))
+          operations.push(fiber.getRef(References.CurrentLogAnnotations).operation)
+      })
+
+      let now = 0
+
+      const app = yield* createApp({
+        context: Context.make(Logger.CurrentLoggers, new Set([captureLogger])),
+        config,
+        // SAFETY: test double; only the members this test exercises are provided.
+        auth: auth as never,
+        telemetry: new Telemetry({ serviceName: 'kitman-api', clock: () => (now += 2_000) })
+      })
+
+      const paths = [
+        '/v1/health',
+        '/v1/runs/run-0',
+        '/v1/workspaces/workspace-0/visions/vision-0/pm',
+        '/v1/not-registered/user-0'
+      ]
+
+      for (const path of paths) yield* Effect.promise(() => app.handle(new Request(`http://localhost${path}`)))
+
+      expect(operations).toEqual([
+        '/v1/health',
+        '/v1/runs/:runId',
+        '/v1/workspaces/:workspaceId/visions/:visionId/pm',
+        '/unknown'
+      ])
     })
   )
 
