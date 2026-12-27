@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { missionCopy } from '~~/shared/types/mission-copy'
-import { injectRegistry, useAtomSet, useAtomValue } from '@effect/atom-vue'
+import { useAtomSet, useAtomValue } from '@effect/atom-vue'
 import * as Exit from 'effect/Exit'
 import type { LoopDetail } from '@kitman/core'
 import { runOutline } from '@kitman/core/run-outline'
@@ -85,9 +85,7 @@ const typical = computed(() => {
   return item === undefined ? undefined : runListRow(item, now.value)
 })
 
-const registry = injectRegistry()
-
-const refresh = () => registry.refresh(atom())
+const refresh = useReadInTurn(atom)
 
 useRunScopeLive({
   workspaceId: computed(() => props.workspaceId),

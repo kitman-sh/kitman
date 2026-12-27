@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { injectRegistry, useAtomValue } from '@effect/atom-vue'
+import { useAtomValue } from '@effect/atom-vue'
 import { readValue, readView } from '~/utils/kitman-atoms'
 import { newTaskBlocker } from '~/utils/new-task-blocker'
 import { ownWorkingRuns } from '~/utils/my-work'
@@ -39,13 +39,13 @@ const openTaskKey = useOpenTaskKey()
 
 const firstTeamId = computed(() => readValue(readView(teams.value))?.items[0]?.id ?? '')
 
-const runs = useAtomValue(() => workingRunsAtom(props.workspaceId)(props.userId))
+const runsAtom = () => workingRunsAtom(props.workspaceId)(props.userId)
+
+const runs = useAtomValue(runsAtom)
 
 const runsView = computed(() => readView(runs.value))
 
-const registry = injectRegistry()
-
-const refreshRuns = () => registry.refresh(workingRunsAtom(props.workspaceId)(props.userId))
+const refreshRuns = useReadInTurn(runsAtom)
 
 useRunScopeLive({
   workspaceId: computed(() => props.workspaceId),

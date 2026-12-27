@@ -4,6 +4,7 @@ import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Stream from 'effect/Stream'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
+import { runCommand } from './command'
 import { Engine, EnvironmentFileMissing, EnvironmentFileTooLarge, type EngineValue } from './environment/engine'
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- a test double, built once for each test
 import { type InMemoryCommand, makeInMemoryEngine } from './environment/in-memory-engine.test-support'
@@ -24,6 +25,9 @@ export const engineRunningHere = (
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
     const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-here-' })
     const removed: string[] = []
+
+    // A check may have closed a directory of its own.
+    yield* Effect.addFinalizer(() => Effect.ignore(runCommand('chmod', ['-R', 'u+rwX', directory])))
 
     yield* fs.makeDirectory(`${directory}/bin`)
     yield* fs.writeFileString(
@@ -61,7 +65,7 @@ case "$1 $2" in
     echo "$2" | tee -a container ;;
   'rm --force') shift 3; drop container "$@" ;;
   'port '*) echo "127.0.0.1:$((40000 + $(grep -c '^run ' calls)))" ;;
-  'inspect '*) last "$@" ;;
+  'inspect '*) held container | grep -xF -- "$(last "$@")" ;;
 esac
 `
     )
@@ -96,7 +100,8 @@ esac
 
           yield* Stream.runForEach(Stream.decodeText(handle.all), command.print)
 
-          return { exitCode: Number(yield* handle.exitCode) }
+          // A signal ended one with no exit code.
+          return { exitCode: Number(yield* Effect.orElseSucceed(handle.exitCode, () => 143)) }
         }).pipe(Effect.scoped, Effect.orDie)
     })
 
@@ -136,6 +141,8 @@ esac
       ),
       /** Has Docker print `output` and fail whenever it pulls an image. */
       refusePulls: (output: string) => fs.writeFileString(`${directory}/docker/refuses`, output),
+      /** Ends every container without Docker being asked to. */
+      forgetContainers: fs.remove(`${directory}/docker/container`),
       /** What `mise install` was run for. */
       installed: fs.readFileString(`${directory}/installed`).pipe(Effect.orElseSucceed(() => ''))
     }

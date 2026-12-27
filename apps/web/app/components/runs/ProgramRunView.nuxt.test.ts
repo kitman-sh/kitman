@@ -41,6 +41,7 @@ mockNuxtImport('useKitmanLive', original => () => ({
 }))
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   liveFake.ready = false
   liveFake.sinks = []
@@ -148,6 +149,37 @@ test('Stop on a Run asks inline, names what it stops, and stops only once confir
   await settle()
 
   expect(writes).toEqual(['POST /v1/runs/run-1/stop'])
+
+  wrapper.unmount()
+})
+
+test('waits for a slow answer while it looks for the delivery of a steer', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+
+  const steer = {
+    id: 'steer-1',
+    runId: 'run-steered',
+    step: 'build',
+    text: 'Keep it',
+    delivery: 'queued',
+    createdAt: at(3)
+  }
+
+  const { wrapper } = await mountRun(
+    { ...runningRun, run: { ...runningRun.run, id: 'run-steered' }, steers: [steer] },
+    'run-steered'
+  )
+
+  const looks: (AbortSignal | null | undefined)[] = []
+
+  vi.stubGlobal('fetch', async (_: RequestInfo | URL, init?: RequestInit) => {
+    looks.push(init?.signal)
+
+    return new Promise<Response>(() => {})
+  })
+
+  await vi.advanceTimersByTimeAsync(15_000)
+  expect(looks.map(signal => signal?.aborted)).toEqual([false])
 
   wrapper.unmount()
 })

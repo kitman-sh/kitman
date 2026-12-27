@@ -3288,6 +3288,50 @@ describe('replica signals', () => {
     })
   )
 
+  it.effect.each([
+    { ends: 'its Runner stops', left: true },
+    { ends: 'its lease is revoked', left: true },
+    { ends: 'Kitman refuses its lease', left: true },
+    { ends: 'it is canceled', left: false }
+  ])('says whether another attempt may carry on, before it interrupts the execution, when $ends', ({ ends, left }) =>
+    Effect.gen(function* () {
+      const calls: string[] = []
+      const signals = yield* makeReplicaSignals
+
+      const control: RunnerReplicaControl = {
+        heartbeatReplica: () => Effect.void,
+        claim: () => Effect.succeed({ workUnit: work }),
+        heartbeatWork: () => (ends === 'Kitman refuses its lease' ? Effect.fail(staleLease()) : Effect.void),
+        complete: () => Effect.void,
+        releaseUnstarted: () => Effect.void,
+        release: () => Effect.void
+      }
+
+      const run = yield* Effect.forkChild(
+        runReplica(
+          control,
+          {
+            execute: () => Effect.never.pipe(Effect.onInterrupt(() => Effect.sync(() => void calls.push('stopped')))),
+            leave: workUnitId => Effect.sync(() => void calls.push(`left ${workUnitId}`))
+          },
+          signals
+        )
+      )
+
+      yield* Effect.yieldNow
+
+      if (ends === 'its Runner stops') yield* Fiber.interrupt(run)
+
+      if (ends === 'its lease is revoked') yield* signals.push(LeaseRevoked.make({ workUnitId: 'work-1' }))
+
+      if (ends === 'it is canceled') yield* signals.push(Canceled.make({ workUnitId: 'work-1' }))
+      yield* TestClock.adjust('30 seconds')
+      yield* Effect.exit(Fiber.join(run))
+
+      expect(calls).toEqual(left ? ['left work-1', 'stopped'] : ['stopped'])
+    })
+  )
+
   it.effect('hands each pushed steer to its Work Unit once, and keeps the rest for when the Session ends', () =>
     Effect.gen(function* () {
       const signals = yield* makeReplicaSignals

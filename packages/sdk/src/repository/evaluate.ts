@@ -29,7 +29,7 @@ export type { RepositoryProfileSources, ResolvedRepositoryConfig } from './exten
 
 export { EvaluationTime, repositorySdkModule } from './sandbox'
 
-export { profilePlatform, repositoryAccessKey } from './schema'
+export { networkEntryKey, profilePlatform, repositoryAccessKey } from './schema'
 
 const moduleLimit = 256
 
