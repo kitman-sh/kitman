@@ -1,5 +1,6 @@
 import { describe, expect, it } from '@effect/vitest'
 import type { WorkUnitHold } from '@kitman/core'
+import type { ReportedEnvironmentEnd } from '@kitman/core/runner-environment'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -10,7 +11,8 @@ import { makeInMemoryEngine } from './environment/in-memory-engine.test-support'
 const minutes = (count: number) => count * 60_000
 
 const left = Effect.gen(function* () {
-  const engine = Context.get(yield* Layer.build(makeInMemoryEngine().layer), Engine)
+  const memory = makeInMemoryEngine()
+  const engine = Context.get(yield* Layer.build(memory.layer), Engine)
 
   const make = (workUnitId: string, runnerId = 'runner-1', kind: 'check' | 'command' | 'agent' = 'check') =>
     Effect.map(
@@ -26,6 +28,7 @@ const left = Effect.gen(function* () {
 
   return {
     make,
+    kill: memory.kill,
     environments: makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' }),
     units: Effect.map(engine.list({}), found => found.map(({ work }) => work.workUnitId))
   }
@@ -87,6 +90,43 @@ describe("a Runner's check Environments", () => {
         expect(yield* environments.leftBy('swept')).toEqual([])
         expect(swept).not.toBe(found)
       }).pipe(Effect.scoped)
+  )
+
+  it.effect('are reported lost when a sweep finds their VMs ended, and ended when it deletes them itself', () =>
+    Effect.gen(function* () {
+      const { make, kill, environments } = yield* left
+      const idle = yield* make('idle')
+      const dead = yield* make('dead')
+      yield* kill(dead, 'machine_restarted')
+      yield* environments.sweep(() => Effect.succeed([]))
+      const reported: ReportedEnvironmentEnd[] = []
+      yield* environments.report(ends => Effect.sync(() => void reported.push(...ends)))
+
+      expect(reported).toEqual([
+        { environment: idle, workUnitId: 'idle', backend: 'vm', end: 'ended' },
+        { environment: dead, workUnitId: 'dead', backend: 'vm', end: 'lost', loss: 'machine_restarted' }
+      ])
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect('are reported until Kitman takes them, a hundred at most at a time, and then no more', () =>
+    Effect.gen(function* () {
+      const { make, environments } = yield* left
+      yield* Effect.forEach(Array.from({ length: 101 }), (_, index) => make(`unit-${index}`))
+      yield* environments.sweep(() => Effect.succeed([]))
+      const batches: number[] = []
+      const take = (ends: readonly ReportedEnvironmentEnd[]) => Effect.sync(() => void batches.push(ends.length))
+
+      expect(yield* Effect.flip(environments.report(() => Effect.fail('away')))).toBe('away')
+      const report = environments.report(take)
+      yield* report
+      yield* report
+      yield* make('later')
+      yield* environments.sweep(() => Effect.succeed([]))
+      yield* report
+
+      expect(batches).toEqual([100, 1, 1])
+    }).pipe(Effect.scoped)
   )
 
   it.effect('have notes only their Runner can write, each for one Environment', () =>

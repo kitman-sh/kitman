@@ -2992,6 +2992,63 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('runner show counts lost Environments since a time, and says when Kitman cannot', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const counted = {
+          since: '2026-12-18T00:00:00.000Z',
+          runs: 250,
+          environments: 310,
+          lost: 3,
+          losses: { engine: 2, vm_exited: 0, out_of_memory: 1, machine_restarted: 0, unknown: 0 }
+        }
+
+        let counts = true
+
+        const fetch = fakeFetch(input => {
+          const { pathname, searchParams } = new URL(input.toString())
+
+          if (pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [runner()] })
+
+          if (pathname === '/v1/runners/runner-1/state') return Response.json(runner())
+
+          return counts &&
+            pathname === '/v1/runners/runner-1/environments' &&
+            searchParams.get('since') === counted.since
+            ? Response.json(counted)
+            : new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        const show = (...flags: readonly string[]) =>
+          run(['runner', 'show', 'runner-1', ...flags, '--json', '--api-url', 'https://api.kitman.test'], fetch)
+
+        yield* show('--since', '2026-12-18')
+        counts = false
+        yield* show()
+
+        const [since, without] = yield* loggedLines
+
+        expect(decodeJsonStringSync(since ?? '')).toMatchObject({
+          items: [
+            {
+              vmSince: counted.since,
+              vmRuns: 250,
+              environments: 310,
+              environmentsLost: 3,
+              environmentsLostTo: 'engine: 2, out_of_memory: 1'
+            }
+          ]
+        })
+        expect(without).not.toContain('environmentsLost')
+        expect(yield* failureMessage(show('--since', '2026-12-18'))).toContain('does not count Environments')
+        expect(yield* failureMessage(show('--since', 'yesterday'))).toContain('ISO timestamp')
+      })
+    )
+  )
+
   it.live('runner show reports when a Runner started draining to update, and the Runs it waits on', () =>
     cliTest(() =>
       Effect.gen(function* () {

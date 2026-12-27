@@ -574,6 +574,13 @@ export const runnerRpcLayer = Effect.gen(function* () {
 
         return yield* call(reportSizes(runner.actor, runner.runnerId, sizes))
       }),
+    ReportEnvironments: ({ ends }, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const reportEnvironments = yield* required(runners.reportEnvironments)
+
+        return yield* call(reportEnvironments(runner.actor, runner.runnerId, ends))
+      }),
     CreateCheckpointFile: ({ lease, format, ...file }, { client }) =>
       Effect.gen(function* () {
         const { store, scope } = yield* checkpointFilesOf(client.id, lease)

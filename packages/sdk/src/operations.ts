@@ -2797,6 +2797,14 @@ const operationSpecs: readonly OperationSpec[] = [
       'What a Runner expects work to need, by repository and kind of work or check: how many sizes it learned from, the expected memory, cores and duration, and the highest seen. Only repositories you may read.'
   },
   {
+    name: 'getRunnerEnvironments',
+    parameters: ['runnerId', ['options', false]],
+    namespacePath: ['runners', 'environments'],
+    tags: ['runners'],
+    summary:
+      "How many of a Runner's Environments were lost, by reason, over its last 200 Runs that used `vm`; with `options.since`, an ISO timestamp, over every such Run that began after it."
+  },
+  {
     name: 'setRunnerDefaultHarness',
     parameters: ['runnerId', 'input'],
     namespacePath: ['runners', 'setDefaultHarness'],

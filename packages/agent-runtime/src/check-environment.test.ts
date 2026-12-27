@@ -14,6 +14,7 @@ import { CheckEnvironmentLost } from './check-environment'
 import { makeCheckEnvironments } from './check-environments'
 import { dockerCheckPostgres } from './check-postgres'
 import { CheckPostgresImage } from './check-postgres-container'
+import type { ReportedEnvironmentEnd } from '@kitman/core/runner-environment'
 import { CheckStalled, makeCheckHistory } from './check-stall'
 import { checkedOrigin, checkedWork, declaringCommands } from './checked-origin.test-support'
 import { runCommand } from './command'
@@ -23,6 +24,15 @@ import { resolvesKit, unlinkAlways, unlinkedWorkspace, unlinkOnce } from './unli
 import type { VerificationSandbox } from './verification-executor'
 
 type Options = Parameters<typeof verifying>[0]
+
+/** What `environments` has to report of how they ended, which it then has reported. */
+const reportedBy = (environments: ReturnType<typeof makeCheckEnvironments>) =>
+  Effect.gen(function* () {
+    const reported: ReportedEnvironmentEnd[] = []
+    yield* environments.report(ends => Effect.sync(() => void reported.push(...ends)))
+
+    return reported
+  })
 
 const gib = 1024 ** 3
 
@@ -437,20 +447,29 @@ setsid sleep 300 >/dev/null 2>&1 & echo $! >/tmp/${repository.feature}`
     Effect.gen(function* () {
       const repository = yield* checkedOrigin(none)
       const here = yield* engineRunningHere()
+      const environments = makeCheckEnvironments({ engine: here.engine, runnerId: 'runner-1', noteKey: 'note-key' })
+      const verification = checkedWork(repository, [{ name: 'slow', command: 'sleep 60' }])
 
       const verifyingIt = yield* Effect.forkChild(
-        Effect.flip(
-          verifying({ sandbox: inVm(here.engine) }, checkedWork(repository, [{ name: 'slow', command: 'sleep 60' }]))
-        )
+        Effect.flip(verifying({ sandbox: inVm(here.engine, undefined, { environments }) }, verification))
       )
 
       while (!here.memory.ran.some(({ name }) => name === 'slow')) yield* Effect.sleep('20 millis')
-      yield* here.memory.kill('environment-1')
+      yield* here.memory.kill('environment-1', 'out_of_memory')
 
       expect(yield* Fiber.join(verifyingIt)).toEqual(
         new CheckEnvironmentLost({ reason: 'Environment environment-1 is gone' })
       )
       expect(yield* here.engine.list({})).toEqual([])
+      expect(yield* reportedBy(environments)).toEqual([
+        {
+          environment: 'environment-1',
+          workUnitId: verification.id,
+          backend: 'vm',
+          end: 'lost',
+          loss: 'out_of_memory'
+        }
+      ])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -608,6 +627,8 @@ setsid sleep 300 >/dev/null 2>&1 & echo $! >/tmp/${repository.feature}`
             )
             yield* environments.leave(verification.id)
             yield* Fiber.interrupt(running)
+
+            return yield* reportedBy(environments)
           }),
         again: (verification: VerificationWorkUnit, options: Options = {}) =>
           verifying({ sandbox: inVm(here.engine), ...options }, verification)
@@ -638,6 +659,23 @@ setsid sleep 300 >/dev/null 2>&1 & echo $! >/tmp/${repository.feature}`
         expect(outcome.evidence?.head.checks[1]?.durationMs).toBeGreaterThan(500)
         expect(names()).toEqual(['@setup', 'reports', 'gated', 'lint', '@setup', 'reports', 'gated', 'lint'])
         expect(here.removed).toEqual(['environment-1'])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live('are not reported lost when another attempt adopts their Environment', () =>
+      Effect.gen(function* () {
+        const repository = yield* checkedOrigin(none)
+        const { here, gated: check, open, stoppedDuring, again } = yield* underWay
+        const verification = checkedWork(repository, [check])
+        const environments = makeCheckEnvironments({ engine: here.engine, runnerId: 'runner-1', noteKey: 'note-key' })
+
+        expect(yield* stoppedDuring('gated', verification)).toEqual([])
+        yield* open
+        yield* again(verification, { sandbox: inVm(here.engine, undefined, { environments }) })
+
+        expect(yield* reportedBy(environments)).toEqual([
+          { environment: 'environment-1', workUnitId: verification.id, backend: 'vm', carriedOn: true, end: 'ended' }
+        ])
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
@@ -729,13 +767,21 @@ setsid sleep 300 >/dev/null 2>&1 & echo $! >/tmp/${repository.feature}`
               : here.engine.follow(command)
         }
 
-        expect(yield* Effect.flip(verifying({ sandbox: inVm(away) }, verification))).toBeInstanceOf(
-          CheckEnvironmentLost
-        )
+        const environments = makeCheckEnvironments({ engine: here.engine, runnerId: 'runner-1', noteKey: 'note-key' })
+        const end = { environment: 'environment-1', workUnitId: verification.id, backend: 'vm' }
+
+        expect(
+          yield* Effect.flip(verifying({ sandbox: inVm(away, undefined, { environments }) }, verification))
+        ).toBeInstanceOf(CheckEnvironmentLost)
         expect(here.removed).toEqual([])
+        expect(yield* reportedBy(environments)).toEqual([{ ...end, end: 'lost', loss: 'engine' }])
         yield* open
 
-        expect((yield* again(verification)).evidence?.head.checks).toMatchObject([{ outputTail: 'begun\ndone\n' }])
+        expect(
+          (yield* again(verification, { sandbox: inVm(here.engine, undefined, { environments }) })).evidence?.head
+            .checks
+        ).toMatchObject([{ outputTail: 'begun\ndone\n' }])
+        expect(yield* reportedBy(environments)).toEqual([{ ...end, carriedOn: true, end: 'ended' }])
         expect(names()).toEqual(['@setup', 'gated', '@setup', 'gated'])
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )

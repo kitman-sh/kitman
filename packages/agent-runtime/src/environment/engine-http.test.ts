@@ -36,6 +36,7 @@ import {
   GiB
 } from './engine'
 import { engineLayer } from './engine-http'
+import type { VmHost } from './vm-host'
 import { EngineUnderTest, engineSuite, readCommandOutput } from './engine-suite.test-support'
 
 const temporaryDirectory = temporaryDirectories()
@@ -53,6 +54,8 @@ type Machine = {
   mediationMachineId: string
   readonly directory: string
   readonly sessions: Set<number>
+  /** Of its VM, and shown only while it runs. */
+  pid: number
 }
 
 const testImage = (name: string) => EnvironmentImage.make(`registry.test/${name}@sha256:${'0'.repeat(64)}`)
@@ -124,6 +127,7 @@ const stubEngine = (directory: string) => {
     machine.state = 'running'
     machine.cpuMillis = 0
     machine.mediationMachineId = String(launched).padStart(32, '0')
+    machine.pid = 2 ** 22 + launched
   }
 
   const exec = (machine: Machine, given: { command: string[]; env: Record<string, string> }) => {
@@ -146,14 +150,14 @@ const stubEngine = (directory: string) => {
 
   const failure = (status: number, code: string, error: string) => ({ status, json: { error, code } })
 
-  const shown = ({ name, labels, mounts, state, mediationMachineId }: Machine) => ({
+  const shown = ({ name, labels, mounts, state, mediationMachineId, pid }: Machine) => ({
     status: 200,
     json: {
       name,
       labels,
       mounts: mounts.map(mount => ({ tag: 'smolvm0', staged: false, ...mount })),
       state,
-      ...(state === 'running' ? { mediationMachineId } : undefined)
+      ...(state === 'running' ? { mediationMachineId, pid } : undefined)
     }
   })
 
@@ -189,7 +193,8 @@ const stubEngine = (directory: string) => {
         cpuMillis: 0,
         mediationMachineId: '',
         directory: own,
-        sessions: new Set()
+        sessions: new Set(),
+        pid: 0
       }
 
       machines.set(made.name, made)
@@ -423,6 +428,63 @@ describe('the Engine over its socket, without Egress', () => {
       expect((yield* Fiber.join(failing))._tag).toBe('EgressUnavailable')
     }).pipe(Effect.provide(engineLayer('/nowhere/engine.sock', egress.control)))
   })
+})
+
+describe.skipIf(!unixSocketsAllowed)('the Engine over its socket, once a VM has ended', () => {
+  /** A machine whose VMs each have a cgroup, before or after a restart. */
+  const machine = () => {
+    const oomKills: Record<string, number> = {}
+    const state = { bootId: 'boot-1', oomKills }
+
+    const host: VmHost = {
+      bootId: Effect.sync(() => state.bootId),
+      cgroupOf: pid => Effect.succeed(`/engine.service/vm-${pid}`),
+      oomKills: cgroup => Effect.sync(() => state.oomKills[cgroup])
+    }
+
+    return { state, host }
+  }
+
+  const ended = (host: VmHost, before: (environment: string) => void = () => {}) =>
+    Effect.gen(function* () {
+      const stub = yield* servedStub('keng-')
+
+      return yield* Effect.gen(function* () {
+        const engine = yield* Engine
+        const { id } = yield* engine.create(spec)
+        yield* engine.start(id)
+        stub.kill(id)
+        before(id)
+
+        return yield* engine.lossOf(id)
+      }).pipe(Effect.provide(engineLayer(stub.socket, makeInMemoryEgress().control, host)))
+    })
+
+  it.live('says that the kernel killed it for memory, by the cgroup it had', () =>
+    Effect.gen(function* () {
+      const { state, host } = machine()
+      state.oomKills = { [`/engine.service/vm-${2 ** 22 + 1}`]: 1 }
+
+      expect(yield* ended(host)).toBe('out_of_memory')
+    })
+  )
+
+  it.live('says that the machine restarted, whatever a cgroup of the same name says since', () =>
+    Effect.gen(function* () {
+      const { state, host } = machine()
+      state.oomKills = { [`/engine.service/vm-${2 ** 22 + 1}`]: 1 }
+
+      expect(yield* ended(host, () => (state.bootId = 'boot-2'))).toBe('machine_restarted')
+    })
+  )
+
+  it.live('says only that it exited on a machine that tells nothing of its VMs', () =>
+    Effect.gen(function* () {
+      const silent = { bootId: Effect.undefined, cgroupOf: () => Effect.undefined, oomKills: () => Effect.undefined }
+
+      expect(yield* ended(silent)).toBe('vm_exited')
+    })
+  )
 })
 
 // The wrapper that commands run in reads Linux's /proc.

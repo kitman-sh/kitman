@@ -815,6 +815,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         const { environment } = spec.left
         // The list may have changed while no Runner followed it.
         yield* lost(engine.setNetwork(environment, newest))
+        yield* environments.carryOn(environment)
         yield* Effect.forkScoped(followNetwork(environment, newest))
 
         return environment

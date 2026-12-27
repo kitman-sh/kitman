@@ -39,6 +39,7 @@ import {
   type AgentStepWorkUnit,
   type CommandWork,
   type RunnerPriority,
+  type ReportedEnvironmentEnd,
   type RunnerProblemReport,
   type VerificationWorkUnit,
   type WorkUnit
@@ -2721,14 +2722,25 @@ describe('a Runner whose checks run in vm', () => {
           const checked = (id: string, command: string) => checkedAt(origin, id, command)
 
           const queued = [checked('kept', 'printf "$KITMAN_CHECK_SANDBOX"'), checked('lost', 'true')]
+          const told: ReportedEnvironmentEnd[] = []
 
-          const { runner, completed, released } = yield* runnerInVm(
+          const toldBeforeRelease = yield* Deferred.make<{
+            readonly released: Parameters<RunnerRpcClient['release']>[0]
+            readonly told: readonly ReportedEnvironmentEnd[]
+          }>()
+
+          const { runner, completed } = yield* runnerInVm(
             here.engine,
             slot => (slot === 'compute-1' ? queued.shift() : undefined),
             {
               workUnitHolds: workUnitIds =>
                 Effect.succeed(
                   workUnitIds.map(workUnitId => ({ workUnitId, state: workUnitId === 'unit-0' ? 'settled' : 'held' }))
+                ),
+              reportEnvironments: ({ ends }) => Effect.sync(() => void told.push(...ends)),
+              release: input =>
+                Effect.suspend(() =>
+                  Effect.asVoid(Deferred.succeed(toldBeforeRelease, { released: input, told: [...told] }))
                 ),
               resolveChecks: ({ lease }) =>
                 Effect.succeed({
@@ -2744,9 +2756,12 @@ describe('a Runner whose checks run in vm', () => {
             workUnitId: 'kept',
             outcome: { evidence: { head: { checks: [{ name: 'kept', status: 'passed', outputTail: 'vm' }] } } }
           })
-          expect(yield* released).toMatchObject({
-            workUnitId: 'lost',
-            crashed: { reason: expect.stringContaining('lost its Environment') }
+          expect(yield* Deferred.await(toldBeforeRelease)).toMatchObject({
+            released: { workUnitId: 'lost', crashed: { reason: expect.stringContaining('lost its Environment') } },
+            told: expect.arrayContaining([
+              expect.objectContaining({ workUnitId: 'kept', end: 'ended' }),
+              expect.objectContaining({ workUnitId: 'lost', end: 'lost' })
+            ])
           })
           expect(here.removed).toContain(left.id)
           expect(yield* here.engine.list({})).toEqual([])
