@@ -41,6 +41,7 @@ import {
   type IntegrationTarget,
   type OwnChangeRequest
 } from './program-run/forge-effects'
+import type { LandingGroundsRequest, LandingTarget } from './program-run/pm-nonconvergence'
 import {
   ProgramRunStore,
   type ChangeRequestRepository,
@@ -528,6 +529,21 @@ export class HostEffects extends Context.Service<
         readonly branch?: string | undefined
       }
     ) => Effect.Effect<{ readonly tag: string; readonly revision: string; readonly url?: string }, Error>
+    /**
+     * Reads what may have changed since a landing of a Task of the Mission stopped, as its PM; a branch head its forge
+     * does not tell is left out.
+     */
+    readonly landingGrounds: (
+      lease: ProgramLease,
+      request: LandingGroundsRequest
+    ) => Effect.Effect<
+      Omit<LandingTarget, 'branches'> & {
+        readonly readAt: string
+        readonly head?: string
+        readonly baseHead?: string
+      },
+      Error
+    >
     /** Reads the pipeline at a ChangeRequest's head in the Run's Team. */
     readonly pipelineStatus: (
       lease: ProgramLease,
@@ -1660,6 +1676,29 @@ export const HostEffectsLive = Layer.effect(
             number: target.changeRequestNumber,
             head
           })
+        }),
+      landingGrounds: (lease, request) =>
+        Effect.gen(function* () {
+          const { branches, ...told } = yield* programs.landingTarget(lease, request)
+          const readAt = (yield* currentDate).toISOString()
+
+          if (branches === undefined) return { ...told, readAt }
+
+          const headOf = (branch: string) =>
+            Effect.flatMap(forges.changeRequests(branches.repository), reader => reader.branchHead({ branch })).pipe(
+              Effect.map(head => head ?? undefined),
+              Effect.catch(error => Effect.as(Effect.logWarning('landing_head_unread', error.message), undefined))
+            )
+
+          const head = yield* headOf(branches.source)
+          const baseHead = yield* headOf(branches.target)
+
+          return {
+            ...told,
+            readAt,
+            ...(head === undefined ? undefined : { head }),
+            ...(baseHead === undefined ? undefined : { baseHead })
+          }
         }),
       pipelineStatus: (lease, { changeRequestId, behind: readsBehind }) =>
         Effect.gen(function* () {

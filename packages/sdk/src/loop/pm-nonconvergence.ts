@@ -143,6 +143,47 @@ export const StopIdleRunStep = defineStep({
   double: () => Effect.succeed({ outcome: 'stopped' as const })
 })
 
+/** What may have changed since a landing stopped; a fact Kitman could not read is left out. */
+export const LandingGrounds = Schema.Struct({
+  readAt: Schema.String,
+  /** The head of the ChangeRequest. */
+  head: Schema.optionalKey(Schema.String),
+  /** The head of the branch the ChangeRequest merges into. */
+  baseHead: Schema.optionalKey(Schema.String),
+  /** The oldest Kitman version of the Runners online for the Task's Team. */
+  runnerVersion: Schema.optionalKey(Schema.String),
+  /** The Task asked about as `blocker`; `closed` without `done` is canceled or a duplicate. */
+  blocker: Schema.optionalKey(Schema.Struct({ taskId: Schema.String, done: Schema.Boolean, closed: Schema.Boolean }))
+})
+
+export type LandingGrounds = typeof LandingGrounds.Type
+
+export const LandingGroundsRequest = Schema.Struct({
+  ...TaskOfMission,
+  changeRequestId: Schema.optionalKey(Schema.String),
+  /** The id or key of a Task the landing may wait for. */
+  blocker: Schema.optionalKey(Schema.String)
+})
+
+export type LandingGroundsRequest = typeof LandingGroundsRequest.Type
+
+export const LandingGroundsStep = defineStep({
+  id: 'landingGrounds',
+  kind: 'landing_grounds',
+  capability: undefined,
+  request: LandingGroundsRequest,
+  result: LandingGrounds,
+  double: ({ changeRequestId, blocker }) =>
+    Effect.succeed({
+      readAt: '2026-01-01T00:00:00.000Z',
+      ...(changeRequestId === undefined
+        ? undefined
+        : { head: `head-of-${changeRequestId}`, baseHead: `base-of-${changeRequestId}` }),
+      runnerVersion: '0.1.0',
+      ...(blocker === undefined ? undefined : { blocker: { taskId: blocker, done: false, closed: false } })
+    })
+})
+
 export const Lesson = Schema.Struct({ text: MemoryContent, about: Schema.Literals(['mission', 'vision']) })
 
 export type Lesson = typeof Lesson.Type
@@ -204,6 +245,13 @@ export const narrowTask = (name: string, request: NarrowTaskRequest) => NarrowTa
  */
 export const stopIdleRun = (name: string, request: typeof StopIdleRunStep.request.Type) =>
   StopIdleRunStep.step(name, request)
+
+/**
+ * What a Mission's PM tells a stopped landing of one of its Tasks changed by: the heads of its ChangeRequest and of the
+ * branch that merges into, the oldest Kitman version of the Runners online for its Team, and whether a Task it waits for
+ * is done. A ChangeRequest or blocker its Delivery Owner may not read is left out. The same authority as `parkTask`.
+ */
+export const landingGrounds = (name: string, request: LandingGroundsRequest) => LandingGroundsStep.step(name, request)
 
 /**
  * Proposes a lesson as Memory about the Mission, or its Vision, for that Memory's reviewers. About the Vision it fails

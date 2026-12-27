@@ -1,7 +1,18 @@
 import { runActorId, safeFailureSummary, type Run } from '@kitman/core'
 import { substantiveCriteria } from '@kitman/core/question-split'
 import { redactCredentials } from '@kitman/core/redaction'
-import { labels, missions, proposalRevisions, questions, runs, stepAttempts, taskLabels, tasks } from '@kitman/db'
+import { currentDate } from '@kitman/core/time'
+import {
+  changeRequests,
+  labels,
+  missions,
+  proposalRevisions,
+  questions,
+  runs,
+  stepAttempts,
+  taskLabels,
+  tasks
+} from '@kitman/db'
 import {
   missionReadByEveryReaderOfVision,
   readableRun,
@@ -19,7 +30,7 @@ import {
   TeamId,
   WorkflowStateId
 } from '@kitman/tasks/domain'
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { actsForOf, type CitedSubject, proposedAt, recordCitations } from '../cited-proposals'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
@@ -27,8 +38,10 @@ import { planOutOfScopeOf } from '../oversight'
 import type { Transaction } from '../program-journal'
 import { runSubjectsIn } from '../run-events'
 import { idleNowIn } from '../run-idle'
+import { onlineRunnersOf, reaches } from '../runner-fit'
 import { narrowedKind } from '../split-offs'
 import { steersOf } from '../steering'
+import { type ChangeRequestRepository, forgeRepositoryOf } from './forge-effects'
 import { lockRunAfterItsSteps, stopIn } from './lifecycle'
 import { anyPmRunOfIn, requireReadableRun } from './missions'
 import { backlogStateOf, isClosedTask, requireMissionPm, requirePmMission, requirePmTask } from './park-task'
@@ -105,6 +118,25 @@ export type TaskNarrowed = {
 
 export type IdleRunStop = { readonly outcome: 'stopped' | 'settled' | 'moving' }
 
+export type LandingGroundsRequest = {
+  readonly missionId: string
+  readonly taskId: string
+  readonly changeRequestId?: string
+  /** The id or key of a Task the landing may wait for. */
+  readonly blocker?: string
+}
+
+/** What a stopped landing depends on, with the branches whose heads only its forge knows. */
+export type LandingTarget = {
+  readonly branches?: {
+    readonly repository: ChangeRequestRepository
+    readonly source: string
+    readonly target: string
+  }
+  readonly runnerVersion?: string
+  readonly blocker?: { readonly taskId: string; readonly done: boolean; readonly closed: boolean }
+}
+
 export type LessonRequest = {
   readonly step: string
   readonly missionId: string
@@ -143,6 +175,12 @@ export interface PmNonconvergenceStore {
    * answer to `approvedByQuestionId`, a human-only Question of the calling Run, approved.
    */
   readonly narrowTask: (lease: ProgramLease, request: NarrowTaskRequest) => Effect.Effect<TaskNarrowed, Error>
+  /**
+   * What the landing of a Task of the Mission depends on: its ChangeRequest's branches, the oldest version its Team's
+   * online Runners report, and how `blocker` stands. The same authority as `parkTask`; a ChangeRequest its Delivery
+   * Owner may not read is left out, and so is a blocker not every reader of the calling Run may read.
+   */
+  readonly landingTarget: (lease: ProgramLease, of: LandingGroundsRequest) => Effect.Effect<LandingTarget, Error>
   /** Stops a Run of the Mission that is idle now; one that settled, or moves again, is left as it is. */
   readonly stopIdleRun: (
     lease: ProgramLease,
@@ -252,6 +290,76 @@ const purposedRunOf = (
     }
 
     return undefined
+  })
+
+const landingBranchesOf = (
+  tx: Transaction,
+  of: { readonly workspaceId: string; readonly person: string | undefined; readonly changeRequestId: string }
+) =>
+  Effect.gen(function* () {
+    const [changeRequest] = yield* tx
+      .select()
+      .from(changeRequests)
+      .where(
+        and(
+          eq(changeRequests.id, of.changeRequestId),
+          eq(changeRequests.workspaceId, of.workspaceId),
+          readableTeam(changeRequests.teamId, { person: of.person })
+        )
+      )
+      .limit(1)
+
+    const repository = changeRequest === undefined ? undefined : forgeRepositoryOf(changeRequest)
+
+    return changeRequest === undefined || repository === undefined
+      ? undefined
+      : { repository, source: changeRequest.sourceBranch, target: changeRequest.targetBranch }
+  })
+
+const blockerOf = (
+  tx: Transaction,
+  of: {
+    readonly workspaceId: string
+    readonly person: string | undefined
+    readonly callerId: string
+    readonly blocker: string
+  }
+) =>
+  Effect.gen(function* () {
+    const [task] = yield* tx
+      .select({ id: tasks.id, teamId: tasks.teamId, stateCategory: tasks.stateCategory })
+      .from(tasks)
+      .where(
+        and(
+          eq(tasks.workspaceId, of.workspaceId),
+          or(eq(tasks.id, of.blocker), eq(tasks.taskKey, of.blocker)),
+          readableTeam(tasks.teamId, { person: of.person })
+        )
+      )
+      .limit(1)
+
+    if (task === undefined || !(yield* sharedWithReadersOf(tx, of.callerId, task.teamId))) return undefined
+
+    return { taskId: task.id, done: task.stateCategory === 'completed', closed: isClosedTask(task) }
+  })
+
+/** The oldest version the online Runners report that take the Team's Runs `person` requests. */
+const oldestRunnerVersion = (
+  tx: Transaction,
+  of: { readonly workspaceId: string; readonly teamId: string; readonly person: string | undefined }
+) =>
+  Effect.gen(function* () {
+    const online = yield* onlineRunnersOf(tx, {
+      workspaceId: of.workspaceId,
+      teamIds: [of.teamId],
+      now: yield* currentDate
+    })
+
+    const work = { teamId: of.teamId, requestedByUserId: of.person ?? null, heldFor: null }
+
+    return online
+      .flatMap(runner => (runner.version !== undefined && reaches(runner, work, true) ? [runner.version] : []))
+      .toSorted((a, b) => a.localeCompare(b, 'en', { numeric: true }))[0]
   })
 
 /** Refuses criteria dropped from the Mission with no person's answer to a human-only Question of the calling Run. */
@@ -523,6 +631,36 @@ export const pmNonconvergenceStore = ({
         })
 
         return { taskId: task.id, splitOff: { taskId: made.id, taskKey: made.key } }
+      })
+    ),
+  landingTarget: (lease, { missionId, taskId, changeRequestId, blocker }) =>
+    db.transaction(tx =>
+      Effect.gen(function* () {
+        const { run, reader, task } = yield* requirePmTask(
+          tx,
+          lease,
+          { missionId, taskId },
+          'reads what a stopped landing depends on'
+        )
+
+        const { workspaceId } = run
+        const { person } = reader
+
+        const branches =
+          changeRequestId === undefined
+            ? undefined
+            : yield* landingBranchesOf(tx, { workspaceId, person, changeRequestId })
+
+        const waitsFor =
+          blocker === undefined ? undefined : yield* blockerOf(tx, { workspaceId, person, callerId: run.id, blocker })
+
+        const runnerVersion = yield* oldestRunnerVersion(tx, { workspaceId, person, teamId: task.teamId })
+
+        return {
+          ...(branches === undefined ? undefined : { branches }),
+          ...(runnerVersion === undefined ? undefined : { runnerVersion }),
+          ...(waitsFor === undefined ? undefined : { blocker: waitsFor })
+        }
       })
     ),
   stopIdleRun: (lease, { missionId, runId, reason }) =>

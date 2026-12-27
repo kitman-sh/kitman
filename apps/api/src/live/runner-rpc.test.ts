@@ -1245,6 +1245,15 @@ describe('Runner RPC group', () => {
             answer: { outcome: 'stopped' },
             result: { outcome: 'stopped' }
           },
+          landingGrounds: {
+            request: { missionId: 'mission-1', taskId: 'task-1', changeRequestId: 'cr-1', blocker: 'KIT-2' },
+            reaches: [
+              'landingGrounds',
+              { missionId: 'mission-1', taskId: 'task-1', changeRequestId: 'cr-1', blocker: 'KIT-2' }
+            ],
+            answer: { readAt: '2026-12-24T16:40:00.000Z', head: 'abc', baseHead: 'def', runnerVersion: '0.186.0' },
+            result: { readAt: '2026-12-24T16:40:00.000Z', head: 'abc', baseHead: 'def', runnerVersion: '0.186.0' }
+          },
           proposeLesson: {
             request: { missionId: 'mission-1', about: 'vision', text: 'Build one export at a time.' },
             reaches: [

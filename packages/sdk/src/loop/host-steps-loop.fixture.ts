@@ -57,6 +57,7 @@ import {
   confirmKitmanBug,
   blockOnFeedback,
   unparkTasks,
+  landingGrounds,
   stopIdleRun,
   proposeLesson,
   releaseBacklog,
@@ -236,6 +237,12 @@ export const hostStepsLoop = defineLoop({
           missionId: 'mission',
           runId: 'idle',
           reason: 'Nothing moves it'
+        }),
+        landing: yield* landingGrounds('landing', {
+          missionId: 'mission',
+          taskId: 'task',
+          changeRequestId: 'change-request',
+          blocker: 'blocker'
         }),
         lesson: yield* proposeLesson('lesson', {
           missionId: 'mission',

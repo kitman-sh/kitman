@@ -4331,6 +4331,79 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       })
   )
 
+  it.effect(
+    "reads what a stopped landing waits on as its Mission's PM, leaving out what it may not or cannot read",
+    () =>
+      Effect.gen(function* () {
+        const missionId = `${id}-landing-mission`
+        const landedTaskId = `${id}-landing-task`
+        const blockerId = `${id}-landing-blocker`
+        const blockerNumber = taskNumber--
+        const { runId, lease } = yield* run(orchestrate(conductor))
+        const stranger = yield* run(orchestrate(conductor))
+
+        yield* run(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+            const now = toDate(wallClockMillis())
+            const key = 'ENG'
+
+            yield* db.insert(projects).values({
+              id: missionId,
+              workspaceId,
+              name: 'Landing',
+              status: 'active',
+              pmRunId: runId
+            })
+            yield* seedTask(db, { id: landedTaskId, workspaceId, teamId, key, number: taskNumber--, title: 'Lands' })
+            yield* seedTask(db, { id: blockerId, workspaceId, teamId, key, number: blockerNumber, title: 'Fixes main' })
+            yield* db.update(tasks).set({ missionId }).where(eq(tasks.id, landedTaskId))
+            yield* db.update(runners).set({ reportedVersion: '0.186.0' }).where(eq(runners.id, runnerId))
+            yield* db
+              .update(runnerReplicas)
+              .set({ lastHeartbeatAt: now, healthStatus: 'healthy' })
+              .where(eq(runnerReplicas.id, replica))
+          })
+        )
+
+        host.branches.set('fix/cache-key', 'c0ffee1')
+
+        const read = (of: { readonly changeRequestId?: string; readonly blocker?: string }, as = lease) =>
+          Effect.flatMap(HostEffects, effects => effects.landingGrounds(as, { missionId, taskId: landedTaskId, ...of }))
+
+        expect(yield* run(read({ changeRequestId, blocker: `ENG-${blockerNumber}` }))).toEqual({
+          readAt: expect.any(String),
+          head: 'c0ffee1',
+          baseHead: host.branches.get('main'),
+          runnerVersion: '0.186.0',
+          blocker: { taskId: blockerId, done: false, closed: false }
+        })
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .update(tasks)
+              .set({ stateId: seededStateId(teamId, 'Done'), stateCategory: 'completed' })
+              .where(eq(tasks.id, blockerId))
+          )
+        )
+        host.branches.delete('fix/cache-key')
+
+        const later = yield* run(read({ changeRequestId, blocker: blockerId }))
+
+        expect(later.blocker).toEqual({ taskId: blockerId, done: true, closed: true })
+        expect(later).not.toHaveProperty('head')
+
+        const nowhere = yield* run(read({ changeRequestId: 'another', blocker: 'ENG-0' }))
+
+        expect(nowhere).toEqual({ readAt: expect.any(String), runnerVersion: '0.186.0' })
+
+        const refused = yield* run(Effect.flip(read({ changeRequestId }, stranger.lease)))
+
+        expect(refused instanceof ApplicationError && refused.code).toBe('not_the_pm')
+      })
+  )
+
   it.effect("names the repository's checks that read the target, so a Loop can run them when the target moves", () =>
     Effect.gen(function* () {
       const { runId, lease } = yield* run(orchestrate(conductor))

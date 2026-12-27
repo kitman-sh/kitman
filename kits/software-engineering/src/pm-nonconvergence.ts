@@ -143,11 +143,11 @@ export type AskedDiagnoses = Map<string, AskedDiagnosis>
 /** The Questions a diagnosis may open. */
 export type DiagnosisQuestions = { readonly diagnoses: AskedDiagnoses; readonly kitmanBugs: AskedKitmanBugs }
 
-const settledStatuses: ReadonlySet<string> = new Set(['completed', 'failed', 'canceled', 'expired'])
+export const settledStatuses: ReadonlySet<string> = new Set(['completed', 'failed', 'canceled', 'expired'])
 
 const taskOf = ({ needed }: Stuck) => ({ type: 'task' as const, id: needed.taskId })
 
-const journal = (stuck: Stuck, kind: string, reason: string) =>
+export const journal = (stuck: Stuck, kind: string, reason: string) =>
   action(`${kind}:${stuck.key}`, {
     v: 1,
     at: stuck.at,
@@ -159,7 +159,7 @@ const journal = (stuck: Stuck, kind: string, reason: string) =>
 const substantive = (criteria: readonly string[]) =>
   criteria.flatMap(criterion => (criterion.trim() === '' ? [] : [criterion.trim()]))
 
-const steerOf = (text: string | undefined) =>
+export const steerOf = (text: string | undefined) =>
   text === undefined || text.trim() === '' ? undefined : Option.getOrUndefined(Schema.decodeOption(SteerText)(text))
 
 const quoted = (criteria: readonly string[]) => criteria.map(criterion => `"${criterion}"`).join(', ')
@@ -227,7 +227,8 @@ const narrowingOf = ({ task, mission }: DiagnosisGrounds, narrow: Narrow) => {
 const buildable = ({ keep, dropped, splitOff }: Narrowing) =>
   keep.length > 0 || (dropped.length === 0 && splitOff === undefined)
 
-const park = (stuck: Stuck, note: string) =>
+/** Parks the Task, and succeeds with Kitman's refusal when the Task is still open and not parked. */
+export const park = (stuck: Stuck, note: string) =>
   Effect.gen(function* () {
     const refused = yield* parkTask(`park:${stuck.key}`, stuck.needed.taskId, stuck.missionId, clipped(note)).pipe(
       Effect.as<StepFailed | undefined>(undefined),
@@ -238,15 +239,22 @@ const park = (stuck: Stuck, note: string) =>
       yield* journal(stuck, 'parked', `Moved it to Backlog with the "Parked by PM" Label: ${note}`)
     else if (refused.code === 'task_closed') yield* journal(stuck, 'not_needed', `Not parked: ${refused.reason}`)
     else yield* journal(stuck, 'not_parked', `Not parked: Kitman refused it: ${refused.reason}: ${note}`)
+
+    return refused?.code === 'task_closed' ? undefined : refused
   })
 
 /** Another Run works on the Task by now, so the PM leaves it to that one; any other refusal parks the Task. */
 const refusedStart = (stuck: Stuck, what: string, refused: StepFailed) =>
-  refused.code === 'task_run_unsettled'
-    ? journal(stuck, 'not_needed', `${what} not started: ${refused.reason}`)
-    : park(stuck, `Kitman refused its ${what.toLowerCase()}: ${refused.reason}`)
+  Effect.gen(function* () {
+    if (refused.code === 'task_run_unsettled')
+      yield* journal(stuck, 'not_needed', `${what} not started: ${refused.reason}`)
+    else yield* park(stuck, `Kitman refused its ${what.toLowerCase()}: ${refused.reason}`)
+  })
 
-const rebuildNarrowed = (stuck: Stuck, { narrowing, approvedByQuestionId }: Extract<Outcome, { _tag: 'Narrow' }>) =>
+export const rebuildNarrowed = (
+  stuck: Stuck,
+  { narrowing, approvedByQuestionId }: Extract<Outcome, { _tag: 'Narrow' }>
+) =>
   Effect.gen(function* () {
     const { key, missionId, needed } = stuck
     const { taskId } = needed
@@ -297,7 +305,7 @@ const rebuildNarrowed = (stuck: Stuck, { narrowing, approvedByQuestionId }: Extr
     )
   })
 
-const takeOver = (stuck: Stuck, { steer, because }: Extract<Outcome, { _tag: 'TakeOver' }>) =>
+export const takeOver = (stuck: Stuck, { steer, because }: Extract<Outcome, { _tag: 'TakeOver' }>) =>
   startChild(
     `take_over:${stuck.key}`,
     build,
@@ -307,12 +315,14 @@ const takeOver = (stuck: Stuck, { steer, because }: Extract<Outcome, { _tag: 'Ta
     },
     { purpose: pmTakeoverPurpose, ...(steer === undefined ? undefined : { steer }) }
   ).pipe(
-    Effect.flatMap(child => journal(stuck, 'took_over', `Took it over in Child Run ${child.runId}, once: ${because}`)),
+    Effect.flatMap(child =>
+      Effect.asVoid(journal(stuck, 'took_over', `Took it over in Child Run ${child.runId}, once: ${because}`))
+    ),
     Effect.catchTag('StepFailed', refused => refusedStart(stuck, 'Take-over', refused))
   )
 
 /** Why a Run did not converge, where someone who may read the PM's Run may not read it. */
-const withheldWhy = 'its reason is not shown here, as not everyone who reads this Run may read its Team'
+export const withheldWhy = 'its reason is not shown here, as not everyone who reads this Run may read its Team'
 
 /**
  * Stops the Run when it is idle, so its Task can go on, and succeeds with whether it may: a Run that moves again is left
@@ -435,49 +445,54 @@ const afterRebuild = ({ why }: Stuck, { task, narrowed }: DiagnosisGrounds, diag
   }
 }
 
-const listOf = (items: readonly string[], none: string) =>
+export const listOf = (items: readonly string[], none: string) =>
   items.length === 0 ? none : items.map(item => `- ${item}`).join('\n')
+
+/** The Task, its Mission's scope and its Runs, as the PM's prompts show them. */
+export const groundsSections = ({ task, mission, runs }: DiagnosisGrounds) => [
+  '## Mission',
+  mission.promise === undefined ? 'Its Promise is not set.' : `Its Promise: ${mission.promise}`,
+  mission.outOfScope.length === 0
+    ? 'It states nothing out of scope.'
+    : ['Out of scope:', ...mission.outOfScope.map((excluded, index) => `${index + 1}. ${excluded}`)].join('\n'),
+  '## Task',
+  [
+    `${task.key} ${task.title} (${task.id})`,
+    `Labels: ${task.labels.length === 0 ? 'none' : task.labels.join(', ')}`,
+    task.requestedByPerson ? 'A person asked for it.' : 'No person asked for it.',
+    task.promise === undefined ? undefined : `Promise: ${task.promise}`,
+    ['Acceptance criteria:', listOf(task.acceptanceCriteria, '- none')].join('\n'),
+    task.description
+  ]
+    .filter(line => line !== undefined)
+    .join('\n\n'),
+  '## Its Runs, newest first',
+  runs.length === 0
+    ? '- none you may read'
+    : runs
+        .map(run =>
+          [
+            `${run.loop} Run ${run.id}${run.purpose === undefined ? '' : ` (${run.purpose})`}: ${run.status}${run.failure === undefined ? '' : `: ${run.failure}`}`,
+            run.withheld === true
+              ? '- withheld: not everyone who reads your Run may read it, so do not read or tell of it'
+              : listOf(
+                  run.steps.map(
+                    step => `${step.name}: ${step.status}${step.failure === undefined ? '' : ` (${step.failure})`}`
+                  ),
+                  '- no Steps'
+                )
+          ].join('\n')
+        )
+        .join('\n\n')
+]
 
 /** The diagnose Step's prompt: the Task, its Mission's scope and its Runs' Steps and failures. */
 export const diagnosePrompt = ({ needed, runId, why, idle }: Stuck, grounds: DiagnosisGrounds) => {
-  const { task, mission, runs, narrowed } = grounds
+  const { task, mission, narrowed } = grounds
 
   return [
     `Task ${task.key} of the Mission ${mission.name} (${mission.id}) does not converge: Run ${runId} ${idle === true ? 'went idle again after you recovered it' : 'failed again after you retried it'}: ${why}. Diagnose why, and say how its work goes on. You never edit code.`,
-    '## Mission',
-    mission.promise === undefined ? 'Its Promise is not set.' : `Its Promise: ${mission.promise}`,
-    mission.outOfScope.length === 0
-      ? 'It states nothing out of scope.'
-      : ['Out of scope:', ...mission.outOfScope.map((excluded, index) => `${index + 1}. ${excluded}`)].join('\n'),
-    '## Task',
-    [
-      `${task.key} ${task.title} (${task.id})`,
-      `Labels: ${task.labels.length === 0 ? 'none' : task.labels.join(', ')}`,
-      task.requestedByPerson ? 'A person asked for it.' : 'No person asked for it.',
-      task.promise === undefined ? undefined : `Promise: ${task.promise}`,
-      ['Acceptance criteria:', listOf(task.acceptanceCriteria, '- none')].join('\n'),
-      task.description
-    ]
-      .filter(line => line !== undefined)
-      .join('\n\n'),
-    '## Its Runs, newest first',
-    runs.length === 0
-      ? '- none you may read'
-      : runs
-          .map(run =>
-            [
-              `${run.loop} Run ${run.id}${run.purpose === undefined ? '' : ` (${run.purpose})`}: ${run.status}${run.failure === undefined ? '' : `: ${run.failure}`}`,
-              run.withheld === true
-                ? '- withheld: not everyone who reads your Run may read it, so do not read or tell of it'
-                : listOf(
-                    run.steps.map(
-                      step => `${step.name}: ${step.status}${step.failure === undefined ? '' : ` (${step.failure})`}`
-                    ),
-                    '- no Steps'
-                  )
-            ].join('\n')
-          )
-          .join('\n\n'),
+    ...groundsSections(grounds),
     `Read with the Kitman MCP the journal and summary of each failed Run, starting with ${needed.runIds.join(', ')}.`,
     '## Decide',
     [
@@ -619,7 +634,7 @@ const propose = (stuck: Stuck, lesson: Lesson) =>
   })
 
 /** Every criterion stays with the Task, for a rebuild that only changes its steer. */
-const unchanged = ({ task }: DiagnosisGrounds, steer: string): Narrowing => ({
+export const unchanged = ({ task }: DiagnosisGrounds, steer: string): Narrowing => ({
   keep: substantive(task.acceptanceCriteria),
   dropped: [],
   steer: steerOf(steer)

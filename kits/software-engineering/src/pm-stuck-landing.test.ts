@@ -1,0 +1,671 @@
+import { describe, expect, it } from 'bun:test'
+import {
+  type DiagnosisGrounds,
+  type LandingGrounds,
+  type RecordedEvent,
+  scriptedFailure,
+  testLoop
+} from '@kitman-sh/sdk/loop'
+import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
+import * as Schema from 'effect/Schema'
+import pmMission from './pm-mission'
+import { LandingDecision } from './pm-stuck-landing'
+import { workActionsOf, workLaunchesOf } from './pm-update.test-support'
+
+const missionId = 'mission-1'
+
+let sequence = 0
+
+const event = (type: string, data: RecordedEvent['data']): RecordedEvent => {
+  sequence += 1
+
+  return {
+    sequence,
+    id: `${type}:${sequence}`,
+    type,
+    occurredAt: '2026-12-24T16:39:00.000Z',
+    correlation: { missionId },
+    data: { missionId, ...data }
+  }
+}
+
+const timedOut = 'Step "ci-fix" ran past its 45 minutes budget and pushed nothing'
+
+/** The PM's own Conductor ended partial, which it once asked a person about. */
+const partial = (data: RecordedEvent['data'] = {}) =>
+  event('run.partial', {
+    runId: 'conductor-1',
+    loop: 'conductor',
+    purpose: 'pm:conductor',
+    taskId: 'task-1',
+    attempt: 1,
+    changeRequestId: 'cr-1',
+    reason: timedOut,
+    ...data
+  })
+
+const failed = (data: RecordedEvent['data'] = {}) =>
+  event('run.failed', {
+    runId: 'conductor-1',
+    loop: 'conductor',
+    purpose: 'pm:conductor',
+    taskId: 'task-1',
+    attempt: 1,
+    changeRequestId: 'cr-1',
+    step: 'ci-fix',
+    stepKind: 'agent',
+    errorClass: 'OutputInvalid',
+    ...data
+  })
+
+const completed = () => event('mission.completed', {})
+
+const taskMoved = (taskId: string, stateCategory: string) => event('task.state_changed', { taskId, stateCategory })
+
+const landing = 'landing:partial:conductor-1:1'
+
+const decided = (cause: LandingDecision['cause'], move: LandingDecision['move']) =>
+  Schema.encodeSync(Schema.toCodecJson(LandingDecision))({ cause, move })
+
+const ranOut = { kind: 'time_budget', words: 'The fix Step ran out of its 45 minutes' } as const
+
+const unknownKey = { kind: 'runner_kitman', words: '"previews" is not a key the Runner\'s Kitman knows' } as const
+
+const again = decided(ranOut, { _tag: 'Again', steer: 'Push after each fixed job.' })
+
+const waitForRunner = decided(unknownKey, { _tag: 'Wait', on: 'runner_update' })
+
+const head = 'a'.repeat(40)
+
+const facts = (fields: Partial<LandingGrounds> = {}): LandingGrounds => ({
+  readAt: '2026-12-24T16:40:00.000Z',
+  head,
+  baseHead: 'b'.repeat(40),
+  runnerVersion: '0.186.0',
+  ...fields
+})
+
+const grounds = (
+  task: Partial<DiagnosisGrounds['task']> = {},
+  rest: Partial<Omit<DiagnosisGrounds, 'task'>> = {}
+): DiagnosisGrounds => ({
+  task: {
+    id: 'task-1',
+    key: 'KIT-951',
+    title: 'Export the report',
+    acceptanceCriteria: ['Exports a CSV'],
+    labels: [],
+    requestedByPerson: false,
+    closed: false,
+    parked: false,
+    ...task
+  },
+  mission: { id: missionId, name: 'Launch', outOfScope: [] },
+  runs: [],
+  ...rest
+})
+
+type Script = Omit<Parameters<typeof testLoop>[1], 'input'>
+
+const run = async (script: Script) => {
+  const ran = await Effect.runPromise(testLoop(pmMission, { input: { missionId }, ...script }))
+
+  expect(ran.result).toEqual(Exit.succeed({ missionId, status: 'completed', reason: 'Its Mission completed' }))
+
+  return ran
+}
+
+type Ran = Awaited<ReturnType<typeof run>>
+
+const actions = (ran: Ran) =>
+  workActionsOf(ran.journal.activities).flatMap(({ entry }) =>
+    entry.kind.includes('.') ? [] : [{ kind: entry.kind, reason: entry.reason ?? '' }]
+  )
+
+const kinds = (ran: Ran) => actions(ran).map(({ kind }) => kind)
+
+const requestsOf = (ran: Ran, kind: string) =>
+  ran.hostRequests.filter(request => request.kind === kind).map(({ request }) => request)
+
+const StartedUnder = Schema.Struct({ idempotencyKey: Schema.String })
+
+const conductors = (ran: Ran) => requestsOf(ran, 'start_run')
+
+/** What the PM does on one stopped landing once it read why. */
+const onStop = (decision: LandingDecision['cause'], move: LandingDecision['move'], script: Script = {}) =>
+  run({
+    recordedEvents: [partial(), completed()],
+    ...script,
+    outputs: { [`landing_move:${landing}`]: decided(decision, move) },
+    hostSteps: { [`landing_grounds:${landing}`]: facts(), ...script.hostSteps }
+  })
+
+describe('pm-mission and a stopped landing', () => {
+  describe('replays each cause it once asked a person about, asking nobody', () => {
+    it('tries again, steered, after the fix Step ran out of its time', async () => {
+      const ran = await onStop(ranOut, { _tag: 'Again', steer: 'Push after each fixed job.' })
+
+      expect(ran.openedQuestions).toEqual([])
+      expect(conductors(ran)).toEqual([
+        expect.objectContaining({
+          loop: 'conductor',
+          input: { changeRequestId: 'cr-1', taskId: 'task-1' },
+          purpose: 'pm:conductor',
+          steer: 'Push after each fixed job.'
+        })
+      ])
+      expect(kinds(ran)).toEqual(['conductor_started'])
+      expect(actions(ran)[0]?.reason).toContain(ranOut.words)
+      expect(actions(ran)[0]?.reason).toContain(timedOut)
+    })
+
+    it("waits for the Runner's update after a config key it does not know", async () => {
+      const ran = await onStop(unknownKey, { _tag: 'Wait', on: 'runner_update' })
+
+      expect(ran.openedQuestions).toEqual([])
+      expect(conductors(ran)).toEqual([])
+      expect(kinds(ran)).toEqual(['waiting'])
+      expect(actions(ran)[0]?.reason).toContain(unknownKey.words)
+      expect(actions(ran)[0]?.reason).toContain('0.186.0')
+    })
+
+    it('steers the next Conductor to sign off after the DCO check failed', async () => {
+      const cause = { kind: 'commit_sign_off', words: 'Commit 5dd1d266 has no Signed-off-by line' } as const
+      const ran = await onStop(cause, { _tag: 'Again', steer: 'Only sign off 5dd1d266; change no code.' })
+
+      expect(ran.openedQuestions).toEqual([])
+      expect(conductors(ran)).toEqual([expect.objectContaining({ steer: 'Only sign off 5dd1d266; change no code.' })])
+      expect(actions(ran)[0]?.reason).toContain(cause.words)
+    })
+
+    it('goes on from a fresh merge of the base, or rebuilds once, after a conflict with another change', async () => {
+      const cause = { kind: 'merge_conflict', words: 'Master settled the same lease code another way' } as const
+      const merged = await onStop(cause, { _tag: 'FreshMerge', steer: "Take master's lease code." })
+
+      expect(merged.openedQuestions).toEqual([])
+      expect(conductors(merged)).toEqual([
+        expect.objectContaining({
+          input: { changeRequestId: 'cr-1', taskId: 'task-1', level: true },
+          steer: "Take master's lease code."
+        })
+      ])
+      expect(actions(merged)[0]?.reason).toContain(cause.words)
+
+      const rebuilt = await onStop(cause, { _tag: 'Rebuild', steer: "Build on master's lease code." })
+
+      expect(rebuilt.openedQuestions).toEqual([])
+      expect(conductors(rebuilt)).toEqual([
+        expect.objectContaining({ loop: 'build', purpose: 'pm:narrowed', idempotencyKey: 'pm:narrowed:task-1' })
+      ])
+      expect(kinds(rebuilt)).toEqual(['narrowed'])
+      expect(actions(rebuilt)[0]?.reason).toContain(cause.words)
+    })
+
+    it.each([
+      ['Done', 'task_done'],
+      ['canceled', 'task_canceled']
+    ])('asks and starts nothing for a Task that is %s', async (_state, why) => {
+      const ran = await run({
+        recordedEvents: [partial(), failed({ runId: 'conductor-2' }), completed()],
+        hostSteps: {
+          'standing_partial:conductor-1:1': { needed: false, why },
+          'standing:conductor-2:1': { needed: false, why }
+        }
+      })
+
+      expect(ran.openedQuestions).toEqual([])
+      expect(conductors(ran)).toEqual([])
+      expect(requestsOf(ran, 'park_task')).toEqual([])
+      expect(kinds(ran)).toEqual(['not_needed', 'not_needed'])
+    })
+
+    it('asks and starts nothing for a Task closed since Kitman read how its Run stands', async () => {
+      const ran = await onStop(
+        ranOut,
+        { _tag: 'Again' },
+        { hostSteps: { [`diagnosis_grounds:${landing}`]: grounds({ closed: true }) } }
+      )
+
+      expect(ran.openedQuestions).toEqual([])
+      expect(conductors(ran)).toEqual([])
+      expect(kinds(ran)).toEqual(['not_needed'])
+    })
+  })
+
+  it('decides on a failed Conductor of its own as on a partial one', async () => {
+    const ran = await run({
+      recordedEvents: [failed(), completed()],
+      outputs: { 'landing_move:landing:failed:conductor-1:1': again }
+    })
+
+    expect(ran.openedQuestions).toEqual([])
+    expect(kinds(ran)).toEqual(['conductor_started'])
+    expect(actions(ran)[0]?.reason).toContain('OutputInvalid in ci-fix')
+  })
+
+  describe('a cause it tried before', () => {
+    const second = 'landing:partial:conductor-2:1'
+    const stoppedAgain = () => partial({ runId: 'conductor-2', reason: 'The ci-fix Step was stopped after 45 minutes' })
+
+    const stops = (then: { readonly output: Schema.Json; readonly facts?: LandingGrounds }) => ({
+      recordedEvents: [partial()],
+      hostSteps: {
+        [`landing_grounds:${landing}`]: facts(),
+        [`landing_grounds:${second}`]: then.facts ?? facts(),
+        [`conductor:${second}`]: { runId: 'conductor-2', status: 'completed' },
+        'events:2': { events: [stoppedAgain(), completed()], cursor: 10_000 }
+      },
+      outputs: { [`landing_move:${landing}`]: again, [`landing_move:${second}`]: then.output }
+    })
+
+    it('parks the Task, saying what is needed, rather than try it again on the same head and base', async () => {
+      const ran = await run(stops({ output: again }))
+      const keys = conductors(ran).map(request => Schema.decodeUnknownSync(StartedUnder)(request).idempotencyKey)
+
+      // Kitman returns the settled Conductor it started under the key, and starts none.
+      expect(keys).toEqual([expect.stringContaining(head.slice(0, 12)), keys[0]])
+      expect(kinds(ran)).toEqual(['conductor_started', 'parked'])
+      expect(actions(ran)[1]?.reason).toContain('Needed: ')
+      expect(actions(ran)[1]?.reason).toContain(ranOut.words)
+      expect(ran.openedQuestions).toEqual([])
+    })
+
+    it('takes another move on the same head and base when the PM picks one', async () => {
+      const ran = await run(stops({ output: decided(ranOut, { _tag: 'Rebuild', steer: 'Split the fix.' }) }))
+
+      expect(kinds(ran)).toEqual(['conductor_started', 'narrowed'])
+    })
+
+    it('tries it again once the head moved', async () => {
+      const script = stops({ output: again, facts: facts({ head: 'c'.repeat(40) }) })
+      const { [`conductor:${second}`]: _, ...hostSteps } = script.hostSteps
+      const ran = await run({ ...script, hostSteps })
+
+      expect(kinds(ran)).toEqual(['conductor_started', 'conductor_started'])
+    })
+
+    it('counts the same words as the same cause, whatever kind the PM reads in them', async () => {
+      const script = stops({ output: decided({ ...ranOut, kind: 'other' }, { _tag: 'Again' }) })
+
+      const ran = await run({
+        ...script,
+        hostSteps: {
+          ...script.hostSteps,
+          'events:2': { events: [partial({ runId: 'conductor-2' }), completed()], cursor: 10_000 }
+        }
+      })
+
+      const keys = conductors(ran).map(request => Schema.decodeUnknownSync(StartedUnder)(request).idempotencyKey)
+
+      expect(keys).toEqual([expect.stringContaining(ranOut.kind), keys[0]])
+      expect(kinds(ran)).toEqual(['conductor_started', 'parked'])
+    })
+
+    it('tells the PM what it tried, on which head', async () => {
+      const ran = await run(stops({ output: again }))
+      const prompt = ran.agentLaunches.find(launch => launch.step === `landing_move:${second}`)?.prompt
+
+      expect(prompt).toContain('Again')
+      expect(prompt).toContain(head)
+    })
+  })
+
+  describe('a cause outside its own code', () => {
+    const wait = (n: number) => `landing_wait:${landing}:${n}`
+
+    const waiting = (checks: { readonly [step: string]: Schema.Json }): Script => ({
+      recordedEvents: [partial()],
+      outputs: { [`landing_move:${landing}`]: waitForRunner },
+      hostSteps: {
+        [`landing_grounds:${landing}`]: facts(),
+        'events:2': { events: [], cursor: 5000 },
+        'events:3': { events: [], cursor: 5000 },
+        'events:4': { events: [completed()], cursor: 10_000 },
+        ...checks
+      }
+    })
+
+    it('is tried again once the Runner was updated, and not before', async () => {
+      const script = waiting({ [wait(1)]: facts(), [wait(2)]: facts({ runnerVersion: '0.187.0' }) })
+      const ran = await run(script)
+      const steps = ran.steps.map(({ name }) => name)
+
+      expect(ran.openedQuestions).toEqual([])
+      expect(conductors(ran)).toHaveLength(1)
+      expect(steps.indexOf(`conductor:${landing}:2`)).toBeGreaterThan(steps.indexOf(wait(2)))
+      expect(kinds(ran)).toEqual(['waiting', 'conductor_started'])
+      expect(actions(ran)[1]?.reason).toContain('0.187.0')
+      expect(actions(ran)[1]?.reason).toContain(unknownKey.words)
+
+      const replayed = await run({ ...script, journal: ran.journal })
+
+      expect(replayed.activities).toEqual([])
+    })
+
+    it('reads Events until the next check, an hour on', async () => {
+      const ran = await run(waiting({ [wait(1)]: facts(), [wait(2)]: facts() }))
+
+      expect(requestsOf(ran, 'next_events')[1]).toMatchObject({ until: '2026-12-24T17:40:00.000Z' })
+      expect(conductors(ran)).toEqual([])
+    })
+
+    it.each([
+      ['an older Runner came online', '0.99.0'],
+      ['no Runner is online', undefined]
+    ])('is not tried again when %s', async (_what, runnerVersion) => {
+      const { runnerVersion: _, ...unread } = facts()
+      const now = runnerVersion === undefined ? unread : facts({ runnerVersion })
+      const ran = await run(waiting({ [wait(1)]: now, [wait(2)]: now }))
+
+      expect(kinds(ran)).toEqual(['waiting'])
+    })
+
+    it('is not tried again when its Task was Done or parked meanwhile', async () => {
+      const updated = { [wait(1)]: facts({ runnerVersion: '0.187.0' }) }
+
+      const done = await run(
+        waiting({ ...updated, [`landing_standing:${landing}:1`]: { needed: false, why: 'task_done' } })
+      )
+
+      const parked = await run(waiting({ ...updated, [`diagnosis_grounds:${landing}:1`]: grounds({ parked: true }) }))
+
+      for (const ran of [done, parked]) {
+        expect(conductors(ran)).toEqual([])
+        expect(kinds(ran)).toEqual(['waiting', 'not_needed'])
+      }
+    })
+
+    it('goes on waiting after the PM moved to a later Loop version', async () => {
+      const ran = await run(
+        waiting({
+          [wait(1)]: facts(),
+          [wait(2)]: facts({ runnerVersion: '0.187.0' }),
+          [`landing_standing:${landing}:1`]: { needed: false, why: 'before_version' },
+          [`landing_standing:${landing}:2`]: { needed: false, why: 'before_version' }
+        })
+      )
+
+      expect(kinds(ran)).toEqual(['waiting', 'conductor_started'])
+    })
+
+    it('waits rather than tries again when the PM reads that the Runner does not know the config', async () => {
+      const ran = await onStop(unknownKey, { _tag: 'Again' })
+
+      expect(kinds(ran)).toEqual(['waiting'])
+    })
+
+    it('is tried again once the Task it waits for is Done', async () => {
+      const cause = { kind: 'red_base', words: 'Master fails the quality job, which KIT-725 fixes' } as const
+      const blocker = { taskId: 'task-2', done: false, closed: false }
+
+      const ran = await run({
+        recordedEvents: [partial()],
+        outputs: { [`landing_move:${landing}`]: decided(cause, { _tag: 'Wait', on: 'task', task: 'KIT-725' }) },
+        hostSteps: {
+          [`landing_grounds:${landing}`]: facts(),
+          [`landing_blocker:${landing}`]: facts({ blocker }),
+          'events:2': { events: [taskMoved('task-3', 'completed')], cursor: 5000 },
+          'events:3': { events: [taskMoved('task-2', 'completed'), completed()], cursor: 10_000 },
+          [wait(1)]: facts({ blocker: { ...blocker, done: true, closed: true } })
+        }
+      })
+
+      expect(kinds(ran)).toEqual(['waiting', 'conductor_started'])
+      expect(requestsOf(ran, 'landing_grounds')).toHaveLength(3)
+    })
+
+    it('parks the Task when the one it waits for is canceled or cannot be read', async () => {
+      const cause = { kind: 'red_base', words: 'Master fails the quality job' } as const
+      const move = { _tag: 'Wait', on: 'task', task: 'KIT-725' } as const
+      const step = `landing_blocker:${landing}`
+
+      const canceled = await onStop(cause, move, {
+        hostSteps: { [step]: facts({ blocker: { taskId: 'task-2', done: false, closed: true } }) }
+      })
+
+      const unread = await onStop(cause, move, { hostSteps: { [step]: facts() } })
+
+      for (const ran of [canceled, unread]) {
+        expect(kinds(ran)).toEqual(['parked'])
+        expect(actions(ran)[0]?.reason).toContain('KIT-725')
+      }
+    })
+
+    it('parks the Task when Kitman cannot tell what its Runners run', async () => {
+      const ran = await onStop(
+        unknownKey,
+        { _tag: 'Wait', on: 'runner_update' },
+        {
+          hostSteps: { [`landing_grounds:${landing}`]: scriptedFailure('Unknown host Step', 'host_step_unknown') }
+        }
+      )
+
+      expect(kinds(ran)).toEqual(['parked'])
+    })
+  })
+
+  describe('several partial Runs of one Task', () => {
+    it('handles those it reads together as one, by the latest', async () => {
+      const ran = await run({
+        recordedEvents: [
+          partial({ runId: 'build-1', loop: 'build', purpose: 'build' }),
+          partial(),
+          failed({ runId: 'conductor-2' }),
+          completed()
+        ],
+        outputs: { 'landing_move:landing:failed:conductor-2:1': again }
+      })
+
+      expect(kinds(ran)).toEqual(['not_needed', 'not_needed', 'conductor_started'])
+      expect(actions(ran)[0]?.reason).toContain('conductor-2')
+      expect(conductors(ran)).toHaveLength(1)
+      expect(ran.openedQuestions).toEqual([])
+    })
+
+    it('follows the earlier Run when the later one was followed before', async () => {
+      const again = () => failed({ runId: 'conductor-2' })
+
+      const ran = await run({
+        recordedEvents: [again()],
+        hostSteps: {
+          'events:2': { events: [partial({ changeRequestId: 'cr-2' }), again(), completed()], cursor: 10_000 }
+        }
+      })
+
+      expect(kinds(ran)).toEqual(['conductor_started', 'conductor_started'])
+    })
+
+    it('keeps the Runs of different Tasks apart', async () => {
+      const ran = await run({
+        recordedEvents: [
+          partial(),
+          partial({ runId: 'conductor-2', taskId: 'task-2', changeRequestId: 'cr-2' }),
+          completed()
+        ]
+      })
+
+      expect(kinds(ran)).toEqual(['conductor_started', 'conductor_started'])
+    })
+
+    it('does nothing about one read while its Task waits, its landing unchanged', async () => {
+      const ran = await run({
+        recordedEvents: [partial()],
+        outputs: { [`landing_move:${landing}`]: waitForRunner },
+        hostSteps: { 'events:2': { events: [partial({ runId: 'conductor-2' }), completed()], cursor: 10_000 } }
+      })
+
+      expect(kinds(ran)).toEqual(['waiting', 'not_needed'])
+    })
+
+    it('does nothing about one read while a Question about its Task is open', async () => {
+      const ran = await run({
+        recordedEvents: [partial()],
+        outputs: {
+          [`landing_move:${landing}`]: decided(
+            { kind: 'approval', words: 'Only a maintainer may merge it' },
+            { _tag: 'Ask', because: 'cannot_be_undone', decision: 'Merge it?', recommendation: 'Merge it' }
+          )
+        },
+        hostSteps: { 'events:2': { events: [partial({ runId: 'conductor-2' }), completed()], cursor: 10_000 } }
+      })
+
+      expect(ran.openedQuestions).toHaveLength(1)
+      expect(kinds(ran)).toEqual(['asked', 'not_needed'])
+    })
+  })
+
+  describe('asks a person', () => {
+    it.each([
+      ['a merge it may not make', 'cannot_be_undone', 'irreversible', undefined],
+      ["a change of the Task's scope", 'changes_scope', 'mission_scope', true],
+      ['spend beyond what it may', 'spends_beyond', 'person_approval', undefined]
+    ] as const)('when the next move is %s', async (_what, because, kind, humanOnly) => {
+      const cause = {
+        kind: 'approval',
+        words: 'The ChangeRequest is green, and only a maintainer may merge it'
+      } as const
+
+      const ran = await onStop(cause, {
+        _tag: 'Ask',
+        because,
+        decision: 'Merge ChangeRequest 123 into master',
+        recommendation: 'Merge it: every check passed'
+      })
+
+      expect(conductors(ran)).toEqual([])
+      expect(ran.openedQuestions).toHaveLength(1)
+
+      const request = ran.openedQuestions[0]?.request
+
+      expect(request?.prompt).toContain('Merge ChangeRequest 123 into master')
+      expect(request?.recommended).toBe('Merge it: every check passed')
+      expect(request?.pm?.kind).toBe(kind)
+      expect(request?.humanOnly).toBe(humanOnly)
+      expect(kinds(ran)).toEqual(['asked'])
+      expect(actions(ran)[0]?.reason).toContain(cause.words)
+    })
+
+    it('when Kitman refuses to park the Task, as it has no move left', async () => {
+      const ran = await onStop(
+        ranOut,
+        { _tag: 'Park', needed: 'A larger Runner' },
+        {
+          hostSteps: { [`park:${landing}`]: scriptedFailure('Its Team has no Backlog state', 'no_backlog_state') }
+        }
+      )
+
+      expect(kinds(ran)).toEqual(['not_parked', 'asked'])
+    })
+  })
+
+  it('parks the Task with what is needed', async () => {
+    const ran = await onStop(ranOut, { _tag: 'Park', needed: 'A Runner with 32 GB of memory' })
+
+    expect(requestsOf(ran, 'park_task')).toEqual([
+      expect.objectContaining({ note: expect.stringContaining('A Runner with 32 GB of memory') })
+    ])
+    expect(actions(ran)[0]?.reason).toContain(ranOut.words)
+  })
+
+  it.each([
+    ['takes over a Task a person asked for', true, undefined, 'took_over'],
+    ['parks a Task no person asked for', false, undefined, 'parked'],
+    ['parks a Task it took over before', true, { runId: 'takeover-1', status: 'completed' as const }, 'parked']
+  ])('%s once its rebuild was used', async (_what, requestedByPerson, takeover, kind) => {
+    const ran = await onStop(
+      ranOut,
+      { _tag: 'TakeOver', steer: 'Fix the flaky lease test first.' },
+      {
+        hostSteps: {
+          [`diagnosis_grounds:${landing}`]: grounds(
+            { requestedByPerson },
+            {
+              narrowed: { runId: 'rebuild-1', status: 'completed' },
+              ...(takeover === undefined ? undefined : { takeover })
+            }
+          )
+        }
+      }
+    )
+
+    expect(ran.openedQuestions).toEqual([])
+    expect(kinds(ran)).toEqual([kind])
+    expect(actions(ran)[0]?.reason).toContain(ranOut.words)
+  })
+
+  it('leaves a Task its rebuild or take-over works on alone', async () => {
+    const ran = await onStop(
+      ranOut,
+      { _tag: 'Again' },
+      {
+        hostSteps: {
+          [`diagnosis_grounds:${landing}`]: grounds({}, { narrowed: { runId: 'rebuild-1', status: 'running' } })
+        }
+      }
+    )
+
+    expect(kinds(ran)).toEqual(['not_needed'])
+  })
+
+  it('shows no agent a withheld Task, and tells nothing of why its landing stopped', async () => {
+    const ran = await run({
+      recordedEvents: [partial(), completed()],
+      hostSteps: { [`diagnosis_grounds:${landing}`]: grounds({ withheld: true }) }
+    })
+
+    expect(workLaunchesOf(ran.agentLaunches)).toEqual([])
+    expect(kinds(ran)).toEqual(['conductor_started'])
+    expect(actions(ran)[0]?.reason).not.toContain(timedOut)
+  })
+
+  it('leaves a landing another Run took on alone, though Kitman refused its own Conductor', async () => {
+    const ran = await run({
+      recordedEvents: [failed({ errorClass: 'ForgeUnreachable' }), completed()],
+      hostSteps: {
+        'conductor_failed:conductor-1:1': scriptedFailure('Run build-2 has not settled', 'task_run_unsettled'),
+        'landing_standing:landing:failed:conductor-1:1': { needed: false, why: 'superseded', byRunId: 'build-2' },
+        'landing_dealt_with:landing:failed:conductor-1:1': { needed: false, why: 'superseded', byRunId: 'build-2' }
+      }
+    })
+
+    expect(ran.openedQuestions).toEqual([])
+    expect(kinds(ran)).toEqual(['not_needed'])
+  })
+
+  it('keeps the words and keys it gives Kitman as short as Kitman takes them', async () => {
+    const longest = 'x'.repeat(200)
+    const cause = { kind: 'approval', words: longest } as const
+
+    const asking = await onStop(cause, {
+      _tag: 'Ask',
+      because: 'cannot_be_undone',
+      decision: 'y'.repeat(500),
+      recommendation: 'Merge it'
+    })
+
+    expect(asking.openedQuestions[0]?.request.recommendationReason?.length).toBeLessThanOrEqual(500)
+
+    const trying = await onStop(
+      { ...cause, kind: 'commit_sign_off' },
+      { _tag: 'FreshMerge' },
+      {
+        hostSteps: {
+          [`landing_grounds:${landing}`]: facts({ head: 'a'.repeat(64), baseHead: 'b'.repeat(64) })
+        }
+      }
+    )
+
+    expect(kinds(trying)).toEqual(['conductor_started'])
+    expect(actions(trying)[0]?.reason.length).toBeLessThanOrEqual(500)
+  })
+
+  it('goes on as the Loop version before did on a Run that version read', async () => {
+    const ran = await run({
+      recordedEvents: [partial(), completed()],
+      hostSteps: { [`landing_standing:${landing}`]: { needed: false, why: 'before_version' } }
+    })
+
+    expect(ran.openedQuestions.map(({ step }) => step)).toEqual(['ask_partial:conductor-1:1'])
+  })
+})
