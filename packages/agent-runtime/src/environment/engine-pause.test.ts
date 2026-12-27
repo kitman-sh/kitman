@@ -2,9 +2,11 @@ import { describe, expect, it } from '@effect/vitest'
 import * as Context from 'effect/Context'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
 import * as Layer from 'effect/Layer'
-import { Engine, EnvironmentImage, GiB } from './engine'
+import * as TestClock from 'effect/testing/TestClock'
+import { Engine, EngineUnavailable, EnvironmentImage, GiB } from './engine'
 import { pausableEngine } from './engine-pause'
 import { makeInMemoryEngine } from './in-memory-engine.test-support'
 
@@ -22,11 +24,13 @@ const opened = Effect.gen(function* () {
   return { memory, ...pausableEngine(Context.get(yield* Layer.build(memory.layer), Engine)) }
 })
 
+const notAsked = Effect.die('the Engine lists its Environments')
+
 describe('an Engine that pauses', () => {
   it.effect('does work only while no Environment was made, runs or is paused', () =>
     Effect.gen(function* () {
       const { engine, memory, whileNoneRuns } = yield* opened
-      const work = whileNoneRuns(Effect.succeed('worked'))
+      const work = whileNoneRuns(Effect.succeed('worked'), notAsked)
 
       expect(yield* work).toEqual({ done: true, value: 'worked' })
 
@@ -49,7 +53,7 @@ describe('an Engine that pauses', () => {
       const { engine, whileNoneRuns } = yield* opened
       const finish = yield* Deferred.make<void, string>()
 
-      const working = yield* Effect.forkChild(Effect.flip(whileNoneRuns(Deferred.await(finish))), {
+      const working = yield* Effect.forkChild(Effect.flip(whileNoneRuns(Deferred.await(finish), notAsked)), {
         startImmediately: true
       })
 
@@ -78,10 +82,41 @@ describe('an Engine that pauses', () => {
 
       const making = yield* Effect.forkChild(engine.create(spec), { startImmediately: true })
 
-      expect(yield* whileNoneRuns(Effect.succeed('worked'))).toEqual({ done: false, running: [] })
+      expect(yield* whileNoneRuns(Effect.succeed('worked'), notAsked)).toEqual({ done: false, running: [] })
 
       yield* Deferred.succeed(made, undefined)
       yield* Fiber.join(making)
+    })
+  )
+
+  it.effect('does work without an answer of the Engine only when no VM runs and none was paused', () =>
+    Effect.gen(function* () {
+      const { engine, memory, whileNoneRuns } = yield* opened
+
+      /** What comes of work while the Engine is stopped, in which it is asked for a minute. */
+      const unanswered = (vmsRun: Effect.Effect<boolean, string>) =>
+        Effect.gen(function* () {
+          yield* memory.stopService
+          const working = yield* Effect.forkChild(Effect.exit(whileNoneRuns(Effect.succeed('worked'), vmsRun)))
+          yield* TestClock.adjust('2 minutes')
+          const exit = yield* Fiber.join(working)
+          yield* memory.startService
+
+          return exit
+        })
+
+      const worked = Exit.succeed({ done: true, value: 'worked' })
+      const unknown = Exit.fail(expect.any(EngineUnavailable))
+
+      expect(yield* unanswered(Effect.succeed(false))).toEqual(worked)
+      expect(yield* unanswered(Effect.succeed(true))).toEqual(unknown)
+      expect(yield* unanswered(Effect.fail('unreadable'))).toEqual(unknown)
+
+      const { id } = yield* engine.create(spec)
+      yield* engine.start(id)
+      yield* engine.pause(id)
+      yield* whileNoneRuns(Effect.void, notAsked)
+      expect(yield* unanswered(Effect.succeed(false))).toEqual(unknown)
     })
   )
 })

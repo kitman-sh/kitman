@@ -103,6 +103,7 @@ import {
   vmWorkOf,
   resourcePool,
   type ResourcePool,
+  MaxCarriedOnWorkUnits,
   acceptedDeployText,
   changeRequestReference,
   releaseDeployState,
@@ -287,6 +288,7 @@ import { machineEngineCommand, machineRunnerCommand } from './machine-runners'
 import { hostCauseOfReason } from '@kitman/agent-runtime/host-cause-reasons'
 import { RunnerEgressProblem } from './runner-egress'
 import {
+  engineVmsRun,
   openMeasuredEngine,
   OpenRunnerEngine,
   runnerEngineFix,
@@ -3735,6 +3737,7 @@ function startCanonicalHerdrRunnerCommand(input: {
         : servicesUpdater({
             runnerId: input.runnerId,
             engine: pausable,
+            vmsRun: engineVmsRun(input.runnerId),
             waitFile: yield* servicesWaitFile(input.runnerId)
           })
 
@@ -4013,13 +4016,27 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     const hostNow = (work: RunnerVmWork) => hostFor(work, live.settings, live.vmProblem)
 
+    /** Egress is down, or was when the Runner was to try a VM. */
+    const checksWaitForEgress = () => live.vmProblem?.code === 'egress_down' || vmTest === 'owed'
+
     /**
-     * Its checks, measures and commands run in VMs, and none is to start now: Egress is down, or was when the Runner was
-     * to try one, or the Engine or Egress is to be updated once none runs.
+     * Its checks, measures and commands run in VMs, and none is to start now: they wait for Egress, or the Engine or
+     * Egress is to be updated once none runs.
      */
     const checksWaitForVms = () =>
-      hostNow('checks').backends.includes('vm') &&
-      (live.vmProblem?.code === 'egress_down' || vmTest === 'owed' || services?.claiming() === false)
+      hostNow('checks').backends.includes('vm') && (checksWaitForEgress() || services?.claiming() === false)
+
+    /** The Work Units whose checks run on here, which it claims while an update waits for them to end. */
+    const checksToCarryOn = Effect.suspend(() => {
+      const goOn = services?.waitsForWork() === true && (services.replacesUnusable() || !checksWaitForEgress())
+
+      return checkEnvironments === undefined || !goOn
+        ? Effect.succeed([])
+        : checkEnvironments.left.pipe(
+            Effect.timeout('5 seconds'),
+            Effect.orElseSucceed((): readonly string[] => [])
+          )
+    })
 
     /** Where the checks it starts now run, and with `withoutVm` those that cannot run in it. */
     const checksNow = (withoutVm = false) => {
@@ -5002,31 +5019,35 @@ function startCanonicalHerdrRunnerCommand(input: {
 
                   claimsInFlight += 1
 
-                  return claims
-                    .watch(
-                      options,
-                      loggedClaim(
-                        capacitySlot,
-                        rpc.claim({
-                          ...options,
-                          ...(checksWaitForVms() ? { withoutChecks: true } : undefined),
-                          ...(input.teamId === undefined ? undefined : { teamId: input.teamId }),
-                          runnerReplicaId: replica.id,
+                  return checksToCarryOn.pipe(
+                    Effect.flatMap(carriesOn =>
+                      claims.watch(
+                        options,
+                        loggedClaim(
                           capacitySlot,
-                          idempotencyKey: `${replica.id}:${idempotencyKey}`
-                        })
+                          rpc.claim({
+                            ...options,
+                            ...(checksWaitForVms() ? { withoutChecks: true } : undefined),
+                            ...(carriesOn.length === 0
+                              ? undefined
+                              : { carriesOn: carriesOn.slice(0, MaxCarriedOnWorkUnits) }),
+                            ...(input.teamId === undefined ? undefined : { teamId: input.teamId }),
+                            runnerReplicaId: replica.id,
+                            capacitySlot,
+                            idempotencyKey: `${replica.id}:${idempotencyKey}`
+                          })
+                        )
                       )
-                    )
-                    .pipe(
-                      Effect.tap(result =>
-                        Effect.sync(() => {
-                          if (result.workUnit !== undefined)
-                            activeWork.set(result.workUnit.lease.leaseId, result.workUnit)
-                        })
-                      ),
-                      Effect.ensuring(Effect.sync(() => (claimsInFlight -= 1))),
-                      Effect.tapError(onProtocolRefusal)
-                    )
+                    ),
+                    Effect.tap(result =>
+                      Effect.sync(() => {
+                        if (result.workUnit !== undefined)
+                          activeWork.set(result.workUnit.lease.leaseId, result.workUnit)
+                      })
+                    ),
+                    Effect.ensuring(Effect.sync(() => (claimsInFlight -= 1))),
+                    Effect.tapError(onProtocolRefusal)
+                  )
                 }),
               finished: (_workUnitId, leaseId) => Effect.sync(() => void activeWork.delete(leaseId)),
               heartbeatReplica: () =>

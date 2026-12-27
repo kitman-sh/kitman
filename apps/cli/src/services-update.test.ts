@@ -22,7 +22,14 @@ import { archiveOf, archiveServer, machine, sha256, writeMachines } from './fake
 import { ServiceManager } from './init'
 import { makeProcessServiceManager } from './process-service-manager.test-support'
 import { RunnerEgressProblem } from './runner-egress'
-import { OpenRunnerEngine, runnerEngineCommand, serviceUpdates, servicesWaitFile } from './runner-engine'
+import {
+  engineVmsRun,
+  OpenRunnerEngine,
+  ProcessDirectory,
+  runnerEngineCommand,
+  serviceUpdates,
+  servicesWaitFile
+} from './runner-engine'
 import { RunningKitmanVersion } from './running-kitman-version'
 import type { ServiceUpdate } from './service-switch'
 import { joinedUpdateFailures, servicesUpdater } from './services-update'
@@ -51,6 +58,25 @@ const setup = (home: string, options: { readonly newEngine?: string; readonly ol
     const data = `${home}/.kitman/runner/data`
     const engine = `${data}/engines/${runnerId}`
     const egress = `${data}/egress/${runnerId}`
+    const processes = `${home}/proc`
+
+    /** Has this machine list one process of the Engine's unit in each of `cgroups` below it, and one of no unit. */
+    const setProcesses = (...cgroups: readonly string[]) =>
+      Effect.gen(function* () {
+        yield* (yield* FileSystem.FileSystem).remove(processes, { recursive: true, force: true })
+        yield* makeDir(`${processes}/1`, { recursive: true })
+        yield* writeText(`${processes}/1/cgroup`, '0::/init.scope\n')
+
+        for (const [index, cgroup] of cgroups.entries()) {
+          yield* makeDir(`${processes}/${index + 2}`)
+          yield* writeText(
+            `${processes}/${index + 2}/cgroup`,
+            `0::/user.slice/kitman-runner.slice/${engineUnit}/${cgroup}\n`
+          )
+        }
+      })
+
+    yield* setProcesses('supervisor')
 
     const releaseOf = (version: string, engineProgram?: string) =>
       Effect.gen(function* () {
@@ -75,6 +101,7 @@ const setup = (home: string, options: { readonly newEngine?: string; readonly ol
             withFetch(globalThis.fetch),
             Effect.provideService(ServiceManager, services.manager),
             Effect.provideService(EngineRelease, release),
+            Effect.provideService(ProcessDirectory, processes),
             Effect.provideService(KitmanProgram, compiled),
             Effect.provideService(RunningKitmanVersion, version)
           )
@@ -93,6 +120,7 @@ const setup = (home: string, options: { readonly newEngine?: string; readonly ol
       engine: pausableEngine(
         (yield* (yield* OpenRunnerEngine)(runnerId)) ?? (yield* Effect.die('no Engine is installed'))
       ),
+      vmsRun: Effect.provideService(engineVmsRun(runnerId), ProcessDirectory, processes),
       waitFile: yield* servicesWaitFile(runnerId)
     })
 
@@ -114,7 +142,15 @@ const setup = (home: string, options: { readonly newEngine?: string; readonly ol
       ),
       outdated: Effect.map(updated(serviceUpdates(runnerId)), updates => updates.map(({ service }) => service)),
       install: updated(install),
+      setProcesses,
       setMachines: (machines: Parameters<typeof writeMachines>[1]) => writeMachines(engine, machines),
+      /** Breaks the Engine that is installed: it runs `program` from here on. */
+      installOver: (engineProgram: string) =>
+        Effect.gen(function* () {
+          const [version = ''] = yield* (yield* FileSystem.FileSystem).readDirectory(`${engine}/versions`)
+          yield* writeText(`${engine}/versions/${version}/engine.mjs`, engineProgram)
+          yield* services.manager.run('systemctl', ['--user', 'restart', engineUnit])
+        }),
       engineVersion: Effect.map(askEngine(`${engine}/engine.sock`), health => health?.version),
       control: egressControl(`${egress}/control.sock`),
       egressProblem: Effect.flatMap(RunnerEgressProblem, look => look(runnerId, '10 seconds')),
@@ -233,6 +269,62 @@ describe.skipIf(!unixSocketsAllowed)('the services beside a Runner that updated 
         expect(yield* engineVersion).toBe('2.0.0')
       })
     )
+  )
+
+  it.live(
+    'are repaired by a person who installs an Engine that does not answer again, unless VMs of it run',
+    () =>
+      cliTest(home =>
+        Effect.gen(function* () {
+          const { services, install, setProcesses, engineVersion, installOver } = yield* setup(home)
+          yield* installOver(neverAnswers)
+          yield* setProcesses('supervisor', 'vm-3')
+
+          expect(yield* Effect.flip(install)).toMatchObject({
+            message: expect.stringContaining(`systemctl --user kill --signal=SIGKILL ${engineUnit}`)
+          })
+          expect(services.calls).not.toContain(`systemctl --user kill --signal=SIGKILL ${engineUnit}`)
+
+          yield* setProcesses('supervisor')
+          yield* install
+          expect(yield* engineVersion).toBe('2.0.0')
+        })
+      ),
+    60_000
+  )
+
+  it.effect(
+    'replace an Engine that does not answer once no VM of it runs, and report update_failed until then',
+    () =>
+      cliTest(home =>
+        Effect.gen(function* () {
+          const { updater, update, setProcesses, engineVersion, installOver } = yield* TestClock.withLive(setup(home))
+          yield* TestClock.withLive(installOver(neverAnswers))
+          yield* setProcesses('supervisor', 'vm-3')
+          const updating = yield* Effect.forkChild(update)
+
+          while (updater.problems().length === 0) {
+            yield* TestClock.withLive(Effect.sleep('20 millis'))
+            yield* TestClock.adjust('1 second')
+          }
+
+          const [problem] = updater.problems()
+          expect(problem).toMatchObject({
+            code: 'update_failed',
+            message: expect.stringContaining('the Engine does not say when they end'),
+            fix: expect.stringContaining(`kitman runner engine install --runner ${runnerId}`)
+          })
+          expect(Schema.is(RunnerProblemReport)(problem)).toBe(true)
+          expect(updating.pollUnsafe()).toBeUndefined()
+
+          yield* setProcesses('supervisor')
+          yield* finished(updating)
+
+          expect(yield* TestClock.withLive(engineVersion)).toBe('2.0.0')
+          expect(updater.problems()).toEqual([])
+        })
+      ),
+    60_000
   )
 
   it.effect(
@@ -380,6 +472,7 @@ describe('an update of the services that waits', () => {
       const engine = pausableEngine(Context.get(yield* Layer.build(memory.layer), Engine))
       const taken: string[] = []
       let downloads: 'fail' | 'work' = 'work'
+      let vmsRun = true
 
       const update: ServiceUpdate = {
         service: 'Engine',
@@ -398,7 +491,9 @@ describe('an update of the services that waits', () => {
         taken,
         update,
         setDownloads: (next: typeof downloads) => void (downloads = next),
-        updater: () => servicesUpdater({ runnerId, engine, waitFile: `${home}/waits` })
+        endVms: () => void (vmsRun = false),
+        updater: () =>
+          servicesUpdater({ runnerId, engine, vmsRun: Effect.sync(() => vmsRun), waitFile: `${home}/waits` })
       }
     })
 
@@ -458,6 +553,76 @@ describe('an update of the services that waits', () => {
           expect(claimingWhenSwitched).toBe(true)
         })
       )
+  )
+
+  it.effect('is made without an answer of the Engine once no VM runs', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        const { memory, taken, update, endVms, updater: open } = yield* waiting(home)
+        yield* memory.stopService
+        const updating = yield* Effect.forkChild(open().update([update], Effect.void))
+        yield* pass('5 minutes')
+        expect(taken).toEqual([])
+
+        endVms()
+        yield* pass('2 minutes')
+        yield* Fiber.join(updating)
+        expect(taken).toEqual(['Engine'])
+      })
+    )
+  )
+
+  it.effect('tries a failed download again while another update waits, and then makes both at once', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        const { engine, taken, update, setDownloads, updater: open } = yield* waiting(home)
+        const updater = open()
+        const { id } = yield* engine.create(spec)
+
+        const egress: ServiceUpdate = {
+          ...update,
+          service: 'Egress',
+          version: '0.2.0',
+          prepare: Effect.void,
+          take: Effect.sync(() => void taken.push('Egress'))
+        }
+
+        let switched = 0
+        setDownloads('fail')
+
+        const updating = yield* Effect.forkChild(
+          updater.update(
+            [egress, update],
+            Effect.sync(() => void (switched += 1))
+          )
+        )
+
+        yield* pass('1 minute')
+
+        expect(updater.report()).toMatchObject({ egress: '0.2.0' })
+        expect(updater.report()).not.toHaveProperty('engine')
+        expect(updater.problems()).toHaveLength(1)
+
+        setDownloads('work')
+        yield* pass('10 minutes')
+
+        expect(updater.report()).toMatchObject({
+          egress: '0.2.0',
+          engine: '2.0.0',
+          since: '1970-01-01T00:00:00.000Z',
+          runIds: ['run-1']
+        })
+        expect(updater.problems()).toEqual([])
+        expect(taken).toEqual([])
+
+        yield* engine.remove(id)
+        yield* pass('2 seconds')
+        yield* Fiber.join(updating)
+
+        expect(taken).toEqual(['Egress', 'Engine'])
+        expect(switched).toBe(1)
+      })
+    )
   )
 
   it.effect('waits on while the Engine does not say whether an Environment runs', () =>

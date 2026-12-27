@@ -1,5 +1,6 @@
 import { hmacSha256, timingSafeEqualText } from '@kitman/core/crypto'
 import * as Cause from 'effect/Cause'
+import * as Clock from 'effect/Clock'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
@@ -11,6 +12,9 @@ import type { EngineValue, Environment } from './environment/engine'
 export const unclaimedEnvironmentTime = Duration.minutes(30)
 
 export const checkEnvironmentsSweepInterval = '1 minute'
+
+/** Longer than any test VM is used for, by whichever process made it. */
+const testVmTime = Duration.minutes(10)
 
 const engineAway = (exit: Exit.Exit<unknown, unknown>) =>
   Exit.isFailure(exit) &&
@@ -48,6 +52,8 @@ export const makeCheckEnvironments = ({
   const leaving = new Set<string>()
   /** The Work Units an Environment is being made for: the Engine may list one before `inUse` has it. */
   const making = new Set<string>()
+  /** When a sweep first found each test VM, by its Environment. */
+  const testVms = new Map<string, number>()
 
   const signatureOf = (environment: string, text: string) => hmacSha256(noteKey, `${environment}:${text}`, 'base64url')
 
@@ -95,6 +101,18 @@ export const makeCheckEnvironments = ({
       { concurrency: 'unbounded', discard: true }
     )
 
+  /** Those of `found` that outlived the test of a machine's VMs they were made for: its process ended before it. */
+  const leftTestVms = (found: readonly Environment[]) =>
+    Effect.map(Clock.currentTimeMillis, now => {
+      const present = found.filter(({ work }) => work.kind === 'other')
+
+      for (const id of testVms.keys()) if (!present.some(environment => environment.id === id)) testVms.delete(id)
+
+      for (const { id } of present) if (!testVms.has(id)) testVms.set(id, now)
+
+      return present.filter(({ id }) => now - (testVms.get(id) ?? now) >= Duration.toMillis(testVmTime))
+    })
+
   return {
     /** `text` as a note that `signed` takes for this Runner's own: what runs in an Environment can write notes too. */
     sign: (environment: string, text: string) => `${signatureOf(environment, text)} ${text}`,
@@ -120,6 +138,12 @@ export const makeCheckEnvironments = ({
           return found
         })
       ),
+    /** The Work Units whose checks run on here and that no attempt of this process follows. */
+    left: Effect.map(engine.list({ runnerId, kind: 'check' }), found => [
+      ...new Set(
+        found.filter(isUnused).flatMap(({ state, work }) => (state === 'running' ? (work.workUnitId ?? []) : []))
+      )
+    ]),
     remove,
     isLeft,
     /**
@@ -143,10 +167,16 @@ export const makeCheckEnvironments = ({
       ),
     /** Leaves a Work Unit's Environment running when its execution ends, for whoever claims the Work Unit next. */
     leave: (workUnitId: string) => Effect.sync(() => void leaving.add(workUnitId)),
-    /** Deletes the unused ones that no Runner will carry on in: those of checks by who holds their Work Units. */
+    /**
+     * Deletes the unused ones that no Runner will carry on in, those of checks by who holds their Work Units, and the
+     * test VMs that were left.
+     */
     sweep: <E, R>(holdsOf: (workUnitIds: readonly string[]) => Effect.Effect<readonly WorkUnitHold[], E, R>) =>
       Effect.gen(function* () {
-        const found = (yield* engine.list({ runnerId })).filter(
+        const listed = yield* engine.list({ runnerId })
+        yield* removeUnused(yield* leftTestVms(listed))
+
+        const found = listed.filter(
           environment => checkEnvironmentKinds.some(kind => kind === environment.work.kind) && isUnused(environment)
         )
 

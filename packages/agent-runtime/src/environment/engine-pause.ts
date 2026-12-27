@@ -17,6 +17,7 @@ export type WhileNoneRuns<A> =
 export const pausableEngine = (engine: EngineValue) => {
   const open = Latch.makeUnsafe(true)
   let launching = 0
+  let pausedWhenListed = false
 
   const launch = <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, E> =>
     Effect.suspend(() => {
@@ -45,16 +46,39 @@ export const pausableEngine = (engine: EngineValue) => {
       resume: environment => launch(engine.resume(environment))
     } satisfies EngineValue,
     whilePaused,
-    /** Does `work` if no Environment runs, nor starts, now. */
-    whileNoneRuns: <A, E, R>(work: Effect.Effect<A, E, R>): Effect.Effect<WhileNoneRuns<A>, E | EngineError, R> =>
+    /**
+     * Does `work` if no Environment runs, nor starts, now. `vmsRun` says whether VMs run without asking the Engine, for
+     * one that does not list its Environments: this fails when some do, or when one was paused, which has no VM.
+     */
+    whileNoneRuns: <A, E, R, E2, R2>(
+      work: Effect.Effect<A, E, R>,
+      vmsRun: Effect.Effect<boolean, E2, R2>
+    ): Effect.Effect<WhileNoneRuns<A>, E | EngineError, R | R2> =>
       whilePaused(
         Effect.gen(function* () {
           // The list may be from before one that is being launched now.
           const launches = launching > 0
-          const running = (yield* engine.list({})).filter(environmentRuns)
 
-          return launches || running.length > 0
-            ? { done: false as const, running }
+          const found = yield* engine.list({}).pipe(
+            Effect.map(environments => {
+              const running = environments.filter(environmentRuns)
+              pausedWhenListed = running.some(({ state }) => state === 'paused')
+
+              return { running, launches }
+            }),
+            Effect.catch(error =>
+              Effect.gen(function* () {
+                const unknown = pausedWhenListed || (yield* Effect.orElseSucceed(vmsRun, () => true))
+
+                if (unknown) return yield* error
+
+                return { running: [], launches: launching > 0 }
+              })
+            )
+          )
+
+          return found.launches || found.running.length > 0
+            ? { done: false as const, running: found.running }
             : { done: true as const, value: yield* work }
         })
       )

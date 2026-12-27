@@ -2579,14 +2579,16 @@ describe('a Runner whose Engine waits for an update', () => {
           memory: GiB.make(1)
         })
 
-        const claimed: boolean[] = []
+        yield* here.engine.start(id)
+
+        const claimed: { readonly checks: boolean; readonly carriesOn?: readonly string[] | undefined }[] = []
 
         const open: (typeof OpenRunnerRpc)['Service'] = () =>
           Effect.map(rpc.open(), client => ({
             ...client,
-            claim: ({ withoutChecks }) =>
+            claim: ({ withoutChecks, carriesOn }) =>
               Effect.as(
-                Effect.sync(() => void claimed.push(withoutChecks !== true)),
+                Effect.sync(() => void claimed.push({ checks: withoutChecks !== true, carriesOn })),
                 {}
               ),
             workUnitHolds: ids => Effect.succeed(ids.map(workUnitId => ({ workUnitId, state: 'held' as const })))
@@ -2626,7 +2628,7 @@ describe('a Runner whose Engine waits for an update', () => {
           }
 
           return {
-            claims: new Set(claimed),
+            claims: claimed.slice(),
             heartbeats: kitman.calls.slice(from).flatMap(({ route, body }) => (route === heartbeatRoute ? [body] : []))
           }
         })
@@ -2642,7 +2644,9 @@ describe('a Runner whose Engine waits for an update', () => {
         expect(refused.heartbeats.filter(body => !Schema.is(ServicesUpdate)(body)).length).toBeGreaterThan(0)
 
         for (const { claims, heartbeats } of [refused, waiting]) {
-          expect(claims).toEqual(new Set([false]))
+          expect(claims.length).toBeGreaterThan(0)
+          // The checks that run on here, left by an earlier process, are what the update waits for.
+          expect(claims.filter(({ checks, carriesOn }) => checks || carriesOn?.join() !== 'unit-1')).toEqual([])
           expect(heartbeats).toContainEqual(
             expect.objectContaining({
               servicesUpdate: {
@@ -2656,7 +2660,8 @@ describe('a Runner whose Engine waits for an update', () => {
         }
 
         expect(waiting.heartbeats.every(Schema.is(ServicesUpdate))).toBe(true)
-        expect(over.claims).toEqual(new Set([true]))
+        expect(over.claims.length).toBeGreaterThan(0)
+        expect(over.claims.filter(({ checks, carriesOn }) => !checks || carriesOn !== undefined)).toEqual([])
         expect(over.heartbeats.some(Schema.is(ServicesUpdate))).toBe(false)
         // Nothing started the new Engine here, so none answered.
         expect(over.heartbeats.at(-1)).toMatchObject({

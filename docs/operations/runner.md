@@ -100,7 +100,9 @@ the one version Kitman pins, for x86_64 or arm64, from smolvm's own release,
 checks its sha256 and unpacks it beside earlier versions. Run again, it changes
 nothing while that version runs and answers; otherwise it repairs what is wrong.
 While Environments run on another version it leaves that one, and the Runner
-[updates it](#updates-of-the-engine-and-egress).
+[updates it](#updates-of-the-engine-and-egress). When that Engine does not say what
+runs, it is replaced once no VM is left in its unit, with its state and images kept.
+While one is, the command changes nothing and prints how to end them.
 A download with another hash is deleted, and the error names both hashes.
 
 Each Runner has an Engine of its own, in `engines/<runner-id>` of the Runner's
@@ -169,9 +171,14 @@ and takes a new one into use only while no Environment runs on it:
 1. It downloads the new version and checks it, beside the one that runs. A download
    that fails is tried again every 10 minutes.
 2. It looks every second for a moment without Environments, and claims work as usual
-   meanwhile. An Environment paused between two Steps of a Run counts as running.
+   meanwhile. An Environment paused between two Steps of a Run counts as running. When
+   the Engine does not list its Environments, the Runner looks for VMs in the cgroups of
+   the Engine's unit instead. While one is there it waits on and reports `update_failed`,
+   with how to end them.
 3. After 24 hours it claims no more work that needs an Environment: its claims carry
-   `withoutChecks: true`, as while [Egress](#egress) is down. The 24 hours go on
+   `withoutChecks: true`, as while [Egress](#egress) is down. Checks that an earlier
+   process of the Runner left running are named in `carriesOn`, and Kitman offers those
+   all the same, so they end rather than start over. The 24 hours go on
    through a restart of the Runner. Where it cannot use the Egress that runs, it stops at once.
 4. Once none runs, it holds back new Environments, switches the service and has it
    answer at the new version within 60 seconds. It then deletes the older versions,
@@ -491,7 +498,8 @@ In `vm`, the checks of one Verification, and their baseline, run in an Environme
 - A check's Postgres and what its Docker held before a pipeline check carry over too.
 - At its start and every minute, a Runner deletes those of its Environments it does not use whose Verification is settled,
   is held by another Runner, which starts it over, or has gone unclaimed for 30 minutes. While Kitman does not answer it
-  deletes none of them, and logs `check_environments_not_swept`.
+  deletes none of them, and logs `check_environments_not_swept`. The test VM of a Runner's start or of
+  `kitman runner doctor` that is still there after 10 minutes is deleted too.
 
 A measure, a `command` Step and a base sync's `after-merge` each get such an Environment of their own too:
 

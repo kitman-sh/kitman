@@ -3,6 +3,7 @@ import type { WorkUnitHold } from '@kitman/core'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
+import * as TestClock from 'effect/testing/TestClock'
 import { makeCheckEnvironments } from './check-environments'
 import { Engine, EnvironmentImage, GiB } from './environment/engine'
 import { makeInMemoryEngine } from './environment/in-memory-engine.test-support'
@@ -25,6 +26,7 @@ const left = Effect.gen(function* () {
     )
 
   return {
+    engine,
     make,
     environments: makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' }),
     units: Effect.map(engine.list({}), found => found.map(({ work }) => work.workUnitId))
@@ -99,6 +101,48 @@ describe("a Runner's check Environments", () => {
       expect(environments.signed('environment-1', note.replace('what', 'more'))).toBeUndefined()
       expect(environments.signed('environment-1', 'what ran')).toBeUndefined()
       expect(environments.signed('environment-1', '')).toBeUndefined()
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect('name the work whose checks run on and that no attempt follows', () =>
+    Effect.gen(function* () {
+      const { engine, make, environments } = yield* left
+      const running = (...given: Parameters<typeof make>) => Effect.tap(make(...given), engine.start)
+
+      yield* running('left')
+      yield* running('left')
+      yield* make('never-started')
+      yield* running('a-command', 'runner-1', 'command')
+      yield* running('of-another', 'runner-2')
+      yield* environments.using({ workUnitId: 'followed', kind: 'check' }, running('followed'))
+
+      expect(yield* environments.left).toEqual(['left'])
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect('are swept with test VMs that were left, but not with one a test may still use', () =>
+    Effect.gen(function* () {
+      const { engine, environments } = yield* left
+
+      const testVm = engine.create({
+        runnerId: 'runner-1',
+        work: { kind: 'other' },
+        image: EnvironmentImage.make(`registry.test/environment@sha256:${'0'.repeat(64)}`),
+        cpus: 1,
+        memory: GiB.make(1)
+      })
+
+      const sweep = environments.sweep(() => Effect.die('no checks were left'))
+      yield* testVm
+      yield* sweep
+      yield* TestClock.adjust('9 minutes')
+      const { id: later } = yield* testVm
+      yield* sweep
+      expect(yield* engine.list({})).toHaveLength(2)
+
+      yield* TestClock.adjust('1 minute')
+      yield* sweep
+      expect(yield* engine.list({})).toMatchObject([{ id: later }])
     }).pipe(Effect.scoped)
   )
 

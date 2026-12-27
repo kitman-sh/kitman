@@ -291,7 +291,34 @@ export const serviceUpdates = (runnerId: string) =>
 export const servicesWaitFile = (runnerId: string) =>
   Effect.map(engineOf(runnerId), ({ files }) => `${files.directory}/update-waits-since`)
 
-/** The Environments that run on an installed Engine, which is started to ask it. */
+/** Where this machine lists its processes; tests substitute a directory. */
+export const ProcessDirectory = Context.Reference<string>('kitman/cli/ProcessDirectory', {
+  defaultValue: () => '/proc'
+})
+
+/**
+ * Whether VMs run in the unit of Runner `runnerId`'s Engine, which outlive it. smolvm keeps itself in the cgroup
+ * `supervisor` below the unit's, and each VM in one of its own beside that. A paused Environment has no VM.
+ */
+export const engineVmsRun = (runnerId: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const directory = yield* ProcessDirectory
+    const inUnit = `/${engineServiceName(runnerId)}.service/`
+
+    const cgroups = yield* Effect.forEach(
+      (yield* fs.readDirectory(directory)).filter(name => /^\d+$/u.test(name)),
+      // A process may have ended since.
+      pid => fs.readFileString(`${directory}/${pid}/cgroup`).pipe(Effect.orElseSucceed(() => '')),
+      { concurrency: 16 }
+    )
+
+    return cgroups
+      .flatMap(cgroup => cgroup.split('\n'))
+      .some(path => path.includes(inUnit) && path.split(inUnit)[1] !== 'supervisor')
+  })
+
+/** How many Environments run on an installed Engine, which is started to ask it. */
 const runningEnvironments = (engine: Engine) =>
   Effect.gen(function* () {
     if (!(yield* loadedUnit(engine.unit)).active) yield* Effect.ignore(systemctl('start', engine.unit))
@@ -301,15 +328,20 @@ const runningEnvironments = (engine: Engine) =>
       engineLayer(engine.files.socket, yield* egressControlOf(engine.runnerId))
     )
 
-    return (yield* list({}).pipe(Effect.timeout('20 seconds'))).filter(environmentRuns)
-  }).pipe(
-    Effect.mapError(
-      ({ message }) =>
-        new CliError({
-          message: `The Engine of Runner ${engine.runnerId} does not say whether Environments run on it, so it was not updated: ${message}. \`kitman runner engine remove --runner ${engine.runnerId}\` ends any that do; then run this again.`
+    return yield* list({}).pipe(
+      Effect.timeout('20 seconds'),
+      Effect.map(found => found.filter(environmentRuns).length),
+      Effect.catch(({ message }) =>
+        Effect.gen(function* () {
+          if (!(yield* engineVmsRun(engine.runnerId))) return 0
+
+          return yield* new CliError({
+            message: `The Engine of Runner ${engine.runnerId} does not say which Environments run on it, and VMs of some do, so it was not updated: ${message}. \`systemctl --user kill --signal=SIGKILL ${engine.unit}\` ends them; then run this again.`
+          })
         })
+      )
     )
-  )
+  })
 
 const install = (engine: Engine) =>
   Effect.gen(function* () {
@@ -321,9 +353,9 @@ const install = (engine: Engine) =>
     if (installed !== undefined && installed !== version) {
       const running = yield* runningEnvironments(engine)
 
-      if (running.length > 0)
+      if (running > 0)
         return yield* Console.log(
-          `Runner ${runnerId}: its Engine stays at smolvm ${installed} while Environments run on it (${running.length} now). The Runner switches to smolvm ${version} by itself once none runs.`
+          `Runner ${runnerId}: its Engine stays at smolvm ${installed} while Environments run on it (${running} now). The Runner switches to smolvm ${version} by itself once none runs.`
         )
     }
 

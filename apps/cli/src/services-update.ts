@@ -53,6 +53,26 @@ const problemOf = (
   }
 }
 
+/** The Engine does not list its Environments, and VMs of some still run, so nobody can say when they have ended. */
+const unknownProblem = (
+  runnerId: string,
+  updates: readonly ServiceUpdate[],
+  { message }: Error
+): RunnerProblemReport => {
+  const unit = `kitman-engine-${runnerId}.service`
+  const versions = updates.map(({ service, version }) => `the ${service} to ${version}`).join(' and ')
+
+  return {
+    code: 'update_failed',
+    message:
+      `Updating ${versions} waits for the Environments that run, and the Engine does not say when they end: ${message}`.slice(
+        0,
+        500
+      ),
+    fix: `See why in \`journalctl --user --unit ${unit}\`. To not wait, end them with \`systemctl --user kill --signal=SIGKILL ${unit}\`, then run \`kitman runner engine install --runner ${runnerId}\`.`
+  }
+}
+
 /** `problems` with every `update_failed` in one, as Kitman keeps one Problem of a code. */
 export const joinedUpdateFailures = (problems: readonly RunnerProblemReport[]): readonly RunnerProblemReport[] => {
   const failures = problems.filter(({ code }) => code === 'update_failed')
@@ -79,6 +99,8 @@ export const joinedUpdateFailures = (problems: readonly RunnerProblemReport[]): 
 export const servicesUpdater = (input: {
   readonly runnerId: string
   readonly engine: PausableEngine
+  /** Whether VMs of the Engine run, for when it does not say so itself. */
+  readonly vmsRun: Effect.Effect<boolean, Error, FileSystem.FileSystem>
   /** Where it keeps since when it waits. */
   readonly waitFile: string
 }) => {
@@ -87,6 +109,9 @@ export const servicesUpdater = (input: {
   let switching = false
   let notDownloaded: readonly RunnerProblemReport[] = []
   let notSwitched: readonly RunnerProblemReport[] = []
+  let unknown: RunnerProblemReport | undefined
+  /** Those that are downloaded, and wait to be switched to. */
+  let ready: readonly ServiceUpdate[] = []
   let report: RunnerServicesUpdateReport | undefined
 
   /** Downloads and checks each of `updates`, and gives those that are ready. */
@@ -94,7 +119,7 @@ export const servicesUpdater = (input: {
     Effect.gen(function* () {
       const failed: RunnerProblemReport[] = []
 
-      const ready = yield* Effect.filter(updates, update =>
+      const prepared = yield* Effect.filter(updates, update =>
         update.prepare.pipe(
           Effect.as(true),
           Effect.catch(error =>
@@ -109,12 +134,15 @@ export const servicesUpdater = (input: {
 
       notDownloaded = failed
 
-      return ready
+      return prepared
     })
 
   const take = (updates: readonly ServiceUpdate[]) =>
     Effect.acquireUseRelease(
-      Effect.sync(() => (switching = true)),
+      Effect.sync(() => {
+        switching = true
+        ready = ready.filter(update => !updates.includes(update))
+      }),
       () =>
         Effect.forEach(
           updates,
@@ -148,62 +176,94 @@ export const servicesUpdater = (input: {
     } satisfies RunnerServicesUpdateReport
   }
 
-  const takeOnceNoneRuns = (updates: readonly ServiceUpdate[]) =>
-    Effect.gen(function* () {
-      const since = yield* wait.since
-      report = waitingFor(updates, since, [])
+  /** Takes all that are `ready` at a moment when no Environment runs, those downloaded while it waits too. */
+  const takeOnceNoneRuns = Effect.gen(function* () {
+    const since = yield* wait.since
+    let running: readonly Environment[] = []
 
-      while (true) {
-        claiming = (yield* Clock.currentTimeMillis) < Date.parse(report.claimsUntil)
+    while (true) {
+      report = waitingFor(ready, since, running)
+      claiming = (yield* Clock.currentTimeMillis) < Date.parse(report.claimsUntil)
 
-        const looked = yield* input.engine.whileNoneRuns(take(updates)).pipe(
-          // Environments outlive an Engine that is away, so whether any runs is not known.
-          Effect.catch(() => Effect.undefined)
+      const looked = yield* input.engine
+        .whileNoneRuns(
+          Effect.suspend(() => take(ready)),
+          input.vmsRun
+        )
+        .pipe(
+          Effect.tap(() => Effect.sync(() => (unknown = undefined))),
+          Effect.catch(error =>
+            Effect.sync(() => {
+              unknown = unknownProblem(input.runnerId, ready, error)
+            })
+          )
         )
 
-        if (looked?.done === true) return yield* wait.end
-
-        if (looked !== undefined) report = waitingFor(updates, since, looked.running)
-        yield* Effect.sleep(looksEvery)
+      if (looked !== undefined) {
+        if (looked.done) return yield* wait.end
+        running = looked.running
+        report = waitingFor(ready, since, running)
       }
-    }).pipe(
-      Effect.ensuring(
-        Effect.sync(() => {
-          claiming = true
-          report = undefined
-        })
-      )
+
+      yield* Effect.sleep(looksEvery)
+    }
+  }).pipe(
+    Effect.ensuring(
+      Effect.sync(() => {
+        claiming = true
+        report = undefined
+        unknown = undefined
+      })
     )
+  )
 
   return {
     /** False while the Runner is to claim no work that needs an Environment. */
     claiming: () => claiming && !switching,
+    /** Whether it claims no such work only so that what runs ends: checks that were left running go on. */
+    waitsForWork: () => !claiming && !switching,
+    /** Whether it is to replace an Egress that runs, but that this Runner cannot tell of new Environments. */
+    replacesUnusable: () => ready.some(({ unusable }) => unusable),
     /** Whether a service is being switched, and so may not answer. */
     switching: () => switching,
     /** The update it waits to make, and what for, which its heartbeat reports. */
     report: () => report,
-    problems: () => [...notDownloaded, ...notSwitched],
+    problems: () => [...notDownloaded, ...(unknown === undefined ? [] : [unknown]), ...notSwitched],
     /** Makes `updates`, and runs `switched` after each switch, also one that put the old version back. */
     update: <E, R>(updates: readonly ServiceUpdate[], switched: Effect.Effect<void, E, R>) =>
       Effect.gen(function* () {
         if (updates.length === 0) return yield* wait.end
-        let left = updates
+        let missing = updates
 
-        while (true) {
-          const ready = yield* prepare(left)
+        const download = Effect.gen(function* () {
+          const prepared = yield* prepare(missing)
+          missing = missing.filter(update => !prepared.includes(update))
+          ready = [...ready, ...prepared]
+        })
+
+        yield* download
+
+        yield* Effect.gen(function* () {
+          while (missing.length > 0) {
+            yield* Effect.sleep(downloadRetryAfter)
+            yield* download
+          }
+        }).pipe(Effect.forkScoped)
+
+        while (ready.length > 0 || missing.length > 0) {
+          if (ready.length === 0) {
+            yield* Effect.sleep(looksEvery)
+            continue
+          }
+
           const cutOff = ready.filter(update => update.cutOff)
-          const waiting = ready.filter(update => !update.cutOff)
-          left = left.filter(update => !ready.includes(update))
 
           if (cutOff.length > 0) yield* input.engine.whilePaused(take(cutOff))
 
-          if (waiting.length > 0) yield* takeOnceNoneRuns(waiting)
+          if (ready.length > 0) yield* takeOnceNoneRuns
 
-          if (ready.length > 0) yield* switched
-
-          if (left.length === 0) return
-          yield* Effect.sleep(downloadRetryAfter)
+          yield* switched
         }
-      })
+      }).pipe(Effect.scoped)
   }
 }

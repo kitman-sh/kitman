@@ -784,6 +784,9 @@ export const WorkUnitClaimResult = Schema.Struct({
   replicaFull: Schema.optionalKey(Schema.Literal(true))
 })
 
+/** The most Work Units a claim names as those it carries on. */
+export const MaxCarriedOnWorkUnits = 100
+
 /** Runner-supplied lease identity for an immediate claim. */
 export const WorkUnitClaimInput = Schema.Struct({
   /** Optional only for the Runner control plane; it selects eligible work server-side. */
@@ -806,7 +809,9 @@ export const WorkUnitClaimInput = Schema.Struct({
   /** `true` to take only a deploy to a target that names the Runner, which holds none of its slots. */
   deployOnly: Schema.optionalKey(Schema.Boolean),
   /** `true` to be offered no verify Step, measure or command but `deploy`, as while the Runner can start no Environment. */
-  withoutChecks: Schema.optionalKey(Schema.Boolean)
+  withoutChecks: Schema.optionalKey(Schema.Boolean),
+  /** Verify Steps whose checks run on in an Environment of this Runner, which a claim `withoutChecks` is offered too. */
+  carriesOn: Schema.optionalKey(Schema.Array(Id).check(Schema.isMaxLength(MaxCarriedOnWorkUnits)))
 })
 
 /** Canonical lease-renewal payload for any externally executed Work Unit. */
