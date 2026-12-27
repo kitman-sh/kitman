@@ -138,6 +138,7 @@ const workNeed = (
     readonly inRepository: boolean
     readonly openNetwork: boolean
     readonly deploy: boolean
+    readonly deployCommand: boolean
     readonly deployScriptFound: boolean
     readonly measure: boolean
     readonly resolve: boolean
@@ -424,10 +425,21 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
       })
     }
 
+    /** Which of a Runner's claims takes `row`: one for a slot of its pool, or one of those beside the slots, whatever its pool. */
+    const claimTaking = (row: Queued) => {
+      const beside = needsNoSlot(row)
+
+      if (row.namedDeploy !== null) return beside ? 'deploy' : 'held-deploy'
+
+      if (!beside) return resourcePool(row.resourceClass)
+      const need = workNeed(row)
+
+      return need.kind === 'verification' && need.unnamedDeploy === true ? 'unnamed-deploy' : 'resolve'
+    }
+
     const competes = (row: Queued, other: Queued) =>
       other.id === row.id ||
-      (resourcePool(row.resourceClass) === resourcePool(other.resourceClass) &&
-        needsNoSlot(row) === needsNoSlot(other) &&
+      (claimTaking(row) === claimTaking(other) &&
         ((sameLane(row, other) && quotaUntilOf(other) === undefined) || sharesClaimingRunner(row, other)))
 
     // As a claim names its holder: in another Workspace only to its members, and in a private Team only to its own.
