@@ -15,19 +15,25 @@ export const systemctl = (...args: readonly string[]) => runCommand('systemctl',
 /**
  * The pinned Engine run as the service `kitman runner engine install` writes, for these tests alone. With `startedBy`,
  * the command it gives for the service's directory starts the Engine. With `cpus`, the Engine and its VMs run on those
- * alone.
+ * alone. Its files are in the temporary directory, or in `within`.
  */
 export const engineService = Effect.fnUntraced(function* ({
   startedBy,
-  cpus
+  cpus,
+  within
 }: {
   readonly startedBy?: (directory: string) => Effect.Effect<readonly string[], Error, FileSystem.FileSystem>
   readonly cpus?: string
+  readonly within?: string
 } = {}) {
   const fs = yield* FileSystem.FileSystem
 
   const runtime = yield* Config.String('XDG_RUNTIME_DIR')
-  const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kenv-' })
+
+  const directory = yield* fs.makeTempDirectoryScoped({
+    prefix: 'kenv-',
+    ...(within === undefined ? undefined : { directory: within })
+  })
 
   const files = yield* engineFilesWithKeptDownload(directory)
 
