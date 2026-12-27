@@ -62,6 +62,8 @@ type Claimant = TeamReach & {
   readonly resolves?: boolean
   /** The Runner runs a repository's deploy script. */
   readonly deploys?: boolean
+  /** The Runner claims every deploy beside its slots, so none of them is offered one. */
+  readonly deploysBesideSlots?: boolean
   /** The Runner reads tags for versions. */
   readonly readsVersions?: boolean
   /** The Runner compares revisions' histories. */
@@ -161,9 +163,9 @@ export interface ClaimOrderStore {
    * comes first, whatever the kind, and a completed Run's Judgement after all that moves a Run forward. A lease the
    * claim already holds, from a retry, is the only kind: claiming anything else would take a second Work Unit for the
    * slot, and it comes back whatever pool it is in. With `heldOnly` there is no other. With `resolveOnly` the only work
-   * is a `resolveRevisions` Step, and with `deployOnly` a deploy to a target that names the Runner. With
-   * `withoutChecks` no verify Step, measure or command but `deploy` and those of `carriesOn` is among it. Claim by it
-   * with `claimInOrder`.
+   * is a `resolveRevisions` Step, with `deployOnly` a deploy to a target that names the Runner, and with
+   * `unnamedDeployOnly` one to a target that names none. With `withoutChecks` no verify Step, measure or command but
+   * `deploy` and those of `carriesOn` is among it. Claim by it with `claimInOrder`.
    */
   readonly claimOrder: (
     input: Claimant &
@@ -173,6 +175,7 @@ export interface ClaimOrderStore {
         readonly heldOnly?: boolean | undefined
         readonly resolveOnly?: boolean | undefined
         readonly deployOnly?: boolean | undefined
+        readonly unnamedDeployOnly?: boolean | undefined
         readonly withoutChecks?: boolean | undefined
         readonly carriesOn?: readonly string[] | undefined
         readonly capacitySlot?: string | undefined

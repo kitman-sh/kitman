@@ -70,7 +70,8 @@ export function runnerWork(activity: RunnerActivity | undefined) {
       steps: []
     }
 
-    if (work.stepKey !== undefined) run.steps.push(work.stepKey)
+    if (work.stepKey !== undefined)
+      run.steps.push(work.agentChecks === true ? `checks of ${work.stepKey}` : work.stepKey)
     runs.set(work.runId, run)
   }
 

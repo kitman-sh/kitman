@@ -37,6 +37,11 @@ export const deployTargetRead = targetOf('run_verifications')
 /** The verification `run_verifications` is a deploy, whatever its target. */
 export const isDeployVerification = isDeployOf('run_verifications')
 
+/** The Work Unit `workUnitId` is a deploy, whatever its target. */
+export const isDeploy = (workUnitId: AnyPgColumn | SQL) => sql<boolean>`EXISTS (
+  SELECT 1 FROM ${runVerifications} WHERE ${runVerifications.id} = ${workUnitId} AND ${isDeployVerification}
+)`
+
 /** The verification `run_verifications` is a deploy to `target`. */
 export const deploysTo = (target: string) =>
   sql<boolean>`(${isDeployOf('run_verifications')} AND ${targetOf('run_verifications')} = ${target})`
@@ -57,12 +62,13 @@ export const isNamedDeploy = (
 
 /**
  * The Work Unit runs beside the slots of RunnerReplica `replicaId`: a deploy to a target that names its Runner, or a
- * `resolveRevisions` Step, which an older Runner runs in one.
+ * `resolveRevisions` Step or any other deploy, which an older Runner runs in one.
  */
 export const runsBesideSlots = (workUnitId: AnyPgColumn | SQL, replicaId: AnyPgColumn | SQL) => sql<boolean>`EXISTS (
   SELECT 1 FROM ${runnerReplicas} JOIN ${runners} ON ${runners.id} = ${runnerReplicas.runnerId}
   WHERE ${runnerReplicas.id} = ${replicaId} AND (
     ((${runners.capabilitiesJson}->>'resolveBesideSlots')::boolean IS TRUE AND ${resolvesRevisions(workUnitId)})
+    OR ((${runners.capabilitiesJson}->>'unnamedDeployBesideSlots')::boolean IS TRUE AND ${isDeploy(workUnitId)})
     OR ${isNamedDeploy(workUnitId, runners.id)}
   )
 )`

@@ -148,6 +148,7 @@ const workNeed = (
     readonly inRepository: boolean
     readonly openNetwork: boolean
     readonly deploy: boolean
+    readonly deployCommand: boolean
     readonly deployScriptFound: boolean
     readonly measure: boolean
     readonly resolve: boolean
@@ -438,6 +439,8 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
       other.id === row.id ||
       (resourcePool(row.resourceClass) === resourcePool(other.resourceClass) &&
         needsNoSlot(row) === needsNoSlot(other) &&
+        // Beside the slots, a Runner claims the deploys that name it apart from the others.
+        (row.namedDeploy === null) === (other.namedDeploy === null) &&
         ((sameLane(row, other) && quotaUntilOf(other) === undefined) || sharesClaimingRunner(row, other)))
 
     // As a claim names its holder: in another Workspace only to its members, and in a private Team only to its own.

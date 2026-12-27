@@ -379,6 +379,16 @@ contract('Runner access over HTTP on real PostgreSQL', () => {
             })
           }
 
+          // The build Step's agent runs two checks; the others hold nothing here, or a lease that has ended.
+          yield* db
+            .update(runnerReplicas)
+            .set({
+              telemetryJson: {
+                stepChecks: [`${run}-build`, `${run}-build`, `${run}-review`, `${run}-verify`, 'unknown']
+              }
+            })
+            .where(eq(runnerReplicas.id, `${build}-replica`))
+
           yield* db
             .insert(teams)
             .values({ id: `${workspace}-team`, organizationId: workspace, name: 'platform', createdAt: now })
@@ -446,7 +456,9 @@ contract('Runner access over HTTP on real PostgreSQL', () => {
             runnerId: build,
             working: [
               { runId: run, task: onTask },
-              { runId: run, stepKey: 'build', task: onTask }
+              { runId: run, stepKey: 'build', task: onTask },
+              { runId: run, stepKey: 'build', agentChecks: true, task: onTask },
+              { runId: run, stepKey: 'build', agentChecks: true, task: onTask }
             ],
             capacitySlots: 4
           },

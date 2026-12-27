@@ -3030,6 +3030,7 @@ export const RunnerServiceLive = Layer.effect(
           /** Its slots' claims take a `resolveRevisions` Step; a Runner that resolves beside its slots claims it apart. */
           slotsResolve: runner.capabilities.resolve === true && runner.capabilities.resolveBesideSlots !== true,
           deploys: runner.capabilities.deploy === true,
+          deploysBesideSlots: runner.capabilities.unnamedDeployBesideSlots === true,
           deploysToNamedTargets:
             runner.capabilities.deployFromRelease === true && runner.capabilities.deploySecrets === true,
           readsVersions: runner.capabilities.versions === true,
@@ -3257,6 +3258,7 @@ export const RunnerServiceLive = Layer.effect(
               id: runnerReplicas.id,
               runnerId: runnerReplicas.runnerId,
               capacity: runnerReplicas.capacityJson,
+              telemetry: runnerReplicas.telemetryJson,
               lastHeartbeatAt: runnerReplicas.lastHeartbeatAt
             })
             .from(runnerReplicas)
@@ -3278,6 +3280,7 @@ export const RunnerServiceLive = Layer.effect(
 
           const stepRows = yield* db
             .select({
+              id: stepAttempts.id,
               replicaId: workUnits.leaseRunnerReplicaId,
               runId: stepAttempts.runId,
               stepKey: stepAttempts.stepKey,
@@ -3331,17 +3334,25 @@ export const RunnerServiceLive = Layer.effect(
             )
             .orderBy(asc(runVerifications.createdAt), asc(runVerifications.id))
 
+          const agentCheckRows = replicaRows.flatMap(replica =>
+            (replica.telemetry.stepChecks ?? []).flatMap(stepId =>
+              stepRows.filter(step => step.id === stepId && step.replicaId === replica.id)
+            )
+          )
+
           const runnerOf = new Map(replicaRows.map(replica => [replica.id, replica.runnerId]))
 
           const held = [
-            ...orchestrationRows.map(row => ({ ...row, stepKey: null })),
-            ...stepRows,
-            ...verificationRows
+            ...orchestrationRows.map(row => ({ ...row, stepKey: null, agentChecks: false })),
+            ...stepRows.map(row => ({ ...row, agentChecks: false })),
+            ...verificationRows.map(row => ({ ...row, agentChecks: false })),
+            ...agentCheckRows.map(row => ({ ...row, agentChecks: true }))
           ].map(row => ({
             runnerId: row.replicaId === null ? undefined : runnerOf.get(row.replicaId),
             work: {
               runId: row.runId,
               ...(row.stepKey === null ? undefined : { stepKey: row.stepKey }),
+              ...(row.agentChecks ? { agentChecks: true as const } : undefined),
               ...(row.taskId === null || row.taskKey === null || row.title === null
                 ? undefined
                 : { task: { id: row.taskId, taskKey: row.taskKey, title: row.title } })
@@ -4985,6 +4996,7 @@ export const RunnerServiceLive = Layer.effect(
             resolves: canResolve,
             slotsResolve,
             deploys,
+            deploysBesideSlots,
             deploysToNamedTargets,
             readsVersions,
             compares,
@@ -4996,6 +5008,11 @@ export const RunnerServiceLive = Layer.effect(
 
           // An older Runner would run the base branch's script, or run it without the target's Secrets.
           if (deployOnly && !deploysToNamedTargets) return {}
+
+          const unnamedDeployOnly = input.unnamedDeployOnly === true
+
+          // Counted against slots it did not take, its deploy would hold back other work.
+          if (unnamedDeployOnly && !deploysBesideSlots) return {}
 
           const resolves = resolveOnly ? canResolve : slotsResolve
 
@@ -5010,6 +5027,7 @@ export const RunnerServiceLive = Layer.effect(
               ...(heldOnly ? { heldOnly: true } : undefined),
               ...(resolveOnly ? { resolveOnly } : undefined),
               ...(deployOnly ? { deployOnly } : undefined),
+              ...(unnamedDeployOnly ? { unnamedDeployOnly } : undefined),
               ...(input.withoutChecks === true ? { withoutChecks: true } : undefined),
               ...(input.carriesOn === undefined ? undefined : { carriesOn: input.carriesOn }),
               ...(input.leaseDurationSeconds === undefined
@@ -5073,6 +5091,7 @@ export const RunnerServiceLive = Layer.effect(
                 measures,
                 resolves,
                 deploys,
+                deploysBesideSlots,
                 readsVersions,
                 compares,
                 runsCommands,
@@ -5095,6 +5114,7 @@ export const RunnerServiceLive = Layer.effect(
               measures,
               resolves,
               deploys,
+              deploysBesideSlots,
               readsVersions,
               compares,
               runsCommands,
@@ -5124,7 +5144,12 @@ export const RunnerServiceLive = Layer.effect(
 
               if (heldMeanwhile !== undefined) return { workUnit: heldMeanwhile }
 
-              if (!resolveOnly && !deployOnly && (yield* programs.replicaFull(input.runnerReplicaId, input.pool)))
+              if (
+                !resolveOnly &&
+                !deployOnly &&
+                !unnamedDeployOnly &&
+                (yield* programs.replicaFull(input.runnerReplicaId, input.pool))
+              )
                 return { replicaFull: true as const }
             }
           }
@@ -5170,6 +5195,7 @@ export const RunnerServiceLive = Layer.effect(
                   measures,
                   slotsResolve,
                   deploys,
+                  deploysBesideSlots,
                   readsVersions,
                   compares,
                   runsCommands,
@@ -5180,6 +5206,7 @@ export const RunnerServiceLive = Layer.effect(
                   measures,
                   resolves: slotsResolve,
                   deploys,
+                  deploysBesideSlots,
                   readsVersions,
                   compares,
                   runsCommands,

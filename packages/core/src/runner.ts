@@ -454,6 +454,8 @@ export const RunnerCapabilities = Schema.Struct({
   deploy: Schema.optionalKey(Schema.Boolean),
   /** It claims deploys to targets that name it in a slot of their own; a Runner without it is offered none. */
   deployBesideSlots: Schema.optionalKey(Schema.Boolean),
+  /** It claims deploys to targets that name no Runner beside its slots, so its slots' claims are offered none. */
+  unnamedDeployBesideSlots: Schema.optionalKey(Schema.Boolean),
   /** It keeps claiming such deploys under memory pressure; one without it holds that claim back like its others. */
   deployUnderMemoryPressure: Schema.optionalKey(Schema.Boolean),
   /**
@@ -1072,10 +1074,17 @@ export const RunnerReplicaPlacement = Schema.Struct({
   zone: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(160)))
 })
 
+/** How many held compute slots a replica reports at most; it leaves out the rest. */
+export const MaxReportedStepChecks = 256
+
 export const RunnerReplicaTelemetry = Schema.Struct({
   activeWorkUnits: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   queuedWorkUnits: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-  cacheHitRate: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(1)))
+  cacheHitRate: Schema.optionalKey(
+    Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(1))
+  ),
+  /** The agent Steps whose `kitman verify` checks hold compute slots now, by Work Unit, once per slot. */
+  stepChecks: Schema.optionalKey(Schema.Array(Id).check(Schema.isMaxLength(MaxReportedStepChecks)))
 })
 
 export const RunnerReplicaCacheHint = Schema.Struct({
@@ -2007,6 +2016,8 @@ export const RunnerActivity = Schema.Struct({
       runId: Id,
       /** Absent while the Run's orchestration, not one of its Steps, holds the slot. */
       stepKey: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
+      /** The slot is held by checks the Step's agent runs with `kitman verify`, beside the slot the Step itself holds. */
+      agentChecks: Schema.optionalKey(Schema.Literal(true)),
       task: Schema.optionalKey(Schema.Struct({ id: Id, taskKey: TaskKey, title: Schema.String }))
     })
   ),

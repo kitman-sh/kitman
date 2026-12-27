@@ -222,6 +222,20 @@ describe('What each Runner is doing now', () => {
     expect(runnerWork(undefined)).toEqual([])
   })
 
+  test('counts a slot the checks of an agent hold, and says they are the checks of its Step', () => {
+    const activity = {
+      runnerId: 'r',
+      working: [
+        { runId: 'run-1', stepKey: 'implement', task },
+        { runId: 'run-1', stepKey: 'implement', agentChecks: true as const, task }
+      ],
+      capacitySlots: 2
+    }
+
+    expect(runnerLoad(activity)).toMatchObject({ busy: 2, label: '2 of 2 slots' })
+    expect(runnerWork(activity)).toEqual(['KIT-142 Restore the load view · implement · checks of implement'])
+  })
+
   test('calls a Runner idle only once the activity read answers, and its load and work unknown until then', () => {
     expect(runnerActivityView(undefined, 'r')).toEqual({
       load: { label: 'Load unknown' },

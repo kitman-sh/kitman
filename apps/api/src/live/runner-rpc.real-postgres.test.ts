@@ -5499,6 +5499,65 @@ contract('Runner RPC group against Postgres', () => {
     })
   )
 
+  it.live(
+    'hands a full Runner a deploy to a target that names none beside its slots, once it says it takes it so',
+    () =>
+      Effect.gen(function* () {
+        const mine = yield* claimedRun(`${id}-deploy-beside`, true)
+
+        const reports = (more: Partial<RunnerCapabilities>) =>
+          inRuntime(
+            Effect.flatMap(Db, db =>
+              db
+                .update(runners)
+                .set({ capabilitiesJson: { ...capabilities, deploy: true, command: true, profile: true, ...more } })
+                .where(eq(runners.id, mine.runner.runnerId))
+            )
+          )
+
+        yield* inRuntime(
+          Effect.gen(function* () {
+            const store = yield* ProgramRunStore
+
+            for (const step of ['first', 'second', 'deploy', 'later'])
+              yield* store.startVerification(mine.lease, { step, deferredName: `verify/${step}`, revision: 'head-1' })
+            yield* (yield* Db)
+              .update(runVerifications)
+              .set({ deployJson: { tag: 'v1.0.0' } })
+              .where(and(eq(runVerifications.runId, mine.run.id), inArray(runVerifications.step, ['deploy', 'later'])))
+            yield* store.suspend(mine.lease)
+          })
+        )
+
+        const claim = (capacitySlot: string, options: { readonly unnamedDeployOnly?: true } = {}) =>
+          Effect.map(
+            mine.as(
+              mine.rpc.Claim({
+                runnerReplicaId: mine.runner.replicaId,
+                capacitySlot,
+                pool: options.unnamedDeployOnly === true ? 'io' : 'compute',
+                idempotencyKey: createId(),
+                ...options
+              })
+            ),
+            ({ workUnit }) => (workUnit?.kind === 'verification' ? workUnit.stepKey : workUnit?.kind)
+          )
+
+        yield* reports({})
+        expect(yield* claim('unnamed-deploy-1', { unnamedDeployOnly: true })).toBeUndefined()
+
+        yield* reports({ unnamedDeployBesideSlots: true })
+        expect([yield* claim('slot-1'), yield* claim('slot-2'), yield* claim('slot-3')]).toEqual([
+          'first',
+          'second',
+          undefined
+        ])
+        expect(yield* claim('unnamed-deploy-1', { unnamedDeployOnly: true })).toBe('deploy')
+        expect(yield* claim('unnamed-deploy-2', { unnamedDeployOnly: true })).toBe('later')
+        expect(yield* claim('unnamed-deploy-3', { unnamedDeployOnly: true })).toBeUndefined()
+      })
+  )
+
   it.live('still hands a Runner from before resolveOnly a resolveRevisions Step in a slot', () =>
     Effect.gen(function* () {
       const mine = yield* claimedRun(`${id}-resolve-in-slot`, true)

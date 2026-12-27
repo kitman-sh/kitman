@@ -9,6 +9,7 @@ import {
   drainWaits,
   heldBackByHostPressure,
   servesRun,
+  takesBesideSlots,
   takesNeed,
   unrunnable,
   verificationNeed,
@@ -168,6 +169,7 @@ describe('the platform a project needs', () => {
 describe('why no online Runner can run a Work Unit', () => {
   const verification = {
     deploy: true,
+    deployCommand: false,
     deployScriptFound: true,
     measure: false,
     resolve: false,
@@ -338,6 +340,57 @@ describe('why no online Runner can run a Work Unit', () => {
     expect(unrunnable([shared], { ...teamless, teamId: 'team-1' }, { ...codexStep, harnesses: ['pi'] })?.why).toBe(
       'Runner "ci" takes no agent Steps'
     )
+  })
+})
+
+describe('which work a Runner claims beside its slots', () => {
+  const verification = {
+    deploy: false,
+    deployCommand: false,
+    deployScriptFound: false,
+    measure: false,
+    resolve: false,
+    versions: false,
+    compare: false,
+    command: false,
+    profile: false,
+    resourceClass: 'compute' as const,
+    requestedByUserId: 'ada',
+    verificationPlatform: null,
+    namedDeploy: null
+  }
+
+  const script = verificationNeed({ ...verification, deploy: true })
+  const command = verificationNeed({ ...verification, command: true, deployCommand: true })
+  const current = personal('ada', { deployBesideSlots: true, unnamedDeployBesideSlots: true })
+
+  test('a deploy to a target that names no Runner, by script or by command, on a Runner that says so', () => {
+    const older = personal('ada', { deployBesideSlots: true })
+
+    for (const deploy of [script, command]) {
+      expect(takesBesideSlots(current, deploy)).toBe(true)
+      expect(takesBesideSlots(older, deploy)).toBe(false)
+    }
+  })
+
+  test('neither another command nor a check', () => {
+    expect(takesBesideSlots(current, verificationNeed({ ...verification, command: true }))).toBe(false)
+    expect(takesBesideSlots(current, verificationNeed({ ...verification, profile: true }))).toBe(false)
+  })
+
+  test('such a deploy still waits while the Runner takes no work, unlike one to a target that names it', () => {
+    const named = verificationNeed({
+      ...verification,
+      deploy: true,
+      namedDeploy: { target: 'production', runners: [{ id: 'ada-laptop', name: 'ada-laptop', serves: true }] }
+    })
+
+    const cpuPressure = { ...current, takesCompute: false }
+    const memoryPressure = { ...cpuPressure, takesWork: false }
+
+    expect(takesNeed(cpuPressure, script)).toBe(true)
+    expect(takesNeed(memoryPressure, script)).toBe(false)
+    expect(takesNeed(memoryPressure, named)).toBe(true)
   })
 })
 

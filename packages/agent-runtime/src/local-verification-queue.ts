@@ -162,6 +162,8 @@ export type LocalVerificationQueue = {
     options?: { readonly timeoutMs?: number; readonly offset?: number }
   ) => Effect.Effect<LocalVerificationJobSnapshot | undefined>
   readonly cancel: (jobId: string) => Effect.Effect<LocalVerificationJobSnapshot | undefined>
+  /** The StepAttempts whose jobs hold a compute permit now, once per permit; one in a slot its Step holds has none. */
+  readonly stepsHoldingPermits: () => readonly string[]
 }
 
 export const maxListedSkippedTests = 50
@@ -238,11 +240,31 @@ export const makeLocalVerificationQueue = (options: {
   const queuedOrder: string[] = []
   const maxRetained = options.maxRetainedJobs ?? defaultMaxRetainedJobs
   const slotTurns = new Map<string, Semaphore.Semaphore>()
+  const permitsHeld = new Set<{ readonly attemptId: string }>()
+
+  const holdingPermit =
+    (attemptId: string) =>
+    <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      options.permits.withPermit(
+        Effect.acquireUseRelease(
+          Effect.sync(() => {
+            const permit = { attemptId }
+
+            permitsHeld.add(permit)
+
+            return permit
+          }),
+          () => effect,
+          permit => Effect.sync(() => permitsHeld.delete(permit))
+        )
+      )
 
   /** Waiting for a permit of its own, a job of a compute Step could wait for the very slot that Step holds. */
   const permitted = (input: LocalVerificationSubmitInput, owner: string | undefined) => {
-    if (owner === undefined || input.attemptId === undefined || options.holdsComputeSlot?.(input.attemptId) !== true)
+    if (owner === undefined || input.attemptId === undefined)
       return <A, E, R>(effect: Effect.Effect<A, E, R>) => options.permits.withPermit(effect)
+
+    if (options.holdsComputeSlot?.(input.attemptId) !== true) return holdingPermit(input.attemptId)
 
     const turn = slotTurns.get(owner) ?? Semaphore.makeUnsafe(1)
 
@@ -429,7 +451,10 @@ export const makeLocalVerificationQueue = (options: {
       { discard: true }
     ).pipe(Effect.ensuring(Effect.sync(() => void slotTurns.delete(owner))))
 
-  return { submit, ownerOf, cancelOwnedBy, status, wait, cancel }
+  const stepsHoldingPermits: LocalVerificationQueue['stepsHoldingPermits'] = () =>
+    Array.from(permitsHeld, ({ attemptId }) => attemptId)
+
+  return { submit, ownerOf, cancelOwnedBy, status, wait, cancel, stepsHoldingPermits }
 }
 
 const remoteHost = (remote: string) => {
