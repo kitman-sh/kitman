@@ -47,7 +47,7 @@ export function orderedRunners(runners: readonly Runner[]) {
 }
 
 export function runnerLoad(activity: RunnerActivity | undefined) {
-  const busy = activity?.working.length ?? 0
+  const busy = activity?.working.filter(work => work.besideSlots !== true).length ?? 0
   const capacity = activity?.capacitySlots
 
   return capacity === undefined
@@ -70,7 +70,8 @@ export function runnerWork(activity: RunnerActivity | undefined) {
       steps: []
     }
 
-    if (work.stepKey !== undefined) run.steps.push(work.stepKey)
+    if (work.stepKey !== undefined)
+      run.steps.push(work.agentChecks === true ? `checks of ${work.stepKey}` : work.stepKey)
     runs.set(work.runId, run)
   }
 
