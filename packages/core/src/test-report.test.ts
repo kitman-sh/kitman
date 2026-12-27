@@ -9,6 +9,7 @@ import {
   missingDirectoryOutput,
   ranNoTests,
   reportedTestId,
+  reportedTests,
   storableTestId,
   storableTests,
   testDigest,
@@ -553,6 +554,7 @@ describe('testsNotRun', () => {
       skippedRerun: { skippedTests: ['s.test.ts > a\u0000b'], failedTests: ['s.test.ts > c'] }
     }
 
+    expect(reportedTests(storableTests(tests))).toEqual(tests)
     expect(storableTests(tests)).toMatchObject({
       skippedTests: [storableTestId('s.test.ts > a\u0000b')],
       skippedRerun: { skippedTests: [storableTestId('s.test.ts > a\u0000b')], failedTests: ['s.test.ts > c'] }

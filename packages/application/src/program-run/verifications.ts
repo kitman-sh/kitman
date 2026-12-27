@@ -3,6 +3,7 @@ import {
   JournalStepFailed,
   journalFailure,
   type ApprovedCheck,
+  type CheckEvidence,
   type RepositoryCheck,
   type SelectedCheck,
   type VerifyTier,
@@ -286,6 +287,7 @@ export interface VerificationsStore {
       readonly unjudgedFailure?: boolean
       readonly skippedTests?: readonly string[]
       readonly ranDigests?: readonly string[]
+      readonly evidence?: CheckEvidence
     }[],
     Error
   >
@@ -1172,6 +1174,7 @@ export const verificationsStore = ({
             revision: verificationEvidence.revision,
             readsTarget: verificationEvidence.readsTarget,
             createdAt: verificationEvidence.createdAt,
+            durationMs: verificationEvidence.durationMs,
             name: verificationEvidence.name,
             command: verificationEvidence.command,
             workingDirectory: verificationEvidence.workingDirectory,
@@ -1222,7 +1225,8 @@ export const verificationsStore = ({
                   ...entry,
                   ...(stored.setupDigest === null ? undefined : { setup: stored.setupDigest }),
                   ...(stored.status === 'failed' && !environmentJudged ? { unjudgedFailure: true } : undefined),
-                  ...ranTests(stored.testsJson)
+                  ...(stored.tree === headTree ? undefined : ranTests(stored.testsJson)),
+                  ...(stored.tree === headTree && trees.length > 1 ? heldEvidence(stored) : undefined)
                 }
               ]
         })
@@ -2063,14 +2067,19 @@ const withStorableTestIds = (reported: Parameters<VerificationsStore['completeVe
         }
       }
 
+const checkKey = (check: { readonly name: string; readonly command: string }) => `${check.name}\0${check.command}`
+
 /**
- * One EvidenceRef per check at a tree; evidence a tree already has is kept, save a failure run again or a pass too old
- * to prove the tree. A check that reads the target gets a row of its own per verification.
+ * One EvidenceRef per check at a tree; evidence a tree already has is kept, save a failure run again, a pass too old
+ * to prove the tree, or one whose skipped tests ran again, which keeps its age. A check that reads the target gets a row
+ * of its own per verification.
  */
 // ponytail: two verifications of one new tree may both run its checks; the first recorded wins. Lock per tree if that costs.
 const recordEvidence = (tx: Transaction, verification: Verification, evidence: TreeEvidence) =>
   Effect.gen(function* () {
     const now = yield* currentDate
+
+    const rechecked = new Set(evidence.checks.filter(check => check.rechecked === true).map(checkKey))
 
     const rows = evidence.checks.map(check => ({
       id: createId(),
@@ -2142,10 +2151,16 @@ const recordEvidence = (tx: Transaction, verification: Verification, evidence: T
     const replaces = (row: (typeof rows)[number]) =>
       reruns(verification, row) || row.status === 'passed' || row.testsJson?.environmentJudged === true
 
-    const rerun = rows.filter(row => !readsTarget(verification, row) && replaces(row))
-    const others = rows.filter(row => !readsTarget(verification, row) && !replaces(row))
+    const ofTree = rows.filter(row => !readsTarget(verification, row))
+    const reheld = ofTree.filter(row => rechecked.has(checkKey(row)))
+    const rerun = ofTree.filter(row => !rechecked.has(checkKey(row)) && replaces(row))
+    const others = ofTree.filter(row => !rechecked.has(checkKey(row)) && !replaces(row))
 
-    const recordOver = (recorded: typeof rows, storedWhere: SQL) =>
+    const recordOver = (
+      recorded: typeof rows,
+      storedWhere: SQL | undefined,
+      createdAt: SQL = sql`excluded.created_at`
+    ) =>
       tx
         .insert(verificationEvidence)
         .values(recorded)
@@ -2168,12 +2183,14 @@ const recordEvidence = (tx: Transaction, verification: Verification, evidence: T
             fileIds: sql`excluded.file_ids`,
             testsJson: sql`excluded.tests_json`,
             setupDigest: sql`excluded.setup_digest`,
-            createdAt: sql`excluded.created_at`
+            createdAt
           },
-          setWhere: storedWhere
+          ...(storedWhere === undefined ? undefined : { setWhere: storedWhere })
         })
 
     if (others.length > 0) yield* recordOver(others, outdated)
+
+    if (reheld.length > 0) yield* recordOver(reheld, undefined, sql`${verificationEvidence.createdAt}`)
 
     if (rerun.length > 0) yield* recordOver(rerun, sql`(${eq(verificationEvidence.status, 'failed')} OR ${outdated})`)
 
@@ -2460,6 +2477,27 @@ const ranTests = (tests: (typeof verificationEvidence.$inferSelect)['testsJson']
   tests !== null && tests.reports > 0 && tests.ranDigests.length > 0
     ? { skippedTests: tests.skippedTests, ranDigests: tests.ranDigests }
     : undefined
+
+/** A check's stored evidence with JUnit reports, less its Run Files, which belong to the verification that kept them. */
+const heldEvidence = (
+  stored: Pick<
+    typeof verificationEvidence.$inferSelect,
+    'name' | 'command' | 'status' | 'exitCode' | 'durationMs' | 'outputTail' | 'testsJson'
+  >
+): { readonly evidence: CheckEvidence } | undefined =>
+  stored.testsJson === null || stored.testsJson.reports === 0
+    ? undefined
+    : {
+        evidence: {
+          name: stored.name,
+          command: stored.command,
+          status: stored.status,
+          ...(stored.exitCode === null ? undefined : { exitCode: stored.exitCode }),
+          durationMs: stored.durationMs,
+          outputTail: stored.outputTail,
+          tests: stored.testsJson
+        }
+      }
 
 /** What a rerun found for tests that skipped on the head after running on the baseline; left out when empty. */
 export const skippedRerunField = (

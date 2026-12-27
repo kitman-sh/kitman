@@ -2,6 +2,7 @@ import {
   AnswerSchemaJson,
   ApprovedCheck,
   CallableLoop,
+  CheckEvidence,
   Deploy,
   DeployRef,
   DeploySpec,
@@ -394,7 +395,9 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
         /** Stored skipped tests from a run with JUnit reports that ran tests; lets a head detect newly skipped tests. */
         skippedTests: Schema.optionalKey(Schema.Array(Schema.String)),
         /** Stored ran test digests from a run with JUnit reports that ran tests; lets a head tell dropped skips from new ones. */
-        ranDigests: Schema.optionalKey(Schema.Array(Schema.String))
+        ranDigests: Schema.optionalKey(Schema.Array(Schema.String)),
+        /** The head's stored evidence with JUnit reports, less its Run Files, so its skips can be run again. */
+        evidence: Schema.optionalKey(CheckEvidence)
       })
     ),
     error: RunnerRpcError

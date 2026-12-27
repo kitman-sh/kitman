@@ -348,6 +348,20 @@ export const storableTests = (tests: CheckTests): CheckTests => ({
       })
 })
 
+/** `tests` with each skipped test's id as reported, undoing `storableTests`. */
+export const reportedTests = (tests: CheckTests): CheckTests => ({
+  ...tests,
+  skippedTests: tests.skippedTests.map(reportedTestId),
+  ...(tests.skippedRerun?.skippedTests === undefined
+    ? undefined
+    : {
+        skippedRerun: {
+          ...tests.skippedRerun,
+          skippedTests: tests.skippedRerun.skippedTests.map(reportedTestId)
+        }
+      })
+})
+
 /** Each test of a check's JUnit reports by its full id; a test reported twice counts once, failed over skipped over passed. */
 export const testOutcomes = (reports: readonly string[]): ReadonlyMap<string, TestCase['status']> => {
   const rank = { passed: 0, skipped: 1, failed: 2 } as const
