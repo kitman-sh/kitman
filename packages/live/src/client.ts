@@ -24,6 +24,7 @@ import type {
   LiveSubscription,
   LivePresenceSink
 } from './contracts'
+import type { LiveWireFrame } from './rpc/live-group'
 
 export type LiveConnectionState = 'disconnected' | 'connecting' | 'replaying' | 'caught_up' | 'degraded'
 
@@ -82,7 +83,9 @@ type WebRecord = {
   liveWatermark: boolean
   authValid: boolean
   queue: LiveFrame[]
-  pendingFrames: LiveFrame[]
+  pendingFrames: LiveWireFrame[]
+  /** An event was passed over since the last acknowledgement. */
+  missed: boolean
   ready: boolean
   inflightFrames: number
   seenEventIds: Set<string>
@@ -124,6 +127,8 @@ export class KitmanLiveClient {
   private readonly webSubscriptions: WebRecord[] = []
   private readonly presenceSubscriptions: PresenceRecord[] = []
   private nextIntentId = 0
+  /** Counts how often its owner let go of it, after which nobody would close a connection that is still being opened. */
+  private disconnects = 0
 
   constructor(private readonly options: KitmanLiveClientOptions) {}
 
@@ -136,6 +141,7 @@ export class KitmanLiveClient {
 
     if (this.connectionPromise !== undefined) return this.connectionPromise
     this.setState('connecting')
+    const { disconnects } = this
 
     const connection = (async () => {
       try {
@@ -143,7 +149,7 @@ export class KitmanLiveClient {
         const session = await this.options.root.authenticate(auth)
         this.session = session
         session.onBroken?.(() => {
-          if (this.session === session) this.reconnectAfterDrop(0)
+          if (this.session === session) this.reconnectAfterDrop(0, disconnects)
         })
         // A framed web session is not caught up until every subscription has passed its gates.
         this.setState(this.isWebSession(this.session) ? 'replaying' : 'caught_up')
@@ -163,18 +169,21 @@ export class KitmanLiveClient {
   }
 
   /** Reconnects after a dropped connection, backing off while the control plane is unreachable. */
-  private reconnectAfterDrop(attempt: number) {
+  private reconnectAfterDrop(attempt: number, disconnects: number) {
+    if (disconnects !== this.disconnects) return
     this.setState('degraded')
     setTimeout(
       () => {
-        if (this.stateValue === 'disconnected') return
-        this.reconnect().catch(() => this.reconnectAfterDrop(attempt + 1))
+        if (disconnects !== this.disconnects) return
+        this.reconnect().catch(() => this.reconnectAfterDrop(attempt + 1, disconnects))
       },
       attempt === 0 ? 0 : Math.min(1_000 * 2 ** (attempt - 1), 30_000)
     )
   }
 
   async disconnect() {
+    this.disconnects += 1
+
     // A connect under way retries while the API is unreachable; closing the root ends it rather than wait forever.
     if (this.session === undefined && this.connectionPromise !== undefined) this.options.root[Symbol.dispose]?.()
     await this.connectionPromise?.catch(() => {})
@@ -209,6 +218,7 @@ export class KitmanLiveClient {
   }
 
   async reconnect() {
+    const { disconnects } = this
     const legacy = this.legacySubscriptions.filter(record => !record.closed)
     const web = this.webSubscriptions.filter(record => !record.closed)
     const presence = this.presenceSubscriptions.filter(record => !record.closed)
@@ -227,14 +237,17 @@ export class KitmanLiveClient {
     }
 
     for (const record of presence) await this.disposePresence(record)
+
+    if (disconnects !== this.disconnects) return
     this.session = undefined
     await this.connect()
 
-    for (const record of legacy) await this.attachLegacy(record, legacyInputFromCursor(record))
+    // Attaching connects where there is no session, which a record closed meanwhile no longer wants.
+    for (const record of legacy) if (!record.closed) await this.attachLegacy(record, legacyInputFromCursor(record))
 
-    for (const record of web) await this.attachWeb(record, webInputFromCursor(record))
+    for (const record of web) if (!record.closed) await this.attachWeb(record, webInputFromCursor(record))
 
-    for (const record of presence) await this.attachPresence(record)
+    for (const record of presence) if (!record.closed) await this.attachPresence(record)
   }
 
   async replay(input: LiveReplayInput): Promise<readonly LiveEvent[]> {
@@ -279,6 +292,7 @@ export class KitmanLiveClient {
         authValid: true,
         queue: [],
         pendingFrames: [],
+        missed: false,
         ready: false,
         inflightFrames: 0,
         seenEventIds: new Set(),
@@ -485,6 +499,9 @@ export class KitmanLiveClient {
       const remote = await session.subscribeWeb(input, exportedFrameSink)
       record.remote = remote
       record.subscriptionId = remote.subscriptionId
+
+      // Closed while it subscribed, when there was nothing to dispose yet.
+      if (record.closed) return await this.disposeWeb(record)
       const pendingFrames = record.pendingFrames.splice(0)
       const replayFrames = remote.frames
 
@@ -493,7 +510,8 @@ export class KitmanLiveClient {
       record.ready = true
 
       for (const frame of record.pendingFrames.splice(0)) await enqueueFrame(record, frame, this)
-      this.startHeartbeat(record)
+
+      if (!record.closed) this.startHeartbeat(record)
     } catch (error) {
       await this.recover(record, classifyRecovery(error))
       throw error
@@ -525,6 +543,7 @@ export class KitmanLiveClient {
       record.frameSink = undefined
     }
 
+    if (record.closed) return
     this.setState('degraded')
 
     const context: LiveRecoveryContext = {
@@ -636,10 +655,14 @@ export class KitmanLiveClient {
     }
   }
 
-  async processFrame(record: WebRecord, frame: LiveFrame) {
+  async processFrame(record: WebRecord, frame: LiveWireFrame) {
     const frameGeneration = record.streamGeneration
+    const known = 'event' in frame || 'scannedThrough' in frame
 
-    if (!isLiveFrame(frame) || (record.subscriptionId !== undefined && frame.subscriptionId !== record.subscriptionId))
+    if (
+      (known && !isLiveFrame(frame)) ||
+      (record.subscriptionId !== undefined && frame.subscriptionId !== record.subscriptionId)
+    )
       throw new Error('Malformed live frame')
 
     if (record.seenSequences.has(frame.sequence)) return
@@ -648,6 +671,12 @@ export class KitmanLiveClient {
     record.seenSequences.add(frame.sequence)
     boundNumberSet(record.seenSequences, Math.max(record.maxBufferedEvents, 1_000))
     record.lastSequence = frame.sequence
+
+    if (!known) {
+      record.missed = true
+
+      return
+    }
 
     if (frame.kind === 'replay_event') {
       if (record.queue.length + record.pendingFrames.length + record.inflightFrames >= record.maxBufferedEvents)
@@ -682,6 +711,7 @@ export class KitmanLiveClient {
 
       if (validatedEvents.length !== events.length) throw new Error('Live replay contained an invalid event')
       await record.sink.deliverBatch(validatedEvents)
+      await this.readAgainAfterMiss(record, frame)
 
       if (frameGeneration !== record.streamGeneration) return
 
@@ -712,12 +742,19 @@ export class KitmanLiveClient {
       // The live_watermark the server sends right after the event acknowledges it with the same cursor.
     } else {
       record.liveWatermark = true
+      await this.readAgainAfterMiss(record, frame)
 
       if (frameGeneration !== record.streamGeneration) return
       await this.ackWeb(record, frame.scannedThrough, frame.sequence, frameGeneration)
     }
 
     if (frameGeneration === record.streamGeneration) this.updateWebState()
+  }
+  /** Comes before the acknowledgement, past which the missed event is never sent again. */
+  private async readAgainAfterMiss(record: WebRecord, frame: { readonly readAgain?: true }) {
+    if (!record.missed && frame.readAgain === undefined) return
+    record.missed = false
+    await record.sink.reset?.()
   }
   private async ackWeb(record: WebRecord, cursor: string, sequence: number, streamGeneration: number) {
     if (streamGeneration !== record.streamGeneration) return
@@ -778,7 +815,7 @@ function frameSink(
   }
 }
 
-async function enqueueFrame(record: WebRecord, frame: LiveFrame, client: KitmanLiveClient) {
+async function enqueueFrame(record: WebRecord, frame: LiveWireFrame, client: KitmanLiveClient) {
   const streamGeneration = record.streamGeneration
   record.inflightFrames += 1
   record.processing = record.processing

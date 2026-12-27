@@ -95,6 +95,9 @@ type SubscriptionIntent = {
   closed: boolean
 }
 
+/** The longest wait between two tries, and how long a connection holds before the next failure counts as the first. */
+const longestRetryMs = 30_000
+
 export function createKitmanLiveRuntime(options: KitmanLiveRuntimeOptions): KitmanLiveRuntime {
   const state = ref<LiveConnectionState>('disconnected')
   const workspaceId = ref('')
@@ -115,6 +118,7 @@ export function createKitmanLiveRuntime(options: KitmanLiveRuntimeOptions): Kitm
   let refreshTimer: ReturnType<typeof setTimeout> | undefined
   let retryTimer: ReturnType<typeof setTimeout> | undefined
   let retryAttempt = 0
+  let readySince: number | undefined
   let deferredRetry: { readonly input: KitmanLiveTokenRequest; readonly expectedGeneration: number } | undefined
   let visibilityHandler: (() => void) | undefined
   let nextIntentId = 0
@@ -344,6 +348,9 @@ export function createKitmanLiveRuntime(options: KitmanLiveRuntimeOptions): Kitm
     transportReady.value = false
     activeRevision.value += 1
 
+    if (readySince !== undefined && Date.now() - readySince >= longestRetryMs) retryAttempt = 0
+    readySince = undefined
+
     if (refreshTimer !== undefined) clearTimeout(refreshTimer)
     refreshTimer = undefined
 
@@ -406,7 +413,11 @@ export function createKitmanLiveRuntime(options: KitmanLiveRuntimeOptions): Kitm
     clearDeferredRetry()
     const scopeChanged = workspaceId.value !== '' && workspaceId.value !== input.workspaceId
 
-    if (scopeChanged) subscriptionIntents = []
+    if (scopeChanged) {
+      subscriptionIntents = []
+      retryAttempt = 0
+    }
+
     await closeActive()
 
     if (connectGeneration !== generation) return
@@ -483,14 +494,14 @@ export function createKitmanLiveRuntime(options: KitmanLiveRuntimeOptions): Kitm
         intent.resetCursor = false
       }
 
+      readySince = Date.now()
       transportReady.value = true
       state.value = client.state
-      retryAttempt = 0
     } catch (error) {
       if (connectGeneration !== generation) return
 
       errorMessage.value = error instanceof Error ? error.message : 'Live connection failed'
-      await disconnectActiveAfterFailure()
+      await closeActive()
       state.value = 'degraded'
 
       if (!isTerminalAuthError(error)) scheduleRetry(input, connectGeneration)
@@ -560,7 +571,7 @@ export function createKitmanLiveRuntime(options: KitmanLiveRuntimeOptions): Kitm
       return
     }
 
-    const baseDelay = Math.min(30_000, 250 * 2 ** Math.min(retryAttempt, 7))
+    const baseDelay = Math.min(longestRetryMs, 250 * 2 ** Math.min(retryAttempt, 7))
     const jitter = 0.5 + (options.random ?? Math.random)() * 0.5
     const delay = Math.round(baseDelay * jitter)
     retryAttempt += 1
@@ -589,24 +600,6 @@ export function createKitmanLiveRuntime(options: KitmanLiveRuntimeOptions): Kitm
       await client.disconnect()
     } finally {
       disposeRoot(root)
-    }
-  }
-
-  async function disconnectActiveAfterFailure() {
-    const connection = active
-    active = undefined
-    transportReady.value = false
-    activeRevision.value += 1
-
-    if (refreshTimer !== undefined) clearTimeout(refreshTimer)
-    refreshTimer = undefined
-
-    if (connection === undefined) return
-
-    try {
-      await connection.client.disconnect()
-    } finally {
-      disposeRoot(connection.root)
     }
   }
 

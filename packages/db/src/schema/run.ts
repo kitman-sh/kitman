@@ -216,7 +216,7 @@ export const workUnits = pgTable(
     index('work_units_served_idx')
       .on(table.workspaceId, table.settledAt)
       .where(sql`${table.status} IN ('completed', 'failed')`),
-    // A claim orders work not yet recorded overdue behind the latest recorded in its Workspace.
+    // The place shown for a queued Run puts work not yet recorded overdue behind the latest recorded in its Workspace.
     index('work_units_overdue_idx')
       .on(table.workspaceId, table.overdueSince)
       .where(sql`${table.status} = 'active' AND ${table.overdueSince} IS NOT NULL`),
