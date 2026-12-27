@@ -1,13 +1,90 @@
+import type { VerificationWorkUnit } from '@kitman/core'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Stream from 'effect/Stream'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
+// oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- each test's own, as its Runner's would be
+import { makeCheckEnvironments } from './check-environments'
 import { runCommand } from './command'
-import { Engine, EnvironmentFileMissing, EnvironmentFileTooLarge, type EngineValue } from './environment/engine'
+import {
+  Engine,
+  EnvironmentFileMissing,
+  EnvironmentFileTooLarge,
+  EnvironmentImage,
+  type EngineValue
+} from './environment/engine'
+import { engineFiles } from './environment/engine-files'
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- a test double, built once for each test
 import { type InMemoryCommand, makeInMemoryEngine } from './environment/in-memory-engine.test-support'
+import { type EnvironmentSandbox, verificationExecutor, type VerificationSandbox } from './verification-executor'
+
+export const kitmanTestImage = EnvironmentImage.make(`registry.test/environment@sha256:${'0'.repeat(64)}`)
+
+export const inVm = (
+  engine: EngineValue,
+  otherwise?: VerificationSandbox,
+  {
+    files = engineFiles('/nowhere', 'runner-1'),
+    environments = makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' })
+  }: Partial<Pick<EnvironmentSandbox, 'files' | 'environments'>> = {}
+): EnvironmentSandbox => ({
+  backend: 'vm',
+  apiUrl: 'https://kitman.test',
+  hosts: ['mirror.example.test'],
+  engine,
+  files,
+  runnerId: 'runner-1',
+  image: kitmanTestImage,
+  environments,
+  otherwise
+})
+
+export const verifying = Effect.fnUntraced(function* (
+  options: Partial<Parameters<typeof verificationExecutor>[0]>,
+  verification: VerificationWorkUnit
+) {
+  const fs = yield* FileSystem.FileSystem
+  const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-checking-' })
+
+  return yield* verificationExecutor({ rootDir, known: () => Effect.succeed([]), ...options })(verification)
+})
+
+/** What a project's own image has, where it is not what Kitman asks of one. */
+export type StandInImage = {
+  readonly lacks?: readonly string[]
+  readonly musl?: boolean
+  readonly certificates?: boolean
+  readonly uid?: number
+  readonly passwd?: string
+  readonly packageManager?: string
+  /** One that `hangs` never answers. */
+  readonly docker?: boolean | 'hangs'
+}
+
+const imagePrograms =
+  'awk cat chmod cp cut dirname env find git grep ln ls mkdir mv printf rm rmdir sed setsid sh sleep sort tar tr true wc'.split(
+    ' '
+  )
+
+/** How `docker` builds: an image is its Dockerfile's text, and a line `RUN fail` fails, `RUN hang` runs out of time. */
+const buildingDocker = (directory: string) => `case "$*" in
+  'buildx '*)
+    while [ "$1" != --file ]; do shift; done
+    echo "#1 [internal] load build definition from $2"
+    if grep -q '^RUN fail' "$2"; then echo 'ERROR: process "/bin/sh -c fail" did not complete'; exit 1; fi
+    if grep -q '^RUN hang' "$2"; then echo '#2 still at RUN hang'; exit 124; fi
+    if grep -q '^FROM limited' "$2"; then echo 'ERROR: failed to solve: limited: toomanyrequests: You have reached your pull rate limit'; exit 1; fi
+    cat "$2" >"${directory}/built"
+    ls -A >>"${directory}/contexts"
+    exit ;;
+  'save '*) exec cat "${directory}/built" ;;
+  'image inspect --format '*)
+    echo "sha256:$(sha256sum "${directory}/built" | cut -d' ' -f1)"
+    exit ;;
+esac
+`
 
 /** Where the checks' files are in an Environment. */
 const inEnvironment = '/var/tmp/kitman-checks'
@@ -15,10 +92,14 @@ const inEnvironment = '/var/tmp/kitman-checks'
 /**
  * An in-memory Engine whose commands really run, on this machine, with each Environment's checks in a directory of its
  * own. `mise` stands in for the image's: it names the tools of a `.tool-versions` and records what it installs.
+ * `projectImage` says what an image has that is not the default one.
  * `docker` stands in too: it keeps the names of what `create` makes, and does not answer once `docker stop` ran.
  */
 export const engineRunningHere = (
-  options: { readonly before?: (command: InMemoryCommand) => Effect.Effect<void> } = {}
+  options: {
+    readonly before?: (command: InMemoryCommand) => Effect.Effect<void>
+    readonly projectImage?: StandInImage
+  } = {}
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
@@ -44,7 +125,7 @@ esac
     yield* fs.writeFileString(
       `${directory}/bin/docker`,
       `#!/bin/sh
-cd "${directory}/docker" || exit 1
+${buildingDocker(directory)}cd "${directory}/docker" || exit 1
 echo "$*" >>calls
 [ ! -e stopped ] || { echo 'Cannot connect to the Docker daemon' >&2; exit 1; }
 last() { for last in "$@"; do :; done; echo "$last"; }
@@ -74,8 +155,54 @@ esac
     yield* fs.writeFileString(`${directory}/bin/git-lfs`, '#!/bin/sh\n')
     yield* fs.chmod(`${directory}/bin/git-lfs`, 0o755)
 
-    const here = (environment: string, text: string) =>
-      text.replaceAll(inEnvironment, () => `${directory}/${environment}`)
+    const executable = (path: string, script: string) =>
+      Effect.andThen(fs.writeFileString(path, script), fs.chmod(path, 0o755))
+
+    const imageRoot = `${directory}/image`
+
+    if (options.projectImage !== undefined) {
+      const has = options.projectImage
+
+      for (const at of ['bin', 'lib', 'lib64', 'etc/ssl/certs'])
+        yield* fs.makeDirectory(`${imageRoot}/${at}`, { recursive: true })
+
+      for (const program of imagePrograms)
+        if (has.lacks?.includes(program) !== true)
+          yield* fs.symlink(`/usr/bin/${program}`, `${imageRoot}/bin/${program}`)
+
+      yield* fs.writeFileString(`${imageRoot}/etc/passwd`, has.passwd ?? 'root:x:0:0::/root:/bin/sh\n')
+      yield* executable(`${imageRoot}/bin/id`, `#!/bin/sh\necho ${has.uid ?? 1000}\n`)
+
+      if (has.lacks?.includes('git-lfs') !== true) yield* executable(`${imageRoot}/bin/git-lfs`, '#!/bin/sh\n')
+
+      yield* executable(`${imageRoot}/bin/project-tool`, '#!/bin/sh\necho of the project\n')
+      yield* fs.writeFileString(
+        `${imageRoot}/${has.musl === true ? 'lib/ld-musl-x86_64.so.1' : 'lib64/ld-linux-x86-64.so.2'}`,
+        has.musl === true ? 'musl' : 'GLIBC_PRIVATE'
+      )
+
+      if (has.certificates !== false)
+        yield* fs.writeFileString(`${imageRoot}/etc/ssl/certs/ca-certificates.crt`, 'certificates')
+
+      if (has.packageManager !== undefined) yield* executable(`${imageRoot}/bin/${has.packageManager}`, '#!/bin/sh\n')
+
+      if (has.docker !== undefined && has.docker !== false)
+        yield* executable(
+          `${imageRoot}/bin/docker`,
+          has.docker === 'hangs' ? '#!/bin/sh\nexec sleep 60\n' : '#!/bin/sh\necho docker "$@"\n'
+        )
+    }
+
+    const ofProject = (environment: string) =>
+      options.projectImage !== undefined && memory.spec(environment)?.image !== kitmanTestImage
+
+    const here = (environment: string, text: string) => {
+      const placed = text.replaceAll(inEnvironment, () => `${directory}/${environment}`)
+
+      return ofProject(environment)
+        ? placed.replaceAll(/(?<=^|[\s<])\/(?=(?:lib|lib64|etc)\/)/gmu, () => `${imageRoot}/`)
+        : placed
+    }
 
     const memory = makeInMemoryEngine({
       run: command =>
@@ -88,7 +215,7 @@ esac
               stdin: 'ignore',
               extendEnv: false,
               env: {
-                PATH: `${directory}/bin:/usr/bin:/bin`,
+                PATH: ofProject(command.environment) ? `${imageRoot}/bin` : `${directory}/bin:/usr/bin:/bin`,
                 HOME: directory,
                 ...Object.fromEntries(
                   Object.entries(command.env ?? {}).map(([name, value]) => [name, here(command.environment, value)])
@@ -134,6 +261,8 @@ esac
       engine: running,
       memory,
       removed,
+      /** The files each build had, one build after another. */
+      contexts: fs.readFileString(`${directory}/contexts`).pipe(Effect.orElseSucceed(() => '')),
       /** What was asked of the Environments' Docker, a command each. */
       dockerCalls: fs.readFileString(`${directory}/docker/calls`).pipe(
         Effect.map(calls => calls.trim().split('\n')),
