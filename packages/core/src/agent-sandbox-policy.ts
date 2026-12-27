@@ -94,26 +94,85 @@ export const PackageRegistryHosts = [
   'repo1.maven.org'
 ] as const
 
+export type EnvironmentDefaultHostGroup = {
+  readonly group: string
+  readonly hosts: readonly {
+    readonly host: string
+    /** Why it is here though anyone with an account can upload to it: what cannot install without it. */
+    readonly takesUploads?: string
+  }[]
+}
+
 /**
- * What a checkout's setup in an Environment fetches its tools from: mise's versions, GitHub's releases and Node.js, with
- * the public signing roots mise checks a release's signature against, and Docker Hub for its images.
+ * What every Environment may reach with nothing set: what `docs/research/environments/project-types.md` found common
+ * projects to need, in its groups. A test holds the two together. No address for usage data belongs here, and one that
+ * takes uploads only when a type of project cannot install without it.
  */
-export const EnvironmentSetupHosts = [
-  'mise-versions.jdx.dev',
-  'github.com',
-  'api.github.com',
-  'objects.githubusercontent.com',
-  'release-assets.githubusercontent.com',
-  'nodejs.org',
-  'tuf-repo.github.com',
-  'tuf-repo-cdn.sigstore.dev',
-  'registry-1.docker.io',
-  'auth.docker.io',
-  'production.cloudfront.docker.com'
-] as const
+export const EnvironmentDefaultHosts: readonly EnvironmentDefaultHostGroup[] = [
+  {
+    group: 'registries and their file hosts',
+    hosts: [
+      { host: 'registry.npmjs.org', takesUploads: 'npm, pnpm and Bun install packages from it' },
+      { host: 'pypi.org' },
+      { host: 'files.pythonhosted.org' },
+      { host: 'proxy.golang.org' },
+      { host: 'sum.golang.org' },
+      { host: 'index.crates.io' },
+      { host: 'static.crates.io' },
+      { host: 'repo.maven.apache.org' },
+      { host: 'plugins.gradle.org', takesUploads: 'Gradle installs plugins from it' },
+      { host: 'plugins-artifacts.gradle.org' },
+      { host: 'api.nuget.org' },
+      { host: 'repo.packagist.org' },
+      { host: 'rubygems.org', takesUploads: 'Bundler installs gems from it' },
+      { host: 'index.rubygems.org' }
+    ]
+  },
+  {
+    group: 'Docker Hub and other public image registries',
+    hosts: [
+      { host: 'registry-1.docker.io', takesUploads: 'Docker pulls the services of a Compose project from it' },
+      { host: 'auth.docker.io' },
+      { host: 'production.cloudfront.docker.com' },
+      { host: 'mcr.microsoft.com' },
+      { host: '*.data.mcr.microsoft.com' }
+    ]
+  },
+  {
+    group: 'Debian and Ubuntu packages',
+    hosts: [{ host: 'deb.debian.org' }]
+  },
+  {
+    group: 'GitHub downloads',
+    hosts: [
+      { host: 'github.com', takesUploads: 'mise installs tools from its releases' },
+      { host: 'api.github.com', takesUploads: 'Composer installs packages from it' },
+      { host: 'codeload.github.com' },
+      { host: 'release-assets.githubusercontent.com' }
+    ]
+  },
+  {
+    group: 'toolchain downloads',
+    hosts: [
+      { host: 'mise-versions.jdx.dev' },
+      { host: 'mise-java.jdx.dev' },
+      { host: 'tuf-repo-cdn.sigstore.dev' },
+      { host: 'nodejs.org' },
+      { host: 'deb.nodesource.com' },
+      { host: 'dl.google.com' },
+      { host: 'sh.rustup.rs' },
+      { host: 'static.rust-lang.org' },
+      { host: 'services.gradle.org' },
+      { host: 'dot.net' },
+      { host: 'builds.dotnet.microsoft.com' },
+      { host: 'getcomposer.org' },
+      { host: 'conda.anaconda.org' }
+    ]
+  }
+]
 
 /** Kitman's hosts: its API and, where Kitman gave one, the storage origin Run Files upload to. */
-const kitmanHosts = (input: { readonly apiUrl: string; readonly storageOrigin?: string | undefined }) => [
+export const kitmanHosts = (input: { readonly apiUrl: string; readonly storageOrigin?: string | undefined }) => [
   new URL(input.apiUrl).host,
   ...(input.storageOrigin === undefined ? [] : [new URL(input.storageOrigin).host])
 ]
@@ -134,43 +193,45 @@ export const openNetworkRunnerHosts = (input: {
     return `${hostname}:${port === '' ? (protocol === 'http:' ? 80 : 443) : port}`
   })
 
-/**
- * Where an agent Step may connect: Kitman, its Harness's model providers, package registries, its git host, its Agent's
- * own hosts and those its Workspace, Team and RepoBinding allow, without any its Workspace or Team blocks. Only the
- * Agent can open the network.
- */
-export const agentNetworkAllowlist = (input: {
+type AllowlistInput = {
   readonly apiUrl: string
   readonly storageOrigin?: string | undefined
   readonly providerHosts: readonly string[]
   readonly repoBindingHost?: string | undefined
-  readonly agent?: AgentSandboxNetwork
   /** The hosts the Step's Workspace, Team and RepoBinding allow. */
   readonly allowed?: readonly string[]
   /** The hosts the Step's Workspace and Team block. */
   readonly blocked?: readonly string[]
-}): AgentSandboxNetwork =>
-  input.agent === 'open'
-    ? 'open'
-    : {
-        hosts: withoutBlockedHosts(
-          [
-            ...new Set([
-              ...kitmanHosts(input),
-              ...input.providerHosts,
-              ...PackageRegistryHosts,
-              ...(input.repoBindingHost === undefined ? [] : [input.repoBindingHost]),
-              ...(input.agent?.hosts ?? []),
-              ...(input.allowed ?? [])
-            ])
-          ],
-          input.blocked ?? []
-        )
-      }
+}
+
+const allowlist = (defaults: readonly string[], own: readonly string[], input: AllowlistInput) =>
+  withoutBlockedHosts(
+    [
+      ...new Set([
+        ...kitmanHosts(input),
+        ...input.providerHosts,
+        ...defaults,
+        ...(input.repoBindingHost === undefined ? [] : [input.repoBindingHost]),
+        ...own,
+        ...(input.allowed ?? [])
+      ])
+    ],
+    input.blocked ?? []
+  )
 
 /**
- * Where a check may connect: Kitman, registries, its git host and the hosts its Runner, Workspace, Team and RepoBinding
- * add, without any its Workspace or Team blocks.
+ * Where an agent Step in `srt` or `docker` may connect: Kitman, its Harness's model providers, package registries, its
+ * git host, its Agent's own hosts and those its Workspace, Team and RepoBinding allow, without any its Workspace or Team
+ * blocks. Only the Agent can open the network.
+ */
+export const agentNetworkAllowlist = (
+  input: AllowlistInput & { readonly agent?: AgentSandboxNetwork }
+): AgentSandboxNetwork =>
+  input.agent === 'open' ? 'open' : { hosts: allowlist(PackageRegistryHosts, input.agent?.hosts ?? [], input) }
+
+/**
+ * Where a check in `srt` or `docker` may connect: Kitman, registries, its git host and the hosts its Runner, Workspace,
+ * Team and RepoBinding add, without any its Workspace or Team blocks.
  */
 export const verificationNetworkAllowlist = (input: {
   readonly apiUrl: string
@@ -182,18 +243,22 @@ export const verificationNetworkAllowlist = (input: {
 
 const isNetworkHost = Schema.is(NetworkHost)
 
-/**
- * The hosts a check in an Environment may connect to: those of `verificationNetworkAllowlist` and
- * `EnvironmentSetupHosts`, without what is no network host, such as a name without a dot, which Egress takes none of.
- * Egress refuses the part of one that a block covers.
- */
-export const environmentNetworkHosts = (
-  input: Parameters<typeof verificationNetworkAllowlist>[0]
-): readonly string[] => {
-  const allowed = verificationNetworkAllowlist({ ...input, hosts: [...EnvironmentSetupHosts, ...(input.hosts ?? [])] })
+const environmentDefaultHosts = EnvironmentDefaultHosts.flatMap(({ hosts }) => hosts.map(({ host }) => host))
 
-  return allowed === 'open' ? [] : allowed.hosts.filter(isNetworkHost)
-}
+/**
+ * The hosts an Environment may connect to: Kitman, `EnvironmentDefaultHosts`, its git host, its model's for an agent, and
+ * those added for it, without any its Workspace or Team blocks. It leaves out what is no network host, such as a name
+ * without a dot, which Egress takes none of. Egress refuses the part of one that a block covers.
+ */
+export const environmentNetworkHosts = (input: {
+  readonly apiUrl: string
+  readonly storageOrigin?: string | undefined
+  readonly repoBindingHost: string | undefined
+  /** `harnessNetworkHosts` for an agent, and none for a check. */
+  readonly providerHosts: readonly string[]
+  readonly hosts?: readonly string[]
+  readonly blocked?: readonly string[]
+}): readonly string[] => allowlist(environmentDefaultHosts, input.hosts ?? [], input).filter(isNetworkHost)
 
 /** The hostnames a program may call, Kitman's and its Loop's not blocked; `undefined` for a Loop that opens the network. */
 export const programNetworkHosts = (input: {

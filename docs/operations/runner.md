@@ -503,9 +503,9 @@ In `vm`, the checks of one Verification, and their baseline, run in an Environme
 - A program may reserve more address space than that memory: every Environment starts with `vm.overcommit_memory` at 1.
   By default Linux refused oxlint's JavaScript plugins their reservation in Environments of 2 and 5 GiB, with over 90% of
   the memory free. A program that uses more than there is still ends for memory.
-- It reaches the hosts a check may reach, and those `mise` fetches tools from: `mise-versions.jdx.dev`, GitHub and its
-  release files, `nodejs.org`, and `tuf-repo.github.com` and `tuf-repo-cdn.sigstore.dev` for the keys of their signatures. For
-  images it reaches Docker Hub: `registry-1.docker.io`, `auth.docker.io` and `production.cloudfront.docker.com`.
+- It reaches Kitman's API and storage, the RepoBinding's git host, the hosts allowed in Kitman, by `kitman.config.ts` or
+  `checkHosts`, and `EnvironmentDefaultHosts`: what [common projects need](../research/environments/project-types.md) to
+  install, test and build. `kitman network-host list --defaults` prints that list. A Workspace or Team can block any of it.
   The Engine lists names without ports, so a host listed with a port is open on every port, and a host that a block covers
   in part is closed whole. An address, or `localhost`, is not reached.
 - A check that `sandbox.services` gives a Postgres gets one in the Environment's own Docker, on a random `127.0.0.1` port
@@ -1144,6 +1144,11 @@ port. Kitman sends the blocked hosts beside the allowed ones, each with the leve
 refuses them. In `srt` and `docker` the list is the one Kitman had when the Step or check started. In `vm` a change
 applies from the next connection ([Egress](#egress)). A Runner too old to know blocks gets the allowed hosts without the blocked ones. The `host` sandbox
 enforces no network, so it enforces no block either.
+
+Kitman refuses a block that covers its own API or storage host, or a model host of a Harness that the Workspace's Runners
+offer, online or not, and says why. A model host of any other Harness can be blocked. A block stays until someone lifts
+it, so one made before a Runner offered a Harness holds for that Harness's agents too. When such an agent Step fails in a
+sandbox, its failure names the blocked model host and whether the Workspace or the Team blocks it.
 
 Web search is a [Policy](../../CONTEXT.md#policy), not a host: it runs at the model provider, which the sandbox lets
 through. Where the Run's Workspace, Team, the Run or its Agent blocks it, Kitman sends the highest level that does with
