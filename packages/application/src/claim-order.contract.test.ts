@@ -853,8 +853,55 @@ const throughputOf = (runId: string) =>
       .where(and(eq(workUnits.runId, runId), eq(workUnits.kind, 'verification')))
   })
 
-/** The rows of `work_units` that `effect` reads, in a transaction rolled back after it. */
-const workUnitRowsRead = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+/**
+ * Has the Workspace's Runner lose the lease of every agent Step that waits, in a transaction that rolls back: committed,
+ * another test file's sweep would take them. Locks in the order a claim does.
+ */
+const expireStepLeases = (space: Workspace) =>
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+    const runnerReplicaId = `${space.id}-replica`
+
+    yield* db
+      .select({ id: runnerReplicas.id })
+      .from(runnerReplicas)
+      .where(eq(runnerReplicas.id, runnerReplicaId))
+      .for('no key update')
+
+    const waiting = yield* db
+      .select({ id: stepAttempts.id })
+      .from(stepAttempts)
+      .where(and(eq(stepAttempts.workspaceId, space.id), eq(stepAttempts.status, 'waiting')))
+      .orderBy(stepAttempts.id)
+      .for('update')
+
+    const expired = yield* db
+      .update(workUnits)
+      .set({
+        leaseOwnerId: `${space.id}-runner`,
+        leaseRunnerReplicaId: runnerReplicaId,
+        leaseId: sql`'lease-' || ${workUnits.id}`,
+        fencingToken: '1',
+        capacitySlot: 'lost-slot',
+        claimIdempotencyKey: sql`'claim-' || ${workUnits.id}`,
+        leaseAttempt: 1,
+        claimRank: 0,
+        lastHeartbeatAt: hoursAgo(0.5),
+        leaseExpiresAt: hoursAgo(0.25)
+      })
+      .where(
+        inArray(
+          workUnits.id,
+          waiting.map(({ id }) => id)
+        )
+      )
+      .returning({ id: workUnits.id })
+
+    return expired.length
+  })
+
+/** The rows of `work_units` that `effect` reads after `setUp`, in a transaction rolled back after both. */
+const workUnitRowsRead = <A, E, R, E2, R2>(setUp: Effect.Effect<unknown, E2, R2>, effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     const db = yield* KitmanDb
     const rolledBack = Symbol('rolled back')
@@ -877,6 +924,7 @@ const workUnitRowsRead = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     yield* db
       .transaction(() =>
         Effect.gen(function* () {
+          yield* setUp
           const before = yield* soFar
           yield* effect
           read = (yield* soFar) - before
@@ -2960,10 +3008,22 @@ contract('Claiming the oldest Run first', () => {
     })
   )
 
-  it.live('reads its queue a few times a claim, however many Work Units wait or were served', () =>
+  it.live('reads its queue a few times a claim, however many leases ran out or Work Units were served', () =>
     Effect.gen(function* () {
       const space = yield* run(workspace)
-      const claim = Effect.tap(runner(space).claim(), work => Effect.sync(() => expect(work).toBeDefined()))
+
+      const claimExpired = Effect.gen(function* () {
+        const work = yield* runner(space).claim()
+        const attempt = yield* attemptRow(work?.id ?? '')
+
+        expect(attempt?.retryOfAttemptId).toEqual(expect.any(String))
+      })
+
+      const rowsRead = (expired: number) =>
+        workUnitRowsRead(
+          Effect.tap(expireStepLeases(space), count => Effect.sync(() => expect(count).toBe(expired))),
+          claimExpired
+        )
 
       const grow = Effect.gen(function* () {
         for (let index = 0; index < 50; index++) yield* stepping(space, hoursAgo(1))
@@ -2971,9 +3031,9 @@ contract('Claiming the oldest Run first', () => {
       })
 
       yield* run(grow)
-      const before = yield* run(workUnitRowsRead(claim))
+      const before = yield* run(rowsRead(50))
       yield* run(grow)
-      const after = yield* run(workUnitRowsRead(claim))
+      const after = yield* run(rowsRead(100))
 
       // Of the 1000 more. Counting the queue again for each Work Unit that waits would read each of them 300 times.
       expect((after - before) / 1000).toBeLessThan(25)
