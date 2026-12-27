@@ -277,6 +277,21 @@ export default defineRepository({ network: ${encodeUnknownJsonStringSync(['plain
       expect(outcome.failureSummary).toBeUndefined()
       expect(outcome.evidence?.baseline?.checks).toMatchObject([{ status: 'passed', outputTail: `${file}\n` }])
       expect(outcome.evidence?.head.checks[0]?.tests?.skipsSince?.skippedSinceBaseline).toEqual([`${file} > reads`])
+
+      const untold = yield* verifying(
+        { sandbox: inVm(here.engine) },
+        checkedWork(repository, [
+          {
+            name: 'test',
+            command: `if test "$(git rev-parse HEAD)" = ${repository.feature}; then ${junit('<skipped/>')}; fi`,
+            fullCommand: 'git rev-parse HEAD'
+          }
+        ])
+      )
+
+      expect(untold.evidence?.baseline?.checks).toMatchObject([
+        { command: 'git rev-parse HEAD', outputTail: `${untold.evidence?.baseline?.revision}\n` }
+      ])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

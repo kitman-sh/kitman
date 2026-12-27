@@ -213,6 +213,22 @@ describe('the tier a verify runs', () => {
       })
   )
 
+  it.effect('takes a skipped test its rerun failed as pre-existing where the whole check fails at that baseline', () =>
+    Effect.gen(function* () {
+      const id = 's.test.ts > reads'
+
+      const tests: CheckTests = {
+        ...checkTests(['<testcase classname="s.test.ts" name="reads"><failure/></testcase>']),
+        skippedRerun: { failedTests: [id] },
+        skipsSince: { baselineTree: 'base', skippedSinceBaseline: [], newNotRun: [] }
+      }
+
+      const [shared] = yield* evidenceOf(ranAffected, [{ ...affectedRow, testsJson: tests }, row('base', 'failed')])
+
+      expect(shared).toMatchObject({ baseline: 'failed', preExisting: true })
+    })
+  )
+
   it.effect('takes what the whole check showed of the head, but never a part for the whole', () =>
     Effect.gen(function* () {
       const [covered] = yield* evidenceOf(ranAffected, [row('head', 'passed')])

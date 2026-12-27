@@ -1,5 +1,5 @@
 import * as Effect from 'effect/Effect'
-import { withScratchIndex } from './checkout-git'
+import { gitAt, withScratchIndex } from './checkout-git'
 import { CommandFailed, type ProcessResult } from './command'
 
 const withoutFiles = 'Without the files to run'
@@ -42,13 +42,23 @@ head=$(git commit-tree 'HEAD^{tree}' -p "$before" -m ${quoted(withFiles)})
 git update-ref --no-deref HEAD "$head"
 echo "$before"`
 
-/** `addFilesLast` for a checkout in an Environment, whose repository only what `run` runs there can reach. */
-export const addFilesLastWithin = <E, R>(
-  run: (command: string) => Effect.Effect<ProcessResult, E, R>,
-  files: readonly string[]
-) =>
-  Effect.flatMap(run(addFilesLastScript(files)), ({ exitCode, output }) =>
+/** Gives the checkout at `worktree` the history of `commit` again, undoing `addFilesLast`. */
+export const restoreHistory = (worktree: string, commit: string) =>
+  gitAt(worktree)('update-ref', '--no-deref', 'HEAD', commit)
+
+type RunWithin<E, R> = (command: string) => Effect.Effect<ProcessResult, E, R>
+
+const lastLineOf = <E, R>(ran: Effect.Effect<ProcessResult, E, R>) =>
+  Effect.flatMap(ran, ({ exitCode, output }) =>
     exitCode === 0
       ? Effect.succeed(output.trim().split('\n').at(-1) ?? '')
       : Effect.fail(new CommandFailed({ command: 'git', reason: output.trim().slice(-500) }))
   )
+
+/** `addFilesLast` for a checkout in an Environment, whose repository only what `run` runs there can reach. */
+export const addFilesLastWithin = <E, R>(run: RunWithin<E, R>, files: readonly string[]) =>
+  lastLineOf(run(addFilesLastScript(files)))
+
+/** `restoreHistory` for such a checkout. */
+export const restoreHistoryWithin = <E, R>(run: RunWithin<E, R>, commit: string) =>
+  lastLineOf(run(`git update-ref --no-deref HEAD ${quoted(commit)}`))
