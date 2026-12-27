@@ -35,6 +35,16 @@ describe('live reducers', () => {
     expect(next.appliedEventIds).toEqual(['evt-2', 'evt-1'])
   })
 
+  test('passes over an event it shows nothing of and applies the ones after it', () => {
+    const next = applyLiveEvents(createLiveProjectionState(), [
+      baseEvent({ id: 'evt-1', type: LiveEventTypes.ChangeRequestUpdated, data: { changeRequestId: 'cr-1' } }),
+      baseEvent({ id: 'evt-2', data: { from: 'ready', to: 'review' } })
+    ])
+
+    expect(next.statuses.tasks['task-1']).toBe('review')
+    expect(next.appliedEventIds).toEqual(['evt-1', 'evt-2'])
+  })
+
   test('rejects shuffled or incomplete framed transport atomically', () => {
     const initial = createLiveProjectionState({ tasks: { 'task-1': { id: 'task-1', status: 'ready' } } })
 

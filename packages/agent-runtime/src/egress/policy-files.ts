@@ -35,6 +35,7 @@ export const openPolicies = (directory: string) =>
 
     return {
       get: (vm: VmId) => policies.get(vm),
+      vms: () => [...policies.keys()],
       /** What `find` finds in the policy of `vm`, now or once a change of it lets it find something. */
       awaiting: <A>(vm: VmId, find: (policy: EnvironmentPolicy | undefined) => A | undefined) =>
         Effect.callback<A>(resume => {

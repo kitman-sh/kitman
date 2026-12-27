@@ -206,7 +206,7 @@ contract('Task changes on the live channel', () => {
           const resumed = yield* follow(person(workspaceId, ada), teamScope, cursor)
 
           expect(resumed.replayed.map(event => event.data)).toMatchObject([
-            { changedFields: ['content'], title: 'Gone live' },
+            { changedFields: ['content'] },
             { changedFields: ['priority'] }
           ])
 

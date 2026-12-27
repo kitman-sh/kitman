@@ -5,7 +5,10 @@ import { isRunLiveChange, isRunnerEligibilityChange, runLiveScope } from '~/util
 
 type RunLiveEvent = Parameters<typeof isRunLiveChange>[0]
 
-/** A subscription starts at the head, so `attached` reads what changed before it. */
+/**
+ * A subscription starts at the head, so `attached` reads what changed before it. When the subscription missed something,
+ * the same is read again, or `refresh` is called without an event.
+ */
 export function useScopeLive(input: {
   readonly workspaceId: Ref<string>
   /** Follows nothing while undefined. */
@@ -39,7 +42,8 @@ export function useScopeLive(input: {
 
             if (changed.length > 0) input.refresh(changed)
           },
-          ping: async () => {}
+          ping: async () => {},
+          reset: async () => (input.attached === undefined ? input.refresh([]) : input.attached())
         }
       )
       .then(managed => {

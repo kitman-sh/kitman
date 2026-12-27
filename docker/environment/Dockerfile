@@ -3,9 +3,9 @@
 # scripts/platform-images.sh builds it.
 FROM debian:stable-slim@sha256:09afc6087a444deec19abd798c3329eb75ced50e45e37455e4fe638ef4bc84db
 
-# mise's Node.js needs libatomic1 and libstdc++6 to run.
+# mise's Node.js needs libatomic1 and libstdc++6 to run, and a measure's peak memory needs time.
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates curl dnsmasq-base git git-lfs iproute2 iptables libatomic1 libstdc++6 sudo \
+  && apt-get install -y --no-install-recommends ca-certificates curl dnsmasq-base git git-lfs iproute2 iptables libatomic1 libstdc++6 sudo time \
   && rm -rf /var/lib/apt/lists/* \
   && git lfs install --system --skip-repo
 

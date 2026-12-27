@@ -65,6 +65,7 @@ import {
   type Git,
   type RepositoryGit
 } from './checkout-git'
+import { ChangeNotBroughtBack, type CheckEnvironmentLost } from './check-environment'
 import { preparing } from './checks-under-way'
 import { conflictMarker, conflictRegions, reformatsMergedLines } from './conflict-resolution'
 import { appliedMessage, authorOf, changeSpan, needsNothing } from './merged-change'
@@ -108,6 +109,7 @@ import {
   withProfilePolicies
 } from './repository-profile'
 import { conventionFiles, type SetupStep } from './repository-conventions'
+import type { AfterMergeUnrun } from './verification-executor'
 import { stepSandbox } from './sandbox-host'
 import { repositoryConfigFile } from '@kitman-sh/sdk/repository/evaluate'
 
@@ -1881,14 +1883,19 @@ export type AfterMergeRun = (
   command: AfterMergeCommand,
   args: readonly string[],
   setup: SetupStep | undefined
-) => Effect.Effect<AfterMergeRan, Error, FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner>
+) => Effect.Effect<
+  AfterMergeRan,
+  AfterMergeUnrun | ChangeNotBroughtBack | CheckEnvironmentLost,
+  FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
+>
 
 /** The most of a failed `after-merge` command's output the agent is given. */
 const afterMergeOutputLimit = 4000
 
 /**
  * Runs the repository's `after-merge` command on a clean merge, leaving what it changed in the worktree for the push to
- * commit after the merge. A failure puts the worktree back and is the note the agent starts with.
+ * commit after the merge. A failure puts the worktree back and is the note the agent starts with, but for a change its
+ * Environment did not give back and an Environment that was lost.
  */
 const runAfterMerge = (
   work: AgentStepWorkUnit,
@@ -1903,7 +1910,9 @@ const runAfterMerge = (
       run === undefined
         ? { exitCode: undefined, output: 'This Runner cannot run it.', unstarted: true }
         : yield* run(work, worktree, command, [targetCommit], setup).pipe(
-            Effect.catch(error => Effect.succeed({ exitCode: undefined, output: error.message, unstarted: true }))
+            Effect.catchTag('AfterMergeUnrun', error =>
+              Effect.succeed({ exitCode: undefined, output: error.message, unstarted: true })
+            )
           )
 
     if (ran.exitCode === 0) return undefined
@@ -2221,8 +2230,14 @@ const stepAttempt =
               afterMerge.command,
               afterMerge.setup,
               input.runAfterMerge
-            )
+            ).pipe(Effect.catchTag('ChangeNotBroughtBack', Effect.succeed))
           : undefined
+
+      if (afterMergeFailed instanceof ChangeNotBroughtBack)
+        return {
+          status: 'failed',
+          failureSummary: redactCredentials(`${afterMergeCommandName}: ${afterMergeFailed.message}`)
+        } satisfies WorkUnitOutcome
 
       // A change that applied cleanly, or was there already, leaves no agent anything to do.
       if (appliedChange !== undefined && work.branch !== undefined) return yield* deliver(work.branch)
