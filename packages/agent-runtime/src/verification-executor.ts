@@ -16,7 +16,6 @@ import {
   redactCredentials,
   redactedOutputTail,
   type AgentSandboxPolicy,
-  type BlockedNetworkHost,
   privateHostsIgnoredLine,
   type CheckEvidence,
   type CheckTests,
@@ -137,6 +136,7 @@ import {
 import { type CheckPostgres, checkPostgresSandboxPort, checkPostgresUrl } from './check-postgres-container'
 import { startHalfCloseDecoder } from './half-close-relay'
 import { helperScriptPath } from './helper-scripts'
+import { type FollowNetworkHosts, hostsAtClaim } from './network-host-watch'
 import { loopbackSocketForwarder, srtLoopbackTunnel } from './loopback-tunnel'
 import { gitAlone, gitAt, gitIn, mergeInto, stageAll } from './checkout-git'
 import { runProcess, commandEnvironment, type OutputSink, type ProcessResult } from './command'
@@ -507,39 +507,46 @@ type OpenedEnvironment = { readonly backend: 'vm'; readonly environment: CheckEn
 const originBranches = (revisions: readonly (string | undefined)[]) =>
   revisions.flatMap(revision => (revision?.startsWith('origin/') === true ? [revision.slice('origin/'.length)] : []))
 
-/** What `work` may reach in an Environment: what its checks may in any sandbox. */
+/** What an Environment for `work` may reach whatever Kitman lists: what its checks may in any sandbox. */
 const environmentNetwork = (
   sandbox: EnvironmentSandbox,
-  work: SandboxedWork & { readonly blockedHosts?: readonly BlockedNetworkHost[] }
+  work: Pick<SandboxedWork, 'storageOrigin' | 'repoBinding'>,
+  { hosts, privateHosts }: RepositoryNetwork
 ): CheckEnvironmentSpec['network'] => ({
   apiUrl: sandbox.apiUrl,
   storageOrigin: work.storageOrigin,
   repoBindingHost: work.repoBinding.host,
-  hosts: [...(sandbox.hosts ?? []), ...(work.hosts ?? [])],
-  privateHosts: work.privateHosts ?? [],
-  blocked: work.blockedHosts ?? []
+  hosts: [...(sandbox.hosts ?? []), ...hosts],
+  privateHosts
 })
 
-/** An Environment for `work`, or the one an earlier attempt left, for checks that can be `carriedOn`. */
+/**
+ * An Environment for `work`, or the one an earlier attempt left, for checks that can be `carriedOn`. It may also reach
+ * `repositoryNetwork`. What Kitman lists for the work is as `followHosts` keeps it, or stays what it was claimed with.
+ */
 const openEnvironment = (
   sandbox: EnvironmentSandbox,
   kind: CheckEnvironmentSpec['work']['kind'],
-  work: SandboxedWork & { readonly runId: string; readonly blockedHosts?: readonly BlockedNetworkHost[] },
+  work: Omit<SandboxedWork, 'blockedHosts'> & Parameters<FollowNetworkHosts>[0] & { readonly runId: string },
+  repositoryNetwork: RepositoryNetwork,
+  followHosts: FollowNetworkHosts = hostsAtClaim,
   budget: VerificationBudget | undefined,
   repository: CheckEnvironmentSpec['repository'],
   carriedOn?: Pick<CheckEnvironmentSpec, 'revisions' | 'left' | 'project'>
 ) =>
-  Effect.map(
-    checkEnvironment({
+  Effect.gen(function* () {
+    const environment = yield* checkEnvironment({
       ...sandbox,
       work: { kind, id: work.id, runId: work.runId, repoBindingId: work.repoBinding.id },
-      network: environmentNetwork(sandbox, work),
+      network: environmentNetwork(sandbox, work, repositoryNetwork),
+      listed: yield* followHosts(work),
       budget,
       repository,
       ...carriedOn
-    }),
-    (environment): OpenedEnvironment => ({ backend: 'vm', environment })
-  )
+    })
+
+    return { backend: 'vm', environment } satisfies OpenedEnvironment
+  })
 
 const checkRunner =
   (
@@ -2357,9 +2364,10 @@ export const afterMergeRunner =
     hostDocker?: HostDocker,
     budget?: VerificationBudget,
     systemdScope?: VerificationSystemdOptions,
-    processes?: WorkProcesses
+    processes?: WorkProcesses,
+    followHosts?: FollowNetworkHosts
   ): AfterMergeRun =>
-  (work, worktree, command, args, setup) =>
+  (work, repositoryNetwork, worktree, command, args, setup) =>
     Effect.gen(function* () {
       const { repoBinding } = work
 
@@ -2377,24 +2385,37 @@ export const afterMergeRunner =
       const filesDir = yield* tempDirectoryScoped(fs, { prefix: 'kitman-after-merge-files-' })
       const inherited = yield* inheritedEnvironment(srtInheritedEnv)
 
+      const { hosts, privateHosts } = withHosts(work, repositoryNetwork)
+
       const sandboxedWork = {
         id: work.id,
         runId: work.runId,
         repoBinding,
         ...(work.storageOrigin === undefined ? undefined : { storageOrigin: work.storageOrigin }),
-        ...(work.hosts === undefined ? undefined : { hosts: work.hosts }),
-        ...(work.privateHosts === undefined ? undefined : { privateHosts: work.privateHosts }),
+        ...(hosts === undefined ? undefined : { hosts }),
+        ...(privateHosts === undefined ? undefined : { privateHosts }),
         ...(work.blockedHosts === undefined ? undefined : { blockedHosts: work.blockedHosts })
       }
 
       const opened =
         inEnvironment === undefined
           ? undefined
-          : yield* openEnvironment(inEnvironment, 'after_merge', sandboxedWork, budget, {
-              clone: (yield* gitAt(worktree)('rev-parse', '--path-format=absolute', '--git-common-dir')).trim(),
-              worktrees: [worktree],
-              branches: [repoBinding.defaultTargetBranch, ...(work.mergeTarget === undefined ? [] : [work.mergeTarget])]
-            })
+          : yield* openEnvironment(
+              inEnvironment,
+              'after_merge',
+              { ...work, repoBinding },
+              repositoryNetwork,
+              followHosts,
+              budget,
+              {
+                clone: (yield* gitAt(worktree)('rev-parse', '--path-format=absolute', '--git-common-dir')).trim(),
+                worktrees: [worktree],
+                branches: [
+                  repoBinding.defaultTargetBranch,
+                  ...(work.mergeTarget === undefined ? [] : [work.mergeTarget])
+                ]
+              }
+            )
 
       const run = checkRunner(
         sandboxedWork,
@@ -3033,6 +3054,8 @@ export const verificationExecutor =
     readonly processes?: WorkProcesses
     /** How long checks have taken on this Runner, which bounds how long one may make no progress; none, unbounded. */
     readonly checkHistory?: CheckHistory
+    /** Keeps what Kitman lets work in an Environment reach as it is now; the list at its claim holds by default. */
+    readonly followHosts?: FollowNetworkHosts
     /** The host's disks, measured before a verification's own files are removed; not looked at by default. */
     readonly disks?: Effect.Effect<readonly DiskSpace[]>
   }) =>
@@ -3224,7 +3247,9 @@ export const verificationExecutor =
                   : yield* openEnvironment(
                       inEnvironment,
                       'command',
-                      { ...withHosts(work, declared.network), runId: work.runId },
+                      work,
+                      declared.network,
+                      input.followHosts,
                       input.budget,
                       {
                         clone: repositoryClone(input.rootDir, work.repoBinding.id),
@@ -3359,7 +3384,9 @@ export const verificationExecutor =
                         : yield* openEnvironment(
                             inEnvironment,
                             'measure',
-                            { ...withHosts(work, atBase.network), runId: work.runId },
+                            work,
+                            atBase.network,
+                            input.followHosts,
                             input.budget,
                             {
                               clone: repositoryClone(input.rootDir, work.repoBinding.id),
@@ -3490,7 +3517,8 @@ export const verificationExecutor =
                 ? undefined
                 : yield* takeLeftChecks({
                     ...inEnvironment,
-                    network: environmentNetwork(inEnvironment, checkedWork),
+                    network: environmentNetwork(inEnvironment, work, atBase.network ?? noRepositoryNetwork),
+                    listed: yield* hostsAtClaim(work),
                     budget: input.budget,
                     project: ownImage,
                     workUnitId: work.id
@@ -3540,7 +3568,9 @@ export const verificationExecutor =
                 : yield* openEnvironment(
                     inEnvironment,
                     'check',
-                    { ...checkedWork, runId: work.runId },
+                    work,
+                    atBase.network ?? noRepositoryNetwork,
+                    input.followHosts,
                     input.budget,
                     {
                       clone: repositoryClone(input.rootDir, work.repoBinding.id),

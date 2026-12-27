@@ -257,8 +257,10 @@ export type ProjectImageSpec = {
     CheckEnvironmentLost,
     FileSystem.FileSystem | Path.Path
   >
-  /** What a build may connect to. */
+  /** What a build may connect to when it starts. */
   readonly network: EnvironmentNetwork
+  /** Holds an Environment made with `applied` to what it may connect to from then on. */
+  readonly followNetwork: (environment: string, applied: EnvironmentNetwork) => Effect.Effect<void>
   readonly work: { readonly id: string; readonly runId: string; readonly repoBindingId: string }
 }
 
@@ -337,6 +339,7 @@ export const projectImage = (spec: ProjectImageSpec) =>
           ).pipe(Effect.map(environment => environment.id))
         )
 
+        yield* Effect.forkScoped(spec.followNetwork(id, spec.network))
         yield* lost(engine.start(id))
         // What git has of the base branch is no part of its files.
         yield* shell.bringDirectory(id, yield* from.files, 'context', ['--exclude=./.git'])

@@ -280,6 +280,8 @@ export const makeReplicaSignals: Effect.Effect<ReplicaSignals> = Effect.sync(() 
             Deferred.doneUnsafe(mailbox.arrived, Exit.void)
           },
           SessionUpdated: ({ workUnitId }) => Deferred.doneUnsafe(mailboxFor(workUnitId).updated, Exit.void),
+          // The Runner's network host watch handles this one.
+          NetworkHostsChanged: () => undefined,
           // The Runner's updater handles this one.
           UpdateAvailable: () => undefined
         })
@@ -962,6 +964,9 @@ export function superviseReplica(
 
   type ComputeGate = ReturnType<typeof computeGate>
 
+  /** Done once Kitman records the replica's next heartbeat. */
+  let nextHeartbeat = Deferred.makeUnsafe<void>()
+
   type SentClaim = { readonly claimed: WorkUnitClaimResult; readonly asked: ClaimOptions }
 
   /** A slot's way to claim once: its requests, and the permit and place in the concurrency they share. */
@@ -1045,6 +1050,7 @@ export function superviseReplica(
   const runSlot = (capacitySlot: string, pool: ResourcePool, demand?: SlotDemand, beside?: BesideSlots) =>
     Effect.gen(function* () {
       let idleIterations = 0
+      let failuresInARow = 0
       // A slot that just finished work, or just started for it, claims at once, since more may have queued meanwhile;
       // a woken one takes its turn.
       let woken = demand === undefined
@@ -1053,6 +1059,7 @@ export function superviseReplica(
         if (demand !== undefined && (yield* demand.past)) return
 
         const seen = signals === undefined ? 0 : yield* signals.generation
+        const heartbeatRecorded = nextHeartbeat
 
         const control = input.control(capacitySlot)
         const permits = pool === 'compute' ? input.permits : undefined
@@ -1076,24 +1083,43 @@ export function superviseReplica(
 
         if (demand !== undefined) yield* demand.free
 
-        if (Exit.isSuccess(exit) && exit.value.status === 'completed') {
+        if (Exit.isFailure(exit)) {
+          const error = Option.filter(
+            Cause.findErrorOption(exit.cause),
+            failure => failure instanceof RunnerReplicaError
+          )
+
+          if (Option.isSome(error) && error.value.kind === 'unauthorized') return yield* error.value
+          yield* Effect.logError('runner_slot_recoverable_error', capacitySlot, Cause.pretty(exit.cause))
+
+          const backoff = Effect.sleep(idleBackoff(failuresInARow++))
+          const refused = Option.isSome(error) && error.value.operation === 'claim' && error.value.kind === 'rejected'
+
+          // Kitman refuses a claim by what the replica last reported, so its next heartbeat may end the refusal.
+          yield* refused ? Effect.raceFirst(backoff, Deferred.await(heartbeatRecorded)) : backoff
+          continue
+        }
+
+        failuresInARow = 0
+
+        if (exit.value.status === 'completed') {
           idleIterations = 0
           woken = false
           continue
         }
 
         // A deferred Work Unit is released and signalled again at once: the slot backs off before claiming it again.
-        if (Exit.isSuccess(exit) && exit.value.status === 'deferred') {
+        if (exit.value.status === 'deferred') {
           yield* Effect.sleep(idleBackoff(idleIterations++))
           woken = true
           continue
         }
 
-        if (Exit.isSuccess(exit) && demand !== undefined && (yield* demand.spare)) return
+        if (demand !== undefined && (yield* demand.spare)) return
 
         // A signal lost anywhere between Postgres, the API and this socket must not leave the slot idle for good
         // (KIT-372): without one in IdleRecheck the slot claims anyway, past the woken slots' empty-generation check.
-        if (Exit.isSuccess(exit) && signals !== undefined) {
+        if (signals !== undefined) {
           // A compute slot without a permit asked for nothing: it looks again once one is free, whatever was signalled.
           const wait =
             permits !== undefined && gate?.refused() === true
@@ -1102,14 +1128,6 @@ export function superviseReplica(
 
           woken = Option.getOrElse(yield* Effect.timeoutOption(wait, IdleRecheck), () => false)
           continue
-        }
-
-        if (Exit.isFailure(exit)) {
-          const error = Cause.findErrorOption(exit.cause)
-
-          if (Option.isSome(error) && error.value instanceof RunnerReplicaError && error.value.kind === 'unauthorized')
-            return yield* error.value
-          yield* Effect.logError('runner_slot_recoverable_error', capacitySlot, Cause.pretty(exit.cause))
         }
 
         yield* Effect.sleep(idleBackoff(idleIterations++))
@@ -1127,6 +1145,12 @@ export function superviseReplica(
   const replicaHeartbeat = Effect.gen(function* () {
     while (true) {
       const exit = yield* Effect.exit(retryTransient(heartbeatCall(heartbeat)))
+
+      if (Exit.isSuccess(exit)) {
+        const recorded = nextHeartbeat
+        nextHeartbeat = Deferred.makeUnsafe<void>()
+        yield* Deferred.succeed(recorded, undefined)
+      }
 
       if (Exit.isSuccess(exit) && wakeAfterHeartbeat) {
         wakeAfterHeartbeat = false

@@ -5,13 +5,16 @@ import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
+import * as Queue from 'effect/Queue'
+import * as SubscriptionRef from 'effect/SubscriptionRef'
 import { engineRunningHere, inVm, type StandInImage, verifying } from './check-engine.test-support'
 import { makeCheckEnvironments } from './check-environments'
 import { checkedOrigin, checkedWork } from './checked-origin.test-support'
 import { runCommand } from './command'
-import { type EngineValue, EngineRefused, type ImageProblem } from './environment/engine'
+import { type EngineValue, EngineRefused, type EnvironmentNetwork, type ImageProblem } from './environment/engine'
 import { engineFiles } from './environment/engine-files'
 import { withLfsObject } from './git-lfs.test-support'
+import type { ListedHosts } from './network-host-watch'
 
 const image = `registry.example.test/acme/dev@sha256:${'a'.repeat(64)}`
 
@@ -222,6 +225,34 @@ describe.skipIf(process.platform !== 'linux')("a project's own image", () => {
       expect((yield* here.contexts).trim().split('\n')).toEqual(['app', 'docker', 'kitman.config.ts'])
       expect(repository.main).not.toBe(repository.feature)
       expect(yield* here.engine.list({})).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('is built with a host blocked meanwhile out of reach', () =>
+    Effect.gen(function* () {
+      const listed = yield* SubscriptionRef.make<ListedHosts>({ allowed: ['listed.example'], blocked: [] })
+      const applied = yield* Queue.unbounded<EnvironmentNetwork>()
+      const blocked = [{ host: 'listed.example', level: 'workspace' }] as const
+      let duringBuild: EnvironmentNetwork | undefined
+
+      const { verify } = yield* project({ main: built('FROM base\n'), feature: {} }, {}, engine => ({
+        ...engine,
+        setNetwork: (environment, network) =>
+          Effect.andThen(engine.setNetwork(environment, network), Queue.offer(applied, network)),
+        start: environment =>
+          Effect.gen(function* () {
+            yield* engine.start(environment)
+
+            if (duringBuild !== undefined) return
+            yield* SubscriptionRef.set(listed, { allowed: [], blocked })
+            duringBuild = yield* Queue.take(applied).pipe(Effect.timeout('5 seconds'), Effect.orDie)
+          })
+      }))
+
+      const ran = yield* verify([tool], { followHosts: () => Effect.succeed(listed) })
+      expect(ran.status).toBe('completed')
+      expect(duringBuild?.blocked).toEqual(blocked)
+      expect(duringBuild?.allowed).not.toContain('listed.example')
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

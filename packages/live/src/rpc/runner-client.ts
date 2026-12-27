@@ -117,7 +117,8 @@ export const makeRunnerRpcClient = (options: ConnectionOptions) =>
       checkpointCleanupAccess: (repoBindingId: string) => authorized(client.CheckpointCleanupAccess({ repoBindingId })),
       /** Delivers the replica's signals until the stream ends or fails. */
       listen: (runnerReplicaId: string, onSignal: (signal: RunnerSignal) => Effect.Effect<void>) =>
-        authorized(Stream.runForEach(client.Signals({ runnerReplicaId }), onSignal))
+        authorized(Stream.runForEach(client.Signals({ runnerReplicaId, networkHosts: true }), onSignal)),
+      networkHosts: (input: Parameters<typeof client.NetworkHosts>[0]) => authorized(client.NetworkHosts(input))
     }
   })
 

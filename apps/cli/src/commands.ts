@@ -3503,6 +3503,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       effectiveMemoryBytes,
       hostPressureProblems,
       hostThrottle,
+      holdsClaim,
       makeHostPressureMonitor,
       makeOthersMeter,
       readHostPressureSample,
@@ -3527,6 +3528,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       failedWhenUnrun,
       onRunnerHost,
       makeReplicaSignals,
+      makeNetworkHostWatch,
       makeChecksUnderWay,
       makeCheckHistory,
       checksRunningOf,
@@ -3551,6 +3553,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       rpcForgeAccess,
       rpcHoldConstraints,
       rpcKnownEvidence,
+      rpcNetworkHosts,
       rpcResolveChecks,
       rpcRunnerCredentials,
       rpcStepCheckpoints,
@@ -4300,6 +4303,8 @@ function startCanonicalHerdrRunnerCommand(input: {
             )
 
           const signals = yield* makeReplicaSignals
+          const networkHosts = makeNetworkHostWatch(rpcNetworkHosts(rpc))
+          const heartbeat = networkHosts.heartbeating(rpc.heartbeat)
 
           const throttle = () => hostThrottle(pressureMonitor.current(), currentPools().compute)
 
@@ -4525,6 +4530,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             rpc,
             runnerReplicaId: replica.id,
             signals,
+            networkHosts,
             checkouts,
             retention,
             failedWorkspaceRetentionHours: () => live.settings.failedWorkspaceRetentionHours,
@@ -4726,7 +4732,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               return version === undefined ? [] : [{ name, version }]
             })
 
-            return rpc.heartbeat({
+            return heartbeat({
               workUnitId: work.id,
               lease: leaseOf(work),
               ...(secrets.length === 0 ? undefined : { secrets })
@@ -4743,7 +4749,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             sandbox: sandboxOf,
             heartbeat: heartbeatOf,
             harnessStarted: work =>
-              Effect.asVoid(rpc.heartbeat({ workUnitId: work.id, lease: leaseOf(work), harnessStarted: true })),
+              Effect.asVoid(heartbeat({ workUnitId: work.id, lease: leaseOf(work), harnessStarted: true })),
             forgeAccess: rpcForgeAccess(rpc),
             repositoryAccess: rpcRunnerCredentials(rpc),
             checkpoints: rpcStepCheckpoints(rpc, signals, storage),
@@ -4754,15 +4760,16 @@ function startCanonicalHerdrRunnerCommand(input: {
               return projectPlatformsNow()
             },
             harnessRunning: work => stepProcessesBase.attemptRunning(input.runnerId, work.id),
-            runAfterMerge: (work, worktree, command, args, setup) =>
+            runAfterMerge: (work, repositoryNetwork, worktree, command, args, setup) =>
               afterMergeRunner(
                 checkSandboxOrVm(work.projectPlatform),
                 computeThreadBudget(currentPools().compute, hostResources().cores),
                 hostDocker,
                 currentVerificationBudget(),
                 verificationSystemdScope,
-                workProcesses
-              )(work, worktree, command, args, setup),
+                workProcesses,
+                networkHosts.follow
+              )(work, repositoryNetwork, worktree, command, args, setup),
             runAgent: (work, worktree, session, steered, refused, launched) =>
               Effect.flatMap(
                 Effect.andThen(
@@ -4909,14 +4916,13 @@ function startCanonicalHerdrRunnerCommand(input: {
               processes: workProcesses,
               checkHistory,
               revokedSecrets: (unit, secrets) =>
-                rpc
-                  .heartbeat({
-                    workUnitId: unit.id,
-                    lease: leaseOf(unit),
-                    ...leaseDuration(renewedLeaseSeconds(unit)),
-                    secrets: [...secrets]
-                  })
-                  .pipe(Effect.map(state => state.revokedSecrets ?? [])),
+                heartbeat({
+                  workUnitId: unit.id,
+                  lease: leaseOf(unit),
+                  ...leaseDuration(renewedLeaseSeconds(unit)),
+                  secrets: [...secrets]
+                }).pipe(Effect.map(state => state.revokedSecrets ?? [])),
+              followHosts: networkHosts.follow,
               sandbox: checkSandboxOrVm,
               projectPlatforms: projectPlatformsNow()
             })(work)
@@ -4931,13 +4937,21 @@ function startCanonicalHerdrRunnerCommand(input: {
 
           const claims = claimWatch(signals.generation)
 
+          const claimHeld = (options?: Parameters<RunnerReplicaControl['claim']>[1]) =>
+            holdsClaim(
+              {
+                claiming: updater.claiming(),
+                diskLow,
+                memorySaturated: pressureMonitor.current().memorySaturated
+              },
+              options
+            )
+
           const control = (capacitySlot: string): RunnerReplicaControl => {
             return {
               claim: (idempotencyKey, options) =>
                 Effect.suspend(() => {
-                  // Memory pressure holds every new claim; CPU contention only throttles compute work.
-                  if (!updater.claiming() || diskLow || pressureMonitor.current().memorySaturated)
-                    return Effect.succeed({})
+                  if (claimHeld(options)) return Effect.succeed({})
 
                   claimsInFlight += 1
 
@@ -5008,10 +5022,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                     return controlPlane.client
                       .heartbeatRunnerReplica(input.runnerId, replica.id, {
                         healthStatus: degraded ? 'degraded' : 'healthy',
-                        drainState:
-                          updater.claiming() && !diskLow && !pressureMonitor.current().memorySaturated
-                            ? 'accepting'
-                            : 'draining',
+                        drainState: claimHeld() ? 'draining' : 'accepting',
                         capacity: reportedCapacity(capacity),
                         telemetry: {
                           activeWorkUnits: [...activeWork.values()].filter(
@@ -5034,7 +5045,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                   Effect.tapError(onProtocolRefusal)
                 ),
               heartbeatWork: (workUnitId, lease, leaseDurationSeconds) =>
-                rpc.heartbeat({ workUnitId, lease, ...leaseDuration(leaseDurationSeconds) }),
+                heartbeat({ workUnitId, lease, ...leaseDuration(leaseDurationSeconds) }),
               complete: completion => rpc.complete(completion),
               release: (workUnitId, lease, crashed, tokens, ranModel) =>
                 rpc.release({

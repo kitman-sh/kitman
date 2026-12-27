@@ -381,6 +381,17 @@ const engineOver = (socket: string, egress: EgressControl): EngineValue => {
         : { heldBy, policy }
     })
 
+  /** Changes the policy Egress holds for an Environment, whichever of its VMs or states it is in. */
+  const changePolicy = (
+    environment: string,
+    operation: string,
+    change: (policy: EnvironmentPolicy) => EnvironmentPolicy
+  ) =>
+    Effect.gen(function* () {
+      const { heldBy, policy } = yield* policyOf(operation, yield* machineOf(environment))
+      yield* setPolicy(operation, heldBy, change(policy))
+    })
+
   /** Holds the VM an Environment has now to its policy, in place of the id that held it. */
   const movePolicy = (environment: string, operation: string) =>
     Effect.gen(function* () {
@@ -684,9 +695,13 @@ const engineOver = (socket: string, egress: EgressControl): EngineValue => {
           operation,
           Object.fromEntries(Object.entries(workLabels(work)).map(([key, value]) => [key, value ?? null]))
         )
-        const { heldBy, policy } = yield* policyOf(operation, yield* machineOf(environment))
-        yield* setPolicy(operation, heldBy, { ...policy, work: workOf(work) })
+        yield* changePolicy(environment, operation, policy => ({ ...policy, work: workOf(work) }))
       }).pipe(assigning => holdingPolicyOf(environment, assigning)),
+    setNetwork: (environment, network) =>
+      holdingPolicyOf(
+        environment,
+        changePolicy(environment, "change an Environment's network", ({ work }) => ({ ...network, work }))
+      ),
     egressStart: egress.start,
     forgetLeftPolicies: Effect.gen(function* () {
       const held = yield* egress.policies

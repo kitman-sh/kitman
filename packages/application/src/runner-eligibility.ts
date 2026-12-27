@@ -244,8 +244,7 @@ export const pausedLineage = (runId: AnyPgColumn | SQL | string) => sql<boolean>
 /** No pause holds the Run `runId` names; a held Run's Work Units wait, leased ones keep their lease. */
 export const unpausedRun = (runId: AnyPgColumn | SQL) => sql`NOT ${pausedLineage(runId)}`
 
-/** Whether a claim of the replica is admitted at `now`, as `matchRunnerReplicaForWork` says. */
-export const takesWork = (now: Date) => {
+const freshReplica = (now: Date) => {
   const fresh = toDate(now.getTime() - DefaultRunnerHeartbeatStaleAfterSeconds * 1000)
 
   return and(
@@ -253,10 +252,16 @@ export const takesWork = (now: Date) => {
     gte(runners.lastHeartbeatAt, fresh),
     eq(runnerReplicas.status, 'active'),
     inArray(runnerReplicas.healthStatus, ['healthy', 'degraded']),
-    eq(runnerReplicas.drainState, 'accepting'),
     gte(runnerReplicas.lastHeartbeatAt, fresh)
   )
 }
+
+/** Whether a claim of the replica is admitted at `now`, as `matchRunnerReplicaForWork` says. */
+export const takesWork = (now: Date) => and(freshReplica(now), eq(runnerReplicas.drainState, 'accepting'))
+
+/** Whether the replica takes no other work at `now` for being under memory pressure, whatever else also stops it. */
+export const drainsUnderMemoryPressure = (now: Date) =>
+  and(freshReplica(now), eq(runnerReplicas.drainState, 'draining'), eq(runnerReplicas.healthStatus, 'degraded'))
 
 /** Whether a claim of the replica may take compute work at `now`: a degraded one, under host pressure, takes none. */
 export const takesCompute = (now: Date) => and(takesWork(now), eq(runnerReplicas.healthStatus, 'healthy'))

@@ -44,7 +44,7 @@ type RunningCommand = {
 type Usage = Omit<EnvironmentUsage, 'pausedCpuMillis'>
 
 type Held = {
-  readonly spec: EnvironmentSpec
+  spec: EnvironmentSpec
   environment: Environment
   usage: Usage
   /** The processor time used when it was last paused. */
@@ -289,6 +289,10 @@ export const makeInMemoryEngine = (
       Effect.map(held(id), found => {
         found.environment = { ...found.environment, work }
       }),
+    setNetwork: (id, network) =>
+      Effect.map(held(id), found => {
+        found.spec = { ...found.spec, network }
+      }),
     egressStart: Effect.suspend(() =>
       egressRuns
         ? Effect.succeed(`start-${egressStarts}`)
@@ -301,7 +305,7 @@ export const makeInMemoryEngine = (
     layer: Layer.succeed(Engine, engine),
     /** Every command run so far. */
     ran,
-    /** What each Environment not yet removed was created with. */
+    /** What each Environment not yet removed was created with, and the network it has now. */
     spec: (environment: string) => environments.get(environment)?.spec,
     /** Stops the Engine's service: operations wait for `startService`, then fail with `EngineUnavailable`. */
     stopService: Effect.asVoid(Latch.close(answers)),
