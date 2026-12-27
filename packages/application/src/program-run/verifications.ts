@@ -10,6 +10,7 @@ import {
   type ProjectPlatform,
   projectPlatformsOf,
   windowsRunRefusal,
+  isSkippedFilesCommand,
   tierOf,
   wholeCheck,
   type ProfileChecks,
@@ -35,6 +36,7 @@ import {
   ranNoTests,
   storableTests,
   testsNotRun,
+  testsNotRunSince,
   type TestsNotRun,
   type TreeEvidence,
   type ProgramCrash,
@@ -1978,9 +1980,12 @@ const requireCheckFiles = (tx: Transaction, verification: Verification, evidence
     if (kept.length !== fileIds.length) return yield* new ApplicationNotFoundError('Run File not found')
   })
 
-/** Whether the evidence is of this check, run whole or for what the change affects. */
+/** Whether the evidence is of this check, run whole, for what the change affects, or on the files of skipped tests. */
 const isOfCheck = (evidence: { readonly name: string; readonly command: string }) => (check: SelectedCheck) =>
-  check.name === evidence.name && (check.command === evidence.command || check.fullCommand === evidence.command)
+  check.name === evidence.name &&
+  (check.command === evidence.command ||
+    check.fullCommand === evidence.command ||
+    isSkippedFilesCommand(check, evidence.command))
 
 const isPipelineCheck = (
   verification: Pick<Verification, 'checksJson'>,
@@ -2327,7 +2332,11 @@ const matchVerificationChecks = (
       head,
       preExisting: head?.status === 'failed' && baseline?.status === 'failed' && !exitedUnstarted(baseline),
       ...(baseline === undefined ? undefined : { baseline: baseline.status }),
-      notRun: testsNotRun(head?.testsJson ?? undefined, baseline?.testsJson ?? undefined, ranAtHead)
+      notRun:
+        testsNotRun(head?.testsJson ?? undefined, baseline?.testsJson ?? undefined, ranAtHead) ??
+        (baselineTree === undefined
+          ? undefined
+          : testsNotRunSince(head?.testsJson ?? undefined, baselineTree, ranAtHead))
     }
   })
 }
@@ -2487,9 +2496,9 @@ export const notRunFields = (notRun: TestsNotRun | undefined) => ({
   ...(notRun === undefined || notRun.newNotRun.length === 0 ? undefined : { newNotRun: notRun.newNotRun })
 })
 
-/** Which tests stored evidence ran and skipped, once its reports name any that ran; a head's skips are read against them. */
+/** Which tests stored evidence ran and skipped, once its reports name any; a head's skips are read against them. */
 const ranTests = (tests: (typeof verificationEvidence.$inferSelect)['testsJson']) =>
-  tests !== null && tests.reports > 0 && tests.ranDigests.length > 0
+  tests !== null && tests.reports > 0 && tests.ranDigests.length + tests.skippedTests.length > 0
     ? { skippedTests: tests.skippedTests, ranDigests: tests.ranDigests }
     : undefined
 
