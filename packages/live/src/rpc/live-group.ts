@@ -57,13 +57,28 @@ export const LiveSubscriptionEvent = Schema.TaggedStruct('Event', { event: LiveE
 
 export const LiveSubscriptionMessage = Schema.Union([LiveSubscriptionOpened, LiveSubscriptionEvent])
 
+/**
+ * A frame as it arrives. A page can be older than the API that serves it, so its event may be one the page does not
+ * know; of that only the place in the stream is read.
+ */
+export const LiveWireFrame = Schema.Union([
+  LiveFrame,
+  Schema.Struct({
+    kind: Schema.Literals(['replay_event', 'live_event']),
+    subscriptionId: Schema.String,
+    sequence: Schema.Int
+  })
+])
+
+export type LiveWireFrame = (typeof LiveWireFrame)['Type']
+
 export const LiveWebSubscriptionOpened = Schema.TaggedStruct('Opened', {
   subscriptionId: Schema.String,
-  frames: Schema.Array(LiveFrame),
+  frames: Schema.Array(LiveWireFrame),
   scannedThrough: Schema.optional(Cursor)
 })
 
-export const LiveWebSubscriptionFrame = Schema.TaggedStruct('Frame', { frame: LiveFrame })
+export const LiveWebSubscriptionFrame = Schema.TaggedStruct('Frame', { frame: LiveWireFrame })
 
 export const LiveWebSubscriptionMessage = Schema.Union([LiveWebSubscriptionOpened, LiveWebSubscriptionFrame])
 

@@ -9,6 +9,7 @@ import {
 import type { KitmanLiveSession, KitmanLiveWebSession } from '@kitman/live'
 import { createKitmanLiveClient } from '@kitman/live'
 import { describe, expect, test, vi } from 'vitest'
+import { watch } from 'vue'
 import {
   createKitmanLiveRuntime,
   liveWebSocketUrl,
@@ -1118,6 +1119,75 @@ describe('kitman live runtime', () => {
 
     await low.runtime.disconnect()
     await high.runtime.disconnect()
+    vi.useRealTimers()
+  })
+
+  test('waits longer each time a subscription fails right after the connection opens, until one has held', async () => {
+    vi.useFakeTimers()
+    const openedAt: number[] = []
+    let refused = true
+    let drop = () => {}
+
+    const runtime = createKitmanLiveRuntime({
+      apiBaseUrl: 'http://localhost:3000',
+      random: () => 1,
+      fetchToken: async () => liveToken({ expiresAt: new Date(Date.now() + 3_600_000).toISOString() }),
+      createRoot: () => ({
+        authenticate: async () => {
+          openedAt.push(Date.now())
+
+          return {
+            ...createWebSession({
+              subscribeWeb: async () => {
+                if (refused) throw new Error('refused')
+
+                return {
+                  subscriptionId: 'sub',
+                  frames: [{ kind: 'replay_complete', subscriptionId: 'sub', sequence: 1, scannedThrough: 'opaque' }],
+                  status: async () => ({ state: 'active' }),
+                  dispose: async () => undefined
+                }
+              }
+            }),
+            onBroken: listener => (drop = () => listener(new Error('Live connection dropped')))
+          }
+        }
+      })
+    })
+
+    const waits = () => openedAt.slice(1).map((at, index) => at - (openedAt[index] ?? 0))
+
+    // A page subscribes each time the connection is ready.
+    const stop = watch(
+      runtime.isTransportReady,
+      ready => {
+        if (ready)
+          void runtime
+            .subscribe(
+              { scope: { kind: 'workspace', workspaceId: 'ws_1' } },
+              { deliver: async () => undefined, deliverBatch: async () => undefined, ping: async () => undefined }
+            )
+            .catch(() => undefined)
+      },
+      { flush: 'sync' }
+    )
+
+    await runtime.connect({ workspaceId: 'ws_1' })
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(waits()).toEqual([250, 500, 1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000])
+
+    refused = false
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(runtime.isTransportReady.value).toBe(true)
+
+    openedAt.length = 0
+    refused = true
+    drop()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(waits()).toEqual([250, 500])
+
+    stop()
+    await runtime.disconnect()
     vi.useRealTimers()
   })
 

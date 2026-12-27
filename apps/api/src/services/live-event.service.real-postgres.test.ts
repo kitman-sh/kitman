@@ -33,6 +33,7 @@ import {
   LiveEventService,
   LiveEventServiceLive
 } from './live-event.service'
+import { taskLiveEvent } from './live-event-builder'
 import { WorkspaceAccessService } from './workspace-access.service'
 
 const postgresUrl = testPostgresUrl
@@ -92,6 +93,107 @@ function runEvent(id: string, operation: 'created' | 'status_changed' | 'updated
       entityVersion: '1'
     }
   }
+}
+
+/** The types nothing in Kitman writes. A new type is written, so it belongs in `writtenData`. */
+const unwritten = [
+  'TaskDependencyCreated',
+  'TaskQuestionPosted',
+  'RunEventCreated',
+  'RunMessageCreated',
+  'RunResultRecorded',
+  'RunnerReplicaUpdated',
+  'RunnerWorkUnitCreated',
+  'RunnerWorkUnitLeaseChanged',
+  'RunnerWorkUnitStatusChanged',
+  'RunnerWorkUnitHeartbeatRecorded',
+  'AccessChanged',
+  'LoopCreated',
+  'LoopUpdated',
+  'LoopStatusChanged',
+  'RunCreated',
+  'LoopChangeCreated',
+  'LoopChangeUpdated',
+  'ApprovalRequested',
+  'ApprovalResolved',
+  'ChangeRequestCreated',
+  'ChangeRequestReviewSubmitted',
+  'McpBridgeResourceUpdated',
+  'McpBridgeToolCalled',
+  'A2aBridgeTaskStatusUpdated',
+  'A2aBridgeArtifactUpdated'
+] as const
+
+const runData = { kind: 'run', workspaceId, runId: 'run-1' }
+
+const runnerData = { kind: 'runner', workspaceId, runnerId: 'runner-1', status: 'online', health: 'healthy' }
+
+const replicaData = { ...runnerData, kind: 'runner_replica', runnerReplicaId: 'replica-1' }
+
+const memoryData = { memoryId: 'memory-1', from: 'proposed', to: 'accepted', scopeType: 'team', scopeId: 'team-1' }
+
+const notificationData = {
+  kind: 'notification',
+  workspaceId,
+  notificationId: 'notification-1',
+  notificationKind: 'question_waiting'
+}
+
+/** What each type is written with: the event builder's input, or with an `operation` the stored data itself. */
+const writtenData: Record<Exclude<keyof typeof LiveEventTypes, (typeof unwritten)[number]>, LiveEvent['data']> = {
+  TaskCreated: { title: 'Ship it' },
+  TaskUpdated: { title: 'Ship it', changedFields: ['priority'] },
+  TaskStatusChanged: { title: 'Ship it', from: 'state-1', to: 'state-2' },
+  TaskMemberChanged: { changedFields: ['members'] },
+  TaskThreadEntryCreated: { threadEntryId: 'entry-1', kind: 'note' },
+  TaskThreadReactionChanged: { threadEntryId: 'entry-1', reaction: 'thumbs_up' },
+  TaskAnswerPosted: { questionId: 'question-1', runId: 'run-1', status: 'answered' },
+  SessionCreated: { sessionId: 'session-1', status: 'active' },
+  SessionUpdateCreated: { sessionUpdateId: 'update-1', threadEntryId: 'entry-1', kind: 'progress' },
+  SessionEnded: { sessionId: 'session-1', status: 'ended' },
+  RunnerCreated: { ...runnerData, operation: 'created' },
+  RunnerUpdated: { ...runnerData, operation: 'updated' },
+  RunnerStatusChanged: { ...runnerData, operation: 'status_changed' },
+  RunnerHeartbeatRecorded: { ...runnerData, operation: 'heartbeat' },
+  RunnerReplicaCreated: { ...replicaData, operation: 'created' },
+  RunnerReplicaStatusChanged: { ...replicaData, operation: 'status_changed' },
+  RunnerReplicaHeartbeatRecorded: { ...replicaData, operation: 'heartbeat' },
+  SelectorChanged: {
+    kind: 'selector',
+    operation: 'changed',
+    workspaceId,
+    selectorKind: 'workspace',
+    authorized: true,
+    reason: 'Following changed.'
+  },
+  MemoryProposed: { ...memoryData, status: 'proposed', confidence: 'medium' },
+  MemoryAccepted: memoryData,
+  MemoryRejected: { ...memoryData, to: 'rejected' },
+  MemoryDeprecated: { ...memoryData, from: 'accepted', to: 'deprecated' },
+  ContextPackCreated: { contextPackId: 'pack-1', mode: 'execution', includedKitCount: 1 },
+  ContextPackInvalidated: { contextPackId: 'pack-1', mode: 'execution', reason: 'task_changed' },
+  RunStatusChanged: { ...runData, operation: 'status_changed', status: 'running' },
+  RunStepChanged: { ...runData, operation: 'updated', status: 'running', stepKey: 'build' },
+  RunSessionUpdateCreated: { ...runData, operation: 'created', stepAttemptId: 'attempt-1', stepKey: 'build' },
+  RunTranscriptAppended: { ...runData, operation: 'created', stepAttemptId: 'attempt-1', sequence: 3 },
+  RunFileChanged: { ...runData, kind: 'run_file', operation: 'created', runFileId: 'file-1', status: 'uploading' },
+  TaskAssetCreated: { assetId: 'asset-1', status: 'pending' },
+  TaskAssetAvailable: { assetId: 'asset-1', status: 'available' },
+  TaskAssetDeleted: { assetId: 'asset-1', status: 'deleted' },
+  TaskLinkCreated: { linkId: 'link-1', kind: 'change_request', provider: 'github', externalId: '7' },
+  TaskLinkDeleted: { linkId: 'link-1', kind: 'change_request' },
+  ChangeRequestOpened: { changeRequestId: 'change-1' },
+  ChangeRequestUpdated: { changeRequestId: 'change-1' },
+  ChangeRequestReadyForReview: { changeRequestId: 'change-1' },
+  ChangeRequestChecksChanged: { changeRequestId: 'change-1' },
+  ChangeRequestMerged: { changeRequestId: 'change-1' },
+  ChangeRequestReviewRecorded: { changeRequestId: 'change-1', changeRequestReviewId: 'review-1', outcome: 'approved' },
+  NotificationCreated: { ...notificationData, operation: 'created' },
+  NotificationUpdated: { ...notificationData, operation: 'updated' },
+  TaskTypesChanged: { kind: 'task_types', operation: 'updated', workspaceId },
+  TaskDeliveryChanged: { kind: 'task_delivery', operation: 'updated', workspaceId },
+  TaskSettingsChanged: { kind: 'task_settings', operation: 'updated', workspaceId, resource: 'projects' },
+  PairingReported: { kind: 'pairing', operation: 'step_changed', workspaceId, pairingId: 'pairing-1' }
 }
 
 const databaseLayer = DbLive.pipe(
@@ -986,6 +1088,67 @@ contract('LiveEventService real PostgreSQL ordering and retention', () => {
           })
         )
       )
+    })
+  )
+
+  it.effect('replays an event of every type Kitman writes to a browser', () =>
+    Effect.gen(function* () {
+      const { append, subscribeWeb } = yield* Effect.promise(() => runtime.runPromise(LiveEventService))
+
+      const { cursor: afterCursor } = yield* Effect.promise(() =>
+        runtime.runPromise(append(workspaceEvent('before-each-type')))
+      )
+
+      if (subscribeWeb === undefined || afterCursor === undefined)
+        return yield* new TestFailure({ message: 'web subscribe is unavailable' })
+
+      const written = Object.entries(writtenData).map(([name, data]) => {
+        const event = taskLiveEvent({
+          // SAFETY: Object.entries widens the keys of a Record to string.
+          type: LiveEventTypes[name as keyof typeof writtenData],
+          actor,
+          workspaceId,
+          taskId: 'task-1',
+          sessionId: 'session-1',
+          subject: 'subject-1',
+          time: wallClockDate(),
+          data
+        })
+
+        return 'operation' in data ? { ...event, data } : event
+      })
+
+      yield* Effect.promise(() =>
+        dbRuntime.runPromise(
+          Effect.flatMap(Db, db =>
+            db.insert(liveEvents).values(
+              written.map(({ id, type, source, data, time }) => ({
+                id,
+                workspaceId,
+                type,
+                source,
+                dataJson: data,
+                createdAt: toDate(time)
+              }))
+            )
+          )
+        )
+      )
+
+      const { frames } = yield* Effect.promise(() =>
+        runtime.runPromise(
+          subscribeWeb(
+            actor,
+            { scope: { kind: 'workspace', workspaceId }, afterCursor },
+            { deliverFrame: () => undefined }
+          )
+        )
+      )
+
+      expect(frames.flatMap(frame => (frame.kind === 'replay_event' ? [frame.event.type] : []))).toEqual(
+        written.map(event => event.type)
+      )
+      expect(frames.at(-1)).not.toHaveProperty('readAgain')
     })
   )
 
