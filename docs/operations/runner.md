@@ -332,8 +332,8 @@ and new value: `kitman runner settings history <runner>`, `runners.settingsHisto
 | `checkSandbox`          | Where checks run instead: any value of `sandbox`, or null (default) to follow it                                                                                                              | For the checks it starts after the next heartbeat                              |
 | `dockerImage`           | The image `docker` runs agents in, pinned by digest                                                                                                                                           | When the Runner starts                                                         |
 | `checkHosts`            | Hosts a sandboxed check may also reach                                                                                                                                                        | For the checks it starts after the next heartbeat                              |
-| `checkDockerImage`      | The `docker:*-dind-rootless` image of a pipeline check's own Docker daemon, pinned by digest                                                                                                  | When the Runner starts                                                         |
-| `checkRegistryImage`    | The `registry:3` image a pipeline check pulls Docker Hub through, pinned by digest                                                                                                            | When the Runner starts                                                         |
+| `checkDockerImage`      | The `docker:*-dind-rootless` image of a pipeline check's own Docker daemon, pinned by digest; does nothing in `vm`                                                                            | When the Runner starts                                                         |
+| `checkRegistryImage`    | The `registry:3` image a pipeline check pulls Docker Hub through, pinned by digest; does nothing in `vm`                                                                                      | When the Runner starts                                                         |
 | `memoryGib`, `cpuCores` | How much of its machine the Runner may use: `auto` (default) or a number from 1; see [Memory and processor](#memory-and-processor)                                                            | Nothing starts by them yet; it reports what they come to in each heartbeat     |
 | `previousHarnesses`     | The Harnesses an Environment gets at their previous pinned version (default none); see [Harnesses in Environments](#harnesses-in-environments)                                                | For the next Environment; one that exists keeps its own                        |
 
@@ -361,8 +361,8 @@ than these settings is not sent them.
 
 ### VMs for agents and checks
 
-`sandbox: vm` runs agents and checks in VMs, and `checkSandbox: vm` checks alone. This kitman runs checks in a VM, and
-agents not yet. Work set to `vm` that cannot run there runs in `srt` or `docker` instead, as with any sandbox that is
+`sandbox: vm` runs agents and checks in VMs, and `checkSandbox: vm` checks alone. This kitman runs checks in a VM, with
+measures, `command` Steps and `after-merge`, and agents not yet. Work set to `vm` that cannot run there runs in `srt` or `docker` instead, as with any sandbox that is
 missing, and the Runner reports `sandbox_missing` with everything that is missing: working [access to KVM](#access-to-kvm),
 an [Engine](#the-engine), an image to boot, or a kitman that runs the work. A shared Runner reports it too. `capabilities.sandboxUnavailable` lists the same, and
 `appliedSettings` the sandboxes it uses. A Runner whose kitman is older than `vm` is sent its default sandbox instead.
@@ -376,9 +376,18 @@ In `vm`, the checks of one Verification, and their baseline, run in an Environme
 - A file over 256 MiB that a check leaves in `KITMAN_RUN_FILES_DIR` is not kept; the Runner logs `check_run_file_not_kept`.
 - It has the processors and memory one Verification may use, the memory rounded up to whole GiB and at least 2.
 - It reaches the hosts a check may reach, and those `mise` fetches tools from: `mise-versions.jdx.dev`, GitHub and its
-  release files, `nodejs.org`, and `tuf-repo.github.com` and `tuf-repo-cdn.sigstore.dev` for the keys of their signatures.
+  release files, `nodejs.org`, and `tuf-repo.github.com` and `tuf-repo-cdn.sigstore.dev` for the keys of their signatures. For
+  images it reaches Docker Hub: `registry-1.docker.io`, `auth.docker.io` and `production.cloudfront.docker.com`.
   The Engine lists names without ports, so a host listed with a port is open on every port, and a host that a block covers
   in part is closed whole. An address, or `localhost`, is not reached.
+- A check that `sandbox.services` gives a Postgres gets one in the Environment's own Docker, on a random `127.0.0.1` port
+  there that its `POSTGRES_URL` names. Each checkout gets a fresh one. One that does not start fails the Verification.
+- A pipeline check uses that Docker too, with no `DOCKER_HOST` set. The containers, networks, volumes and image tags it adds are
+  removed when it ends, so the baseline's checks never meet the head's.
+- Nothing is made in the machine's Docker, and `checkDockerImage` and `checkRegistryImage` do nothing. The Environment
+  pulls its images itself, without a login. An image from another registry needs that registry's hosts in `network` of
+  `kitman.config.ts`; a check that fails on a refused pull names the host in its output.
+- When a check needs that Docker and it does not answer within 60 seconds, the Environment counts as lost.
 - An Environment that does not start, or ends under a check, is logged as `runner_check_environment_lost`. The Verification
   is offered again, and no check fails for it.
 - A Runner that stops or crashes leaves its Environments running. When the same Runner claims the Verification again, it
@@ -388,13 +397,29 @@ In `vm`, the checks of one Verification, and their baseline, run in an Environme
   Runner wrote among its notes of what ran there.
 - After a restart of the Engine the Runner reads on. An Engine that does not answer for 60 seconds gives the Verification
   back, and its Environment stays for the next claim.
+- A check's Postgres and what its Docker held before a pipeline check carry over too.
 - At its start and every minute, a Runner deletes those of its Environments it does not use whose Verification is settled,
   is held by another Runner, which starts it over, or has gone unclaimed for 30 minutes. While Kitman does not answer it
-  deletes none, and logs `check_environments_not_swept`.
+  deletes none of them, and logs `check_environments_not_swept`.
 
-A Verification whose checks name Secrets, use the Postgres of `kitman.config.ts` or include a pipeline check still runs in
-the Runner's other sandbox, as do measures, `command` Steps, `after-merge` and `kitman verify`. A shared Runner with no other
-sandbox refuses them.
+A measure, a `command` Step and a base sync's `after-merge` each get such an Environment of their own too:
+
+- A measure prepares and samples both revisions in one Environment. Only its metrics and output leave it.
+- A `command` Step starts from a clean checkout of its revision, with the tools its version files name and nothing else
+  installed. It has no tags, and of origin's branches only the default one and those the Step names.
+- `after-merge` starts from a copy of the merged checkout, set up as anywhere else.
+- When a command exits 0, what it changed comes back as one patch, without what git ignores, what setup left and
+  repositories nested in the checkout, and the Runner pushes it. Commits it made come back as part of that change. A
+  command that failed brings nothing back.
+- A patch over 100 MiB, or one that does not apply or names a path outside the checkout, changes nothing and fails the
+  Step, which names the reason. For `after-merge` no agent starts.
+- Work whose Environment does not start, or ends under it, is given back as a Verification is.
+- They do not carry on after their Runner stops: it deletes their Environments as it stops, or when it starts again after a
+  crash.
+
+A Verification with a check that names Secrets still runs in the Runner's other sandbox, as do `command` Steps that name
+Secrets or have further repositories, and `kitman verify`. A shared Runner with no other sandbox refuses them. A deploy
+never runs in a VM.
 
 ### Resource classes
 
@@ -1308,7 +1333,8 @@ reused, the check runs once more whatever the baseline showed. It
 reports one result per check and tree: status, exit code, duration and the last 4,000 characters of output
 with credentials redacted. A verification whose lease runs out is claimed again under a new lease.
 
-A check marked as the pipeline (`pipeline: true`, such as `scripts/check.sh`) never reaches the
+In [`vm`](#vms-for-agents-and-checks) the Postgres and a pipeline check's Docker are the Environment's own; what follows is
+of the other sandboxes. A check marked as the pipeline (`pipeline: true`, such as `scripts/check.sh`) never reaches the
 host's Docker: srt still blocks `/var/run/docker.sock`, and the check's `DOCKER_HOST` names a rootless Docker daemon of
 its own instead. The Replica starts it with docker on its host from the `checkDockerImage` setting, a
 `docker:*-dind-rootless` image pinned by digest, unprivileged, with no capability added, no device but the

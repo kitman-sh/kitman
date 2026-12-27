@@ -4,8 +4,8 @@ import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import type { WorkUnitHold } from '@kitman/core'
-import { CheckEnvironmentLost } from './check-environment'
-import type { EngineValue } from './environment/engine'
+import { CheckEnvironmentLost, type CheckEnvironmentKind, checkEnvironmentKinds } from './check-environment'
+import type { EngineValue, Environment } from './environment/engine'
 
 /** How long an Environment waits for a Runner to claim its Work Unit again. */
 export const unclaimedEnvironmentTime = Duration.minutes(30)
@@ -27,7 +27,13 @@ const isAbandoned = (hold: WorkUnitHold | undefined) =>
 
 export type CheckEnvironments = ReturnType<typeof makeCheckEnvironments>
 
-/** The Environments of a Runner's checks, which outlive the process that made them. One process has one of these. */
+/** Whether a later attempt carries on in an Environment of `kind`; work of any other kind starts over. */
+const isCarriedOn = (kind: Environment['work']['kind']) => kind === 'check'
+
+/**
+ * The Environments of a Runner's checks and commands. Those of checks outlive the process that made them. One process has
+ * one of these.
+ */
 export const makeCheckEnvironments = ({
   engine,
   runnerId,
@@ -40,10 +46,16 @@ export const makeCheckEnvironments = ({
 }) => {
   const inUse = new Set<string>()
   const leaving = new Set<string>()
+  /** The Work Units an Environment is being made for: the Engine may list one before `inUse` has it. */
+  const making = new Set<string>()
 
   const signatureOf = (environment: string, text: string) => hmacSha256(noteKey, `${environment}:${text}`, 'base64url')
 
-  const isUnused = ({ id }: { readonly id: string }) => !inUse.has(id)
+  const isUnused = ({ id, work }: Environment) =>
+    !inUse.has(id) && (work.workUnitId === undefined || !making.has(work.workUnitId))
+
+  /** Whether an execution that ends with `exit` leaves its Work Unit's checks running. */
+  const isLeft = (workUnitId: string, exit: Exit.Exit<unknown, unknown>) => leaving.has(workUnitId) || engineAway(exit)
 
   /** Deletes one that is in use, which it then no longer is. */
   const remove = (environment: string) =>
@@ -55,14 +67,33 @@ export const makeCheckEnvironments = ({
     )
 
   /** Ends the use of one, unless it was removed before. */
-  const release = (workUnitId: string, environment: string, exit: Exit.Exit<unknown, unknown>) =>
+  const release = (
+    { workUnitId, kind }: { readonly workUnitId: string; readonly kind: CheckEnvironmentKind },
+    environment: string,
+    exit: Exit.Exit<unknown, unknown>
+  ) =>
     Effect.suspend(() => {
       if (!inUse.has(environment)) return Effect.void
 
-      return leaving.has(workUnitId) || engineAway(exit)
+      return isCarriedOn(kind) && isLeft(workUnitId, exit)
         ? Effect.sync(() => void inUse.delete(environment))
         : remove(environment)
     })
+
+  const removeUnused = (found: readonly Environment[]) =>
+    Effect.forEach(
+      found,
+      environment =>
+        Effect.suspend(() => {
+          // A claim may have taken it up since.
+          if (!isUnused(environment)) return Effect.void
+          // An attempt that begins meanwhile passes it over.
+          inUse.add(environment.id)
+
+          return remove(environment.id)
+        }),
+      { concurrency: 'unbounded', discard: true }
+    )
 
   return {
     /** `text` as a note that `signed` takes for this Runner's own: what runs in an Environment can write notes too. */
@@ -83,44 +114,50 @@ export const makeCheckEnvironments = ({
 
           for (const { id } of found) inUse.add(id)
           yield* Effect.addFinalizer(exit =>
-            Effect.forEach(found, ({ id }) => release(workUnitId, id, exit), { discard: true })
+            Effect.forEach(found, ({ id }) => release({ workUnitId, kind: 'check' }, id, exit), { discard: true })
           )
 
           return found
         })
       ),
     remove,
+    isLeft,
     /**
-     * Uses the Environment `acquire` gives for a Work Unit until the scope ends, which deletes it, unless the work is
-     * left or the Engine is away.
+     * Uses the Environment `acquire` gives for a Work Unit until the scope ends, which deletes it, unless it is for
+     * checks and the work is left or the Engine is away.
      */
-    using: <E, R>(workUnitId: string, acquire: Effect.Effect<string, E, R>) =>
+    using: <E, R>(
+      work: { readonly workUnitId: string; readonly kind: CheckEnvironmentKind },
+      acquire: Effect.Effect<string, E, R>
+    ) =>
       Effect.acquireRelease(
-        Effect.tap(acquire, environment => Effect.sync(() => inUse.add(environment))),
-        (environment, exit) => release(workUnitId, environment, exit)
+        Effect.suspend(() => {
+          making.add(work.workUnitId)
+
+          return acquire
+        }).pipe(
+          Effect.tap(environment => Effect.sync(() => inUse.add(environment))),
+          Effect.ensuring(Effect.sync(() => making.delete(work.workUnitId)))
+        ),
+        (environment, exit) => release(work, environment, exit)
       ),
     /** Leaves a Work Unit's Environment running when its execution ends, for whoever claims the Work Unit next. */
     leave: (workUnitId: string) => Effect.sync(() => void leaving.add(workUnitId)),
-    /** Deletes the unused ones that no Runner will carry on in, by who holds their Work Units. */
+    /** Deletes the unused ones that no Runner will carry on in: those of checks by who holds their Work Units. */
     sweep: <E, R>(holdsOf: (workUnitIds: readonly string[]) => Effect.Effect<readonly WorkUnitHold[], E, R>) =>
       Effect.gen(function* () {
-        const found = (yield* engine.list({ runnerId, kind: 'check' })).filter(isUnused)
+        const found = (yield* engine.list({ runnerId })).filter(
+          environment => checkEnvironmentKinds.some(kind => kind === environment.work.kind) && isUnused(environment)
+        )
 
-        if (found.length === 0) return
-        const holds = yield* holdsOf([...new Set(found.flatMap(({ work }) => work.workUnitId ?? []))])
+        yield* removeUnused(found.filter(({ work }) => !isCarriedOn(work.kind)))
+        const carriedOn = found.filter(({ work }) => isCarriedOn(work.kind))
 
-        yield* Effect.forEach(
-          found.filter(({ work }) => isAbandoned(holds.find(hold => hold.workUnitId === work.workUnitId))),
-          // A claim may have taken it up since.
-          ({ id }) =>
-            Effect.suspend(() => {
-              if (inUse.has(id)) return Effect.void
-              // An attempt that begins meanwhile passes it over.
-              inUse.add(id)
+        if (carriedOn.length === 0) return
+        const holds = yield* holdsOf([...new Set(carriedOn.flatMap(({ work }) => work.workUnitId ?? []))])
 
-              return remove(id)
-            }),
-          { concurrency: 'unbounded', discard: true }
+        yield* removeUnused(
+          carriedOn.filter(({ work }) => isAbandoned(holds.find(hold => hold.workUnitId === work.workUnitId)))
         )
       })
   }

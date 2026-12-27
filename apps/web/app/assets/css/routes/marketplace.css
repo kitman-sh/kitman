@@ -107,7 +107,7 @@
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
-  color: var(--ui-primary);
+  color: var(--kitman-link);
   font-size: 0.875rem;
   text-decoration: underline;
 }

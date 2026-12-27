@@ -6,7 +6,15 @@ import * as FileSystem from 'effect/FileSystem'
 import type * as Layer from 'effect/Layer'
 import type * as Scope from 'effect/Scope'
 import { copyFromCheckout } from './checkout-files'
-import { gitAt, mergeInto, settleCheckout, stageAll, withScratchIndex, type GitCommand } from './checkout-git'
+import {
+  applyPatch,
+  gitAt,
+  mergeInto,
+  settleCheckout,
+  stageAll,
+  withScratchIndex,
+  type GitCommand
+} from './checkout-git'
 import { runCommand } from './command'
 
 const run = <A, E>(effect: Effect.Effect<A, E, Scope.Scope | Layer.Success<typeof BunServices.layer>>) =>
@@ -331,6 +339,54 @@ describe('staging a checkout', () => {
         yield* stageAll(worktree)
 
         expect((yield* gitAt(worktree)('ls-files')).trim().split('\n')).toEqual(['.gitignore', 'dir/b.txt'])
+      })
+    )
+  )
+})
+
+describe('applying a patch to a checkout', () => {
+  const adding = (path: string) =>
+    `diff --git a/${path} b/${path}\nnew file mode 100644\n--- /dev/null\n+++ b/${path}\n@@ -0,0 +1 @@\n+planted\n`
+
+  const bytes = (patch: string) => new TextEncoder().encode(patch)
+
+  it.live.each(['../planted', '/planted', 'dir/../../planted', '.git/hooks/post-index-change'])(
+    'refuses one that names %s, and writes nothing of it',
+    path =>
+      run(
+        Effect.gen(function* () {
+          const { fs, root, worktree, inWorktree } = yield* checkout
+          const refused = yield* Effect.flip(applyPatch(worktree, bytes(adding('inside.txt') + adding(path))))
+
+          expect(refused.message).toContain(path.replace(/^\//u, ''))
+          expect(yield* inWorktree('status', '--porcelain', '--ignored')).toBe('')
+          expect(yield* fs.exists(`${root}/runs/planted`)).toBe(false)
+          expect(yield* fs.exists(`${root}/planted`)).toBe(false)
+          expect(yield* fs.exists('/planted')).toBe(false)
+        })
+      )
+  )
+
+  it.live('follows no link the patch makes, and runs no hook', () =>
+    run(
+      Effect.gen(function* () {
+        const { fs, root, clone, worktree } = yield* checkout
+        const mark = `${root}/mark`
+
+        for (const name of ['post-index-change', 'post-checkout', 'applypatch-msg', 'pre-applypatch'])
+          yield* fs.writeFileString(`${clone}/.git/hooks/${name}`, `#!/bin/sh\ntouch ${mark}\n`, { mode: 0o755 })
+
+        const link = `diff --git a/out b/out\nnew file mode 120000\n--- /dev/null\n+++ b/out\n@@ -0,0 +1 @@\n+${root}\n\\ No newline at end of file\n`
+
+        // Plain git would run the hooks itself.
+        yield* Effect.flip(applyPatch(worktree, bytes(link + adding('out/planted'))))
+        expect(yield* fs.readDirectory(worktree)).not.toContain('out')
+
+        yield* applyPatch(worktree, bytes(link + adding('inside.txt')))
+        expect(yield* fs.readLink(`${worktree}/out`)).toBe(root)
+        expect(yield* fs.readFileString(`${worktree}/inside.txt`)).toBe('planted\n')
+        expect(yield* fs.exists(`${root}/planted`)).toBe(false)
+        expect(yield* fs.exists(mark)).toBe(false)
       })
     )
   )

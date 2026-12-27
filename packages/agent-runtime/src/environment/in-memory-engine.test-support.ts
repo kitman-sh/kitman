@@ -18,6 +18,7 @@ import {
   type EngineValue,
   type Environment,
   EnvironmentFileMissing,
+  EnvironmentFileTooLarge,
   EnvironmentLost,
   type EnvironmentSpec,
   type EnvironmentUsage,
@@ -258,12 +259,13 @@ export const makeInMemoryEngine = (
               ]
         )
       }),
-    readFile: (environment, path) =>
+    readFile: (environment, path, limit) =>
       Effect.gen(function* () {
         const { files } = yield* running(environment, 'read a file')
         const found = files.get(path)
 
-        if (found !== undefined) return found
+        if (found !== undefined)
+          return found.byteLength > limit ? yield* new EnvironmentFileTooLarge({ path, limit }) : found
 
         if ([...files.keys()].some(name => name.startsWith(`${path}/`)))
           return yield* new EngineRefused({ operation: 'read a file', reason: `${path} is a directory` })

@@ -190,6 +190,16 @@ export class EnvironmentFileMissing extends Data.TaggedError('EnvironmentFileMis
   }
 }
 
+/** A file is longer than what reads it would hold; no more than that was read. */
+export class EnvironmentFileTooLarge extends Data.TaggedError('EnvironmentFileTooLarge')<{
+  readonly path: string
+  readonly limit: number
+}> {
+  override get message() {
+    return `${this.path} is over ${this.limit} bytes`
+  }
+}
+
 export type EngineError = EngineUnavailable | EngineRefused | EnvironmentLost
 
 /** Runs a Runner's Environments. Every operation is safe to repeat, and waits out a restart of the Engine. */
@@ -211,10 +221,12 @@ export type EngineValue = {
   readonly follow: (command: Command, options?: { readonly from?: number }) => Stream.Stream<CommandEvent, EngineError>
   /** The commands started with a note, by any process, in the order they started. */
   readonly noted: (environment: string) => Effect.Effect<readonly NotedCommand[], EngineError>
+  /** Reads a whole file of at most `limit` bytes, and never holds more of a longer one. */
   readonly readFile: (
     environment: string,
-    path: EnvironmentPath
-  ) => Effect.Effect<Uint8Array, EngineError | EnvironmentFileMissing>
+    path: EnvironmentPath,
+    limit: number
+  ) => Effect.Effect<Uint8Array, EngineError | EnvironmentFileMissing | EnvironmentFileTooLarge>
   /** Writes a whole file, making its directories. */
   readonly writeFile: (
     environment: string,

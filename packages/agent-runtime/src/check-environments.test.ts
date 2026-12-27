@@ -12,7 +12,7 @@ const minutes = (count: number) => count * 60_000
 const left = Effect.gen(function* () {
   const engine = Context.get(yield* Layer.build(makeInMemoryEngine().layer), Engine)
 
-  const make = (workUnitId: string, runnerId = 'runner-1', kind: 'check' | 'agent' = 'check') =>
+  const make = (workUnitId: string, runnerId = 'runner-1', kind: 'check' | 'command' | 'agent' = 'check') =>
     Effect.map(
       engine.create({
         runnerId,
@@ -56,11 +56,13 @@ describe("a Runner's check Environments", () => {
   it.effect('are kept while a Verification uses them, also one that began during the sweep', () =>
     Effect.gen(function* () {
       const { make, environments, units } = yield* left
-      yield* environments.using('used', make('used'))
+      yield* environments.using({ workUnitId: 'used', kind: 'check' }, make('used'))
       const idle = yield* make('taken-up')
 
       yield* environments.sweep(() =>
-        Effect.as(environments.using('taken-up', Effect.succeed(idle)), [{ workUnitId: 'taken-up', state: 'settled' }])
+        Effect.as(environments.using({ workUnitId: 'taken-up', kind: 'check' }, Effect.succeed(idle)), [
+          { workUnitId: 'taken-up', state: 'settled' }
+        ])
       )
 
       expect(yield* units).toEqual(['used', 'taken-up'])
@@ -97,6 +99,47 @@ describe("a Runner's check Environments", () => {
       expect(environments.signed('environment-1', note.replace('what', 'more'))).toBeUndefined()
       expect(environments.signed('environment-1', 'what ran')).toBeUndefined()
       expect(environments.signed('environment-1', '')).toBeUndefined()
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect('are deleted when they are of work that starts over, whoever holds it, unless it runs', () =>
+    Effect.gen(function* () {
+      const { make, environments, units } = yield* left
+      yield* environments.using({ workUnitId: 'running', kind: 'command' }, make('running', 'runner-1', 'command'))
+      yield* make('left', 'runner-1', 'command')
+      yield* environments.sweep(() => Effect.die('no checks were left'))
+
+      expect(yield* units).toEqual(['running'])
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect('are kept while they are being made', () =>
+    Effect.gen(function* () {
+      const { make, environments, units } = yield* left
+
+      yield* environments.using(
+        { workUnitId: 'new', kind: 'command' },
+        Effect.tap(make('new', 'runner-1', 'command'), () => environments.sweep(() => Effect.succeed([])))
+      )
+
+      expect(yield* units).toEqual(['new'])
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect('are left as their Runner stops only when they are of checks', () =>
+    Effect.gen(function* () {
+      const { make, environments, units } = yield* left
+
+      yield* Effect.forEach(['check', 'command'] as const, kind =>
+        Effect.scoped(
+          Effect.andThen(
+            environments.using({ workUnitId: kind, kind }, make(kind, 'runner-1', kind)),
+            environments.leave(kind)
+          )
+        )
+      )
+
+      expect(yield* units).toEqual(['check'])
     }).pipe(Effect.scoped)
   )
 

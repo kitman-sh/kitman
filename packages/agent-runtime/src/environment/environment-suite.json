@@ -61,6 +61,9 @@
     "ends a Verification's check with its whole output, run once, after its Runner is killed with SIGKILL and starts again",
     "ends a Verification's check with its whole output, run once, after its Engine restarts",
     "runs a Verification's next check after one that ends the Environment's Docker",
+    "gives a Verification's checks a Postgres from Docker Hub in their Environment, empty again for the baseline, makes nothing in this machine's Docker, and refuses a registry that is not listed",
+    "builds and starts a pipeline check's container in its Environment, leaves none for the baseline's, and makes nothing in this machine's Docker",
+    "ends a check in an Environment that makes no progress, however busy its Postgres is",
     "answers from a VM started from saved state in under 5 s"
   ]
 }

@@ -1588,7 +1588,7 @@ describe('agentStepExecutor', () => {
               yield* fs.writeFileString(`${worktree}/MIGRATION.sql`, 'regenerated\n')
 
               return { exitCode: 0, output: 'rebased\n' }
-            })
+            }).pipe(Effect.orDie)
         })(mergeStep(origin, branchHead))
 
         if (synced.status !== 'completed' || synced.revision === undefined) return yield* Effect.die('not merged')
@@ -1713,7 +1713,10 @@ describe('agentStepExecutor', () => {
               fs.writeFileString(`${worktree}/HALF.sql`, 'half\n'),
               fs.writeFileString(`${worktree}/README.md`, 'half\n'),
               fs.remove(`${worktree}/TARGET.md`)
-            ]).pipe(Effect.as({ exitCode: 1, output: 'generating\nerror: column "name" created twice\n' }))
+            ]).pipe(
+              Effect.as({ exitCode: 1, output: 'generating\nerror: column "name" created twice\n' }),
+              Effect.orDie
+            )
         })(mergeStep(origin, branchHead))
 
         if (synced.status !== 'completed' || synced.revision === undefined) return yield* Effect.die('not merged')
@@ -1805,7 +1808,8 @@ describe('agentStepExecutor', () => {
           runAfterMerge: (_work, worktree, _command, args) =>
             runCommand('git', ['-C', worktree, 'update-ref', 'refs/remotes/origin/main', branchHead]).pipe(
               Effect.andThen(Effect.sync(() => given.push(args))),
-              Effect.as({ exitCode: 0, output: '' })
+              Effect.as({ exitCode: 0, output: '' }),
+              Effect.orDie
             )
         })(mergeStep(origin, branchHead))
 
