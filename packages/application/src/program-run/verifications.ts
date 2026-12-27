@@ -91,6 +91,7 @@ import {
   awaitsDeployApproval,
   deployHeldUp,
   deployLostBefore,
+  isDeploy,
   isNamedDeploy,
   namedDeploy,
   namedDeployClaimLock,
@@ -253,6 +254,10 @@ export interface VerificationsStore {
     readonly resolveOnly?: boolean
     /** Offered only a deploy to a target that names the Runner, however many leases its replica holds. */
     readonly deployOnly?: boolean
+    /** Offered only a deploy to a target that names no Runner, however many leases its replica holds. */
+    readonly unnamedDeployOnly?: boolean
+    /** The Runner claims every deploy beside its slots; a claim for one of them is offered none. */
+    readonly deploysBesideSlots?: boolean
     /** Offered no verify Step, measure or command but `deploy`. */
     readonly withoutChecks?: boolean
     /** The verify Steps a claim `withoutChecks` is offered all the same. */
@@ -509,6 +514,8 @@ export const offeredVerification = (
     readonly resolves?: boolean | undefined
     readonly resolveOnly?: boolean | undefined
     readonly deployOnly?: boolean | undefined
+    readonly unnamedDeployOnly?: boolean | undefined
+    readonly deploysBesideSlots?: boolean | undefined
     readonly withoutChecks?: boolean | undefined
     readonly carriesOn?: readonly string[] | undefined
     readonly deploys?: boolean | undefined
@@ -620,7 +627,9 @@ export const offeredVerification = (
 
   return and(
     claimable,
-    inPool(input.pool),
+    input.unnamedDeployOnly === true
+      ? isDeploy(workUnits.id)
+      : and(inPool(input.pool), input.deploysBesideSlots === true ? not(isDeploy(workUnits.id)) : undefined),
     reachedWorkUnit(q, input, false),
     not(isNamedDeploy(workUnits.id)),
     or(isNull(workUnits.leaseExpiresAt), lte(workUnits.leaseExpiresAt, now)),

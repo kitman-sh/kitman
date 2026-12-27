@@ -275,9 +275,11 @@ export class ClaimTurnPassed extends Data.TaggedError('ClaimTurnPassed')<{ reado
 export interface BesideSlotsClaim {
   readonly resolveOnly?: boolean | undefined
   readonly deployOnly?: boolean | undefined
+  readonly unnamedDeployOnly?: boolean | undefined
 }
 
-export const asksBesideSlots = (claim: BesideSlotsClaim) => claim.resolveOnly === true || claim.deployOnly === true
+export const asksBesideSlots = (claim: BesideSlotsClaim) =>
+  claim.resolveOnly === true || claim.deployOnly === true || claim.unnamedDeployOnly === true
 
 type SlotClaim = PoolSlots &
   BesideSlotsClaim & {

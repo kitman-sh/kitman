@@ -4,6 +4,7 @@ import {
   type RunnerUpdateDrainReport,
   choiceLack,
   claimCapabilities,
+  deployCommandName,
   harnessesThatCanRun,
   projectNeeds,
   projectPlatformsOf,
@@ -329,12 +330,14 @@ export type WorkNeed = {
       }
     /**
      * A found deploy script runs only on its requester's personal Runner: `personalOf`, null for a Run with none. A
-     * deploy to a target that names Runners runs only on those: `named`.
+     * deploy to a target that names Runners runs only on those: `named`. `unnamedDeploy` is one to a target that names
+     * none.
      */
     | {
         readonly kind: 'verification'
         readonly personalOf?: string | null
         readonly named?: NamedDeploy
+        readonly unnamedDeploy?: true
       }
   )
 
@@ -359,6 +362,7 @@ export const agentStepCapabilities = (step: {
 /** What `verificationNeed` reads of a verification, joined with its Work Unit and Run. */
 export const verificationNeedColumns = {
   deploy: sql<boolean>`${runVerifications.deployJson} IS NOT NULL`,
+  deployCommand: sql<boolean>`${runVerifications.commandJson}->>'run' IS NOT DISTINCT FROM ${deployCommandName}`,
   deployScriptFound: sql<boolean>`${runVerifications.deployScriptFoundAt} IS NOT NULL`,
   measure: sql<boolean>`${runVerifications.measureJson} IS NOT NULL`,
   resolve: sql<boolean>`${runVerifications.resolveJson} IS NOT NULL`,
@@ -374,6 +378,7 @@ export const verificationNeedColumns = {
 
 type VerificationNeeds = {
   readonly deploy: boolean
+  readonly deployCommand: boolean
   readonly deployScriptFound: boolean
   readonly measure: boolean
   readonly resolve: boolean
@@ -414,6 +419,9 @@ export const verificationNeed = (verification: VerificationNeeds): WorkNeed & { 
   pool: resourcePool(verification.resourceClass),
   capabilities: verificationCapabilities(verification),
   projectPlatform: verification.verificationPlatform,
+  ...((verification.deploy || verification.deployCommand) && verification.namedDeploy === null
+    ? { unnamedDeploy: true }
+    : undefined),
   ...(verification.namedDeploy !== null
     ? { named: verification.namedDeploy }
     : verification.deployScriptFound && (verification.deploy || verification.command)
@@ -619,7 +627,9 @@ export const takesBesideSlots = (runner: OnlineRunner, need: WorkNeed) =>
   need.kind === 'verification' &&
   (need.named !== undefined
     ? runner.capabilities.deployBesideSlots === true
-    : need.capabilities?.includes('resolve') === true && runner.capabilities.resolveBesideSlots === true)
+    : need.unnamedDeploy === true
+      ? runner.capabilities.unnamedDeployBesideSlots === true
+      : need.capabilities?.includes('resolve') === true && runner.capabilities.resolveBesideSlots === true)
 
 /** Whether a claim of the Runner takes work that needs `need` now: one under CPU pressure may take no compute work. */
 export const takesNeed = (runner: OnlineRunner, need: WorkNeed) =>
@@ -641,7 +651,10 @@ export const ableRunners = (
       lackOf(runner, need) === undefined
   )
 
-/** The replicas of each of `runnerIds` that take work at `now`, with the Runs whose Work Units hold their slots. */
+/**
+ * The replicas of each of `runnerIds` that take work at `now`, with the Runs whose Work Units, or whose agents' own
+ * checks, hold their slots.
+ */
 export const acceptingReplicasOf = (
   db: Pick<KitmanDb['Service'] | Transaction, 'select'>,
   runnerIds: readonly string[],
@@ -657,6 +670,7 @@ export const acceptingReplicasOf = (
             capacity: runnerReplicas.capacityJson,
             turn: runnerReplicas.claimTurn,
             computeTurn: runnerReplicas.computeClaimTurn,
+            telemetry: runnerReplicas.telemetryJson,
             problems: runners.problemsJson
           })
           .from(runnerReplicas)
@@ -668,6 +682,7 @@ export const acceptingReplicasOf = (
             ? []
             : yield* db
                 .select({
+                  id: workUnits.id,
                   replicaId: workUnits.leaseRunnerReplicaId,
                   runId: workUnits.runId,
                   resourceClass: workUnits.resourceClass
@@ -694,6 +709,11 @@ export const acceptingReplicasOf = (
           const heldIn = (pool: ResourcePool) =>
             held.flatMap(lease => (resourcePool(lease.resourceClass) === pool ? [lease.runId] : []))
 
+          // A report outlives a Step that has ended since, whose checks ended with it.
+          const heldByStepChecks = (replica.telemetry.stepChecks ?? []).flatMap(stepId =>
+            held.flatMap(lease => (lease.id === stepId ? [lease.runId] : []))
+          )
+
           const configured = replica.capacity?.computeConcurrency
           const cpuContended = replica.problems.some(problem => problem.code === 'host_overloaded')
 
@@ -705,7 +725,11 @@ export const acceptingReplicasOf = (
             {
               pools: {
                 io: { slots: replica.capacity?.ioConcurrency, runs: heldIn('io'), turn: replica.turn },
-                compute: { slots: computeSlots, runs: heldIn('compute'), turn: replica.computeTurn }
+                compute: {
+                  slots: computeSlots,
+                  runs: [...heldIn('compute'), ...heldByStepChecks],
+                  turn: replica.computeTurn
+                }
               },
               ...(held.some(lease => lease.resourceClass === 'exclusive') ? { exclusive: true as const } : undefined),
               ...(computeSlots !== configured ? { cpuThrottled: true as const } : undefined)
