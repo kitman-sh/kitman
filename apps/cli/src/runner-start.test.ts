@@ -3041,7 +3041,8 @@ describe('a Runner whose checks run in vm', () => {
 
           const now = yield* DateTime.now
           const checks = [{ name: 'waits', command: 'true' }]
-          const unit = checkedWork(origin, checks)
+          // The Runner stops every process on this machine that is marked with the id.
+          const unit = { ...checkedWork(origin, checks), id: `verification-${process.pid}` }
 
           const queued = [
             {
