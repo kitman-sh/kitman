@@ -1,6 +1,7 @@
 import type {
   AttemptTokens,
   ProgramCrash,
+  VerificationWorkUnit,
   WorkUnit,
   WorkUnitClaimInput,
   WorkUnitClaimResult,
@@ -908,6 +909,12 @@ export const runInClass =
         return permits.exclusive(work)
     }
   }
+
+/** Runs a claimed Verification in its class; a deploy beside the slots starts at once, even beside exclusive work. */
+export const runClaimedVerification =
+  (permits: ComputePermits, claimed: VerificationWorkUnit) =>
+  <A, E, R>(work: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+    isDeployBesideSlots(claimed) ? work : runInClass(permits, claimed.resourceClass)(work)
 
 /**
  * Runs every capacity slot until interrupted. A slot that is idle or fails

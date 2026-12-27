@@ -627,7 +627,8 @@ that reports the `unnamedDeployBesideSlots` capability claims it as capacity slo
 and so on, with `unnamedDeployOnly: true`, and runs up to its `computeConcurrency` of them at once. Kitman offers that claim
 only such deploys, under the same rules on who may run them as before, and offers its slots none. Neither CPU pressure nor
 `exclusive` work holds it back; memory pressure, a low disk and an update do. A Runner without that capability takes these
-deploys in its `compute` slots.
+deploys in its `compute` slots. The Runner's page lists every deploy that runs beside the slots, and counts none of them as
+filling one ([ADR-0137](../adr/0137-run-every-deploy-beside-a-runners-slots.md)).
 
 A Runner registered with the role `deploy` keeps only the `deploy-1` claim open. It reports no slots, starts neither Harnesses,
 herdr-core nor an Engine, checks no sandbox or KVM, and runs the deploy command on its host with its own environment.

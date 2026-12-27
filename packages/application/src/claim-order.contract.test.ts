@@ -791,7 +791,12 @@ const verifying = (
   })
 
 /** A Run whose `deploy` command to `target` waits for a Runner. */
-const deployingTo = (space: Workspace, target: string | undefined, createdAt = hoursAgo(1)) =>
+const deployingTo = (
+  space: Workspace,
+  target: string | undefined,
+  createdAt = hoursAgo(1),
+  resourceClass?: ResourceClass
+) =>
   Effect.gen(function* () {
     const runId = yield* openRun(space, createdAt)
     yield* orchestrate(space, runId)
@@ -799,6 +804,7 @@ const deployingTo = (space: Workspace, target: string | undefined, createdAt = h
       store.startVerification(lease, {
         step: 'deploy',
         deferredName: 'command/deploy',
+        ...(resourceClass === undefined ? undefined : { resourceClass }),
         command: {
           run: 'deploy',
           args: ['v1.2.0'],
@@ -1547,6 +1553,26 @@ contract('Claiming the oldest Run first', () => {
         ])
         expect(yield* run(queuedOf(check))).toMatchObject([
           { position: 1, reason: expect.stringMatching(/the 1 compute slot of Runner .* is held by 1 Run/u) }
+        ])
+      })
+    )
+
+    it.live('counts those of every resource class before it, and no `resolveRevisions` Step', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        yield* run(takesDeploysBesideSlots(space))
+        yield* run(reports(space, { resolve: true, resolveBesideSlots: true }))
+        const resolve = yield* run(verifying(space, hoursAgo(5), { resolve: true }))
+        const first = yield* run(deployingTo(space, 'staging', hoursAgo(4), 'io'))
+        const second = yield* run(deployingTo(space, 'staging', hoursAgo(3), 'compute'))
+
+        for (const next of [resolve, first])
+          expect(yield* run(queuedOf(next))).toMatchObject([
+            { position: 1, reason: 'next in line, needing no Runner slot' }
+          ])
+
+        expect(yield* run(queuedOf(second))).toMatchObject([
+          { position: 2, reason: 'behind 1 Run, needing no Runner slot' }
         ])
       })
     )

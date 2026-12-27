@@ -11,7 +11,7 @@ const unit = (
 ) => ({ id: capacitySlot, kind, lease: { capacitySlot }, ...fields }) as WorkUnit
 
 describe('replicaTelemetry', () => {
-  it('counts the work that holds a slot, not what was claimed beside the slots', () => {
+  it('counts the work it runs, deploys beside its slots included, but no resolving of revisions', () => {
     expect(
       replicaTelemetry(
         [
@@ -24,7 +24,7 @@ describe('replicaTelemetry', () => {
         ],
         []
       )
-    ).toEqual({ activeWorkUnits: 3 })
+    ).toEqual({ activeWorkUnits: 5 })
   })
 
   it('names the Step of each compute slot the checks of agents hold', () => {

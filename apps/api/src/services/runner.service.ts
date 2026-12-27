@@ -260,6 +260,7 @@ import {
   drainWaits,
   notifyRunnerPeople as notifyRunnerPeopleOf,
   runsBesideSlots,
+  isDeployVerification,
   runsHeldBy,
   runsNamed,
   servedRepository,
@@ -3316,6 +3317,7 @@ export const RunnerServiceLive = Layer.effect(
               replicaId: workUnits.leaseRunnerReplicaId,
               runId: runVerifications.runId,
               stepKey: runVerifications.step,
+              besideSlots: runsBesideSlots(workUnits.id, workUnits.leaseRunnerReplicaId),
               taskId: tasks.id,
               taskKey: tasks.taskKey,
               title: tasks.title
@@ -3329,7 +3331,7 @@ export const RunnerServiceLive = Layer.effect(
                 leasedNow,
                 eq(workUnits.kind, 'verification'),
                 eq(runVerifications.status, 'waiting'),
-                not(runsBesideSlots(workUnits.id, workUnits.leaseRunnerReplicaId))
+                or(isDeployVerification, not(runsBesideSlots(workUnits.id, workUnits.leaseRunnerReplicaId)))
               )
             )
             .orderBy(asc(runVerifications.createdAt), asc(runVerifications.id))
@@ -3343,16 +3345,17 @@ export const RunnerServiceLive = Layer.effect(
           const runnerOf = new Map(replicaRows.map(replica => [replica.id, replica.runnerId]))
 
           const held = [
-            ...orchestrationRows.map(row => ({ ...row, stepKey: null, agentChecks: false })),
-            ...stepRows.map(row => ({ ...row, agentChecks: false })),
+            ...orchestrationRows.map(row => ({ ...row, stepKey: null, agentChecks: false, besideSlots: false })),
+            ...stepRows.map(row => ({ ...row, agentChecks: false, besideSlots: false })),
             ...verificationRows.map(row => ({ ...row, agentChecks: false })),
-            ...agentCheckRows.map(row => ({ ...row, agentChecks: true }))
+            ...agentCheckRows.map(row => ({ ...row, agentChecks: true, besideSlots: false }))
           ].map(row => ({
             runnerId: row.replicaId === null ? undefined : runnerOf.get(row.replicaId),
             work: {
               runId: row.runId,
               ...(row.stepKey === null ? undefined : { stepKey: row.stepKey }),
               ...(row.agentChecks ? { agentChecks: true as const } : undefined),
+              ...(row.besideSlots ? { besideSlots: true as const } : undefined),
               ...(row.taskId === null || row.taskKey === null || row.title === null
                 ? undefined
                 : { task: { id: row.taskId, taskKey: row.taskKey, title: row.title } })

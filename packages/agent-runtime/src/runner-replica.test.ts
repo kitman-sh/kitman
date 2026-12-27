@@ -1,5 +1,6 @@
 import { TestFailure } from '@kitman/core/test-failure'
-import type { ResourcePool, WorkUnit, WorkUnitClaimResult } from '@kitman/core'
+import type { ResourcePool, VerificationWorkUnit, WorkUnit, WorkUnitClaimResult } from '@kitman/core'
+import type { ResourceClass } from '@kitman/core/resource-class'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import * as Clock from 'effect/Clock'
 import * as Data from 'effect/Data'
@@ -20,6 +21,7 @@ import {
   computePermits,
   RunnerReplicaCancellation,
   runReplica,
+  runClaimedVerification,
   runInClass,
   superviseReplica,
   type ClaimOptions,
@@ -2751,6 +2753,10 @@ describe('replica signals', () => {
     const unit = (id: string, slot: string) =>
       ({ ...work, id, kind: 'verification', lease: { ...work.lease, capacitySlot: slot } }) as WorkUnit
 
+    const verification = (id: string, slot: string, resourceClass: ResourceClass) =>
+      // SAFETY: as above.
+      ({ ...unit(id, slot), resourceClass }) as VerificationWorkUnit
+
     it.effect.each([
       { slots: 1, held: ['compute-1:check'] },
       { slots: 0, held: [] }
@@ -2805,11 +2811,13 @@ describe('replica signals', () => {
     )
 
     it.effect.each([
-      { target: 'names its Runner', asked: 'deployOnly', slot: 'deploy-1' },
-      { target: 'names no Runner', asked: 'unnamedDeployOnly', slot: 'unnamed-deploy-1' }
+      { target: 'names its Runner', asked: 'deployOnly', slot: 'deploy-1', resourceClass: 'compute' },
+      { target: 'names its Runner', asked: 'deployOnly', slot: 'deploy-1', resourceClass: 'exclusive' },
+      { target: 'names no Runner', asked: 'unnamedDeployOnly', slot: 'unnamed-deploy-1', resourceClass: 'compute' },
+      { target: 'names no Runner', asked: 'unnamedDeployOnly', slot: 'unnamed-deploy-1', resourceClass: 'exclusive' }
     ] as const)(
-      'starts a deploy whose target $target at once while the checks of agents hold every compute permit',
-      ({ asked, slot }) =>
+      'starts a deploy of class $resourceClass whose target $target at once while the checks of agents hold every compute permit',
+      ({ asked, slot, resourceClass }) =>
         Effect.scoped(
           Effect.gen(function* () {
             const permits = computePermits(Effect.succeed(2))
@@ -2847,15 +2855,22 @@ describe('replica signals', () => {
                     Effect.sync(() => {
                       const id = options[asked] === true ? queued.shift() : undefined
 
-                      return id === undefined ? {} : { workUnit: unit(id, capacitySlot) }
+                      return id === undefined ? {} : { workUnit: verification(id, capacitySlot, resourceClass) }
                     })
                 }),
                 executor: {
                   execute: claimed =>
-                    Effect.andThen(
-                      Effect.sync(() => started.push(`${claimed.lease.capacitySlot}:${claimed.id}`)),
-                      Effect.never
-                    )
+                    claimed.kind === 'verification'
+                      ? runClaimedVerification(
+                          permits,
+                          claimed
+                        )(
+                          Effect.andThen(
+                            Effect.sync(() => started.push(`${claimed.lease.capacitySlot}:${claimed.id}`)),
+                            Effect.never
+                          )
+                        )
+                      : Effect.die('only a deploy was queued')
                 },
                 signals
               })
@@ -2865,6 +2880,35 @@ describe('replica signals', () => {
             expect(started).toEqual([`${slot}:deploy`])
           })
         ).pipe(Effect.provide(TestClock.layer()))
+    )
+
+    it.effect('starts a deploy beside exclusive work, which other compute work waits for', () =>
+      Effect.gen(function* () {
+        const permits = computePermits(Effect.succeed(2))
+        const started: string[] = []
+
+        const start = (id: string, slot: string, resourceClass: ResourceClass) =>
+          Effect.forkScoped(
+            runClaimedVerification(
+              permits,
+              verification(id, slot, resourceClass)
+            )(
+              Effect.andThen(
+                Effect.sync(() => started.push(id)),
+                Effect.never
+              )
+            )
+          )
+
+        yield* start('benchmark', 'compute-1', 'exclusive')
+        yield* Effect.yieldNow
+        yield* start('check', 'compute-2', 'compute')
+        yield* start('named', 'deploy-1', 'compute')
+        yield* start('unnamed', 'unnamed-deploy-1', 'compute')
+        yield* Effect.yieldNow
+
+        expect(started).toEqual(['benchmark', 'named', 'unnamed'])
+      }).pipe(Effect.scoped)
     )
 
     it.effect('runs as many unnamed deploys at once as it has compute slots', () =>

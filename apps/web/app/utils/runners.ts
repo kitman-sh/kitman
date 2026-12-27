@@ -47,7 +47,7 @@ export function orderedRunners(runners: readonly Runner[]) {
 }
 
 export function runnerLoad(activity: RunnerActivity | undefined) {
-  const busy = activity?.working.length ?? 0
+  const busy = activity?.working.filter(work => work.besideSlots !== true).length ?? 0
   const capacity = activity?.capacitySlots
 
   return capacity === undefined

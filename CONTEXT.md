@@ -828,7 +828,7 @@ What a Work Unit mostly uses, which decides the Runner slots it takes. `io` work
 
 ## Verification
 
-A Work Unit that runs a repository's checks against a head, and its baseline when needed, and records the evidence. A Verification takes a `compute` slot of its Runner unless it declares another [Resource Class](#resource-class). A `resolveRevisions` Step is leased as one but runs no check: a Runner claims it beside its slots, so it never waits behind checks. So is a [Deploy](#deploy), whether or not its [Deploy Target](#deploy-target) names Runners.
+A Work Unit that runs a repository's checks against a head, and its baseline when needed, and records the evidence. A Verification takes a `compute` slot of its Runner unless it declares another [Resource Class](#resource-class). A `resolveRevisions` Step is leased as one but runs no check: a Runner claims it beside its slots, so it never waits behind checks. So is a [Deploy](#deploy), whether or not its [Deploy Target](#deploy-target) names Runners ([ADR-0137](docs/adr/0137-run-every-deploy-beside-a-runners-slots.md)).
 
 _Avoid_: check run, verify step
 
@@ -1083,7 +1083,7 @@ health and waiting state without session content or connection details.
 
 One live worker process, service, container, or pod replica of an Runner. RunnerReplicas heartbeat independently, advertise observed per-replica capacity and cache hints, and own the leases for work they have claimed.
 
-A claim for a slot counts the slots a RunnerReplica's live leases fill against its capacity, under a lock on its row, so claims racing on its slots cannot pass it. A slot counts once however many leases name it, and the slot that asks fills none. A claim that finds no work for its slot because the RunnerReplica is full is told so. A `resolveRevisions` Step or a deploy it claims beside its slots is not counted, and a full RunnerReplica is still given one. The active Work Units it reports on a heartbeat, and the agent Steps whose own checks hold its compute slots, are for people to read, and no claim depends on them.
+A claim for a slot counts the slots a RunnerReplica's live leases fill against its capacity, under a lock on its row, so claims racing on its slots cannot pass it. A slot counts once however many leases name it, and the slot that asks fills none. A claim that finds no work for its slot because the RunnerReplica is full is told so. A `resolveRevisions` Step or a deploy it claims beside its slots is not counted, and a full RunnerReplica is still given one. The active Work Units it reports on a heartbeat, deploys included, and the agent Steps whose own checks hold its compute slots, are for people to read, and no claim depends on them.
 
 RunnerReplica is not an authorization principal and is not a separate runner installation. It is the replica-level liveness, capacity, lease ownership, and telemetry member of a logical Runner.
 

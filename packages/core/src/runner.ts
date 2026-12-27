@@ -2008,7 +2008,7 @@ export const RunnerList = Schema.Struct({
   items: Schema.Array(Runner)
 })
 
-/** What a Runner is doing now: the work holding its slots, and how many slots its replicas offer. */
+/** What a Runner is doing now: the work it runs, and how many slots its replicas offer. */
 export const RunnerActivity = Schema.Struct({
   runnerId: Id,
   working: Schema.Array(
@@ -2018,6 +2018,8 @@ export const RunnerActivity = Schema.Struct({
       stepKey: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
       /** The slot is held by checks the Step's agent runs with `kitman verify`, beside the slot the Step itself holds. */
       agentChecks: Schema.optionalKey(Schema.Literal(true)),
+      /** A deploy the Runner runs beside its slots, holding none of them. */
+      besideSlots: Schema.optionalKey(Schema.Literal(true)),
       task: Schema.optionalKey(Schema.Struct({ id: Id, taskKey: TaskKey, title: Schema.String }))
     })
   ),

@@ -3612,10 +3612,10 @@ function startCanonicalHerdrRunnerCommand(input: {
       runCheckouts,
       runnerStepAttemptFromAgentStep,
       runningKindOf,
-      isDeployBesideSlots,
       isNamedDeploy,
       deployRefusal,
       renewedLeaseSeconds,
+      runClaimedVerification,
       runInClass,
       resourceClassOf,
       superviseReplica,
@@ -5047,8 +5047,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               execution
             )
 
-            // It never waits behind Builds, even exclusive ones.
-            return isDeployBesideSlots(work) ? verified : runInClass(permits, work.resourceClass)(verified)
+            return runClaimedVerification(permits, work)(verified)
           }
 
           const claims = claimWatch(signals.generation)
