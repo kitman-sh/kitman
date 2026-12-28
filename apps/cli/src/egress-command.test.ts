@@ -3,6 +3,7 @@ import { egressControl } from '@kitman/agent-runtime/egress/control'
 import { clientHello, engineConnection } from '@kitman/agent-runtime/egress/fake-engine.test-support'
 import { VmId } from '@kitman/agent-runtime/egress/policy'
 import { freePort } from '@kitman/agent-runtime/half-close.test-support'
+import { runnerAuthority } from '@kitman/agent-runtime/runner-authority'
 import { unixSocketsAllowed } from '@kitman/agent-runtime/unix-sockets.test-support'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
@@ -49,6 +50,27 @@ describe('kitman egress serve', () => {
         expect((yield* loggedLines).at(-1)).toBe(
           `{"event":"egress_refused","vm":"${vm}","host":"unlisted.example","port":443,"reason":"not_allowed"}`
         )
+
+        // It has the authorities its Runner keeps beside its own directory, to swap references with.
+        const { certificate } = yield* runnerAuthority(`${home}/.kitman/runner/data/authorities/runner-1`)
+
+        yield* egressControl(`${directory}/control.sock`).setPolicy(vm, {
+          allowed: ['8.8.8.8'],
+          blocked: [],
+          work: { kind: 'other' },
+          secrets: { 'secret://team/TOKEN': { value: 'planted', hosts: ['8.8.8.8'] } },
+          trusted: certificate
+        })
+
+        const swapping = yield* engineConnection(port, {
+          token: (yield* readText(`${directory}/token`)).trim(),
+          vm,
+          to: { address: '203.0.113.7', port: 443 },
+          // Its handshake goes no further, so nothing is sent on.
+          firstBytes: clientHello('8.8.8.8')
+        })
+
+        expect(swapping.answer).toBe('redirect')
 
         yield* Fiber.interrupt(serving)
         expect(yield* exists(`${directory}/policies/${vm}.json`)).toBe(true)

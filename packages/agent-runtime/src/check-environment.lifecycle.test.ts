@@ -1,7 +1,7 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it, vi } from '@effect/vitest'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
-import { type ResolvedChecks, type VerificationWorkUnit } from '@kitman/core'
+import type { VerificationWorkUnit } from '@kitman/core'
 import * as Config from 'effect/Config'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
@@ -11,16 +11,7 @@ import * as Stream from 'effect/Stream'
 import { engineRunningHere, inVm, kitmanTestImage as image, verifying } from './check-engine.test-support'
 import { dockerCheckDaemon } from './check-docker'
 import { CheckEnvironmentLost } from './check-environment'
-import {
-  budget,
-  failing,
-  none,
-  type Options,
-  passing,
-  refusal,
-  reportedBy,
-  sandboxed
-} from './check-environment.test-support'
+import { budget, failing, none, type Options, passing, refusal, reportedBy } from './check-environment.test-support'
 import { makeCheckEnvironments } from './check-environments'
 import { dockerCheckPostgres } from './check-postgres'
 import { CheckPostgresImage } from './check-postgres-container'
@@ -707,42 +698,10 @@ export default defineRepository({
     )
   })
 
-  describe('what cannot run in one yet', () => {
-    const named = { ...passing, secrets: ['API_TOKEN'] }
-
-    it.live('runs where the Runner runs without vm, as a command and checks that name Secrets do', () =>
-      Effect.gen(function* () {
-        const repository = yield* checkedOrigin(none)
-        const here = yield* engineRunningHere()
-
-        const resolved: ResolvedChecks = {
-          checks: [named, sandboxed],
-          secretValues: { API_TOKEN: 'value' },
-          secretDestinations: { API_TOKEN: { scope: 'team', hosts: ['api.example.test'], version: 'v1' } }
-        }
-
-        const checked = yield* verifying(
-          { sandbox: inVm(here.engine), resolveChecks: () => Effect.succeed(resolved) },
-          checkedWork(repository, [])
-        )
-
-        const commanded = yield* verifying(
-          { sandbox: inVm(here.engine) },
-          { ...checkedWork(repository, []), command: { run: 'missing' } }
-        )
-
-        expect(checked.evidence?.head.checks).toMatchObject([
-          { status: 'passed' },
-          { status: 'passed', outputTail: '' }
-        ])
-        expect(commanded.evidence?.commanded).toEqual({ status: 'missing' })
-        expect(here.memory.ran).toEqual([])
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
-    )
-
+  describe('a deploy, which runs in none', () => {
     it.live('is refused on a shared Runner with no other sandbox, never run on its host', () =>
       Effect.gen(function* () {
-        const repository = yield* checkedOrigin(none)
+        const repository = yield* checkedOrigin({ main: declaringCommands({ deploy: 'echo ran' }), feature: {} })
         const here = yield* engineRunningHere()
 
         const nothing: VerificationSandbox = {
@@ -753,11 +712,15 @@ export default defineRepository({
 
         const sandbox = inVm(here.engine, nothing)
 
-        expect(yield* verifying({ sandbox }, checkedWork(repository, [named]))).toMatchObject({
+        expect(
+          yield* verifying({ sandbox }, { ...checkedWork(repository, []), command: { run: 'deploy' } })
+        ).toMatchObject({
           status: 'failed',
           hostCause: 'sandbox'
         })
-        expect((yield* verifying({ sandbox }, checkedWork(repository, [passing]))).status).toBe('completed')
+        expect((yield* verifying({ sandbox }, checkedWork(yield* checkedOrigin(none), [passing]))).status).toBe(
+          'completed'
+        )
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
   })

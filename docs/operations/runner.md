@@ -279,8 +279,8 @@ runs it from that checkout.
   measures and commands set to `vm` wait rather than run in another sandbox: its claims
   carry `withoutChecks: true`, and Kitman offers those no verify Step, measure or command
   but `deploy`. What a Step needs is known only once a Runner has read the Repository
-  Profile, so one that would run outside an Environment, such as a check that names
-  Secrets, waits too. Deploys and agent Steps go on; a base sync that has to run
+  Profile, so one that would run outside an Environment, such as a command with further
+  repositories, waits too. Deploys and agent Steps go on; a base sync that has to run
   `after-merge` is given back until Egress answers. A check or measure that fails after
   Egress stopped under it counts for nothing and is offered again, and a command ends
   interrupted. Within a heartbeat of Egress answering again, the Problem clears and the Runner takes
@@ -298,7 +298,8 @@ What it decides:
   allowed name up on this machine and connects to what it finds, at the port the
   program dialled. The address the program dialled is ignored where there is a name.
 - **It decides once for each connection**, by the first name in it. A later request
-  on the same connection, or a `Host` inside TLS, is not seen.
+  on the same connection, or a `Host` inside TLS, is not seen, but for a connection to a
+  [Secret's host](#secrets-in-an-environment).
 - **A changed policy decides the connections after it.** An open connection goes on
   when its host is no longer listed. It is closed, and logged like any other refusal,
   when the new policy blocks its host or address, as are all of a VM's when its policy
@@ -335,11 +336,13 @@ only the Runner's user can open:
 
 - `control.sock`: where the Runner gives and removes the policy of each VM: its
   allowed hosts, its private hosts, its blocked hosts with the level that blocks each,
-  and whose work is in it. A VM without a policy reaches nothing. It names its own version at `/version`,
+  whose work is in it, the references, values and hosts of its Secrets, and the certificate
+  it trusts. It also answers what it refused a VM because of a Secret. A VM without a policy reaches nothing. It names its own version at `/version`,
   so a Runner and an Egress of neighbouring releases work together; one that names none is
   version 1. A Runner that does not know the version leaves that Egress to the Environments that
   run, starts no new one and reports `egress_down` until it has switched it.
-- `policies/<vm>.json`: those policies, which a restart reads again. One it cannot
+- `policies/<vm>.json`: those policies, which a restart reads again. While work that names
+  Secrets runs, its VM's file holds their values. One it cannot
   read is logged as `egress_policy_unreadable`, and its VM reaches nothing. The Runner
   removes those of Environments deleted while Egress was down when it starts, and when
   Egress returns.
@@ -365,6 +368,12 @@ Each refusal is one line of JSON, with no content of the connection:
 | `not_found`, `unreachable`                | the host has no address, or none that answers                             |
 | `unknown_vm`                              | the VM has no policy                                                      |
 | `wrong_token`, `not_the_engine`           | another program connected, not this Runner's Engine                       |
+| `secret_refused`                          | a request carried a Secret's reference where it is not swapped            |
+| `secret_not_in_header`                    | a connection to a Secret's host was not HTTP                              |
+| `no_authority`                            | Egress has no key of the authority the VM trusts, for a Secret's host     |
+
+The two about a Secret name its `reference` too, and are logged once for each VM, reference,
+host, port and reason.
 
 Inside Kitman's own image every name has the placeholder address `198.18.0.2`, from
 a resolver in the Environment, so looking a name up sends nothing out. A program
@@ -373,6 +382,36 @@ image a project names itself has no such resolver, and the Engine's own is close
 its `/etc/hosts` is given the listed names with that address. A listed wildcard cannot be
 in that file: programs there cannot reach its hosts by name, and neither can the
 containers of a Docker the image starts reach any listed host by name.
+
+#### Secrets in an Environment
+
+A check or `command` Step in `vm` holds each Secret it names as a reference,
+`secret://team/API_TOKEN`. Its value never enters the Environment. While that check or
+command runs, the Runner gives Egress its references, values and hosts with the VM's policy.
+
+- **Egress opens the TLS of a Secret's hosts alone**, with a certificate of the Runner's own
+  authority, which the Environment trusts. Every other connection passes as it is, with the
+  host's own certificate.
+- A reference in a header, alone or inside a Basic credential, becomes its value in an HTTPS
+  request to one of that Secret's hosts. Any other request there with a reference gets 403, and
+  nothing of it is sent. That covers one in a URL or over plain HTTP, one of another Secret's
+  host, and one the Environment does not hold. The check's output says so when it fails.
+- **A reference works only in its own Environment.** Copied to another, it is unknown there. A
+  host that no Secret of an Environment is for gets a reference as the text it is.
+- References end with the check or command, and with the Environment. The Runner asks Kitman
+  every 30 seconds which Secrets were deleted or replaced; the next request with one is
+  refused, also on an open connection. What starts afterwards gets the new value.
+- **A Secret whose traffic is not HTTP cannot be used**, such as a database password. When one of
+  its hosts names a port that a common database uses, such as `db.example.com:5432`, the check or
+  command fails before it starts, with `secret_not_in_header` and the Secret's name. The same
+  holds for an agent Step in `srt` or `docker`. Otherwise the check or command is stopped, and
+  fails the same way, at its first connection to the Secret's host that is not HTTP. A
+  connection that names no host is known by the Secret's port, else by the port of a common
+  database. So name the port in `--host` for a service that speaks neither.
+- Only HTTP/1.1 reaches a Secret's host. A client that insists on HTTP/2, such as gRPC, and a
+  WebSocket do not work there.
+- An Egress from before it could swap Secrets takes none. Work that names one is given back until
+  the Runner has [switched it](#updates-of-the-engine-and-egress).
 
 #### Access to KVM
 
@@ -585,9 +624,9 @@ the default image:
 - They do not carry on after their Runner stops: it deletes their Environments as it stops, or when it starts again after a
   crash.
 
-A Verification with a check that names Secrets still runs in the Runner's other sandbox, as do `command` Steps that name
-Secrets or have further repositories, and `kitman verify`. A shared Runner with no other sandbox refuses them. A deploy
-never runs in a VM.
+Checks and commands that name Secrets [hold references](#secrets-in-an-environment). A `command` Step with further
+repositories still runs in the Runner's other sandbox, as does `kitman verify`. A shared Runner with no other sandbox
+refuses them. A deploy never runs in a VM.
 
 ### Resource classes
 

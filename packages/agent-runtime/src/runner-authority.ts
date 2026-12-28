@@ -34,6 +34,23 @@ const isUsable = ({ certificate, key }: RunnerAuthority) =>
     return pair.ok && pair.notAfter.getTime() - now > Duration.toMillis(renewedWithin)
   })
 
+const authorityNumbers = (names: readonly string[]) =>
+  names.flatMap(name => /^(\d+)\.pem$/u.exec(name)?.[1] ?? []).map(Number)
+
+/** The authority in `directory` that has `certificate`, which an Environment may trust after a newer one is made. */
+export const authorityWith = (directory: string, certificate: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+
+    for (const number of authorityNumbers(yield* fs.readDirectory(directory)).toSorted((a, b) => b - a)) {
+      const kept = authorityIn(yield* fs.readFileString(`${directory}/${number}.pem`))
+
+      if (kept.certificate.trim() === certificate.trim()) return kept
+    }
+
+    return undefined
+  })
+
 /**
  * The certificate authority a Runner keeps in `directory`, made or renewed when needed. Each is a numbered file with the
  * certificate and its key, never changed or replaced, so every process of the Runner uses the same one. The one before
@@ -44,8 +61,7 @@ export const runnerAuthority = (directory: string) =>
     const fs = yield* FileSystem.FileSystem
     yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 })
 
-    const numbers = (yield* fs.readDirectory(directory)).flatMap(name => /^(\d+)\.pem$/u.exec(name)?.[1] ?? [])
-    const latest = Math.max(0, ...numbers.map(Number))
+    const latest = Math.max(0, ...authorityNumbers(yield* fs.readDirectory(directory)))
 
     if (latest > 0) {
       const kept = authorityIn(yield* fs.readFileString(`${directory}/${latest}.pem`))

@@ -5,7 +5,8 @@ import type * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import type * as Stream from 'effect/Stream'
 import type { EgressUnavailable } from '../egress/control'
-import type { EnvironmentPolicy } from '../egress/policy'
+import type { EnvironmentPolicy, EnvironmentSecrets } from '../egress/policy'
+import type { EnvironmentSecretRefusal } from '../egress/secret-refusals'
 
 /** How long an operation keeps trying to reach an Engine that does not answer, such as while its service restarts. */
 export const engineRetryTime = '60 seconds'
@@ -284,6 +285,13 @@ export type EngineValue = {
   ) => Effect.Effect<EnvironmentLoss | undefined, EngineUnavailable | EngineRefused>
   /** Holds an Environment to another `network` from its next connection on; its open ones to what that blocks are closed. */
   readonly setNetwork: (environment: string, network: EnvironmentNetwork) => Effect.Effect<void, EngineError>
+  /**
+   * Has Egress swap these references, and no others, in what an Environment sends, from its next request on. They are
+   * the Environment's alone, and end with it. It must `trust` its Runner's certificate first.
+   */
+  readonly setSecrets: (environment: string, secrets: EnvironmentSecrets) => Effect.Effect<void, EngineError>
+  /** What Egress refused an Environment because of a Secret, since its VM started or Egress did. */
+  readonly secretRefusals: (environment: string) => Effect.Effect<readonly EnvironmentSecretRefusal[], EngineError>
   /** The version of the Engine that answers. */
   readonly version: Effect.Effect<string, EngineUnavailable | EngineRefused>
   /** Names this run of Egress: every restart, which closes all connections, gives another. It waits for none. */
