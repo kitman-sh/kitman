@@ -20,19 +20,25 @@ export const systemctl = (...args: readonly string[]) => runCommand('systemctl',
 /**
  * The pinned Engine run as the service `kitman runner engine install` writes, for these tests alone. With `startedBy`,
  * the command it gives for the service's directory starts the Engine. With `cpus`, the Engine and its VMs run on those
- * alone.
+ * alone. Its files are in the temporary directory, or in `within`.
  */
 export const engineService = Effect.fnUntraced(function* ({
   startedBy,
-  cpus
+  cpus,
+  within
 }: {
   readonly startedBy?: (directory: string) => Effect.Effect<readonly string[], Error, FileSystem.FileSystem>
   readonly cpus?: string
+  readonly within?: string
 } = {}) {
   const fs = yield* FileSystem.FileSystem
 
   const runtime = yield* Config.String('XDG_RUNTIME_DIR')
-  const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kenv-' })
+
+  const directory = yield* fs.makeTempDirectoryScoped({
+    prefix: 'kenv-',
+    ...(within === undefined ? undefined : { directory: within })
+  })
 
   const files = yield* engineFilesWithKeptDownload(directory)
 
@@ -79,14 +85,30 @@ export const engineService = Effect.fnUntraced(function* ({
   return { files, unit, runnerId }
 })
 
-/** The Egress of Runner `runnerId`, run as the service `kitman runner engine install` writes, for these tests alone. */
-export const egressService = Effect.fnUntraced(function* (runnerId: string) {
+/**
+ * The Egress of Runner `runnerId`, run as the service `kitman runner engine install` writes, for these tests alone. It
+ * is `program`, or one that also reaches the servers of tests on this machine. Its files are in the temporary directory,
+ * or in `within`.
+ */
+export const egressService = Effect.fnUntraced(function* (
+  runnerId: string,
+  {
+    program = [process.execPath, `${import.meta.dirname}/egress-for-tests.ts`],
+    within
+  }: { readonly program?: readonly string[]; readonly within?: string } = {}
+) {
   const fs = yield* FileSystem.FileSystem
   const units = `${yield* Config.String('XDG_RUNTIME_DIR')}/systemd/user`
-  const files = egressFilesIn(yield* fs.makeTempDirectoryScoped({ prefix: 'kegr-' }))
+
+  const files = egressFilesIn(
+    yield* fs.makeTempDirectoryScoped({
+      prefix: 'kegr-',
+      ...(within === undefined ? undefined : { directory: within })
+    })
+  )
+
   const unit = `kitman-egress-${runnerId}.service`
   const control = egressControl(files.socket)
-  const program = [process.execPath, `${import.meta.dirname}/egress-for-tests.ts`]
 
   const answers = control.binding.pipe(Effect.retry(Schedule.spaced('100 millis')), Effect.timeout('30 seconds'))
 
@@ -109,6 +131,7 @@ export const egressService = Effect.fnUntraced(function* (runnerId: string) {
 
   return {
     files,
+    unit,
     control,
     /** What it logged: one line for each connection it refused. */
     log: runCommand('journalctl', ['--user', '--unit', unit, '--output', 'cat', '--no-pager']),

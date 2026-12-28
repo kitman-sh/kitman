@@ -32,6 +32,7 @@
     "test:platform-images": "./scripts/bun-test.sh platform-images ./scripts/platform-images.test.ts",
     "test:repository-config-evaluator": "./scripts/bun-test.sh repository-config-evaluator ./scripts/repository-config-evaluator.test.ts",
     "test:benchmark-runner": "./scripts/bun-test.sh benchmark-runner ./scripts/benchmark-runner.test.ts",
+    "test:benchmark-environments": "./scripts/bun-test.sh benchmark-environments ./scripts/benchmark-environments.test.ts",
     "test:test-environments": "./scripts/bun-test.sh test-environments ./scripts/test-environments.test.ts",
     "test:measure-large-repository": "./scripts/bun-test.sh measure-large-repository ./scripts/measure-large-repository.test.ts",
     "test:project-type-hosts": "./scripts/bun-test.sh project-type-hosts ./scripts/project-type-hosts.test.ts",
