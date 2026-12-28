@@ -72,7 +72,7 @@ describe('the shipped Loops read for their outlines', () => {
       plan: 65,
       'mission-update': 6,
       pm: 50,
-      'pm-mission': 104,
+      'pm-mission': 111,
       release: 35,
       'release-set': 6,
       research: 8,
@@ -174,7 +174,7 @@ describe('the shipped Loops read for their outlines', () => {
       node => node.kind === 'step' && node.step === 'level'
     )
 
-    expect(level).toMatchObject({ kind: 'step', defined: true, at: 'src/conductor.ts:1067' })
+    expect(level).toMatchObject({ kind: 'step', defined: true, at: 'src/conductor.ts:1073' })
     expect(
       nodesIn(level?.kind === 'step' ? (level.outline ?? []) : []).flatMap(node =>
         node.kind === 'step' ? [node.step] : []
