@@ -683,7 +683,7 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
         'touch node_modules/server',
         'mv node_modules/server node_modules/of-snapshot',
         'docker create container of-setup',
-        '{ setsid sleep 30 >/dev/null 2>&1 & echo $! >node_modules/server; }'
+        '{ sleep 300 >/dev/null 2>&1 & echo $! >node_modules/server; }'
       ].join(' && ')
 
       const repository = yield* checkedOrigin({
@@ -695,10 +695,11 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
 
       const work = checkedWork(repository, [
         { name: 'containers', command: 'docker ps' },
-        { name: 'server', command: 'kill -0 "$(cat node_modules/server)"' },
+        // `kill -0` finds one that ended too, until its parent asks for its exit code.
+        { name: 'server', command: 'grep -q sleep "/proc/$(cat node_modules/server)/cmdline"' },
         {
           name: 'of-snapshot',
-          command: 'test -s node_modules/of-snapshot && ! kill -0 "$(cat node_modules/of-snapshot)"'
+          command: 'test -s node_modules/of-snapshot && ! grep -q sleep "/proc/$(cat node_modules/of-snapshot)/cmdline"'
         }
       ])
 
@@ -711,6 +712,50 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
         { status: 'passed' }
       ])
       expect(here.saved).toHaveLength(1)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('are built only while no other process of the Runner uses its directory', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-snapshots-' })
+      const owner = { workspaceId: 'workspace-1', repoBindingId: 'repo-1' }
+      const started = yield* Deferred.make<void>()
+      const mayEnd = yield* Deferred.make<void>()
+      let isAlone = true
+
+      const older = yield* makeEnvironmentSnapshots({ directory, isAlone: () => isAlone })
+      const newer = yield* makeEnvironmentSnapshots({ directory, isAlone: () => isAlone })
+
+      const building = (snapshots: typeof older, key: string, before: Effect.Effect<void>) =>
+        snapshots.build(owner, key, 'revision', file =>
+          before.pipe(
+            Effect.andThen(fs.writeFileString(file, key)),
+            Effect.as({ revision: 'revision', lfsObjects: [] })
+          )
+        )
+
+      const found = (key: string) =>
+        newer
+          .find(owner, key)
+          .pipe(
+            Effect.repeat({ until: snapshot => snapshot !== undefined, schedule: Schedule.spaced('20 millis') }),
+            Effect.timeout('20 seconds')
+          )
+
+      yield* building(older, 'older', Effect.andThen(Deferred.succeed(started, undefined), Deferred.await(mayEnd)))
+      yield* Deferred.await(started)
+      isAlone = false
+      yield* building(newer, 'newer', Effect.void)
+      yield* Deferred.succeed(mayEnd, undefined)
+
+      expect(yield* found('older')).toBeDefined()
+      expect(yield* newer.find(owner, 'newer')).toBeUndefined()
+
+      isAlone = true
+      yield* building(newer, 'newer', Effect.void)
+      expect(yield* found('newer')).toBeDefined()
+      expect(yield* newer.find(owner, 'older')).toBeUndefined()
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

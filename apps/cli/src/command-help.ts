@@ -273,7 +273,7 @@ const moreUsage: readonly (readonly [heading: string, lines: readonly string[]])
       '  kitman memory approve|reject|deprecate|withdraw <memory>',
       '  kitman proposal list [--team <team>] [--status <status>] [--target-type <type>] [--limit <n>]',
       '  kitman proposal show <proposal>',
-      '  kitman proposal approve <proposal> [<revision>]   (a mission Proposal needs the revision you reviewed)',
+      '  kitman proposal approve <proposal> [<revision>]   (a mission Proposal needs the revision you reviewed, and creates its Mission)',
       '  kitman proposal reject <proposal> <revision>',
       '  kitman decision list [--team <team>] [--status <status>] [--limit <n>]',
       '  kitman decision show <decision>'

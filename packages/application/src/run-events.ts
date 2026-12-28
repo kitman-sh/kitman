@@ -11,10 +11,27 @@ import {
   type RunContext
 } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
-import { failedDeferredName, runFailureStep } from '@kitman/core/bug-evidence'
+import {
+  cataloguedErrorClass,
+  failedDeferredName,
+  type RunFailureRecord,
+  runFailureStep
+} from '@kitman/core/bug-evidence'
+import { programErrorClass } from '@kitman/core/program-failure'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
-import { missions, runners, runs, runVerifications, stepAttempts, tasks, teams, visions, workUnits } from '@kitman/db'
+import {
+  missions,
+  runnerLosses,
+  runners,
+  runs,
+  runVerifications,
+  stepAttempts,
+  tasks,
+  teams,
+  visions,
+  workUnits
+} from '@kitman/db'
 import { and, asc, desc, eq, inArray, isNotNull, ne, not, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
@@ -667,11 +684,42 @@ const settledOutput = (output: RunRow['outputJson']) => {
     : { outputTooLarge: true }
 }
 
+/** Whether the newest attempt of the Run's agent Step `deferredName` ended as its Runner stopped responding. */
+const lostItsRunnerIn = (tx: Transaction, runId: string, deferredName: string) =>
+  Effect.gen(function* () {
+    const [newest] = yield* tx
+      .select({ lossId: runnerLosses.id })
+      .from(stepAttempts)
+      .leftJoin(runnerLosses, eq(runnerLosses.workUnitId, stepAttempts.id))
+      .where(and(eq(stepAttempts.runId, runId), eq(stepAttempts.deferredName, deferredName)))
+      .orderBy(desc(stepAttempts.attempt))
+      .limit(1)
+
+    return newest !== undefined && newest.lossId !== null
+  })
+
+/**
+ * The error class that failed the Run: the one its Loop failed with, or the failed Step's when the Loop only passed
+ * that Step's failure on.
+ */
+const failureCodeIn = (tx: Transaction, run: RunRow, record: RunFailureRecord) =>
+  Effect.gen(function* () {
+    const own = cataloguedErrorClass(programErrorClass(run.failureSummary ?? '') ?? '')
+
+    if (own !== 'unknown' && own !== 'StepFailed') return own
+
+    const step = failedDeferredName(record)
+
+    if (step !== undefined && (yield* lostItsRunnerIn(tx, run.id, step))) return 'RunnerStopped'
+
+    return runFailureStep(record).errorClass
+  })
+
 /** What a settled Run's `run.settled` and `runResult` say of how it ended. */
 export const settledResultOf = (tx: Transaction, run: RunRow) =>
   Effect.gen(function* () {
     const record = run.status === 'failed' ? yield* readRunFailure(tx, run.id) : undefined
-    const failureCode = record === undefined ? undefined : runFailureStep(record).errorClass
+    const failureCode = record === undefined ? undefined : yield* failureCodeIn(tx, run, record)
 
     const failure = {
       ...(run.failureSummary === null ? undefined : { summary: run.failureSummary }),

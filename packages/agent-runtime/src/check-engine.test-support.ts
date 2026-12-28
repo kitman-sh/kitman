@@ -9,7 +9,6 @@ import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- each test's own, as its Runner's would be
 import { makeCheckEnvironments } from './check-environments'
 import { runCommand } from './command'
-import { workUnitVariable } from './step-processes'
 import {
   Engine,
   EngineRefused,
@@ -21,6 +20,7 @@ import {
 import { engineFiles } from './environment/engine-files'
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- a test double, built once for each test
 import { type InMemoryCommand, makeInMemoryEngine } from './environment/in-memory-engine.test-support'
+import { workUnitVariable } from './step-processes'
 import { type EnvironmentSandbox, verificationExecutor, type VerificationSandbox } from './verification-executor'
 
 export const kitmanTestImage = EnvironmentImage.make(`registry.test/environment@sha256:${'0'.repeat(64)}`)
@@ -117,8 +117,20 @@ export const engineRunningHere = (
     const restored: string[] = []
     const digests = new Map<string, string>()
 
+    const markerPrefix = `${workUnitVariable}_${directory.replaceAll(/\W/gu, '_')}_`
+
     // A check may have closed a directory of its own.
     yield* Effect.addFinalizer(() => Effect.ignore(runCommand('chmod', ['-R', 'u+rwX', directory])))
+    yield* Effect.addFinalizer(() =>
+      Effect.ignore(
+        runCommand('sh', [
+          '-c',
+          'grep -lz "^$1" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3 | xargs -r kill -KILL',
+          'sh',
+          markerPrefix
+        ])
+      )
+    )
 
     yield* fs.makeDirectory(`${directory}/bin`)
     yield* fs.writeFileString(
@@ -212,8 +224,7 @@ esac
       options.projectImage !== undefined && memory.spec(environment)?.image !== kitmanTestImage
 
     /** Every process of this machine is seen by all Environments, of other tests too: each marks its own by another name. */
-    const markerIn = (environment: string) =>
-      `${workUnitVariable}_${`${directory}_${environment}`.replaceAll(/\W/gu, '_')}`
+    const markerIn = (environment: string) => `${markerPrefix}${environment.replaceAll(/\W/gu, '_')}`
 
     const here = (environment: string, text: string) => {
       const placed = text
@@ -253,7 +264,12 @@ esac
           yield* Stream.runForEach(Stream.decodeText(handle.all), command.print)
 
           // A signal ended one with no exit code.
-          return { exitCode: Number(yield* Effect.orElseSucceed(handle.exitCode, () => 143)) }
+          const exitCode = Number(yield* Effect.orElseSucceed(handle.exitCode, () => 143))
+
+          // The spawner would stop what the command left running, which a VM does not.
+          if (exitCode === 0) yield* Effect.asVoid(handle.unref)
+
+          return { exitCode }
         }).pipe(Effect.scoped, Effect.orDie)
     })
 

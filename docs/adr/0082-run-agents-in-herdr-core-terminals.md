@@ -1,6 +1,7 @@
 # Run agents in herdr-core terminals
 
 - Status: Accepted
+- Amended by: [ADR-0138](0138-hand-off-runner-updates-side-by-side-under-a-local-supervisor.md) (a Runner that updates beside its old version updates herdr-core only when the running core cannot serve it, and otherwise at the service's next start)
 - Date: 2026-11-01
 - Amends: [ADR-0060](0060-run-agents-only-through-an-agent-backend-in-srt-or-docker.md) (the herdr session), [ADR-0065](0065-onboard-in-the-web-and-pair-machines-with-one-command.md) (what the pairing command installs)
 

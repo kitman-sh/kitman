@@ -85,6 +85,7 @@ import {
   runChange,
   runCheckouts,
   holdProfileConstraints,
+  inClone,
   type AfterMergeRun,
   type ForgeAccess,
   type RunCheckouts
@@ -223,6 +224,8 @@ export type KnownEvidence = {
   readonly setup?: string
   /** A failure no fresh service has judged, so a check that uses one runs again at the head. */
   readonly unjudgedFailure?: boolean
+  /** The head's stored evidence passed. */
+  readonly passed?: boolean
   /** Stored skipped tests from a run with JUnit reports that ran tests; lets a head detect newly skipped tests. */
   readonly skippedTests?: readonly string[]
   /** Stored ran test digests from a run with JUnit reports that ran tests; lets a head tell dropped skips from new ones. */
@@ -603,14 +606,14 @@ const snapshotParts = (read: SnapshotSource['read']) =>
 const checkoutOfNoRun = (clone: string, revision: string, directory: string) =>
   Effect.gen(function* () {
     const path = yield* Path.Path
-    yield* Effect.addFinalizer(() => Effect.ignore(gitIn(clone)('worktree', 'prune')))
+    yield* Effect.addFinalizer(() => Effect.ignore(inClone(clone)(gitIn(clone)('worktree', 'prune'))))
 
     const worktree = path.join(
       yield* tempDirectoryScoped(yield* FileSystem.FileSystem, { directory, prefix: 'checkout-' }),
       'worktree'
     )
 
-    yield* gitIn(clone)('worktree', 'add', '--detach', worktree, revision)
+    yield* inClone(clone)(gitIn(clone)('worktree', 'add', '--detach', worktree, revision))
     yield* Effect.acquireRelease(settleCheckout(worktree), () => forgetCheckouts(worktree))
 
     return worktree
@@ -4262,8 +4265,11 @@ export const verificationExecutor =
               ran => ran.evidence.status === 'failed' && ran.onPostgres && usesServices(ran.evidence)
             )
 
+            const heldAtHead = (check: { readonly name: string; readonly command: string }) =>
+              headKnown.find(held => held.tree === headTree && sameCheck(check)(held))
+
             const heldHead = checks.flatMap(check => {
-              const entry = headKnown.find(held => held.tree === headTree && sameCheck(check)(held))
+              const entry = heldAtHead(check)
               const held = entry === undefined ? undefined : heldRun(entry)
 
               return held === undefined ? [] : [held]
@@ -4296,7 +4302,12 @@ export const verificationExecutor =
                 if (check.pipeline === true) return { asks: ran?.evidence.status === 'failed' ? 'whole' : 'nothing' }
 
                 // One that ran only what the change affects shows nothing there, so the whole of it does once it failed.
-                if (check.fullCommand === undefined || ran?.evidence.status !== 'passed') return { asks: 'whole' }
+                const passed = ran === undefined ? heldAtHead(check)?.passed === true : ran.evidence.status === 'passed'
+
+                if (check.fullCommand === undefined || !passed) return { asks: 'whole' }
+
+                // A stored pass without a report names no skipped test to ask of.
+                if (ran === undefined) return { asks: 'nothing' }
 
                 const skipped = skippedIn(ran).filter(id => !ranInAnyHead(id))
 

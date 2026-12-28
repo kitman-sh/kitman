@@ -174,7 +174,7 @@ const settledRecheckPrompt = (
   declined: readonly DeclinedConcern[]
 ) =>
   [
-    'The planner revised this plan after your review. Check it once more. Raise again only a concern the revision does not answer, with its id in earlier; when the planner gave a reason not to act on it, raise it only if you can answer the reason. What you raise goes back to the planner; nobody else reviews the plan.',
+    'The planner revised this plan after your review. Check it once more. Raise again only a concern the revision does not answer, with its id in earlier, also when its ticket was renamed or split; when the planner gave a reason not to act on it, raise it only if you can answer the reason. What you raise goes back to the planner; nobody else reviews the plan.',
     settledChecks,
     'Your concerns on the plan before its revision:',
     concerns.map(concern => answeredConcern(concern, declined)).join('\n\n'),
@@ -281,34 +281,78 @@ export const revisionsSpent = (revisions: ReviewRevisions, done: number, held: r
         concerns: held.map(concernLine)
       })
 
+/** A plan as its reviewer read it, with the concerns the reviewer holds on it. */
+type Reviewed<Held> = {
+  readonly text: string
+  readonly tickets: readonly PlanTicket[]
+  readonly concerns: readonly Held[]
+}
+
+/** Whether two tickets say the same, whatever a renamed one is now called. */
+const sameTicket = (was: PlanTicket | undefined, is: PlanTicket | undefined) =>
+  was !== undefined &&
+  is !== undefined &&
+  ticketText(was.key === is.key ? was : { ...was, key: is.key, title: is.title }) === ticketText(is)
+
+/** Whether a revision left all a concern names as it was: its ticket, under its old and new key, or the whole plan. */
+const leftAsItWas = (
+  raised: PlanConcern,
+  held: HeldConcern,
+  before: Reviewed<PlanConcern>,
+  now: Reviewed<HeldConcern>
+) => {
+  if (raised.ticket === undefined || held.ticket === undefined) return before.text === now.text
+
+  const ticketIn = ({ tickets }: Reviewed<unknown>, ...keys: readonly string[]) =>
+    keys.map(key => tickets.find(ticket => ticket.key === key)).find(ticket => ticket !== undefined)
+
+  return (
+    sameTicket(ticketIn(before, raised.ticket), ticketIn(now, raised.ticket, held.ticket)) &&
+    sameTicket(ticketIn(before, held.ticket, raised.ticket), ticketIn(now, held.ticket))
+  )
+}
+
+const heldOn = (raised: PlanConcern, held: HeldConcern) =>
+  held.ticket === undefined
+    ? 'the whole plan'
+    : raised.ticket === undefined || raised.ticket === held.ticket
+      ? held.ticket
+      : `${held.ticket} (${raised.ticket} before)`
+
+/** Why revision `now` of a plan is no closer to one without concerns than `before`; none while it converges. */
+const stalled = (before: Reviewed<PlanConcern>, now: Reviewed<HeldConcern>) => {
+  const left = now.concerns.length
+
+  if (left >= before.concerns.length)
+    return `it left ${left} concern${left === 1 ? '' : 's'}, no fewer than the ${before.concerns.length} before it`
+
+  for (const held of now.concerns) {
+    const raised = before.concerns.find(({ id }) => id === held.earlier)
+
+    if (raised !== undefined && leftAsItWas(raised, held, before, now))
+      return `it still holds a concern raised before on ${heldOn(raised, held)}, which the revision left as it was`
+  }
+
+  return undefined
+}
+
 /**
- * Stops plan review under `auto` once revision `round` leaves no fewer concerns than the one before, or still holds a
- * concern raised before on the same ticket.
+ * Stops plan review under `auto` once revision `round` leaves no fewer concerns than the one before, or leaves what a
+ * concern it still holds names as it was. Each revision it lets pass leaves fewer concerns, so review always ends.
  */
 export const notConverging = (
   revisions: ReviewRevisions,
   round: number,
-  before: readonly PlanConcern[],
-  now: readonly HeldConcern[]
+  before: Reviewed<PlanConcern>,
+  now: Reviewed<HeldConcern>
 ) => {
-  if (revisions !== 'auto' || now.length === 0) return undefined
+  if (revisions !== 'auto' || now.concerns.length === 0) return undefined
 
-  const held = now.find(
-    concern =>
-      concern.earlier !== undefined &&
-      before.some(({ id, ticket }) => id === concern.earlier && ticket === concern.ticket)
-  )
-
-  const why =
-    now.length >= before.length
-      ? `it left ${now.length} concern${now.length === 1 ? '' : 's'}, no fewer than the ${before.length} before it`
-      : held === undefined
-        ? undefined
-        : `it still holds a concern raised before${held.ticket === undefined ? '' : ` on ${held.ticket}`}`
+  const why = stalled(before, now)
 
   return why === undefined
     ? undefined
-    : new ReviewNotConverging({ revisions: round, why, concerns: now.map(concernLine) })
+    : new ReviewNotConverging({ revisions: round, why, concerns: now.concerns.map(concernLine) })
 }
 
 /** Has the calling Loop's `plan-reviewer` check tickets once, each concern on one of them. */

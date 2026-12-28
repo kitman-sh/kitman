@@ -217,7 +217,14 @@ export type EnvironmentSnapshots = Effect.Success<ReturnType<typeof makeEnvironm
  * The snapshots of a Runner in `directory`, at most one for each owner, built in the background until the scope closes.
  * One process has one of these.
  */
-export const makeEnvironmentSnapshots = ({ directory }: { readonly directory: string }) =>
+export const makeEnvironmentSnapshots = ({
+  directory,
+  isAlone = () => true
+}: {
+  readonly directory: string
+  /** Whether no other process of the Runner uses `directory`: a build deletes what another may still be saving there. */
+  readonly isAlone?: () => boolean
+}) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
@@ -288,7 +295,7 @@ export const makeEnvironmentSnapshots = ({ directory }: { readonly directory: st
         }),
       /**
        * Deletes what `owner` has and has `build` save another to the file it is given, in the background. Does nothing
-       * while one is being built for `owner`, or once a build of the same came to nothing: for good when that lasts, and
+       * beside another process of the Runner, while one is being built for `owner`, or once a build of the same came to nothing: for good when that lasts, and
        * for `snapshotRetryTime` otherwise.
        */
       build: (
@@ -303,7 +310,7 @@ export const makeEnvironmentSnapshots = ({ directory }: { readonly directory: st
           const failed = futile.get(at)
           const now = yield* Clock.currentTimeMillis
 
-          if (building.has(at) || (failed?.of === of && now < failed.until)) return
+          if (!isAlone() || building.has(at) || (failed?.of === of && now < failed.until)) return
           building.add(at)
 
           yield* Effect.gen(function* () {

@@ -46,6 +46,13 @@ describe('affectedCommands', () => {
     expect(commands).not.toContain('bun packages/agent-runtime/scripts/generate-kitman-skill.ts --check')
   })
 
+  test('runs no suite whole for a change to the ADRs, which no test reads', () => {
+    const commands = affectedCommands('abc', ['docs/adr/0001-a.md', 'docs/adr/0002-b.md'])
+
+    if (commands === 'all') throw new Error('An ADR runs every test')
+    expect(commands.filter(command => !command.endsWith(' --changed=abc'))).toEqual([])
+  })
+
   test('runs every test for a change to the workspaces or the test setup, and none for no change', () => {
     expect(affectedCommands('abc', ['packages/core/package.json'])).toBe('all')
     expect(affectedCommands('abc', ['docs/a.md', 'bun.lock'])).toBe('all')
