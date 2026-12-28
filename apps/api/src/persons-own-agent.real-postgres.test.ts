@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, it } from '@effect/vitest'
 import { deployedLoop } from '@kitman/application/deployed-loop'
+import { newTestKey } from '@kitman/application/secret-keyring-fixture'
 import { createId, mintStepCredential } from '@kitman/core'
 import { ConverseCredentialHeader } from '@kitman/core/converse-credential'
 import { encodeConversationGrant } from '@kitman/core/conversation'
@@ -34,7 +35,17 @@ import { jsonOf, signedInApp } from './signed-in.test-support'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
-const app = signedInApp({ GITLAB_CLIENT_ID: 'gitlab-client', GITLAB_CLIENT_SECRET: 'gitlab-secret' })
+const app = signedInApp({
+  GITLAB_CLIENT_ID: 'gitlab-client',
+  GITLAB_CLIENT_SECRET: 'gitlab-secret',
+  GITHUB_APP_SLUG: 'kitman',
+  GITHUB_APP_ID: '1',
+  GITHUB_APP_PRIVATE_KEY: 'github-key',
+  GITHUB_APP_CLIENT_ID: 'github-client',
+  GITHUB_APP_CLIENT_SECRET: 'github-secret',
+  GITHUB_APP_WEBHOOK_SECRET: 'github-webhook',
+  KITMAN_SECRET_KEYRING: newTestKey
+})
 
 const personsWords = 'Yes, accept it for me'
 
@@ -693,6 +704,12 @@ contract('What only a person does themselves stays refused to their own agent', 
             says: 'Only a person, never an agent'
           },
           {
+            name: 'removing a repository token',
+            method: 'DELETE',
+            path: `/v1/workspaces/${workspaceId}/repo-bindings/${repoBindingId}/tokens/fetch`,
+            says: 'Only a person, never an agent'
+          },
+          {
             name: 'pairing a Runner',
             method: 'POST',
             path: `/v1/workspaces/${workspaceId}/pairing-codes`,
@@ -703,6 +720,19 @@ contract('What only a person does themselves stays refused to their own agent', 
             method: 'POST',
             path: `/v1/workspaces/${workspaceId}/forge-connections/gitlab`,
             says: 'Only a person can connect GitLab'
+          },
+          {
+            name: 'connecting GitHub',
+            method: 'POST',
+            path: `/v1/workspaces/${workspaceId}/forge-connections/github`,
+            says: 'Only a person can connect GitHub'
+          },
+          {
+            name: 'binding the repositories of a connection',
+            method: 'POST',
+            path: `/v1/workspaces/${workspaceId}/forge-connections/${createId()}/repo-bindings`,
+            body: { repositories: ['acme/platform'], teamId },
+            says: 'Only a person can bind repositories'
           },
           {
             name: 'deleting the Workspace',
@@ -737,6 +767,20 @@ contract('What only a person does themselves stays refused to their own agent', 
             method: 'PUT',
             path: `/v1/teams/${teamId}/release-trigger`,
             body: { trigger: 'manual' },
+            status: 200
+          },
+          {
+            name: "setting the Workspace's release trigger",
+            method: 'PUT',
+            path: `/v1/workspaces/${workspaceId}/release-trigger`,
+            body: { trigger: 'manual' },
+            status: 200
+          },
+          {
+            name: 'setting a Secret',
+            method: 'PUT',
+            path: `/v1/workspaces/${workspaceId}/secrets/GRAFANA_TOKEN`,
+            body: { value: 'not-a-secret', teamId },
             status: 200
           },
           {
