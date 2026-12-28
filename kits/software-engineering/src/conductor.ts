@@ -159,6 +159,10 @@ const Input = Schema.Struct({
     description:
       'Merges only a head level with its target, read again on its turn, catching up first even where the forge would merge it behind.'
   }),
+  freshMerge: Schema.optional(Schema.Boolean).annotate({
+    description:
+      'Merges its target in once before anything else, also when it is only behind, so no fix starts from a stale head.'
+  }),
   head: Schema.optional(Schema.String).annotate({
     description:
       'The head approved to merge, as a Release approved it: Conductor merges it, or a head its own catch-up pushed from it, and stops for a person at any other.'
@@ -489,6 +493,8 @@ export const Conducting = Schema.Struct({
   notCarried: Schema.optional(Schema.String),
   /** The last merge did not go in as the ChangeRequest is: its target moved on, or it conflicts. */
   behind: Schema.Boolean,
+  /** It was told to merge its target in first, and has not yet. */
+  freshMergeDue: Schema.optionalKey(Schema.Literal(true)),
   /** The head a catch-up merge or a fix pushed, until the forge shows it, how many reads showed another, and who pushed it. */
   pushed: Schema.optional(Schema.Struct({ head: Schema.String, stale: Schema.Int, by: Schema.String })),
   /**
@@ -3174,7 +3180,13 @@ export const looked = step('looked', {
         !passedWhenRerun(reusing.at.passedOnRerun, pipeline)
 
       const heldBehind = hold && (pipeline.needsRebase === true || pipeline.behind === true)
-      const blocked = pipeline.conflicts === true || (pipeline.needsRebase === true && pipelineFailed) || heldBehind
+
+      const blocked =
+        reusing.at.freshMergeDue === true ||
+        pipeline.conflicts === true ||
+        (pipeline.needsRebase === true && pipelineFailed) ||
+        heldBehind
+
       const caughtUpHead = head === reusing.at.pipelineFirst
       // The forge runs no pipeline for this repository: its pipeline runs on a Runner and is reported to Kitman.
       const onRunnerDue = pipeline.status === 'none' && pipeline.runnerChecks !== undefined
@@ -3249,8 +3261,10 @@ export const looked = step('looked', {
         if (syncedAlready)
           return yield* blockerRechecked({ charge, at: shown.at, pipeline, blocker }).pipe(endedOn(charge, shown.at))
 
+        const { freshMergeDue: _, ...takenUp } = shown.at
+
         const syncing = {
-          ...shown.at,
+          ...takenUp,
           syncedFor:
             targetHead === undefined ? shown.at.syncedFor : withAdded(shown.at.syncedFor, syncedKey(head, targetHead)),
           blockerSynced: withAdded(shown.at.blockerSynced, head),
@@ -3488,7 +3502,8 @@ const headFixedAt = (wanted: Wanted, changed: boolean): Conducting => {
  * waits out), answers each new review thread on the thread, merges the target branch in when it is behind, and merges
  * once approved, green and mergeable when told to or when a person says so. A branch the forge says conflicts, or is
  * behind with a failing pipeline, merges its target in before any pipeline is run or fixed; one that is only behind
- * goes on to its approval and its merge, and catches up when the forge refuses that merge as behind. One whose merge
+ * goes on to its approval and its merge, and catches up when the forge refuses that merge as behind. With `freshMerge` it
+ * merges its target in before all of this, once. One whose merge
  * Conductor cannot settle goes back to Build. All of that runs beside the other Conductors of its target. It lands only
  * while it holds the target's turn: through the forge's own merge queue where the branch has one, else in a train with
  * the ChangeRequests ready behind it, else alone, so ChangeRequests for one target land one after another, in order. One
@@ -3578,7 +3593,10 @@ export default defineLoop({
       let limits: Rounds = roundLimits
       let ciFixRuns = 0
       const recheckedHeads = new Set<string>()
-      let next: Again | Landed | Ended = new Again({ at: unconducted })
+
+      let next: Again | Landed | Ended = new Again({
+        at: input.freshMerge === true ? { ...unconducted, freshMergeDue: true } : unconducted
+      })
 
       for (let cycle = 1; next._tag === 'Again'; cycle++) {
         const look: Again | Landed | CiFixDue | Wanted | Ended = yield* looked({
