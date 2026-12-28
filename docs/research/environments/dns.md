@@ -108,7 +108,7 @@ KIT-1352 added that, and a rule that denies UDP.
 ## The repeatable test
 
 `bun run test:environments` has the case "keeps a VM's lookups inside once smolvm's own resolver is closed", in
-[`environments.test.ts`](../../../apps/cli/src/environments.test.ts). It runs the Engine as its service in a network where
+[`environments-egress.test.ts`](../../../apps/cli/src/environments-egress.test.ts). It runs the Engine as its service in a network where
 every address is the machine itself, and records each DNS query sent there to port 53. A VM with
 `allowedHosts: []` asks its own resolver, its gateway, `1.1.1.1` and `8.8.8.8` for an unlisted name, over UDP: it gets
 NXDOMAIN each time, and nothing is recorded. A VM without a name list asks the same, and its lookup is recorded.

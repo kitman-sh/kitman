@@ -108,7 +108,7 @@ and, for Codex and OpenCode, the helper's report.
 ## The repeatable test
 
 `bun run test:environments` has one case for each Harness, "has … fix a failing test in an Environment with an API key and
-a fake model", in [`environments.test.ts`](../../../apps/cli/src/environments.test.ts). The key is made up.
+a fake model", in [`environments-harnesses.test.ts`](../../../apps/cli/src/environments-harnesses.test.ts). The key is made up.
 
 Each case mounts the pinned release read-only in a VM of Kitman's image whose decider allows only the fake model server. The model
 has the Harness run the failing test, then fix it and run it again. The case checks that both outputs came back to the

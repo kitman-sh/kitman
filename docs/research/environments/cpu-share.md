@@ -112,7 +112,7 @@ Two problems found on the way belong to other work:
 
 `bun run test:environments` has the case "shares the processor between two busy Environments by the weights 300 and 100 of
 their VMs' cgroups, set again after a restart of the Engine and a resume", in
-[`environments.test.ts`](../../../apps/cli/src/environments.test.ts). It prints the shares of each window of 5 seconds. In the
+[`environments-engine.test.ts`](../../../apps/cli/src/environments-engine.test.ts). It prints the shares of each window of 5 seconds. In the
 full run of 2026-12-26, on the same versions, they were:
 
 | Window                              | Weight 300 | Weight 100 |
