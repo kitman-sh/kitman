@@ -19214,6 +19214,102 @@ contract('ProgramRunStore journal against Postgres', () => {
               expect(yield* run(drop(approved))).toEqual({ taskId })
               expect(yield* run(drop(approved))).toEqual({ taskId })
               expect((yield* run(taskRow(taskId))).acceptanceCriteriaJson).toEqual(['It saves'])
+
+              const splitTaskId = yield* run(stuckTask(missionId))
+
+              const narrow = (request: Pick<NarrowTaskRequest, 'keep' | 'splitOff' | 'dropped'>) =>
+                withStore(store =>
+                  store.narrowTask(lease, {
+                    taskId: splitTaskId,
+                    missionId,
+                    approvedByQuestionId: approved,
+                    ...request
+                  })
+                )
+
+              const splitOff = {
+                title: 'Print',
+                promise: 'Drafts print',
+                body: 'Moved off the Task that would not converge.',
+                criteria: ['It prints']
+              }
+
+              const keptBoth = ['It saves', 'It syncs']
+
+              yield* run(narrow({ keep: keptBoth, splitOff }))
+              // The split-off Task took the Team's next number, which the seeded Tasks count on their own.
+              pmTaskNumber += 1
+
+              expect(yield* failure(narrow({ keep: ['It saves'], splitOff, dropped: ['It syncs'] }))).toBe(
+                'narrowed_before'
+              )
+              expect((yield* run(taskRow(splitTaskId))).acceptanceCriteriaJson).toEqual(keptBoth)
+
+              yield* run(narrow({ keep: ['It saves'], dropped: ['It syncs'] }))
+
+              expect((yield* run(taskRow(splitTaskId))).acceptanceCriteriaJson).toEqual(['It saves'])
+            })
+          )
+
+          it.live("tells the branches of a landing only of its Task's Team, and only to readers who may see them", () =>
+            Effect.gen(function* () {
+              const { pm, lease, missionId } = yield* run(drivenMission)
+              const hiddenTeam = yield* run(privateTeam('PML'))
+              const taskId = yield* run(stuckTask(missionId))
+              const changeRequestId = createId()
+              const now = toDate(wallClockMillis())
+
+              yield* run(
+                withDb(db =>
+                  Effect.gen(function* () {
+                    yield* db.insert(teamMembers).values({ id: createId(), teamId: hiddenTeam, userId: 'user-1' })
+                    yield* db.insert(changeRequests).values({
+                      id: changeRequestId,
+                      workspaceId,
+                      teamId: hiddenTeam,
+                      repoBindingId: `${id}-repo`,
+                      provider: 'gitlab',
+                      host: 'gitlab.com',
+                      owner: repositoryOwner,
+                      repositoryName: 'platform',
+                      providerRepositoryId: '42',
+                      url: `https://gitlab.com/${repositoryOwner}/platform/-/merge_requests/${changeRequestId}`,
+                      externalId: changeRequestId,
+                      title: 'Secret terms',
+                      sourceBranch: 'fix/terms',
+                      targetBranch: 'master',
+                      status: 'open',
+                      lastObservedAt: now,
+                      createdByActorType: 'human',
+                      createdByActorId: 'user-1',
+                      createdAt: now,
+                      updatedAt: now
+                    })
+                  })
+                )
+              )
+
+              const target = withStore(store => store.landingTarget(lease, { missionId, taskId, changeRequestId }))
+
+              const inHiddenTeam = (runId: string) =>
+                withDb(db => db.update(runs).set({ teamId: hiddenTeam }).where(eq(runs.id, runId)))
+
+              expect(yield* run(target)).not.toHaveProperty('branches')
+
+              yield* run(
+                withDb(db =>
+                  db
+                    .update(tasks)
+                    .set({ teamId: hiddenTeam, stateId: seededStateId(hiddenTeam, 'In Progress') })
+                    .where(eq(tasks.id, taskId))
+                )
+              )
+
+              expect(yield* run(target)).not.toHaveProperty('branches')
+
+              yield* run(inHiddenTeam(pm.id))
+
+              expect(yield* run(target)).toMatchObject({ branches: { source: 'fix/terms', target: 'master' } })
             })
           )
 

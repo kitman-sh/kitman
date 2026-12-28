@@ -1478,7 +1478,7 @@ describe('review', () => {
           expect(
             run.agentLaunches.every(launch =>
               launch.prompt.includes(
-                '- test skipped 1 new test on the tree t, so verify never ran them: docker.test.ts > waits'
+                "Kitman runs the repository's checks on this head while you review, so their results are not in yet"
               )
             )
           ).toBe(true)
@@ -1531,7 +1531,7 @@ describe('review', () => {
           expect(
             run.agentLaunches.every(launch =>
               launch.prompt.includes(
-                'These checks fail on this head and are not known to fail on the base: unit-tests.'
+                "Kitman runs the repository's checks on this head while you review, so their results are not in yet"
               )
             )
           ).toBe(true)
@@ -1555,7 +1555,7 @@ describe('review', () => {
           expect(
             run.agentLaunches.every(launch =>
               launch.prompt.includes(
-                'Kitman could not verify the head, so none of its tests count as run: The runner is offline'
+                "Kitman runs the repository's checks on this head while you review, so their results are not in yet"
               )
             )
           ).toBe(true)

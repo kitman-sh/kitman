@@ -72,6 +72,7 @@ Most of these are for other Loops, or set by Kitman.
 | --- | --- |
 | `taskId` | The Task the ChangeRequest delivers, whose release trigger and delivery target the Run uses. |
 | `level` | Merges only a head level with its target, read again on its turn, catching up first even where the forge would merge it behind. |
+| `freshMerge` | Merges its target in once before anything else, also when it is only behind, so no fix starts from a stale head. |
 | `head` | The head approved to merge, as a Release approved it: Conductor merges it, or a head its own catch-up pushed from it, and stops for a person at any other. |
 | `notRun` | Why each test verify never ran is unverified, for the person asked whether to merge. |
 | `notRunAccepted` | A person already said to merge it with the tests `notRun` names unrun, so with `merge` only others verify never ran hold it back. |

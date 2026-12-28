@@ -407,13 +407,14 @@ describe('pm-mission and a failed Build', () => {
           errorClass: 'ForgeUnreachable'
         }),
         completed()
-      ]
+      ],
+      outputs: { 'landing_move:landing:failed:conductor-2:1': parkingLanding }
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
     expect(startedRuns(ran)).toEqual(['conductor_failed:conductor-1:1'])
-    expect(pmActions(ran)).toEqual(['start_run', 'open_question'])
-    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['conductor_started', 'asked'])
+    expect(pmActions(ran)).toEqual(['start_run'])
+    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['conductor_started', 'parked'])
     expect(actions(ran.journal.activities)[0]?.reason).toContain('on ChangeRequest cr-1, once')
     expect(actions(ran.journal.activities)[0]?.reason).toContain('ForgeUnreachable')
   })
@@ -438,9 +439,18 @@ describe('pm-mission and a failed Build', () => {
     expect(startedRuns(ran)).toEqual(['conductor_failed:conductor-1:1'])
   })
 
-  it('asks, recommending to start it again, about a Conductor that failed on its infrastructure with no open ChangeRequest', async () => {
+  it('asks nobody about a Conductor that failed on its infrastructure with no open ChangeRequest, and parks its Task', async () => {
     const { changeRequestId: _, ...noChangeRequest } = conductorForgeFailed().data
     const ran = await run({ recordedEvents: [event('run.failed', noChangeRequest), completed()] })
+
+    expect(pmActions(ran)).toEqual([])
+    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['parked'])
+    expect(actions(ran.journal.activities)[0]?.reason).toContain('ForgeUnreachable')
+  })
+
+  it('asks, recommending to start it again, about such a Conductor that works for no Task', async () => {
+    const { changeRequestId: _, taskId: __, ...neither } = conductorForgeFailed().data
+    const ran = await run({ recordedEvents: [event('run.failed', neither), completed()] })
 
     expect(pmActions(ran)).toEqual(['open_question'])
     expect(ran.openedQuestions[0]?.request.recommended).toContain('Start it again: ForgeUnreachable')
@@ -885,6 +895,32 @@ describe('pm-mission and an idle Run', () => {
   })
 })
 
+/** What the PM's landing Step returns; pm-stuck-landing.test.ts covers the others. */
+const parkingLanding = {
+  cause: { kind: 'failing_check', words: 'platform:quality fails again' },
+  move: { _tag: 'Park', needed: 'A fix of the quality job' }
+}
+
+const askingToMerge = {
+  cause: { kind: 'approval', words: 'Only a maintainer may merge it' },
+  move: {
+    _tag: 'Ask',
+    because: 'cannot_be_undone',
+    decision: 'Merge it?',
+    agreed: { _tag: 'Merge' },
+    recommendation: 'agree',
+    reason: 'Every check passed'
+  }
+}
+
+/** The PM has no move left on the Conductor's landing and may not park its Task, so it asks how the work goes on. */
+const outOfMoves = {
+  outputs: { 'landing_move:landing:partial:conductor-1:1': parkingLanding },
+  hostSteps: {
+    'park:landing:partial:conductor-1:1': scriptedFailure('Its Team has no Backlog state', 'no_backlog_state')
+  }
+}
+
 const partialReason = 'Conductor went past its 45-minute ci-fix budget after platform:quality failed twice'
 
 const buildPartial = (fields: RecordedEvent['data'] = {}) =>
@@ -930,20 +966,22 @@ describe('pm-mission and a partial Build', () => {
     expect(acted[0]?.reason).toContain(partialReason)
   })
 
-  it('asks a person, and retries no more, when the same Task ends partial again after its action', async () => {
+  it('takes its next move, and retries no more, when the same Task ends partial again after its action', async () => {
+    const again = buildPartial({
+      attempt: 2,
+      retriedByRunId: 'pm-child-1',
+      reason: 'CI stalled again on platform:quality'
+    })
+
     const ran = await run({
-      recordedEvents: [
-        buildPartial(),
-        buildPartial({ attempt: 2, retriedByRunId: 'pm-child-1', reason: 'CI stalled again on platform:quality' }),
-        completed()
-      ],
-      hostSteps: { 'pm_run_partial:build-1:2': { pm: true } }
+      recordedEvents: [buildPartial()],
+      hostSteps: { 'events:2': { events: [again, completed()], cursor: 10_000 } },
+      outputs: { 'landing_move:landing:partial:build-1:2': parkingLanding }
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
     expect(retries(ran)).toEqual([])
-    expect(pmActions(ran)).toHaveLength(2)
-    expect(pmActions(ran).at(-1)).toBe('open_question')
+    expect(pmActions(ran)).toEqual(['start_run'])
     expect(actions(ran.journal.activities).at(-1)?.reason).toContain('CI stalled again on platform:quality')
   })
 
@@ -958,10 +996,11 @@ describe('pm-mission and a partial Build', () => {
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
-    expect(pmActions(ran).at(-1)).toBe('open_question')
+    expect(pmActions(ran)).toEqual(['open_question'])
+    expect(actions(ran.journal.activities).at(-1)?.kind).toBe('waiting')
   })
 
-  it("asks a person when the PM's own Conductor for the Task ends partial", async () => {
+  it("goes on by itself when the PM's own Conductor for the Task ends partial", async () => {
     const ran = await run({
       recordedEvents: [
         buildPartial({
@@ -974,7 +1013,7 @@ describe('pm-mission and a partial Build', () => {
       ]
     })
 
-    expect(pmActions(ran)).toEqual(['open_question'])
+    expect(pmActions(ran)).toEqual(['start_run'])
     expect(actions(ran.journal.activities).at(-1)?.reason).toContain('ci-fix budget spent')
   })
 
@@ -1032,7 +1071,7 @@ describe('pm-mission and a partial Build', () => {
 
   it('asks a person when a Run of another Loop ends partial', async () => {
     const ran = await run({
-      recordedEvents: [buildPartial({ runId: 'land-run-1', loop: 'land' }), completed()]
+      recordedEvents: [buildPartial({ runId: 'tidy-run-1', loop: 'tidy' }), completed()]
     })
 
     expect(pmActions(ran)).toEqual(['open_question'])
@@ -1117,22 +1156,24 @@ describe('pm-mission and a partial Build', () => {
     expect(actions(ran.journal.activities).at(-1)?.reason).toContain(partialReason)
   })
 
-  it('asks a person when the partial Build left no open ChangeRequest', async () => {
+  it('parks the Task when the partial Build left no open ChangeRequest and the PM could not read why', async () => {
     const { changeRequestId: _, ...noChangeRequest } = buildPartial().data
     const ran = await run({ recordedEvents: [event('run.partial', noChangeRequest), completed()] })
 
-    expect(pmActions(ran)).toEqual(['open_question'])
-    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['asked'])
+    expect(pmActions(ran)).toEqual([])
+    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['parked'])
   })
 
   it("addresses its Question to the Mission's lead first", async () => {
-    const { changeRequestId: _, ...noChangeRequest } = buildPartial().data
-    const ran = await run({ recordedEvents: [event('run.partial', noChangeRequest), completed()] })
+    const ran = await run({
+      recordedEvents: [buildPartial(), completed()],
+      outputs: { 'landing_move:landing:partial:build-1:1': askingToMerge }
+    })
 
     expect(ran.openedQuestions[0]?.request.pm?.missionId).toBe(missionId)
   })
 
-  it("asks a person when the PM's own Conductor for the Task fails", async () => {
+  it("asks nobody when the PM's own Conductor for the Task fails", async () => {
     const ran = await run({
       recordedEvents: [
         buildFailed({
@@ -1146,11 +1187,12 @@ describe('pm-mission and a partial Build', () => {
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
-    expect(pmActions(ran)).toEqual(['open_question'])
+    expect(pmActions(ran)).toEqual([])
+    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['parked'])
     expect(actions(ran.journal.activities).at(-1)?.reason).toContain('CiFixBudgetSpent')
   })
 
-  it("asks once, and goes on following its Mission, when the PM's Conductor is resumed and fails again", async () => {
+  it("acts once, and goes on following its Mission, when the PM's Conductor is resumed and fails again", async () => {
     const conductorFailed = () =>
       buildFailed({ runId: 'conductor-1', loop: 'conductor', purpose: 'pm:conductor', errorClass: 'CiFixBudgetSpent' })
 
@@ -1164,7 +1206,7 @@ describe('pm-mission and a partial Build', () => {
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
-    expect(pmActions(ran)).toEqual(['open_question', 'start_run'])
+    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['parked', 'conductor_started'])
   })
 
   it('is granted all a Conductor it starts needs, so Kitman admits it', () => {
@@ -1173,24 +1215,25 @@ describe('pm-mission and a partial Build', () => {
     expect(capabilitiesOf(conductor).filter(capability => !granted.includes(capability))).toEqual([])
   })
 
-  it('asks a person, after a restart, when a Conductor a PM started for the Task came before the partial Build', async () => {
+  it('goes on by itself, after a restart, when a Conductor a PM started for the Task came before the partial Build', async () => {
     const ran = await run({
       recordedEvents: [buildPartial({ runId: 'build-2', taskRunPurposes: ['land', 'pm:conductor'] }), completed()]
     })
 
-    expect(pmActions(ran)).toEqual(['open_question'])
+    expect(pmActions(ran)).toEqual(['start_run'])
     expect(actions(ran.journal.activities).at(-1)?.reason).toContain(partialReason)
   })
 
-  it('asks a person when Kitman refuses its Conductor', async () => {
+  it('parks the Task, saying why, when Kitman refuses its Conductor', async () => {
     const ran = await run({
       recordedEvents: [buildPartial(), completed()],
-      hostSteps: { 'conductor:build-1:1': scriptedFailure('not_found: no such Loop') }
+      hostSteps: { 'conductor:landing:partial:build-1:1': scriptedFailure('not_found: no such Loop') }
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
-    expect(pmActions(ran)).toEqual(['start_run', 'open_question'])
-    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['asked'])
+    expect(pmActions(ran)).toEqual(['start_run'])
+    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['parked'])
+    expect(actions(ran.journal.activities)[0]?.reason).toContain('no such Loop')
   })
 })
 
@@ -1766,7 +1809,7 @@ describe('pm-mission turned on mid-Mission', () => {
         .map(({ entry }) => [entry.kind, entry.subject])
     ).toEqual([
       ['run.failed', { type: 'run', id: 'land-1' }],
-      ['asked', { type: 'task', id: 'task-1' }],
+      ['parked', { type: 'task', id: 'task-1' }],
       ['run.question_asked', { type: 'run', id: 'build-2' }]
     ])
   })
@@ -2100,10 +2143,11 @@ describe("pm-mission and a person's answer to its own Question", () => {
       recordedEvents: [stalled],
       answers: { 'ask_partial:conductor-1:1': 'park it' },
       outputs: {
+        ...outOfMoves.outputs,
         'read_answer:test-question/ask_partial:conductor-1:1': { action: 'park', reason: 'It asks to park the Task' }
       },
       // Its Mission completes only after the turn the answer is recorded in.
-      hostSteps: { 'events:3': { events: [done], cursor: done.sequence } }
+      hostSteps: { ...outOfMoves.hostSteps, 'events:3': { events: [done], cursor: done.sequence } }
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
@@ -2132,7 +2176,8 @@ describe("pm-mission and a person's answer to its own Question", () => {
       recordedEvents: [stalled],
       answers: { 'ask_partial:conductor-1:1': answer },
       ...script,
-      hostSteps: { 'events:3': { events: [done], cursor: done.sequence }, ...script.hostSteps }
+      outputs: { ...outOfMoves.outputs, ...script.outputs },
+      hostSteps: { ...outOfMoves.hostSteps, 'events:3': { events: [done], cursor: done.sequence }, ...script.hostSteps }
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
@@ -2262,7 +2307,9 @@ describe("pm-mission and a person's answer to its own Question", () => {
       })
 
       expect(retries(ran)).toEqual([])
-      expect(ran.steps.filter(step => ['start_run', 'park_task'].includes(step.kind))).toEqual([])
+      expect(
+        ran.steps.filter(step => ['start_run', 'park_task'].includes(step.kind) && step.status === 'succeeded')
+      ).toEqual([])
       expect(onTheAnswer(ran)).toEqual([
         expect.objectContaining({
           kind: 'finding',
@@ -2289,10 +2336,11 @@ describe("pm-mission and a person's answer to its own Question", () => {
         recordedEvents: [stalledConductor()],
         answers: { 'ask_partial:conductor-1:1': 'go on with it' },
         outputs: {
+          ...outOfMoves.outputs,
           ...readAs(action).outputs,
           'diagnose:handed_on:test-question/ask_partial:conductor-1:1': parking
         },
-        hostSteps: { 'events:3': { events: [done], cursor: done.sequence } }
+        hostSteps: { ...outOfMoves.hostSteps, 'events:3': { events: [done], cursor: done.sequence } }
       }
 
       const before = await run(script)

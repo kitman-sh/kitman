@@ -1,4 +1,7 @@
 {
+  "compilerOptions": {
+    "incremental": true
+  },
   "files": [],
   "references": [
     { "path": "./apps/api" },
