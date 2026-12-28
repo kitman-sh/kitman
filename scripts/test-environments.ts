@@ -94,7 +94,7 @@ if (import.meta.main)
   runScript(
     testEnvironments({
       obstacle: environmentObstacle(),
-      suite: ['apps/cli/src/environments.test.ts'],
+      suite: ['apps/cli/src/environments-'],
       record: environmentSuiteRecordFile
     })
   )

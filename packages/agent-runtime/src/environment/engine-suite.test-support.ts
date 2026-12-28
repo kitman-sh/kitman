@@ -100,6 +100,20 @@ const started = Effect.gen(function* () {
   return id
 })
 
+export type EngineTests<Services> = (it: Vitest.MethodsNonLive<Engine | EngineUnderTest | Services>) => void
+
+/** Runs `tests` on one Engine of their own, stopped after the last of them. */
+export const testsOnEngine = <E, More = never>(
+  name: string,
+  underTest: Layer.Layer<Engine | EngineUnderTest | More, E>,
+  { skip = false }: { readonly skip?: boolean },
+  tests: EngineTests<More>
+) =>
+  describe.skipIf(skip)(`${name}`, () => {
+    // Without a name, the Engine would stop within the last test, in a hook that ignores `timeout`.
+    layer(underTest, { excludeTestServices: true, timeout: '10 minutes' })('on one Engine', tests)
+  })
+
 /** Holds an implementation of `Engine` to what callers rely on. */
 export const engineSuite = <E, More = never>(
   name: string,
@@ -107,316 +121,313 @@ export const engineSuite = <E, More = never>(
   options: {
     readonly skip?: boolean
     /** Tests of one implementation alone, on the same Engine, with the services `More` its layer adds. */
-    readonly more?: (it: Vitest.MethodsNonLive<Engine | EngineUnderTest | More>) => void
+    readonly more?: EngineTests<More>
   } = {}
 ) =>
-  describe.skipIf(options.skip === true)(`${name}`, () => {
-    layer(underTest, { excludeTestServices: true, timeout: '10 minutes' })(it => {
-      it.effect('runs a command and gives its whole output and exit code', () =>
-        Effect.gen(function* () {
-          const engine = yield* Engine
-          const command = yield* engine.run(yield* started, { command: suiteCommands.fails, name: 'unit-tests' })
-          const { output, exit } = yield* readCommandOutput(command)
+  testsOnEngine(name, underTest, options, it => {
+    it.effect('runs a command and gives its whole output and exit code', () =>
+      Effect.gen(function* () {
+        const engine = yield* Engine
+        const command = yield* engine.run(yield* started, { command: suiteCommands.fails, name: 'unit-tests' })
+        const { output, exit } = yield* readCommandOutput(command)
 
-          expect(command.name).toBe('unit-tests')
-          expect(output).toBe('out\nerr\n')
-          expect(exit).toEqual({ exitCode: 3 })
+        expect(command.name).toBe('unit-tests')
+        expect(output).toBe('out\nerr\n')
+        expect(exit).toEqual({ exitCode: 3 })
+      })
+    )
+
+    it.effect('follows a command that has ended, from any offset', () =>
+      Effect.gen(function* () {
+        const engine = yield* Engine
+        const { environment, id } = yield* engine.run(yield* started, { command: suiteCommands.fails })
+        yield* readCommandOutput({ environment, id })
+
+        const { events, output, exit } = yield* readCommandOutput({ environment, id }, 4)
+
+        expect(output).toBe('err\n')
+        expect(events[0]).toMatchObject({ next: 8 })
+        expect(exit).toEqual({ exitCode: 3 })
+        expect((yield* readCommandOutput({ environment, id }, 8)).events).toEqual([
+          CommandEvent.Exited({ exit: { exitCode: 3 } })
+        ])
+      })
+    )
+
+    it.effect('gives output larger than one answer of the Engine whole', () =>
+      Effect.gen(function* () {
+        const engine = yield* Engine
+        const command = yield* engine.run(yield* started, { command: suiteCommands.large })
+        const { output, exit } = yield* readCommandOutput(command)
+
+        expect(output.length).toBe(3_000_000)
+        expect(exit).toEqual({ exitCode: 0 })
+      })
+    )
+
+    it.effect("gives a command its working directory and variables, and a missing program's exit code", () =>
+      Effect.gen(function* () {
+        const engine = yield* Engine
+        const environment = yield* started
+
+        const where = yield* engine.run(environment, {
+          command: suiteCommands.where,
+          cwd: '/usr/bin',
+          env: { GREETING: "it's $HOME" }
         })
-      )
 
-      it.effect('follows a command that has ended, from any offset', () =>
-        Effect.gen(function* () {
-          const engine = yield* Engine
-          const { environment, id } = yield* engine.run(yield* started, { command: suiteCommands.fails })
-          yield* readCommandOutput({ environment, id })
-
-          const { events, output, exit } = yield* readCommandOutput({ environment, id }, 4)
-
-          expect(output).toBe('err\n')
-          expect(events[0]).toMatchObject({ next: 8 })
-          expect(exit).toEqual({ exitCode: 3 })
-          expect((yield* readCommandOutput({ environment, id }, 8)).events).toEqual([
-            CommandEvent.Exited({ exit: { exitCode: 3 } })
-          ])
+        expect((yield* readCommandOutput(where)).output).toBe("/usr/bin\nit's $HOME\n")
+        expect(
+          (yield* readCommandOutput(yield* engine.run(environment, { command: suiteCommands.missing }))).exit
+        ).toEqual({
+          exitCode: 127
         })
-      )
+      })
+    )
 
-      it.effect('gives output larger than one answer of the Engine whole', () =>
-        Effect.gen(function* () {
-          const engine = yield* Engine
-          const command = yield* engine.run(yield* started, { command: suiteCommands.large })
-          const { output, exit } = yield* readCommandOutput(command)
+    it.effect('gives every command the variables of its Environment, under its own, and lists its mounts', () =>
+      Effect.gen(function* () {
+        const engine = yield* Engine
+        const mounts = [{ source: import.meta.dirname, target: '/opt/shared' }] as const
+        const { id } = yield* created({ env: { GREETING: 'hello' }, mounts })
+        yield* engine.start(id)
 
-          expect(output.length).toBe(3_000_000)
-          expect(exit).toEqual({ exitCode: 0 })
-        })
-      )
+        const greeting = (env?: Readonly<Record<string, string>>) =>
+          Effect.gen(function* () {
+            const spec = { command: suiteCommands.where, cwd: '/usr/bin' } as const
 
-      it.effect("gives a command its working directory and variables, and a missing program's exit code", () =>
-        Effect.gen(function* () {
-          const engine = yield* Engine
-          const environment = yield* started
-
-          const where = yield* engine.run(environment, {
-            command: suiteCommands.where,
-            cwd: '/usr/bin',
-            env: { GREETING: "it's $HOME" }
+            return (yield* readCommandOutput(yield* engine.run(id, env === undefined ? spec : { ...spec, env }))).output
           })
 
-          expect((yield* readCommandOutput(where)).output).toBe("/usr/bin\nit's $HOME\n")
-          expect(
-            (yield* readCommandOutput(yield* engine.run(environment, { command: suiteCommands.missing }))).exit
-          ).toEqual({
-            exitCode: 127
-          })
-        })
-      )
+        expect(yield* greeting()).toBe('/usr/bin\nhello\n')
+        expect(yield* greeting({ GREETING: 'goodbye' })).toBe('/usr/bin\ngoodbye\n')
+        expect(yield* engine.list({})).toMatchObject([{ id, mounts }])
+      })
+    )
 
-      it.effect('gives every command the variables of its Environment, under its own, and lists its mounts', () =>
-        Effect.gen(function* () {
-          const engine = yield* Engine
-          const mounts = [{ source: import.meta.dirname, target: '/opt/shared' }] as const
-          const { id } = yield* created({ env: { GREETING: 'hello' }, mounts })
-          yield* engine.start(id)
+    it.effect('gives the signal that killed a command inside', () =>
+      Effect.gen(function* () {
+        const engine = yield* Engine
+        const environment = yield* started
+        const killed = yield* readCommandOutput(yield* engine.run(environment, { command: suiteCommands.killed }))
 
-          const greeting = (env?: Readonly<Record<string, string>>) =>
-            Effect.gen(function* () {
-              const spec = { command: suiteCommands.where, cwd: '/usr/bin' } as const
+        const terminated = yield* readCommandOutput(
+          yield* engine.run(environment, { command: suiteCommands.terminated })
+        )
 
-              return (yield* readCommandOutput(yield* engine.run(id, env === undefined ? spec : { ...spec, env })))
-                .output
-            })
+        expect(killed.output).toBe('before\n')
+        expect(killed.exit).toEqual({ exitCode: 137, signal: 'SIGKILL' })
+        expect(terminated.exit).toEqual({ exitCode: 143, signal: 'SIGTERM' })
+      })
+    )
 
-          expect(yield* greeting()).toBe('/usr/bin\nhello\n')
-          expect(yield* greeting({ GREETING: 'goodbye' })).toBe('/usr/bin\ngoodbye\n')
-          expect(yield* engine.list({})).toMatchObject([{ id, mounts }])
-        })
-      )
+    it.effect('keeps a command running through a restart of the Engine, and loses none of its output', () =>
+      Effect.gen(function* () {
+        const engine = yield* Engine
+        const { restart } = yield* EngineUnderTest
+        const command = yield* engine.run(yield* started, { command: suiteCommands.slow })
+        const follower = yield* Effect.forkScoped(readCommandOutput(command))
+        yield* Effect.sleep('1500 millis')
+        yield* restart
 
-      it.effect('gives the signal that killed a command inside', () =>
-        Effect.gen(function* () {
-          const engine = yield* Engine
-          const environment = yield* started
-          const killed = yield* readCommandOutput(yield* engine.run(environment, { command: suiteCommands.killed }))
+        const whole = { output: 'line 1\nline 2\nline 3\nline 4\nline 5\nline 6\n', exit: { exitCode: 7 } }
 
-          const terminated = yield* readCommandOutput(
-            yield* engine.run(environment, { command: suiteCommands.terminated })
-          )
+        expect(yield* readCommandOutput(command)).toMatchObject(whole)
+        expect(yield* Fiber.join(follower)).toMatchObject(whole)
+      })
+    )
 
-          expect(killed.output).toBe('before\n')
-          expect(killed.exit).toEqual({ exitCode: 137, signal: 'SIGKILL' })
-          expect(terminated.exit).toEqual({ exitCode: 143, signal: 'SIGTERM' })
-        })
-      )
+    it.effect('lists the commands with a note, in order, with how each ended, through a restart of the Engine', () =>
+      Effect.gen(function* () {
+        const engine = yield* Engine
+        const { restart } = yield* EngineUnderTest
+        const environment = yield* started
 
-      it.effect('keeps a command running through a restart of the Engine, and loses none of its output', () =>
-        Effect.gen(function* () {
-          const engine = yield* Engine
-          const { restart } = yield* EngineUnderTest
-          const command = yield* engine.run(yield* started, { command: suiteCommands.slow })
-          const follower = yield* Effect.forkScoped(readCommandOutput(command))
-          yield* Effect.sleep('1500 millis')
-          yield* restart
+        expect(yield* engine.noted(environment)).toEqual([])
 
-          const whole = { output: 'line 1\nline 2\nline 3\nline 4\nline 5\nline 6\n', exit: { exitCode: 7 } }
+        const first = yield* engine.run(environment, { command: suiteCommands.fails, note: 'the "first": 100%\n' })
+        yield* readCommandOutput(first)
+        yield* readCommandOutput(yield* engine.run(environment, { command: suiteCommands.fails }))
+        const second = yield* engine.run(environment, { command: suiteCommands.long, note: 'second' })
+        yield* Effect.sleep('1500 millis')
+        yield* restart
 
-          expect(yield* readCommandOutput(command)).toMatchObject(whole)
-          expect(yield* Fiber.join(follower)).toMatchObject(whole)
-        })
-      )
+        const noted = yield* engine.noted(environment)
 
-      it.effect('lists the commands with a note, in order, with how each ended, through a restart of the Engine', () =>
-        Effect.gen(function* () {
-          const engine = yield* Engine
-          const { restart } = yield* EngineUnderTest
-          const environment = yield* started
+        expect(noted).toEqual([
+          {
+            command: { environment, id: first.id },
+            note: 'the "first": 100%\n',
+            ranMillis: expect.any(Number),
+            exit: { exitCode: 3 }
+          },
+          { command: { environment, id: second.id }, note: 'second', ranMillis: expect.any(Number) }
+        ])
+        expect(noted[1]?.ranMillis).toBeGreaterThan(1000)
+      })
+    )
 
-          expect(yield* engine.noted(environment)).toEqual([])
+    it.effect('lists only the Environments with the labels it is given, and none once they are removed', () =>
+      Effect.gen(function* () {
+        const engine = yield* Engine
+        const a = yield* created()
+        const b = yield* created({ work: work('run-1', 'unit-2') })
+        const c = yield* created({ runnerId: 'runner-2', work: { kind: 'other' } })
 
-          const first = yield* engine.run(environment, { command: suiteCommands.fails, note: 'the "first": 100%\n' })
-          yield* readCommandOutput(first)
-          yield* readCommandOutput(yield* engine.run(environment, { command: suiteCommands.fails }))
-          const second = yield* engine.run(environment, { command: suiteCommands.long, note: 'second' })
-          yield* Effect.sleep('1500 millis')
-          yield* restart
+        const ids = (labels: EnvironmentLabels) =>
+          Effect.map(engine.list(labels), found => found.map(({ id }) => id).toSorted())
 
-          const noted = yield* engine.noted(environment)
+        expect(yield* ids({})).toEqual([a.id, b.id, c.id].toSorted())
+        expect(yield* ids({ runId: 'run-1' })).toEqual([a.id, b.id].toSorted())
+        expect(yield* ids({ runId: 'run-1', workUnitId: 'unit-2' })).toEqual([b.id])
+        expect(yield* ids({ repoBindingId: 'binding-1', kind: 'check' })).toEqual([a.id, b.id].toSorted())
+        expect(yield* ids({ kind: 'agent' })).toEqual([])
+        expect(yield* engine.list({ runnerId: 'runner-2' })).toEqual([
+          { id: c.id, runnerId: 'runner-2', work: { kind: 'other' }, state: 'created' }
+        ])
 
-          expect(noted).toEqual([
-            {
-              command: { environment, id: first.id },
-              note: 'the "first": 100%\n',
-              ranMillis: expect.any(Number),
-              exit: { exitCode: 3 }
-            },
-            { command: { environment, id: second.id }, note: 'second', ranMillis: expect.any(Number) }
-          ])
-          expect(noted[1]?.ranMillis).toBeGreaterThan(1000)
-        })
-      )
+        yield* Effect.forEach([a, b, c, a], ({ id }) => engine.remove(id))
 
-      it.effect('lists only the Environments with the labels it is given, and none once they are removed', () =>
-        Effect.gen(function* () {
-          const engine = yield* Engine
-          const a = yield* created()
-          const b = yield* created({ work: work('run-1', 'unit-2') })
-          const c = yield* created({ runnerId: 'runner-2', work: { kind: 'other' } })
+        expect(yield* engine.list({})).toEqual([])
+      })
+    )
 
-          const ids = (labels: EnvironmentLabels) =>
-            Effect.map(engine.list(labels), found => found.map(({ id }) => id).toSorted())
+    it.effect('gives an Environment to another Work Unit, with all of its labels', () =>
+      Effect.gen(function* () {
+        const engine = yield* Engine
+        const { id } = yield* created()
+        yield* engine.assign(id, work('run-2', 'unit-9', 'agent'))
 
-          expect(yield* ids({})).toEqual([a.id, b.id, c.id].toSorted())
-          expect(yield* ids({ runId: 'run-1' })).toEqual([a.id, b.id].toSorted())
-          expect(yield* ids({ runId: 'run-1', workUnitId: 'unit-2' })).toEqual([b.id])
-          expect(yield* ids({ repoBindingId: 'binding-1', kind: 'check' })).toEqual([a.id, b.id].toSorted())
-          expect(yield* ids({ kind: 'agent' })).toEqual([])
-          expect(yield* engine.list({ runnerId: 'runner-2' })).toEqual([
-            { id: c.id, runnerId: 'runner-2', work: { kind: 'other' }, state: 'created' }
-          ])
+        expect(yield* engine.list({ workUnitId: 'unit-1' })).toEqual([])
+        expect(yield* engine.list({ workUnitId: 'unit-9' })).toMatchObject([
+          { id, runnerId: 'runner-1', work: work('run-2', 'unit-9', 'agent') }
+        ])
 
-          yield* Effect.forEach([a, b, c, a], ({ id }) => engine.remove(id))
+        yield* engine.assign(id, { kind: 'other' })
 
-          expect(yield* engine.list({})).toEqual([])
-        })
-      )
+        expect(yield* engine.list({ runnerId: 'runner-1' })).toMatchObject([{ id, work: { kind: 'other' } }])
+        expect(yield* engine.list({ repoBindingId: 'binding-1' })).toEqual([])
+      })
+    )
 
-      it.effect('gives an Environment to another Work Unit, with all of its labels', () =>
-        Effect.gen(function* () {
-          const engine = yield* Engine
-          const { id } = yield* created()
-          yield* engine.assign(id, work('run-2', 'unit-9', 'agent'))
+    it.effect('reads back the bytes it writes, and names a file that is missing or over the limit', () =>
+      Effect.gen(function* () {
+        const engine = yield* Engine
+        const environment = yield* started
+        const bytes = Uint8Array.from({ length: 300_000 }, (_, index) => index % 256)
+        const path = '/var/tmp/a dir/f#1?.bin'
+        yield* engine.writeFile(environment, path, bytes)
 
-          expect(yield* engine.list({ workUnitId: 'unit-1' })).toEqual([])
-          expect(yield* engine.list({ workUnitId: 'unit-9' })).toMatchObject([
-            { id, runnerId: 'runner-1', work: work('run-2', 'unit-9', 'agent') }
-          ])
+        expect(Buffer.from(yield* engine.readFile(environment, path, 300_000)).equals(bytes)).toBe(true)
+        expect(yield* Effect.flip(engine.readFile(environment, path, 299_999))).toEqual(
+          new EnvironmentFileTooLarge({ path, limit: 299_999 })
+        )
+        expect(yield* Effect.flip(engine.readFile(environment, '/var/tmp/none', 1))).toEqual(
+          new EnvironmentFileMissing({ environment, path: '/var/tmp/none' })
+        )
+        expect((yield* Effect.flip(engine.readFile(environment, '/var/tmp', 1000)))._tag).toBe('EngineRefused')
+      })
+    )
 
-          yield* engine.assign(id, { kind: 'other' })
+    it.effect('pauses and resumes an Environment, whose processor time never falls', () =>
+      Effect.gen(function* () {
+        const engine = yield* Engine
+        const environment = yield* started
+        const command = yield* engine.run(environment, { command: suiteCommands.slow })
+        const before = yield* engine.sample(environment)
+        yield* engine.pause(environment)
+        yield* engine.pause(environment)
+        const paused = yield* engine.sample(environment)
 
-          expect(yield* engine.list({ runnerId: 'runner-1' })).toMatchObject([{ id, work: { kind: 'other' } }])
-          expect(yield* engine.list({ repoBindingId: 'binding-1' })).toEqual([])
-        })
-      )
+        expect(before.memoryMib).toBeGreaterThan(0)
+        expect(before.cpuMillis).toBeGreaterThan(0)
+        expect(before.pausedCpuMillis).toBe(0)
+        expect(paused.memoryMib).toBe(0)
+        expect(paused.pausedCpuMillis).toBe(paused.cpuMillis)
+        expect(paused.cpuMillis).toBeGreaterThanOrEqual(before.cpuMillis)
+        expect(yield* engine.list({ runnerId: 'runner-1' })).toMatchObject([{ state: 'paused' }])
+        expect((yield* Effect.flip(engine.run(environment, { command: suiteCommands.fails })))._tag).toBe(
+          'EngineRefused'
+        )
 
-      it.effect('reads back the bytes it writes, and names a file that is missing or over the limit', () =>
-        Effect.gen(function* () {
-          const engine = yield* Engine
-          const environment = yield* started
-          const bytes = Uint8Array.from({ length: 300_000 }, (_, index) => index % 256)
-          const path = '/var/tmp/a dir/f#1?.bin'
-          yield* engine.writeFile(environment, path, bytes)
+        yield* engine.resume(environment)
+        yield* engine.resume(environment)
 
-          expect(Buffer.from(yield* engine.readFile(environment, path, 300_000)).equals(bytes)).toBe(true)
-          expect(yield* Effect.flip(engine.readFile(environment, path, 299_999))).toEqual(
-            new EnvironmentFileTooLarge({ path, limit: 299_999 })
-          )
-          expect(yield* Effect.flip(engine.readFile(environment, '/var/tmp/none', 1))).toEqual(
-            new EnvironmentFileMissing({ environment, path: '/var/tmp/none' })
-          )
-          expect((yield* Effect.flip(engine.readFile(environment, '/var/tmp', 1000)))._tag).toBe('EngineRefused')
-        })
-      )
+        expect((yield* readCommandOutput(command)).exit).toEqual({ exitCode: 7 })
+        expect((yield* engine.sample(environment)).cpuMillis).toBeGreaterThanOrEqual(paused.cpuMillis)
+      })
+    )
 
-      it.effect('pauses and resumes an Environment, whose processor time never falls', () =>
-        Effect.gen(function* () {
-          const engine = yield* Engine
-          const environment = yield* started
-          const command = yield* engine.run(environment, { command: suiteCommands.slow })
-          const before = yield* engine.sample(environment)
-          yield* engine.pause(environment)
-          yield* engine.pause(environment)
-          const paused = yield* engine.sample(environment)
+    it.effect('fails with EnvironmentLost once the VM is gone', () =>
+      Effect.gen(function* () {
+        const engine = yield* Engine
+        const { kill } = yield* EngineUnderTest
+        const environment = yield* started
+        const command = yield* engine.run(environment, { command: suiteCommands.long })
+        const follower = yield* Effect.forkScoped(Effect.flip(readCommandOutput(command)))
+        yield* kill(environment)
+        const lost = new EnvironmentLost({ environment })
 
-          expect(before.memoryMib).toBeGreaterThan(0)
-          expect(before.cpuMillis).toBeGreaterThan(0)
-          expect(before.pausedCpuMillis).toBe(0)
-          expect(paused.memoryMib).toBe(0)
-          expect(paused.pausedCpuMillis).toBe(paused.cpuMillis)
-          expect(paused.cpuMillis).toBeGreaterThanOrEqual(before.cpuMillis)
-          expect(yield* engine.list({ runnerId: 'runner-1' })).toMatchObject([{ state: 'paused' }])
-          expect((yield* Effect.flip(engine.run(environment, { command: suiteCommands.fails })))._tag).toBe(
-            'EngineRefused'
-          )
+        expect(yield* Fiber.join(follower)).toEqual(lost)
 
-          yield* engine.resume(environment)
-          yield* engine.resume(environment)
+        const operations = [
+          engine.run(environment, { command: suiteCommands.fails }),
+          engine.readFile(environment, '/etc/passwd', 100_000),
+          engine.writeFile(environment, '/var/tmp/file', new Uint8Array()),
+          engine.sample(environment),
+          engine.pause(environment),
+          engine.resume(environment)
+        ]
 
-          expect((yield* readCommandOutput(command)).exit).toEqual({ exitCode: 7 })
-          expect((yield* engine.sample(environment)).cpuMillis).toBeGreaterThanOrEqual(paused.cpuMillis)
-        })
-      )
+        for (const operation of operations) expect(yield* Effect.flip(operation)).toEqual(lost)
+        expect(yield* engine.list({ runnerId: 'runner-1' })).toMatchObject([{ state: 'stopped' }])
 
-      it.effect('fails with EnvironmentLost once the VM is gone', () =>
-        Effect.gen(function* () {
-          const engine = yield* Engine
-          const { kill } = yield* EngineUnderTest
-          const environment = yield* started
-          const command = yield* engine.run(environment, { command: suiteCommands.long })
-          const follower = yield* Effect.forkScoped(Effect.flip(readCommandOutput(command)))
-          yield* kill(environment)
-          const lost = new EnvironmentLost({ environment })
+        yield* engine.remove(environment)
 
-          expect(yield* Fiber.join(follower)).toEqual(lost)
+        for (const operation of [
+          ...operations,
+          engine.start(environment),
+          engine.assign(environment, { kind: 'other' })
+        ])
+          expect(yield* Effect.flip(operation)).toEqual(lost)
+      })
+    )
 
-          const operations = [
-            engine.run(environment, { command: suiteCommands.fails }),
-            engine.readFile(environment, '/etc/passwd', 100_000),
-            engine.writeFile(environment, '/var/tmp/file', new Uint8Array()),
-            engine.sample(environment),
-            engine.pause(environment),
-            engine.resume(environment)
-          ]
+    it.effect('says that a command the VM took down with it was killed, once the Environment starts again', () =>
+      Effect.gen(function* () {
+        const engine = yield* Engine
+        const { kill } = yield* EngineUnderTest
+        const environment = yield* started
+        const command = yield* engine.run(environment, { command: suiteCommands.long })
+        yield* kill(environment)
+        yield* engine.start(environment)
 
-          for (const operation of operations) expect(yield* Effect.flip(operation)).toEqual(lost)
-          expect(yield* engine.list({ runnerId: 'runner-1' })).toMatchObject([{ state: 'stopped' }])
+        expect((yield* readCommandOutput(command)).exit).toEqual({ exitCode: 137, signal: 'SIGKILL' })
+      })
+    )
 
-          yield* engine.remove(environment)
+    it.effect("says why an Environment's VM ended", () =>
+      Effect.gen(function* () {
+        const engine = yield* Engine
+        const { kill } = yield* EngineUnderTest
+        const environment = yield* started
 
-          for (const operation of [
-            ...operations,
-            engine.start(environment),
-            engine.assign(environment, { kind: 'other' })
-          ])
-            expect(yield* Effect.flip(operation)).toEqual(lost)
-        })
-      )
+        expect(yield* engine.lossOf(environment)).toBeUndefined()
 
-      it.effect('says that a command the VM took down with it was killed, once the Environment starts again', () =>
-        Effect.gen(function* () {
-          const engine = yield* Engine
-          const { kill } = yield* EngineUnderTest
-          const environment = yield* started
-          const command = yield* engine.run(environment, { command: suiteCommands.long })
-          yield* kill(environment)
-          yield* engine.start(environment)
+        yield* kill(environment)
+        yield* Effect.sleep('50 millis').pipe(
+          Effect.andThen(engine.lossOf(environment)),
+          Effect.repeat({ until: loss => loss !== undefined }),
+          Effect.tap(loss => Effect.sync(() => expect(loss).toBe('vm_exited')))
+        )
 
-          expect((yield* readCommandOutput(command)).exit).toEqual({ exitCode: 137, signal: 'SIGKILL' })
-        })
-      )
+        yield* engine.start(environment)
+        expect(yield* engine.lossOf(environment)).toBeUndefined()
 
-      it.effect("says why an Environment's VM ended", () =>
-        Effect.gen(function* () {
-          const engine = yield* Engine
-          const { kill } = yield* EngineUnderTest
-          const environment = yield* started
+        yield* engine.remove(environment)
+        expect(yield* engine.lossOf(environment)).toBe('unknown')
+      })
+    )
 
-          expect(yield* engine.lossOf(environment)).toBeUndefined()
-
-          yield* kill(environment)
-          yield* Effect.sleep('50 millis').pipe(
-            Effect.andThen(engine.lossOf(environment)),
-            Effect.repeat({ until: loss => loss !== undefined }),
-            Effect.tap(loss => Effect.sync(() => expect(loss).toBe('vm_exited')))
-          )
-
-          yield* engine.start(environment)
-          expect(yield* engine.lossOf(environment)).toBeUndefined()
-
-          yield* engine.remove(environment)
-          expect(yield* engine.lossOf(environment)).toBe('unknown')
-        })
-      )
-
-      options.more?.(it)
-    })
+    options.more?.(it)
   })
