@@ -3347,7 +3347,7 @@ describe('plan', () => {
         })
       ))
 
-    it('fails with ReviewNotConverging when a revision still holds a concern raised before on the same ticket', () =>
+    it('fails with ReviewNotConverging when a concern is held again on a ticket the revision left as it was', () =>
       Effect.runPromise(
         Effect.gen(function* () {
           const { run, mission } = yield* fileLoop({
@@ -3362,6 +3362,86 @@ describe('plan', () => {
           })
 
           expect(failure(run.result)).toMatchObject({ _tag: 'ReviewNotConverging', revisions: 1 })
+          expect(String(failure(run.result))).toContain('raised before on api, which the revision left as it was')
+          expect(mission.requests).toEqual([])
+        })
+      ))
+
+    it('fails with ReviewNotConverging when a concern on the whole plan is held again and the plan is as it was', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, mission } = yield* fileLoop({
+            outputs: {
+              plan: reworked,
+              'plan-review': { concerns: [{ concern: 'No ticket covers sign-out' }, ...concerns('web').concerns] },
+              'reviewRevised[1]/plan-review:revise': { ...reworked, declined: [] },
+              'reviewRevised[1]/plan-review:recheck': {
+                concerns: [{ concern: 'No ticket covers sign-out', earlier: 'c1' }]
+              }
+            }
+          })
+
+          expect(failure(run.result)).toMatchObject({ _tag: 'ReviewNotConverging', revisions: 1 })
+          expect(String(failure(run.result))).toContain('raised before on the whole plan')
+          expect(mission.requests).toEqual([])
+        })
+      ))
+
+    it('fails with ReviewNotConverging when a concern is held again on a ticket the revision only renamed', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, mission } = yield* fileLoop({
+            outputs: {
+              plan: drafted([ticket('api'), ticket('web')]),
+              'plan-review': concerns('api', 'web'),
+              'reviewRevised[1]/plan-review:revise': {
+                ...drafted([{ ...ticket('api'), key: 'sign-in-api', title: 'Build the sign-in API' }, ticket('web')]),
+                declined: []
+              },
+              'reviewRevised[1]/plan-review:recheck': {
+                concerns: [{ ticket: 'sign-in-api', concern: 'It is still too big', earlier: 'c1' }]
+              }
+            }
+          })
+
+          expect(failure(run.result)).toMatchObject({ _tag: 'ReviewNotConverging', revisions: 1 })
+          expect(String(failure(run.result))).toContain('raised before on sign-in-api (api before)')
+          expect(mission.requests).toEqual([])
+        })
+      ))
+
+    it('follows a concern onto a ticket split from its own, until a revision leaves that ticket as it was', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const split = drafted([ticket('api-login'), ticket('api-logout'), ticket('web')])
+
+          const { run, mission } = yield* fileLoop({
+            outputs: {
+              plan: drafted([ticket('api'), ticket('web')]),
+              'plan-review': {
+                concerns: [...concerns('api', 'web').concerns, { ticket: 'web', concern: 'No limits' }]
+              },
+              'reviewRevised[1]/plan-review:revise': { ...split, declined: [] },
+              'reviewRevised[1]/plan-review:recheck': {
+                concerns: [
+                  { ticket: 'api-logout', concern: 'It is still too big', earlier: 'c1' },
+                  { ticket: 'web', concern: 'It names no route' }
+                ]
+              },
+              'reviewRevised[2]/plan-review:revise': {
+                ...drafted([ticket('api-login'), ticket('api-logout'), { ...ticket('web'), body: 'Serve /login' }]),
+                declined: []
+              },
+              'reviewRevised[2]/plan-review:recheck': {
+                concerns: [{ ticket: 'api-logout', concern: 'It is still too big', earlier: 'c1' }]
+              }
+            }
+          })
+
+          expect(failure(run.result)).toMatchObject({ _tag: 'ReviewNotConverging', revisions: 2 })
+          expect(String(failure(run.result))).toContain(
+            'raised before on api-logout, which the revision left as it was'
+          )
           expect(mission.requests).toEqual([])
         })
       ))
@@ -3448,6 +3528,52 @@ describe('plan', () => {
           expect(failure(run.result)).toMatchObject({ _tag: 'ReviewNotConverging', revisions: 1 })
           expect(run.agentLaunches.filter(launch => launch.step.includes(':revise'))).toHaveLength(1)
           expect(mission.requests).toEqual([])
+        })
+      ))
+
+    it('ends every sequence of reviews, at the latest after as many revisions as the first review held concerns', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const first = 3
+          const counts = [0, 1, 2, 3]
+          const sequences = counts.flatMap(one => counts.flatMap(two => counts.map(three => [one, two, three])))
+
+          const held = (count: number) =>
+            Array.from({ length: count }, (_, index) => ({ ticket: 'api', concern: `Decision ${index + 1} is open` }))
+
+          const revisedIn = (round: number) => drafted([{ ...ticket('api'), body: `What api needs, take ${round}` }])
+
+          for (const sequence of sequences) {
+            const { run, mission } = yield* fileLoop({
+              outputs: {
+                plan: drafted([ticket('api')]),
+                'plan-review': { concerns: held(first) },
+                ...Object.fromEntries(
+                  sequence.flatMap((count, index) => [
+                    [`reviewRevised[${index + 1}]/plan-review:revise`, { ...revisedIn(index + 1), declined: [] }],
+                    [
+                      `reviewRevised[${index + 1}]/plan-review:recheck`,
+                      { concerns: held(count).map((concern, at) => ({ ...concern, earlier: `c${at + 1}` })) }
+                    ]
+                  ])
+                ),
+                'criteria-check': noneMet
+              }
+            })
+
+            const ended = failure(run.result)
+            const revised = run.agentLaunches.filter(launch => launch.step.endsWith(':revise')).length
+
+            expect(revised, sequence.join()).toBeLessThanOrEqual(first)
+
+            if (sequence[revised - 1] === 0) {
+              expect(ended, sequence.join()).toBeUndefined()
+              expect(mission.requests, sequence.join()).toHaveLength(1)
+            } else {
+              expect(ended, sequence.join()).toMatchObject({ _tag: 'ReviewNotConverging', revisions: revised })
+              expect(mission.requests, sequence.join()).toEqual([])
+            }
+          }
         })
       ))
 
