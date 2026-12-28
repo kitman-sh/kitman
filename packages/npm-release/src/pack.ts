@@ -251,253 +251,260 @@ export const packPublicPackages = (input: { readonly root: string; readonly vers
 
     const tarballs = new Map<string, string>()
 
-    const publicResults = yield* Effect.forEach(
-      publicPackages,
-      spec =>
-        Effect.gen(function* () {
-          const name = spec.name
-          const stage = path.join(stageRoot, name.slice(name.indexOf('/') + 1))
-          const source = path.join(input.root, spec.directory)
-          const inlined = closure(name, spec.published)
-          const dist = path.join(stage, 'dist')
+    const [publicResults, kitResults] = yield* Effect.all(
+      [
+        Effect.forEach(
+          publicPackages,
+          spec =>
+            Effect.gen(function* () {
+              const name = spec.name
+              const stage = path.join(stageRoot, name.slice(name.indexOf('/') + 1))
+              const source = path.join(input.root, spec.directory)
+              const inlined = closure(name, spec.published)
+              const dist = path.join(stage, 'dist')
 
-          /** What the bundle imports from outside it, as the bundler resolved it. */
-          const imported = new Set<string>()
+              /** What the bundle imports from outside it, as the bundler resolved it. */
+              const imported = new Set<string>()
 
-          const built = yield* Effect.tryPromise({
-            try: () =>
-              Bun.build({
-                entrypoints: Object.values(spec.entries).map(entry => path.join(source, entry)),
-                root: path.join(source, 'src'),
-                outdir: dist,
-                target: 'bun',
-                format: 'esm',
-                splitting: true,
-                define: { 'globalThis.KITMAN_CLI_VERSION': JSON.stringify(input.version) },
-                plugins: [
-                  {
-                    name: 'inline-private-workspace',
-                    setup: build => {
-                      build.onResolve({ filter: /^[^./]/ }, args => {
-                        const pkg = packageOf(args.path)
+              const built = yield* Effect.tryPromise({
+                try: () =>
+                  Bun.build({
+                    entrypoints: Object.values(spec.entries).map(entry => path.join(source, entry)),
+                    root: path.join(source, 'src'),
+                    outdir: dist,
+                    target: 'bun',
+                    format: 'esm',
+                    splitting: true,
+                    define: { 'globalThis.KITMAN_CLI_VERSION': JSON.stringify(input.version) },
+                    plugins: [
+                      {
+                        name: 'inline-private-workspace',
+                        setup: build => {
+                          build.onResolve({ filter: /^[^./]/ }, args => {
+                            const pkg = packageOf(args.path)
 
-                        if (pkg === undefined || inlined.has(pkg) || spec.bundled?.includes(pkg) === true)
-                          return undefined
+                            if (pkg === undefined || inlined.has(pkg) || spec.bundled?.includes(pkg) === true)
+                              return undefined
 
-                        imported.add(pkg)
+                            imported.add(pkg)
 
-                        return { path: args.path, external: true }
-                      })
+                            return { path: args.path, external: true }
+                          })
+                        }
+                      }
+                    ]
+                  }),
+                catch: error => new PackFailed({ reason: `bun build ${name}: ${String(error)}` })
+              })
+
+              if (!built.success)
+                return yield* new PackFailed({ reason: `bun build ${name}: ${built.logs.map(String).join('\n')}` })
+
+              for (const [target, from] of Object.entries(spec.assets ?? {}))
+                yield* fs
+                  .copyFile(path.join(input.root, from), path.join(dist, target))
+                  .pipe(Effect.mapError(error => new PackFailed({ reason: `copy ${from}: ${error.message}` })))
+
+              const emitted: string[] = []
+
+              if (spec.types) {
+                const types = path.join(stage, 'types')
+                // Beside the sources, so the compiler finds the package's own type libraries.
+                const config = path.join(source, '.kitman-pack.tsconfig.json')
+
+                yield* Effect.acquireUseRelease(
+                  fs.writeFileString(
+                    config,
+                    JSON.stringify({
+                      extends: path.join(input.root, 'tsconfig.base.json'),
+                      compilerOptions: {
+                        noEmit: false,
+                        declaration: true,
+                        emitDeclarationOnly: true,
+                        outDir: types,
+                        rootDir: input.root,
+                        lib: ['ES2023', 'DOM']
+                      },
+                      files: Object.values(spec.entries).map(entry => path.join(source, entry))
+                    })
+                  ),
+                  () => run('bun', ['x', 'tsc', '-p', config], input.root),
+                  () => Effect.ignore(fs.remove(config))
+                )
+
+                const targets = new Map<string, string>()
+                // Subpath patterns (`./*`): a specifier with the pattern's prefix maps to its target with `*` filled in.
+                const patterns: Array<readonly [prefix: string, target: string]> = []
+
+                for (const pkg of inlined) {
+                  const entry = workspace.get(pkg)
+
+                  for (const [subpath, file] of Object.entries(entry?.manifest.exports ?? {})) {
+                    if (!Predicate.isString(file)) continue
+                    const specifier = subpath === '.' ? pkg : `${pkg}/${subpath.slice(2)}`
+                    const target = path.join(types, entry?.directory ?? '', file.replace(/\.ts$/, ''))
+
+                    if (specifier.endsWith('*')) patterns.push([specifier.slice(0, -1), target])
+                    else targets.set(specifier, target)
+                  }
+                }
+
+                const targetOf = (specifier: string) => {
+                  const exact = targets.get(specifier)
+
+                  if (exact !== undefined) return exact
+                  const pattern = patterns.find(([prefix]) => specifier.startsWith(prefix))
+
+                  return pattern?.[1].replace('*', specifier.slice(pattern[0].length))
+                }
+
+                for (const file of yield* listFiles(types)) {
+                  if (!file.endsWith('.d.ts')) continue
+                  const text = yield* fs.readFileString(file)
+
+                  const rewritten = text.replace(
+                    /(["'])(@kitman\/[^"']+)\1/g,
+                    (whole, quote: string, specifier: string) => {
+                      const target = targetOf(specifier)
+
+                      if (target === undefined) return whole
+                      const relative = path.relative(path.dirname(file), target)
+
+                      return `${quote}${relative.startsWith('.') ? relative : `./${relative}`}${quote}`
                     }
-                  }
-                ]
-              }),
-            catch: error => new PackFailed({ reason: `bun build ${name}: ${String(error)}` })
-          })
+                  )
 
-          if (!built.success)
-            return yield* new PackFailed({ reason: `bun build ${name}: ${built.logs.map(String).join('\n')}` })
-
-          for (const [target, from] of Object.entries(spec.assets ?? {}))
-            yield* fs
-              .copyFile(path.join(input.root, from), path.join(dist, target))
-              .pipe(Effect.mapError(error => new PackFailed({ reason: `copy ${from}: ${error.message}` })))
-
-          const emitted: string[] = []
-
-          if (spec.types) {
-            const types = path.join(stage, 'types')
-            // Beside the sources, so the compiler finds the package's own type libraries.
-            const config = path.join(source, '.kitman-pack.tsconfig.json')
-
-            yield* Effect.acquireUseRelease(
-              fs.writeFileString(
-                config,
-                JSON.stringify({
-                  extends: path.join(input.root, 'tsconfig.base.json'),
-                  compilerOptions: {
-                    noEmit: false,
-                    declaration: true,
-                    emitDeclarationOnly: true,
-                    outDir: types,
-                    rootDir: input.root,
-                    lib: ['ES2023', 'DOM']
-                  },
-                  files: Object.values(spec.entries).map(entry => path.join(source, entry))
-                })
-              ),
-              () => run('bun', ['x', 'tsc', '-p', config], input.root),
-              () => Effect.ignore(fs.remove(config))
-            )
-
-            const targets = new Map<string, string>()
-            // Subpath patterns (`./*`): a specifier with the pattern's prefix maps to its target with `*` filled in.
-            const patterns: Array<readonly [prefix: string, target: string]> = []
-
-            for (const pkg of inlined) {
-              const entry = workspace.get(pkg)
-
-              for (const [subpath, file] of Object.entries(entry?.manifest.exports ?? {})) {
-                if (!Predicate.isString(file)) continue
-                const specifier = subpath === '.' ? pkg : `${pkg}/${subpath.slice(2)}`
-                const target = path.join(types, entry?.directory ?? '', file.replace(/\.ts$/, ''))
-
-                if (specifier.endsWith('*')) patterns.push([specifier.slice(0, -1), target])
-                else targets.set(specifier, target)
+                  yield* fs.writeFileString(file, rewritten)
+                  emitted.push(file)
+                }
               }
-            }
 
-            const targetOf = (specifier: string) => {
-              const exact = targets.get(specifier)
+              for (const file of emitted)
+                if (file.endsWith('.d.ts'))
+                  for (const pkg of importedPackages(yield* fs.readFileString(file))) imported.add(pkg)
 
-              if (exact !== undefined) return exact
-              const pattern = patterns.find(([prefix]) => specifier.startsWith(prefix))
+              const privateLeft = [...imported].filter(pkg => inlined.has(pkg))
 
-              return pattern?.[1].replace('*', specifier.slice(pattern[0].length))
-            }
+              if (privateLeft.length > 0)
+                return yield* new PackFailed({ reason: `${name} still imports ${privateLeft.join(', ')}` })
 
-            for (const file of yield* listFiles(types)) {
-              if (!file.endsWith('.d.ts')) continue
-              const text = yield* fs.readFileString(file)
+              const dependencies: Record<string, string> = {}
 
-              const rewritten = text.replace(
-                /(["'])(@kitman\/[^"']+)\1/g,
-                (whole, quote: string, specifier: string) => {
-                  const target = targetOf(specifier)
+              for (const pkg of [...imported].sort())
+                dependencies[pkg] = spec.published.includes(pkg)
+                  ? input.version
+                  : yield* rangeOf(pkg, inlined, imported)
 
-                  if (target === undefined) return whole
-                  const relative = path.relative(path.dirname(file), target)
+              const jsOf = (entry: string) => `./dist/${path.relative('src', entry).replace(/\.ts$/, '.js')}`
 
-                  return `${quote}${relative.startsWith('.') ? relative : `./${relative}`}${quote}`
-                }
-              )
+              const typesOf = (entry: string) => `./types/${spec.directory}/${entry.replace(/\.ts$/, '.d.ts')}`
 
-              yield* fs.writeFileString(file, rewritten)
-              emitted.push(file)
-            }
-          }
+              const manifest = {
+                name,
+                version: input.version,
+                description: spec.description,
+                keywords: spec.keywords,
+                ...links(spec.directory, 'https://kitman.sh'),
+                type: 'module',
+                license: 'SEE LICENSE IN LICENSE.md',
+                ...(spec.bin === undefined
+                  ? {
+                      exports: {
+                        ...Object.fromEntries(
+                          Object.entries(spec.entries).map(([subpath, entry]) => [
+                            subpath,
+                            spec.types ? { types: typesOf(entry), default: jsOf(entry) } : jsOf(entry)
+                          ])
+                        ),
+                        './package.json': './package.json'
+                      }
+                    }
+                  : { bin: { [spec.bin]: jsOf(Object.values(spec.entries)[0] ?? '') } }),
+                files: ['dist', ...(spec.types ? ['types'] : []), 'LICENSE.md'],
+                dependencies
+              }
 
-          for (const file of emitted)
-            if (file.endsWith('.d.ts'))
-              for (const pkg of importedPackages(yield* fs.readFileString(file))) imported.add(pkg)
+              yield* fs.writeFileString(path.join(stage, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`)
+              yield* fs.copyFile(path.join(input.root, 'LICENSE.md'), path.join(stage, 'LICENSE.md'))
+              yield* fs.copyFile(path.join(source, 'README.md'), path.join(stage, 'README.md'))
 
-          const privateLeft = [...imported].filter(pkg => inlined.has(pkg))
+              const filename = `${name.replace('@', '').replace('/', '-')}-${input.version}.tgz`
+              yield* run('bun', ['pm', 'pack', '--filename', path.join(input.out, filename), '--quiet'], stage)
 
-          if (privateLeft.length > 0)
-            return yield* new PackFailed({ reason: `${name} still imports ${privateLeft.join(', ')}` })
+              return [name, path.join(input.out, filename)] as const
+            }),
+          { concurrency: 4 }
+        ),
+        Effect.gen(function* () {
+          const kitSlugs = (yield* fs.readDirectory(path.join(input.root, 'kits'))).toSorted()
 
-          const dependencies: Record<string, string> = {}
+          return yield* Effect.forEach(
+            kitSlugs,
+            slug =>
+              Effect.gen(function* () {
+                const directory = path.join(input.root, 'kits', slug)
+                const { name, description, dependencies = {} } = yield* readManifest(`kits/${slug}`)
+                const stage = path.join(stageRoot, 'kits', slug)
 
-          for (const pkg of [...imported].sort())
-            dependencies[pkg] = spec.published.includes(pkg) ? input.version : yield* rangeOf(pkg, inlined, imported)
+                const failed = (error: { readonly message: string }) =>
+                  new PackFailed({ reason: `${name}: ${error.message}` })
 
-          const jsOf = (entry: string) => `./dist/${path.relative('src', entry).replace(/\.ts$/, '.js')}`
+                const built = yield* buildKit(directory, { version: input.version, kitman: input.version }).pipe(
+                  Effect.mapError(failed)
+                )
 
-          const typesOf = (entry: string) => `./types/${spec.directory}/${entry.replace(/\.ts$/, '.d.ts')}`
+                yield* fs.makeDirectory(stage, { recursive: true })
 
-          const manifest = {
-            name,
-            version: input.version,
-            description: spec.description,
-            keywords: spec.keywords,
-            ...links(spec.directory, 'https://kitman.sh'),
-            type: 'module',
-            license: 'SEE LICENSE IN LICENSE.md',
-            ...(spec.bin === undefined
-              ? {
-                  exports: {
-                    ...Object.fromEntries(
-                      Object.entries(spec.entries).map(([subpath, entry]) => [
-                        subpath,
-                        spec.types ? { types: typesOf(entry), default: jsOf(entry) } : jsOf(entry)
-                      ])
-                    ),
-                    './package.json': './package.json'
-                  }
-                }
-              : { bin: { [spec.bin]: jsOf(Object.values(spec.entries)[0] ?? '') } }),
-            files: ['dist', ...(spec.types ? ['types'] : []), 'LICENSE.md'],
-            dependencies
-          }
+                // The source ships beside the build, so another Kit imports this one's definition to extend it.
+                const sources = kitSources(yield* fs.readDirectory(directory))
 
-          yield* fs.writeFileString(path.join(stage, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`)
-          yield* fs.copyFile(path.join(input.root, 'LICENSE.md'), path.join(stage, 'LICENSE.md'))
-          yield* fs.copyFile(path.join(source, 'README.md'), path.join(stage, 'README.md'))
+                for (const entry of sources)
+                  yield* run('cp', ['-RL', path.join(directory, entry), path.join(stage, entry)], stage)
 
-          const filename = `${name.replace('@', '').replace('/', '-')}-${input.version}.tgz`
-          yield* run('bun', ['pm', 'pack', '--filename', path.join(input.out, filename), '--quiet'], stage)
+                // Its tests run against the repository, not from the package.
+                yield* run('find', ['.', '-name', '*.test.ts', '-delete'], stage)
 
-          return [name, path.join(input.out, filename)] as const
-        }),
-      { concurrency: 4 }
+                yield* fs.writeFileString(
+                  path.join(stage, 'package.json'),
+                  `${JSON.stringify(
+                    {
+                      name,
+                      version: input.version,
+                      description,
+                      keywords: ['kitman', 'kitman-kit', 'coding-agents', 'agent-skills'],
+                      ...links(`kits/${slug}`, 'https://kitman.sh/kits'),
+                      type: 'module',
+                      license: 'SEE LICENSE IN LICENSE.md',
+                      exports: { '.': './kitman.config.ts', './package.json': './package.json' },
+                      files: ['dist', ...sources, 'LICENSE.md'],
+                      // A workspace dependency is published at this release's version.
+                      dependencies: Object.fromEntries(
+                        Object.entries(dependencies).map(([dependency, range]) => [
+                          dependency,
+                          range.startsWith('workspace:') ? input.version : caret(range)
+                        ])
+                      )
+                    },
+                    null,
+                    2
+                  )}\n`
+                )
+                yield* writeKit(stage, built, path.join(stage, 'dist')).pipe(Effect.mapError(failed))
+                yield* fs.copyFile(path.join(input.root, 'LICENSE.md'), path.join(stage, 'LICENSE.md'))
+
+                const filename = `${name.replace('@', '').replace('/', '-')}-${input.version}.tgz`
+                yield* run('bun', ['pm', 'pack', '--filename', path.join(input.out, filename), '--quiet'], stage)
+
+                return [name, path.join(input.out, filename)] as const
+              }),
+            { concurrency: 4 }
+          )
+        })
+      ],
+      { concurrency: 2 }
     )
 
     for (const [name, file] of publicResults) tarballs.set(name, file)
-
-    const kitSlugs = (yield* fs.readDirectory(path.join(input.root, 'kits'))).toSorted()
-
-    const kitResults = yield* Effect.forEach(
-      kitSlugs,
-      slug =>
-        Effect.gen(function* () {
-          const directory = path.join(input.root, 'kits', slug)
-          const { name, description, dependencies = {} } = yield* readManifest(`kits/${slug}`)
-          const stage = path.join(stageRoot, 'kits', slug)
-
-          const failed = (error: { readonly message: string }) =>
-            new PackFailed({ reason: `${name}: ${error.message}` })
-
-          const built = yield* buildKit(directory, { version: input.version, kitman: input.version }).pipe(
-            Effect.mapError(failed)
-          )
-
-          yield* fs.makeDirectory(stage, { recursive: true })
-
-          // The source ships beside the build, so another Kit imports this one's definition to extend it.
-          const sources = kitSources(yield* fs.readDirectory(directory))
-
-          for (const entry of sources)
-            yield* run('cp', ['-RL', path.join(directory, entry), path.join(stage, entry)], stage)
-
-          // Its tests run against the repository, not from the package.
-          yield* run('find', ['.', '-name', '*.test.ts', '-delete'], stage)
-
-          yield* fs.writeFileString(
-            path.join(stage, 'package.json'),
-            `${JSON.stringify(
-              {
-                name,
-                version: input.version,
-                description,
-                keywords: ['kitman', 'kitman-kit', 'coding-agents', 'agent-skills'],
-                ...links(`kits/${slug}`, 'https://kitman.sh/kits'),
-                type: 'module',
-                license: 'SEE LICENSE IN LICENSE.md',
-                exports: { '.': './kitman.config.ts', './package.json': './package.json' },
-                files: ['dist', ...sources, 'LICENSE.md'],
-                // A workspace dependency is published at this release's version.
-                dependencies: Object.fromEntries(
-                  Object.entries(dependencies).map(([dependency, range]) => [
-                    dependency,
-                    range.startsWith('workspace:') ? input.version : caret(range)
-                  ])
-                )
-              },
-              null,
-              2
-            )}\n`
-          )
-          yield* writeKit(stage, built, path.join(stage, 'dist')).pipe(Effect.mapError(failed))
-          yield* fs.copyFile(path.join(input.root, 'LICENSE.md'), path.join(stage, 'LICENSE.md'))
-
-          const filename = `${name.replace('@', '').replace('/', '-')}-${input.version}.tgz`
-          yield* run('bun', ['pm', 'pack', '--filename', path.join(input.out, filename), '--quiet'], stage)
-
-          return [name, path.join(input.out, filename)] as const
-        }),
-      { concurrency: 4 }
-    )
-
     for (const [name, file] of kitResults) tarballs.set(name, file)
 
     return tarballs
