@@ -242,8 +242,11 @@ const filedSplits = (
   outcome: LoopOutcome | undefined
 ) =>
   Effect.map(
-    Effect.forEach(entries, ({ criteria, body }, index) =>
-      splitFiled({ position: index + 1, criteria, body, ...(outcome === undefined ? undefined : { outcome }) })
+    Effect.forEach(
+      entries,
+      ({ criteria, body }, index) =>
+        splitFiled({ position: index + 1, criteria, body, ...(outcome === undefined ? undefined : { outcome }) }),
+      { concurrency: 'unbounded' }
     ),
     results => results.flatMap(({ split }) => (split === undefined ? [] : [split]))
   )
@@ -537,32 +540,39 @@ const shown = (url: string, built: Built, mergeRevision: string | undefined) =>
         ? `The ChangeRequest was merged outside this Run; the last review read head ${built.revision}.`
         : `Merged as ${mergeRevision}.`
 
-    const filed: { criterion: string; taskId: string; taskKey: string }[] = []
     const entries = built.afterMerge ?? []
 
-    for (const [index, { criterion, detail }] of entries.entries()) {
-      const task = yield* showTask({ position: index + 1, url, criterion, detail, merge }).pipe(
-        // The Team has no state where a follow-up waits without starting a Run.
-        Effect.catchTag('StepFailed', error =>
-          error.code === 'follow_up_no_parked_state' ? Effect.undefined : Effect.fail(error)
-        )
-      )
+    const results = yield* Effect.forEach(
+      entries,
+      ({ criterion, detail }, index) =>
+        showTask({ position: index + 1, url, criterion, detail, merge }).pipe(
+          // The Team has no state where a follow-up waits without starting a Run.
+          Effect.catchTag('StepFailed', error =>
+            error.code === 'follow_up_no_parked_state' ? Effect.undefined : Effect.fail(error)
+          )
+        ),
+      { concurrency: 'unbounded' }
+    )
 
-      if (task === undefined) {
-        const unfiled = entries.slice(index).map(entry => `- ${entry.criterion}`)
+    const filed: { criterion: string; taskId: string; taskKey: string }[] = []
+    const unfiled: string[] = []
 
-        yield* note('show-tasks:unfiled', {
-          text: [
-            'These criteria can only be shown after merge and got no Show Task, because the Team has no state where a Task waits without starting a Run. They are still to show:',
-            ...unfiled
-          ].join('\n')
-        })
+    for (const [index, task] of results.entries()) {
+      const entry = entries[index]
 
-        return filed
-      }
+      if (entry === undefined) continue
 
-      filed.push({ criterion, taskId: task.taskId, taskKey: task.taskKey })
+      if (task === undefined) unfiled.push(`- ${entry.criterion}`)
+      else filed.push({ criterion: entry.criterion, taskId: task.taskId, taskKey: task.taskKey })
     }
+
+    if (unfiled.length > 0)
+      yield* note('show-tasks:unfiled', {
+        text: [
+          'These criteria can only be shown after merge and got no Show Task, because the Team has no state where a Task waits without starting a Run. They are still to show:',
+          ...unfiled
+        ].join('\n')
+      })
 
     return filed
   })
@@ -634,40 +644,60 @@ const build = defineLoop({
           })
       }
 
-      yield* writeBack('write-back:started', { milestone: 'started' })
-
       const { words, taskId, outcome, domain } = input
-      const answeredOn = (yield* taskCriteria('criteria:start')).acceptanceCriteria
 
-      const { continuing, target } = yield* startingFrom(input)
+      const [, criteriaStart, { continuing, target }, splitTold] = yield* Effect.all(
+        [
+          writeBack('write-back:started', { milestone: 'started' }),
+          taskCriteria('criteria:start'),
+          startingFrom(input),
+          taskId !== undefined && input.taskSplit?.length === 0 ? toldOfSplits(taskId) : Effect.succeed(false)
+        ],
+        { concurrency: 'unbounded' }
+      )
+
+      const answeredOn = criteriaStart.acceptanceCriteria
       const cases = listedCases(input.taskOutOfScope)
 
-      const before = yield* reproduced({
+      // Kitman files a split when a person approves it, whichever Step asked; splitOff here finds what it filed.
+      const readsSplit = taskId !== undefined && input.taskSplit?.length === 0 && splitTold
+      const offersSplit = readsSplit && continuing === undefined
+      const filesSplits = taskId !== undefined && input.taskSplit !== undefined
+
+      const earlierSplits = input.taskSplit ?? []
+
+      const runReproduced = reproduced({
         words,
         outcome,
         continuing,
         ...(domain === undefined ? undefined : { domain })
       })
 
-      // Kitman files a split when a person approves it, whichever Step asked; splitOff here finds what it filed.
-      const readsSplit = taskId !== undefined && input.taskSplit?.length === 0 && (yield* toldOfSplits(taskId))
-      const offersSplit = readsSplit && continuing === undefined
-      const filesSplits = taskId !== undefined && input.taskSplit !== undefined
+      const runImplemented = (reproducing?: typeof SuggestedCheck.Type) =>
+        implemented({
+          ...(offersSplit ? { offersSplit } : undefined),
+          ...(earlierSplits.length === 0 ? undefined : { taskSplit: earlierSplits }),
+          words,
+          taskId,
+          outcome,
+          ...(domain === undefined ? undefined : { domain }),
+          continuing,
+          ...(cases.length === 0 ? undefined : { cases }),
+          ...(reproducing === undefined ? undefined : { reproducing }),
+          ...(input.planReviewed === true ? { planReviewed: true } : undefined),
+          verifyReproducing: false
+        })
 
-      const earlierSplits = input.taskSplit ?? []
+      // A refactor's baseline verification does not block `implemented`, so both run concurrently.
+      const [before, change] =
+        outcome === 'refactor'
+          ? yield* Effect.all([runReproduced, runImplemented()], { concurrency: 'unbounded' })
+          : yield* Effect.gen(function* () {
+              const repro = yield* runReproduced
+              const impl = yield* runImplemented(repro._tag === 'Reproduced' ? repro.check : undefined)
 
-      const change = yield* implemented({
-        ...(offersSplit ? { offersSplit } : undefined),
-        ...(earlierSplits.length === 0 ? undefined : { taskSplit: earlierSplits }),
-        words,
-        taskId,
-        outcome,
-        ...(domain === undefined ? undefined : { domain }),
-        continuing,
-        ...(cases.length === 0 ? undefined : { cases }),
-        ...(before._tag === 'Reproduced' ? { reproducing: before.check } : undefined),
-        ...(input.planReviewed === true ? { planReviewed: true } : undefined)
-      })
+              return [repro, impl] as const
+            })
 
       let splits = [...earlierSplits, ...(readsSplit ? yield* filedSplits(change.split ?? [], outcome) : [])]
       const unsplit = new Set<string>()

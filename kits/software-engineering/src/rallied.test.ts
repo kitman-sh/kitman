@@ -253,18 +253,18 @@ describe('rallied', () => {
     it('keeps a fix, asking a person and not the fixer to re-bind it', async () => {
       const run = await rallyOn(given, {
         outputs: { ...synced, 'rallied/fixed/fix': fixed() },
-        answers: { 'rallied/fixed/setUp/ask': 'Run it again' },
+        answers: { 'rallied/reviewed#2/setUp/ask': 'Run it again' },
         verifications: {
           'rallied/reviewed/verify': verified('r1', [regression('passed')]),
-          'rallied/fixed/reproducing': verified('r2', [lacking]),
-          'rallied/fixed/setUp/verify': verified('r2', [regression('passed')]),
-          'rallied/reviewed#2/verify': verified('r2', [regression('passed')])
+          'rallied/reviewed#2/verify': verified('r2', [lacking]),
+          'rallied/reviewed#2/setUp/verify': verified('r2', [regression('passed')])
         },
         children: { 'rallied/reviewed/review': reviewed([blocker]), 'rallied/reviewed#2/review': reviewed() }
       })
 
       expect(ended(run.result)).toMatchObject({ _tag: 'Settled', round: 2, head: { revision: 'r2' } })
-      expect(run.questions.map(question => question.step)).toEqual(['rallied/fixed/setUp/ask'])
+      expect(run.verifyLaunches.map(launch => launch.step)).not.toContain('rallied/fixed/reproducing')
+      expect(run.questions.map(question => question.step)).toEqual(['rallied/reviewed#2/setUp/ask'])
       expect(run.agentLaunches.map(launch => launch.step)).not.toContain('rallied/fixed/relocate')
     })
   })
