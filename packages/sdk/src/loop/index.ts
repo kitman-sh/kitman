@@ -88,6 +88,10 @@ export {
 } from './open-question'
 
 export {
+  runArtifact,
+  RunArtifactRead,
+  RunArtifactRequest,
+  RunArtifactStep,
   RunResult,
   RunResultStep,
   runResult,

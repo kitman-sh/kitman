@@ -4052,6 +4052,52 @@
       "definitions": {}
     }
   },
+  "runArtifact": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          }
+        },
+        "required": ["runId", "kind"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "artifact": {
+            "type": "object",
+            "properties": {
+              "artifactId": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "data": {}
+            },
+            "required": ["artifactId", "title", "text"],
+            "additionalProperties": true
+          }
+        },
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
   "openConversation": {
     "request": {
       "dialect": "draft-2020-12",
