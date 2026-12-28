@@ -21,6 +21,7 @@ import {
   type CheckPostgres,
   checkPostgresContainer,
   CheckPostgresImage,
+  checkPostgresReady,
   CheckPostgresUnavailable
 } from './check-postgres-container'
 import type { StallBound } from './check-stall'
@@ -39,13 +40,17 @@ import {
   type Command,
   type CommandSpec,
   type EngineValue,
+  type Environment,
   type EnvironmentImage,
   type EnvironmentKind,
   type EnvironmentNetwork,
+  type EnvironmentSpec,
+  type EnvironmentWork,
   GiB
 } from './environment/engine'
 import type { EngineFiles } from './environment/engine-files'
 import { defaultEnvironmentImage } from './environment/environment-image'
+import { RunningPostgres, type Snapshot, type SnapshotContent } from './environment-snapshots'
 import { type HelperScript, helperScriptPath } from './helper-scripts'
 import type { ListedHosts } from './network-host-watch'
 import {
@@ -90,6 +95,50 @@ export const checkEnvironmentKinds = [
 
 export type CheckEnvironmentKind = (typeof checkEnvironmentKinds)[number]
 
+export type CheckEnvironmentWork =
+  | {
+      readonly kind: CheckEnvironmentKind
+      readonly id: string
+      readonly runId: string
+      readonly repoBindingId: string
+    }
+  | {
+      /** For a snapshot, which is for no one Work Unit. */
+      readonly kind: 'preparation'
+      readonly id?: undefined
+      readonly repoBindingId: string
+    }
+
+const environmentWork = (work: CheckEnvironmentWork): EnvironmentWork => {
+  const { id: workUnitId, ...rest } = work
+
+  return workUnitId === undefined ? { ...rest, kind: 'preparation' } : { ...rest, workUnitId }
+}
+
+/** The snapshots an Environment may start from, instead of from its image. */
+export type OfferedSnapshots = {
+  /** One for an Environment like this, if there is one now. */
+  readonly find: (like: EnvironmentLike) => Effect.Effect<Snapshot | undefined, never, HostServices>
+  /** Has one replaced that no Environment starts from. */
+  readonly refused: (
+    snapshot: Snapshot,
+    like: EnvironmentLike,
+    reason: string
+  ) => Effect.Effect<void, never, HostServices>
+  /** Notes that an Environment started from one and made its first checkout there. */
+  readonly used: (snapshot: Snapshot) => Effect.Effect<void>
+  /** Notes that an Environment started from one and got no first checkout; one it keeps happening to is replaced. */
+  readonly unusable: (
+    snapshot: Snapshot,
+    like: EnvironmentLike,
+    reason: string
+  ) => Effect.Effect<void, never, HostServices>
+  /** Whether the first checkout is made of the snapshot's, with what `setup` left there. Each is a new one otherwise. */
+  readonly withCheckout: boolean
+}
+
+export type EnvironmentLike = Pick<EnvironmentSpec, 'image' | 'cpus' | 'memory'>
+
 /** Where one Work Unit's checks or commands are made an Environment, and what it may use. */
 export type CheckEnvironmentSpec = {
   readonly engine: EngineValue
@@ -101,12 +150,7 @@ export type CheckEnvironmentSpec = {
    */
   readonly image?: EnvironmentImage | undefined
   readonly files: EngineFiles
-  readonly work: {
-    readonly kind: CheckEnvironmentKind
-    readonly id: string
-    readonly runId: string
-    readonly repoBindingId: string
-  }
+  readonly work: CheckEnvironmentWork
   /** What they may connect to whatever Kitman lists, and may not once it blocks it. */
   readonly network: Omit<Parameters<typeof environmentNetworkHosts>[0], 'blocked' | 'providerHosts'> & {
     /** Those that may have a private address. */
@@ -120,6 +164,8 @@ export type CheckEnvironmentSpec = {
   readonly repository: CheckRepository
   /** The project's own image, which its checks run in instead of `image`. */
   readonly project?: ProjectImage | undefined
+  /** None for an Environment that has to start from its image. */
+  readonly startsFrom?: OfferedSnapshots | undefined
   /** For a later attempt to carry on with them; none for work that starts over. */
   readonly revisions?: CheckRevisions | undefined
   /** Carries on in the Environment an earlier attempt left, instead of one of its own. */
@@ -136,14 +182,32 @@ const CheckRevisions = Schema.Struct({
 
 export type CheckRevisions = typeof CheckRevisions.Type
 
-/** What of a repository its checks need: the commits its `worktrees` are at, and `branches` of its origin. */
+/** What of a repository its checks need: `commits`, and `branches` of its origin. */
 export type CheckRepository = {
   /** The Runner's clone, which may hold other Runs' work too. */
   readonly clone: string
-  readonly worktrees: readonly string[]
+  readonly commits: readonly string[]
+  /** The directory on this machine to pack it in, which has room for repositories. */
+  readonly directory: string
   /** The first is the origin's default branch. */
   readonly branches: readonly [string, ...string[]]
 }
+
+/** What the checks need of `clone` to check the commits `worktrees` are at now, which may be removed after this. */
+export const checkRepository = ({
+  clone,
+  worktrees,
+  branches
+}: Pick<CheckRepository, 'clone' | 'branches'> & { readonly worktrees: readonly [string, ...string[]] }) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path
+
+    const commits = yield* Effect.forEach(worktrees, worktree =>
+      Effect.map(gitAt(worktree)('rev-parse', 'HEAD'), said => said.trim())
+    )
+
+    return { clone, commits, directory: path.dirname(worktrees[0]), branches } satisfies CheckRepository
+  })
 
 /** One script of a Work Unit, run in a checkout as the Runner's other sandboxes run it. */
 export type EnvironmentCall = {
@@ -187,21 +251,16 @@ const StepNote = Schema.Struct({
   /** What the Environment's Docker held as a script that uses it began. */
   dockerHeld: Schema.optionalKey(DockerHeld),
   /** The Postgres the step started. */
-  postgres: Schema.optionalKey(
-    Schema.Struct({
-      id: Schema.String,
-      container: Schema.String,
-      hostPort: Schema.Int,
-      user: Schema.String,
-      password: Schema.String
-    })
-  )
+  postgres: Schema.optionalKey(RunningPostgres)
 })
+
+/** What the snapshot an Environment started from had ready for its checks. */
+const Prepared = Schema.Struct({ postgres: Schema.optionalKey(RunningPostgres) })
 
 const Note = Schema.Union([
   StepNote,
   /** The Environment has all the checks need. */
-  Schema.Struct({ opened: CheckRevisions, made: Schema.String }),
+  Schema.Struct({ opened: CheckRevisions, made: Schema.String, prepared: Schema.optionalKey(Prepared) }),
   /** The step of this number ran for as long as it may. */
   Schema.Struct({ timedOut: Schema.Int })
 ])
@@ -221,6 +280,7 @@ type LeftStep = typeof StepNote.Type & {
 export type LeftChecks = {
   readonly environment: string
   readonly revisions: CheckRevisions
+  readonly prepared?: typeof Prepared.Type | undefined
   /** In the order they started. */
   readonly steps: readonly LeftStep[]
 }
@@ -283,18 +343,22 @@ const makingOf = (
     }
   })
 
+const commonDirOf = (clone: string) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path
+
+    return path.resolve(clone, (yield* gitIn(clone)('rev-parse', '--git-common-dir')).trim())
+  })
+
 /** The Git LFS objects of the commits the checks are at that the Runner's clone holds, and where it has them. */
-const lfsObjectsHeld = ({ clone, worktrees }: CheckRepository) =>
+const lfsObjectsHeld = ({ clone, commits }: CheckRepository) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
-    const commonDir = (yield* gitIn(clone)('rev-parse', '--git-common-dir')).trim()
-    const store = path.resolve(clone, commonDir, 'lfs', 'objects')
+    const store = path.join(yield* commonDirOf(clone), 'lfs', 'objects')
 
     // Without Git LFS on this machine the worktrees hold its pointers too.
-    const named = yield* Effect.forEach(worktrees, worktree =>
-      Effect.flatMap(gitAt(worktree)('rev-parse', 'HEAD'), head => lfsObjectsOf(clone, head.trim()))
-    )
+    const named = yield* Effect.forEach(commits, commit => lfsObjectsOf(clone, commit))
 
     const objects = [...new Set(named.flat())].map(oid => {
       const name = path.join(oid.slice(0, 2), oid.slice(2, 4), oid)
@@ -311,18 +375,28 @@ type LfsObjects = Effect.Success<ReturnType<typeof lfsObjectsHeld>>
  * A bare repository in `directory` with nothing but what the checks need of `clone`: no tag, stash or branch that may be
  * another Run's.
  */
-const packRepository = ({ clone, worktrees, branches }: CheckRepository, lfsObjects: LfsObjects, directory: string) =>
+const packRepository = (
+  { clone, commits, branches }: CheckRepository,
+  lfsObjects: LfsObjects,
+  directory: string,
+  /** A commit whose history is there already. */
+  from: string | undefined
+) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
 
     const inClone = (...args: Parameters<Git>) => Effect.map(gitIn(clone)(...args), said => said.trim())
-    const git = gitAlone.with({ env: { GIT_DIR: directory } })
-    const format = yield* inClone('rev-parse', '--show-object-format')
 
-    const heads = yield* Effect.forEach(worktrees, worktree =>
-      Effect.map(gitAt(worktree)('rev-parse', 'HEAD'), said => said.trim())
-    )
+    const git = gitAlone.with({
+      env: {
+        GIT_DIR: directory,
+        // A ref may name a commit that is only where the rest of the history is.
+        GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(yield* commonDirOf(clone), 'objects')
+      }
+    })
+
+    const format = yield* inClone('rev-parse', '--show-object-format')
 
     const refs = yield* Effect.forEach([...new Set(branches)], branch =>
       inClone('rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}^{commit}`).pipe(
@@ -333,9 +407,13 @@ const packRepository = ({ clone, worktrees, branches }: CheckRepository, lfsObje
 
     yield* gitAlone('init', '--quiet', '--bare', '--template=', `--object-format=${format}`, directory)
 
+    const known =
+      from !== undefined &&
+      Option.isSome(yield* Effect.option(inClone('rev-parse', '--verify', '--quiet', `${from}^{commit}`)))
+
     yield* packCommits(
       clone,
-      [...heads, ...refs.map(({ commit }) => commit)],
+      [...commits, ...refs.map(({ commit }) => commit), ...(known ? [`^${from}`] : [])],
       `${directory}/objects/pack/pack`,
       transferTimeout
     )
@@ -359,12 +437,37 @@ const packRepository = ({ clone, worktrees, branches }: CheckRepository, lfsObje
 const resetHard = `GIT_LFS_SKIP_SMUDGE=1 git reset --quiet --hard "$revision"
 if [ -d .git/lfs ]; then git lfs checkout >/dev/null; fi`
 
+/** Adds what the repository $1 has to $2, which gets its refs. */
+const addRepository = `set -e
+cp -alf "$1/objects/." "$2/objects/"
+if [ -d "$1/lfs" ]; then
+  mkdir -p "$2/lfs"
+  cp -alf "$1/lfs/." "$2/lfs/"
+fi
+rm -rf "$1/objects" "$1/lfs"
+find "$2" -mindepth 1 -maxdepth 1 ! -name objects ! -name lfs -exec rm -rf {} +
+mv "$1"/* "$2/"
+rmdir "$1"`
+
+/** Puts the checkout $1 back as the commit $2 has it, but for what git ignores there. */
+const cleanCheckout = `set -e
+revision=$2
+cd "$1"
+${resetHard}
+git clean -ffdq`
+
 /**
  * Makes the checkout $2 of the commit $3 with a repository of its own, whose objects are links to those of $1: git
- * replaces an object's file and never writes in it.
+ * replaces an object's file and never writes in it. One a snapshot has is moved to that commit, and keeps what git
+ * ignores there; its index saves reading each file that stays the same.
  */
 const checkOut = `set -e
-revision=$3
+revision=$3 prepared=
+if [ -d "$2/.git" ]; then
+  prepared=yes
+  mv "$2/.git/index" "$2.index"
+  rm -rf "$2/.git"
+fi
 mkdir -p "$2/.git"
 for entry in "$1"/*; do
   case "\${entry##*/}" in
@@ -374,7 +477,9 @@ for entry in "$1"/*; do
 done
 cd "$2"
 git update-ref --no-deref HEAD "$revision"
-${resetHard}`
+if [ -n "$prepared" ]; then mv "$2.index" .git/index; fi
+${resetHard}
+if [ -n "$prepared" ]; then git clean -ffdq; fi`
 
 /** The most of a change that is brought back. */
 const largestPatch = 100 * 1024 * 1024
@@ -454,11 +559,22 @@ while left=$(marked "$1") && [ -n "$left" ]; do
   sleep 0.1
 done`
 
-/** Adds up the CPU ticks of what `$1` started and of every container in the Environment's Docker but `$2`. */
+/** Leaves Docker nothing but its images, wherever there is one. */
+const keepOnlyImages = `{
+  held=$(docker ps --all --quiet --no-trunc)
+  [ -z "$held" ] || docker rm --force --volumes $held
+  docker network prune --force
+  docker volume prune --all --force
+} >/dev/null 2>&1 || :`
+
+/** Adds up the CPU ticks of what `$1` started and of every container in the Environment's Docker but those of `$2`. */
 const cpuTicks = `${markedProcesses}
-{ marked "$1"; grep '::/docker/' /proc/[0-9]*/cgroup 2>/dev/null | grep -vF "/docker/$2" | cut -d/ -f3; } | sort -u | while read -r pid; do
+{ marked "$1"; grep '::/docker/' /proc/[0-9]*/cgroup 2>/dev/null | grep -vF "$2" | cut -d/ -f3; } | sort -u | while read -r pid; do
   sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null
 done | awk '{ used += $12 + $13 + $14 + $15 } END { print used + 0 }'`
+
+/** What `cpuTicks` leaves out: the lines of cgroups that name one of `ids`. */
+const containersOf = (...ids: readonly (string | undefined)[]) => ids.map(id => `/docker/${id ?? 'none'}`).join('\n')
 
 /** Lists the files a script left; one that removed or closed the directory, or filled the disk, left none. */
 const listFiles = `rm -rf "$1/listed"
@@ -479,6 +595,9 @@ const dockerKinds = [
 ] as const
 
 const dockerTimeout = '2 minutes'
+
+/** How long a snapshot's Postgres may take to answer before a new one is started instead. */
+const sparePostgresTime = '10 seconds'
 
 /** Until an Environment's network is changed, a host just blocked is still reached. */
 const networkRetries = Schedule.min([Schedule.exponential('200 millis'), Schedule.spaced('10 seconds')])
@@ -574,8 +693,21 @@ export const setupScript = (steps: readonly SetupStep[], directories: readonly s
 
 /** The Environment of one Work Unit's checks or commands. */
 export type CheckEnvironment = {
-  /** Checks out anew, in the Environment, the commit a `worktree` of the Runner is at. */
+  /**
+   * Checks out anew, in the Environment, the commit a `worktree` of the Runner is at. When the first checkout fails in
+   * one that started from a snapshot, it is made in one that starts from the image instead.
+   */
   readonly checkOut: (worktree: string) => Effect.Effect<void, CheckEnvironmentFailure, HostServices>
+  /**
+   * Leaves an Environment that started from a snapshot for one made from the image, which has no checkout yet. False,
+   * and nothing changes, when it started from none.
+   */
+  readonly leaveSnapshot: Effect.Effect<boolean, CheckEnvironmentFailure, HostServices>
+  /** Saves the Environment to a `file` for others to start from, once `setup` ran in its only checkout. */
+  readonly save: (
+    file: string,
+    services: { readonly postgres: boolean }
+  ) => Effect.Effect<SnapshotContent, CheckPostgresUnavailable | CheckEnvironmentFailure, HostServices>
   /** Refuses a check that needs Docker before any starts, in a project's own image without one. */
   readonly refuseWithoutDocker: (
     checks: readonly DockerNeed[]
@@ -627,6 +759,7 @@ const leftIn = (
 ) =>
   Effect.gen(function* () {
     let revisions: CheckRevisions | undefined
+    let prepared: typeof Prepared.Type | undefined
     const steps: LeftStep[] = []
 
     for (const { command, note, ranMillis, exit } of yield* engine.noted(environment)) {
@@ -637,6 +770,7 @@ const leftIn = (
       if ('opened' in read) {
         if (exit?.exitCode !== 0 || read.made !== made) return undefined
         revisions = read.opened
+        prepared = read.prepared
       } else if ('timedOut' in read) {
         const at = steps.findIndex(({ number }) => number === read.timedOut)
         const step = steps[at]
@@ -648,7 +782,7 @@ const leftIn = (
       }
     }
 
-    return revisions === undefined ? undefined : { environment, revisions, steps }
+    return revisions === undefined ? undefined : { environment, revisions, prepared, steps }
   }).pipe(
     Effect.catchTags({
       EngineRefused: () => Effect.undefined,
@@ -714,6 +848,25 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
     const dockerReadyWithin = spec.dockerReadyWithin ?? '60 seconds'
     let left = spec.left?.steps ?? []
     let made = Math.max(0, ...left.map(({ number }) => number))
+    let prepared = spec.left?.prepared
+
+    /** The snapshot's Postgres, until a checkout takes it. */
+    let sparePostgres = left.some(step => step.postgres !== undefined && step.postgres.id === prepared?.postgres?.id)
+      ? undefined
+      : prepared?.postgres
+
+    /** The snapshot it started from, until the first checkout there is made. */
+    let untried:
+      | {
+          readonly used: Effect.Effect<void>
+          readonly unusable: (reason: string) => Effect.Effect<void, never, HostServices>
+        }
+      | undefined
+
+    /** The names of the Git LFS objects its repository has. */
+    let lfsObjectNames: readonly string[] = []
+    /** Marks of scripts whose processes were let run on. */
+    const unreaped = new Set<string>()
     let postgresId: string | undefined
     /** One an earlier attempt started, which may be gone. */
     let takenPostgres: string | undefined
@@ -793,88 +946,198 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           )
       })
 
-    const bringRepository = (environment: string, lfsObjects: LfsObjects) =>
+    /** Brings what the checks need of the repository, but for what a snapshot has of it already. */
+    const bringRepository = (environment: string, lfsObjects: LfsObjects, snapshot?: Snapshot) =>
       Effect.gen(function* () {
         const path = yield* Path.Path
 
-        // Beside the worktrees, where the Runner has its room for repositories.
         const directory = yield* tempDirectoryScoped(yield* FileSystem.FileSystem, {
-          directory: path.dirname(spec.repository.worktrees[0] ?? spec.repository.clone),
+          directory: spec.repository.directory,
           prefix: 'kitman-check-git-'
         })
 
         const git = path.join(directory, 'git')
-        yield* packRepository(spec.repository, lfsObjects, git)
+        const lacked = lfsObjects.filter(({ name }) => snapshot?.lfsObjects.includes(name) !== true)
+        yield* packRepository(spec.repository, lacked, git, snapshot?.revision)
+        const broughtAs = snapshot === undefined ? 'git' : 'newer'
         // Git LFS's objects are links.
-        yield* bringDirectory(environment, git, 'git', ['--dereference'])
+        yield* bringDirectory(environment, git, broughtAs, ['--dereference'])
+
+        if (snapshot !== undefined) yield* own(environment, addRepository, `${root}/newer`, `${root}/git`)
       }).pipe(Effect.scoped)
 
-    const opened = yield* Effect.gen(function* () {
-      const newest = yield* network
-
-      if (spec.left !== undefined) {
-        const { environment } = spec.left
+    const carriedOn = (environment: string) =>
+      Effect.gen(function* () {
+        const newest = yield* network
         // The list may have changed while no Runner followed it.
         yield* lost(engine.setNetwork(environment, newest))
         yield* environments.carryOn(environment)
         yield* Effect.forkScoped(followNetwork(environment, newest))
 
         return environment
-      }
+      })
 
-      const { defaultImage, size, digest } = yield* lost(makingOf(spec, newest))
-      const { id: workUnitId, ...work } = spec.work
-      const { runnerId } = spec
-      const lfsObjects = yield* lfsObjectsHeld(spec.repository)
+    /** Whether the Engine or Egress is away, which says nothing of the snapshot an Environment started from. */
+    const mayPass = (error: CheckEnvironmentLost) =>
+      error.engineAway === true ? Effect.succeed(true) : Effect.map(egressStart, start => start === undefined)
 
-      const { image, check } =
-        project === undefined
-          ? { image: yield* defaultImage, check: () => Effect.void }
-          : yield* projectImage({
-              engine,
-              environments,
-              shell,
-              files: spec.files,
-              project,
-              needsGitLfs: lfsObjects.length > 0,
-              builder: Effect.map(defaultImage, builder => ({ runnerId, image: builder, ...size })),
-              network: newest,
-              followNetwork,
-              work: spec.work
-            })
+    /** Makes one, from a snapshot when `startsFrom` has one for it. */
+    const newlyMade = (startsFrom: OfferedSnapshots | undefined) =>
+      Effect.gen(function* () {
+        const newest = yield* network
+        const { defaultImage, size, digest } = yield* lost(makingOf(spec, newest))
+        const { runnerId } = spec
+        const work = environmentWork(spec.work)
+        const lfsObjects = yield* lfsObjectsHeld(spec.repository)
+        lfsObjectNames = lfsObjects.map(({ name }) => name)
 
-      const id = yield* environments.using(
-        { workUnitId, kind: work.kind },
-        engine
-          .create({
-            runnerId,
-            work: { workUnitId, ...work },
-            image,
-            ...size,
-            network: newest
+        const { image, check } =
+          project === undefined || spec.work.id === undefined
+            ? { image: yield* defaultImage, check: () => Effect.void }
+            : yield* projectImage({
+                engine,
+                environments,
+                shell,
+                files: spec.files,
+                project,
+                needsGitLfs: lfsObjects.length > 0,
+                builder: Effect.map(defaultImage, builder => ({ runnerId, image: builder, ...size })),
+                network: newest,
+                followNetwork,
+                work: spec.work
+              })
+
+        const like = { image, ...size }
+
+        const using = <E, R>(made: Effect.Effect<Environment, E, R>) =>
+          environments
+            .using(
+              { workUnitId: spec.work.id, kind: spec.work.kind },
+              Effect.map(made, environment => environment.id)
+            )
+            .pipe(Effect.tap(environment => Effect.forkScoped(followNetwork(environment, newest))))
+
+        const readied = (environment: string, from?: Snapshot) =>
+          Effect.gen(function* () {
+            yield* check(environment)
+            yield* bringLinkProbe(environment)
+            yield* bringRepository(environment, lfsObjects, from)
+
+            return environment
           })
-          .pipe(
-            imageFailure(project),
-            Effect.map(environment => environment.id)
+
+        /** Undefined for a snapshot the checks cannot start from; one the Engine refuses is replaced. */
+        const fromSnapshot = (snapshot: Snapshot, offered: OfferedSnapshots) => {
+          let restored: string | undefined
+          let isStarted = false
+
+          return Effect.gen(function* () {
+            restored = yield* using(lost(engine.restore(snapshot.file, { runnerId, work, network: newest })))
+            yield* lost(engine.start(restored))
+            isStarted = true
+            yield* readied(restored, snapshot)
+
+            prepared = snapshot.postgres === undefined ? {} : { postgres: snapshot.postgres }
+            sparePostgres = snapshot.postgres
+
+            // The snapshot's checkout has the first number.
+            if (!offered.withCheckout) made = 1
+            untried = {
+              used: offered.used(snapshot),
+              unusable: reason => offered.unusable(snapshot, like, reason)
+            }
+
+            return restored
+          }).pipe(
+            Effect.catchTag('CheckEnvironmentLost', error =>
+              Effect.gen(function* () {
+                if (yield* mayPass(error)) return yield* error
+
+                if (restored !== undefined) yield* environments.discard(restored)
+
+                yield* (isStarted ? offered.unusable : offered.refused)(snapshot, like, error.reason)
+
+                return undefined
+              })
+            )
           )
-      )
+        }
 
-      yield* Effect.forkScoped(followNetwork(id, newest))
-      yield* engine.start(id).pipe(imageFailure(project))
-      yield* check(id)
-      yield* bringLinkProbe(id)
-      yield* bringRepository(id, lfsObjects)
+        const fromImage = Effect.gen(function* () {
+          const created = yield* using(
+            engine.create({ runnerId, work, ...like, network: newest }).pipe(imageFailure(project))
+          )
 
-      if (spec.revisions !== undefined)
-        yield* succeeding(
-          engine.run(id, {
-            command: ['true'],
-            note: signedNote(id, { opened: spec.revisions, made: digest })
+          yield* engine.start(created).pipe(imageFailure(project))
+
+          return yield* readied(created)
+        })
+
+        const snapshot = yield* startsFrom?.find(like) ?? Effect.undefined
+
+        const restored =
+          snapshot === undefined || startsFrom === undefined ? undefined : yield* fromSnapshot(snapshot, startsFrom)
+
+        const id = restored ?? (yield* fromImage)
+
+        if (spec.revisions !== undefined)
+          yield* succeeding(
+            engine.run(id, {
+              command: ['true'],
+              note: signedNote(id, {
+                opened: spec.revisions,
+                made: digest,
+                ...(prepared === undefined ? undefined : { prepared })
+              })
+            })
+          )
+
+        return id
+      })
+
+    const openedBy = <E, R>(open: Effect.Effect<string, E, R>) => open.pipe(Scope.provide(scope), Effect.cached)
+
+    let current = yield* openedBy(
+      spec.left === undefined ? newlyMade(spec.startsFrom) : carriedOn(spec.left.environment)
+    )
+
+    const opened = Effect.suspend(() => current)
+
+    /** Has one made from the image take the place of this one, which `remove` deletes. */
+    const startOver = (remove: (environment: string) => Effect.Effect<void>) =>
+      Effect.gen(function* () {
+        yield* remove(yield* opened)
+        left = []
+        made = 0
+        prepared = undefined
+        sparePostgres = undefined
+        untried = undefined
+        checkouts.clear()
+        unreaped.clear()
+        current = yield* openedBy(newlyMade(undefined))
+      })
+
+    const leaveSnapshot = Effect.suspend(() =>
+      prepared === undefined ? Effect.succeed(false) : Effect.as(startOver(environments.remove), true)
+    )
+
+    const checkedOut = (worktree: string) =>
+      Effect.gen(function* () {
+        const environment = yield* opened
+        const revision = (yield* gitAt(worktree)('rev-parse', 'HEAD')).trim()
+
+        const { command, number } = yield* begun(
+          environment,
+          digestOf('checkout', revision),
+          Effect.succeed({}),
+          place => ({
+            command: ['sh', '-c', checkOut, 'sh', `${root}/git`, checkoutPath(place.checkout), revision]
           })
         )
 
-      return id
-    }).pipe(Scope.provide(scope), Effect.cached)
+        yield* succeeding(Effect.succeed(command))
+        checkouts.set(worktree, { number, revision })
+      })
 
     const readIfThere = <E>(
       environment: string,
@@ -1007,6 +1270,92 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         }
       })
 
+    const runningPostgres = (id: string) =>
+      Effect.gen(function* () {
+        const environment = yield* opened
+
+        // It serves the checks that are left running, and goes with their Environment.
+        const kept = yield* Effect.acquireRelease(Scope.make(), (scope, exit) =>
+          environments.isLeft(spec.work.id, exit) ? Effect.void : Scope.close(scope, exit)
+        )
+
+        const inside = (args: readonly string[], timeout: Duration.Input) =>
+          docker(environment, args, timeout).pipe(
+            unlessEgressStopped,
+            Effect.flatMap(({ exitCode, output }) =>
+              exitCode === 0
+                ? Effect.succeed(output)
+                : Effect.flatMap(refusedPullNow(output), refused =>
+                    Effect.fail(
+                      new CheckPostgresUnavailable({
+                        reason: [
+                          `docker ${args[0]} failed${exitCode === undefined ? '' : ` with exit code ${exitCode}`}: ${output.trim().slice(-500)}`,
+                          refused
+                        ]
+                          .filter(Boolean)
+                          .join('\n')
+                      })
+                    )
+                  )
+            )
+          )
+
+        const startedNow = Effect.gen(function* () {
+          yield* dockerReady(environment)
+
+          // On its own, as a container's start cannot be interrupted.
+          if ((yield* docker(environment, ['image', 'inspect', CheckPostgresImage])).exitCode !== 0)
+            yield* inside(['pull', '--quiet', CheckPostgresImage], '30 minutes')
+
+          const spare = sparePostgres
+          sparePostgres = undefined
+
+          if (spare !== undefined) {
+            const answers = yield* docker(environment, checkPostgresReady(spare.container)).pipe(
+              Effect.repeat({ until: ({ exitCode }) => exitCode === 0, schedule: Schedule.spaced('250 millis') }),
+              Effect.timeoutOption(sparePostgresTime)
+            )
+
+            if (Option.isSome(answers)) return { postgres: spare }
+            yield* docker(environment, ['rm', '--force', '--volumes', spare.container])
+          }
+
+          const postgres = yield* checkPostgresContainer({ docker: inside, id }).pipe(Scope.provide(kept))
+          const found = yield* inside(['inspect', '--format', '{{.Id}}', postgres.container], dockerTimeout)
+
+          return { postgres: { ...postgres, id: found.trim() } }
+        })
+
+        const startedBefore = made
+
+        const { number, postgres } = yield* begun(environment, digestOf('postgres', id), startedNow, () => ({
+          command: ['true']
+        }))
+
+        if (postgres === undefined) return yield* Effect.die('a Postgres was noted without what it is')
+
+        const isTaken = number <= startedBefore
+
+        if (isTaken || postgres.id === prepared?.postgres?.id)
+          yield* Effect.addFinalizer(() =>
+            Effect.ignore(docker(environment, ['rm', '--force', '--volumes', postgres.container]))
+          ).pipe(Scope.provide(kept))
+
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            postgresId = postgres.id
+            takenPostgres = isTaken ? postgres.id : undefined
+          }),
+          () =>
+            Effect.sync(() => {
+              postgresId = undefined
+              takenPostgres = undefined
+            })
+        )
+
+        return postgres
+      }).pipe(preparing)
+
     const checks: CheckEnvironment = {
       refuseWithoutDocker: needing =>
         project === undefined ? Effect.void : preparing(refuseWithoutDocker(project, needing, dockerAnswers)),
@@ -1037,95 +1386,51 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
             )
           )
         }).pipe(preparing),
-      postgres: id =>
-        Effect.gen(function* () {
-          const environment = yield* opened
-
-          // It serves the checks that are left running, and goes with their Environment.
-          const kept = yield* Effect.acquireRelease(Scope.make(), (scope, exit) =>
-            environments.isLeft(spec.work.id, exit) ? Effect.void : Scope.close(scope, exit)
-          )
-
-          const inside = (args: readonly string[], timeout: Duration.Input) =>
-            docker(environment, args, timeout).pipe(
-              unlessEgressStopped,
-              Effect.flatMap(({ exitCode, output }) =>
-                exitCode === 0
-                  ? Effect.succeed(output)
-                  : Effect.flatMap(refusedPullNow(output), refused =>
-                      Effect.fail(
-                        new CheckPostgresUnavailable({
-                          reason: [
-                            `docker ${args[0]} failed${exitCode === undefined ? '' : ` with exit code ${exitCode}`}: ${output.trim().slice(-500)}`,
-                            refused
-                          ]
-                            .filter(Boolean)
-                            .join('\n')
-                        })
-                      )
-                    )
-              )
-            )
-
-          const startedNow = Effect.gen(function* () {
-            yield* dockerReady(environment)
-
-            // On its own, as a container's start cannot be interrupted.
-            if ((yield* docker(environment, ['image', 'inspect', CheckPostgresImage])).exitCode !== 0)
-              yield* inside(['pull', '--quiet', CheckPostgresImage], '30 minutes')
-
-            const postgres = yield* checkPostgresContainer({ docker: inside, id }).pipe(Scope.provide(kept))
-            const found = yield* inside(['inspect', '--format', '{{.Id}}', postgres.container], dockerTimeout)
-
-            return { postgres: { ...postgres, id: found.trim() } }
-          })
-
-          const startedBefore = made
-
-          const { number, postgres } = yield* begun(environment, digestOf('postgres', id), startedNow, () => ({
-            command: ['true']
-          }))
-
-          if (postgres === undefined) return yield* Effect.die('a Postgres was noted without what it is')
-
-          const isTaken = number <= startedBefore
-
-          if (isTaken)
-            yield* Effect.addFinalizer(() =>
-              Effect.ignore(docker(environment, ['rm', '--force', '--volumes', postgres.container]))
-            ).pipe(Scope.provide(kept))
-
-          yield* Effect.acquireRelease(
-            Effect.sync(() => {
-              postgresId = postgres.id
-              takenPostgres = isTaken ? postgres.id : undefined
-            }),
-            () =>
-              Effect.sync(() => {
-                postgresId = undefined
-                takenPostgres = undefined
-              })
-          )
-
-          return postgres
-        }).pipe(preparing),
+      postgres: runningPostgres,
       checkOut: worktree =>
+        checkedOut(worktree).pipe(
+          Effect.catchTag('CheckEnvironmentLost', error =>
+            Effect.gen(function* () {
+              if (untried === undefined || (yield* mayPass(error))) return yield* error
+              yield* untried.unusable(error.reason)
+              yield* startOver(environments.discard)
+              yield* checkedOut(worktree)
+            })
+          ),
+          Effect.andThen(
+            Effect.suspend(() => {
+              const used = untried?.used ?? Effect.void
+              untried = undefined
+
+              return used
+            })
+          ),
+          preparing
+        ),
+      leaveSnapshot: preparing(leaveSnapshot),
+      save: (file, services) =>
         Effect.gen(function* () {
           const environment = yield* opened
-          const revision = (yield* gitAt(worktree)('rev-parse', 'HEAD')).trim()
+          const [checkout] = checkouts.values()
 
-          const { command, number } = yield* begun(
-            environment,
-            digestOf('checkout', revision),
-            Effect.succeed({}),
-            place => ({
-              command: ['sh', '-c', checkOut, 'sh', `${root}/git`, checkoutPath(place.checkout), revision]
-            })
-          )
+          if (checkout === undefined) return yield* Effect.die('an Environment was saved before its checkout was made')
 
-          yield* succeeding(Effect.succeed(command))
-          checkouts.set(worktree, { number, revision })
-        }).pipe(preparing),
+          // `setup` runs again in what starts from it, and would meet what it started before.
+          for (const processesId of unreaped) yield* own(environment, reap, processesId)
+          yield* own(environment, keepOnlyImages)
+          // What starts from it does the same first, and could not work if `setup` left what git cannot delete.
+          yield* own(environment, cleanCheckout, checkoutPath(checkout.number), checkout.revision)
+
+          const postgres = services.postgres ? yield* runningPostgres('snapshot') : undefined
+          yield* own(environment, 'rm -rf "$1"/run-*', root)
+          yield* lost(engine.save(environment, file))
+
+          return {
+            revision: checkout.revision,
+            lfsObjects: lfsObjectNames,
+            ...(postgres === undefined ? undefined : { postgres })
+          }
+        }).pipe(Effect.scoped, preparing),
       // `preparing`: a run has no process on this machine for the Runner to find.
       run: (worktree, call) =>
         Effect.gen(function* () {
@@ -1133,6 +1438,8 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           const environment = yield* opened
           const checkout = yield* checkoutOf(worktree)
           const directory = path.relative(worktree, call.cwd)
+
+          if (!call.reaped) unreaped.add(call.processesId)
 
           const prepared = Effect.gen(function* () {
             if (takenPostgres !== undefined && (yield* docker(environment, ['inspect', takenPostgres])).exitCode !== 0)
@@ -1202,7 +1509,9 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
                 : {
                     after: call.stall.after,
                     ...(call.stall.every === undefined ? undefined : { every: call.stall.every }),
-                    cpuTime: Effect.suspend(() => own(environment, cpuTicks, processesId, postgresId ?? 'none')).pipe(
+                    cpuTime: Effect.suspend(() =>
+                      own(environment, cpuTicks, processesId, containersOf(postgresId, sparePostgres?.id))
+                    ).pipe(
                       Effect.map(Number),
                       Effect.orElseSucceed(() => undefined)
                     )

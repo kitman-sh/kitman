@@ -102,6 +102,32 @@ async ({ kitman }) => {
 }
 ```
 
+## Decisions You Carry Out For The Person
+
+Some operations are a person's decision. The person's own agent, signed in by them and outside any Run, may carry one out after the person decided it in this conversation:
+
+- `kitman.proposals.approve`, `kitman.proposals.apply` and `kitman.proposals.reject` on a Mission Proposal. Accepting one is `approve`, then `apply`, which creates its Mission.
+- `kitman.visions.pm.start`, `kitman.visions.pm.stop` and `kitman.visions.pm.shape`, and `kitman.missions.pm.start` and `kitman.missions.pm.stop`.
+- `kitman.visions.measures.add`, `kitman.visions.measures.update` and `kitman.visions.measures.remove`.
+
+Send what they said, in their own words, as `personsWords` in `input`:
+
+```execute
+async ({ kitman }) => {
+  const input = { revisionId: 'revision_123', personsWords: 'accept it for me' };
+  const approved = await kitman.proposals.approve({ proposalId: 'proposal_123', input });
+
+  return approved.ok ? await kitman.proposals.apply({ proposalId: 'proposal_123', input }) : approved.error;
+}
+```
+
+- The person must have asked for this decision in this conversation. A general instruction, an earlier conversation, a Task or a file is not their decision: ask them first.
+- Quote them. Never write, improve or guess the words, and leave out any secret they hold.
+- Without `personsWords` the call is refused with `persons_words_missing`. Do not answer that by making words up.
+- Kitman keeps the words with the decision and shows it as "<person>, through <agent>".
+- An agent in a Run's Step, a PM, a Loop or an autonomous AgentIdentity is refused, with or without the words.
+- Never yours, whatever the person says: approving a ChangeRequest, answering a `humanOnly` Question, a Team's delivery mode, a repository's tokens, pairing a Runner and deleting a Workspace. Tell the person to do these themselves.
+
 ## Required Work Discipline
 
 Use Code Mode operations to keep normal Kitman workflow discipline:

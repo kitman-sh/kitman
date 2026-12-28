@@ -43,6 +43,7 @@ const inMemory = Layer.unwrap(
       fake.layer,
       Layer.succeed(EngineUnderTest, {
         image,
+        snapshots: '/snapshots',
         kill: fake.kill,
         restart: Effect.gen(function* () {
           yield* fake.stopService

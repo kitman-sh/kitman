@@ -15,6 +15,8 @@ export const AuditEvent = Schema.Struct({
 })
 
 export const AuditEventListQuery = Schema.Struct({
+  /** Only what the caller did, or their own agent did for them; anyone in the Workspace may list those. */
+  mine: Schema.optionalKey(Schema.Literal('true')),
   entityType: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80))),
   entityId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(160))),
   action: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120))),
