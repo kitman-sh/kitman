@@ -1957,6 +1957,10 @@
           "behind": {
             "type": "boolean",
             "enum": [true]
+          },
+          "forgeChecksRequired": {
+            "type": "boolean",
+            "enum": [true]
           }
         },
         "required": ["changeRequestId"],
@@ -2067,6 +2071,9 @@
             "type": "boolean"
           },
           "behind": {
+            "type": "boolean"
+          },
+          "forgeChecksRequired": {
             "type": "boolean"
           },
           "target": {

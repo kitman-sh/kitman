@@ -19,7 +19,7 @@ import {
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { implementer } from './agents'
-import { notVerifiedSection, verifyHead, withoutOutput } from './change-request-body'
+import { landingTierOf, notVerifiedSection, verifyHead, withoutOutput } from './change-request-body'
 import { opened } from './opened'
 import conductor from './conductor'
 import { OneSentence } from './text-limits'
@@ -203,8 +203,12 @@ export const listed = step('listed', {
       const [batch] = (yield* ownChangeRequests('earlier')).changeRequests
 
       if (batch !== undefined) {
-        const pipeline = yield* pipelineStatus('earlier-head', { changeRequestId: batch.id })
-        const { notRun } = yield* verifyHead('earlier-verify', pipeline)
+        const pipeline = yield* pipelineStatus('earlier-head', {
+          changeRequestId: batch.id,
+          forgeChecksRequired: true
+        })
+
+        const { notRun } = yield* verifyHead('earlier-verify', pipeline.head, landingTierOf(pipeline))
 
         return new LeftOpen({
           changeRequest: { id: batch.id, number: batch.number, url: batch.url },

@@ -4344,26 +4344,36 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       })
   )
 
-  it.effect('says whether the forge must pass its checks before a merge into the target, where it can tell', () =>
-    Effect.gen(function* () {
-      const { lease } = yield* run(orchestrate(conductor))
-      const read = run(Effect.flatMap(HostEffects, effects => effects.pipelineStatus(lease, { changeRequestId })))
+  it.effect(
+    'says whether the forge must pass its checks before a merge into the target, when asked and it can tell',
+    () =>
+      Effect.gen(function* () {
+        const { lease } = yield* run(orchestrate(conductor))
 
-      host.pipelines.set('123', { head: 'aaa0003', jobs: [] })
-      host.requiresChecks.set('release/next', true)
-      expect(yield* read).not.toHaveProperty('forgeChecksRequired')
+        const read = run(
+          Effect.flatMap(HostEffects, effects =>
+            effects.pipelineStatus(lease, { changeRequestId, forgeChecksRequired: true })
+          )
+        )
 
-      host.requiresChecks.set('main', true)
-      expect(yield* read).toMatchObject({ forgeChecksRequired: true })
+        const unasked = run(Effect.flatMap(HostEffects, effects => effects.pipelineStatus(lease, { changeRequestId })))
 
-      host.behaviour.unreadRules = true
-      expect(yield* read).not.toHaveProperty('forgeChecksRequired')
-      host.behaviour.unreadRules = false
+        host.pipelines.set('123', { head: 'aaa0003', jobs: [] })
+        host.requiresChecks.set('release/next', true)
+        expect(yield* read).not.toHaveProperty('forgeChecksRequired')
 
-      host.requiresChecks.set('main', false)
-      expect(yield* read).toMatchObject({ forgeChecksRequired: false })
-      host.requiresChecks.clear()
-    })
+        host.requiresChecks.set('main', true)
+        expect(yield* read).toMatchObject({ forgeChecksRequired: true })
+        expect(yield* unasked).not.toHaveProperty('forgeChecksRequired')
+
+        host.behaviour.unreadRules = true
+        expect(yield* read).not.toHaveProperty('forgeChecksRequired')
+        host.behaviour.unreadRules = false
+
+        host.requiresChecks.set('main', false)
+        expect(yield* read).toMatchObject({ forgeChecksRequired: false })
+        host.requiresChecks.clear()
+      })
   )
 
   it.effect("names the repository's checks that read the target, so a Loop can run them when the target moves", () =>

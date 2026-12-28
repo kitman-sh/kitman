@@ -437,6 +437,7 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | --- | --- | --- | --- |
 | `revision` | `string` | yes |  |
 | `checks` | `string[]` | yes |  |
+| `tier` | `'inner' \| 'gate' \| 'all' \| 'landing'` | no |  |
 | `again` | `boolean` | no |  |
 
 | Outcome | Kind | Carries |
@@ -453,7 +454,7 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | --- | --- | --- | --- |
 | `branch` | `string` | yes |  |
 | `revision` | `string` | yes |  |
-| `gate` | `{ forge, checks }` | yes |  |
+| `gate` | `{ forge, checks, tier? }` | yes |  |
 | `rerun` | `boolean` | no |  |
 
 | Outcome | Kind | Carries |
@@ -470,7 +471,7 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | --- | --- | --- | --- |
 | `branch` | `string` | yes |  |
 | `revision` | `string` | yes |  |
-| `gate` | `{ forge, checks }` | yes |  |
+| `gate` | `{ forge, checks, tier? }` | yes |  |
 | `failing` | `TrainFailing` | yes |  |
 
 | Outcome | Kind | Carries |
@@ -487,7 +488,7 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | --- | --- | --- | --- |
 | `target` | `string` | yes |  |
 | `targetHead` | `string` | yes |  |
-| `gate` | `{ forge, checks }` | yes |  |
+| `gate` | `{ forge, checks, tier? }` | yes |  |
 | `failing` | `string[]` | yes |  |
 
 | Outcome | Kind | Carries |
@@ -506,7 +507,7 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | `targetHead` | `string` | yes |  |
 | `heads` | `string[]` | yes |  |
 | `revision` | `string` | yes |  |
-| `gate` | `{ forge, checks }` | yes |  |
+| `gate` | `{ forge, checks, tier? }` | yes |  |
 | `failing` | `string[]` | yes |  |
 
 | Outcome | Kind | Carries |
@@ -523,7 +524,7 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | --- | --- | --- | --- |
 | `target` | `string` | yes |  |
 | `cars` | `({ changeRequestId, head })[]` | yes |  |
-| `gate` | `{ forge, checks }` | yes |  |
+| `gate` | `{ forge, checks, tier? }` | yes |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
@@ -1489,7 +1490,6 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 | `unreviewed` | `{ files, caughtUp, sync }` | no | The files a catch-up merge settled or rewrote, as `level`'s `CaughtUp` names them. |
 | `which` | `string` | no | What the head is, as the Question to review it names it, such as "the head whose pipeline passed". |
 | `unasked` | `boolean` | no | Has Kitman review the head without asking whether to, as for a catch-up merge a Run told to merge pushed. |
-| `forgeChecksRequired` | `boolean` | no | The forge must pass its own checks before the merge, as `pipelineStatus` says, so the head is verified as a Build's round is, without the whole suite. |
 | `notRun` | `string[]` | no | Why each test verify never ran is unverified, besides those verify at the head finds. |
 | `earlier` | `({ id, severity, file, line, detail, basis?, cites?, seats, blockingSeats? })[]` | no | An earlier review's findings, for a Review of the fix for them. |
 | `reviewed` | `string` | no | The head that earlier review read. |

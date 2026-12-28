@@ -279,9 +279,10 @@ export interface VerificationsStore {
   readonly releaseVerification: (lease: ProgramLease, crashed?: ProgramCrash) => Effect.Effect<void, Error>
   /**
    * Checks Kitman already holds evidence for at these trees of the verification's repository, the head's first. A pass
-   * at the head older than `gateProofHours` is left out, save in an `inner` verify. One that read the target counts only
-   * where that was `targetHead`. With `reuseProof` the checks a pipeline proved at the head are known too, and are in the
-   * result's `proof` in place of its checks; `green` is a commit of the head's tree the forge's pipeline passed at.
+   * at the head older than `gateProofHours` is left out, save in an `inner` verify or for a `landing`'s affected run. One
+   * that read the target counts only where that was `targetHead`. With `reuseProof` the checks a pipeline proved at the
+   * head are known too, and are in the result's `proof` in place of its checks; `green` is a commit of the head's tree the
+   * forge's pipeline passed at.
    */
   readonly knownEvidence: (
     lease: ProgramLease,
@@ -364,12 +365,15 @@ const namedTwice = (request: VerifyRequest) => {
 /** As many checks as a verification's Work Unit carries. */
 const mostChecksPerVerify = 50
 
-/** The check as it runs in a verify of `tier`: whole, or only what the change affects in an `inner` one. */
+/** Whether a verify of `tier` leaves the whole suite and the pipeline to a later one, or to the forge. */
+const leavesWhole = (tier: VerifyTier) => tier === 'inner' || tier === 'landing'
+
+/** The check as it runs in a verify of `tier`: whole, or only what the change affects. */
 const selectedIn = (tier: VerifyTier, check: RepositoryCheck): SelectedCheck => {
   const { affected } = check
   const whole = Struct.omit(check, ['tier', 'affected'])
 
-  return tier === 'inner' && affected !== undefined
+  return leavesWhole(tier) && affected !== undefined
     ? { ...whole, command: affected, fullCommand: check.command }
     : whole
 }
@@ -378,9 +382,9 @@ const selectedIn = (tier: VerifyTier, check: RepositoryCheck): SelectedCheck => 
  * The checks a `verify` runs of the repository's `checks`: those it names, those of its tier, or every one, its
  * pipeline checks included, so what a verify of every tier passes covers what a ChangeRequest's pipeline and its target
  * run. Then its extra checks, each an available check of its name or labelled as suggested. Its suggested checks run in
- * place of them when the repository has none to run. An `inner` verify never runs a pipeline check an agent gave it. It
- * may have nothing to run, when every check is the other tier's. Refused, with why, when it names one the repository
- * does not have.
+ * place of them when the repository has none to run. An `inner` or `landing` verify never runs a pipeline check an
+ * agent gave it. It may have nothing to run, when every check is the other tier's. Refused, with why, when it names one
+ * the repository does not have.
  */
 export const selectChecks = (
   checks: readonly RepositoryCheck[],
@@ -388,7 +392,10 @@ export const selectChecks = (
   source: CheckSource
 ): CheckSelection => {
   const tier = request.tier ?? 'all'
-  const ofTier = tier === 'all' ? checks : checks.filter(check => tierOf(check) === tier)
+
+  const ofTier = checks.filter(check =>
+    tier === 'landing' ? check.pipeline !== true : tier === 'all' || tierOf(check) === tier
+  )
 
   const isPipeline = (given: ApprovedCheck) =>
     checks.some(check => check.pipeline === true && (check.name === given.name || sameCommand(check, given)))
@@ -441,11 +448,13 @@ export const selectChecks = (
   const asChecked = extraChecks.flatMap(extra => {
     const found = checkAs(extra)
 
-    return found === undefined || runsAnyway(found.name) || (tier === 'inner' && found.pipeline === true) ? [] : [found]
+    return found === undefined || runsAnyway(found.name) || (leavesWhole(tier) && found.pipeline === true)
+      ? []
+      : [found]
   })
 
   const extras = extraChecks.filter(
-    extra => checkAs(extra) === undefined && !runsAnyway(extra.name) && !(tier === 'inner' && isPipeline(extra))
+    extra => checkAs(extra) === undefined && !runsAnyway(extra.name) && !(leavesWhole(tier) && isPipeline(extra))
   )
 
   const missing = named.filter(name => !runnable.some(check => check.name === name))
@@ -1219,12 +1228,17 @@ export const verificationsStore = ({
 
         const since = provesSince(yield* currentDate)
 
-        // An inner verify only has to find what a change broke; a gate's pass has to hold now.
+        const tier = verification.requestJson?.tier
+
+        // An inner verify, or the affected run of a landing, only has to find what a change broke; a gate's pass has to
+        // hold now.
+        const findsBreaks = (name: string) =>
+          tier === 'inner' ||
+          (tier === 'landing' &&
+            verification.checksJson.some(check => check.name === name && check.fullCommand !== undefined))
+
         const proves = (stored: (typeof known)[number]) =>
-          stored.tree !== headTree ||
-          stored.status === 'failed' ||
-          verification.requestJson?.tier === 'inner' ||
-          stored.createdAt > since
+          stored.tree !== headTree || stored.status === 'failed' || findsBreaks(stored.name) || stored.createdAt > since
 
         // A pipeline can fail on its network or services, so its failure is run again rather than reused.
         // Evidence of a check of this name and command from another directory is not this check's.

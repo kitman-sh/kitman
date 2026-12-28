@@ -1,12 +1,13 @@
 import {
   isBlocking,
+  pipelineStatus,
   testsNotRunReasons,
   verify,
   type MergedFinding,
-  type PipelineStatus,
   type ScopeJudgement,
   type SettledRound,
-  type VerifyResult
+  type VerifyResult,
+  type VerifyTier
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Struct from 'effect/Struct'
@@ -42,18 +43,26 @@ const nothingToVerify = (reason: string) =>
   reason.includes('declares no checks; add some to its checks')
 
 /**
- * Verify at a ChangeRequest's head: the checks it broke and the tests it never ran. Where the forge must pass its own
- * checks before the merge, they run the whole suite, so this verifies as a Build's round does. A repository with nothing
- * for verify to run has no skips to compare; a head Kitman otherwise could not verify ran none.
+ * The tier a landing verifies with, by a read that asked for `forgeChecksRequired`: `landing` where the forge must pass
+ * its own checks, which run the whole suite, before the merge. None, for every check whole, where it need not or Kitman
+ * cannot tell.
  */
-export const verifyHead = (
-  name: string,
-  {
-    head: revision,
-    forgeChecksRequired
-  }: Pick<PipelineStatus, 'head'> & { readonly forgeChecksRequired?: boolean | undefined }
-) =>
-  verify(name, { revision, ...(forgeChecksRequired === true ? { tier: 'inner' } : undefined) }).pipe(
+export const landingTierOf = ({ forgeChecksRequired }: { readonly forgeChecksRequired?: boolean | undefined }) =>
+  forgeChecksRequired === true ? ('landing' as const) : undefined
+
+/** Reads the tier a landing of a ChangeRequest verifies with, as `landingTierOf` gives it. */
+export const landingTier = (name: string, changeRequestId: string) =>
+  pipelineStatus(name, { changeRequestId, forgeChecksRequired: true }).pipe(
+    Effect.map(landingTierOf),
+    Effect.catchTag('StepFailed', () => Effect.undefined)
+  )
+
+/**
+ * Verify at a ChangeRequest's head: the checks it broke and the tests it never ran. A repository with nothing for verify
+ * to run has no skips to compare; a head Kitman otherwise could not verify ran none.
+ */
+export const verifyHead = (name: string, revision: string, tier?: VerifyTier) =>
+  verify(name, { revision, ...(tier === undefined ? undefined : { tier }) }).pipe(
     Effect.map(head => ({ failing: brokenChecks(head).map(check => check.name), notRun: testsNotRunReasons(head) })),
     Effect.catchTag('StepFailed', failed =>
       Effect.succeed({

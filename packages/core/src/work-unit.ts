@@ -273,7 +273,7 @@ export const RepositoryCheck = Schema.Struct({
   readsTarget: Schema.optionalKey(Schema.Boolean),
   /** When it runs; `gate` for a check that is the pipeline or reads its target, else `inner`, when left out. */
   tier: Schema.optionalKey(CheckTier),
-  /** What an `inner` verify runs in place of `command`: only what the change affects since `KITMAN_BASE_REVISION`. */
+  /** What an `inner` or `landing` verify runs in place of `command`: only what the change affects since `KITMAN_BASE_REVISION`. */
   affected: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000))),
   /** The Secrets it gets in its environment, as references in a sandbox. */
   secrets: Schema.optionalKey(Schema.Array(SecretName).check(Schema.isMaxLength(50)))
@@ -312,8 +312,11 @@ export const skippedFilesCheck = (check: SelectedCheck, digest: string): Selecte
 export const isSkippedFilesCommand = (check: SelectedCheck, command: string) =>
   check.fullCommand !== undefined && command.startsWith(onSkippedFiles(check))
 
-/** The checks a `verify` runs: those of one tier, or `all`. */
-export const VerifyTier = Schema.Literals(['inner', 'gate', 'all'])
+/**
+ * The checks a `verify` runs: those of one tier, `all`, or what a `landing` needs where the forge must pass its own
+ * checks before the merge: both tiers but the pipeline, each on only what the change affects when it says how.
+ */
+export const VerifyTier = Schema.Literals(['inner', 'gate', 'all', 'landing'])
 
 /** What a `verify` asked for, which Kitman selects its checks by once a Runner has read the Repository Profile. */
 export const VerifyRequest = Schema.Struct({

@@ -31,7 +31,7 @@ import * as Schema from 'effect/Schema'
 import * as Struct from 'effect/Struct'
 import build, { BuildInput, BuildOutput } from './build'
 import { isNothingToDo, type NothingToDo } from './build-schemas'
-import { verifyHead } from './change-request-body'
+import { landingTierOf, verifyHead } from './change-request-body'
 import { DeliveryFields, ownDeliveryTarget } from './delivery'
 import { caseOf, inCase, listedCases, numberedCases, OutOfScopeFinding, outOfScopeCase } from './out-of-scope'
 import { type CriterionDisposition, ReviewedScope } from './reviewed-scope'
@@ -750,7 +750,10 @@ const targetOf = (input: typeof Input.Type, { base, head, branches, epic }: Rang
 const pinnedRange = (input: typeof Input.Type) =>
   Effect.gen(function* () {
     if (input.changeRequestId !== undefined) {
-      const status = yield* pipelineStatus('head', { changeRequestId: input.changeRequestId })
+      const status = yield* pipelineStatus('head', {
+        changeRequestId: input.changeRequestId,
+        forgeChecksRequired: true
+      })
 
       if (status.targetBranch === undefined)
         return yield* new ReviewBaseUnpinned({
@@ -1768,7 +1771,9 @@ export const checked = step('checked', {
   run: ({ input, range }) =>
     Effect.gen(function* () {
       const verified =
-        input.changeRequestId === undefined ? { failing: [], notRun: [] } : yield* verifyHead('verify', range)
+        input.changeRequestId === undefined
+          ? { failing: [], notRun: [] }
+          : yield* verifyHead('verify', range.head, landingTierOf(range))
 
       return new Checked({
         failing: [...new Set([...(input.failing ?? []), ...verified.failing])],

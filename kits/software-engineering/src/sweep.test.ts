@@ -459,7 +459,7 @@ describe('sweep', () => {
           }
         })
 
-        expect(run.verifyLaunches).toEqual([{ step: 'listed/earlier-verify', revision: 'b7', tier: 'inner' }])
+        expect(run.verifyLaunches).toEqual([{ step: 'listed/earlier-verify', revision: 'b7', tier: 'landing' }])
       })
     ))
 

@@ -1,7 +1,7 @@
 import { approveChangeRequest, ask, call, MergedFinding, step, stepName } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
-import { verifyHead } from './change-request-body'
+import { landingTier, verifyHead } from './change-request-body'
 import { OutOfScopeFinding } from './out-of-scope'
 import { ReviewInput, ReviewOutput } from './review'
 import { ReviewedScope } from './reviewed-scope'
@@ -83,10 +83,6 @@ export const approved = step('approved', {
       description:
         'Has Kitman review the head without asking whether to, as for a catch-up merge a Run told to merge pushed.'
     }),
-    forgeChecksRequired: Schema.optional(Schema.Boolean).annotate({
-      description:
-        "The forge must pass its own checks before the merge, as `pipelineStatus` says, so the head is verified as a Build's round is, without the whole suite."
-    }),
     notRun: Schema.optional(Schema.Array(Schema.String)).annotate({
       description: 'Why each test verify never ran is unverified, besides those verify at the head finds.'
     }),
@@ -111,7 +107,6 @@ export const approved = step('approved', {
     unreviewed,
     which,
     unasked = false,
-    forgeChecksRequired,
     notRun: known = [],
     earlier = [],
     reviewed,
@@ -182,7 +177,8 @@ export const approved = step('approved', {
       if (reviewIt === 'Wait')
         return yield* new LeftToPerson({ head, why: `A person approves ${head}`, ...kept(outOfScopeFindings) })
 
-      const { notRun: headNotRun } = yield* verifyHead('verify', { head, forgeChecksRequired })
+      const tier = yield* landingTier('forge-checks', changeRequestId)
+      const { notRun: headNotRun } = yield* verifyHead('verify', head, tier)
       const notRun = [...new Set([...known, ...headNotRun])]
 
       const change = yield* call('review', reviewLoop(), {

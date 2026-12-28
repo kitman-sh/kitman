@@ -285,7 +285,7 @@ export type PipelineState = {
   readonly needsRebase?: boolean
   /** Read where asked for: the branch lacks commits its target has, whether or not the forge would merge it so. */
   readonly behind?: boolean
-  /** Whether the forge merges into the target only once its own checks pass; left out where Kitman cannot tell. */
+  /** Read where asked for: the forge merges into the target only once its own checks pass; left out where Kitman cannot tell. */
   readonly forgeChecksRequired?: boolean
   /**
    * While it fails, conflicts, is behind or must take in its target, or while the repository approves checks that read the target:
@@ -538,7 +538,7 @@ export class HostEffects extends Context.Service<
     /** Reads the pipeline at a ChangeRequest's head in the Run's Team. */
     readonly pipelineStatus: (
       lease: ProgramLease,
-      request: { readonly changeRequestId: string; readonly behind?: true }
+      request: { readonly changeRequestId: string; readonly behind?: true; readonly forgeChecksRequired?: true }
     ) => Effect.Effect<PipelineState, Error>
     /**
      * Reports the Run's completed `verify` Step `verification` as the pipeline of a ChangeRequest in the Run's Team at the
@@ -1668,7 +1668,7 @@ export const HostEffectsLive = Layer.effect(
             head
           })
         }),
-      pipelineStatus: (lease, { changeRequestId, behind: readsBehind }) =>
+      pipelineStatus: (lease, { changeRequestId, behind: readsBehind, forgeChecksRequired: readsRequired }) =>
         Effect.gen(function* () {
           const target = yield* programs.hostEffectTarget(lease, { capability: 'read_change_request', changeRequestId })
           const reader = yield* forges.changeRequests(target.repository)
@@ -1686,9 +1686,16 @@ export const HostEffectsLive = Layer.effect(
             branch: target.targetBranch
           })
 
-          const forgeChecksRequired = yield* reader
-            .checksRequired({ branch: target.targetBranch })
-            .pipe(Effect.orElseSucceed(() => undefined))
+          const forgeChecksRequired =
+            readsRequired === true
+              ? yield* reader
+                  .checksRequired({ branch: target.targetBranch })
+                  .pipe(
+                    Effect.catch(error =>
+                      Effect.as(Effect.logWarning('forge_checks_required_unread', error.message), undefined)
+                    )
+                  )
+              : undefined
 
           const reviewed =
             approved === head.toLowerCase()

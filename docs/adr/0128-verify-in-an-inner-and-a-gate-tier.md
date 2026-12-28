@@ -12,10 +12,11 @@ Every `verify` that named no checks ran all of them, the repository's pipeline i
 ## Decision
 
 - A check has a `tier`: `inner` checks run in every round of the work, `gate` checks once, before the change lands. A check with `pipeline` or `readsTarget` is `gate` when it declares none, and every other check is `inner`. A pipeline check cannot be `inner`.
-- `verify` takes `tier`: `inner`, `gate` or `all`. `all` is the default and does what `verify` did before.
+- `verify` takes `tier`: `inner`, `gate`, `landing` or `all`. `all` is the default and does what `verify` did before.
 - `rallied`, and the Steps of Build before it, verify with `inner`. A pipeline check an agent names there does not run.
-- A check may give `affected`, the command an `inner` verify runs in its place, which covers only what the change affects. The Runner gives the head's checks the baseline commit in `KITMAN_BASE_REVISION`.
-- A landing verifies the head with `inner` too when the forge must pass its own checks before it merges into the target. `pipelineStatus` says so in `forgeChecksRequired`, read from the target's branch rules, or from "Pipelines must succeed" on GitLab. The landing uses the evidence a Build stored for the tree, and still leaves a test that never ran to a person. When the forge requires no checks, or Kitman cannot tell, the landing verifies with `all`.
+- A check may give `affected`, the command an `inner` or `landing` verify runs in its place, which covers only what the change affects. The Runner gives the head's checks the baseline commit in `KITMAN_BASE_REVISION`.
+- A landing verifies with `landing` when the forge must pass its own checks before it merges into the target. That runs the `inner` checks and the `gate` checks, but not a pipeline check, and runs `affected` for each check that gives it, whatever its tier. So a `gate` check the forge does not run still runs once before the change lands, and no check that gives `affected` runs its whole `command` at the head. A landing's checks of the target, at its head and on a train, follow the same rule; at the target's own head they run whole, as nothing is affected there.
+- `pipelineStatus`, asked with `forgeChecksRequired: true`, says whether the forge must, from the target's branch rules, or from "Pipelines must succeed" on GitLab. Only what is about to verify a landing asks, since it costs forge calls. The landing uses the evidence a Build stored for the tree, and still leaves a test that never ran to a person. When the forge requires no checks, or Kitman cannot tell, the landing verifies with `all`.
 - A Release's gate always verifies with `all`.
 - The baseline runs the whole `command` when `affected` failed at the head, whether it ran there now or its evidence was stored. Nothing is affected there, so `affected` would pass and charge every old failure to the change.
 - When `affected` passed at the head but skipped tests, the baseline is asked only whether those ran there (KIT-1578). The Runner gives the baseline's checkout a history whose last commit added the files that hold them, changing no file, and runs `affected` against the commit before it. It runs the whole `command` when a test's report names no file, when that run's reports tell nothing of a skipped test or its file, or when a rerun at the head then fails one. The narrowed run's evidence has a key of its own, and the head's evidence holds the comparison.
@@ -26,7 +27,7 @@ Every `verify` that named no checks ran all of them, the repository's pipeline i
 - A Build round costs what its change affects, and the pipeline runs once.
 - A failure only the pipeline shows is found after the Build, by Shepherd, and fixed there.
 - The Runner and the forge do not both run the whole suite for a landing, so landings hold a Runner's slots for as long as a Build round does.
-- A test that `affected` wrongly leaves out is not run in a Build, nor by the Runner in a landing the forge must pass. Only a `gate` check, or a forge pipeline, that runs the whole suite finds it, so a repository that gives `affected` needs one.
+- A test that `affected` wrongly leaves out is not run in a Build, nor by the Runner in a landing the forge must pass. Only a `gate` check without `affected`, or a forge pipeline, that runs the whole suite finds it, so a repository that gives `affected` needs one.
 - A repository whose only checks are `gate` checks gives a Build no evidence of its own. The implementer's suggested checks run instead, and with none the Build says that no check ran on its head.
 
 ## Not doing

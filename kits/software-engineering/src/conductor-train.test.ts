@@ -158,6 +158,38 @@ describe('a train', () => {
     expect(run.verifyLaunches.map(({ checks }) => checks)).toEqual([['migration-history']])
   })
 
+  it("runs a Runner check in the gate's tier on the train, and whole at the target, which no change affects", async () => {
+    const watched = 'trainWatched/read:1'
+    const passing = { head: upTo(2), status: 'success', jobs: jobs('success') }
+
+    const run = await testing(
+      eight.slice(0, 2),
+      { forge: true, checks: ['history'], tier: 'landing' },
+      {
+        hostSteps: {
+          [`trainTested/trainChecked/${watched}`]: passing,
+          'trainTested/trainChecked/trainWatched/read:2': passing,
+          'trainTested/trainTargetChecked/target': { head: targetHead, status: 'success', jobs: jobs('success') }
+        },
+        events: { 'trainTested/trainChecked/trainWatched/ended:1': branchEnded(upTo(2)) },
+        verifications: {
+          'trainTested/trainChecked/trainVerified/verify': verified(upTo(2), ['history'], ['history']),
+          'trainTested/trainRechecked/trainVerified/verify': verified(upTo(2), ['history'], ['history']),
+          'trainTested/trainTargetChecked/trainVerified/verify': verified(targetHead, [], ['history']),
+          'trainTested/prefixChecked/trainVerified/verify': verified(upTo(1), [], ['history'])
+        }
+      }
+    )
+
+    expect(run.tested).toMatchObject({ _tag: 'TrainTested', evicted: car('2') })
+    expect(run.verifyLaunches.map(({ revision, tier }) => [revision, tier])).toEqual([
+      [upTo(2), 'landing'],
+      [upTo(2), 'landing'],
+      [targetHead, undefined],
+      [upTo(1), 'landing']
+    ])
+  })
+
   it('says no train can be checked where the forge runs nothing on its branch', async () => {
     const run = await testing(eight.slice(0, 2), onForge, {
       hostSteps: { 'trainTested/trainChecked/trainWatched/read:1': { head: upTo(2), status: 'none', jobs: [] } }
@@ -396,7 +428,17 @@ const conducting = async (
       },
       activities: {
         changeRequestRead: {
-          pipeline: () => Effect.sync(() => reads[Math.min(read++, reads.length - 1)] ?? readyAt(own.head)),
+          pipeline: request =>
+            Effect.sync(() => {
+              const at = (index: number) => reads[Math.min(index, reads.length - 1)] ?? readyAt(own.head)
+
+              // Asks only what the forge requires, of the ChangeRequest as it was last read.
+              if (request.forgeChecksRequired === true) return at(Math.max(read - 1, 0))
+
+              const { forgeChecksRequired: _, ...pipeline } = at(read++)
+
+              return pipeline
+            }),
           reviewThreads: () => Effect.succeed({ threads: [] })
         },
         comment: { run: request => Effect.sync(() => void comments.push(request.body)) },
@@ -567,6 +609,46 @@ describe('Conductor in line for its target', () => {
     ])
     expect(run.output).toMatchObject({ status: 'merged' })
   })
+
+  it.each([
+    [true, 'landing'],
+    [false, undefined]
+  ] as const)(
+    'runs the checks that read the target, at its head and on its train, by what the forge requires (%p)',
+    async (forgeChecksRequired, tier) => {
+      const { runnerChecks: _, ...onlyForge } = readyAt(one.head)
+      const train = `${inLine}/trainTested/trainChecked`
+      const passing = { head: upTo(2), status: 'success', jobs: jobs('success') }
+
+      const pipeline: PipelineStatus = {
+        ...onlyForge,
+        source: 'forge',
+        jobs: jobs('success'),
+        targetChecks: ['history'],
+        forgeChecksRequired
+      }
+
+      const alone = await conducting(one, { reads: [pipeline] })
+
+      const riding = await conducting(one, {
+        reads: [pipeline],
+        line: [two],
+        trains: { [`${inLine}/trainTested/build`]: built([one, two]) },
+        hostSteps: { [`${train}/trainWatched/read:1`]: passing, [`${train}/trainWatched/read:2`]: passing },
+        events: { [`${train}/trainWatched/ended:1`]: branchEnded(upTo(2)) },
+        verifications: { [`${train}/trainVerified/verify`]: verified(upTo(2), [], ['history']) }
+      })
+
+      expect(alone.output).toMatchObject({ status: 'merged' })
+      expect(alone.verifyLaunches.map(launch => [launch.step, launch.checks, launch.tier])).toEqual([
+        ['looked/mergedOnTurn/targetVerified/target-verify', ['history'], tier]
+      ])
+      expect(riding.output).toMatchObject({ status: 'merged' })
+      expect(riding.verifyLaunches.map(launch => [launch.step, launch.tier])).toEqual([
+        [`${train}/trainVerified/verify`, tier]
+      ])
+    }
+  )
 
   it('runs no check that reads the target when forge CI ran one of that name at the head', async () => {
     const pipeline: PipelineStatus = {

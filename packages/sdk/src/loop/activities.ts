@@ -616,7 +616,9 @@ export const ChangeRequestReadRequest = Schema.Struct({ changeRequestId: Schema.
 export const PipelineStatusRequest = Schema.Struct({
   changeRequestId: Schema.String,
   /** Reads `behind` too, at the cost of more forge calls. */
-  behind: Schema.optionalKey(Schema.Literal(true))
+  behind: Schema.optionalKey(Schema.Literal(true)),
+  /** Reads `forgeChecksRequired` too, at the cost of more forge calls. */
+  forgeChecksRequired: Schema.optionalKey(Schema.Literal(true))
 })
 
 export const PipelineJob = Schema.Struct({
@@ -673,8 +675,8 @@ export const PipelineStatus = Schema.Struct({
    */
   behind: Schema.optionalKey(Schema.Boolean),
   /**
-   * Whether the forge merges into the target only once its own checks pass there, so a landing leaves the whole suite to
-   * them; left out where Kitman cannot tell.
+   * With the request's `forgeChecksRequired`: whether the forge merges into the target only once its own checks pass
+   * there, so a landing leaves the whole suite to them; left out where Kitman cannot tell.
    */
   forgeChecksRequired: Schema.optionalKey(Schema.Boolean),
   /**

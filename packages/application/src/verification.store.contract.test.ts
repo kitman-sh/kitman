@@ -11,6 +11,7 @@ import {
   decodeJournalExit,
   journalSuccess,
   redactSecretValues,
+  gateProofHours,
   skippedFilesCheck,
   type ProfileChecks,
   missingDirectoryOutput,
@@ -2740,7 +2741,7 @@ contract('Evidence against Postgres', () => {
       readonly tree: string
       readonly targetHead?: string
       readonly green?: string
-      readonly launch?: { readonly checks?: readonly string[]; readonly tier?: 'inner' }
+      readonly launch?: { readonly checks?: readonly string[]; readonly tier?: 'inner' | 'landing' }
       /** The checks that fail when they run; the rest pass. */
       readonly failing?: readonly string[]
       /** The repository's checks; `profile` when left out. */
@@ -2866,19 +2867,32 @@ contract('Evidence against Postgres', () => {
       })
     )
 
-    it.live("lands on what a Build's round ran at the tree, while a Release's gate still runs the whole check", () =>
-      Effect.gen(function* () {
-        const test = { name: 'test', command: 'bun run test', affected: 'bun run test:affected' }
-        const at = { tree: 'gate-8', checks: [test] }
+    it.live(
+      "lands on what a Build's round ran at the tree and runs its gate checks once, unlike a Release's gate",
+      () =>
+        Effect.gen(function* () {
+          const test = { name: 'test', command: 'bun run test', affected: 'bun run test:affected' }
+          const e2e = { name: 'e2e', command: 'bun run e2e', tier: 'gate' as const }
+          const at = { tree: 'gate-8', checks: [test, e2e, quality] }
 
-        const build = yield* gateAt({ ...at, launch: { tier: 'inner' } })
-        const landing = yield* gateAt({ ...at, launch: { tier: 'inner' } })
-        const release = yield* gateAt(at)
+          const build = yield* gateAt({ ...at, launch: { tier: 'inner' } })
+          const landing = yield* gateAt({ ...at, launch: { tier: 'landing' } })
+          const again = yield* gateAt({ ...at, launch: { tier: 'landing' } })
 
-        expect(build.commands).toEqual([test.affected])
-        expect(landing).toMatchObject({ commands: [], result: { passed: true, checks: [{ command: test.affected }] } })
-        expect(release.commands).toEqual([test.command])
-      })
+          yield* age('gate-8', gateProofHours + 1)
+          const later = yield* gateAt({ ...at, launch: { tier: 'landing' } })
+          const release = yield* gateAt(at)
+
+          expect(build.commands).toEqual([test.affected])
+          expect(landing).toMatchObject({
+            commands: [e2e.command],
+            result: { passed: true, checks: [{ command: test.affected }, { command: e2e.command }] }
+          })
+          expect(again.commands).toEqual([])
+          // What the change affects at the tree is as it was; what a gate check reads may have drifted.
+          expect(later.commands).toEqual([e2e.command])
+          expect(release.commands).toEqual([test.command, quality.command])
+        })
     )
 
     it.live(

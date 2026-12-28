@@ -136,7 +136,26 @@ describe('the tier a verify runs', () => {
     expect(names({})).toHaveLength(repository.length)
   })
 
-  it('runs what the change affects in an inner verify alone, keeping the whole command for the baseline', () => {
+  it('runs both tiers but the pipeline for a landing, each on what the change affects when it says how', () => {
+    const slowAffected = { ...slow, affected: 'bun run e2e:affected' }
+    const named = selected({ tier: 'landing', checks: ['history', 'e2e'] }, [history, slowAffected])
+
+    expect(names({ tier: 'landing' })).toEqual(['test', 'lint', 'e2e', 'history', 'cheap-history'])
+    expect(selected({ tier: 'landing' }, [test, slow, slowAffected])).toEqual({
+      checks: [
+        { name: 'test', command: test.affected, fullCommand: test.command },
+        { name: 'e2e', command: 'bun run e2e' },
+        { name: 'e2e', command: 'bun run e2e:affected', fullCommand: 'bun run e2e' }
+      ]
+    })
+    expect(named).toMatchObject({ checks: [{ command: 'bun run history' }, { command: 'bun run e2e:affected' }] })
+    expect(selected({ tier: 'landing' }, [pipeline])).toEqual({ checks: [] })
+    expect(names({ tier: 'landing', extra: [{ name: 'mine', command: pipeline.command }] }, [lint, pipeline])).toEqual([
+      'lint'
+    ])
+  })
+
+  it('runs what the change affects in an inner verify and not in `all`, keeping the whole command for the baseline', () => {
     const whole = { name: 'test', command: 'bun run test' }
     const affected = { ...whole, command: 'bun run test:affected', fullCommand: 'bun run test' }
 

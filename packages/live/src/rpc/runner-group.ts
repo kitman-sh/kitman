@@ -814,7 +814,8 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       lease: ProgramLease,
       step: Schema.String,
       changeRequestId: Schema.String,
-      behind: Schema.optionalKey(Schema.Literal(true))
+      behind: Schema.optionalKey(Schema.Literal(true)),
+      forgeChecksRequired: Schema.optionalKey(Schema.Literal(true))
     },
     success: Schema.Struct({
       head: Schema.String,

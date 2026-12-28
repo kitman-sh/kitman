@@ -62,6 +62,7 @@ import { implementer } from './agents'
 import backport from './backport'
 import { BackportInput, BackportOutput } from './backport-schemas'
 import { approved } from './approved'
+import { landingTier } from './change-request-body'
 import { DeliveryFields, epicOf, ownDeliveryTarget } from './delivery'
 import landEpic, { LandEpicInput, LandEpicOutput } from './land-epic'
 import { OutOfScopeFinding } from './out-of-scope'
@@ -1903,9 +1904,6 @@ export const headReviewed = step('headReviewed', {
         which,
         ...(since === undefined ? undefined : { approved: since }),
         ...(reviewsUnasked ? { unasked: true } : undefined),
-        ...(pipeline.forgeChecksRequired === undefined
-          ? undefined
-          : { forgeChecksRequired: pipeline.forgeChecksRequired }),
         ...(charge.notRun === undefined ? undefined : { notRun: charge.notRun }),
         ...(passed.headFindings.length === 0 ? undefined : { earlier: passed.headFindings }),
         ...(passed.headFindingsAt === undefined ? undefined : { reviewed: passed.headFindingsAt }),
@@ -2002,9 +2000,13 @@ export const targetVerified = step('targetVerified', {
     Effect.gen(function* () {
       const checks = pipeline.targetChecks ?? []
 
-      const checked = yield* verify('target-verify', { revision: pipeline.head, checks }).pipe(
-        Effect.catchTag('StepFailed', error => Effect.succeed({ failed: error.reason }))
-      )
+      const tier = yield* landingTier('target-forge-checks', charge.changeRequestId)
+
+      const checked = yield* verify('target-verify', {
+        revision: pipeline.head,
+        checks,
+        ...(tier === undefined ? undefined : { tier })
+      }).pipe(Effect.catchTag('StepFailed', error => Effect.succeed({ failed: error.reason })))
 
       if ('failed' in checked)
         return new NeedsYou({
@@ -2871,7 +2873,15 @@ export const landedInLine = step('landedInLine', {
 
       if (ready.length === 0) return new Onward({ at: cleared })
 
-      const tested = yield* trainTested({ target, cars: [own, ...ready].slice(0, trainCap), gate })
+      // Only on a forge that runs the train's CI do the Runner's checks leave the whole suite to it.
+      const tier =
+        gate.forge && gate.checks.length > 0 ? yield* landingTier('train-forge-checks', changeRequestId) : undefined
+
+      const tested = yield* trainTested({
+        target,
+        cars: [own, ...ready].slice(0, trainCap),
+        gate: { ...gate, ...(tier === undefined ? undefined : { tier }) }
+      })
 
       if (tested._tag === 'TrainOff')
         return new Onward({

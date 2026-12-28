@@ -1389,14 +1389,14 @@ describe('review', () => {
                 activities: {
                   ...approvals({ approved: true, reviewId: 'review-1' }).activities,
                   changeRequestRead: {
-                    pipeline: () =>
+                    pipeline: ({ forgeChecksRequired }) =>
                       Effect.succeed({
                         head,
                         status: 'success' as const,
                         source: 'forge' as const,
                         jobs: [],
                         targetBranch: 'main',
-                        ...forge
+                        ...(forgeChecksRequired === true ? forge : undefined)
                       })
                   }
                 }
@@ -1407,7 +1407,7 @@ describe('review', () => {
           const whole = [{ step: 'checked/verify', revision: head }]
 
           expect(yield* launchesWhen({ forgeChecksRequired: true })).toEqual([
-            { step: 'checked/verify', revision: head, tier: 'inner' }
+            { step: 'checked/verify', revision: head, tier: 'landing' }
           ])
           expect(yield* launchesWhen({ forgeChecksRequired: false })).toEqual(whole)
           expect(yield* launchesWhen({})).toEqual(whole)

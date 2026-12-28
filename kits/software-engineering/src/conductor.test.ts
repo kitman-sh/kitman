@@ -190,9 +190,14 @@ const conductorOn = (
       changeRequestRead: {
         pipeline: request =>
           Effect.sync(() => {
+            const at = (index: number) => pipelines[Math.min(index, pipelines.length - 1)] ?? green('h')
+
+            // Asks only what the forge requires, of the ChangeRequest as it was last read.
+            if (request.forgeChecksRequired === true) return at(Math.max(read - 1, 0))
+
             pipelineReads.push(request)
 
-            const pipeline = pipelines[Math.min(read++, pipelines.length - 1)] ?? green('h')
+            const { forgeChecksRequired: _required, ...pipeline } = at(read++)
 
             if (!script.behindWhenAsked || request.behind === true) return pipeline
 
@@ -2133,7 +2138,7 @@ describe('conductor', () => {
 
       expect(output(run.result)).toMatchObject({ status: 'merged' })
       expect(run.verifyLaunches.map(({ revision, tier }) => ({ revision, tier }))).toEqual([
-        { revision: before, tier: 'inner' }
+        { revision: before, tier: 'landing' }
       ])
     })
 

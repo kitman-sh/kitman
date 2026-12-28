@@ -5,6 +5,7 @@ import {
   landed,
   type MergeResult,
   type PipelineStatus,
+  StepFailed,
   testLoop
 } from '@kitman-sh/sdk/loop'
 import * as Cause from 'effect/Cause'
@@ -41,7 +42,7 @@ const approving = (payload: Omit<Payload, 'changeRequestId'>) =>
     output: Outcome,
     agents: { implementer: 'implementer' },
     checkout: 'write',
-    capabilities: ['ask', 'call', 'verify', 'approve_change_request'],
+    capabilities: ['ask', 'call', 'verify', 'approve_change_request', 'read_change_request'],
     calls: () => [review],
     run: () =>
       approved({ changeRequestId: 'cr-1', ...payload }).pipe(
@@ -104,7 +105,11 @@ const skippedNew = (head: string) => ({
 
 const approvedOn = (
   payload: Omit<Payload, 'changeRequestId'>,
-  script: Omit<Parameters<typeof testLoop>[1], 'input' | 'activities'> & { readonly refuse?: string } = {}
+  script: Omit<Parameters<typeof testLoop>[1], 'input' | 'activities'> & {
+    readonly refuse?: string
+    /** What the forge requires, read or not, when asked. */
+    readonly forge?: { readonly forgeChecksRequired?: boolean } | 'unread'
+  } = {}
 ) => {
   const approvals: (typeof ApproveChangeRequestRequest.Type)[] = []
 
@@ -112,6 +117,18 @@ const approvedOn = (
     ...script,
     input: {},
     activities: {
+      changeRequestRead: {
+        pipeline: ({ forgeChecksRequired }) =>
+          script.forge === 'unread'
+            ? Effect.fail(new StepFailed({ step: 'forge-checks', reason: 'The forge did not answer' }))
+            : Effect.succeed({
+                head: payload.head,
+                status: 'success' as const,
+                source: 'forge' as const,
+                jobs: [],
+                ...(forgeChecksRequired === true ? script.forge : undefined)
+              })
+      },
       mergeChangeRequest: {
         approve: request =>
           Effect.sync(() => {
@@ -244,12 +261,16 @@ describe('approved', () => {
   it('leaves a head to a person when an affected test never ran, though the forge runs the whole suite', async () => {
     const run = await Effect.runPromise(
       approvedOn(
-        { head: after, unasked: true, forgeChecksRequired: true },
-        { verifications: { 'approved/verify': skippedNew(after) }, children: { 'approved/review': reviewed(false) } }
+        { head: after, unasked: true },
+        {
+          forge: { forgeChecksRequired: true },
+          verifications: { 'approved/verify': skippedNew(after) },
+          children: { 'approved/review': reviewed(false) }
+        }
       )
     )
 
-    expect(run.verifyLaunches).toEqual([{ step: 'approved/verify', revision: after, tier: 'inner' }])
+    expect(run.verifyLaunches).toEqual([{ step: 'approved/verify', revision: after, tier: 'landing' }])
     expect(outcome(run.result)).toEqual({
       tag: 'LeftToPerson',
       head: after,
@@ -257,6 +278,15 @@ describe('approved', () => {
       review: 'approved/review'
     })
     expect(run.approvals).toEqual([])
+  })
+
+  it('verifies every check whole when Kitman could not read what the forge requires', async () => {
+    const run = await Effect.runPromise(
+      approvedOn({ head: after, unasked: true }, { forge: 'unread', children: { 'approved/review': reviewed(false) } })
+    )
+
+    expect(outcome(run.result)).toMatchObject({ tag: 'Approved', head: after })
+    expect(run.verifyLaunches).toEqual([{ step: 'approved/verify', revision: after }])
   })
 
   it('leaves the head to a person who says to wait, with no Review', async () => {

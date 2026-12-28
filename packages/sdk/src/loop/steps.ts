@@ -1301,8 +1301,10 @@ export const verify = (
     readonly checks?: readonly string[]
     /**
      * Which checks to run when `checks` names none. `inner`: those that run in every round, each only on what the change
-     * affects when it says how, and never the pipeline. `gate`: those that run once before the change lands. `all`, the
-     * default: every one, each whole.
+     * affects when it says how, and never the pipeline. `gate`: those that run once before the change lands. `landing`: both
+     * tiers but the pipeline, each on only what the change affects when it says how, for a head whose forge must pass its
+     * own checks before the merge. `all`, the default: every one, each whole. With `checks`, only `inner` and `landing`
+     * matter: they run a named check's `affected`.
      */
     readonly tier?: VerifyTier
     /**
