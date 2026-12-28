@@ -330,7 +330,7 @@ jobs:
             --tag "${image}:candidate-${GITHUB_SHA}" \
             --metadata-file metadata.json \
             "${image}@$(cat digests/digest-amd64)" "${image}@$(cat digests/digest-arm64)"
-          jq -er --arg image "$image" '"\($image)@\(.["containerimage.digest"])"' metadata.json >"digests/${COMPONENT}"
+          jq -er --arg image "$image" '"\($image)@\(.["containerimage.digest"] // .["containerimage.descriptor"].digest)"' metadata.json >"digests/${COMPONENT}"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
