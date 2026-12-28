@@ -30,6 +30,7 @@
     "test:test-rest": "./scripts/bun-test.sh test-rest ./scripts/test-rest.test.ts",
     "test:kitman-deploy": "./scripts/bun-test.sh kitman-deploy ./scripts/kitman-deploy.test.ts",
     "test:platform-images": "./scripts/bun-test.sh platform-images ./scripts/platform-images.test.ts",
+    "test:images-workflow": "./scripts/bun-test.sh images-workflow ./scripts/images-workflow.test.ts",
     "test:repository-config-evaluator": "./scripts/bun-test.sh repository-config-evaluator ./scripts/repository-config-evaluator.test.ts",
     "test:benchmark-runner": "./scripts/bun-test.sh benchmark-runner ./scripts/benchmark-runner.test.ts",
     "test:benchmark-environments": "./scripts/bun-test.sh benchmark-environments ./scripts/benchmark-environments.test.ts",
