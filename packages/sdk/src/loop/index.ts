@@ -82,6 +82,9 @@ export {
   type OpenQuestion,
   OpenQuestionRequest,
   OpenQuestionStep,
+  QuestionWithdrawn,
+  withdrawQuestion,
+  WithdrawQuestionStep,
   type QuestionOption,
   QuestionSettled,
   questionSettledEvent

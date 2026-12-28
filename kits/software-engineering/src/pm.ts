@@ -3,6 +3,7 @@ import {
   activateMission,
   type ActionSubjectType,
   capabilitiesOf,
+  childRuns,
   claimMissionPm,
   defineLoop,
   getMission,
@@ -22,7 +23,8 @@ import {
   startChild,
   startRun,
   StepFailed,
-  stopChild
+  stopChild,
+  withdrawQuestion
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import { flow } from 'effect/Function'
@@ -32,9 +34,20 @@ import conductor from './conductor'
 import plan, { newestKeptPlan } from './plan'
 import { pmAnswerOf, pmAsk } from './pm-ask'
 import { hostFailureOf, hostOutages } from './pm-host-outage'
-import pmMission, { startReadyGate, steeredTurn } from './pm-mission'
+import pmMission, { type Decided, startReadyGate, steeredTurn } from './pm-mission'
 import { planProgress } from './pm-plan-progress'
 import { proposeMissions } from './pm-proposals'
+import { clipped } from './pm-reason'
+import {
+  failedDriverOf,
+  type FailedDriver,
+  giveUpOnDriver,
+  newerVersionStep,
+  newerVersionStepBetween,
+  nextVersionCheck,
+  startAgain,
+  versionCheckedAt
+} from './pm-mission-restart'
 import { standingOf } from './pm-standing'
 
 const Input = Schema.Struct({
@@ -75,11 +88,52 @@ export const pmEventTypes = [
 ] as const
 
 /** A Mission's Child Run, while it drives it. */
-type Driving = { readonly runId: string; paused: boolean }
+type Driving = {
+  readonly runId: string
+  paused: boolean
+  /** The Event sequence it was started to read on from. */
+  readonly after: number
+  /** The ways the Child Runs it was started in place of failed at that same Event. */
+  readonly ways: readonly string[]
+}
+
+type Start = {
+  readonly after: number
+  readonly at?: string | undefined
+  /** The failed Child Run it is started in place of. */
+  readonly inPlaceOf?: FailedDriver
+  /** Its Step when no Event starts it; otherwise its Mission's next one. */
+  readonly step?: string
+}
+
+/** A Mission whose failed Child Run waits for a newer version. */
+type GivenUp = {
+  /** The open Question that told its person. */
+  questionId: string | undefined
+  /** The Event the PM gave up on, and the read that gave it. */
+  readonly sequence: number
+  readonly round: number
+  /** The versions Kitman refused to start it on. */
+  readonly refusedVersions: Set<string>
+}
 
 const text = flow(Schema.decodeUnknownOption(Schema.String), Option.getOrUndefined)
 
 const integer = flow(Schema.decodeUnknownOption(Schema.Int), Option.getOrUndefined)
+
+/** Reads, once however often it is asked, the Steps this Run's Child Runs were started by. */
+const stepsStarted = (name: string) => {
+  let read: readonly (string | undefined)[] | undefined
+
+  return () =>
+    Effect.gen(function* () {
+      const steps = read ?? (yield* childRuns(name)).children.map(child => child.step)
+
+      read = steps
+
+      return steps
+    })
+}
 
 const filedBesidesGate = (output: Schema.Json | undefined, gateTaskId: string) =>
   Option.match(
@@ -221,7 +275,9 @@ type Replan = {
 /**
  * The PM Loop of a Vision or a standalone Mission: one Child Run of `pm-mission` drives each of its active Missions,
  * started when the Mission first becomes active, paused and resumed with it, and stopped when it is canceled or leaves
- * the Vision. It completes once its subject completed and its Child Runs settled.
+ * the Vision. One that fails is started again where it stopped, unless the last start failed the same way and got no
+ * further: then its person is told, and it waits for a newer version of its Loop. It completes once its subject
+ * completed and its Child Runs settled.
  */
 export default defineLoop({
   id: 'pm',
@@ -319,26 +375,256 @@ export default defineLoop({
           }
         })
 
-      /** Starts a Child Run that reads its Mission's Events from `after`, the Event or snapshot that started it. */
-      const start = (id: string, reason: string, after: number, at?: string) =>
+      /** The active Missions whose Child Run failed, until another is started. */
+      const failed = new Map<string, FailedDriver>()
+      const givenUp = new Map<string, GivenUp>()
+      /** When the PM next looks for a newer version. */
+      let versionCheckAt: string | undefined
+      let round = 1
+
+      const withdrawAsked = (id: string) =>
         Effect.gen(function* () {
-          const count = (started.get(id) ?? 0) + 1
-          const name = count === 1 ? `mission:${id}` : `mission:${id}#${count}`
+          const questionId = givenUp.get(id)?.questionId
 
-          started.set(id, count)
+          if (questionId === undefined) return
 
-          const child = yield* startChild(name, pmMission, { missionId: id, after })
+          yield* withdrawQuestion(`withdraw:${questionId}`, questionId).pipe(
+            Effect.catchTag('StepFailed', () => Effect.void)
+          )
+        })
+
+      /** Its failure is dealt with, so nobody is asked about it any more. */
+      const letGo = (id: string) =>
+        Effect.gen(function* () {
+          yield* withdrawAsked(id)
+          failed.delete(id)
+          givenUp.delete(id)
+        })
+
+      /** Claims the Mission for the Child Run; false when another PM has it, which fails the PM unless `mayLose`. */
+      const claim = (name: string, id: string, runId: string, mayLose: boolean) =>
+        claimMissionPm(`claim:${name}`, id, runId).pipe(
+          Effect.as(true),
+          Effect.catchTag('StepFailed', refused => {
+            // One that settled already says so in its run.settled, which this PM reads next.
+            if (refused.code === 'child_run_settled') return Effect.succeed(true)
+
+            return refused.code === 'not_the_pm' && mayLose ? Effect.succeed(false) : Effect.fail(refused)
+          })
+        )
+
+      const leaveToOtherPm = (name: string, id: string, runId: string) =>
+        Effect.gen(function* () {
+          yield* stopChild(`stop:${name}`, runId, 'Its Mission has another PM')
+          driving.delete(id)
+        })
+
+      const nextStartOf = (id: string) => {
+        const count = (started.get(id) ?? 0) + 1
+
+        started.set(id, count)
+
+        return count === 1 ? `mission:${id}` : `mission:${id}#${count}`
+      }
+
+      /**
+       * Starts a Child Run that reads its Mission's Events after `after`, the Event or snapshot that started it, or the
+       * last one a failed one dealt with. Returns Kitman's refusal to start one in place of a failed one.
+       */
+      const start = (id: string, reason: string, { after, at, inPlaceOf, step }: Start) =>
+        Effect.gen(function* () {
+          const name = step ?? nextStartOf(id)
+          const restarted = inPlaceOf !== undefined
+
+          const child = yield* startChild(name, pmMission, { missionId: id, after }).pipe(
+            Effect.catchTag('StepFailed', refused => (restarted ? Effect.succeed(refused) : Effect.fail(refused)))
+          )
+
+          if (child instanceof StepFailed) return child
 
           self = child.parentRunId
-          driving.set(id, { runId: child.runId, paused: false })
-          yield* claimMissionPm(`claim:${name}`, id, child.runId)
+          yield* letGo(id)
+          driving.set(id, { runId: child.runId, paused: false, after, ways: inPlaceOf?.ways ?? [] })
+
+          if (!(yield* claim(name, id, child.runId, restarted))) return yield* leaveToOtherPm(name, id, child.runId)
+
           yield* journal(`child_started:${name}`, 'child_started', { type: 'mission', id }, reason, at)
           yield* catchUpOnHosts(name, id)
           yield* outages.applyAnswers(at)
         })
 
+      const giveUp = (id: string, name: string, driver: FailedDriver, why: string, { sequence }: RecordedEvent) =>
+        Effect.gen(function* () {
+          const again = givenUp.has(id)
+
+          yield* withdrawAsked(id)
+
+          const { at, questionId } = yield* giveUpOnDriver(
+            id,
+            name,
+            driver,
+            why,
+            again ? `${driver.runId}:${sequence}` : driver.runId
+          )
+
+          givenUp.set(id, { questionId, sequence, round, refusedVersions: new Set() })
+          versionCheckAt ??= nextVersionCheck(at)
+        })
+
+      /** Starts a Child Run in place of the Mission's failed one, telling its person when Kitman refuses. */
+      const restart = (id: string, name: string, driver: FailedDriver, reason: string, event: RecordedEvent) =>
+        Effect.gen(function* () {
+          const refused = yield* start(id, reason, { after: driver.after, at: event.occurredAt, inPlaceOf: driver })
+
+          if (refused !== undefined)
+            yield* giveUp(
+              id,
+              name,
+              driver,
+              `Kitman refused to start it again (${refused.reason}) after it failed`,
+              event
+            )
+        })
+
+      /** The Mission's name while it is active; one Kitman refuses to read has its person told instead. */
+      const activeName = (step: string, id: string, driver: FailedDriver, event: RecordedEvent) =>
+        getMission(step, id).pipe(
+          Effect.map(mission => (mission.status === 'active' ? mission.name : undefined)),
+          Effect.catchTag('StepFailed', refused =>
+            Effect.as(
+              giveUp(id, id, driver, `Kitman refused to read the Mission (${refused.reason}) after it failed`, event),
+              undefined
+            )
+          )
+        )
+
+      /**
+       * Follows the end of the Child Run that drove the Mission: a failed one is started again from the last Event it dealt
+       * with, but not a third time after failing the same way without having got further. One a person has since resumed
+       * drives on.
+       */
+      const childSettled = (id: string, child: Driving, event: RecordedEvent) =>
+        Effect.gen(function* () {
+          const { runId } = child
+          const key = `${runId}:${event.sequence}`
+          const status = text(event.data.status)
+
+          if (status !== 'failed' && status !== 'expired') return
+
+          const result = yield* runResult(`child_result:${key}`, runId).pipe(
+            Effect.catchTag('StepFailed', () => Effect.undefined)
+          )
+
+          if (result !== undefined && !settledStatuses.has(result.status)) {
+            driving.set(id, child)
+
+            if (!(yield* claim(key, id, runId, true))) yield* leaveToOtherPm(key, id, runId)
+
+            return
+          }
+
+          if (result?.status === 'completed' || result?.status === 'canceled') return
+
+          const { driver, stuck } = failedDriverOf(child, result, event.data)
+
+          yield* action(`child_failed:${key}`, {
+            v: 1,
+            at: event.occurredAt,
+            kind: 'child_failed',
+            subject: { type: 'mission', id },
+            reason: 'The Child Run driving it failed, so it has no PM until another is started',
+            failure: { runId, summary: driver.cause }
+          })
+
+          if (ended !== undefined) return
+
+          failed.set(id, driver)
+
+          const name = yield* activeName(`failed_mission:${key}`, id, driver, event)
+
+          if (name === undefined) return
+
+          if (stuck && result?.newerVersion === undefined)
+            return yield* giveUp(id, name, driver, 'its PM failed again without getting any further', event)
+
+          yield* restart(id, name, driver, `Started again after Run ${runId} failed: ${driver.cause}`, event)
+        })
+
+      /**
+       * Starts each given up Child Run again once its Loop has a newer version than the one that failed. A version Kitman
+       * refuses is recorded and not tried again.
+       */
+      const restartOnNewerVersion = (turn: string) =>
+        Effect.gen(function* () {
+          for (const [id, { refusedVersions }] of Array.from(givenUp)) {
+            const driver = failed.get(id)
+
+            if (driver === undefined) continue
+
+            const { runId } = driver
+
+            const newer = yield* runResult(`child_version:${runId}:${turn}`, runId).pipe(
+              Effect.map(result => result.newerVersion),
+              Effect.catchTag('StepFailed', () => Effect.undefined)
+            )
+
+            if (newer === undefined || refusedVersions.has(newer)) continue
+
+            const active = yield* getMission(`newer_mission:${runId}:${turn}`, id).pipe(
+              Effect.map(mission => mission.status === 'active'),
+              Effect.catchTag('StepFailed', () => Effect.succeed(false))
+            )
+
+            if (!active) continue
+
+            const refused = yield* start(
+              id,
+              `Started again on version ${newer} of its Loop, released since it failed`,
+              {
+                after: driver.after,
+                inPlaceOf: driver,
+                step: newerVersionStep(id, cursor, newer)
+              }
+            )
+
+            if (refused === undefined) continue
+
+            refusedVersions.add(newer)
+            yield* journal(
+              `child_not_started:${runId}:${newer}`,
+              'child_not_started',
+              { type: 'mission', id },
+              clipped(`Not started on version ${newer} of its Loop: Kitman refused: ${refused.reason}`)
+            )
+          }
+        })
+
+      /**
+       * Drives again, before `event`, each Child Run started on a newer version between two Events that a PM moved to a new
+       * version itself reads again in one read. Only a Mission given up on in that same read can have one.
+       */
+      const followNewerVersionStarts = (event: RecordedEvent, startedSteps: ReturnType<typeof stepsStarted>) =>
+        Effect.gen(function* () {
+          for (const [id, { sequence, round: gaveUpIn }] of Array.from(givenUp)) {
+            const driver = failed.get(id)
+
+            if (gaveUpIn !== round || driver === undefined) continue
+
+            const step = newerVersionStepBetween(yield* startedSteps(), id, { from: sequence, to: event.sequence })
+
+            if (step !== undefined)
+              yield* start(id, 'Started again on a newer version of its Loop', {
+                after: driver.after,
+                inPlaceOf: driver,
+                step
+              })
+          }
+        })
+
       const stop = (id: string, reason: string, at?: string) =>
         Effect.gen(function* () {
+          yield* letGo(id)
+
           const child = driving.get(id)
 
           if (child === undefined) return
@@ -547,7 +833,8 @@ export default defineLoop({
               `Its Plan Run ${runId} filed its Tasks and gate Task`
             )
 
-          if (!driving.has(accepted.missionId)) yield* start(accepted.missionId, 'Its Mission was planned', cursor)
+          if (!driving.has(accepted.missionId))
+            yield* start(accepted.missionId, 'Its Mission was planned', { after: cursor })
         })
 
       /** What `read` finds of the Plan Run; none once it is gone, after asking the lead. */
@@ -659,7 +946,8 @@ export default defineLoop({
           : undefined
 
       for (const mission of snapshot.missions)
-        if (mission.status === 'active') yield* start(mission.id, `Mission ${mission.name} is active`, snapshot.cursor)
+        if (mission.status === 'active')
+          yield* start(mission.id, `Mission ${mission.name} is active`, { after: snapshot.cursor })
 
       yield* outages.ask()
 
@@ -679,15 +967,26 @@ export default defineLoop({
       /** Follows one Mission's status: a first activation starts its Child Run, a pause pauses it, a cancel stops it. */
       const followStatus = (id: string, to: string, event: RecordedEvent) => {
         const at = event.occurredAt
+        const reason = 'Its Mission became active'
 
         if (to === 'active')
-          return driving.has(id)
-            ? resume(id, event.sequence, 'Its Mission was resumed', at)
-            : start(id, 'Its Mission became active', event.sequence, at)
+          return Effect.gen(function* () {
+            if (driving.has(id)) return yield* resume(id, event.sequence, 'Its Mission was resumed', at)
+
+            const driver = failed.get(id)
+
+            if (driver === undefined) return yield* start(id, reason, { after: event.sequence, at })
+
+            const name = yield* activeName(`activated_mission:${id}:${event.sequence}`, id, driver, event)
+
+            if (name !== undefined) yield* restart(id, name, driver, reason, event)
+          })
 
         if (to === 'paused') return pause(id, event.sequence, 'Its Mission was paused', at)
 
         if (to === 'canceled') return stop(id, 'Its Mission was canceled', at)
+
+        if (to === 'completed') return letGo(id)
 
         return Effect.void
       }
@@ -726,7 +1025,10 @@ export default defineLoop({
                 const joined = yield* getMission(`joined:${id}:${event.sequence}`, id)
 
                 if (joined.status === 'active')
-                  yield* start(id, 'An active Mission joined the Vision', event.sequence, event.occurredAt)
+                  yield* start(id, 'An active Mission joined the Vision', {
+                    after: event.sequence,
+                    at: event.occurredAt
+                  })
               }
 
               return
@@ -810,6 +1112,24 @@ export default defineLoop({
               yield* outages.settled(event)
 
               const questionId = text(data.questionId) ?? ''
+
+              for (const [id, given] of givenUp) {
+                const driver = failed.get(id)
+                const answer = Option.getOrUndefined(pmAnswerOf(event, questionId))
+
+                if (given.questionId !== questionId || driver === undefined || answer === undefined) continue
+
+                given.questionId = undefined
+
+                if (answer.status === 'canceled' || answer.answer !== startAgain) return
+
+                const name = yield* activeName(`again_mission:${questionId}`, id, driver, event)
+
+                if (name !== undefined) yield* restart(id, name, driver, 'Started again as a person asked', event)
+
+                return
+              }
+
               const about = asked.get(questionId)
               const answer = about === undefined ? undefined : Option.getOrUndefined(pmAnswerOf(event, questionId))
 
@@ -848,7 +1168,14 @@ export default defineLoop({
 
               if (self === undefined || text(data.parentRunId) !== self) return
 
-              for (const [id, child] of driving) if (child.runId === text(data.runId)) driving.delete(id)
+              for (const [id, child] of driving) {
+                if (child.runId !== settledRunId) continue
+
+                driving.delete(id)
+                yield* childSettled(id, child, event)
+
+                return
+              }
 
               return
             }
@@ -867,11 +1194,16 @@ export default defineLoop({
         })
 
       /** The Questions this Run decided on a steered turn, each once. */
-      const decided = new Set<string>()
+      const decided: Decided = new Map()
 
       // A Plan Run still going when its Vision ends is left: its Mission stays planned, and no PM drives it.
-      for (let round = 1; ended === undefined || driving.size > 0; round++) {
-        const until = ended === undefined ? outages.due() : undefined
+      for (; ended === undefined || driving.size > 0; round++) {
+        if (givenUp.size === 0) versionCheckAt = undefined
+
+        const until =
+          ended === undefined
+            ? [outages.due(), versionCheckAt].filter(due => due !== undefined).toSorted()[0]
+            : undefined
 
         const read = yield* nextEvents(`events:${round}`, {
           types: pmEventTypes,
@@ -890,7 +1222,10 @@ export default defineLoop({
             decided
           )
 
+        const startedSteps = stepsStarted(`children:${cursor}:${round}`)
+
         for (const event of read.events) {
+          yield* followNewerVersionStarts(event, startedSteps)
           yield* handle(event)
           yield* planDueAgain
         }
@@ -898,7 +1233,17 @@ export default defineLoop({
         // A read that found nothing and was not steered waited until its deadline.
         const now = read.events.at(-1)?.occurredAt ?? (read.steered === true ? undefined : until)
 
-        if (ended === undefined) yield* outages.ask(now)
+        if (ended !== undefined) continue
+
+        yield* outages.ask(now)
+
+        if (now === undefined || versionCheckAt === undefined || now < versionCheckAt) continue
+
+        const turn = `${cursor}:${round}`
+
+        yield* restartOnNewerVersion(turn)
+        // By the clock, as `now` may be long past after a pause.
+        versionCheckAt = nextVersionCheck(yield* versionCheckedAt(turn))
       }
 
       const status = ended ?? 'completed'
