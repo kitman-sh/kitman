@@ -154,7 +154,7 @@ merge() {
   docker buildx imagetools create "${tag_args[@]}" \
     --metadata-file "$directory/environment-metadata.json" \
     "${repository}@${amd64_digest}" "${repository}@${arm64_digest}"
-  digest="$(jq -er '.["containerimage.digest"]' "$directory/environment-metadata.json")"
+  digest="$(jq -er '.["containerimage.digest"] // .["containerimage.descriptor"].digest' "$directory/environment-metadata.json")"
 
   if ! (set -euo pipefail; write_artifacts "$repository" "$directory" "$digest"); then
     rm -f "$directory/environment" "$directory/environment-artifacts.json"
