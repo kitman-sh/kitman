@@ -41,6 +41,7 @@ import {
   type TestsNotRun,
   type TreeEvidence,
   type ProgramCrash,
+  type WorkSize,
   type WorkUnitFailureClass
 } from '@kitman/core'
 import type { ResourceClass, ResourcePool } from '@kitman/core/resource-class'
@@ -131,6 +132,14 @@ import { baselineBranchIn, forgeRestartWait, maxForgeRestarts, runBaseRevisionIn
 import { recordLoss } from './lost-runners'
 import { comparisonOf, mergedAsIn } from './comparison'
 import { manifestOf } from './admission'
+import {
+  type EnvironmentClaim,
+  holdUnlessItFits,
+  leavesOut,
+  namesSecrets,
+  sizeInEnvironment,
+  verificationSized
+} from './environment-room'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { declaredSecrets, runManifest } from '../loop-catalog'
 
@@ -149,6 +158,8 @@ export type VerificationClaim = LeasedVerification & {
   readonly runsDeployScript: boolean
   /** The platform its repository's project needs, once known. */
   readonly projectPlatform?: ProjectPlatform
+  /** What it is expected to need, when it runs in an Environment. */
+  readonly expected?: WorkSize
 }
 
 export interface VerificationsStore {
@@ -218,59 +229,64 @@ export interface VerificationsStore {
     readonly verificationId?: string
     readonly runnerId?: string
   }) => Effect.Effect<void, Error>
-  /** Claims the oldest verification; one whose Runner stopped renewing its lease is claimed again under a new lease. */
-  readonly claimVerification: (input: {
-    readonly workspaceId: string
-    readonly teamIds: readonly string[]
-    /** The Runner reaches every Team of the Workspace, so `teamIds` need not list them. */
-    readonly everyTeam?: boolean
-    /** The personal Runner also serves its owner's work in Workspaces they attached it to. */
-    readonly attached?: boolean
-    readonly wholeWorkspace?: boolean
-    readonly runnerId: string
-    readonly runnerReplicaId: string
-    /** The pool of the slot that claims. */
-    readonly pool: ResourcePool
-    readonly capacitySlot: string
-    readonly idempotencyKey: string
-    readonly personalOwnerUserId?: string
-    readonly leaseDurationSeconds?: number
-    readonly now?: Date
-    /** The Runner reports it benchmarks a measure; otherwise it is offered only verifications with checks. */
-    readonly measures?: boolean
-    /** The Runner reports it resolves revisions; otherwise it is offered no resolve. */
-    readonly resolves?: boolean
-    /** The Runner reports it runs a repository's deploy script; otherwise it is offered no deploy. */
-    readonly deploys?: boolean
-    /** The Runner reports it reads tags for versions; otherwise it is offered no versions. */
-    readonly readsVersions?: boolean
-    /** The Runner reports it compares revisions' histories; otherwise it is offered no compare. */
-    readonly compares?: boolean
-    /** The Runner reports it runs Repository Commands; otherwise it is offered no command. */
-    readonly runsCommands?: boolean
-    /** The Runner reports it reads the Repository Profile; otherwise it is offered no command or Profile-selected verify. */
-    readonly readsProfiles?: boolean
-    /** The Runner reports it runs `exclusive` work alone; otherwise it is offered none. */
-    readonly isolates?: boolean
-    /** The platforms whose projects the Runner runs; Linux alone when it reports none. */
-    readonly projectPlatforms?: readonly ProjectPlatform[]
-    /** Offered only a `resolveRevisions` Step, however many leases its replica holds. */
-    readonly resolveOnly?: boolean
-    /** Offered only a deploy to a target that names the Runner, however many leases its replica holds. */
-    readonly deployOnly?: boolean
-    /** Offered only a deploy to a target that names no Runner, however many leases its replica holds. */
-    readonly unnamedDeployOnly?: boolean
-    /** The Runner claims every deploy beside its slots; a claim for one of them is offered none. */
-    readonly deploysBesideSlots?: boolean
-    /** Offered no verify Step, measure or command but `deploy`. */
-    readonly withoutChecks?: boolean
-    /** The verify Steps a claim `withoutChecks` is offered all the same. */
-    readonly carriesOn?: readonly string[]
-    /** Takes back only a lease this claim already holds, never offered work. */
-    readonly heldOnly?: boolean
-    /** The turn the claim's order was read on: it fails with `ClaimTurnPassed` once the replica is on another. */
-    readonly turn?: ClaimTurn | undefined
-  }) => Effect.Effect<VerificationClaim | undefined, Error>
+  /**
+   * Claims the oldest verification; one whose Runner stopped renewing its lease is claimed again under a new lease.
+   * Fails with `WorkHeldBack` when that one needs an Environment larger than `freeMemoryMib`.
+   */
+  readonly claimVerification: (
+    input: EnvironmentClaim & {
+      readonly workspaceId: string
+      readonly teamIds: readonly string[]
+      /** The Runner reaches every Team of the Workspace, so `teamIds` need not list them. */
+      readonly everyTeam?: boolean
+      /** The personal Runner also serves its owner's work in Workspaces they attached it to. */
+      readonly attached?: boolean
+      readonly wholeWorkspace?: boolean
+      readonly runnerId: string
+      readonly runnerReplicaId: string
+      /** The pool of the slot that claims. */
+      readonly pool: ResourcePool
+      readonly capacitySlot: string
+      readonly idempotencyKey: string
+      readonly personalOwnerUserId?: string
+      readonly leaseDurationSeconds?: number
+      readonly now?: Date
+      /** The Runner reports it benchmarks a measure; otherwise it is offered only verifications with checks. */
+      readonly measures?: boolean
+      /** The Runner reports it resolves revisions; otherwise it is offered no resolve. */
+      readonly resolves?: boolean
+      /** The Runner reports it runs a repository's deploy script; otherwise it is offered no deploy. */
+      readonly deploys?: boolean
+      /** The Runner reports it reads tags for versions; otherwise it is offered no versions. */
+      readonly readsVersions?: boolean
+      /** The Runner reports it compares revisions' histories; otherwise it is offered no compare. */
+      readonly compares?: boolean
+      /** The Runner reports it runs Repository Commands; otherwise it is offered no command. */
+      readonly runsCommands?: boolean
+      /** The Runner reports it reads the Repository Profile; otherwise it is offered no command or Profile-selected verify. */
+      readonly readsProfiles?: boolean
+      /** The Runner reports it runs `exclusive` work alone; otherwise it is offered none. */
+      readonly isolates?: boolean
+      /** The platforms whose projects the Runner runs; Linux alone when it reports none. */
+      readonly projectPlatforms?: readonly ProjectPlatform[]
+      /** Offered only a `resolveRevisions` Step, however many leases its replica holds. */
+      readonly resolveOnly?: boolean
+      /** Offered only a deploy to a target that names the Runner, however many leases its replica holds. */
+      readonly deployOnly?: boolean
+      /** Offered only a deploy to a target that names no Runner, however many leases its replica holds. */
+      readonly unnamedDeployOnly?: boolean
+      /** The Runner claims every deploy beside its slots; a claim for one of them is offered none. */
+      readonly deploysBesideSlots?: boolean
+      /** Offered no verify Step, measure or command but `deploy`. */
+      readonly withoutChecks?: boolean
+      /** The verify Steps a claim `withoutChecks` is offered all the same: they go on in an Environment they have. */
+      readonly carriesOn?: readonly string[]
+      /** Takes back only a lease this claim already holds, never offered work. */
+      readonly heldOnly?: boolean
+      /** The turn the claim's order was read on: it fails with `ClaimTurnPassed` once the replica is on another. */
+      readonly turn?: ClaimTurn | undefined
+    }
+  ) => Effect.Effect<VerificationClaim | undefined, Error>
   readonly heartbeatVerification: (
     lease: ProgramLease,
     leaseDurationSeconds?: number
@@ -511,6 +527,29 @@ const needsNoEnvironment = or(
   isNotNull(runVerifications.trainJson)
 )
 
+/** Neither `needsNoEnvironment` nor `namesSecrets`, of a verification that was read. */
+const runsInEnvironment = (verification: Verification) =>
+  !isDeployCommandJson(verification) &&
+  verification.deployJson === null &&
+  verification.resolveJson === null &&
+  verification.versionsJson === null &&
+  verification.compareJson === null &&
+  verification.trainJson === null &&
+  (verification.commandJson?.secrets ?? []).length === 0 &&
+  verification.checksJson.every(({ secrets = [] }) => secrets.length === 0)
+
+/** A command whose Runner was lost: a claim of it only ends it. */
+const lostCommand = (q: Pick<Transaction, 'select'>) =>
+  and(
+    isNotNull(workUnits.leaseId),
+    exists(
+      q
+        .select({ id: runVerifications.id })
+        .from(runVerifications)
+        .where(and(eq(runVerifications.id, workUnits.id), isNotNull(runVerifications.commandJson)))
+    )
+  )
+
 const deployLost = (now: Date) => lte(workUnits.leaseExpiresAt, deployLostBefore(now))
 
 const isDeployCommandJson = (verification: Pick<Verification, 'commandJson'>) =>
@@ -518,28 +557,29 @@ const isDeployCommandJson = (verification: Pick<Verification, 'commandJson'>) =>
 
 export const offeredVerification = (
   q: Pick<Transaction, 'select'>,
-  input: TeamReach & {
-    readonly runnerId: string
-    readonly runnerReplicaId?: string | undefined
-    readonly capacitySlot?: string | undefined
-    readonly personalOwnerUserId?: string | undefined
-    readonly pool?: ResourcePool | undefined
-    readonly measures?: boolean | undefined
-    readonly resolves?: boolean | undefined
-    readonly resolveOnly?: boolean | undefined
-    readonly deployOnly?: boolean | undefined
-    readonly unnamedDeployOnly?: boolean | undefined
-    readonly deploysBesideSlots?: boolean | undefined
-    readonly withoutChecks?: boolean | undefined
-    readonly carriesOn?: readonly string[] | undefined
-    readonly deploys?: boolean | undefined
-    readonly readsVersions?: boolean | undefined
-    readonly compares?: boolean | undefined
-    readonly runsCommands?: boolean | undefined
-    readonly readsProfiles?: boolean | undefined
-    readonly isolates?: boolean | undefined
-    readonly projectPlatforms?: readonly ProjectPlatform[] | undefined
-  },
+  input: TeamReach &
+    EnvironmentClaim & {
+      readonly runnerId: string
+      readonly runnerReplicaId?: string | undefined
+      readonly capacitySlot?: string | undefined
+      readonly personalOwnerUserId?: string | undefined
+      readonly pool?: ResourcePool | undefined
+      readonly measures?: boolean | undefined
+      readonly resolves?: boolean | undefined
+      readonly resolveOnly?: boolean | undefined
+      readonly deployOnly?: boolean | undefined
+      readonly unnamedDeployOnly?: boolean | undefined
+      readonly deploysBesideSlots?: boolean | undefined
+      readonly withoutChecks?: boolean | undefined
+      readonly carriesOn?: readonly string[] | undefined
+      readonly deploys?: boolean | undefined
+      readonly readsVersions?: boolean | undefined
+      readonly compares?: boolean | undefined
+      readonly runsCommands?: boolean | undefined
+      readonly readsProfiles?: boolean | undefined
+      readonly isolates?: boolean | undefined
+      readonly projectPlatforms?: readonly ProjectPlatform[] | undefined
+    },
   now: Date
 ) => {
   const deployWhere = (found?: SQL) =>
@@ -650,15 +690,21 @@ export const offeredVerification = (
     or(isNull(workUnits.leaseExpiresAt), lte(workUnits.leaseExpiresAt, now)),
     or(isNull(workUnits.leaseExpiresAt), deployLost(now), notExists(deployCommandWhere())),
     input.resolveOnly === true ? resolvesRevisions(workUnits.id) : undefined,
-    input.withoutChecks === true
+    input.withoutChecks === true || leavesOut(input, 'checks')
       ? or(
           exists(
             q
               .select({ id: runVerifications.id })
               .from(runVerifications)
-              .where(and(eq(runVerifications.id, workUnits.id), needsNoEnvironment))
+              .where(
+                and(
+                  eq(runVerifications.id, workUnits.id),
+                  input.withoutChecks === true ? needsNoEnvironment : or(needsNoEnvironment, namesSecrets)
+                )
+              )
           ),
-          inArray(workUnits.id, [...(input.carriesOn ?? [])])
+          inArray(workUnits.id, [...(input.carriesOn ?? [])]),
+          input.withoutChecks === true ? undefined : lostCommand(q)
         )
       : undefined,
     supported,
@@ -1021,6 +1067,20 @@ export const verificationsStore = ({
                 return undefined
               }
 
+              const expected = runsInEnvironment(candidate.verification)
+                ? yield* sizeInEnvironment(tx, input, 'checks', {
+                    work: verificationSized(candidate.verification),
+                    repoBindingId: candidate.verification.repoBindingId
+                  })
+                : undefined
+
+              if (held === undefined && input.carriesOn?.includes(unit.id) !== true)
+                yield* holdUnlessItFits(
+                  input,
+                  { workUnitId: unit.id, runId: unit.runId, step: candidate.verification.step },
+                  expected
+                )
+
               const verification =
                 held === undefined ? yield* pinReleased(tx, candidate.verification, now) : candidate.verification
 
@@ -1085,7 +1145,8 @@ export const verificationsStore = ({
                 runsDeployScript,
                 ...(project === undefined || project.platform === null
                   ? undefined
-                  : { projectPlatform: project.platform })
+                  : { projectPlatform: project.platform }),
+                ...(expected === undefined ? undefined : { expected })
               }
             })
           )

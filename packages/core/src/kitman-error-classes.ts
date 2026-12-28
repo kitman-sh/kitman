@@ -290,6 +290,7 @@ export const kitmanErrorClasses = [
   'VisionNotFound',
   'VisionOwnerNotAllowed',
   'WaitTimedOut',
+  'WorkHeldBack',
   'WorkflowChangeRefused',
   'WorkspaceGone',
   'WorkspaceUnderHold'

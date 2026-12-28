@@ -8,7 +8,6 @@ import { currentDate, toDate } from '@kitman/core/time'
 import { RunnerRpcProtocolVersion } from '@kitman/live/rpc/runner'
 import { kitSecretNames, SetupArchive } from '@kitman/core/kit-setup'
 import * as RuntimeType from '@kitman/core/runtime-type'
-import type { ClaimTurn } from '@kitman/core/run-queue'
 import type { LessonProposed } from '@kitman-sh/sdk/program'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import {
@@ -56,6 +55,10 @@ import {
   type ReportedEnvironmentEnd,
   type ReportedSize,
   type RunnerSettingChange,
+  environmentWorkOf,
+  type WorkSize,
+  type WorkToExpect,
+  type WorkUnit,
   RunnerCredentialProvisionInput as RunnerCredentialProvisionInputSchema,
   RunnerEnvironmentMatchInput as RunnerEnvironmentMatchInputSchema,
   RunnerFlightDeckInput as RunnerFlightDeckInputSchema,
@@ -252,6 +255,8 @@ import {
   type ClaimKind,
   ApplicationError,
   claimInOrder,
+  type ClaimPass,
+  expectedSize,
   holdConfigConstraintsIn,
   recordProjectPlatform,
   attachedToWorkspace,
@@ -637,6 +642,12 @@ export interface RunnerServiceValue {
     runnerId: string,
     sizes: readonly ReportedSize[]
   ) => Effect.Effect<void, Error>
+  /** What work this Runner starts without a claim is expected to need. */
+  readonly expectedSize?: (
+    actor: ActorContext,
+    runnerId: string,
+    input: { readonly repoBindingId?: string; readonly work: WorkToExpect }
+  ) => Effect.Effect<WorkSize, Error>
   /** Stores how Environments of this Runner ended, each once. */
   readonly reportEnvironments?: (
     actor: ActorContext,
@@ -1922,7 +1933,9 @@ export const RunnerServiceLive = Layer.effect(
     ) =>
       Effect.gen(function* () {
         const opened = runner.problemsJson.filter(
-          problem => !before.some(open => problemKey(open) === problemKey(problem))
+          problem =>
+            // Work that waits for other work to give memory back needs nobody.
+            problem.code !== 'memory_short' && !before.some(open => problemKey(open) === problemKey(problem))
         )
 
         for (const problem of opened) yield* notifyProblem(database, runner, problem)
@@ -3049,7 +3062,11 @@ export const RunnerServiceLive = Layer.effect(
           readsVersions: runner.capabilities.versions === true,
           compares: runner.capabilities.compare === true,
           runsCommands: runner.capabilities.command === true,
-          readsProfiles: runner.capabilities.profile === true
+          readsProfiles: runner.capabilities.profile === true,
+          inEnvironments: environmentWorkOf({
+            settings: runnerSettingsOf(runnerRow),
+            appliedSettings: runnerRow.appliedSettingsJson ?? undefined
+          })
         }
       })
 
@@ -5021,7 +5038,8 @@ export const RunnerServiceLive = Layer.effect(
             readsVersions,
             compares,
             runsCommands,
-            readsProfiles
+            readsProfiles,
+            inEnvironments
           } = yield* claimantOf(runnerRow, input.teamId)
 
           const resolveOnly = input.resolveOnly === true
@@ -5050,12 +5068,14 @@ export const RunnerServiceLive = Layer.effect(
               ...(unnamedDeployOnly ? { unnamedDeployOnly } : undefined),
               ...(input.withoutChecks === true ? { withoutChecks: true } : undefined),
               ...(input.carriesOn === undefined ? undefined : { carriesOn: input.carriesOn }),
+              inEnvironments,
+              ...(input.freeMemoryMib === undefined ? undefined : { freeMemoryMib: input.freeMemoryMib }),
               ...(input.leaseDurationSeconds === undefined
                 ? undefined
                 : { leaseDurationSeconds: input.leaseDurationSeconds })
             }
 
-            const claimOrchestration = Effect.fnUntraced(function* (turn: ClaimTurn | undefined) {
+            const claimOrchestration = Effect.fnUntraced(function* ({ turn }: ClaimPass) {
               const orchestration = yield* programs.claimOrchestration({
                 ...claimant,
                 turn,
@@ -5079,33 +5099,48 @@ export const RunnerServiceLive = Layer.effect(
               })
 
               return {
-                ...work,
-                ...(blockedHosts === undefined ? undefined : { blockedHosts }),
-                program: { loopId: kitLoop, credential }
+                workUnit: {
+                  ...work,
+                  ...(blockedHosts === undefined ? undefined : { blockedHosts }),
+                  program: { loopId: kitLoop, credential }
+                }
               }
             })
 
-            const claimAgentStep = Effect.fnUntraced(function* (turn: ClaimTurn | undefined) {
-              const step = yield* programs.claimAgentStep({ ...claimant, ...capabilities, readsProfiles, turn })
+            const answered = <Claimed extends { readonly expected?: WorkSize }>(
+              claimed: Claimed | undefined,
+              workUnitOf: (claimed: Claimed) => Effect.Effect<WorkUnit | undefined, Error>
+            ) =>
+              claimed === undefined
+                ? Effect.undefined
+                : Effect.map(workUnitOf(claimed), workUnit =>
+                    workUnit === undefined
+                      ? undefined
+                      : { workUnit, ...(claimed.expected === undefined ? undefined : { expected: claimed.expected }) }
+                  )
 
-              return step === undefined ? undefined : yield* agentStepWorkUnit(programs, step)
+            const claimAgentStep = Effect.fnUntraced(function* (pass: ClaimPass) {
+              const step = yield* programs.claimAgentStep({ ...claimant, ...capabilities, readsProfiles, ...pass })
+
+              return yield* answered(step, claimed => agentStepWorkUnit(programs, claimed))
             })
 
-            const claimFinishedJudgement = Effect.fnUntraced(function* () {
+            const claimFinishedJudgement = Effect.fnUntraced(function* ({ withoutEnvironments }: ClaimPass) {
               const step = yield* programs.claimAgentStep({
                 ...claimant,
                 ...capabilities,
                 readsProfiles,
+                withoutEnvironments,
                 finishedJudgement: true
               })
 
-              return step === undefined ? undefined : yield* agentStepWorkUnit(programs, step)
+              return yield* answered(step, claimed => agentStepWorkUnit(programs, claimed))
             })
 
-            const claimVerification = Effect.fnUntraced(function* (turn: ClaimTurn | undefined) {
+            const claimVerification = Effect.fnUntraced(function* (pass: ClaimPass) {
               const verification = yield* programs.claimVerification({
                 ...claimant,
-                turn,
+                ...pass,
                 isolates: capabilities.isolates,
                 projectPlatforms: capabilities.projectPlatforms,
                 measures,
@@ -5118,7 +5153,7 @@ export const RunnerServiceLive = Layer.effect(
                 readsProfiles
               })
 
-              return verification === undefined ? undefined : yield* verificationWorkUnit(verification)
+              return yield* answered(verification, verificationWorkUnit)
             })
 
             const claims = {
@@ -5143,26 +5178,31 @@ export const RunnerServiceLive = Layer.effect(
 
             const claimKind = (
               kind: ClaimKind,
-              turn: ClaimTurn | undefined
-            ): Effect.Effect<WorkUnitClaimResult['workUnit'], Error> =>
+              pass: ClaimPass
+            ): Effect.Effect<Pick<WorkUnitClaimResult, 'workUnit' | 'expected'> | undefined, Error> =>
               kind === 'orchestration' || kind === 'verification' || runnerTakesAgentSteps(runner.capabilities)
-                ? claims[kind](turn)
+                ? claims[kind](pass)
                 : Effect.undefined
 
             if (deployOnly && !heldOnly) yield* programs.readDeployFiles({ runnerId: runnerRow.id })
 
-            const { kinds, work } = yield* claimInOrder(programs.claimOrder(asking), claimKind)
+            const { kinds, work, heldBack } = yield* claimInOrder(
+              pass => programs.claimOrder({ ...asking, ...pass }),
+              claimKind
+            )
 
-            if (work !== undefined) return { workUnit: work }
+            const held = heldBack === undefined ? undefined : { heldBack }
+
+            if (work !== undefined) return { ...work, ...held }
 
             if (kinds.length > 0 && !heldOnly) {
               // An overlapping request of this claim may have leased work of a kind this one had already passed.
               const { work: heldMeanwhile } = yield* claimInOrder(
-                programs.claimOrder({ ...asking, heldOnly: true }),
+                () => programs.claimOrder({ ...asking, heldOnly: true }),
                 claimKind
               )
 
-              if (heldMeanwhile !== undefined) return { workUnit: heldMeanwhile }
+              if (heldMeanwhile !== undefined) return { ...heldMeanwhile, ...held }
 
               if (
                 !resolveOnly &&
@@ -5170,8 +5210,10 @@ export const RunnerServiceLive = Layer.effect(
                 !unnamedDeployOnly &&
                 (yield* programs.replicaFull(input.runnerReplicaId, input.pool))
               )
-                return { replicaFull: true as const }
+                return { replicaFull: true as const, ...held }
             }
+
+            return { ...held }
           }
 
           return {}
@@ -5526,6 +5568,12 @@ export const RunnerServiceLive = Layer.effect(
           const runner = yield* findRunner(runnerId)
           yield* requireRunnerCredential(actor, runner)
           yield* recordSizes(db, { runnerId, workspaceIds: yield* workspaceIdsOf(runner), sizes })
+        }),
+      expectedSize: (actor, runnerId, { repoBindingId, work }) =>
+        Effect.gen(function* () {
+          yield* requireRunnerCredential(actor, yield* findRunner(runnerId))
+
+          return yield* expectedSize(db, { runnerId, repoBindingId, work })
         }),
       reportEnvironments: (actor, runnerId, ends) =>
         Effect.gen(function* () {

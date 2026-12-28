@@ -372,6 +372,27 @@ contract('Runner Problems on real PostgreSQL', () => {
       })
   )
 
+  it.effect('a heartbeat that says work waits for memory shows it and tells nobody', () =>
+    Effect.gen(function* () {
+      const { workspaceId, ada, laptop } = yield* seedWorkspace
+
+      const short: RunnerProblemReport = {
+        code: 'memory_short',
+        message: 'Step "verify" is first in line and does not fit.',
+        fix: 'Wait for running work to finish, or free memory on the host.',
+        reading: '9 GiB needed, 4 GiB free'
+      }
+
+      yield* asRunner(laptop).heartbeatRunner(laptop, { problems: [short] })
+
+      expect((yield* listed(ada, workspaceId, laptop))?.state).toMatchObject({
+        kind: 'needs_attention',
+        problems: [short]
+      })
+      expect(yield* runnerProblemNotifications(laptop)).toEqual([])
+    })
+  )
+
   it.effect("keeps one replica's Problem open through another replica's heartbeats, and tells the owner once", () =>
     Effect.gen(function* () {
       const { workspaceId, ada, laptop } = yield* seedWorkspace
