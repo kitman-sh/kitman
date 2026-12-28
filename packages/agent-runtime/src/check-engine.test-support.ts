@@ -32,7 +32,7 @@ export const inVm = (
     files = engineFiles('/nowhere', 'runner-1'),
     environments = makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' }),
     ...given
-  }: Partial<Pick<EnvironmentSandbox, 'files' | 'environments' | 'snapshots'>> = {}
+  }: Partial<Pick<EnvironmentSandbox, 'files' | 'environments' | 'snapshots' | 'certificate'>> = {}
 ): EnvironmentSandbox => ({
   backend: 'vm',
   apiUrl: 'https://kitman.test',
@@ -42,6 +42,7 @@ export const inVm = (
   runnerId: 'runner-1',
   image: kitmanTestImage,
   environments,
+  certificate: Effect.succeed('certificate of runner-1'),
   ...given,
   otherwise
 })

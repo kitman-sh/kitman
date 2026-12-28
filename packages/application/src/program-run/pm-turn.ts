@@ -1,12 +1,35 @@
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { currentDate, toDate } from '@kitman/core/time'
 import { questions, runs } from '@kitman/db'
-import { and, asc, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNull, like, lte, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { notify } from '../notifications'
 import type { Transaction } from '../program-journal'
 
 type QuestionRow = typeof questions.$inferSelect
+
+const stoppedReason = 'The PM stopped'
+
+/** Why the turns of a PM's Run ended as it settled. */
+export const pmStoppedReason = (status: string) => `${stoppedReason} (${status})`
+
+/** Why the turns of a Mission's Child Run ended as its PM released the Mission. */
+export const pmReleasedReason = 'The PM released the Mission'
+
+/** An open Question no PM decided or let lapse: it had no turn, or its turn ended only because the PM went away. */
+export const leftWithoutPmWhere = and(
+  sql`${questions.status} = 'open'`,
+  eq(questions.humanOnly, false),
+  isNull(questions.handedOnByRunId),
+  isNull(questions.pmTurnLapsedAt),
+  or(
+    isNull(questions.pmTurn),
+    and(
+      sql`${questions.pmTurn} = 'ended'`,
+      or(like(questions.pmReason, `${stoppedReason} (%`), eq(questions.pmReason, pmReleasedReason))
+    )
+  )
+)
 
 /** Who a Question would have gone to with no PM: its own addressee, or undefined for its Run's Delivery Owner. */
 const addresseeWithoutPm = (question: QuestionRow, run: typeof runs.$inferSelect) => {

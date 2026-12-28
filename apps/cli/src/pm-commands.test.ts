@@ -336,6 +336,35 @@ describe('kitman pm', () => {
     expect(shown(undefined).join('\n')).not.toContain('lapsed')
   })
 
+  it('names the active Missions with no running PM and since when, and nothing when all have one', () => {
+    const shown = (undrivenMissions: PmShow['undrivenMissions']) =>
+      pmShowLines(
+        { kind: 'Vision', name: 'Growth' },
+        {
+          state: 'running',
+          runId: 'run-pm-1',
+          actions: { items: [] },
+          spend: {
+            tokens: { input: '0', output: '0', cached: '0' },
+            unreportedAttempts: 0,
+            releasedTasks: 0,
+            perTask: 'none yet'
+          },
+          ...(undrivenMissions === undefined ? undefined : { undrivenMissions })
+        }
+      )
+
+    expect(
+      shown([{ missionId: 'mission-7', name: 'Stable API', since: '2026-12-26T03:32:00.000Z' }]).slice(0, 3)
+    ).toEqual([
+      'PM of Vision Growth: running (Run run-pm-1)',
+      'Active Missions with no running PM:',
+      '  Stable API (mission-7): since 2026-12-26T03:32:00.000Z'
+    ])
+    expect(shown([]).join('\n')).not.toContain('no running PM')
+    expect(shown(undefined).join('\n')).not.toContain('no running PM')
+  })
+
   it.live("shows a Mission's PM that is off, with spend per released Task none yet", () =>
     cliTest(() =>
       Effect.gen(function* () {
