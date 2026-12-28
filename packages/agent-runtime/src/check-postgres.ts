@@ -137,8 +137,8 @@ export const checkPostgresSocketUrl = (postgres: CheckPostgres, dir: string) =>
   `postgres://${postgres.user}:${postgres.password}@localhost/kitman?host=${encodeURIComponent(dir)}`
 
 /**
- * The docker CLI's Postgres, published on 127.0.0.1 only, as CI configures its service, run in `cgroupParent`. Each
- * start also removes what killed processes left.
+ * The docker CLI's Postgres, published on 127.0.0.1 only, as CI configures its service, run in `cgroupParent`. Abandoned
+ * containers from killed processes are swept at Runner startup and periodically rather than on the start path.
  */
 export const dockerCheckPostgres =
   (runnerId: string, replicaId: string, options: { readonly cgroupParent?: CgroupParent } = {}): StartCheckPostgres =>
@@ -151,8 +151,6 @@ export const dockerCheckPostgres =
         runCommand('docker', args, { timeout }).pipe(
           Effect.mapError(error => new CheckPostgresUnavailable({ reason: error.message }))
         )
-
-      yield* removeAbandonedCheckPostgres
 
       return yield* checkPostgresContainer({
         docker,

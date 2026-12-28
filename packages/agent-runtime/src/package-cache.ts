@@ -47,13 +47,21 @@ export const openWorkspacePackageCache = (cacheDir: string, workspaceId: string)
  */
 const bunCopiesPackages = '--backend=copyfile'
 
-/** The package managers' caches inside one Workspace's cache directory, and how Bun installs from its own. */
-export const runnerPackageCacheEnvironment = (cacheDir: string) => {
+/**
+ * The package managers' caches inside one Workspace's cache directory, and how Bun installs from its own.
+ * `BUN_OPTIONS=--backend=copyfile` is only injected when copy-on-write reflinks are supported (or unspecified), so
+ * filesystems without reflinks (such as ext4) do not degrade to byte-for-byte copying on every install.
+ */
+export const runnerPackageCacheEnvironment = (
+  cacheDir: string,
+  options?: { readonly cowSupported?: boolean | undefined }
+) => {
   const root = cacheDir.replace(/\/+$/u, '') || '/'
+  const useCopyfile = options?.cowSupported !== false
 
   return {
     BUN_INSTALL_CACHE_DIR: `${root}/bun`,
-    BUN_OPTIONS: bunCopiesPackages,
+    ...(useCopyfile ? { BUN_OPTIONS: bunCopiesPackages } : undefined),
     npm_config_cache: `${root}/npm`,
     PNPM_STORE_DIR: `${root}/pnpm`,
     YARN_CACHE_FOLDER: `${root}/yarn`,

@@ -4533,7 +4533,9 @@ function startCanonicalHerdrRunnerCommand(input: {
               }).pipe(Effect.onError(() => Effect.sync(() => (handingOff = false))))
           }
 
-          yield* Effect.sleep('5 seconds').pipe(
+          yield* Effect.suspend(() =>
+            Effect.sleep(pressureMonitor.current().paused ? '1500 millis' : '5 seconds')
+          ).pipe(
             Effect.andThen(pressureMonitor.refresh),
             Effect.flatMap(({ previous, current }) =>
               throttleEased(

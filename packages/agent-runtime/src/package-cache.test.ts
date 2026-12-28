@@ -25,6 +25,16 @@ describe('runnerPackageCacheEnvironment', () => {
       PIP_CACHE_DIR: '/home/me/.kitman/runner/data/cache/acme/pip'
     })
   })
+
+  it('omits BUN_OPTIONS=--backend=copyfile when CoW reflinks are not supported', () => {
+    const env = runnerPackageCacheEnvironment('/home/me/.kitman/runner/data/cache/acme/', { cowSupported: false })
+
+    expect(env.BUN_OPTIONS).toBeUndefined()
+    expect(env.BUN_INSTALL_CACHE_DIR).toBe('/home/me/.kitman/runner/data/cache/acme/bun')
+    expect(
+      runnerPackageCacheEnvironment('/home/me/.kitman/runner/data/cache/acme/', { cowSupported: true }).BUN_OPTIONS
+    ).toBe('--backend=copyfile')
+  })
 })
 
 describe('workspacePackageCache', () => {

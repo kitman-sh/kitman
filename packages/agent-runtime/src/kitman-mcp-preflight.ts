@@ -22,12 +22,48 @@ const handshake = [
   .map(message => `${JSON.stringify(message)}\n`)
   .join('')
 
+const perStepEnvKeys = new Set([
+  'KITMAN_STEP_CREDENTIAL',
+  'KITMAN_STEP_WORKSPACE',
+  'KITMAN_STEP_LOG_DIR',
+  'KITMAN_STEP_SKILLS_DIR',
+  'KITMAN_STEP_FITTING_SKILLS'
+])
+
+const isPerStepSecretKey = (key: string) => perStepEnvKeys.has(key) || /(?:TOKEN|SECRET|CREDENTIAL)$/iu.test(key)
+
+const verifiedPreflights = new Set<string>()
+
+/** Cache key for a Kitman MCP binary preflight: command, args, and non-secret/non-step env entries. */
+export const kitmanMcpPreflightCacheKey = (mcp: KitmanMcpLaunch) => {
+  const stableEnv = Object.entries(mcp.env)
+    .filter(([key]) => !isPerStepSecretKey(key))
+    .toSorted(([a], [b]) => a.localeCompare(b))
+
+  const hasher = new Bun.CryptoHasher('sha256')
+  hasher.update(JSON.stringify({ command: mcp.command, args: mcp.args, env: stableEnv }))
+
+  return hasher.digest('hex')
+}
+
+/** Clears the in-process cache of verified Kitman MCP binary preflights. */
+export const resetKitmanMcpPreflightCache = () => {
+  verifiedPreflights.clear()
+}
+
 /**
  * Starts the Kitman MCP server the harness will start, with the harness's environment, and reads the brief
  * through it: the agent can then reach Kitman MCP and use its StepAttempt credential.
+ * Successful binary preflights are cached in-process per `(command, args, stable env hash)` so subsequent Steps in the
+ * same Runner process do not spawn a fresh MCP server subprocess before launch.
  */
-export const kitmanMcpPreflight = (mcp: KitmanMcpLaunch) =>
+export const kitmanMcpPreflight = (mcp: KitmanMcpLaunch, options?: { readonly cache?: boolean }) =>
   Effect.gen(function* () {
+    const useCache = options?.cache !== false
+    const key = useCache ? kitmanMcpPreflightCacheKey(mcp) : undefined
+
+    if (key !== undefined && verifiedPreflights.has(key)) return
+
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 
     const server = yield* spawner.spawn(
@@ -51,6 +87,8 @@ export const kitmanMcpPreflight = (mcp: KitmanMcpLaunch) =>
 
     if (!isJsonObject(result) || result.isError === true)
       return yield* new KitmanMcpUnreachable({ message: 'Kitman MCP did not return the StepAttempt brief' })
+
+    if (key !== undefined) verifiedPreflights.add(key)
   }).pipe(
     Effect.scoped,
     Effect.timeoutOrElse({
