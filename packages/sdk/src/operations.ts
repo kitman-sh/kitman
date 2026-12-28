@@ -1294,24 +1294,25 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['tasks'],
     idempotent: false,
     summary:
-      "Turn on a Vision's PM: one PM Run you own drives each of its active Missions as a Child Run. For its owner or a Workspace admin, in person; a retry with the same idempotencyKey returns the same Run. Refused with PmAlreadyOn naming the PM Run it has."
+      "Turn on a Vision's PM: one PM Run you own drives each of its active Missions as a Child Run. For its owner or a Workspace admin, in person or through their own agent, which sends personsWords; a retry with the same idempotencyKey returns the same Run. Refused with PmAlreadyOn naming the PM Run it has."
   },
   {
     name: 'requestVisionPmProposals',
-    parameters: ['workspaceId', 'visionId'],
+    parameters: ['workspaceId', 'visionId', ['input', false]],
     namespacePath: ['visions', 'pm', 'shape'],
     tags: ['tasks'],
     idempotent: false,
     summary:
-      "Ask a Vision's PM to shape: it proposes, ranked, the Missions it judges serve the Vision's measures, now or once it resumes. For its owner or a Workspace admin, in person; refused with PmNotAllowed for anyone else."
+      "Ask a Vision's PM to shape: it proposes, ranked, the Missions it judges serve the Vision's measures, now or once it resumes. For its owner or a Workspace admin, in person or through their own agent, which sends personsWords; refused with PmNotAllowed for anyone else."
   },
   {
     name: 'stopVisionPm',
-    parameters: ['workspaceId', 'visionId'],
+    parameters: ['workspaceId', 'visionId', ['input', false]],
     namespacePath: ['visions', 'pm', 'stop'],
     tags: ['tasks'],
     idempotent: false,
-    summary: "Turn off a Vision's PM: cancels its PM Run and the Child Runs driving its Missions, as abandoned."
+    summary:
+      "Turn off a Vision's PM: cancels its PM Run and the Child Runs driving its Missions, as abandoned. For its owner or a Workspace admin, in person or through their own agent, which sends personsWords."
   },
   {
     name: 'startMissionPm',
@@ -1320,15 +1321,16 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['tasks'],
     idempotent: false,
     summary:
-      'Turn on the PM of a Mission that serves no Vision: one PM Run you own drives it as a Child Run. For its lead or a Workspace admin, in person. Refused with PmMissionInVision for a Mission in a Vision.'
+      'Turn on the PM of a Mission that serves no Vision: one PM Run you own drives it as a Child Run. For its lead or a Workspace admin, in person or through their own agent, which sends personsWords. Refused with PmMissionInVision for a Mission in a Vision.'
   },
   {
     name: 'stopMissionPm',
-    parameters: ['workspaceId', 'missionId'],
+    parameters: ['workspaceId', 'missionId', ['input', false]],
     namespacePath: ['missions', 'pm', 'stop'],
     tags: ['tasks'],
     idempotent: false,
-    summary: "Turn off a Mission's own PM: cancels its PM Run and its Child Run, as abandoned."
+    summary:
+      "Turn off a Mission's own PM: cancels its PM Run and its Child Run, as abandoned. For its lead or a Workspace admin, in person or through their own agent, which sends personsWords."
   },
   {
     name: 'addMissionMember',
@@ -1377,7 +1379,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['visions', 'measures', 'add'],
     tags: ['tasks'],
     summary:
-      "Add a measure to a Vision: a name unique within it, a unit, a direction (up or down is better), a target, an optional baseline and a source, recorded unless a catalog key. The Vision's owner or a Workspace admin only, in person."
+      "Add a measure to a Vision: a name unique within it, a unit, a direction (up or down is better), a target, an optional baseline and a source, recorded unless a catalog key. The Vision's owner or a Workspace admin only, in person or through their own agent, which sends personsWords."
   },
   {
     name: 'updateVisionMeasure',
@@ -1386,15 +1388,16 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['tasks'],
     idempotent: true,
     summary:
-      "Change a measure's name, unit, direction, target or baseline; a null baseline removes it. The Vision's owner or a Workspace admin only, in person."
+      "Change a measure's name, unit, direction, target or baseline; a null baseline removes it. The Vision's owner or a Workspace admin only, in person or through their own agent, which sends personsWords."
   },
   {
     name: 'deleteVisionMeasure',
-    parameters: ['workspaceId', 'visionId', 'measureId'],
+    parameters: ['workspaceId', 'visionId', 'measureId', ['input', false]],
     namespacePath: ['visions', 'measures', 'remove'],
     tags: ['tasks'],
     destructive: true,
-    summary: "Remove a measure and its values from a Vision. The Vision's owner or a Workspace admin only, in person."
+    summary:
+      "Remove a measure and its values from a Vision. The Vision's owner or a Workspace admin only, in person or through their own agent, which sends personsWords."
   },
   {
     name: 'recordVisionMeasure',
@@ -2175,7 +2178,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['proposals', 'apply'],
     tags: ['proposals'],
     summary:
-      "Apply an approved Proposal's latest revision; a mission Proposal creates its planned Mission once, and applying it again returns that Mission."
+      "Apply an approved Proposal's latest revision; a mission Proposal creates its planned Mission once, and applying it again returns that Mission. A mission Proposal is decided by its Vision's owner or a Workspace admin, in person or through their own agent, which sends personsWords."
   },
   {
     name: 'listMissionProposals',
@@ -2204,13 +2207,17 @@ const operationSpecs: readonly OperationSpec[] = [
     name: 'approveProposal',
     parameters: ['proposalId', ['input', false]],
     namespacePath: ['proposals', 'approve'],
-    tags: ['proposals']
+    tags: ['proposals'],
+    summary:
+      "Approve an open Proposal. A Task Proposal names the Team its Task goes to. A mission Proposal names the revision reviewed and is decided by its Vision's owner or a Workspace admin, in person or through their own agent, which sends personsWords; apply it next to create its Mission."
   },
   {
     name: 'rejectProposal',
     parameters: ['proposalId', 'input'],
     namespacePath: ['proposals', 'reject'],
-    tags: ['proposals']
+    tags: ['proposals'],
+    summary:
+      "Reject an open Proposal, naming the revision reviewed. A mission Proposal is decided by its Vision's owner or a Workspace admin, in person or through their own agent, which sends personsWords."
   },
   {
     name: 'listDecisions',
@@ -2774,7 +2781,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['runners', 'updateSettings'],
     tags: ['runners'],
     summary:
-      "Change a Runner's concurrency (1 or more), verification concurrency (auto or 1 or more), priority (normal or background), sandbox (srt, docker, vm or host), a sandbox for checks alone (checkSandbox; null follows sandbox), Docker image, check hosts, check images, or how much of its machine it may use: memoryGib and cpuCores (each auto or a number from 1; they change nothing about what it starts yet), or previousHarnesses (the Harnesses whose previous pinned version its Environments get); each change is recorded. A personal Runner's owner, or a Workspace admin. `host` takes the machine's own consent.",
+      "Change a Runner's concurrency (1 or more), verification concurrency (auto or 1 or more), priority (normal or background), sandbox (srt, docker, vm or host), a sandbox for checks alone (checkSandbox; null follows sandbox), Docker image, check hosts, check images, or how much of its machine it may use: memoryGib and cpuCores (each auto or a number from 1; they change nothing about what it starts yet), previousHarnesses (the Harnesses whose previous pinned version its Environments get), or environmentDiskGib (the disk its Environments' snapshots, images and Harnesses may take together: auto, a third of the disk, or a number of GiB from 20); each change is recorded. A personal Runner's owner, or a Workspace admin. `host` takes the machine's own consent.",
     approvalPolicy: {
       mode: 'pause',
       category: 'authority',

@@ -1243,7 +1243,8 @@ export const verificationsStore = ({
 
         // A pipeline can fail on its network or services, so its failure is run again rather than reused.
         // Evidence of a check of this name and command from another directory is not this check's.
-        // A check that could not start may start once the checkout is set up, so it runs again.
+        // A check that could not start may start once the checkout is set up, so it runs again, as one an agent named
+        // does at the head when it ran no test: its `partOf` may give it the service that test skipped for.
         const held = known.flatMap(({ environmentJudged, ...stored }) => {
           const entry = { tree: stored.tree, name: stored.name, command: stored.command }
 
@@ -1251,6 +1252,7 @@ export const verificationsStore = ({
             !proves({ ...stored, environmentJudged }) ||
             (stored.status === 'failed' && reruns(verification, entry)) ||
             couldNotStart(stored) ||
+            (stored.tree === headTree && suggestedRanNone(verification, stored)) ||
             stored.workingDirectory !== directoryOf(verification, entry)
             ? []
             : [
@@ -2049,6 +2051,13 @@ const directoryOf = (
   evidence: { readonly name: string; readonly command: string }
 ) => verification.checksJson.find(isOfCheck(evidence))?.workingDirectory ?? ''
 
+/** Whether the evidence is of a check an agent named that ran no test, which it may once given what it needs. */
+const suggestedRanNone = (
+  verification: Pick<Verification, 'checksJson'>,
+  evidence: RanCheck & { readonly name: string; readonly command: string }
+) =>
+  notStarted(evidence) && verification.checksJson.some(check => check.suggested === true && isOfCheck(evidence)(check))
+
 /** Whether this check reads the target branch, so its evidence belongs to the verification that ran it. */
 const readsTarget = (
   verification: Pick<Verification, 'checksJson'>,
@@ -2178,6 +2187,8 @@ const recordEvidence = (tx: Transaction, verification: Verification, evidence: T
     const stored = yield* tx
       .select({
         id: verificationEvidence.id,
+        name: verificationEvidence.name,
+        command: verificationEvidence.command,
         status: verificationEvidence.status,
         exitCode: verificationEvidence.exitCode,
         outputTail: verificationEvidence.outputTail,
@@ -2208,6 +2219,7 @@ const recordEvidence = (tx: Transaction, verification: Verification, evidence: T
         .filter(
           row =>
             couldNotStart(row) ||
+            suggestedRanNone(verification, row) ||
             (row.status === 'passed' && row.createdAt <= since) ||
             (row.setupDigest !== null && evidence.setup !== undefined && row.setupDigest !== evidence.setup)
         )

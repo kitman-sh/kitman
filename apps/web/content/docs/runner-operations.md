@@ -29,12 +29,14 @@ Kitman keeps how your Runner behaves, so you change it on the Runner's page in t
 - **Check hosts**: hosts every check this Runner runs, for any Team, may also reach.
 - **Memory** and **processor**: how much of its machine your Runner may use, set with `--memory` in GiB and `--cpu` in cores. By default, `auto`, it leaves room for the machine's other users: 2 GiB or a tenth of the memory, whichever is more, and whatever other processes use now, so it falls when they need more. A number applies as it is, up to what the machine has. They change nothing about what your Runner starts yet; IO and compute concurrency still decide that. `kitman runner show <runner>` prints what it may use now, and what others use. For a Runner that uses `vm` it also prints how many Environments its last 200 such Runs used and lost, and to what: `engine`, `vm_exited`, `out_of_memory`, `machine_restarted` or `unknown`; `--since <time>` counts every such Run that began after that time instead.
 - **Harness versions**, with the CLI: each `kitman` release pins two versions of Claude Code, Codex, Pi, OpenCode and Antigravity for work in VMs, and downloads them from their makers. `--harness-version codex=previous` gives the next VM the older one, for when a new version misbehaves; `codex=current` undoes it. Work outside a VM uses the Harness installed on your machine. No version of kitman runs agents in a VM yet, so this changes nothing until one does.
+- **Disk for virtual machines**, with the CLI: how many GiB the snapshots, images and Harnesses of your Runner's virtual machines may take together, set with `--environment-disk`. By default, `auto`, it's a third of the disk; a number must be at least 20. Over it, or when the disk is nearly full, your Runner deletes what no virtual machine uses, what it used longest ago first, and makes or downloads it again when work needs it. When that is not enough, it takes no checks for virtual machines and shows the `disk_nearly_full` Runner Problem with what still takes room, until there is room again.
 - **Checks' Docker image** and **checks' registry image**: for a pipeline check's own Docker daemon (below), each pinned by digest. They apply when the Runner restarts, and do nothing for checks in `vm`.
 
 ```sh
 kitman runner settings <runner> --io-concurrency 4 --check-hosts github.com
 kitman runner settings <runner> --priority background
 kitman runner settings <runner> --memory 24 --cpu auto
+kitman runner settings <runner> --environment-disk 120
 kitman runner settings <runner> --harness-version codex=previous
 ```
 
@@ -227,6 +229,14 @@ Where a Runner runs checks in `vm`, a Verification's virtual machine starts from
 - Programs in the image reach the hosts a check may reach by name, but not those that only a wildcard such as `*.example.com` allows.
 - Version files install their tools only where the image has `mise`.
 - The Runner keeps a built image and uses it again until the base branch's files change. Checks then run again in the new image.
+
+A repository's first virtual machine starts from that image. Meanwhile the Runner prepares a snapshot of the default branch in the background: it checks the branch out, runs `setup`, starts the Postgres of `sandbox.services` and saves the running virtual machine. The next ones start from it, with the tools, packages and Postgres there already.
+
+- `setup` runs again in each, on top of the files and Docker images the default branch's left, so a change with another lockfile installs only the difference. Containers, networks, volumes and processes that `setup` left are not kept. When it fails there, it runs once more in a virtual machine that starts from the image, and that result counts. Nothing of a change is ever saved.
+- The Runner builds a new snapshot when `setup`, a lockfile at the repository's root, a version file such as `mise.toml`, `sandbox.services` or the image changes on the default branch, and when its Engine or processor does. So it does when your checks name other Secrets. A lockfile in another directory builds none: `setup` installs what it changed in each virtual machine. A build that failed, as when a registry was away, is tried again after an hour, or once the default branch changes. Until it is ready, and when one cannot be started from, work starts from the image as before. One that three virtual machines in a row could not work from is replaced.
+- A snapshot belongs to one repository of one Workspace on one Runner, and is never used for another.
+- It never holds a Secret. A `setup` that names one, by a `secret://` reference or by a name your checks have a Secret by, gets no snapshot, and the Runner's log says so. Nor does one that leaves files in the checkout that git neither ignores nor can delete, such as those of a container that ran as root.
+- `command` Steps and measures start from it too, in a checkout of their own without what `setup` left. A `command` Step with further repositories does not. With an `image` or `dockerfile` they do not: the snapshot is then of that image, and they run in the default one. A base sync's `after-merge` always starts from the image.
 
 With `extends`, the config's own keys win over inherited ones, and an `image` replaces an inherited `dockerfile`, as a `dockerfile` does an `image`. `kitman validate` prints what they resolve to and where each comes from. As with the rest of the file, a ChangeRequest that changes them needs a person's approval.
 

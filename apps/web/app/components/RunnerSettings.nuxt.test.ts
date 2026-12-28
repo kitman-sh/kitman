@@ -26,7 +26,8 @@ const settings: Settings = {
   failedWorkspaceRetentionHours: 0,
   memoryGib: 'auto',
   cpuCores: 'auto',
-  previousHarnesses: []
+  previousHarnesses: [],
+  environmentDiskGib: 'auto'
 }
 
 // SAFETY: a partial Runner fixture; the settings panel reads only these fields.
@@ -143,6 +144,7 @@ describe('Runner settings form', () => {
           ioConcurrency: 3,
           computeConcurrency: 1,
           memoryGib: 8,
+          environmentDiskGib: 300,
           cpuCores: 4,
           fullAccessAllowed: false,
           priority: 'normal',

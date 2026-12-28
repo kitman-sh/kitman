@@ -95,6 +95,19 @@ describe('Runner settings', () => {
     expect(Schema.decodeSync(RunnerSettings)(before)).toEqual(defaultRunnerSettings(true))
   })
 
+  it('take a disk budget for Environments of auto, its default, or a number from 20 GiB up', () => {
+    const valid = Schema.is(RunnerSettingsUpdate)
+    const { environmentDiskGib, ...before } = defaultRunnerSettings(true)
+
+    expect(environmentDiskGib).toBe('auto')
+    expect(Schema.decodeSync(RunnerSettings)(before)).toEqual(defaultRunnerSettings(true))
+
+    for (const taken of ['auto', 20, 62.5, 4096]) expect(valid({ environmentDiskGib: taken })).toBe(true)
+
+    for (const refused of [0, 19.9, -1, Number.POSITIVE_INFINITY, 'many', null])
+      expect(valid({ environmentDiskGib: refused })).toBe(false)
+  })
+
   it('keep every Harness at its current version by default, and take only Harnesses Kitman pins', () => {
     const valid = Schema.is(RunnerSettingsUpdate)
     const { previousHarnesses, ...before } = defaultRunnerSettings(true)

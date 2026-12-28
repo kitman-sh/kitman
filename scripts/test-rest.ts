@@ -17,8 +17,10 @@ export const restCommands: readonly string[] = [
   'bun run test:test-rest',
   'bun run test:kitman-deploy',
   'bun run test:platform-images',
+  'bun run test:images-workflow',
   'bun run test:repository-config-evaluator',
   'bun run test:benchmark-runner',
+  'bun run test:benchmark-environments',
   'bun run test:test-environments',
   'bun run test:measure-large-repository',
   'bun run test:project-type-hosts'

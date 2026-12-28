@@ -28,10 +28,10 @@ export class PmSubjectClosed extends Schema.TaggedError<PmSubjectClosed>()('PmSu
   }
 }
 
-/** Only the Vision's owner, the Mission's lead or a Workspace admin turns its PM on or off, in person. */
+/** Only the Vision's owner, the Mission's lead or a Workspace admin turns its PM on or off. */
 export class PmNotAllowed extends Schema.TaggedError<PmNotAllowed>()('PmNotAllowed', {}) {
   override get message() {
-    return "Only the Vision's owner, the Mission's lead or a Workspace admin turns its PM on or off, in person"
+    return "Only the Vision's owner, the Mission's lead or a Workspace admin turns its PM on or off"
   }
 }
 

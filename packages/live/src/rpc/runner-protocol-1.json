@@ -810,6 +810,13 @@
                 },
                 "suggested": {
                   "type": "boolean"
+                },
+                "partOf": {
+                  "type": "string",
+                  "description": "The name of the repository's check this one runs a part of, such as one of its tests. It gets the services that check gets, such as a Postgres, and none of its Secrets.",
+                  "minLength": 1,
+                  "maxLength": 120,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
                 }
               },
               "required": ["name", "command"],
@@ -839,6 +846,13 @@
                 },
                 "suggested": {
                   "type": "boolean"
+                },
+                "partOf": {
+                  "type": "string",
+                  "description": "The name of the repository's check this one runs a part of, such as one of its tests. It gets the services that check gets, such as a Postgres, and none of its Secrets.",
+                  "minLength": 1,
+                  "maxLength": 120,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
                 }
               },
               "required": ["name", "command"],

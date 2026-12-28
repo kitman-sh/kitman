@@ -36,7 +36,11 @@ export * from './check-environment'
 
 export * from './check-environments'
 
+export * from './environment-snapshots'
+
 export * from './environment/engine-pause'
+
+export * from './environment/environment-disk'
 
 export * from './step-containers'
 

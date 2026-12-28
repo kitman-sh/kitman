@@ -298,6 +298,15 @@ export class TaskKeyRegistry extends Context.Service<
   }
 >()('@kitman/tasks/TaskKeyRegistry') {}
 
+/** A person's decision their own agent carried out: through which agent and session, and what the person said. */
+export type DecisionThroughAgent = {
+  readonly personId: string
+  readonly agentId: string
+  readonly agentName: string
+  readonly sessionId?: string
+  readonly words: string
+}
+
 /** Where a Task's events go: its history. */
 /** A change to record in the Workspace audit log. */
 export type AuditEntry = {
@@ -305,6 +314,10 @@ export type AuditEntry = {
   readonly actor: Actor
   readonly action: string
   readonly entity: { readonly type: string; readonly id: string }
+  /** Set when a person decided it through their own agent, whom the entry then names in `actor`'s place. */
+  readonly through?: DecisionThroughAgent | undefined
+  /** What else the entry of a decision made through an agent says. */
+  readonly about?: Readonly<Record<string, string>>
 }
 
 /** `TaskStateChanged` as `state_changed`, `TeamCreated` as `created`. */
