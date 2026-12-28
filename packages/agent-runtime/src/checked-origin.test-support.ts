@@ -18,12 +18,18 @@ export const checkedOrigin = Effect.fnUntraced(function* (
       said => said.trim()
     )
 
-  const commit = (branch: string, holding: Readonly<Record<string, string>>) =>
+  /** Writes files in the branch checked out in the origin. */
+  const write = (holding: Readonly<Record<string, string>>) =>
     Effect.gen(function* () {
       for (const [name, content] of Object.entries(holding)) {
         yield* fs.makeDirectory(`${seed}/${name}`.replace(/\/[^/]*$/u, ''), { recursive: true })
         yield* fs.writeFileString(`${seed}/${name}`, content)
       }
+    })
+
+  const commit = (branch: string, holding: Readonly<Record<string, string>>) =>
+    Effect.gen(function* () {
+      yield* write(holding)
 
       yield* git('add', '--all')
       yield* git('commit', '--quiet', '--allow-empty', '-m', branch)
@@ -45,7 +51,7 @@ export const checkedOrigin = Effect.fnUntraced(function* (
 
   const branches = Effect.map(git('for-each-ref', '--format=%(refname:short)', 'refs/heads'), said => said.split('\n'))
 
-  return { url: seed, main, other, feature, git, changed, branches }
+  return { url: seed, main, other, feature, git, write, changed, branches }
 })
 
 /** A `kitman.config.ts` that declares `commands`, and `network`. */

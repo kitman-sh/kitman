@@ -108,12 +108,15 @@ function parseActorContext<CandidateType>(candidate: CandidateType): ActorContex
     const toolName = nonEmptyStringProperty(candidate, 'toolName')
 
     if (delegatedByUserId === undefined || toolName === undefined) return null
+    const sessionId = nonEmptyStringProperty(candidate, 'sessionId')
 
     return {
       actorType,
       actorId,
       delegatedByUserId,
       toolName,
+      ...(sessionId === undefined ? undefined : { sessionId }),
+      ...('inStep' in candidate && candidate.inStep === true ? { inStep: true as const } : undefined),
       ...optionalActorProperties(candidate)
     }
   }

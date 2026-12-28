@@ -118,12 +118,13 @@ import {
   type TaskNotFound
 } from '@kitman/tasks/domain'
 import { MissionReleases, ProgramRunStore, RunOperations, type PmSubject } from '@kitman/application'
-import { createId, MissionDelivery, TaskThreadEntry, TaskThreadReactionSet } from '@kitman/core'
+import { createId, MissionDelivery, PersonsDecision, TaskThreadEntry, TaskThreadReactionSet } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { standardSchemaV1 } from '@kitman/core/schema'
 import { Elysia } from 'elysia'
 import { taskActor, taskViewer, type ActorContext } from '../auth/actor-context'
+import { personDeciding } from '../auth/person-deciding'
 import { ForbiddenError } from '../http-error'
 import type { RunEffect } from '../plugins/effect'
 import { TaskThreadService } from '../services/task-thread.service'
@@ -287,13 +288,28 @@ const personOf = (actor: ActorContext, refusal = 'My tasks belong to a person') 
   return person === undefined ? Effect.fail(new ForbiddenError(refusal)) : Effect.succeed(person)
 }
 
-/** Turning a PM on or off is a person's own act, never an agent's for them. */
-const pmPersonOf = (actor: ActorContext) =>
-  actor.actorType === 'human'
-    ? Effect.succeed(actor.userId)
-    : Effect.fail(new ForbiddenError('Only a person turns a PM on or off'))
+/** A person signed in as themselves sends no body. */
+const DecisionBody = Schema.UndefinedOr(PersonsDecision)
+
+type DecisionBody = typeof DecisionBody.Type
+
+const pmPersonOf = (actor: ActorContext, decision: DecisionBody) =>
+  personDeciding(actor, decision?.personsWords, new ForbiddenError('Only a person turns a PM on or off'))
+
+const measureChangerOf = (actor: ActorContext, decision: DecisionBody) =>
+  personDeciding(
+    actor,
+    decision?.personsWords,
+    new ForbiddenError("Only a person changes a Vision's measures: its owner or a Workspace admin")
+  ).pipe(
+    Effect.map(({ personId, through }) => ({
+      actor: { type: 'human' as const, id: personId },
+      through
+    }))
+  )
 
 const PmStartBody = Schema.Struct({
+  ...PersonsDecision.fields,
   idempotencyKey: Schema.optionalKey(
     Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)).annotate({
       description: 'A retry with the same key from the same person returns the PM Run the first turn on started.'
@@ -301,35 +317,43 @@ const PmStartBody = Schema.Struct({
   )
 })
 
+const MeasureAddBody = Schema.Struct({ ...MeasureAdd.fields, ...PersonsDecision.fields })
+
+const MeasureUpdateBody = Schema.Struct({ ...MeasureUpdate.fields, ...PersonsDecision.fields })
+
 const PmRunView = Schema.Struct({ runId: Schema.String, status: Schema.String })
 
-const startPm = (actor: ActorContext, workspaceId: string, subject: PmSubject, idempotencyKey: string | undefined) =>
+const startPm = (actor: ActorContext, workspaceId: string, subject: PmSubject, start: typeof PmStartBody.Type) =>
   Effect.gen(function* () {
-    const personId = yield* pmPersonOf(actor)
+    const { personId, through } = yield* pmPersonOf(actor, start)
 
     return yield* (yield* ProgramRunStore).startPm({
       workspaceId,
       subject,
       personId,
-      idempotencyKey: idempotencyKey ?? createId()
+      through,
+      idempotencyKey: start.idempotencyKey ?? createId()
     })
   })
 
 const ProposalsRequested = Schema.Struct({ eventId: Schema.String })
 
-/** Asking a Vision's PM to shape is a person's own act. */
-const requestProposals = (actor: ActorContext, workspaceId: string, visionId: string) =>
+const requestProposals = (actor: ActorContext, workspaceId: string, visionId: string, decision: DecisionBody) =>
   Effect.gen(function* () {
-    if (actor.actorType !== 'human') return yield* new ForbiddenError("Only a person asks a Vision's PM to shape")
+    const { personId, through } = yield* personDeciding(
+      actor,
+      decision?.personsWords,
+      new ForbiddenError("Only a person asks a Vision's PM to shape")
+    )
 
-    return yield* (yield* ProgramRunStore).requestProposals({ workspaceId, visionId, personId: actor.userId })
+    return yield* (yield* ProgramRunStore).requestProposals({ workspaceId, visionId, personId, through })
   })
 
-const stopPm = (actor: ActorContext, workspaceId: string, subject: PmSubject) =>
+const stopPm = (actor: ActorContext, workspaceId: string, subject: PmSubject, decision: DecisionBody) =>
   Effect.gen(function* () {
-    const personId = yield* pmPersonOf(actor)
+    const { personId, through } = yield* pmPersonOf(actor, decision)
 
-    return yield* (yield* ProgramRunStore).stopPm({ workspaceId, subject, personId })
+    return yield* (yield* ProgramRunStore).stopPm({ workspaceId, subject, personId, through })
   })
 
 const PmTokens = Schema.Struct({ input: Schema.String, output: Schema.String, cached: Schema.String })
@@ -1364,48 +1388,63 @@ export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
     '/workspaces/:workspaceId/visions/:visionId/measures',
     ({ params, body, ...context }) =>
       asMember(context, params.workspaceId, actor =>
-        Effect.flatMap(VisionMeasures, measures => measures.add({ ...body, ...params, actor: taskActor(actor) }))
+        Effect.gen(function* () {
+          const { personsWords: _words, ...measure } = body
+          const changer = yield* measureChangerOf(actor, body)
+
+          return yield* (yield* VisionMeasures).add({ ...measure, ...params, ...changer })
+        })
       ),
     {
       params: VisionParams,
-      body: standard(MeasureAdd),
+      body: standard(MeasureAddBody),
       response: { 200: standard(MeasureView) },
-      detail: { description: 'Add a measure to the Vision. Its owner or a Workspace admin only, in person.' }
+      detail: {
+        description:
+          'Add a measure to the Vision. Its owner or a Workspace admin only, in person or through their own agent with `personsWords`.'
+      }
     }
   )
   .patch(
     '/workspaces/:workspaceId/visions/:visionId/measures/:measureId',
     ({ params, body, ...context }) =>
       asMember(context, params.workspaceId, actor =>
-        Effect.flatMap(VisionMeasures, measures => measures.update({ ...body, ...params, actor: taskActor(actor) }))
+        Effect.gen(function* () {
+          const { personsWords: _words, ...change } = body
+          const changer = yield* measureChangerOf(actor, body)
+
+          return yield* (yield* VisionMeasures).update({ ...change, ...params, ...changer })
+        })
       ),
     {
       params: MeasureParams,
-      body: standard(MeasureUpdate),
+      body: standard(MeasureUpdateBody),
       response: { 200: standard(MeasureView) },
       detail: {
         description:
-          "Change a measure; a null baseline removes it. The Vision's owner or a Workspace admin only, in person."
+          "Change a measure; a null baseline removes it. The Vision's owner or a Workspace admin only, in person or through their own agent with `personsWords`."
       }
     }
   )
   .delete(
     '/workspaces/:workspaceId/visions/:visionId/measures/:measureId',
-    ({ params, ...context }) =>
+    ({ params, body, ...context }) =>
       asMember(context, params.workspaceId, actor =>
         Effect.gen(function* () {
           const measures = yield* VisionMeasures
 
-          yield* measures.remove({ ...params, actor: taskActor(actor) })
+          yield* measures.remove({ ...params, ...(yield* measureChangerOf(actor, body)) })
 
           return yield* measures.list(params)
         })
       ),
     {
       params: MeasureParams,
+      body: standard(DecisionBody),
       response: { 200: standard(MeasureList) },
       detail: {
-        description: "Remove a measure and its values. The Vision's owner or a Workspace admin only, in person."
+        description:
+          "Remove a measure and its values. The Vision's owner or a Workspace admin only, in person or through their own agent with `personsWords`."
       }
     }
   )
@@ -1461,7 +1500,7 @@ export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
     '/workspaces/:workspaceId/visions/:visionId/pm',
     ({ params, body, ...context }) =>
       asMember(context, params.workspaceId, actor =>
-        startPm(actor, params.workspaceId, { kind: 'vision', id: params.visionId }, body.idempotencyKey)
+        startPm(actor, params.workspaceId, { kind: 'vision', id: params.visionId }, body)
       ),
     {
       params: VisionParams,
@@ -1469,35 +1508,39 @@ export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
       response: { 200: standard(PmRunView) },
       detail: {
         description:
-          "Turn on the Vision's PM: one PM Run, owned by you, that drives each of its active Missions as a Child Run. For its owner or a Workspace admin, in person. Refused with PmAlreadyOn naming the PM Run it has, and with PmSubjectClosed for a completed or canceled Vision."
+          "Turn on the Vision's PM: one PM Run, owned by you, that drives each of its active Missions as a Child Run. For its owner or a Workspace admin, in person or through their own agent with `personsWords`. Refused with PmAlreadyOn naming the PM Run it has, and with PmSubjectClosed for a completed or canceled Vision."
       }
     }
   )
   .delete(
     '/workspaces/:workspaceId/visions/:visionId/pm',
-    ({ params, ...context }) =>
+    ({ params, body, ...context }) =>
       asMember(context, params.workspaceId, actor =>
-        stopPm(actor, params.workspaceId, { kind: 'vision', id: params.visionId })
+        stopPm(actor, params.workspaceId, { kind: 'vision', id: params.visionId }, body)
       ),
     {
       params: VisionParams,
+      body: standard(DecisionBody),
       response: { 200: standard(PmRunView) },
       detail: {
         description:
-          "Turn off the Vision's PM: cancels its PM Run and the Child Runs driving its Missions, as abandoned. For its owner or a Workspace admin, in person."
+          "Turn off the Vision's PM: cancels its PM Run and the Child Runs driving its Missions, as abandoned. For its owner or a Workspace admin, in person or through their own agent with `personsWords`."
       }
     }
   )
   .post(
     '/workspaces/:workspaceId/visions/:visionId/pm/shape',
-    ({ params, ...context }) =>
-      asMember(context, params.workspaceId, actor => requestProposals(actor, params.workspaceId, params.visionId)),
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        requestProposals(actor, params.workspaceId, params.visionId, body)
+      ),
     {
       params: VisionParams,
+      body: standard(DecisionBody),
       response: { 200: standard(ProposalsRequested) },
       detail: {
         description:
-          "Ask the Vision's PM to shape: it proposes, ranked, the Missions it judges serve the Vision's measures. Records a vision.shape_requested Event its PM reads, now or once it resumes. For its owner or a Workspace admin, in person; refused with PmNotAllowed for anyone else."
+          "Ask the Vision's PM to shape: it proposes, ranked, the Missions it judges serve the Vision's measures. Records a vision.shape_requested Event its PM reads, now or once it resumes. For its owner or a Workspace admin, in person or through their own agent with `personsWords`; refused with PmNotAllowed for anyone else."
       }
     }
   )
@@ -1505,7 +1548,7 @@ export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
     '/workspaces/:workspaceId/missions/:missionId/pm',
     ({ params, body, ...context }) =>
       asMember(context, params.workspaceId, actor =>
-        startPm(actor, params.workspaceId, { kind: 'mission', id: params.projectId }, body.idempotencyKey)
+        startPm(actor, params.workspaceId, { kind: 'mission', id: params.projectId }, body)
       ),
     {
       params: ProjectParams,
@@ -1513,22 +1556,23 @@ export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
       response: { 200: standard(PmRunView) },
       detail: {
         description:
-          'Turn on the PM of a Mission that serves no Vision: one PM Run, owned by you, that drives it as a Child Run. For its lead or a Workspace admin, in person. Refused with PmMissionInVision naming the Vision it serves, PmAlreadyOn naming the PM Run it has, and PmSubjectClosed for a completed or canceled Mission.'
+          'Turn on the PM of a Mission that serves no Vision: one PM Run, owned by you, that drives it as a Child Run. For its lead or a Workspace admin, in person or through their own agent with `personsWords`. Refused with PmMissionInVision naming the Vision it serves, PmAlreadyOn naming the PM Run it has, and PmSubjectClosed for a completed or canceled Mission.'
       }
     }
   )
   .delete(
     '/workspaces/:workspaceId/missions/:missionId/pm',
-    ({ params, ...context }) =>
+    ({ params, body, ...context }) =>
       asMember(context, params.workspaceId, actor =>
-        stopPm(actor, params.workspaceId, { kind: 'mission', id: params.projectId })
+        stopPm(actor, params.workspaceId, { kind: 'mission', id: params.projectId }, body)
       ),
     {
       params: ProjectParams,
+      body: standard(DecisionBody),
       response: { 200: standard(PmRunView) },
       detail: {
         description:
-          "Turn off the Mission's own PM: cancels its PM Run and its Child Run, as abandoned. For its lead or a Workspace admin, in person."
+          "Turn off the Mission's own PM: cancels its PM Run and its Child Run, as abandoned. For its lead or a Workspace admin, in person or through their own agent with `personsWords`."
       }
     }
   )

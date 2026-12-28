@@ -73,7 +73,7 @@ case "$1 $2 $3" in
       [ "$1" != --metadata-file ] || printf '{"containerimage.digest":"sha256:%s"}' "$INDEX" >"$2"
       shift
     done ;;
-  'save '*) printf archive >"$3" ;;
+  'save '*) printf archive ;;
 esac
 `
 
@@ -242,11 +242,11 @@ test('a release without the Environment image has no manifest', () => {
   expect(output).toContain('missing_architecture:environment image')
 })
 
-test('scripts/platform-images.sh archive writes the archive an Engine boots and leaves no image behind', () => {
+test('scripts/platform-images.sh archive writes the archive an Engine boots, compressed, and leaves no image behind', () => {
   const { out, exitCode, calls, error } = platformImages('archived', {}, 'archive', 'OUT/images/environment.tar')
 
   expect(exitCode, error).toBe(0)
-  expect(read(`${out}/images/environment.tar`)).toBe('archive')
+  expect(Bun.spawnSync(['gzip', '-dc', `${out}/images/environment.tar`]).stdout.toString()).toBe('archive')
 
   const [, built] = /--tag (\S+)/u.exec(calls) ?? []
 

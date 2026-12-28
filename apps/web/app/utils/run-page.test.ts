@@ -178,6 +178,14 @@ describe('runHeaderFacts', () => {
     })
   })
 
+  test("names the person's own agent a PM was turned on through", () => {
+    const shown = shownAs('running', {
+      header: { loopTitle: 'PM', startedBy: { kind: 'person', name: 'Ada', through: 'Claude Code' } }
+    })
+
+    expect(runHeaderFacts(shown, undefined, now)).toMatchObject({ startedBy: 'Started by Ada, through Claude Code' })
+  })
+
   test('says a Release a person started runs under its Team’s manual trigger', () => {
     const shown = shownAs('succeeded', {
       run: { ...run, taskId: undefined, status: 'completed', completedAt: at(36) },

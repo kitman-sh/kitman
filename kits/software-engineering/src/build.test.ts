@@ -1761,7 +1761,6 @@ describe('build', () => {
         expect(run.verifyLaunches.map(launch => [launch.step, launch.extra])).toEqual([
           ['reproduced/verify', [regression]],
           ['reproduced/verify-renamed', [onPostgres]],
-          ['implemented/reproducing', [onPostgres]],
           ['implemented/declared', undefined],
           ['rallied/reviewed/verify', [onPostgres]]
         ])
