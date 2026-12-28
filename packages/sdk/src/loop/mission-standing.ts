@@ -1,5 +1,6 @@
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
+import { cutText, fitByCutting } from './fit'
 import { defineStep } from './host-step'
 
 export const MissionHealth = Schema.Literals(['on_track', 'at_risk', 'off_track'])
@@ -81,12 +82,35 @@ export const MissionWork = Schema.Struct({
 
 export type MissionWork = typeof MissionWork.Type
 
+const withTexts =
+  ({ title, note }: { readonly title: number; readonly note: number }) =>
+  (work: MissionWork): MissionWork => ({
+    ...work,
+    tasks: work.tasks.map(task => ({
+      ...task,
+      title: cutText(task.title, title),
+      ...(task.parked?.note === undefined
+        ? undefined
+        : { parked: note === 0 ? {} : { note: cutText(task.parked.note, note) } })
+    }))
+  })
+
 export const MissionWorkStep = defineStep({
   id: 'missionWork',
   kind: 'mission_work',
   capability: 'read_mission',
   request: Schema.Struct(OfMission),
   result: MissionWork,
+  // Every Task stays, as the done report names or counts them all.
+  fit: work =>
+    fitByCutting(
+      work,
+      [
+        { title: 200, note: 300 },
+        { title: 80, note: 80 },
+        { title: 40, note: 0 }
+      ].map(withTexts)
+    ),
   double: () => Effect.succeed({ tasks: [], milestones: [] })
 })
 

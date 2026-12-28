@@ -58,7 +58,7 @@ import {
   releaseQuestionStep
 } from './pm-release-failure'
 import { settledWords, standingOf, taskClosed } from './pm-standing'
-import { type ReportCause, reportHealth, startReporting } from './pm-update'
+import { type ReportCause, reportHealth, standingToReport, startReporting } from './pm-update'
 import conductor from './conductor'
 import {
   conductorLoop,
@@ -1767,7 +1767,9 @@ export default defineLoop({
 
       const followHealth = (key: string, cause: ReportCause) =>
         Effect.gen(function* () {
-          const standing = yield* missionStanding(`standing:${key}`, missionId)
+          const standing = yield* standingToReport(key, missionId, cause, reporting)
+
+          if (standing === undefined) return
 
           yield* reportHealth(key, missionId, standing, cause, reporting)
 

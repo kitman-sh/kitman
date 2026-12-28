@@ -5,6 +5,7 @@ import {
   type MissionHealth,
   type MissionStanding,
   type MissionWorkTask,
+  type ProjectActivityResult,
   type RecordedEvent,
   StepFailed,
   testLoop
@@ -194,6 +195,123 @@ describe('a Mission Update on a change of health', () => {
       'update_drafted'
     ])
     expect(host.drafts.get('103:mission.lead_changed')?.note).toBe(prose.note)
+  })
+})
+
+describe('what the writer of a Mission Update gets', () => {
+  it('is the activity since the last Update, the newest first, with a note of what was left out', async () => {
+    const busy = {
+      mission: { id: missionId, name: 'Launch' },
+      health: 'on_track',
+      since: '2026-12-01T10:00:00.000Z',
+      runs: [],
+      taskChanges: Array.from({ length: 2000 }, (_, change) => ({
+        taskKey: `KIT-${change}`,
+        title: 'Rate-limit the API',
+        change: 'Moved to Done',
+        at: '2026-12-09T10:00:00.000Z'
+      })),
+      omitted: { runs: 1, taskChanges: 40, entries: 0 }
+    } satisfies ProjectActivityResult
+
+    const host = missionHost({ reported: onTrack, parked })
+
+    const ran = await run(host, {
+      recordedEvents: [leadChanged(101), completed],
+      activities: { ...host.activities, projectActivity: { run: () => Effect.succeed(busy) } },
+      outputs: { [writeAt('101:mission.lead_changed')]: prose }
+    })
+
+    const prompt = ran.agentLaunches.find(launch => launch.agent === 'writer')?.prompt ?? ''
+    const shown = [...prompt.matchAll(/"KIT-(\d+)"/gu)].map(([, change]) => Number(change))
+
+    expect(prompt).toContain('since its last Update on Dec 1')
+    expect(prompt).toContain('the newest first')
+    expect(shown.length).toBeGreaterThan(50)
+    expect(shown).toEqual(shown.map((_, index) => index))
+    expect(prompt).toContain(
+      `Left out, all older: 1 Run, ${2040 - shown.length} Task changes and 0 Transcript entries of the Runs above.`
+    )
+    expect(host.drafts.get('101:mission.lead_changed')?.writtenFrom.taskChanges).toBe(shown.length)
+  })
+})
+
+describe('a Mission Update whose Mission cannot be read', () => {
+  /** Fails the first read, as Kitman refusing it does. */
+  const failingOnce = <A>(then: () => Effect.Effect<A>) => {
+    let failed = false
+
+    return {
+      run: (_request: { readonly missionId: string }, step: string) =>
+        Effect.suspend((): Effect.Effect<A, StepFailed> => {
+          if (failed) return then()
+          failed = true
+
+          return Effect.fail(new StepFailed({ step, reason: 'Project not found' }))
+        })
+    }
+  }
+
+  it('is journaled as not drafted when its activity cannot be read, and tried again at the next Event', async () => {
+    const host = missionHost({ reported: onTrack, parked })
+
+    const projectActivity = failingOnce(() =>
+      Effect.succeed({ mission: { id: missionId, name: 'Launch' }, runs: [], taskChanges: [] })
+    )
+
+    const ran = await run(host, {
+      recordedEvents: [leadChanged(101), leadChanged(102), completed],
+      activities: { ...host.activities, projectActivity },
+      outputs: { [writeAt('102:mission.lead_changed')]: prose }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(updates(ran.journal.activities).slice(0, 2)).toEqual([
+      [
+        'update_not_drafted',
+        'Not drafted: its activity could not be read: Project not found: Health moved from on track to at risk: the PM parked KIT-1.'
+      ],
+      ['update_drafted', 'Health moved from on track to at risk: the PM parked KIT-1.']
+    ])
+    expect(host.drafts.get('102:mission.lead_changed')?.note).toBe(prose.note)
+  })
+
+  it('is journaled as not drafted when its Tasks cannot be read', async () => {
+    const host = missionHost({ reported: onTrack })
+
+    const ran = await run(host, {
+      recordedEvents: [milestoneClosed, completed],
+      activities: { ...host.activities, missionWork: failingOnce(host.activities.missionWork.run) }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(updates(ran.journal.activities)).toEqual([
+      ['update_not_drafted', 'Not drafted: its Tasks could not be read: Project not found'],
+      ['update_drafted', 'Its Mission completed.']
+    ])
+  })
+
+  it('is journaled as not drafted when its standing cannot be read', async () => {
+    const host = missionHost({ reported: onTrack, parked })
+    const { run: read } = host.activities.missionStanding
+
+    const missionStanding = {
+      run: (_request: { readonly missionId: string }, step: string) =>
+        Effect.suspend((): Effect.Effect<MissionStanding, StepFailed> =>
+          step.includes(':101:') ? Effect.fail(new StepFailed({ step, reason: 'Project not found' })) : read()
+        )
+    }
+
+    const ran = await run(host, {
+      recordedEvents: [leadChanged(101), leadChanged(102), completed],
+      activities: { ...host.activities, missionStanding }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(updates(ran.journal.activities).slice(0, 2)).toEqual([
+      ['update_not_drafted', 'Not drafted: its standing could not be read: Project not found'],
+      ['update_drafted', 'Health moved from on track to at risk: the PM parked KIT-1.']
+    ])
   })
 })
 

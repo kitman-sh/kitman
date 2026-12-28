@@ -10,7 +10,8 @@ import {
   missionWork,
   projectActivity,
   type RecordedEvent,
-  step
+  step,
+  type StepFailed
 } from '@kitman-sh/sdk/loop'
 import * as Arr from 'effect/Array'
 import * as Effect from 'effect/Effect'
@@ -39,8 +40,12 @@ export type Reporting = {
   until?: string | undefined
   /** This Run's last draft: a person who discards it removes its record, but it was reported. */
   drafted?: { readonly updateId: string; readonly health: MissionHealth }
-  /** A health change Kitman refused to draft, tried again at each Event without writing it again. */
-  refused?: { readonly health: MissionHealth; readonly update: typeof Written.Type; readonly reason: string }
+  /** A health change not drafted, tried again at each Event, without writing it again when it was written. */
+  refused?: {
+    readonly health: MissionHealth
+    readonly update?: typeof Written.Type | undefined
+    readonly reason: string
+  }
 }
 
 const lastReported = ({ reported }: MissionStanding, { drafted }: Reporting) =>
@@ -195,9 +200,13 @@ const Written = Schema.Struct({ note: Schema.String, writtenFrom: DraftUpdateReq
 
 const Drafted = Schema.TaggedStruct('Drafted', { draftId: Schema.String })
 
-const Refused = Schema.TaggedStruct('Refused', { reason: Schema.String, update: Written })
+const Refused = Schema.TaggedStruct('Refused', {
+  reason: Schema.String,
+  /** The Update Kitman refused; left out when its activity could not be read to write one. */
+  update: Schema.optional(Written)
+})
 
-/** The writer's Update, or one in Kitman's own words when it cannot be written. */
+/** The writer's Update, or one in Kitman's own words when the writer gives none. */
 const writtenUpdate = (missionId: string, { health, reason }: ComputedHealth, occasion: string | undefined) => {
   const own = [...(occasion === undefined ? [] : [occasion]), `It is ${healthWords[health]}: ${reason}.`].join(' ')
 
@@ -213,8 +222,7 @@ const writtenUpdate = (missionId: string, { health, reason }: ComputedHealth, oc
           OutputInvalid: () => Effect.succeed({ note: own, writtenFrom })
         })
       )
-    }),
-    Effect.catchTag('StepFailed', () => Effect.succeed({ note: own, writtenFrom: { runs: 0, taskChanges: 0 } }))
+    })
   )
 }
 
@@ -251,13 +259,43 @@ export const reported = step('reported', {
         Effect.map(({ draftId }) => Drafted.make({ draftId })),
         Effect.catchTag('StepFailed', failed => Effect.succeed(Refused.make({ reason: failed.reason, update })))
       )
-    })
+    }).pipe(
+      Effect.catchTag('StepFailed', failed =>
+        Effect.succeed(Refused.make({ reason: `its activity could not be read: ${failed.reason}` }))
+      )
+    )
 })
+
+const notDrafted = (key: string, missionId: string, at: string, reason: string) =>
+  action(`update_not_drafted:${key}`, {
+    v: 1,
+    at,
+    kind: 'update_not_drafted',
+    subject: { type: 'mission', id: missionId },
+    reason: clipped(`Not drafted: ${reason}`)
+  })
+
+const causeAt = (cause: ReportCause) => (cause._tag === 'Event' ? cause.event.occurredAt : cause.due)
+
+/** Reads the Mission's standing for `reportHealth`; undefined, with `update_not_drafted` journaled, when it cannot be read. */
+export const standingToReport = (key: string, missionId: string, cause: ReportCause, reporting: Reporting) =>
+  missionStanding(`standing:${key}`, missionId).pipe(
+    Effect.catchTag('StepFailed', (failed: StepFailed) =>
+      Effect.gen(function* () {
+        // A time already past would have the next read of Events return at once, again and again.
+        reporting.until = undefined
+
+        yield* notDrafted(key, missionId, causeAt(cause), `its standing could not be read: ${failed.reason}`)
+
+        return undefined
+      })
+    )
+  )
 
 /**
  * Computes the Mission's health from the standing just read and drafts an Update with it when it differs from the last
  * the PM reported, when a Milestone closed, and when the Mission completed, journaling `update_drafted`, or
- * `update_not_drafted` with Kitman's refusal when it differs from the last one. The draft is keyed by its cause, so a PM
+ * `update_not_drafted` with why not, when that differs from the last time. The draft is keyed by its cause, so a PM
  * Run that handles the same Event again finds the draft it made; a health that changed since is then due at once. It
  * leaves in `reporting` when time alone changes the health next.
  */
@@ -272,9 +310,10 @@ export const reportHealth = (
     const computed = healthOf(standing)
     const { health, reason } = computed
     const last = lastReported(standing, reporting)
-    const occasion = yield* occasionOf(key, missionId, cause, standing.handledUntil)
 
     reporting.until = nextHealthChange(standing)
+
+    const occasion = yield* occasionOf(key, missionId, cause, standing.handledUntil)
 
     if (reporting.refused?.health !== health) delete reporting.refused
 
@@ -309,22 +348,18 @@ export const reportHealth = (
 
       if (draft.reason === refusedBefore?.reason) return
 
-      return yield* action(`update_not_drafted:${key}`, {
-        v: 1,
-        at,
-        kind: 'update_not_drafted',
-        subject: { type: 'mission', id: missionId },
-        reason: clipped(`Not drafted: ${draft.reason}: ${why}`)
-      })
+      return yield* notDrafted(key, missionId, at, `${draft.reason}: ${why}`)
     }
 
     delete reporting.refused
 
     if (health !== last) {
-      const now = yield* missionStanding(`standing:${key}:drafted`, missionId)
+      const now = yield* missionStanding(`standing:${key}:drafted`, missionId).pipe(
+        Effect.catchTag('StepFailed', () => Effect.undefined)
+      )
 
       // An earlier PM Run's draft for this Event stands; the change of health since is due at once, under its own key.
-      if (now.reported?.updateId !== draft.draftId) {
+      if (now !== undefined && now.reported?.updateId !== draft.draftId) {
         reporting.until = now.at
 
         return
@@ -340,4 +375,8 @@ export const reportHealth = (
       subject: { type: 'update', id: draft.draftId },
       reason: why
     })
-  })
+  }).pipe(
+    Effect.catchTag('StepFailed', failed =>
+      notDrafted(key, missionId, causeAt(cause), `its Tasks could not be read: ${failed.reason}`)
+    )
+  )

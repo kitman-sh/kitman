@@ -14,6 +14,8 @@ import { LoopOutcome } from './define'
 import { PlanTicket } from './plan'
 import type * as Duration from 'effect/Duration'
 import { deployTargetOrder } from './deploy-target-order'
+import { cutText, fitByCutting } from './fit'
+import { fitActivity } from './fit-activity'
 import { defineStep } from './host-step'
 import { stepName, waitFor } from './steps'
 import { testPages } from './test-pages'
@@ -858,7 +860,8 @@ export const ProjectActivityRequest = Schema.Struct({ missionId: Schema.String }
 
 /**
  * A Mission's Runs and Task changes since its latest Update, as the person the Run acts for may read them: a Run's
- * Transcript entries only where that person may read its repositories.
+ * Transcript entries only where that person may read its repositories. Runs, their entries and Task changes are newest
+ * first, and only as many of the newest as a Mission Update is written from.
  */
 export const ProjectActivityResult = Schema.Struct({
   mission: Schema.Struct({ id: Schema.String, name: Schema.String }),
@@ -881,7 +884,9 @@ export const ProjectActivityResult = Schema.Struct({
   ),
   taskChanges: Schema.Array(
     Schema.Struct({ taskKey: Schema.String, title: Schema.String, change: Schema.String, at: Schema.String })
-  )
+  ),
+  /** How much older activity it leaves out, `entries` being those of the Runs it has; left out when it has it all. */
+  omitted: Schema.optionalKey(Schema.Struct({ runs: Schema.Int, taskChanges: Schema.Int, entries: Schema.Int }))
 })
 
 export type ProjectActivityResult = typeof ProjectActivityResult.Type
@@ -1399,6 +1404,7 @@ export const ProjectActivityStep = defineStep({
   capability: 'read_mission',
   request: ProjectActivityRequest,
   result: ProjectActivityResult,
+  fit: fitActivity,
   double: request =>
     Effect.succeed({ mission: { id: request.missionId, name: request.missionId }, runs: [], taskChanges: [] })
 })
@@ -2110,12 +2116,24 @@ export const MissionCatchUp = Schema.Struct({
 
 export type MissionCatchUp = typeof MissionCatchUp.Type
 
+const withSummaries = (longest: number) => (caughtUp: MissionCatchUp) => ({
+  ...caughtUp,
+  failedRuns: caughtUp.failedRuns.map(({ failureSummary, ...failed }) => ({
+    ...failed,
+    ...(failureSummary === undefined || longest === 0
+      ? undefined
+      : { failureSummary: cutText(failureSummary, longest) })
+  }))
+})
+
 export const MissionCatchUpStep = defineStep({
   id: 'missionCatchUp',
   kind: 'mission_catch_up',
   capability: undefined,
   request: MissionCatchUpRequest,
   result: MissionCatchUp,
+  // Every failed Run and Question stays, as the PM leaves none unhandled.
+  fit: caughtUp => fitByCutting(caughtUp, [1000, 240, 80, 0].map(withSummaries)),
   double: () => Effect.succeed({ failedRuns: [], openQuestions: [] })
 })
 

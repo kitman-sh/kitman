@@ -1,7 +1,13 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import type { ProgramWorkUnit } from '@kitman/core'
 import { journalEntryBytes, journalSuccess } from '@kitman/core/run-journal'
-import type { AnyHostStep, MissionStanding, ProjectActivityResult, RecordedEvent } from '@kitman-sh/sdk/loop'
+import type {
+  AnyHostStep,
+  LoopDefinition,
+  MissionStanding,
+  ProjectActivityResult,
+  RecordedEvent
+} from '@kitman-sh/sdk/loop'
 import {
   hostSteps,
   runProgram,
@@ -14,6 +20,7 @@ import * as Effect from 'effect/Effect'
 import * as FetchHttpClient from 'effect/http/FetchHttpClient'
 import * as Layer from 'effect/Layer'
 import * as Schema from 'effect/Schema'
+import missionUpdate from './mission-update'
 import pmMission from './pm-mission'
 
 const missionId = 'mission-1'
@@ -59,12 +66,16 @@ const busyActivity = {
   taskChanges: []
 } satisfies ProjectActivityResult
 
-/** Kitman's side of a pm-mission Run, in memory: the program runs on the engine a Runner runs it on. */
-const controlPlane = (events: readonly ReturnType<typeof leadChanged>[]) => {
+/** Kitman's side of a Mission's Run, in memory: the program runs on the engine a Runner runs it on. */
+const controlPlane = <Input, Output, Failure>(
+  program: LoopDefinition<Input, Output, Failure>,
+  events: readonly ReturnType<typeof leadChanged>[] = []
+) => {
   const activities: Record<string, Schema.Json> = {}
   const deferreds: Record<string, Schema.Json> = {}
   const readAfter: number[] = []
   const endings: string[] = []
+  const drafts: Schema.Json[] = []
   const shared = new Map<unknown, unknown>()
   let written = false
 
@@ -80,7 +91,14 @@ const controlPlane = (events: readonly ReturnType<typeof leadChanged>[]) => {
   const answers = new Map<string, (request: Schema.Json) => Schema.Json>([
     ['missionStanding', () => standing],
     ['projectActivity', () => busyActivity],
-    ['draftUpdate', () => ({ id: 'update-1' })],
+    [
+      'draftUpdate',
+      request => {
+        drafts.push(request)
+
+        return { id: 'update-1' }
+      }
+    ],
     ['nextEvents', readEvents]
   ])
 
@@ -151,7 +169,7 @@ const controlPlane = (events: readonly ReturnType<typeof leadChanged>[]) => {
     runId: 'run-pm',
     loopDigest: 'a'.repeat(64),
     input: { missionId },
-    granted: [...pmMission.capabilities],
+    granted: [...program.capabilities],
     lease: {
       leaseOwnerId: 'runner-1',
       runnerReplicaId: 'replica-1',
@@ -167,28 +185,38 @@ const controlPlane = (events: readonly ReturnType<typeof leadChanged>[]) => {
 
   /** Runs the program a lease at a time, until it waits for an Event or ends. */
   const drive = Effect.gen(function* () {
-    let state = yield* runProgram(pmMission, workUnit(), { journal, capabilities })
+    let state = yield* runProgram(program, workUnit(), { journal, capabilities })
 
     while (state === 'suspended' && written) {
       written = false
-      state = yield* runProgram(pmMission, workUnit(), { journal, capabilities })
+      state = yield* runProgram(program, workUnit(), { journal, capabilities })
     }
 
     return state
   }).pipe(Effect.provide(Layer.merge(BunServices.layer, FetchHttpClient.layer)))
 
-  return { drive, endings, readAfter }
+  return { drive, endings, readAfter, drafts }
 }
 
 describe('a Mission Update as a Runner journals it', () => {
   it('leaves the PM running when its Mission has over 3 MB of activity', async () => {
     expect(journalEntryBytes(journalSuccess(busyActivity))).toBeGreaterThan(3_000_000)
 
-    const plane = controlPlane([leadChanged(101), leadChanged(102)])
+    const plane = controlPlane(pmMission, [leadChanged(101), leadChanged(102)])
     const state = await Effect.runPromise(plane.drive)
 
     expect(plane.endings).toEqual([])
     expect(state).toBe('suspended')
     expect(plane.readAfter).toEqual([0, 101, 102])
+    expect(plane.drafts[0]).toMatchObject({ missionId, note: expect.stringContaining('KIT-1 waits on a licence.') })
+  })
+
+  it('completes the mission-update Loop when its Mission has over 3 MB of activity', async () => {
+    const plane = controlPlane(missionUpdate)
+    const state = await Effect.runPromise(plane.drive)
+
+    expect(plane.endings).toEqual(['completed'])
+    expect(state).not.toBe('suspended')
+    expect(plane.drafts).toMatchObject([{ missionId, note: expect.stringContaining('KIT-1 waits on a licence.') }])
   })
 })
