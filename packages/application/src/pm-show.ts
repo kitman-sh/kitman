@@ -3,6 +3,7 @@ import { decodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import {
   deploys,
+  events,
   missions,
   pmRuns,
   questions,
@@ -29,6 +30,8 @@ import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
+import { missionStatusChangedEvent } from './mission-events'
+import { pmEventKeys } from './mission-event-names'
 import { missionOfRun } from './mission-of-run'
 import type { Transaction } from './program-journal'
 import type { PmSubject } from './pm'
@@ -84,11 +87,16 @@ export type PmLapsedTurn = {
   readonly ageSeconds: number
 }
 
+/** An active Mission with no Child Run driving it while the PM is on, and since when. */
+export type PmUndrivenMission = { readonly missionId: string; readonly name: string; readonly since: string }
+
 export type PmShow = {
   readonly state: PmState
   readonly runId: string | null
   /** The PM Run and its Child Runs driving Missions the reader can see, while a PM is on. */
   readonly runs: readonly PmRunVersion[]
+  /** The active Missions the reader can see that no running Child Run drives, while a PM is on. */
+  readonly undrivenMissions: readonly PmUndrivenMission[]
   readonly actions: { readonly items: readonly PmAction[]; readonly nextCursor?: string }
   readonly lapsedTurns: readonly PmLapsedTurn[]
   readonly spend: PmSpend
@@ -195,6 +203,33 @@ const subjectOf = (tx: Transaction, workspaceId: string, subject: PmSubject) =>
           ? eq(pmRuns.missionId, subject.id)
           : or(eq(pmRuns.missionId, subject.id), eq(pmRuns.visionId, mission.visionId))
     }
+  })
+
+/** Since when each active Mission of `missionIds` has had no Child Run of the PM Run `pmRunId` driving it, longest first. */
+const undrivenMissionsIn = (tx: Transaction, pmRunId: string | null, missionIds: readonly string[]) =>
+  Effect.gen(function* () {
+    if (pmRunId === null || missionIds.length === 0) return []
+
+    const missionId = sql`${missions}.id`
+    const lastDriverEnded = sql`(SELECT max(driver.completed_at) FROM ${runs} AS driver WHERE driver.parent_run_id = ${pmRunId} AND driver.loop_id = ${pmMissionLoop} AND driver.input_json->>'missionId' = ${missionId})`
+    const lastActivated = sql`(SELECT max(activated.occurred_at) FROM ${events} AS activated WHERE activated.workspace_id = ${missions}.workspace_id AND activated.dedupe_scope = ${pmEventKeys(missionStatusChangedEvent, '', '').scope} || ${missionId} AND activated.payload_json->>'to' = 'active')`
+
+    const rows = yield* tx
+      .select({
+        missionId: missions.id,
+        name: missions.name,
+        since:
+          sql<string>`to_char(greatest(${lastDriverEnded}, ${lastActivated}, ${pmRuns.startedAt} AT TIME ZONE 'UTC'), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`.as(
+            'since'
+          )
+      })
+      .from(missions)
+      .innerJoin(pmRuns, eq(pmRuns.runId, pmRunId))
+      .leftJoin(runs, and(eq(runs.id, missions.pmChildRunId), inArray(runs.status, [...unsettledStatuses])))
+      .where(and(inArray(missions.id, [...missionIds]), eq(missions.status, 'active'), isNull(runs.id)))
+      .orderBy(sql`since`, missions.id)
+
+    return rows satisfies readonly PmUndrivenMission[]
   })
 
 const interruptionRun = alias(runs, 'interrupting_run')
@@ -494,6 +529,8 @@ export const showPmIn = (tx: Transaction, request: PmShowRequest) =>
         })
     )
 
+    const undrivenMissions = yield* undrivenMissionsIn(tx, found.pmRunId, missionIds)
+
     const lapsed =
       children.length === 0
         ? []
@@ -536,6 +573,7 @@ export const showPmIn = (tx: Transaction, request: PmShowRequest) =>
       state,
       runId: found.pmRunId,
       runs: versions,
+      undrivenMissions,
       actions: {
         items: actions,
         ...(last === undefined ? undefined : { nextCursor: encodeCursor(last) })
