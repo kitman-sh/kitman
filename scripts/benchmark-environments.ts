@@ -2,6 +2,7 @@
 // time. docs/research/environments/checks.md has the results for Kitman's own checks.
 import type { RepositoryCheck, RunnerSettings, VerificationWorkUnit, WorkUnitOutcome } from '@kitman/core'
 import { computePermits, makeReplicaSignals, superviseReplica } from '@kitman/agent-runtime/runner-replica'
+import { makeCheckEnvironments } from '@kitman/agent-runtime/check-environments'
 import { type CheckHistory, makeCheckHistory } from '@kitman/agent-runtime/check-stall'
 import { dockerCheckPostgres } from '@kitman/agent-runtime/check-postgres'
 import { Engine, EnvironmentImage } from '@kitman/agent-runtime/environment/engine'
@@ -29,9 +30,10 @@ import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
 import * as Schema from 'effect/Schema'
 import * as Struct from 'effect/Struct'
+import * as SecureRandom from 'effect/crypto/SecureRandom'
 import { ChildProcessSpawner } from 'effect/process'
 import { cpus, release, totalmem } from 'node:os'
-import { engineService, systemctl } from '../apps/cli/src/engine-service.test-support'
+import { egressService, engineService, systemctl } from '../apps/cli/src/engine-service.test-support'
 import {
   cgroupOf,
   cgroupRoot,
@@ -48,10 +50,10 @@ import {
 import {
   type BothSetups,
   bunMismatch,
-  combined,
   type ComparedCheck,
   ComparisonJson,
   comparisonJson,
+  compareEach,
   compareSetups,
   type CpuUse,
   environmentsFlags,
@@ -61,6 +63,7 @@ import {
   type Setup,
   type Watched
 } from './benchmark-environments-compare'
+import { checkLogs } from './benchmark-environments-logs'
 import { runCommand, runScript, ScriptError } from './script'
 
 /** Set on the run inside the systemd scope, so it measures instead of starting another scope. */
@@ -74,7 +77,10 @@ const Repository = Schema.Struct({
   commit: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/u)),
   /** Its default branch, which is made to end at `commit`. */
   branch: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][\w./-]*$/u)),
-  /** Builds the image of its VMs from the default one, which it gets as `ENVIRONMENT_IMAGE`; the default one without it. */
+  /**
+   * Builds the image of its VMs from the default one, which it gets as `ENVIRONMENT_IMAGE`, with its own directory as the
+   * context; the default one without it.
+   */
   dockerfile: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1)))
 })
 
@@ -129,15 +135,22 @@ const build = (tag: string, context: string, ...args: readonly string[]) =>
 /** Builds the image of `repository`'s VMs, and gives the archive of it that the Engine boots. */
 const environmentImage = (repository: Repository, files: EngineFiles, batch: string) =>
   Effect.gen(function* () {
-    const context = `${root}/docker/environment`
+    const path = yield* Path.Path
     const base = `kitman-environment:${batch}`
     const own = `kitman-environment-${repository.name}:${batch}`
     const archive = `${files.images}/${repository.name}.tar`
 
-    yield* build(base, context)
+    yield* build(base, `${root}/docker/environment`)
 
     if (repository.dockerfile !== undefined)
-      yield* build(own, context, '--file', repository.dockerfile, '--build-arg', `ENVIRONMENT_IMAGE=${base}`)
+      yield* build(
+        own,
+        path.dirname(repository.dockerfile),
+        '--file',
+        repository.dockerfile,
+        '--build-arg',
+        `ENVIRONMENT_IMAGE=${base}`
+      )
 
     yield* runCommand('docker', ['save', '--output', archive, repository.dockerfile === undefined ? base : own])
 
@@ -402,8 +415,17 @@ const measure = Effect.gen(function* () {
   ).compute
 
   const budget = verificationBudget({ computeConcurrency })
-  const { files, unit } = yield* engineService({ within: work })
-  const engineCgroup = (yield* systemctl('show', unit, '--property=ControlGroup', '--value')).trim()
+  const { files, unit, runnerId } = yield* engineService({ within: work })
+
+  const egress = yield* egressService(runnerId, {
+    program: [process.execPath, `${root}/apps/cli/src/index.ts`],
+    within: work
+  })
+
+  const serviceCgroups = yield* Effect.forEach([unit, egress.unit], service =>
+    Effect.map(systemctl('show', service, '--property=ControlGroup', '--value'), cgroup => cgroup.trim())
+  )
+
   const load = yield* loadNow
 
   yield* Console.log(
@@ -419,12 +441,14 @@ const measure = Effect.gen(function* () {
   const engine = Context.get(
     yield* Layer.build(
       measuredEngine({ runnerId: batch, file: path.join(work, 'sizes.json') }).pipe(
-        Layer.provide(engineLayer(files.socket)),
+        Layer.provide(engineLayer(files.socket, egress.control)),
         Layer.provide(Layer.succeed(SizeReports, { report: size => Effect.sync(() => void sizes.push(size)) }))
       )
     ),
     Engine
   )
+
+  const environments = makeCheckEnvironments({ engine, runnerId: batch, noteKey: SecureRandom.uuidV4Unsafe() })
 
   /** A finished size is reported within about a second. */
   const peakInVm = ({ id, checks }: VerificationWorkUnit) =>
@@ -454,7 +478,7 @@ const measure = Effect.gen(function* () {
 
   const watched = yield* machineWatch({
     batch,
-    own: [own, engineCgroup],
+    own: [own, ...serviceCgroups],
     checksCgroup: layers.checks,
     quietWithinMinutes: flags.quietWithinMinutes,
     checking: () => checking,
@@ -493,7 +517,18 @@ const measure = Effect.gen(function* () {
         }
       } as const
 
-      const vm: EnvironmentSandbox = { backend: 'vm', apiUrl, engine, files, image, runnerId: batch, otherwise: srt }
+      const vm: EnvironmentSandbox = {
+        backend: 'vm',
+        apiUrl,
+        engine,
+        files,
+        image,
+        runnerId: batch,
+        environments,
+        otherwise: srt
+      }
+
+      const logs = checkLogs()
 
       const executorIn = (sandbox: typeof srt | typeof vm): Executor => {
         const execute = verificationExecutor({
@@ -503,12 +538,14 @@ const measure = Effect.gen(function* () {
           resolveChecks: ({ checks }, atBase) => {
             profile = atBase
 
-            return Effect.succeed({ checks })
+            // Its log is kept beside these.
+            return Effect.succeed({ checks, checkFiles: 0 })
           },
           postgres: dockerCheckPostgres('benchmark-environments', batch),
           threadBudget: computeThreadBudget(computeConcurrency),
           budget,
           checkHistory,
+          runFiles: logs.runFiles,
           sandbox
         })
 
@@ -588,11 +625,12 @@ const measure = Effect.gen(function* () {
         executors,
         workOf,
         watched,
+        outputOf: logs.outputOf,
         said: Console.log
       })
     }).pipe(Effect.scoped)
 
-  const comparison = combined(yield* Effect.forEach(repositories, compareRepository))
+  const comparison = yield* compareEach(repositories, flags.rounds, compareRepository)
 
   yield* Console.log(['', ...reportLines(comparison)].join('\n'))
   yield* Console.log(yield* Schema.encodeEffect(Schema.fromJsonString(ComparisonJson))(comparisonJson(comparison)))

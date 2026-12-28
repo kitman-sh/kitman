@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'bun:test'
-import type { VerificationWorkUnit, WorkUnitOutcome } from '@kitman/core'
+import { testDigest, type VerificationWorkUnit, type WorkUnitOutcome } from '@kitman/core'
+import { rpcRunFiles, uploadRunFile } from '@kitman-sh/sdk/program/engine'
+import * as BunServices from '@effect/platform-bun/BunServices'
 import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
+import * as HttpClient from 'effect/http/HttpClient'
 import {
   bunMismatch,
   type ComparedCheck,
   comparisonJson,
+  compareEach,
   compareSetups,
   environmentsFlags,
   firstDifferences,
@@ -14,12 +19,26 @@ import {
   type Setup,
   type Watched
 } from './benchmark-environments-compare'
+import { checkLogs } from './benchmark-environments-logs'
+import { ScriptError } from './script'
 
-type Ran = { readonly ms: number; readonly exitCode?: number; readonly output?: string; readonly failed?: string[] }
+type Ran = {
+  readonly ms: number
+  readonly exitCode?: number
+  readonly output?: string
+  /** What it printed before `output`, which only its log holds. */
+  readonly printedBefore?: string
+  readonly failed?: string[]
+  readonly ran?: string[]
+  readonly skipped?: string[]
+}
 
 const check = (name: string): ComparedCheck => ({ repository: 'demo', name, command: `bun run ${name}` })
 
-const outcome = (work: VerificationWorkUnit, { ms, exitCode = 0, output = '', failed }: Ran): WorkUnitOutcome => ({
+const outcome = (
+  work: VerificationWorkUnit,
+  { ms, exitCode = 0, output = '', printedBefore = '', failed = [], ran = [], skipped = [] }: Ran
+): WorkUnitOutcome => ({
   status: 'completed',
   evidence: {
     head: {
@@ -32,19 +51,16 @@ const outcome = (work: VerificationWorkUnit, { ms, exitCode = 0, output = '', fa
         exitCode,
         durationMs: ms,
         outputTail: output,
-        ...(failed === undefined
-          ? undefined
-          : {
-              tests: {
-                reports: 1,
-                passed: 1,
-                failed: failed.length,
-                skipped: 0,
-                skippedTests: [],
-                ranDigests: [],
-                failedTests: failed
-              }
-            })
+        fileIds: [`${printedBefore}${output}`],
+        tests: {
+          reports: 1,
+          passed: ran.length,
+          failed: failed.length,
+          skipped: skipped.length,
+          skippedTests: skipped,
+          ranDigests: [...ran, ...failed].map(testDigest),
+          ...(failed.length === 0 ? undefined : { failedTests: failed })
+        }
       }))
     }
   }
@@ -115,6 +131,7 @@ const compared = (
         checks: [{ name, command }]
       }),
       watched: options.watched ?? quiet,
+      outputOf: ({ fileIds, outputTail }) => fileIds?.[0] ?? outputTail,
       said: options.said ?? (() => Effect.void)
     }),
     comparison => ({ comparison, order })
@@ -280,6 +297,64 @@ describe('the samples', () => {
       })
     ))
 
+  it('fails when a setup skipped tests the other ran, though both passed, and names them', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { comparison } = yield* compared(['test'], setup =>
+          setup === 'vm'
+            ? { ms: 600, ran: ['a > adds'], skipped: ['b > migrates'] }
+            : { ms: 1000, ran: ['a > adds', 'b > migrates'] }
+        )
+
+        expect(comparison.verdict).toBe('fail')
+        expect(comparison.checks[0]?.differences).toEqual({
+          sandbox: ['ran 2 tests, 1 of them only here, and skipped 0'],
+          vm: ['ran 1 tests, 0 of them only here, and skipped 1', 'skipped test: b > migrates']
+        })
+        expect(reportLines(comparison).join('\n')).toContain('demo test differs')
+      })
+    ))
+
+  it('fails when the setups ran as many tests, but not the same', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { comparison } = yield* compared(['test'], setup => ({
+          ms: 1000,
+          ran: [setup === 'vm' ? 'a > on Linux' : 'a > in srt']
+        }))
+
+        expect(comparison.verdict).toBe('fail')
+      })
+    ))
+
+  it('agrees whatever the order of the tests', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const tests = ['a > adds', 'b > migrates']
+
+        const { comparison } = yield* compared(['test'], setup => {
+          const ordered = setup === 'vm' ? tests.toReversed() : tests
+
+          return { ms: 1000, ran: ordered, skipped: ordered }
+        })
+
+        expect(comparison.verdict).toBe('pass')
+      })
+    ))
+
+  it('lists the first lines that differ in all the output, not in its end alone', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { comparison } = yield* compared(['lint'], setup =>
+          setup === 'vm'
+            ? { ms: 1000, exitCode: 1, printedBefore: 'out of memory\n', output: 'gave up\n' }
+            : { ms: 1000, output: 'ok\n' }
+        )
+
+        expect(comparison.checks[0]?.differences?.vm).toEqual(['out of memory', 'gave up'])
+      })
+    ))
+
   it('says of each sample how it went as it ends, with the tests that failed', () =>
     Effect.runPromise(
       Effect.gen(function* () {
@@ -307,6 +382,80 @@ describe('the samples', () => {
         expect(comparison.problems.join('\n')).toContain('the VM did not start')
       })
     ))
+})
+
+describe('several repositories', () => {
+  const named = (...names: readonly string[]) => names.map(name => ({ name }))
+  const lint = (ms = 1000) => Effect.map(compared(['lint'], timed(1000, ms)), ({ comparison }) => comparison)
+
+  it('are judged together', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const comparison = yield* compareEach(named('one', 'two'), 3, ({ name }) => lint(name === 'one' ? 1000 : 2000))
+
+        expect(comparison).toMatchObject({ verdict: 'fail', ratio: 1.5, problems: [] })
+      })
+    ))
+
+  it('keep what was compared when a later one fails, and end there', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const comparison = yield* compareEach(named('one', 'two', 'three'), 3, ({ name }) =>
+          name === 'two' ? Effect.fail(new ScriptError({ message: 'its image was not built' })) : lint()
+        )
+
+        expect(comparison.verdict).toBe('invalid')
+        expect(comparison.checks).toHaveLength(1)
+        expect(comparison.problems).toEqual(['two: its image was not built', 'Not compared after that: three'])
+      })
+    ))
+
+  it('end after the first without a valid comparison', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const begun: string[] = []
+
+        const comparison = yield* compareEach(named('one', 'two'), 3, ({ name }) => {
+          begun.push(name)
+
+          return Effect.map(
+            compared(['lint'], () => ({ status: 'failed', failureSummary: 'the VM did not start' })),
+            result => result.comparison
+          )
+        })
+
+        expect(begun).toEqual(['one'])
+        expect(comparison.verdict).toBe('invalid')
+      })
+    ))
+})
+
+describe('the logs of checks', () => {
+  it('are kept whole as a Runner uploads them, and are the end of the output without one', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const logs = checkLogs()
+      const printed = 'one line\n'.repeat(10_000)
+      const path = `${yield* fs.makeTempDirectoryScoped()}/lint.log`
+      yield* fs.writeFileString(path, printed)
+
+      const files = rpcRunFiles(logs.runFiles.client, {
+        workUnitId: 'work-1',
+        leaseOwnerId: 'runner-1',
+        runnerReplicaId: 'replica-1',
+        leaseId: 'lease-1',
+        attempt: 1,
+        fencingToken: '1',
+        capacitySlot: 'slot-1'
+      })
+
+      const { id } = yield* uploadRunFile(files, { step: 'verify', name: 'lint.log', path }).pipe(
+        Effect.provideService(HttpClient.HttpClient, logs.runFiles.storage)
+      )
+
+      expect(logs.outputOf({ fileIds: [id], outputTail: 'the end' })).toBe(printed)
+      expect(logs.outputOf({ fileIds: [], outputTail: 'the end' })).toBe('the end')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer), Effect.runPromise))
 })
 
 describe('differing output', () => {

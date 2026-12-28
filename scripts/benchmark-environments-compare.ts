@@ -1,4 +1,4 @@
-import type { RunnerSettings, VerificationWorkUnit, WorkUnitOutcome } from '@kitman/core'
+import type { CheckEvidence, RunnerSettings, VerificationWorkUnit, WorkUnitOutcome } from '@kitman/core'
 import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -98,7 +98,10 @@ type Sample = {
   readonly exitCode: number | undefined
   readonly failedTests: readonly string[]
   readonly ranTests: number
-  readonly skippedTests: number
+  readonly ranDigests: readonly string[]
+  readonly skipped: number
+  readonly skippedTests: readonly string[]
+  readonly output: string
   readonly outputTail: string
   readonly checkMs: number
   readonly setupMs: number
@@ -181,7 +184,11 @@ export const firstDifferences = (sandbox: string, vm: string, limit = 8): BothSe
   }
 }
 
-const resultKey = ({ status, exitCode, failedTests }: Sample) => JSON.stringify([status, exitCode, failedTests])
+const testsKey = ({ ranTests, ranDigests, skipped, skippedTests }: Sample) =>
+  JSON.stringify([ranTests, ranDigests, skipped, skippedTests])
+
+const resultKey = (sample: Sample) =>
+  JSON.stringify([sample.status, sample.exitCode, sample.failedTests, testsKey(sample)])
 
 const resultText = ({ status, exitCode, failedTests }: Sample) =>
   status === 'passed'
@@ -199,7 +206,7 @@ const summary = (samples: readonly Sample[]): SetupSummary => ({
   setupMs: median(samples.map(({ setupMs }) => setupMs)),
   peakMemoryMib: highest(samples.map(({ peakMemoryMib }) => peakMemoryMib)),
   ranTests: median(samples.map(({ ranTests }) => ranTests)),
-  skippedTests: median(samples.map(({ skippedTests }) => skippedTests))
+  skippedTests: median(samples.map(({ skipped }) => skipped))
 })
 
 /** Two samples whose results differ, one of each setup where there are such. */
@@ -210,14 +217,34 @@ const differing = ({ sandbox, vm }: BothSetups<readonly Sample[]>): BothSetups<S
   return undefined
 }
 
+/** The first of the `tests` that `others` lacks, each told as `what`. */
+const onlyIn = (what: string, tests: readonly string[], others: readonly string[], limit = 12) => {
+  const known = new Set(others)
+  const only = tests.filter(test => !known.has(test))
+
+  return [
+    ...only.slice(0, limit).map(test => `${what} test: ${printable(test, 300)}`),
+    ...(only.length > limit ? [`and ${only.length - limit} more ${what} tests`] : [])
+  ]
+}
+
+const testDifferences = (sample: Sample, other: Sample) => {
+  if (testsKey(sample) === testsKey(other)) return []
+  const ranThere = new Set(other.ranDigests)
+  const onlyHere = sample.ranDigests.filter(digest => !ranThere.has(digest)).length
+
+  return [
+    `ran ${sample.ranTests} tests, ${onlyHere} of them only here, and skipped ${sample.skipped}`,
+    ...onlyIn('skipped', sample.skippedTests, other.skippedTests)
+  ]
+}
+
 const differencesOf = ({ sandbox, vm }: BothSetups<Sample>): BothSetups<readonly string[]> => {
-  const lines = firstDifferences(sandbox.outputTail, vm.outputTail)
+  const lines = firstDifferences(sandbox.output, vm.output)
 
   const said = (sample: Sample, other: Sample, differing: readonly string[]) => [
-    ...sample.failedTests
-      .filter(test => !other.failedTests.includes(test))
-      .slice(0, 12)
-      .map(test => `failed test: ${printable(test, 300)}`),
+    ...onlyIn('failed', sample.failedTests, other.failedTests),
+    ...testDifferences(sample, other),
     ...(differing.length > 0 || sample.status === 'passed' ? differing : failedLines(sample))
   ]
 
@@ -240,13 +267,17 @@ const compareCheck = ({ repository, name }: ComparedCheck, samples: BothSetups<r
   }
 }
 
+/** All that a check printed. */
+type OutputOf = (evidence: CheckEvidence) => string
+
 type Taken = { readonly sample: Sample | undefined; readonly problems: readonly string[] }
 
 const takenFrom = (
   check: ComparedCheck,
   id: string,
   { outcome, wallMs }: TimedOutcome,
-  watched: { readonly problems: readonly string[]; readonly peakMemoryMib?: number | undefined }
+  watched: { readonly problems: readonly string[]; readonly peakMemoryMib?: number | undefined },
+  outputOf: OutputOf
 ): Taken => {
   const ran = outcome.status === 'completed' ? (outcome.evidence?.head.checks ?? []) : []
   const evidence = ran.find(({ name }) => name === check.name)
@@ -280,7 +311,10 @@ const takenFrom = (
             exitCode: evidence.exitCode,
             failedTests: [...(evidence.tests?.failedTests ?? [])].sort(),
             ranTests: (evidence.tests?.passed ?? 0) + (evidence.tests?.failed ?? 0),
-            skippedTests: evidence.tests?.skipped ?? 0,
+            ranDigests: [...(evidence.tests?.ranDigests ?? [])].sort(),
+            skipped: evidence.tests?.skipped ?? 0,
+            skippedTests: [...(evidence.tests?.skippedTests ?? [])].sort(),
+            output: outputOf(evidence),
             outputTail: evidence.outputTail,
             checkMs: evidence.durationMs,
             setupMs: Math.max(0, wallMs - evidence.durationMs),
@@ -317,6 +351,7 @@ export const compareSetups = <E, R>(input: {
   readonly executors: BothSetups<(work: VerificationWorkUnit) => Effect.Effect<WorkUnitOutcome, E, R>>
   readonly workOf: (check: VerificationWorkUnit['checks'][number], id: string) => VerificationWorkUnit
   readonly watched: Watched
+  readonly outputOf: OutputOf
   /** Told of each sample as it ends. */
   readonly said: (line: string) => Effect.Effect<void>
 }) =>
@@ -337,7 +372,7 @@ export const compareSetups = <E, R>(input: {
           const id = `${repository}-${check.name}-${setup}-${round + 1}${attempt === 0 ? '' : `-again-${attempt}`}`
           const work = input.workOf(selected, id)
           const watched = yield* input.watched(setup, timedOutcome(input.executors[setup](work)), work)
-          const taken = takenFrom(check, id, watched.value, watched)
+          const taken = takenFrom(check, id, watched.value, watched, input.outputOf)
 
           if (attempt > 0) retaken += 1
 
@@ -399,6 +434,39 @@ export const combined = (comparisons: readonly Comparison[]): Comparison => {
   }
 }
 
+/**
+ * Compares `repositories` one after the other until one gives no valid comparison, or fails, as none after it can change
+ * the verdict then. What was compared before stays in the comparison.
+ */
+export const compareEach = <Repository extends { readonly name: string }, E extends { readonly message: string }, R>(
+  repositories: readonly Repository[],
+  rounds: number,
+  compare: (repository: Repository) => Effect.Effect<Comparison, E, R>
+) =>
+  Effect.gen(function* () {
+    const compared: Comparison[] = []
+
+    const without = (problem: string) =>
+      combined([{ verdict: 'invalid', ratio: 0, rounds, retaken: 0, checks: [], problems: [problem] }])
+
+    for (const [at, repository] of repositories.entries()) {
+      const comparison = yield* compare(repository).pipe(
+        Effect.catch(({ message }) => Effect.succeed(without(`${repository.name}: ${message}`)))
+      )
+
+      compared.push(comparison)
+
+      if (comparison.verdict !== 'invalid') continue
+      const left = repositories.slice(at + 1).map(({ name }) => name)
+
+      if (left.length > 0) compared.push(without(`Not compared after that: ${left.join(', ')}`))
+
+      break
+    }
+
+    return combined(compared)
+  })
+
 const seconds = (millis: number) => (millis / 1000).toFixed(1)
 
 const memory = (mib: number | undefined) => (mib === undefined ? 'unknown' : `${Math.round(mib)} MiB`)
@@ -432,7 +500,7 @@ export const reportLines = (comparison: Comparison): readonly string[] => {
         ? []
         : [
             '',
-            `${repository} ${name} differs. The first lines that only one of them has:`,
+            `${repository} ${name} differs. What only one of them did or printed first:`,
             ...setups.flatMap(setup => differences[setup].map(line => `  ${setup}: ${line}`))
           ]
     ),
