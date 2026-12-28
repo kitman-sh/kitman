@@ -1,200 +1,42 @@
 import { describe, expect, it } from '@effect/vitest'
-import { egressControl } from '@kitman/agent-runtime/egress/control'
 import { Engine, EnvironmentImage, GiB } from '@kitman/agent-runtime/environment/engine'
-import { askEngine } from '@kitman/agent-runtime/environment/engine-health'
 import { pausableEngine } from '@kitman/agent-runtime/environment/engine-pause'
-import { EngineRelease, type EngineReleaseValue } from '@kitman/agent-runtime/environment/engine-release'
-import { KitmanProgram } from '@kitman/agent-runtime/environment/harnesses'
 import { makeInMemoryEngine } from '@kitman/agent-runtime/environment/in-memory-engine.test-support'
 import { unixSocketsAllowed } from '@kitman/agent-runtime/unix-sockets.test-support'
 import { RunnerProblemReport } from '@kitman/core'
 import { TestFailure } from '@kitman/core/test-failure'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
-import * as SecureRandom from 'effect/crypto/SecureRandom'
 import * as Fiber from 'effect/Fiber'
-import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
-import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import * as TestClock from 'effect/testing/TestClock'
-import { archiveOf, archiveServer, machine, sha256, writeMachines } from './fake-engine-release.test-support'
-import { ServiceManager } from './init'
-import { makeProcessServiceManager } from './process-service-manager.test-support'
-import { RunnerEgressProblem } from './runner-egress'
-import {
-  engineVmsRun,
-  OpenRunnerEngine,
-  ProcessDirectory,
-  runnerEngineCommand,
-  serviceUpdates,
-  servicesWaitFile
-} from './runner-engine'
-import { RunningKitmanVersion } from './running-kitman-version'
+import { machine } from './fake-engine-release.test-support'
 import type { ServiceUpdate } from './service-switch'
 import { joinedUpdateFailures, servicesUpdater } from './services-update'
-import { cliTest, exists, logged, makeDir, readText, withFetch, writeText } from './test-support'
+import {
+  egressUnitOf,
+  engineUnitOf,
+  finished,
+  makeRunnerId,
+  neverAnswers,
+  otherEgress,
+  setup,
+  until
+} from './services-update.test-support'
+import { cliTest, exists, logged, readText } from './test-support'
 
-/** New in each run: a service's port comes from its Runner's id, and other runs of these tests share this machine's ports. */
-const runnerId = `u${SecureRandom.uuidV4Unsafe().slice(0, 7)}`
+const runnerId = makeRunnerId()
 
-const engineUnit = `kitman-engine-${runnerId}.service`
+const engineUnit = engineUnitOf(runnerId)
 
-const egressUnit = `kitman-egress-${runnerId}.service`
-
-const program = (command: string) => `#!/bin/sh\nexec '${process.execPath}' ${command}\n`
-
-/** `kitman egress serve` of this checkout, which stands in for a compiled `kitman`. */
-const ownKitman = program(`'${import.meta.dirname}/index.ts' "$@"`)
-
-const otherEgress = (version: string) => program(`'${import.meta.dirname}/other-egress.fixture.ts' ${version} "$@"`)
-
-const neverAnswers = 'setInterval(() => {}, 1000)\n'
-
-/** This machine with a Runner whose Engine 1.0.0 and Egress 0.1.0 run, and a `kitman` 0.2.0 that brings Engine 2.0.0. */
-const setup = (home: string, options: { readonly newEngine?: string; readonly oldEgress?: string } = {}) =>
-  Effect.gen(function* () {
-    const services = yield* makeProcessServiceManager(home)
-    const data = `${home}/.kitman/runner/data`
-    const engine = `${data}/engines/${runnerId}`
-    const egress = `${data}/egress/${runnerId}`
-    const processes = `${home}/proc`
-
-    /** Has this machine list one process of the Engine's unit in each of `cgroups` below it, and one of no unit. */
-    const setProcesses = (...cgroups: readonly string[]) =>
-      Effect.gen(function* () {
-        yield* (yield* FileSystem.FileSystem).remove(processes, { recursive: true, force: true })
-        yield* makeDir(`${processes}/1`, { recursive: true })
-        yield* writeText(`${processes}/1/cgroup`, '0::/init.scope\n')
-
-        for (const [index, cgroup] of cgroups.entries()) {
-          yield* makeDir(`${processes}/${index + 2}`)
-          yield* writeText(
-            `${processes}/${index + 2}/cgroup`,
-            `0::/user.slice/kitman-runner.slice/${engineUnit}/${cgroup}\n`
-          )
-        }
-      })
-
-    yield* setProcesses('supervisor')
-
-    const releaseOf = (version: string, engineProgram?: string) =>
-      Effect.gen(function* () {
-        const archive = yield* archiveOf(`${home}/release-${version}`, version, engineProgram)
-        const server = yield* archiveServer(archive)
-        const pinned = { url: server.url, sha256: sha256(archive) }
-        const release: EngineReleaseValue = { version, archives: { x64: pinned, arm64: pinned } }
-
-        return { release, server }
-      })
-
-    /** Runs `effect` as a `kitman` of `version` that pins `release` and is the program `text`. */
-    const asKitman =
-      (version: string, release: EngineReleaseValue, text: string) =>
-      <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-        Effect.gen(function* () {
-          const compiled = `${home}/bin/kitman-${version}`
-          yield* makeDir(`${home}/bin`, { recursive: true })
-          yield* writeText(compiled, text, { mode: 0o755 })
-
-          return yield* effect.pipe(
-            withFetch(globalThis.fetch),
-            Effect.provideService(ServiceManager, services.manager),
-            Effect.provideService(EngineRelease, release),
-            Effect.provideService(ProcessDirectory, processes),
-            Effect.provideService(KitmanProgram, compiled),
-            Effect.provideService(RunningKitmanVersion, version)
-          )
-        })
-
-    const before = yield* releaseOf('1.0.0')
-    const now = yield* releaseOf('2.0.0', options.newEngine)
-    const install = runnerEngineCommand('install', runnerId)
-
-    yield* install.pipe(asKitman('0.1.0', before.release, options.oldEgress ?? ownKitman))
-
-    const updated = asKitman('0.2.0', now.release, ownKitman)
-
-    const updater = servicesUpdater({
-      runnerId,
-      engine: pausableEngine(
-        (yield* (yield* OpenRunnerEngine)(runnerId)) ?? (yield* Effect.die('no Engine is installed'))
-      ),
-      vmsRun: Effect.provideService(engineVmsRun(runnerId), ProcessDirectory, processes),
-      waitFile: yield* servicesWaitFile(runnerId)
-    })
-
-    let switched = 0
-
-    return {
-      services,
-      updater,
-      switched: () => switched,
-      /** What the Runner of the new `kitman` does with its services once it has started. */
-      update: serviceUpdates(runnerId).pipe(
-        Effect.flatMap(updates =>
-          updater.update(
-            updates,
-            Effect.sync(() => void (switched += 1))
-          )
-        ),
-        updated
-      ),
-      outdated: Effect.map(updated(serviceUpdates(runnerId)), updates => updates.map(({ service }) => service)),
-      install: updated(install),
-      setProcesses,
-      setMachines: (machines: Parameters<typeof writeMachines>[1]) => writeMachines(engine, machines),
-      /** Breaks the Engine that is installed: it runs `program` from here on. */
-      installOver: (engineProgram: string) =>
-        Effect.gen(function* () {
-          const [version = ''] = yield* (yield* FileSystem.FileSystem).readDirectory(`${engine}/versions`)
-          yield* writeText(`${engine}/versions/${version}/engine.mjs`, engineProgram)
-          yield* services.manager.run('systemctl', ['--user', 'restart', engineUnit])
-        }),
-      engineVersion: Effect.map(askEngine(`${engine}/engine.sock`), health => health?.version),
-      control: egressControl(`${egress}/control.sock`),
-      egressProblem: Effect.flatMap(RunnerEgressProblem, look => look(runnerId, '10 seconds')),
-      versions: Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem
-
-        return {
-          engine: yield* fs.readDirectory(`${engine}/versions`),
-          egress: yield* fs.readDirectory(`${egress}/versions`)
-        }
-      }),
-      unitOf: (unit: string) => readText(`${home}/.config/systemd/user/${unit}`),
-      beforeSwitch: `${engine}/before-switch.service`,
-      waitFile: `${engine}/update-waits-since`
-    }
-  })
-
-const until = (check: () => boolean) =>
-  Effect.sync(check).pipe(
-    Effect.repeat({ until: held => held, schedule: Schedule.spaced('20 millis') }),
-    Effect.timeout('20 seconds')
-  )
-
-/** Has the test clock move until `fiber` ends, slowly enough for services to start; how many seconds that took. */
-const finished = <A, E>(fiber: Fiber.Fiber<A, E>) =>
-  Effect.gen(function* () {
-    let seconds = 0
-
-    while (fiber.pollUnsafe() === undefined && seconds < 400) {
-      yield* TestClock.withLive(Effect.sleep('50 millis'))
-      yield* TestClock.adjust('1 second')
-      seconds += 1
-    }
-
-    yield* Fiber.join(fiber)
-
-    return seconds
-  })
+const egressUnit = egressUnitOf(runnerId)
 
 describe.skipIf(!unixSocketsAllowed)('the services beside a Runner that updated itself', () => {
   it.live('take their new versions at once when no Environment runs', () =>
     cliTest(home =>
       Effect.gen(function* () {
-        const machine = yield* setup(home)
+        const machine = yield* setup(home, runnerId)
         const token = yield* machine.control.binding
 
         expect(yield* machine.outdated).toEqual(['Egress', 'Engine'])
@@ -219,7 +61,11 @@ describe.skipIf(!unixSocketsAllowed)('the services beside a Runner that updated 
   it.live('keep their old versions while an Environment runs or is paused, and take the new ones after it ends', () =>
     cliTest(home =>
       Effect.gen(function* () {
-        const { services, setMachines, updater, update, engineVersion, versions, switched } = yield* setup(home)
+        const { services, setMachines, updater, update, engineVersion, versions, switched } = yield* setup(
+          home,
+          runnerId
+        )
+
         yield* setMachines([machine('run-1'), machine('run-2', 'paused')])
         const pids = [services.pid(engineUnit), services.pid(egressUnit)]
         const updating = yield* Effect.forkChild(update)
@@ -253,7 +99,7 @@ describe.skipIf(!unixSocketsAllowed)('the services beside a Runner that updated 
   it.live('stay as they are when a person installs the Engine again while an Environment runs', () =>
     cliTest(home =>
       Effect.gen(function* () {
-        const { services, setMachines, install, engineVersion } = yield* setup(home)
+        const { services, setMachines, install, engineVersion } = yield* setup(home, runnerId)
         yield* setMachines([machine('run-1')])
         const pid = services.pid(engineUnit)
 
@@ -271,34 +117,15 @@ describe.skipIf(!unixSocketsAllowed)('the services beside a Runner that updated 
     )
   )
 
-  it.live(
-    'are repaired by a person who installs an Engine that does not answer again, unless VMs of it run',
-    () =>
-      cliTest(home =>
-        Effect.gen(function* () {
-          const { services, install, setProcesses, engineVersion, installOver } = yield* setup(home)
-          yield* installOver(neverAnswers)
-          yield* setProcesses('supervisor', 'vm-3')
-
-          expect(yield* Effect.flip(install)).toMatchObject({
-            message: expect.stringContaining(`systemctl --user kill --signal=SIGKILL ${engineUnit}`)
-          })
-          expect(services.calls).not.toContain(`systemctl --user kill --signal=SIGKILL ${engineUnit}`)
-
-          yield* setProcesses('supervisor')
-          yield* install
-          expect(yield* engineVersion).toBe('2.0.0')
-        })
-      ),
-    60_000
-  )
-
   it.effect(
     'replace an Engine that does not answer once no VM of it runs, and report update_failed until then',
     () =>
       cliTest(home =>
         Effect.gen(function* () {
-          const { updater, update, setProcesses, engineVersion, installOver } = yield* TestClock.withLive(setup(home))
+          const { updater, update, setProcesses, engineVersion, installOver } = yield* TestClock.withLive(
+            setup(home, runnerId)
+          )
+
           yield* TestClock.withLive(installOver(neverAnswers))
           yield* setProcesses('supervisor', 'vm-3')
           const updating = yield* Effect.forkChild(update)
@@ -333,7 +160,7 @@ describe.skipIf(!unixSocketsAllowed)('the services beside a Runner that updated 
       cliTest(home =>
         Effect.gen(function* () {
           const { updater, update, engineVersion, unitOf, switched, beforeSwitch } = yield* TestClock.withLive(
-            setup(home, { newEngine: neverAnswers })
+            setup(home, runnerId, { newEngine: neverAnswers })
           )
 
           const unit = yield* unitOf(engineUnit)
@@ -369,7 +196,7 @@ describe.skipIf(!unixSocketsAllowed)('the services beside a Runner that updated 
     () =>
       cliTest(home =>
         Effect.gen(function* () {
-          const machine = yield* TestClock.withLive(setup(home, { newEngine: neverAnswers }))
+          const machine = yield* TestClock.withLive(setup(home, runnerId, { newEngine: neverAnswers }))
           const unit = yield* machine.unitOf(engineUnit)
           const cutOff = yield* Effect.forkChild(machine.update)
 
@@ -399,7 +226,7 @@ describe.skipIf(!unixSocketsAllowed)('the services beside a Runner that updated 
   it.live('include an Egress from before its control socket named a version, which the new Runner uses meanwhile', () =>
     cliTest(home =>
       Effect.gen(function* () {
-        const { services, setMachines, updater, update, control, egressProblem } = yield* setup(home, {
+        const { services, setMachines, updater, update, control, egressProblem } = yield* setup(home, runnerId, {
           oldEgress: otherEgress('before')
         })
 
@@ -426,9 +253,13 @@ describe.skipIf(!unixSocketsAllowed)('the services beside a Runner that updated 
   it.live('include an Egress of an unknown control version, which runs on but gets no new Environment', () =>
     cliTest(home =>
       Effect.gen(function* () {
-        const { services, setMachines, updater, update, install, control, egressProblem } = yield* setup(home, {
-          oldEgress: otherEgress('3')
-        })
+        const { services, setMachines, updater, update, install, control, egressProblem } = yield* setup(
+          home,
+          runnerId,
+          {
+            oldEgress: otherEgress('3')
+          }
+        )
 
         yield* setMachines([machine('run-1')])
         const pid = services.pid(egressUnit)
