@@ -7216,5 +7216,38 @@
       },
       "definitions": {}
     }
+  },
+  "withdrawQuestion": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "questionId": {
+            "type": "string"
+          }
+        },
+        "required": ["questionId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "questionId": {
+            "type": "string"
+          },
+          "withdrawn": {
+            "type": "boolean"
+          }
+        },
+        "required": ["questionId", "withdrawn"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
   }
 }

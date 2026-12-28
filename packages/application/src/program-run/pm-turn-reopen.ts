@@ -39,11 +39,20 @@ export const pmReadsQuestionIn = (
 
 /**
  * Gives the Child Run that just took the Mission the turn on each open Question that went to a person while the Mission
- * had no PM, and records its `run.question_asked` again, as the Child Run may have read past the first. The caller holds
- * the Workspace's Event waits lock and the PM Run's.
+ * had no PM, and records its `run.question_asked` again, as the Child Run may have read past the first. A paused PM or
+ * Child Run gets none, as neither would read it. The caller holds the Workspace's Event waits lock and the PM Run's.
  */
 export const reopenPmTurnsIn = (tx: Transaction, pm: RunRow, missionId: string, childRunId: string) =>
   Effect.gen(function* () {
+    const [child] = yield* tx
+      .select({ pausedAt: runs.pausedAt })
+      .from(runs)
+      .where(eq(runs.id, childRunId))
+      .limit(1)
+      .for('share')
+
+    if (pm.pausedAt !== null || child === undefined || child.pausedAt !== null) return
+
     const left = yield* tx
       .select({ question: questions, asking: runs })
       .from(questions)

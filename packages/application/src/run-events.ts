@@ -611,7 +611,10 @@ export const runQuestionAskedIn = (
       runEvent(run, {
         eventType: runQuestionAskedEvent,
         at: question.at,
-        occurrence: question.reopenedFor === undefined ? question.id : `${question.id}:${question.reopenedFor}`,
+        occurrence:
+          question.reopenedFor === undefined
+            ? question.id
+            : `${question.id}:${question.reopenedFor}:${question.at.getTime()}`,
         subjects,
         data: {
           runId: run.id,

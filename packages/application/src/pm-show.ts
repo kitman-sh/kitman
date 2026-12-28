@@ -87,7 +87,7 @@ export type PmLapsedTurn = {
   readonly ageSeconds: number
 }
 
-/** An active Mission with no Child Run driving it while the PM is on, and since when. */
+/** An active Mission with no Child Run driving it, or a paused one, while the PM is on, and since when. */
 export type PmUndrivenMission = { readonly missionId: string; readonly name: string; readonly since: string }
 
 export type PmShow = {
@@ -95,7 +95,7 @@ export type PmShow = {
   readonly runId: string | null
   /** The PM Run and its Child Runs driving Missions the reader can see, while a PM is on. */
   readonly runs: readonly PmRunVersion[]
-  /** The active Missions the reader can see that no running Child Run drives, while a PM is on. */
+  /** The active Missions the reader can see that no Child Run drives, or only a paused one, while a PM is on. */
   readonly undrivenMissions: readonly PmUndrivenMission[]
   readonly actions: { readonly items: readonly PmAction[]; readonly nextCursor?: string }
   readonly lapsedTurns: readonly PmLapsedTurn[]
@@ -219,14 +219,20 @@ const undrivenMissionsIn = (tx: Transaction, pmRunId: string | null, missionIds:
         missionId: missions.id,
         name: missions.name,
         since:
-          sql<string>`to_char(greatest(${lastDriverEnded}, ${lastActivated}, ${pmRuns.startedAt} AT TIME ZONE 'UTC'), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`.as(
+          sql<string>`to_char(greatest(${lastDriverEnded}, ${lastActivated}, ${runs.pausedAt}, ${pmRuns.startedAt} AT TIME ZONE 'UTC'), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`.as(
             'since'
           )
       })
       .from(missions)
       .innerJoin(pmRuns, eq(pmRuns.runId, pmRunId))
       .leftJoin(runs, and(eq(runs.id, missions.pmChildRunId), inArray(runs.status, [...unsettledStatuses])))
-      .where(and(inArray(missions.id, [...missionIds]), eq(missions.status, 'active'), isNull(runs.id)))
+      .where(
+        and(
+          inArray(missions.id, [...missionIds]),
+          eq(missions.status, 'active'),
+          or(isNull(runs.id), isNotNull(runs.pausedAt))
+        )
+      )
       .orderBy(sql`since`, missions.id)
 
     return rows satisfies readonly PmUndrivenMission[]

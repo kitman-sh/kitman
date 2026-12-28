@@ -810,8 +810,8 @@ export const decideWorkQuestion = (event: RecordedEvent, decided: Decided = new 
 }
 
 /**
- * The Questions a Run's PM took up, so its `run.question_asked` and a steered turn decide each once between them. One it
- * skipped, as it had no turn on it, it takes up again once it gets the turn.
+ * The Questions a Run's PM took up, so its `run.question_asked` and a steered turn decide each once between them. It takes
+ * one up again when it gets the turn on it again.
  */
 export type Decided = Map<string, 'taken' | 'skipped'>
 
@@ -820,9 +820,9 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
     const { questionId, reopenedBy } = asked
     const before = once.get(questionId)
 
-    if (asked.humanOnly || pmLoops.has(asked.loop ?? '') || before === 'taken') return
+    if (asked.humanOnly || pmLoops.has(asked.loop ?? '')) return
 
-    if (before === 'skipped' && reopenedBy === undefined) return
+    if (before !== undefined && reopenedBy === undefined) return
 
     const key = reopenedBy === undefined ? questionId : `${questionId}:${reopenedBy}`
 
@@ -866,7 +866,10 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
         Effect.catchTag('StepFailed', refused => Effect.as(onRefused(refused), Option.none()))
       )
 
-    const first = yield* readGrounds('grounds')
+    const quietOnceSettled = (refused: StepFailed) => (isSettled(refused) ? Effect.void : refusedRead(refused))
+
+    // One a steered turn already decided, before this read its reopening, is settled.
+    const first = yield* readGrounds('grounds', before === 'taken' ? quietOnceSettled : refusedRead)
 
     if (Option.isNone(first)) return
 
@@ -874,9 +877,7 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
     const readBefore =
       first.value.deliverySettings === undefined && releaseDecisionOf(first.value, asked.name ?? '') !== undefined
 
-    const grounds = readBefore
-      ? yield* readGrounds('grounds_again', refused => (isSettled(refused) ? Effect.void : refusedRead(refused)))
-      : first
+    const grounds = readBefore ? yield* readGrounds('grounds_again', quietOnceSettled) : first
 
     if (Option.isNone(grounds)) return
 

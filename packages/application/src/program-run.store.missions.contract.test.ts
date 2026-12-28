@@ -737,6 +737,42 @@ contract('ProgramRunStore journal against Postgres', () => {
         )
 
         it.live(
+          'withdraws an open Question of its own once, out of the Inbox and with question.settled canceled, and no other',
+          () =>
+            Effect.gen(function* () {
+              yield* run(seedSubjects)
+              yield* run(seedPeople)
+              const own = yield* run(pmOfOwn())
+              const lease = leaseOf(yield* run(claimRun(own.pm.id)))
+              const { questionId } = yield* run(openPm(lease, own.missionId))
+              const waiting = (yield* noticesOf(own.pm.id)).filter(([, kind]) => kind === 'question_waiting')
+
+              expect(waiting.map(([, , resolved]) => resolved)).toEqual([false])
+
+              const withdraw = (by: ProgramLease) => withStore(store => store.withdrawQuestion(by, { questionId }))
+
+              const other = yield* run(admitWith({ missionId }))
+
+              expect(yield* failure(withdraw(leaseOf(yield* run(claimRun(other.id)))))).toBe('not_found')
+              expect(yield* run(withdraw(lease))).toEqual({ questionId, withdrawn: true })
+              expect(yield* run(withdraw(lease))).toEqual({ questionId, withdrawn: false })
+              expect((yield* run(questionRow(questionId)))?.status).toBe('cancelled')
+
+              const notices = (yield* noticesOf(own.pm.id)).filter(([, kind]) => kind === 'question_waiting')
+
+              expect(notices.map(([, , resolved]) => resolved)).toEqual([true])
+
+              const settled = yield* run(
+                readAfter(lease, 0, { types: [questionSettledEvent], correlate: { runId: own.pm.id } })
+              )
+
+              expect(settled.events.map(event => event.data)).toEqual([
+                expect.objectContaining({ questionId, status: 'canceled' })
+              ])
+            })
+        )
+
+        it.live(
           "refuses a PM's Question from a work Run, and records question.settled canceled when the PM Run ends",
           () =>
             Effect.gen(function* () {
@@ -1312,6 +1348,60 @@ contract('ProgramRunStore journal against Postgres', () => {
                 )
 
                 expect((yield* run(questionRow(asked.question.id)))?.status).toBe('answered')
+              })
+          )
+
+          it.live(
+            'gives a Child Run the turn again, with a new Event, once a turn it held ended with its PM gone, and none while paused',
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission(undefined, { leasePm: true }))
+
+                if (driven.pmRunLease === undefined) throw new Error('The PM Run was not claimed')
+
+                const pmRunLease = driven.pmRunLease
+
+                yield* run(failChild(driven.childLease))
+                const { question } = yield* run(workQuestion(driven.missionId))
+                const child = yield* run(newChildOf(driven))
+                const childLease = leaseOf(yield* run(claimRun(child.id)))
+
+                const claimWhile = (pausedAt: Date | null) =>
+                  run(
+                    Effect.gen(function* () {
+                      yield* withDb(db => db.update(runs).set({ pausedAt }).where(eq(runs.id, child.id)))
+                      yield* withStore(store =>
+                        store.claimMissionPm(pmRunLease, { missionId: driven.missionId, childRunId: child.id })
+                      )
+
+                      return (yield* questionRow(question.id))?.pmTurn ?? null
+                    })
+                  )
+
+                expect(yield* claimWhile(toDate(wallClockMillis()))).toBeNull()
+                expect(yield* claimWhile(null)).toBe('open')
+
+                yield* run(
+                  withDb(db =>
+                    db
+                      .update(questions)
+                      .set({ pmTurn: 'ended', pmReason: 'The PM stopped (failed)' })
+                      .where(eq(questions.id, question.id))
+                  )
+                )
+
+                expect(yield* claimWhile(null)).toBe('open')
+
+                const read = yield* run(
+                  readAfter(childLease, 0, {
+                    types: [runQuestionAskedEvent],
+                    correlate: { missionId: driven.missionId }
+                  })
+                )
+
+                expect(read.events.filter(event => event.data.reopened === true)).toHaveLength(2)
               })
           )
 

@@ -1141,6 +1141,19 @@ contract("a PM's state, actions and spend, against Postgres", () => {
         expect((yield* show(subject, outsider)).undrivenMissions).toEqual([neverDriven, lost])
         expect((yield* show(subject, insider)).undrivenMissions.map(mission => mission.missionId)).toContain(hidden)
 
+        yield* db(kitman =>
+          kitman
+            .update(runs)
+            .set({ pausedAt: at(730) })
+            .where(eq(runs.id, running))
+        )
+
+        expect((yield* show(subject, outsider)).undrivenMissions).toEqual([
+          neverDriven,
+          lost,
+          { missionId: driven, name: 'Driven', since: at(730).toISOString() }
+        ])
+
         yield* run(Effect.flatMap(ProgramRunStore, store => store.stopPm({ workspaceId, subject, personId: owner })))
 
         expect((yield* show(subject, owner)).undrivenMissions).toEqual([])
