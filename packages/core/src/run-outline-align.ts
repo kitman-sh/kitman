@@ -13,6 +13,7 @@ import {
   type FirstBefore,
   type FirstSettled
 } from './run-outline-condition'
+import type { Turns } from './turns'
 
 /** One thing the journal says happened in a scope: a Step, a defined Step's visit, or a `first` that settled. */
 export type Happening = {
@@ -457,12 +458,12 @@ const grouped = <Item, Key>(items: readonly Item[], key: (item: Item) => Key) =>
  * part with no Step unasked for before it, or nowhere. `waiting` is whether the Run goes on, so a Step it waits for that
  * a `first` kept can be one it asked for again; `ending` is how a scope that is over ended.
  */
-export const alignOutline = <H extends Happening>(
+export const alignOutline = function* <H extends Happening>(
   outline: readonly OutlineNode[],
   happenings: readonly H[],
   waiting: (happening: H) => boolean,
   ending: ScopeEnd | undefined
-): Aligned<H> => {
+): Turns<Aligned<H>> {
   const framesOf = new Map<OutlineNode, readonly Frame[]>()
   const order = new Map<OutlineNode, number>()
 
@@ -2331,7 +2332,8 @@ export const alignOutline = <H extends Happening>(
 
   let ways: Way<H>[] = [{ cost: 0, reached: nothing, trail: undefined }]
 
-  happened.forEach(({ happening }, index) => {
+  for (const [index, { happening }] of happened.entries()) {
+    yield
     ways = likeliest(
       ways.flatMap(way => {
         const moved = moveWays(way, happening, happening.start, index)
@@ -2351,7 +2353,7 @@ export const alignOutline = <H extends Happening>(
           : [...moved, { ...way, cost: way.cost + costs.recordUnplaced }]
       })
     )
-  })
+  }
 
   const [found] =
     ending?.state === 'succeeded'

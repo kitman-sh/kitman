@@ -56,6 +56,17 @@ export const installEngineVersion = (files: EngineFiles) =>
 
     const installed = `${files.versions}/${release.version}`
 
-    yield* fs.remove(installed, { recursive: true, force: true })
-    yield* fs.rename(unpacked, installed)
+    yield* fs.rename(unpacked, installed).pipe(
+      Effect.catch(error =>
+        Effect.gen(function* () {
+          // Another install may have been first, and an Engine may already run from what it put there.
+          if (yield* fs.exists(program)) return
+
+          if (!(yield* fs.exists(installed))) return yield* error
+
+          yield* fs.rename(installed, `${staging}/incomplete`)
+          yield* fs.rename(unpacked, installed)
+        })
+      )
+    )
   }).pipe(Effect.scoped)

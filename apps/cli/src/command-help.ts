@@ -15,6 +15,8 @@ export const Usage = [
   '    [--check-hosts <host,…>|none] [--check-docker-image <image@sha256:…>|none] [--check-registry-image <image@sha256:…>|none]',
   '    [--failed-workspace-retention-hours <hours>|none] [--memory auto|<GiB>] [--cpu auto|<cores>]',
   '    [--harness-version claude|codex|pi|opencode|antigravity=previous|current]...',
+  '    [--environment-disk auto|<GiB>]',
+  "    (--environment-disk: the disk its Environments' snapshots, images and Harnesses may take together, from 20 GiB; auto is a third of the disk)",
   "    (--memory and --cpu: how much of its machine the Runner may use; auto leaves room for the machine's other users. They change nothing about what it starts yet)",
   '  kitman runner settings history <runner>   (each change: who, when, old and new value)',
   '',

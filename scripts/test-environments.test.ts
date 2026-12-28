@@ -9,10 +9,14 @@ setDefaultTimeout(60_000)
 
 const decodeRecord = Schema.decodeEffect(Schema.fromJsonString(Schema.Json))
 
+const fixtureSuite = "['--root', 'scripts', 'environment-suite-fixture']"
+
 /** Runs the script as its own process, on the fixture suite, with `obstacle` as the source of its `obstacle` option. */
 const run = (options: {
   readonly obstacle: (directory: string) => string
   readonly fixtureCase: 'passes' | 'fails' | 'skips'
+  /** How many times the fixture suite is among the suites. */
+  readonly suites?: number
 }) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
@@ -26,7 +30,7 @@ const run = (options: {
       import { testEnvironments } from '${import.meta.dir}/test-environments'
       runScript(testEnvironments({
         obstacle: ${options.obstacle(directory)},
-        suite: ['--root', 'scripts', 'environment-suite-fixture'],
+        suites: [${Array.from({ length: options.suites ?? 1 }, () => fixtureSuite).join(', ')}],
         record: '${recordFile}'
       }))`
 
@@ -54,6 +58,19 @@ test('records the Engine and the cases once all have passed', () =>
       architecture: process.arch,
       cases: ['passes', 'ends as it is told']
     })
+  }))
+
+test('records the cases of every suite', () =>
+  run({ obstacle: noObstacle, fixtureCase: 'passes', suites: 2 }).then(({ exitCode, record }) => {
+    expect(exitCode).toBe(0)
+    expect(record).toMatchObject({ cases: ['passes', 'ends as it is told', 'passes', 'ends as it is told'] })
+  }))
+
+test('starts no further suite after one that failed', () =>
+  run({ obstacle: noObstacle, fixtureCase: 'fails', suites: 2 }).then(({ exitCode, said, record }) => {
+    expect(exitCode).not.toBe(0)
+    expect(said.split('1 failed | 1 passed')).toHaveLength(2)
+    expect(record).toBeUndefined()
   }))
 
 test('records nothing when one case fails', () =>

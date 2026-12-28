@@ -163,11 +163,20 @@ describe('a reproducing check re-bound', () => {
     expect(rebound(check, { command: 'y', workingDirectory: '.' })).toEqual({ name: 'a', command: 'y' })
   })
 
-  it('is changed only when it runs another command or directory', () => {
+  it('stays part of the approved check whose services it gets (KIT-1613)', () => {
+    expect(rebound({ name: 'a', command: 'x', partOf: 'test' }, { command: 'y', workingDirectory: '.' })).toEqual({
+      name: 'a',
+      command: 'y',
+      partOf: 'test'
+    })
+  })
+
+  it('is changed only when it runs another command or directory, or is part of another check', () => {
     const check = { name: 'a', command: 'x', workingDirectory: 'apps/cli' }
 
     expect(changedCheck(check, { ...check })).toBeUndefined()
     expect(changedCheck(check, { name: 'a', command: 'x' })).toEqual({ name: 'a', command: 'x' })
+    expect(changedCheck(check, { ...check, partOf: 'test' })).toEqual({ ...check, partOf: 'test' })
   })
 })
 

@@ -44,6 +44,23 @@ export const publishedPort = (output: string) => {
   return Number.isInteger(port) && port > 0 ? port : undefined
 }
 
+const superuser = 'postgres'
+
+/**
+ * What `docker` runs to ask whether the Postgres in `container` answers: over TCP, which the image's initdb server does
+ * not listen on, so it does once the real server is up.
+ */
+export const checkPostgresReady = (container: string): readonly [string, ...string[]] => [
+  'exec',
+  container,
+  'pg_isready',
+  '--quiet',
+  '--host',
+  '127.0.0.1',
+  '--username',
+  superuser
+]
+
 /**
  * The Postgres of one checkout `id`, as CI configures its service, in the Docker that `docker` runs its CLI for:
  * published on that Docker's 127.0.0.1 only, and removed with its scope. `runArguments` add to its `docker run`.
@@ -61,7 +78,6 @@ export const checkPostgresContainer = <E extends { readonly _tag: string }, R>({
   readonly runArguments?: readonly string[]
 }) =>
   Effect.gen(function* () {
-    const superuser = 'postgres'
     const superuserPassword = randomHex()
     const user = 'kitman'
     const password = randomHex()
@@ -114,11 +130,7 @@ export const checkPostgresContainer = <E extends { readonly _tag: string }, R>({
 
     if (hostPort === undefined) return yield* new CheckPostgresUnavailable({ reason: 'docker published no port' })
 
-    // Over TCP, which the image's initdb server does not listen on, so this answers once the real server is up.
-    yield* docker(
-      ['exec', container, 'pg_isready', '--quiet', '--host', '127.0.0.1', '--username', superuser],
-      '10 seconds'
-    ).pipe(
+    yield* docker(checkPostgresReady(container), '10 seconds').pipe(
       Effect.retry({
         schedule: Schedule.min([Schedule.exponential('50 millis', 2), Schedule.spaced('250 millis')]),
         times: 243,

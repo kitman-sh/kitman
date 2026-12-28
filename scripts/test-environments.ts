@@ -29,11 +29,11 @@ const Report = Schema.fromJsonString(
 
 const notRecorded = (reason: string) => new ScriptError({ message: `${reason}. Nothing was recorded.` })
 
-/** Runs the Vitest tests `suite` names and writes `record` if every one of them ran and passed. */
+/** Runs the Vitest tests each of `suites` names, one suite after another, and writes `record` if all of them ran and passed. */
 export const testEnvironments = <E, R>(options: {
   /** Why this machine cannot run the suite, if it cannot. */
   readonly obstacle: Effect.Effect<string | undefined, E, R>
-  readonly suite: readonly string[]
+  readonly suites: readonly (readonly string[])[]
   readonly record: string
 }) =>
   Effect.gen(function* () {
@@ -45,32 +45,30 @@ export const testEnvironments = <E, R>(options: {
 
     const report = `${yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-environments-' })}/report.json`
 
-    const vitest = yield* spawner.spawn(
-      ChildProcess.make(
-        'bun',
-        [
-          'run',
-          'test:vitest',
-          ...options.suite,
-          '--reporter=default',
-          '--reporter=json',
-          `--outputFile.json=${report}`
-        ],
-        {
-          cwd: `${import.meta.dir}/..`,
-          stdin: 'inherit',
-          stdout: 'inherit',
-          stderr: 'inherit',
-          extendEnv: true,
-          env: { KITMAN_TEST_ENVIRONMENTS: 'required' }
-        }
+    const resultsOf = Effect.fnUntraced(function* (suite: readonly string[]) {
+      const vitest = yield* spawner.spawn(
+        ChildProcess.make(
+          'bun',
+          ['run', 'test:vitest', ...suite, '--reporter=default', '--reporter=json', `--outputFile.json=${report}`],
+          {
+            cwd: `${import.meta.dir}/..`,
+            stdin: 'inherit',
+            stdout: 'inherit',
+            stderr: 'inherit',
+            extendEnv: true,
+            env: { KITMAN_TEST_ENVIRONMENTS: 'required' }
+          }
+        )
       )
-    )
 
-    if ((yield* vitest.exitCode) !== 0) return yield* notRecorded('The environment suite failed')
+      if ((yield* vitest.exitCode) !== 0) return yield* notRecorded('The environment suite failed')
 
-    const { testResults } = yield* Schema.decodeEffect(Report)(yield* fs.readFileString(report))
-    const results = testResults.flatMap(({ assertionResults }) => assertionResults)
+      const { testResults } = yield* Schema.decodeEffect(Report)(yield* fs.readFileString(report))
+
+      return testResults.flatMap(({ assertionResults }) => assertionResults)
+    })
+
+    const results = (yield* Effect.forEach(options.suites, resultsOf)).flat()
     const unproven = results.filter(({ status }) => status !== 'passed').map(({ title }) => title)
 
     if (unproven.length > 0) return yield* notRecorded(`These cases did not run: ${unproven.join(', ')}`)
@@ -90,11 +88,14 @@ export const testEnvironments = <E, R>(options: {
     yield* Console.log(`smolvm ${record.version} passed ${cases.length} cases, recorded in ${options.record}`)
   }).pipe(Effect.scoped)
 
+/** Its figures need a machine without the other files' VMs. */
+const measurements = 'environments-measurements.test.ts'
+
 if (import.meta.main)
   runScript(
     testEnvironments({
       obstacle: environmentObstacle(),
-      suite: ['apps/cli/src/environments.test.ts'],
+      suites: [['apps/cli/src/environments-', '--exclude', `**/${measurements}`], [`apps/cli/src/${measurements}`]],
       record: environmentSuiteRecordFile
     })
   )

@@ -93,7 +93,7 @@ same for a Kitman build.
 ## The repeatable test
 
 `bun run test:environments` has the case "runs a linux/arm64 container under emulation in an Environment, once binfmt_misc is
-mounted and QEMU registered", in [`environments.test.ts`](../../../apps/cli/src/environments.test.ts). In Kitman's own image,
+mounted and QEMU registered", in [`environments-image.test.ts`](../../../apps/cli/src/environments-image.test.ts). In Kitman's own image,
 with 2 processors and 2 GB, it expects an arm64 container to fail at first, then mounts `binfmt_misc`, registers QEMU as above,
 and expects the same container to print `aarch64`. It needs KVM, and the machine's Docker to fetch three small images.
 
