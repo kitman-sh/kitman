@@ -465,8 +465,7 @@ const checkSandboxPolicy = (
   checkDirectories: readonly string[],
   postgresHosts: readonly string[],
   docker?: CheckDaemon,
-  packageCacheDir?: string,
-  packageCacheCowSupported?: boolean
+  packageCacheDir?: string
 ): AgentSandboxPolicy => ({
   ...runnerStateSandboxPolicy(sandbox.runner, [
     repositoryClone(sandbox.runner.workRoot, work.repoBinding.id),
@@ -493,9 +492,7 @@ const checkSandboxPolicy = (
   blockedHosts: blockedHostNames(work),
   environment: {
     ...srtCacheEnvironment(cache),
-    ...(packageCacheDir === undefined
-      ? undefined
-      : runnerPackageCacheEnvironment(packageCacheDir, { cowSupported: packageCacheCowSupported }))
+    ...(packageCacheDir === undefined ? undefined : runnerPackageCacheEnvironment(packageCacheDir))
   }
 })
 
@@ -581,8 +578,7 @@ const checkRunner =
     budget?: VerificationBudget,
     systemdScope?: VerificationSystemdOptions,
     packageCacheDir?: string,
-    checksUnderWay?: ChecksUnderWay,
-    packageCacheCowSupported?: boolean
+    checksUnderWay?: ChecksUnderWay
   ) =>
   (checkout: string) =>
   ({
@@ -696,9 +692,7 @@ const checkRunner =
               extendEnv: false,
               env: {
                 ...hostEnv,
-                ...(packageCacheDir === undefined
-                  ? undefined
-                  : runnerPackageCacheEnvironment(packageCacheDir, { cowSupported: packageCacheCowSupported })),
+                ...(packageCacheDir === undefined ? undefined : runnerPackageCacheEnvironment(packageCacheDir)),
                 ...placedDocker,
                 ...env,
                 TMPDIR: checkTmp,
@@ -731,8 +725,7 @@ const checkRunner =
           ownTmp === undefined ? [filesDir] : [filesDir, ownTmp],
           [...route.hosts, ...daemon.hosts],
           docker,
-          packageCacheDir,
-          packageCacheCowSupported
+          packageCacheDir
         )
 
         const [tunnel, ...innerTunnels] = [route.tunnel, daemon.tunnel].filter(script => script !== undefined)
@@ -3419,8 +3412,6 @@ export const verificationExecutor =
 
       const checkouts = runCheckouts(input.rootDir, workUnitCredentials(input.forgeAccess, work))
 
-      const packageCacheCowSupported = packageCache === undefined ? undefined : yield* checkouts.warmBases.cowSupported
-
       const splitBudget = (budget: VerificationBudget | undefined, ways: number): VerificationBudget | undefined =>
         budget === undefined || ways <= 1
           ? budget
@@ -3456,8 +3447,7 @@ export const verificationExecutor =
           splitBudget(input.budget, concurrency),
           input.systemdScope,
           sharesPackages ? packageCache : undefined,
-          input.checksUnderWay,
-          packageCacheCowSupported
+          input.checksUnderWay
         )
 
       if (work.resolve !== undefined) return yield* resolveRevisions(work, work.resolve.revisions, checkouts)
