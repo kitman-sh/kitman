@@ -232,6 +232,105 @@ describe('a Runner whose Egress stops', () => {
   )
 })
 
+describe('a Runner with too little memory for the first check in line', () => {
+  it.effect('names in its heartbeat the work held back, what it needs and what is free, until it fits', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const kitman = fakeKitman(withSettings(() => ({ checkSandbox: 'vm' })))
+        yield* storeRunnerCredential
+        const rpc = yield* fakeRunnerRpc(undefined)
+        const here = yield* engineRunningHere()
+
+        const { id } = yield* here.engine.create({
+          runnerId: 'runner-1',
+          work: { kind: 'check', runId: 'run-1', workUnitId: 'unit-1', repoBindingId: undefined },
+          image: environmentImage,
+          cpus: 1,
+          memory: GiB.make(1)
+        })
+
+        yield* here.engine.start(id)
+
+        const limits: (number | undefined)[] = []
+
+        const open: (typeof OpenRunnerRpc)['Service'] = () =>
+          Effect.map(rpc.open(), client => ({
+            ...client,
+            claim: ({ pool, freeMemoryMib }) =>
+              Effect.sync(() => {
+                if (pool !== 'compute') return {}
+                limits.push(freeMemoryMib)
+
+                return freeMemoryMib === undefined || freeMemoryMib >= 40 * 1024
+                  ? {}
+                  : {
+                      heldBack: {
+                        workUnitId: 'unit-2',
+                        runId: 'run-2',
+                        step: 'verify',
+                        neededMemoryMib: 40 * 1024,
+                        freeMemoryMib
+                      }
+                    }
+              }),
+            expectedSize: () => Effect.succeed({ memoryMib: 6144, cores: 3, durationMillis: 60_000 }),
+            workUnitHolds: ids => Effect.succeed(ids.map(workUnitId => ({ workUnitId, state: 'held' as const })))
+          }))
+
+        const runner = yield* Effect.forkChild(
+          start(kitman.fetch, open).pipe(
+            onCore(makeFakeHerdrCore()),
+            Effect.provideService(RunnerHostPressureReader, idleHost),
+            Effect.provideService(OpenRunnerEngine, () => Effect.succeed(here.engine)),
+            Effect.provideService(RunnerEgressProblem, () => Effect.undefined),
+            Effect.provideService(EnvironmentImageRelease, environmentImage),
+            Effect.provideService(
+              RunnerKvmDevice,
+              Effect.succeed({ open: Effect.succeed<KvmAccess>({ kind: 'open' }) })
+            )
+          )
+        )
+
+        const Short = Schema.Struct({
+          code: Schema.Literal('memory_short'),
+          message: Schema.String,
+          reading: Schema.String
+        })
+
+        /** What its last heartbeat after a minute says is short. */
+        const later = Effect.gen(function* () {
+          for (let seconds = 0; seconds < 60; seconds += 1) {
+            yield* settle
+            yield* TestClock.adjust('1 second')
+          }
+
+          return (heartbeatProblems(kitman.calls).at(-1) ?? []).filter(Schema.is(Short))
+        })
+
+        const short = yield* later
+        const limited = limits.at(-1)
+        yield* here.engine.remove(id)
+        const over = yield* later
+        yield* Fiber.interrupt(runner)
+
+        // 40 GiB available, less the 6.4 kept free of 64, less the 6 the check that runs may still take.
+        expect(limited).toBeGreaterThanOrEqual(27.6 * 1024 - 1)
+        expect(limited).toBeLessThan(33.6 * 1024)
+        expect(short).toMatchObject([
+          {
+            message: expect.stringMatching(
+              /Step "verify" of Run run-2 .*need 40 GiB of memory, and [\d.]+ GiB is free/u
+            ),
+            reading: expect.stringContaining('needs 40 GiB')
+          }
+        ])
+        expect(limits.at(-1)).toBeUndefined()
+        expect(over).toEqual([])
+      })
+    )
+  )
+})
+
 describe('a Runner whose Engine waits for an update', () => {
   const ServicesUpdate = Schema.Struct({ servicesUpdate: Schema.Struct({ runIds: Schema.Array(Schema.String) }) })
 

@@ -17,6 +17,7 @@ import { checkedOrigin, checkedWork } from './checked-origin.test-support'
 import { EngineRefused, type EngineValue, EnvironmentImage } from './environment/engine'
 import { CheckPostgresUnavailable } from './check-postgres-container'
 import { makeEnvironmentSnapshots, snapshotKey, SnapshotNotMade, snapshotRetryTime } from './environment-snapshots'
+import type { EnvironmentSandbox } from './verification-executor'
 
 const declaring = (profile: RepositoryProfile) => ({
   'kitman.config.ts': `import { defineRepository } from '@kitman-sh/sdk/repository'
@@ -139,6 +140,37 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
       expect(second.evidence?.baseline?.checks).toMatchObject([{ outputTail: 'lock of main\n' }])
       expect(here.saved).toHaveLength(1)
       expect(yield* here.engine.list({})).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('build one only once the Runner has room for its preparation', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin({ main: installing, feature: {} })
+      const { here, snapshots, built } = yield* runner
+      const asked = yield* Deferred.make<unknown>()
+      const fits = yield* Deferred.make<void>()
+
+      const room: EnvironmentSandbox['room'] = {
+        reserve: work => Effect.andThen(Deferred.succeed(asked, work), Deferred.await(fits))
+      }
+
+      yield* verifying(
+        {
+          sandbox: inVm(here.engine, undefined, { snapshots, room }),
+          resolveChecks: ({ checks }) => Effect.succeed({ checks })
+        },
+        checkedWork(repository, [installed])
+      )
+
+      expect(yield* Deferred.await(asked)).toEqual({
+        kind: 'preparation',
+        repoBindingId: checkedWork(repository, []).repoBinding.id
+      })
+      expect(yield* here.engine.list({ kind: 'preparation' })).toEqual([])
+      expect(here.saved).toEqual([])
+
+      yield* Deferred.succeed(fits, undefined)
+      yield* built(1)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

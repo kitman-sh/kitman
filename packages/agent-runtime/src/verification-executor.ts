@@ -163,6 +163,7 @@ import {
   snapshotKey,
   SnapshotNotMade
 } from './environment-snapshots'
+import type { EnvironmentRoom } from './environment-room'
 import { blockedHostNames, runnerStateSandboxPolicy, type RunnerStatePaths } from './herdr-executor'
 import { runSandboxCommand, type SandboxCommand, type SandboxSecretRegistry } from './sandbox-command'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
@@ -277,6 +278,8 @@ export type EnvironmentSandbox = {
   readonly environments: CheckEnvironments
   /** The Runner's own. Without them every Environment starts from its image. */
   readonly snapshots?: EnvironmentSnapshots
+  /** The Runner's own. Without it, an Environment that no claim is for starts whatever memory is free. */
+  readonly room?: Pick<EnvironmentRoom, 'reserve'>
   /** How long the Environment's Docker may take to answer; 60 seconds by default. */
   readonly dockerReadyWithin?: Duration.Input
   readonly otherwise: VerificationSandbox | undefined
@@ -636,7 +639,7 @@ const offeredSnapshots = (
   kind: 'check' | 'measure' | 'command'
 ) =>
   Effect.gen(function* () {
-    const { snapshots, engine, environments, runnerId } = sandbox
+    const { snapshots, engine, environments, runnerId, room } = sandbox
     const { read, at, network } = source
     const { revision } = at
 
@@ -701,7 +704,13 @@ const offeredSnapshots = (
 
     const built = (key: string, image: EnvironmentImage) =>
       builds
-        ? snapshots.build(owner, key, revision, file => Effect.tap(prepare(image, file), () => tried(file)))
+        ? snapshots.build(owner, key, revision, file =>
+            (room?.reserve({ kind: 'preparation', repoBindingId }) ?? Effect.void).pipe(
+              Effect.andThen(prepare(image, file)),
+              Effect.tap(() => tried(file)),
+              Effect.scoped
+            )
+          )
         : Effect.void
 
     const keyOf = ({ image, cpus, memory }: EnvironmentLike) =>
@@ -2936,6 +2945,14 @@ export const afterMergeRunner =
         ...(privateHosts === undefined ? undefined : { privateHosts }),
         ...(work.blockedHosts === undefined ? undefined : { blockedHosts: work.blockedHosts })
       }
+
+      yield* (
+        inEnvironment?.room?.reserve({
+          kind: 'after_merge',
+          workUnitId: work.id,
+          repoBindingId: repoBinding.id
+        }) ?? Effect.void
+      )
 
       const opened =
         inEnvironment === undefined

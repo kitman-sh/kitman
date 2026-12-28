@@ -1,0 +1,359 @@
+import { defaultSizeOf, type WorkSize, type WorkToExpect } from '@kitman/core/runner-size'
+import type { HeldBackWork, RunnerProblemReport, WorkUnitClaimResult } from '@kitman/core'
+import type { ResourcePool } from '@kitman/core/resource-class'
+import * as Clock from 'effect/Clock'
+import * as Deferred from 'effect/Deferred'
+import * as Duration from 'effect/Duration'
+import * as Effect from 'effect/Effect'
+import * as Option from 'effect/Option'
+import type { EngineValue, Environment, EnvironmentWork } from './environment/engine'
+import type { HostMemoryInfo, HostPressureState } from './host-pressure'
+import { memoryKeptFree } from './runner-room'
+
+const mib = 1024 ** 2
+
+/** How long until what was held back is asked for again, unless an Environment ends before. */
+export const roomRecheck = Duration.seconds(10)
+
+/** A claim held back counts for this long: with no slot free nobody asks again, and it waits for a slot, not for memory. */
+const heldBackFor = Duration.times(roomRecheck, 3)
+
+/** An Engine or Kitman that does not answer holds claims up for no longer than this. */
+const answerTime = '2 seconds'
+
+/** An Environment the Runner starts without a claim of its own. */
+export type UnclaimedWork = {
+  readonly kind: 'after_merge' | 'preparation'
+  readonly workUnitId?: string
+  readonly repoBindingId: string
+}
+
+type Served = Pick<EnvironmentWork, 'kind' | 'workUnitId' | 'repoBindingId'>
+
+/** What an Environment is for, the same for each one its work starts. */
+const servedKey = ({ kind, workUnitId, repoBindingId }: Served) => workUnitId ?? `${kind} ${repoBindingId ?? ''}`
+
+type Expected = { readonly key: string; readonly memoryMib: number }
+
+type Asker = {
+  readonly pool: ResourcePool | undefined
+  /** The same for each request of one claim, which may overlap. */
+  readonly idempotencyKey: string
+  /** It asks only for work already leased to it, which may start whatever is free. */
+  readonly heldOnly: boolean | undefined
+}
+
+export type EnvironmentRoom = Effect.Success<ReturnType<typeof makeEnvironmentRoom>>
+
+/**
+ * Has one asker at a time decide, so that two never count on the same memory. One that takes longer than `answerTime`
+ * loses its turn to the next, so that a claim Kitman never answers stops no other.
+ */
+const makeTurns = () => {
+  let holder: { readonly asker: string } | undefined
+  let freed = Deferred.makeUnsafe<void>()
+
+  /** Overlapping calls of one `asker` share its turn, which the first of them to end gives up. */
+  return <A, E, R>(asker: string, decide: Effect.Effect<A, E, R>) =>
+    Effect.suspend(() => {
+      let taken: typeof holder
+
+      const take: Effect.Effect<void> = Effect.suspend(() => {
+        const before = holder
+
+        if (before !== undefined && before.asker !== asker)
+          return Deferred.await(freed).pipe(
+            Effect.timeoutOption(answerTime),
+            Effect.andThen(outcome => {
+              if (Option.isNone(outcome) && holder === before) holder = undefined
+
+              return take
+            })
+          )
+        holder ??= { asker }
+        taken = holder
+
+        return Effect.void
+      })
+
+      const giveUp = Effect.suspend(() => {
+        if (taken === undefined || holder !== taken) return Effect.void
+        holder = undefined
+        const waited = freed
+        freed = Deferred.makeUnsafe<void>()
+
+        return Effect.asVoid(Deferred.succeed(waited, undefined))
+      })
+
+      return Effect.andThen(take, decide).pipe(Effect.ensuring(giveUp))
+    })
+}
+
+const inGib = (memoryMib: number) => `${Number((memoryMib / 1024).toFixed(1))} GiB`
+
+/**
+ * Holds what a Runner starts in Environments to the memory it has free. Each claim says what is left for one more, by
+ * which Kitman holds work back, and what starts without a claim is compared here.
+ */
+export const makeEnvironmentRoom = (options: {
+  readonly engine: Pick<EngineValue, 'list' | 'sample'>
+  readonly runnerId: string
+  readonly readMemory: () => HostMemoryInfo
+  readonly pressure: () => HostPressureState
+  /** Kitman's `expectedSize` of work that no claim's answer gave the size of. */
+  readonly expectedSize: (input: {
+    readonly repoBindingId?: string
+    readonly work: WorkToExpect
+  }) => Effect.Effect<WorkSize, Error>
+  /** Has the Runner's idle slots claim again. */
+  readonly claimAgain: Effect.Effect<void>
+}) =>
+  Effect.gen(function* () {
+    const { engine, runnerId } = options
+    const scope = yield* Effect.scope
+    const inTurn = makeTurns()
+    /** By lease: a late answer may lease again a Work Unit that already runs under a newer one. */
+    const claimed = new Map<string, Expected>()
+    const unclaimed = new Map<string, Expected>()
+    /** The claims sent and not answered, by their key: what one brings is not known yet. */
+    const unanswered = new Set<string>()
+    let reservations = 0
+    /** Of Environments that neither gives, as those an earlier process of the Runner left, by their work. */
+    const found = new Map<string, number>()
+    const heldBack = new Map<ResourcePool | undefined, { readonly work: HeldBackWork; readonly at: number }>()
+    let changed = Deferred.makeUnsafe<void>()
+    let recheckDue = false
+
+    const change = Effect.suspend(() => {
+      const waited = changed
+      changed = Deferred.makeUnsafe<void>()
+
+      return Effect.asVoid(Deferred.succeed(waited, undefined))
+    })
+
+    const heldNow = Effect.map(Clock.currentTimeMillis, now =>
+      [...heldBack.values()]
+        .filter(({ at }) => now - at < Duration.toMillis(heldBackFor))
+        .toSorted((a, b) => b.at - a.at)
+        .map(({ work }) => work)
+    )
+
+    /** Memory something of the Runner's gave back may let what waits start. */
+    const roomChanged = Effect.gen(function* () {
+      yield* change
+
+      if ((yield* heldNow).length > 0) yield* options.claimAgain
+    })
+
+    /** What Kitman expects `work` to need; undefined while it does not say, as one from before sizes never does. */
+    const asked = (work: WorkToExpect, repoBindingId: string | undefined) =>
+      options.expectedSize({ work, ...(repoBindingId === undefined ? undefined : { repoBindingId }) }).pipe(
+        Effect.timeout(answerTime),
+        Effect.map(({ memoryMib }): number | undefined => memoryMib),
+        Effect.catchCause(cause => Effect.as(Effect.logWarning('expected_size_unread', cause), undefined))
+      )
+
+    const expectedOfFound = (key: string, { kind, repoBindingId }: Served) =>
+      Effect.gen(function* () {
+        const known = found.get(key)
+
+        if (known !== undefined || kind === 'other') return known ?? 0
+        const work: WorkToExpect = { kind: kind === 'check' ? 'verification' : kind }
+        const memoryMib = yield* asked(work, repoBindingId)
+
+        if (memoryMib === undefined) return defaultSizeOf(work).memoryMib
+        found.set(key, memoryMib)
+
+        return memoryMib
+      })
+
+    const usedBy = ({ id, state }: Environment) =>
+      state !== 'running'
+        ? Effect.succeed(0)
+        : engine.sample(id).pipe(
+            Effect.timeout(answerTime),
+            Effect.map(({ memoryMib }) => memoryMib),
+            Effect.orElseSucceed(() => 0)
+          )
+
+    /** The memory left for one more Environment, and whether any runs or is about to. */
+    const measure = Effect.gen(function* () {
+      const listed = yield* engine.list({ runnerId }).pipe(Effect.timeoutOption(answerTime), Effect.option)
+
+      // A machine's test VM is no work, and is gone in a moment.
+      const environments = Option.getOrElse(Option.flatten(listed), (): readonly Environment[] => []).filter(
+        ({ work, state }) => work.kind !== 'other' && state !== 'stopped'
+      )
+
+      const byKey = new Map<string, readonly Environment[]>()
+
+      for (const environment of environments) {
+        const key = servedKey(environment.work)
+        byKey.set(key, [...(byKey.get(key) ?? []), environment])
+      }
+
+      const known = new Map<string, number>()
+
+      for (const { key, memoryMib } of claimed.values()) known.set(key, Math.max(memoryMib, known.get(key) ?? 0))
+
+      for (const { key, memoryMib } of unclaimed.values()) known.set(key, memoryMib + (known.get(key) ?? 0))
+
+      for (const key of found.keys()) if (!byKey.has(key)) found.delete(key)
+
+      // A paused Environment holds no memory and takes none.
+      const running = [...new Set([...known.keys(), ...byKey.keys()])].filter(
+        key => byKey.get(key)?.every(({ state }) => state === 'paused') !== true
+      )
+
+      const stillToTake = yield* Effect.forEach(
+        running,
+        key =>
+          Effect.gen(function* () {
+            const ofKey = byKey.get(key) ?? []
+            const [first] = ofKey
+            const expected = known.get(key) ?? (first === undefined ? 0 : yield* expectedOfFound(key, first.work))
+            const used = yield* Effect.forEach(ofKey, usedBy, { concurrency: 'unbounded' })
+
+            return Math.max(
+              0,
+              used.reduce((left, memoryMib) => left - memoryMib, expected)
+            )
+          }),
+        { concurrency: 'unbounded' }
+      )
+
+      const { availableBytes, totalBytes } = options.readMemory()
+
+      return {
+        // An Engine that does not say what runs may run something.
+        runsNone: Option.isSome(Option.flatten(listed)) && running.length === 0,
+        freeMemoryMib: Math.max(
+          0,
+          Math.floor(
+            stillToTake.reduce(
+              (left, memoryMib) => left - memoryMib,
+              (availableBytes - memoryKeptFree(totalBytes)) / mib
+            )
+          )
+        )
+      }
+    })
+
+    /** What one more Environment may be expected to need now; undefined for no limit. */
+    const limitFor = (asker: string) =>
+      Effect.map(measure, ({ runsNone, freeMemoryMib }) => {
+        if (runsNone && [...unanswered].every(key => key === asker)) return undefined
+
+        return options.pressure().memoryThrottled === true ? 0 : freeMemoryMib
+      })
+
+    const askAgainLater = Effect.suspend(() => {
+      if (recheckDue) return Effect.void
+      recheckDue = true
+
+      return Effect.sleep(roomRecheck).pipe(
+        Effect.andThen(Effect.sync(() => (recheckDue = false))),
+        Effect.andThen(roomChanged),
+        Effect.forkIn(scope),
+        Effect.asVoid
+      )
+    })
+
+    const leased = ({ workUnit, expected }: WorkUnitClaimResult) =>
+      Effect.sync(() => {
+        if (workUnit !== undefined && expected !== undefined)
+          claimed.set(workUnit.lease.leaseId, { key: workUnit.id, memoryMib: expected.memoryMib })
+      })
+
+    const holds = (pool: ResourcePool | undefined, { heldBack: held }: WorkUnitClaimResult) =>
+      Effect.gen(function* () {
+        if (held !== undefined) {
+          heldBack.set(pool, { work: held, at: yield* Clock.currentTimeMillis })
+          yield* askAgainLater
+        } else if (heldBack.delete(pool)) yield* change
+      })
+
+    /** Whether work without a claim, expected to need `memoryMib`, may start now. */
+    const mayStart = (asker: string, kind: UnclaimedWork['kind'], memoryMib: number) =>
+      Effect.gen(function* () {
+        if (options.pressure().memorySaturated) return false
+
+        if (kind === 'preparation' && (yield* heldNow).length > 0) return false
+        const most = yield* limitFor(asker)
+
+        return most === undefined || memoryMib <= most
+      })
+
+    return {
+      /** Sends a claim with the memory there is for what it may bring, one claim at a time, and keeps what it answers. */
+      claiming: <E, R>(
+        { pool, idempotencyKey, heldOnly }: Asker,
+        claim: (limit: { readonly freeMemoryMib?: number }) => Effect.Effect<WorkUnitClaimResult, E, R>
+      ) =>
+        heldOnly === true
+          ? Effect.tap(claim({}), leased)
+          : inTurn(
+              idempotencyKey,
+              Effect.flatMap(limitFor(idempotencyKey), freeMemoryMib => {
+                unanswered.add(idempotencyKey)
+
+                return claim(freeMemoryMib === undefined ? {} : { freeMemoryMib }).pipe(
+                  Effect.tap(leased),
+                  Effect.tap(answer => holds(pool, answer)),
+                  Effect.ensuring(Effect.sync(() => unanswered.delete(idempotencyKey)))
+                )
+              })
+            ),
+      /** The work leased under `leaseId` is over, and its Environment with it. */
+      finished: (leaseId: string) => Effect.suspend(() => (claimed.delete(leaseId) ? roomChanged : Effect.void)),
+      /**
+       * Waits until an Environment for `work` fits, and counts what it is expected to need until the scope closes. A
+       * preparation also waits while a claim is held back.
+       */
+      reserve: ({ kind, ...work }: UnclaimedWork) =>
+        Effect.gen(function* () {
+          const { workUnitId } = work
+
+          // Its claim was given room already.
+          if (workUnitId !== undefined && [...claimed.values()].some(({ key }) => key === workUnitId)) return
+          reservations += 1
+          const reservation = `reservation ${reservations}`
+
+          yield* Effect.addFinalizer(() =>
+            Effect.suspend(() => (unclaimed.delete(reservation) ? roomChanged : Effect.void))
+          )
+
+          const memoryMib = (yield* asked({ kind }, work.repoBindingId)) ?? defaultSizeOf({ kind }).memoryMib
+
+          const reserved = Effect.gen(function* () {
+            if (!(yield* mayStart(reservation, kind, memoryMib))) return false
+            unclaimed.set(reservation, { key: servedKey({ kind, ...work }), memoryMib })
+
+            return true
+          })
+
+          while (true) {
+            const next = changed
+
+            if (yield* inTurn(reservation, reserved)) return
+            yield* Effect.timeoutOption(Deferred.await(next), roomRecheck)
+          }
+        }),
+      /** What is held back, what it needs and what is free, for the Runner's heartbeat. */
+      problems: Effect.map(heldNow, ([held]): readonly RunnerProblemReport[] => {
+        if (held === undefined) return []
+        const step = `Step "${held.step.slice(0, 80)}" of Run ${held.runId}`
+        const needs = inGib(held.neededMemoryMib)
+        const free = inGib(held.freeMemoryMib)
+
+        return [
+          {
+            code: 'memory_short',
+            message: `${step} is first in line and is expected to need ${needs} of memory, and ${free} is free for it; until it fits, the Runner starts no work that needs an Environment.`,
+            fix: 'Wait for running work to finish, or free memory on the host.',
+            reading: `${step} needs ${needs}, ${free} free`
+          }
+        ]
+      })
+    }
+  })

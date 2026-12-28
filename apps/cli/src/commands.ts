@@ -165,6 +165,7 @@ import type {
   RepositoryReached,
   RunnerContainers,
   RunnerMachineSize,
+  ClaimOptions,
   RunnerReplicaControl,
   RunningWork,
   StepContainers,
@@ -3609,6 +3610,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       makeVmHost,
       checkEnvironmentsSweepInterval,
       makeCheckEnvironments,
+      makeEnvironmentRoom,
       makeEnvironmentSnapshots,
       pausableEngine,
       vmSupport,
@@ -4496,6 +4498,19 @@ function startCanonicalHerdrRunnerCommand(input: {
             )
 
           const signals = yield* makeReplicaSignals
+
+          const room =
+            runnerEngine === undefined
+              ? undefined
+              : yield* makeEnvironmentRoom({
+                  engine: runnerEngine,
+                  runnerId: input.runnerId,
+                  readMemory: () => readPressure(input.runnerId).memory,
+                  pressure: pressureMonitor.current,
+                  expectedSize: rpc.expectedSize,
+                  claimAgain: signals.push(WorkAvailable.make({}))
+                })
+
           const networkHosts = makeNetworkHostWatch(rpcNetworkHosts(rpc))
           const heartbeat = networkHosts.heartbeating(rpc.heartbeat)
 
@@ -4837,6 +4852,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                   runnerId: input.runnerId,
                   environments: checkEnvironments,
                   ...(snapshots === undefined ? undefined : { snapshots }),
+                  ...(room === undefined ? undefined : { room }),
                   otherwise
                 }
           }
@@ -5207,6 +5223,12 @@ function startCanonicalHerdrRunnerCommand(input: {
               options
             )
 
+          /** Only work for the slots starts in an Environment as it is claimed. */
+          const mayStartEnvironment = ({ resolveOnly, deployOnly, unnamedDeployOnly }: ClaimOptions) =>
+            resolveOnly !== true && deployOnly !== true && unnamedDeployOnly !== true
+
+          const worksInEnvironments = () => live.sandbox === 'vm' || checksNow().sandbox === 'vm'
+
           const activeInSlots = () =>
             [...activeWork.values()].filter(work => runningKindOf(work) !== 'resolve' && !isDeployBesideSlots(work))
 
@@ -5224,13 +5246,13 @@ function startCanonicalHerdrRunnerCommand(input: {
 
           const control = (capacitySlot: string): RunnerReplicaControl => {
             return {
-              claim: (idempotencyKey, options) =>
-                Effect.suspend(() => {
-                  if (claimHeld(options)) return Effect.succeed({})
+              claim: (idempotencyKey, options) => {
+                const claim = Effect.fnUntraced(function* (limit: { readonly freeMemoryMib?: number }) {
+                  if (claimHeld(options)) return {}
 
                   claimsInFlight += 1
 
-                  return checksToCarryOn.pipe(
+                  return yield* checksToCarryOn.pipe(
                     Effect.flatMap(carriesOn =>
                       claims.watch(
                         options,
@@ -5238,6 +5260,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                           capacitySlot,
                           rpc.claim({
                             ...options,
+                            ...limit,
                             ...(checksWaitForVms() ? { withoutChecks: true } : undefined),
                             ...(carriesOn.length === 0
                               ? undefined
@@ -5260,8 +5283,17 @@ function startCanonicalHerdrRunnerCommand(input: {
                     Effect.ensuring(Effect.sync(() => (claimsInFlight -= 1))),
                     Effect.tapError(onProtocolRefusal)
                   )
-                }),
-              finished: (_workUnitId, leaseId) => Effect.sync(() => void activeWork.delete(leaseId)),
+                })
+
+                return room !== undefined && worksInEnvironments() && mayStartEnvironment(options)
+                  ? room.claiming({ idempotencyKey, pool: options.pool, heldOnly: options.heldOnly }, claim)
+                  : claim({})
+              },
+              finished: (_workUnitId, leaseId) =>
+                Effect.andThen(
+                  Effect.sync(() => void activeWork.delete(leaseId)),
+                  room?.finished(leaseId) ?? Effect.void
+                ),
               heartbeatReplica: () =>
                 // The Runner is on its next release now, so only the worker of that one speaks for it.
                 siblings.draining()
@@ -5273,9 +5305,10 @@ function startCanonicalHerdrRunnerCommand(input: {
                         claims.problems,
                         refreshVmProblem,
                         measureOthers,
-                        readAcceptedDeploys
+                        readAcceptedDeploys,
+                        room?.problems ?? Effect.succeed([])
                       ]),
-                      ([unreaped, disk, stalled]) =>
+                      ([unreaped, disk, stalled, , , , short]) =>
                         reportingServicesUpdate(services?.report(), servicesUpdate =>
                           controlPlane.client.heartbeatRunner(input.runnerId, {
                             ...reported,
@@ -5287,7 +5320,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                               ...unreaped,
                               ...disk,
                               ...stalled.map(problem => ({ ...problem, runnerReplicaId: replica.id })),
-                              ...hostPressureProblems(pressureMonitor.current(), currentPools().compute)
+                              ...hostPressureProblems(pressureMonitor.current(), currentPools().compute),
+                              ...short.map(problem => ({ ...problem, runnerReplicaId: replica.id }))
                             ]),
                             capabilities: capabilitiesNow(),
                             labels: runner.labels,
@@ -9463,7 +9497,7 @@ function hostThrottleRow(state: Runner['state']) {
   if (state.kind !== 'needs_attention') return undefined
 
   const throttle = state.problems.filter(
-    problem => problem.code === 'host_overloaded' || problem.code === 'memory_pressure'
+    ({ code }) => code === 'host_overloaded' || code === 'memory_pressure' || code === 'memory_short'
   )
 
   return throttle.length === 0 ? undefined : { hostThrottle: throttle.map(problem => problem.message).join(' ') }

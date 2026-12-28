@@ -65,6 +65,7 @@ export const RunnerProblemCodes = [
   'service_outside_slice',
   'host_overloaded',
   'memory_pressure',
+  'memory_short',
   'claims_stalled',
   'no_kvm',
   'egress_down'
@@ -763,6 +764,20 @@ export const vmWorkOf = (settings: Pick<RunnerSettings, 'sandbox' | 'checkSandbo
   ...(settings.sandbox === 'vm' ? ['agents' as const] : []),
   ...((settings.checkSandbox ?? settings.sandbox) === 'vm' ? ['checks' as const] : [])
 ]
+
+/** The work a Runner runs in Environments now, by what it last reported it applies and, for its checks, else its settings. */
+export const environmentWorkOf = (runner: {
+  readonly settings: Pick<RunnerSettings, 'sandbox' | 'checkSandbox'>
+  readonly appliedSettings?: Pick<RunnerAppliedSettings, 'sandbox' | 'checkSandbox'> | undefined
+}): readonly RunnerVmWork[] => {
+  const { settings, appliedSettings: applied } = runner
+
+  return vmWorkOf({
+    // Agents run elsewhere until the Runner says otherwise: its kitman may run only checks in `vm`.
+    sandbox: applied?.sandbox ?? 'srt',
+    checkSandbox: applied?.checkSandbox ?? settings.checkSandbox ?? settings.sandbox
+  })
+}
 
 const RunnerSettingValue = Schema.Union([Schema.Finite, Schema.String, Schema.Array(Schema.String), Schema.Null])
 
