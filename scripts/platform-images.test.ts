@@ -1,6 +1,20 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import * as Effect from 'effect/Effect'
+import * as Schema from 'effect/Schema'
 
 const root = `${import.meta.dir}/..`
+
+const decodeWorkflow = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    jobs: Schema.Record(
+      Schema.String,
+      Schema.Struct({
+        if: Schema.optional(Schema.String),
+        needs: Schema.optional(Schema.Union([Schema.String, Schema.Array(Schema.String)]))
+      })
+    )
+  })
+)
 
 const repository = 'registry.test/environment'
 
@@ -252,4 +266,20 @@ test('scripts/platform-images.sh archive writes the archive an Engine boots and 
 
   expect(built).toBeDefined()
   expect(calls).toContain(`image rm ${built}`)
+})
+
+describe('.github/workflows/images.yml', () => {
+  test('goes on past the skipped environment-build when a release reuses the Environment image', () => {
+    const read = Bun.spawnSync(['cat', `${root}/.github/workflows/images.yml`])
+    const { jobs } = Effect.runSync(decodeWorkflow(Bun.YAML.parse(read.stdout.toString())))
+
+    // GitHub skips every job after a skipped one, however far, unless its own condition calls a status function.
+    for (const name of ['runner-binaries', 'image-api', 'image-manifest', 'smoke', 'publish']) {
+      const job = jobs[name]
+
+      expect(job?.if, name).toContain('!cancelled()')
+
+      for (const need of [job?.needs ?? []].flat()) expect(job?.if, name).toContain(`needs.${need}.result == 'success'`)
+    }
+  })
 })
