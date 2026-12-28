@@ -3491,6 +3491,29 @@ describe('plan', () => {
       }
 
       it.each([
+        ['Mission', { missionId: 'another-mission' }],
+        ['goal', { goal: 'Admins sign in with a passkey' }],
+        ['scope', { scope: { in: ['Passkeys'], out: [] } }]
+      ])('refuses a Run that planned another %s, planning and filing nothing', (_, input) =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const artifact = yield* unsettled
+
+            const { run, mission } = yield* fileLoop({
+              input: { fromPlanRunId: 'plan-run-1', ...input },
+              hostSteps: { 'unsettled-plan-of': artifact === undefined ? {} : { artifact } },
+              outputs: {}
+            })
+
+            expect(failure(run.result)).toMatchObject({ _tag: 'PlanInputRefused' })
+            expect(String(failure(run.result))).toContain('plan-run-1 planned another Mission, goal or scope')
+            expect(run.agentLaunches).toEqual([])
+            expect(mission.requests).toEqual([])
+          })
+        )
+      )
+
+      it.each([
         ['kept none', {}],
         ['kept one this Plan cannot read', { artifact: { artifactId: 'a', title: 'Plan', text: 'Plan', data: {} } }],
         ['may not be read', scriptedFailure('Run plan-run-1 not found', 'not_found')]

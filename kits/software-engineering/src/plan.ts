@@ -83,7 +83,7 @@ const Input = Schema.Struct({
   }),
   fromPlanRunId: Schema.optional(Schema.String).annotate({
     description:
-      'In file mode, a Plan Run whose plan review did not converge: this Run goes on from its last revised plan and the concerns still open, or plans anew when it cannot read them.'
+      'In file mode, a Plan Run whose plan review did not converge: this Run goes on from its last revised plan and the concerns still open, or plans anew when it cannot read them. Refused when that Run planned another Mission, goal or scope.'
   }),
   repoBindingId: Schema.optional(Schema.String).annotate({
     description: "The Team's default RepoBinding when left out."
@@ -1626,6 +1626,9 @@ const fileModeOf = ({ implement, missionId, goal, scope, teamId }: typeof Input.
 
 /** The last plan of a Run whose plan review did not converge, and the concerns the reviewer still held on it. */
 const UnsettledPlan = Schema.Struct({
+  missionId: Schema.String,
+  /** The goal and scope it planned. */
+  asked: Schema.String,
   plan: FilePlan,
   concerns: Schema.Array(HeldConcern).check(Schema.isMinLength(1))
 })
@@ -1676,6 +1679,11 @@ const filedUnattended = (input: typeof Input.Type) =>
 
     const unsettled = input.fromPlanRunId === undefined ? undefined : yield* unsettledPlanOf(input.fromPlanRunId)
 
+    if (unsettled !== undefined && (unsettled.missionId !== missionId || unsettled.asked !== asked))
+      return yield* new PlanInputRefused({
+        reason: `Run ${input.fromPlanRunId} planned another Mission, goal or scope, so this Run cannot go on from it`
+      })
+
     const revisions = input.reviewRevisions ?? 'auto'
 
     let reviewed =
@@ -1688,7 +1696,7 @@ const filedUnattended = (input: typeof Input.Type) =>
       const spent = revisionsSpent(revisions, round - 1, held)
 
       if (spent !== undefined) {
-        yield* keepUnsettled({ plan: reviewed, concerns: held })
+        yield* keepUnsettled({ missionId, asked, plan: reviewed, concerns: held })
 
         return yield* spent
       }
@@ -1697,7 +1705,7 @@ const filedUnattended = (input: typeof Input.Type) =>
       const stopped = notConverging(revisions, round, held, revised.concerns)
 
       if (stopped !== undefined) {
-        yield* keepUnsettled({ plan: revised.plan, concerns: revised.concerns })
+        yield* keepUnsettled({ missionId, asked, plan: revised.plan, concerns: revised.concerns })
 
         return yield* stopped
       }

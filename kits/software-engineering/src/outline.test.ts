@@ -427,9 +427,11 @@ describe('the shipped Loops read for their outlines', () => {
           )
         : undefined
     ).toEqual([1, 0, 0, 1])
-    // File mode's refused Inputs, its NeedsDecision, its ReviewNotConverging, file mode's fields outside it and words
-    // missing; then implemented, finished and out of rounds, and failing once the held Tasks are left for pickup.
+    // File mode's refused Inputs, its NeedsDecision, a Run it cannot go on from, its ReviewNotConverging, file mode's
+    // fields outside it and words missing; then implemented, finished and out of rounds, and failing once the held Tasks
+    // are left for pickup.
     expect(nodes.filter(node => node.kind === 'end').map(node => node.fails === true)).toEqual([
+      false,
       false,
       false,
       true,

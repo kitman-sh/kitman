@@ -109,11 +109,11 @@ const planFailures: ReadonlyMap<string, { readonly why: string; readonly advice:
   [
     reviewNotConverging,
     {
-      why: 'its plan review did not converge, so the reviewer still held concerns about the last revised plan, which that Run shows',
+      why: 'its plan review did not converge, so the reviewer still held concerns about the last revised plan',
       advice: {
         recommendation: planAgain,
         reason:
-          'A new Plan Run goes on from the last revised plan and the concerns still open, and has it reviewed again before it files anything.'
+          'A new Plan Run goes on from the last revised plan and the concerns still open, or plans anew when it cannot read them, and files nothing before its plan is reviewed again.'
       }
     }
   ],

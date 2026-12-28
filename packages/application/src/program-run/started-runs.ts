@@ -17,7 +17,7 @@ import {
   readableRun,
   readableTeam,
   readableVision,
-  teamReadByEveryReaderOfRun,
+  runsReadByEveryReaderOfRun,
   type TeamReaderValue
 } from '@kitman/db/team-reader'
 import { and, desc, eq, sql, type SQL } from 'drizzle-orm'
@@ -474,9 +474,7 @@ export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStor
   runArtifact: (lease, { runId, kind }) =>
     db.transaction(tx =>
       Effect.gen(function* () {
-        const { run } = yield* readRunOf(tx, lease, runId, callerId =>
-          teamReadByEveryReaderOfRun(runs.teamId, callerId)
-        )
+        const { run } = yield* readRunOf(tx, lease, runId, runsReadByEveryReaderOfRun)
 
         if (kind === transcriptsArtifactKind)
           return yield* new ApplicationError('step_refused', "A read of other Runs' Transcripts is not handed on")

@@ -15731,28 +15731,9 @@ contract('ProgramRunStore journal against Postgres', () => {
 
             expect(failure?.code).toBe('ReviewNotConverging')
 
-            const { questionId } = yield* run(
-              withStore(store =>
-                store.openQuestion(pmLease, 'plan_again', {
-                  prompt: `Its Plan Run ${runId} failed (${failure?.code}). Plan it again?`,
-                  options: ['Plan again', 'I will plan it'],
-                  recommended: 'Plan again',
-                  recommendationReason: 'It goes on from the last revised plan.'
-                })
-              )
-            )
-
             const shownTo = (person: string) =>
               run(
                 Effect.gen(function* () {
-                  const [question] = yield* withDb(db =>
-                    db
-                      .select({ prompt: questions.prompt })
-                      .from(questions)
-                      .innerJoin(runs, eq(runs.id, questions.runId))
-                      .where(and(eq(questions.id, questionId), readableRun({ person })))
-                  )
-
                   const plans = yield* withDb(db =>
                     db
                       .select({ summary: runs.failureSummary })
@@ -15762,23 +15743,97 @@ contract('ProgramRunStore journal against Postgres', () => {
 
                   const artifacts = yield* withStore(store => store.lineageArtifacts(runId, { person }))
 
-                  return { question: question?.prompt, plans, artifacts: artifacts.map(({ text }) => text) }
+                  return { plans, artifacts: artifacts.map(({ text }) => text) }
                 })
               )
 
-            const lead = yield* shownTo('user-2')
-
-            expect(lead).toEqual({
-              question: expect.stringContaining('ReviewNotConverging'),
-              plans: [],
-              artifacts: []
-            })
-            expect(lead.question).not.toContain(concern)
-            expect(yield* shownTo('user-1')).toMatchObject({
+            expect(yield* shownTo('user-2')).toEqual({ plans: [], artifacts: [] })
+            expect(yield* shownTo('user-1')).toEqual({
               plans: [{ summary: failureSummary }],
               artifacts: [concern]
             })
           })
+        )
+
+        it.live.each(['Mission', 'Vision'] as const)(
+          'hands what it kept for a private %s only to a Run that no one outside it reads',
+          kind =>
+            Effect.gen(function* () {
+              const scopeId = `${id}-kept-${createId()}`
+
+              yield* run(
+                withDb(db =>
+                  Effect.gen(function* () {
+                    const secret = {
+                      id: scopeId,
+                      workspaceId,
+                      name: 'Secret',
+                      status: 'active' as const,
+                      visibility: 'private' as const
+                    }
+
+                    if (kind === 'Mission') {
+                      yield* db.insert(missions).values(secret)
+                      yield* db.insert(missionMembers).values({ missionId: scopeId, userId: 'user-1' })
+                    } else {
+                      yield* db.insert(visions).values(secret)
+                      yield* db.insert(visionMembers).values({ visionId: scopeId, userId: 'user-1' })
+                    }
+                  })
+                )
+              )
+
+              const starter = yield* run(admit())
+              const starterLease = leaseOf(yield* run(claimRun(starter.id)))
+
+              const startInside = (step: string) =>
+                Effect.gen(function* () {
+                  const { runId } = yield* run(
+                    withStore(store =>
+                      store.startRun(starterLease, {
+                        step,
+                        loop: loopSlug,
+                        input: { name: step },
+                        ...(kind === 'Mission' ? { missionId: scopeId } : { visionId: scopeId })
+                      })
+                    )
+                  )
+
+                  return { runId, lease: leaseOf(yield* run(claimRun(runId))) }
+                })
+
+              const source = yield* startInside('plan')
+
+              yield* run(
+                withStore(store =>
+                  store.storeArtifact(source.lease, { step: 'kept', kind: 'plan', title: 'Plan', text: 'secret plan' })
+                )
+              )
+
+              const readAs = (lease: ProgramLease) =>
+                withStore(store => store.runArtifact(lease, { runId: source.runId, kind: 'plan' }))
+
+              const inside = yield* startInside('plan-again')
+              const kept = { artifact: { text: 'secret plan' } }
+
+              expect((yield* run(Effect.flip(readAs(starterLease)))).message).toBe(`Run ${source.runId} not found`)
+              expect(yield* run(readAs(inside.lease))).toMatchObject(kept)
+
+              // Everyone who may read its parent is handed what a Child Run reads.
+              yield* run(
+                withDb(db => db.update(runs).set({ parentRunId: starter.id }).where(eq(runs.id, inside.runId)))
+              )
+              expect((yield* run(Effect.flip(readAs(inside.lease)))).message).toBe(`Run ${source.runId} not found`)
+
+              yield* run(
+                withDb(db =>
+                  kind === 'Mission'
+                    ? db.update(missions).set({ visibility: 'workspace' }).where(eq(missions.id, scopeId))
+                    : db.update(visions).set({ visibility: 'workspace' }).where(eq(visions.id, scopeId))
+                )
+              )
+              expect(yield* run(readAs(starterLease))).toMatchObject(kept)
+            })
         )
       })
 
