@@ -4,8 +4,6 @@ import { cgroupCpuTime } from '@kitman/agent-runtime/check-stall'
 import { Engine, GiB } from '@kitman/agent-runtime/environment/engine'
 import { engineProgram } from '@kitman/agent-runtime/environment/engine-files'
 import { pinnedEngine } from '@kitman/agent-runtime/environment/engine-release'
-import { type EnvironmentSize, SizeReports } from '@kitman/agent-runtime/environment/environment-sizes'
-import { measuredEngine } from '@kitman/agent-runtime/environment/measured-engine'
 import {
   EngineUnderTest,
   engineSuite,
@@ -13,12 +11,8 @@ import {
 } from '@kitman/agent-runtime/environment/engine-suite.test-support'
 import { kvmDevice, makeVmHost } from '@kitman/agent-runtime/kvm-host'
 import * as Console from 'effect/Console'
-import * as Context from 'effect/Context'
-import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
-import * as Layer from 'effect/Layer'
-import * as Schedule from 'effect/Schedule'
 import { deciderAnswer } from './egress-decider.test-support'
 import { engineService, systemctl } from './engine-service.test-support'
 import { CliError } from './errors'
@@ -28,13 +22,14 @@ import {
   EngineFilesUnderTest,
   Machines,
   connect,
+  detach,
   images,
   noParent,
   obstacle,
   realEngine,
   realEngineName,
-  required,
   startedMachine,
+  stillDetached,
   unusedBinding
 } from './environments.test-support'
 
@@ -48,19 +43,6 @@ const terminalObstacle =
       Effect.catch(({ message }) => Effect.succeed(message))
     )
   ))
-
-/** Fills a buffer of 1 GiB over and over, which keeps one core busy, for 10 seconds. */
-const takesOneGibAndOneCore = ['timeout', '10', 'dd', 'if=/dev/zero', 'of=/dev/null', 'bs=1G', 'count=1000000'] as const
-
-/** Starts a process that outlives the command, and prints its number and which boot of the VM it runs in. */
-const detach = `sleep 600 </dev/null >/dev/null 2>&1 &
-echo $! >/dev/shm/detached
-echo kept >/root/kept
-cat /dev/shm/detached /proc/sys/kernel/random/boot_id`
-
-/** Prints the same as `detach` while its process runs in the same boot, and fails once it does not. */
-const stillDetached = `kill -0 "$(cat /dev/shm/detached)" && grep -q kept /root/kept &&
-cat /dev/shm/detached /proc/sys/kernel/random/boot_id`
 
 /** Keeps every processor of a VM with 4 busy, for as long as it runs. */
 const staysBusy = `for i in 1 2 3 4; do
@@ -247,59 +229,6 @@ engineSuite(realEngineName, realEngine, {
       }).pipe(Effect.provide(BunServices.layer))
     )
 
-    it.effect('measures the memory and processor time a program in an Environment uses', () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem
-        const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-sizes-' })
-        const runnerId = 'runner-measured'
-        const reported: EnvironmentSize[] = []
-
-        const engine = Context.get(
-          yield* Layer.build(
-            measuredEngine({ runnerId, file: `${directory}/sizes.json` }).pipe(
-              Layer.provide(Layer.succeed(SizeReports, { report: size => Effect.sync(() => void reported.push(size)) }))
-            )
-          ),
-          Engine
-        )
-
-        const { id } = yield* Effect.acquireRelease(
-          engine.create({
-            runnerId,
-            work: { kind: 'program', runId: 'run-1', workUnitId: 'unit-1', repoBindingId: undefined },
-            image: images.alpine,
-            cpus: 2,
-            memory: GiB.make(2)
-          }),
-          environment => Effect.orDie(engine.remove(environment.id))
-        )
-
-        yield* engine.start(id)
-        const command = yield* engine.run(id, { command: takesOneGibAndOneCore, name: 'busy' })
-        yield* readCommandOutput(command).pipe(Effect.provideService(Engine, engine))
-        yield* engine.remove(id)
-
-        yield* Effect.sync(() => reported.length).pipe(
-          Effect.repeat({ until: count => count === 2, schedule: Schedule.spaced('100 millis') }),
-          Effect.timeout('20 seconds')
-        )
-
-        const [program, whole] = reported
-
-        for (const size of [program, whole]) {
-          expect(size?.partial).toBe(false)
-          expect(size?.peakMemoryMib).toBeGreaterThan(1024 * 0.8)
-          expect(size?.peakMemoryMib).toBeLessThan(1024 * 1.2)
-          expect(size?.cpuMillis).toBeGreaterThan(10_000 * 0.8)
-          expect(size?.cpuMillis).toBeLessThan(10_000 * 1.2)
-        }
-
-        expect(program).toMatchObject({ name: 'busy', environment: id })
-        expect(whole).toMatchObject({ environment: id, work: { kind: 'program', workUnitId: 'unit-1' } })
-        expect(whole).not.toHaveProperty('name')
-      }).pipe(Effect.provide(BunServices.layer))
-    )
-
     it.effect(
       "shares the processor between two busy Environments by the weights 300 and 100 of their VMs' cgroups, set again after a restart of the Engine and a resume",
       () =>
@@ -447,30 +376,6 @@ engineSuite(realEngineName, realEngine, {
             expect(yield* after.detach).toBe(0)
           }).pipe(Effect.provide(BunServices.layer)),
         { timeout: 180_000 }
-      )
-
-    // A machine busy with every other test can take longer, so only `test:environments` measures it.
-    if (required)
-      it.effect('answers from a VM started from saved state in under 5 s', () =>
-        Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem
-          const { machines, machine: source, binding } = yield* startedMachine
-          const detached = yield* machines.shell(source, detach)
-          const saved = `${yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-saved-' })}/state.checkpoint`
-          yield* fs.writeFile(saved, yield* machines.checkpoint(source))
-
-          const [took, answer] = yield* Effect.timed(
-            Effect.gen(function* () {
-              const machine = yield* machines.restore(saved)
-              yield* machines.start(machine, binding('b'))
-
-              return yield* machines.shell(machine, stillDetached)
-            })
-          )
-
-          expect(answer).toBe(detached)
-          expect(Duration.toMillis(took)).toBeLessThan(5000)
-        }).pipe(Effect.provide(BunServices.layer))
       )
   }
 })

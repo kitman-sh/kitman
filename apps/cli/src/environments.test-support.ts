@@ -17,6 +17,7 @@ import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
+import { inject } from 'vitest'
 import { egressDecider } from './egress-decider.test-support'
 import { egressService, engineService, systemctl } from './engine-service.test-support'
 import { type EgressBinding, mediatedMachines } from './mediated-machines.test-support'
@@ -115,16 +116,35 @@ export const realEngine = Layer.unwrap(
   })
 ).pipe(Layer.provide(BunServices.layer))
 
-/** Kitman's own Environment image, built here once for the Engine under test. */
+/** The archive of Kitman's own Environment image, built once for every test file of this run. */
+const sharedKitmanImage = Effect.gen(function* () {
+  const archive = `${inject('sharedImages')}/environment.tar`
+
+  // The files that need it run at once, in processes of their own.
+  yield* runCommand(
+    'flock',
+    [
+      `${archive}.lock`,
+      'sh',
+      '-c',
+      '[ -e "$2" ] || exec "$1" archive "$2"',
+      'sh',
+      `${import.meta.dirname}/../../../scripts/platform-images.sh`,
+      archive
+    ],
+    { timeout: '10 minutes' }
+  )
+
+  return archive
+})
+
+/** Kitman's own Environment image, among the images of the Engine under test. */
 export const kitmanImage = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
   const files = yield* EngineFilesUnderTest
   const archive = environmentImageArchive(files)
 
-  if (!(yield* fs.exists(archive)))
-    yield* runCommand(`${import.meta.dirname}/../../../scripts/platform-images.sh`, ['archive', archive], {
-      timeout: '10 minutes'
-    })
+  if (!(yield* fs.exists(archive))) yield* fs.link(yield* sharedKitmanImage, archive)
 
   return yield* defaultEnvironmentImage(files)
 })
@@ -162,6 +182,16 @@ export const required = Effect.runSync(Config.option(Config.String('KITMAN_TEST_
 export const noParent = '0'.repeat(32)
 
 export const connect = 'echo hello | nc -w 5 192.0.2.1 443'
+
+/** Starts a process that outlives the command, and prints its number and which boot of the VM it runs in. */
+export const detach = `sleep 600 </dev/null >/dev/null 2>&1 &
+echo $! >/dev/shm/detached
+echo kept >/root/kept
+cat /dev/shm/detached /proc/sys/kernel/random/boot_id`
+
+/** Prints the same as `detach` while its process runs in the same boot, and fails once it does not. */
+export const stillDetached = `kill -0 "$(cat /dev/shm/detached)" && grep -q kept /root/kept &&
+cat /dev/shm/detached /proc/sys/kernel/random/boot_id`
 
 /** A decider, and a new binding to it for each token. */
 export const egress = Effect.map(egressDecider, ({ address, flows }) => ({
