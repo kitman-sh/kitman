@@ -22,12 +22,14 @@ import {
 import { and, desc, eq, gte, inArray, isNull, ne, notExists, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
+import { lockLeasedEventWaits } from '../event-waits'
 import { deliveryOwnerOf } from '../notifications'
 import { runSubjectsIn } from '../run-events'
 import { idleNowIn, recoverIn, runsThatRecoveredIn } from '../run-idle'
 import type { Transaction } from '../program-journal'
 import { missionBranchTriggerIn, repositoriesMergedIn, resolveReleaseTriggerIn } from '../release-trigger'
-import { endPmTurnsHeldByIn } from './pm-turn'
+import { endPmTurnsHeldByIn, pmReleasedReason } from './pm-turn'
+import { reopenPmTurnsIn } from './pm-turn-reopen'
 import { type ProgramLease, type StoreContext, requireRunLease, unsettledStatuses } from './shared'
 
 /** A Mission as a PM Loop reads it. */
@@ -86,7 +88,8 @@ export interface MissionReadsStore {
   /**
    * Makes `childRunId` the Mission's driving Child Run when none drives it, or the one that did has settled. Only the
    * Mission's current PM Run may: its Vision's, or its own when standalone; any other is refused with not_the_pm.
-   * A `childRunId` that is not the calling Run's Child Run is not_found, and a settled one is child_run_settled.
+   * A `childRunId` that is not the calling Run's Child Run is not_found, and a settled one is child_run_settled. Claiming
+   * gives `childRunId` the turn on each open Question that went to a person while the Mission had no PM.
    */
   readonly claimMissionPm: (
     lease: ProgramLease,
@@ -591,50 +594,58 @@ export const missionReadsStore = ({ db, noticed }: StoreContext): MissionReadsSt
       })
     ),
   claimMissionPm: (lease, { missionId, childRunId }) =>
-    db.transaction(tx =>
-      Effect.gen(function* () {
-        const run = yield* requirePm(tx, lease, missionId)
+    db
+      .transaction(tx =>
+        Effect.gen(function* () {
+          // Before the Run's own lock, in delivery's order: reopening a turn records an Event.
+          yield* lockLeasedEventWaits(tx, lease.workUnitId)
+          const run = yield* requirePm(tx, lease, missionId)
 
-        const [child] = yield* tx
-          .select({ status: runs.status })
-          .from(runs)
-          .where(and(eq(runs.id, childRunId), eq(runs.parentRunId, run.id)))
-          .limit(1)
+          const [child] = yield* tx
+            .select({ status: runs.status })
+            .from(runs)
+            .where(and(eq(runs.id, childRunId), eq(runs.parentRunId, run.id)))
+            .limit(1)
 
-        if (child === undefined) return yield* new ApplicationNotFoundError(`Child Run ${childRunId} not found`)
+          if (child === undefined) return yield* new ApplicationNotFoundError(`Child Run ${childRunId} not found`)
 
-        if (!unsettledStatuses.includes(child.status))
-          return yield* new ApplicationError(
-            'child_run_settled',
-            `Child Run ${childRunId} has settled, so it cannot drive a Mission`
-          )
+          if (!unsettledStatuses.includes(child.status))
+            return yield* new ApplicationError(
+              'child_run_settled',
+              `Child Run ${childRunId} has settled, so it cannot drive a Mission`
+            )
 
-        const claimed = yield* tx
-          .update(missions)
-          .set({ pmChildRunId: childRunId })
-          .where(
-            and(
-              eq(missions.id, missionId),
-              or(
-                isNull(missions.pmChildRunId),
-                eq(missions.pmChildRunId, childRunId),
-                sql`EXISTS (SELECT 1 FROM ${runs} WHERE ${runs.id} = ${missions.pmChildRunId} AND ${notInArray(runs.status, [...unsettledStatuses])})`
+          const claimed = yield* tx
+            .update(missions)
+            .set({ pmChildRunId: childRunId })
+            .where(
+              and(
+                eq(missions.id, missionId),
+                or(
+                  isNull(missions.pmChildRunId),
+                  eq(missions.pmChildRunId, childRunId),
+                  sql`EXISTS (SELECT 1 FROM ${runs} WHERE ${runs.id} = ${missions.pmChildRunId} AND ${notInArray(runs.status, [...unsettledStatuses])})`
+                )
               )
             )
-          )
-          .returning({ id: missions.id })
+            .returning({ id: missions.id })
 
-        if (claimed.length > 0) return { _tag: 'Claimed' as const }
+          if (claimed.length > 0) {
+            yield* reopenPmTurnsIn(tx, run, missionId, childRunId)
 
-        const [held] = yield* tx
-          .select({ runId: missions.pmChildRunId })
-          .from(missions)
-          .where(eq(missions.id, missionId))
-          .limit(1)
+            return { _tag: 'Claimed' as const }
+          }
 
-        return { _tag: 'HeldBy' as const, runId: held?.runId ?? '' }
-      })
-    ),
+          const [held] = yield* tx
+            .select({ runId: missions.pmChildRunId })
+            .from(missions)
+            .where(eq(missions.id, missionId))
+            .limit(1)
+
+          return { _tag: 'HeldBy' as const, runId: held?.runId ?? '' }
+        })
+      )
+      .pipe(noticed),
   releaseMissionPm: (lease, { missionId, childRunId }) =>
     db
       .transaction(tx =>
@@ -647,7 +658,7 @@ export const missionReadsStore = ({ db, noticed }: StoreContext): MissionReadsSt
             .where(and(eq(missions.id, missionId), eq(missions.pmChildRunId, childRunId)))
             .returning({ id: missions.id })
 
-          if (released.length > 0) yield* endPmTurnsHeldByIn(tx, childRunId, 'The PM released the Mission')
+          if (released.length > 0) yield* endPmTurnsHeldByIn(tx, childRunId, pmReleasedReason)
 
           return { released: released.length > 0 }
         })

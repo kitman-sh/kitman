@@ -597,14 +597,24 @@ export const runPartialIn = (tx: Transaction, run: RunRow) =>
 export const runQuestionAskedIn = (
   tx: Transaction,
   run: RunRow,
-  question: { readonly id: string; readonly name: string; readonly humanOnly: boolean; readonly at: Date }
+  question: {
+    readonly id: string
+    readonly name: string
+    readonly humanOnly: boolean
+    readonly at: Date
+    /** The Child Run that got the PM's turn on it only later, once its Mission had a PM again. */
+    readonly reopenedFor?: string
+  }
 ) =>
   recordFor(tx, run, subjects =>
     Effect.succeed(
       runEvent(run, {
         eventType: runQuestionAskedEvent,
         at: question.at,
-        occurrence: question.id,
+        occurrence:
+          question.reopenedFor === undefined
+            ? question.id
+            : `${question.id}:${question.reopenedFor}:${question.at.getTime()}`,
         subjects,
         data: {
           runId: run.id,
@@ -612,6 +622,7 @@ export const runQuestionAskedIn = (
           questionId: question.id,
           name: question.name,
           humanOnly: question.humanOnly,
+          ...(question.reopenedFor === undefined ? undefined : { reopened: true }),
           ...subjects
         }
       })
