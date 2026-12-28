@@ -125,9 +125,17 @@ It leaves out what it does not run: Kitman's API, so the RPC calls the Runner ma
 [`docker/environment`](../../docker/environment/Dockerfile) is the image of a project that names none. [`scripts/platform-images.sh`](../../scripts/platform-images.sh) builds it:
 
 - `scripts/platform-images.sh archive <file.tar>` builds it for this machine as an archive. A Runner from a checkout boots the one at the path `kitman runner engine status` shows, and `bun run test:environments` builds its own.
-- `scripts/platform-images.sh publish <repository> <directory>` builds it for amd64 and arm64 and pushes it by digest. [The Images workflow](../../.github/workflows/images.yml) runs it first for a release tag, and gives the digest to the API image's build, which compiles it into the Runner binaries through `released-environment-image.ts`. It also writes the `environment` artifacts, for both architectures, that `scripts/platform-release.ts` needs in its build metadata, as it does those of the other components.
+- `scripts/platform-images.sh publish <repository> <directory>` builds it for amd64 and arm64 and pushes it by digest. For a release tag, [the image build](../../.github/workflows/build-images.yml) first builds each architecture with `publish-arch` and joins them with `merge`, and gives the digest to the API image's build, which compiles it into the Runner binaries through `released-environment-image.ts`. It also writes the `environment` artifacts, for both architectures, that `scripts/platform-release.ts` needs in its build metadata, as it does those of the other components.
 
 An image that has `kitman-environment-ready` on its `PATH` is started only once that program exits with 0; the Engine runs it before any work.
+
+## The release images
+
+[`build-images.yml`](../../.github/workflows/build-images.yml) builds the release images for amd64 and arm64, joins the architectures and smokes the result. [`images.yml`](../../.github/workflows/images.yml) calls it for a release tag and publishes the images. [`ci.yml`](../../.github/workflows/ci.yml) calls it, without the publish, for a pull request or merge queue entry that changes what [`scripts/affects-images.sh`](../../scripts/affects-images.sh) lists: the released Dockerfiles, the image workflows, the scripts they run, and the manifests and lockfile the images install from. The required `platform` check waits for that build and fails with it. A change to application source alone does not start one.
+
+- A check pushes to `ghcr.io/kitman-sh/ci/<component>`, build cache included, and never to a released image's repository. Nothing deploys from there, and its images can be deleted at any time.
+- Put a new image job or action in `build-images.yml`, not in `images.yml`, so that it runs before it merges.
+- The repository allows only GitHub's own actions and `oven-sh/setup-bun`, each pinned to a commit. `scripts/images-workflow.test.ts` holds every workflow to that list; change both together.
 
 ## Addresses of project types
 
