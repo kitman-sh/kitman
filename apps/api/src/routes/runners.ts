@@ -874,7 +874,8 @@ export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
             protocolOutdated: outdatedClientProtocol(sent) !== undefined,
             beforeVm: !sandboxes.includes('vm'),
             beforeRoom: !settings.includes('memoryGib'),
-            beforePreviousHarnesses: !settings.includes('previousHarnesses')
+            beforePreviousHarnesses: !settings.includes('previousHarnesses'),
+            beforeEnvironmentDisk: !settings.includes('environmentDiskGib')
           })
         })
       )

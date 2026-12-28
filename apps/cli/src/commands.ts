@@ -231,7 +231,7 @@ import {
   previousHarnessesAfter,
   roomRow,
   roomStartsNothing,
-  sandboxProblems,
+  joinedProblems,
   settingChangeRows,
   settingFromFlag,
   settingRows,
@@ -302,6 +302,7 @@ import { machineEngineCommand, machineRunnerCommand } from './machine-runners'
 import { hostCauseOfReason } from '@kitman/agent-runtime/host-cause-reasons'
 import { RunnerEgressProblem } from './runner-egress'
 import {
+  engineVersionInUse,
   engineVmsRun,
   openMeasuredEngine,
   OpenRunnerEngine,
@@ -314,6 +315,7 @@ import { joinedUpdateFailures, servicesUpdater } from './services-update'
 import { environmentsRow } from './runner-environments'
 import { sizeRows } from './runner-sizes'
 import type { EgressLook, KvmDevice } from '@kitman/agent-runtime/kvm-host'
+import type { EnvironmentDisk } from '@kitman/agent-runtime/environment/environment-disk'
 import type { LocalVerificationQueueServer } from '@kitman/agent-runtime/local-verification-queue'
 import { runnerServiceOutsideSlice, runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import type { WorkExecutor } from '@kitman/agent-runtime/runner-replica'
@@ -3610,6 +3612,8 @@ function startCanonicalHerdrRunnerCommand(input: {
       checkEnvironmentsSweepInterval,
       makeCheckEnvironments,
       makeEnvironmentSnapshots,
+      environmentDiskHost,
+      makeEnvironmentDisk,
       runnerAuthority,
       runnerAuthorityDirectory,
       pausableEngine,
@@ -4092,6 +4096,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     const diskPaths = [runnerState.workRoot, tmpdir(), ...(dockerRoot === undefined ? [] : [dockerRoot])]
     const hostDisks = measureDiskSpace(diskPaths)
     let diskLow = false
+    let environmentDisk: EnvironmentDisk | undefined
 
     const initialDiskProblems = Effect.map(hostDisks, disks => {
       const assessed = assessDiskSpace(disks, currentPools().compute)
@@ -4133,16 +4138,24 @@ function startCanonicalHerdrRunnerCommand(input: {
     /** Egress is down, or was when the Runner was to try a VM. */
     const checksWaitForEgress = () => live.vmProblem?.code === 'egress_down' || vmTest === 'owed'
 
+    const checksInVms = () => hostNow('checks').backends.includes('vm')
+
+    /** The disk of its Environments is nearly full, and deleting what nothing uses was not enough. */
+    const environmentDiskProblem = () => (checksInVms() ? environmentDisk?.report().problem : undefined)
+
     /**
-     * Its checks, measures and commands run in VMs, and none is to start now: they wait for Egress, or the Engine or
-     * Egress is to be updated once none runs.
+     * Its checks, measures and commands run in VMs, and none is to start now: they wait for Egress or for room on the
+     * disk, or the Engine or Egress is to be updated once none runs.
      */
     const checksWaitForVms = () =>
-      hostNow('checks').backends.includes('vm') && (checksWaitForEgress() || services?.claiming() === false)
+      checksInVms() &&
+      (checksWaitForEgress() || environmentDiskProblem() !== undefined || services?.claiming() === false)
 
-    /** The Work Units whose checks run on here, which it claims while an update waits for them to end. */
+    /** The Work Units whose checks run on here, which it claims while an update or the disk waits for them to end. */
     const checksToCarryOn = Effect.suspend(() => {
-      const goOn = services?.waitsForWork() === true && (services.replacesUnusable() || !checksWaitForEgress())
+      const goOn =
+        (services?.waitsForWork() === true && (services.replacesUnusable() || !checksWaitForEgress())) ||
+        (environmentDiskProblem() !== undefined && !checksWaitForEgress() && services?.claiming() !== false)
 
       return checkEnvironments === undefined || !goOn
         ? Effect.succeed([])
@@ -4253,7 +4266,7 @@ function startCanonicalHerdrRunnerCommand(input: {
         ...coreProblems,
         ...(uncontained === undefined ? [] : [uncontained]),
         ...(outsideSlice === undefined ? [] : [outsideSlice]),
-        ...sandboxProblems(live.sandboxProblem, checksNow().problem),
+        ...joinedProblems(live.sandboxProblem, checksNow().problem),
         ...(live.vmProblem === undefined ? [] : [live.vmProblem]),
         ...(live.sandbox === 'host' && ownerLogin.expired() ? [cliSessionExpired] : [])
       ]
@@ -4299,9 +4312,14 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     let othersUse: OthersUse = { memoryBytes: undefined, cores: undefined }
     const measureOthers = Effect.map(othersMeter.measure, measured => void (othersUse = measured))
-    // A control plane from before these settings refuses a heartbeat that reports them.
-    const keepsRoom = (heartbeat: Runner) => heartbeat.settings !== undefined && 'memoryGib' in heartbeat.settings
-    let reportsRoom = keepsRoom(runner)
+
+    // A control plane from before a setting refuses a heartbeat that reports it.
+    const reportedTo = ({ settings: kept }: Runner) => ({
+      room: kept !== undefined && keepsSetting(kept, 'memoryGib'),
+      environmentDisk: kept !== undefined && keepsSetting(kept, 'environmentDiskGib')
+    })
+
+    let reports = reportedTo(runner)
 
     const uid = process.getuid?.()
     const gid = process.getgid?.()
@@ -4338,10 +4356,18 @@ function startCanonicalHerdrRunnerCommand(input: {
         )
     })
 
+    /** The disk its Environments may take; none without an Engine, which has no Environments. */
+    const appliedEnvironmentDisk = () => {
+      const environmentDiskGib = environmentDisk?.budgetGib(live.settings.environmentDiskGib)
+
+      return reports.environmentDisk && environmentDiskGib !== undefined ? { environmentDiskGib } : undefined
+    }
+
     /** The settings it applies now; images apply when it starts. */
     const appliedSettings = (): RunnerAppliedSettings => ({
       ...reportedCapacity(currentPools()),
-      ...(reportsRoom ? runnerRoom(live.settings, machineSize(), othersUse) : undefined),
+      ...(reports.room ? runnerRoom(live.settings, machineSize(), othersUse) : undefined),
+      ...appliedEnvironmentDisk(),
       ...(priority === undefined
         ? undefined
         : {
@@ -4484,7 +4510,11 @@ function startCanonicalHerdrRunnerCommand(input: {
           const snapshots =
             environments === undefined
               ? undefined
-              : yield* makeEnvironmentSnapshots({ directory: environments.files.snapshots, isAlone: aloneHere })
+              : yield* makeEnvironmentSnapshots({
+                  directory: environments.files.snapshots,
+                  isAlone: aloneHere,
+                  hasRoom: () => environmentDisk?.report().hasRoom !== false
+                })
 
           // Only this process's own Environments are known to be in use here.
           if (checkEnvironments !== undefined)
@@ -4761,7 +4791,50 @@ function startCanonicalHerdrRunnerCommand(input: {
             )
           }).pipe(Effect.delay('30 minutes'), Effect.forever, Effect.forkScoped)
 
+          if (pausable !== undefined && environments !== undefined) {
+            const { files } = environments
+
+            const versionInUse = engineVersionInUse(input.runnerId).pipe(
+              Effect.orElseSucceed(() => undefined),
+              Effect.provideContext(platform)
+            )
+
+            environmentDisk = yield* makeEnvironmentDisk({
+              files,
+              engine: pausable,
+              host: yield* environmentDiskHost({
+                files,
+                version: versionInUse,
+                // The disk its data is on, until the Engine's own directory is there.
+                space: Effect.map(measureDiskSpace([files.directory, runnerDataDir]), disks => {
+                  const disk = disks.find(({ paths }) => paths.includes(files.directory)) ?? disks[0]
+
+                  return disk === undefined ? undefined : { ...disk, paths: [files.directory] }
+                })
+              }),
+              settings: () => ({
+                environmentDiskGib: live.settings.environmentDiskGib,
+                concurrency: currentPools().compute
+              }),
+              mayDelete: () => aloneHere() && services?.switching() !== true,
+              versionInUse
+            })
+          }
+
+          let environmentDiskFull = false
+
+          /** Makes room on the disk of its Environments, and has it claim their work again once there is some. */
+          const checkEnvironmentDisk = Effect.gen(function* () {
+            if (environmentDisk === undefined) return
+            yield* environmentDisk.check
+            const wasFull = environmentDiskFull
+            environmentDiskFull = environmentDiskProblem() !== undefined
+
+            if (wasFull && !environmentDiskFull) yield* signals.push(WorkAvailable.make({}))
+          })
+
           // Evaluate disk space before claiming starts so a low-disk Runner evicts retained workspaces or pauses immediately.
+          yield* checkEnvironmentDisk
           yield* diskProblems
 
           // Pushed signals replace polling; each (re)connect starts with a recheck for missed work.
@@ -5275,7 +5348,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                   : Effect.flatMap(
                       Effect.all([
                         stepProcesses.problems,
-                        diskProblems,
+                        // First, for what it deletes to count as free.
+                        Effect.andThen(checkEnvironmentDisk, diskProblems),
                         claims.problems,
                         refreshVmProblem,
                         measureOthers,
@@ -5291,7 +5365,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                               ...updater.problems(),
                               ...(services?.problems() ?? []),
                               ...unreaped,
-                              ...disk,
+                              ...joinedProblems(environmentDiskProblem(), disk[0]),
                               ...stalled.map(problem => ({ ...problem, runnerReplicaId: replica.id })),
                               ...hostPressureProblems(pressureMonitor.current(), currentPools().compute)
                             ]),
@@ -5305,7 +5379,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                     ).pipe(
                       Effect.tap(followUpdateSettings),
                       Effect.tap(heartbeat => Effect.sync(() => (teamReach = heartbeat))),
-                      Effect.tap(heartbeat => Effect.sync(() => (reportsRoom = keepsRoom(heartbeat)))),
+                      Effect.tap(heartbeat => Effect.sync(() => (reports = reportedTo(heartbeat)))),
                       Effect.flatMap(heartbeat => applySettings(heartbeat.settings)),
                       Effect.flatMap(() => {
                         const capacity = poolsOf(live.settings)

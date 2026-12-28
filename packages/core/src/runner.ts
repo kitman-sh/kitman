@@ -550,6 +550,14 @@ const RoomSetting = Schema.Union([Schema.Literal('auto'), Schema.Finite.check(Sc
 
 const RoomAmount = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
 
+/** The least disk a Runner may set aside for its Environments, in GiB. */
+export const minEnvironmentDiskGib = 20
+
+const EnvironmentDiskSetting = Schema.Union([
+  Schema.Literal('auto'),
+  Schema.Finite.check(Schema.isGreaterThanOrEqualTo(minEnvironmentDiskGib))
+])
+
 const PreviousHarnesses = Schema.Array(PinnedHarnessId).check(Schema.isMaxLength(PinnedHarnessIds.length))
 
 /** How a Runner behaves, kept in the control plane (KIT-186). */
@@ -581,6 +589,8 @@ export const RunnerSettings = Schema.Struct({
   ),
   /** Harnesses whose previous pinned version its next Environments get, instead of the current one. */
   previousHarnesses: PreviousHarnesses.pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
+  /** The GiB of disk its Environments' snapshots, images and Harnesses may take together; `auto` is a third of the disk. */
+  environmentDiskGib: EnvironmentDiskSetting.pipe(Schema.withDecodingDefaultKey(Effect.succeed('auto' as const))),
   /** Harnesses opted out on this Runner; excluded from claim capabilities. */
   disabledHarnesses: Schema.optionalKey(Schema.Array(RuntimeImplementationId).check(Schema.isMaxLength(50))),
   /** Models (`model` or `harness/model`) opted out on this Runner; skipped during claiming. */
@@ -617,7 +627,8 @@ export const RunnerSettingNames = [
   'failedWorkspaceRetentionHours',
   'memoryGib',
   'cpuCores',
-  'previousHarnesses'
+  'previousHarnesses',
+  'environmentDiskGib'
 ] as const satisfies readonly RunnerSettingName[]
 
 /** Changes some of a Runner's settings; null clears an image, or `checkSandbox`. */
@@ -635,6 +646,7 @@ export const RunnerSettingsUpdate = Schema.Struct({
   checkRegistryImage: Schema.optionalKey(RunnerSettings.fields.checkRegistryImage),
   failedWorkspaceRetentionHours: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   previousHarnesses: Schema.optionalKey(PreviousHarnesses),
+  environmentDiskGib: Schema.optionalKey(EnvironmentDiskSetting),
   disabledHarnesses: Schema.optionalKey(Schema.Array(RuntimeImplementationId).check(Schema.isMaxLength(50))),
   disabledModels: Schema.optionalKey(
     Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))).check(Schema.isMaxLength(200))
@@ -718,6 +730,8 @@ export const RunnerAppliedSettings = Schema.Struct({
   failedWorkspaceRetentionHours: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   /** No Runner reports it: each Environment reads the setting when it is made. */
   previousHarnesses: Schema.optionalKey(PreviousHarnesses),
+  /** The GiB of disk its Environments may take now; a Runner from before this setting reports none. */
+  environmentDiskGib: Schema.optionalKey(RoomAmount),
   /** Why its Priority setting is not in effect. */
   priorityNotApplied: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))),
   /** Started outside its service, so its own process and Verifications are outside its slice and Priority. */
@@ -752,7 +766,8 @@ export const defaultRunnerSettings = (personal: boolean): RunnerSettings => ({
   checkDockerImage: null,
   checkRegistryImage: null,
   failedWorkspaceRetentionHours: 0,
-  previousHarnesses: []
+  previousHarnesses: [],
+  environmentDiskGib: 'auto'
 })
 
 /** The kinds of work a Runner can run in VMs. */
@@ -914,16 +929,23 @@ export const runnerBeforeRoom = (runner: Runner): Runner => {
   }
 }
 
-/** `runner` as a Runner from before `previousHarnesses` reads it. */
-export const runnerBeforePreviousHarnesses = (runner: Runner): Runner => {
-  const { settings, explicitSettings, ...rest } = runner
+/** `runner` as a Runner from before `setting` reads it. */
+export const runnerBeforeSetting = (runner: Runner, setting: 'previousHarnesses' | 'environmentDiskGib'): Runner => {
+  const { settings, explicitSettings, appliedSettings, ...rest } = runner
 
   const settingsBefore = () => {
     if (settings === undefined) return undefined
-    const { previousHarnesses: _, ...kept } = settings
+    const { [setting]: _, ...kept } = settings
 
     // SAFETY: only a Runner from before this setting reads this, and it knows no such setting to miss.
     return { settings: kept as RunnerSettings }
+  }
+
+  const appliedBefore = () => {
+    if (appliedSettings === undefined) return undefined
+    const { [setting]: _, ...kept } = appliedSettings
+
+    return { appliedSettings: kept }
   }
 
   return {
@@ -931,7 +953,8 @@ export const runnerBeforePreviousHarnesses = (runner: Runner): Runner => {
     ...settingsBefore(),
     ...(explicitSettings === undefined
       ? undefined
-      : { explicitSettings: explicitSettings.filter(setting => setting !== 'previousHarnesses') })
+      : { explicitSettings: explicitSettings.filter(name => name !== setting) }),
+    ...appliedBefore()
   }
 }
 

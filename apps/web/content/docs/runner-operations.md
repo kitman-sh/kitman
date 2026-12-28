@@ -29,12 +29,14 @@ Kitman keeps how your Runner behaves, so you change it on the Runner's page in t
 - **Check hosts**: hosts every check this Runner runs, for any Team, may also reach.
 - **Memory** and **processor**: how much of its machine your Runner may use, set with `--memory` in GiB and `--cpu` in cores. By default, `auto`, it leaves room for the machine's other users: 2 GiB or a tenth of the memory, whichever is more, and whatever other processes use now, so it falls when they need more. A number applies as it is, up to what the machine has. They change nothing about what your Runner starts yet; IO and compute concurrency still decide that. `kitman runner show <runner>` prints what it may use now, and what others use. For a Runner that uses `vm` it also prints how many Environments its last 200 such Runs used and lost, and to what: `engine`, `vm_exited`, `out_of_memory`, `machine_restarted` or `unknown`; `--since <time>` counts every such Run that began after that time instead.
 - **Harness versions**, with the CLI: each `kitman` release pins two versions of Claude Code, Codex, Pi, OpenCode and Antigravity for work in VMs, and downloads them from their makers. `--harness-version codex=previous` gives the next VM the older one, for when a new version misbehaves; `codex=current` undoes it. Work outside a VM uses the Harness installed on your machine. No version of kitman runs agents in a VM yet, so this changes nothing until one does.
+- **Disk for virtual machines**, with the CLI: how many GiB the snapshots, images and Harnesses of your Runner's virtual machines may take together, set with `--environment-disk`. By default, `auto`, it's a third of the disk; a number must be at least 20. Over it, or when the disk is nearly full, your Runner deletes what no virtual machine uses, what it used longest ago first, and makes or downloads it again when work needs it. When that is not enough, it takes no checks for virtual machines and shows the `disk_nearly_full` Runner Problem with what still takes room, until there is room again.
 - **Checks' Docker image** and **checks' registry image**: for a pipeline check's own Docker daemon (below), each pinned by digest. They apply when the Runner restarts, and do nothing for checks in `vm`.
 
 ```sh
 kitman runner settings <runner> --io-concurrency 4 --check-hosts github.com
 kitman runner settings <runner> --priority background
 kitman runner settings <runner> --memory 24 --cpu auto
+kitman runner settings <runner> --environment-disk 120
 kitman runner settings <runner> --harness-version codex=previous
 ```
 
