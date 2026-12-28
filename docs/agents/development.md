@@ -124,7 +124,7 @@ It leaves out what it does not run: Kitman's API, so the RPC calls the Runner ma
 
 [`docker/environment`](../../docker/environment/Dockerfile) is the image of a project that names none. [`scripts/platform-images.sh`](../../scripts/platform-images.sh) builds it:
 
-- `scripts/platform-images.sh archive <file.tar>` builds it for this machine as an archive. A Runner from a checkout boots the one at the path `kitman runner engine status` shows, and `bun run test:environments` builds its own.
+- `scripts/platform-images.sh archive <file.tar>` builds it for this machine as a gzipped archive, which a start from a snapshot reads several times. A Runner from a checkout boots the one at the path `kitman runner engine status` shows, and `bun run test:environments` builds its own.
 - `scripts/platform-images.sh publish <repository> <directory>` builds it for amd64 and arm64 and pushes it by digest. For a release tag, [the image build](../../.github/workflows/build-images.yml) first builds each architecture with `publish-arch` and joins them with `merge`, and gives the digest to the API image's build, which compiles it into the Runner binaries through `released-environment-image.ts`. It also writes the `environment` artifacts, for both architectures, that `scripts/platform-release.ts` needs in its build metadata, as it does those of the other components.
 
 An image that has `kitman-environment-ready` on its `PATH` is started only once that program exits with 0; the Engine runs it before any work.

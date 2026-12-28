@@ -82,6 +82,35 @@ describe('the Audit log', () => {
     ])
   })
 
+  test("shows a decision made through a person's own agent as the person's, through that agent", () => {
+    const through = {
+      actorType: 'delegated_agent',
+      actorId: 'agent-1',
+      delegatedByUserId: 'user-ana',
+      metadata: { title: 'Growth', visionId: 'vision-1', agentName: 'Claude Code', personsWords: 'Accept it for me' }
+    }
+
+    const rows = auditLogRows(
+      [
+        event({ ...through, action: 'proposal_approved', entityType: 'proposal', entityId: 'proposal-1' }),
+        event({ ...through, action: 'vision.pm_turned_on', entityType: 'vision', entityId: 'vision-1' }),
+        event({ ...through, action: 'vision.shape_requested', entityType: 'vision', entityId: 'vision-1' }),
+        event({ ...through, action: 'mission.pm_turned_off', entityType: 'mission', entityId: 'mission-1' }),
+        event({ ...through, action: 'vision.measure_removed', entityType: 'vision_measure', entityId: 'measure-1' })
+      ],
+      { people }
+    )
+
+    expect(new Set(rows.map(row => row.who))).toEqual(new Set(['Ana Lima, through Claude Code']))
+    expect(rows.map(({ did, on }) => `${did}: ${on}`)).toEqual([
+      'Approved: Proposal: Growth',
+      'PM turned on: Vision: Growth',
+      'PM asked to shape: Vision: Growth',
+      'PM turned off: Mission: Growth',
+      'Measure removed: Measure: Growth'
+    ])
+  })
+
   test('names an actor it has no name for by what kind of actor it is, and a proposal by its kind', () => {
     const [row] = auditLogRows([
       event({ actorId: 'user-gone', action: 'proposal_approved', entityType: 'proposal', entityId: 'proposal-1' })

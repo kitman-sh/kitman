@@ -118,6 +118,9 @@ done <${notedCommands}`
 /** What to execute in an Environment to list the commands that have a note. */
 export const listCommands = { command: ['sh', '-c', list], env: {} } as const
 
+/** Has `listCommands` print none of the commands started so far. */
+export const forgetNotes = `rm -f ${notedCommands}`
+
 /** Linux's signals, from 1, by the numbers they have on every machine an Environment runs on. */
 const signals = [
   'SIGHUP',
