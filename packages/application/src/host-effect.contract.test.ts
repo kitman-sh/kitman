@@ -3966,7 +3966,9 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         Effect.flatMap(KitmanDb, db => db.select().from(releaseRecords).where(eq(releaseRecords.runId, runId)))
       )
 
-      expect(recorded).toEqual([expect.objectContaining({ tag: 'v3.0.0', branch: 'main', squashed: true })])
+      expect(recorded).toEqual([
+        expect.objectContaining({ tag: 'v3.0.0', branch: 'main', squashed: true, adopted: false })
+      ])
     })
   )
 
@@ -4002,7 +4004,8 @@ contract('Host effects through the external-effect ledger against Postgres', () 
           branch: 'main',
           notes: 'Tagged by hand',
           url: null,
-          source: 'run'
+          source: 'run',
+          adopted: true
         })
       ])
 
@@ -4117,6 +4120,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         expect.objectContaining({
           tag: 'v4.2.0',
           source: 'forge',
+          adopted: true,
           runId: null,
           teamId: null,
           title: 'Human release title',

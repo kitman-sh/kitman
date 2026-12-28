@@ -18,6 +18,9 @@ import type {
   MissionUpdateDraftList as ProjectUpdateDraftListSchema,
   MissionAutoPostView as MissionAutoPostViewSchema,
   MissionAutoPostSet as MissionAutoPostSetSchema,
+  MissionDeliveryGrantActList as MissionDeliveryGrantActListSchema,
+  MissionDeliveryGrantSet as MissionDeliveryGrantSetSchema,
+  MissionDeliveryGrantView as MissionDeliveryGrantViewSchema,
   MissionUpdateList as ProjectUpdateListSchema,
   MissionUpdatePost as ProjectUpdatePostSchema,
   MissionUpdateView as ProjectUpdateViewSchema,
@@ -586,6 +589,15 @@ export type ProjectUpdateDraftList = (typeof ProjectUpdateDraftListSchema)['Enco
 export type MissionAutoPost = (typeof MissionAutoPostViewSchema)['Encoded']
 
 export type MissionAutoPostSet = (typeof MissionAutoPostSetSchema)['Encoded']
+
+/** How far a Mission's PM may deliver its work without asking, and who allowed it. */
+export type MissionDeliveryGrant = (typeof MissionDeliveryGrantViewSchema)['Encoded']
+
+export type MissionDeliveryGrantSet = (typeof MissionDeliveryGrantSetSchema)['Encoded']
+
+export type MissionDeliveryGrantActList = (typeof MissionDeliveryGrantActListSchema)['Encoded']
+
+export type MissionDeliveryGrantActsOptions = { readonly limit?: number; readonly cursor?: string }
 
 export type ProjectProgress = (typeof ProjectProgressSchema)['Encoded']
 
@@ -2086,6 +2098,52 @@ export class KitmanEffectClient {
       'setMissionAutoPost',
       `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/updates/autopost`,
       { method: 'PUT', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  getMissionDeliveryGrant(
+    workspaceId: string,
+    missionId: string
+  ): Effect.Effect<MissionDeliveryGrant, KitmanClientError> {
+    return this.request(
+      'getMissionDeliveryGrant',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/delivery-grant`,
+      { headers: this.headers() }
+    )
+  }
+
+  setMissionDeliveryGrant(
+    workspaceId: string,
+    missionId: string,
+    input: MissionDeliveryGrantSet
+  ): Effect.Effect<MissionDeliveryGrant, KitmanClientError> {
+    return this.request(
+      'setMissionDeliveryGrant',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/delivery-grant`,
+      { method: 'PUT', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  revokeMissionDeliveryGrant(
+    workspaceId: string,
+    missionId: string
+  ): Effect.Effect<MissionDeliveryGrant, KitmanClientError> {
+    return this.request(
+      'revokeMissionDeliveryGrant',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/delivery-grant`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  listMissionDeliveryGrantActs(
+    workspaceId: string,
+    missionId: string,
+    options: MissionDeliveryGrantActsOptions = {}
+  ): Effect.Effect<MissionDeliveryGrantActList, KitmanClientError> {
+    return this.request(
+      'listMissionDeliveryGrantActs',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/delivery-grant/acts${deliveryGrantActsQuery(options)}`,
+      { headers: this.headers() }
     )
   }
 
@@ -5108,6 +5166,16 @@ function memoryQuery(options: MemoryListOptions): string {
   if (options.visionId !== undefined) search.set('visionId', options.visionId)
 
   if (options.missionId !== undefined) search.set('missionId', options.missionId)
+
+  if (options.limit !== undefined) search.set('limit', String(options.limit))
+
+  if (options.cursor !== undefined) search.set('cursor', options.cursor)
+
+  return search.size === 0 ? '' : `?${search.toString()}`
+}
+
+function deliveryGrantActsQuery(options: MissionDeliveryGrantActsOptions): string {
+  const search = new URLSearchParams()
 
   if (options.limit !== undefined) search.set('limit', String(options.limit))
 

@@ -1566,7 +1566,8 @@ export const HostEffectsLive = Layer.effect(
           prerelease: found.prerelease === true || tagVersion(request.tag).prerelease,
           ...(request.previousTag === undefined ? undefined : { previousTag: request.previousTag }),
           ...(request.branch === undefined ? undefined : { branch: request.branch }),
-          takeOver: false
+          takeOver: false,
+          adopted: true
         })
 
         return {

@@ -1,3 +1,4 @@
+import { toOpenAPISchema } from '@elysia/openapi'
 import type { TaskThreadEntryCreate, TaskThreadReactionSet } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { toDate } from '@kitman/core/time'
@@ -28,6 +29,9 @@ import {
   VisionNotFound,
   MissionId,
   MissionNotFound,
+  DeliveryGrantNotAllowed,
+  InvalidDeliveryGrant,
+  PeopleOnly,
   LabelId,
   LabelNameTaken,
   LabelNotFound,
@@ -66,6 +70,7 @@ import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import { describe, expect, it } from '@effect/vitest'
 import { createApp } from '../app'
+import { kitmanApiContract } from '../contract'
 import type { ActorContext } from '../auth/actor-context'
 import { ForbiddenError } from '../http-error'
 import type { AppConfigValue } from '../infra/config'
@@ -192,6 +197,7 @@ function testApp(
   projectCommands: Partial<typeof MissionCommands.Service> = {},
   typeCommands: Partial<typeof TaskTypeCommands.Service> = {},
   options: {
+    readonly missionQueries?: Partial<typeof MissionQueries.Service>
     readonly visionCommands?: Partial<typeof VisionCommands.Service>
     readonly member?: boolean
   } = {}
@@ -313,7 +319,10 @@ function testApp(
         tasks: () => Effect.succeed({ items: [task] }),
         updates: unused,
         drafts: unused,
-        autoPost: unused
+        autoPost: unused,
+        deliveryGrant: unused,
+        deliveryGrantActs: unused,
+        ...options.missionQueries
       })
     ),
     Context.add(
@@ -332,6 +341,8 @@ function testApp(
         discardDraft: unused,
         releaseAddressee: unused,
         setAutoPost: unused,
+        setDeliveryGrant: unused,
+        revokeDeliveryGrant: unused,
         addMember: unused,
         removeMember: unused,
         ...projectCommands
@@ -1153,6 +1164,140 @@ describe('Task routes', () => {
         expect((yield* call('GET', path)).status).toBe(404)
     })
   )
+
+  it.effect("gives, reads and ends a Mission's delivery grant as the person acting, and pages its acts", () =>
+    Effect.gen(function* () {
+      const received: unknown[] = []
+
+      const grant = {
+        active: true as const,
+        grantId: 'grant-1',
+        ceiling: 'deploy' as const,
+        deployTargets: ['production'],
+        grantedBy: UserId.make('user_1'),
+        grantedAt: '2026-10-25T00:00:00.000Z',
+        expiresAt: '2026-11-25T00:00:00.000Z'
+      }
+
+      const acts = {
+        items: [
+          {
+            id: 'act-1',
+            stepKey: 'land',
+            act: 'merge' as const,
+            outcome: 'refused' as const,
+            detail: 'No live grant',
+            actedAt: '2026-10-26T00:00:00.000Z',
+            updatedAt: '2026-10-26T00:00:00.000Z'
+          }
+        ],
+        nextCursor: 'next'
+      }
+
+      const answering =
+        <Answer>(answer: Answer) =>
+        <Input>(input: Input) =>
+          Effect.sync(() => {
+            received.push(input)
+
+            return answer
+          })
+
+      const { call } = testApp(
+        {},
+        {},
+        { setDeliveryGrant: answering(grant), revokeDeliveryGrant: answering({ active: false as const }) },
+        {},
+        { missionQueries: { deliveryGrant: answering(grant), deliveryGrantActs: answering(acts) } }
+      )
+
+      const path = '/missions/launch/delivery-grant'
+
+      const body = { ceiling: 'deploy', deployTargets: ['production'], expiresAt: '2026-11-25T00:00:00.000Z' }
+
+      expect(yield* call('PUT', path, body)).toEqual({ status: 200, json: grant })
+      expect(yield* call('GET', path)).toEqual({ status: 200, json: grant })
+      expect(yield* call('DELETE', path)).toEqual({ status: 200, json: { active: false } })
+      expect(yield* call('GET', `${path}/acts?limit=1&cursor=after`)).toEqual({ status: 200, json: acts })
+
+      const target = { workspaceId: 'ws_1', projectId: 'launch' }
+      const actor = expect.objectContaining({ type: 'human', id: 'user_1' })
+
+      expect(received).toEqual([
+        { ...target, actor, ...body, expiresAt: toDate(body.expiresAt) },
+        target,
+        { ...target, actor },
+        { ...target, limit: 1, cursor: 'after' }
+      ])
+      expect((yield* call('PUT', path, { ceiling: 'everything' })).status).toBe(422)
+      expect((yield* call('PUT', path, { ceiling: 'merge', expiresAt: 'next week' })).status).toBe(422)
+      expect((yield* call('GET', `${path}/acts?limit=0`)).status).toBe(422)
+    })
+  )
+
+  it.effect('answers a delivery grant refused to the person with 403, and an invalid one with 400', () =>
+    Effect.gen(function* () {
+      const path = '/missions/launch/delivery-grant'
+
+      for (const refusal of [
+        new DeliveryGrantNotAllowed({ projectId: 'launch' }),
+        new PeopleOnly({ action: "give a Mission's delivery grant" })
+      ]) {
+        const { call } = testApp(
+          {},
+          {},
+          { setDeliveryGrant: () => Effect.fail(refusal), revokeDeliveryGrant: () => Effect.fail(refusal) }
+        )
+
+        for (const answer of [yield* call('PUT', path, { ceiling: 'merge' }), yield* call('DELETE', path)]) {
+          expect(answer.status).toBe(403)
+          expect(answer.json).toHaveProperty(['error', '_tag'], refusal._tag)
+        }
+      }
+
+      const { call } = testApp(
+        {},
+        {},
+        {
+          setDeliveryGrant: () =>
+            Effect.fail(new InvalidDeliveryGrant({ projectId: 'launch', reason: 'deploy_targets_missing' }))
+        }
+      )
+
+      const invalid = yield* call('PUT', path, { ceiling: 'deploy' })
+
+      expect(invalid.status).toBe(400)
+      expect(invalid.json).toHaveProperty(['error', '_tag'], 'InvalidDeliveryGrant')
+      expect(invalid.json).toHaveProperty(['error', 'details', 'reason'], 'deploy_targets_missing')
+
+      const missing = new MissionNotFound({ projectId: 'gone' })
+
+      const absent = testApp(
+        {},
+        {},
+        {},
+        {},
+        { missionQueries: { deliveryGrant: () => Effect.fail(missing), deliveryGrantActs: () => Effect.fail(missing) } }
+      )
+
+      expect((yield* absent.call('GET', '/missions/gone/delivery-grant')).status).toBe(404)
+      expect((yield* absent.call('GET', '/missions/gone/delivery-grant/acts')).status).toBe(404)
+    })
+  )
+
+  it('documents on every delivery grant route that it does not bound external CI pipelines', () => {
+    const { paths } = toOpenAPISchema(kitmanApiContract)
+    const path = '/v1/workspaces/{workspaceId}/missions/{missionId}/delivery-grant'
+
+    const described = [paths[path]?.get, paths[path]?.put, paths[path]?.delete, paths[`${path}/acts`]?.get].map(
+      operation => operation?.description
+    )
+
+    for (const description of described) {
+      expect(description).toContain("bounds Kitman's own merge, tag publish and `deploy` command steps")
+      expect(description).toContain('does not bound external CI pipelines that a merge or tag push triggers')
+    }
+  })
 
   it.effect('an approved draft names its drafter and approver', () =>
     Effect.gen(function* () {

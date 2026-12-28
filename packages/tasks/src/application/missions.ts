@@ -48,6 +48,16 @@ import {
   AutoPosted,
   AutoPostNotAllowed,
   MissionPmPostGrant,
+  DeliveryGrantNotAllowed,
+  deliveryGrantProblem,
+  InvalidDeliveryGrant,
+  isLiveDeliveryGrant,
+  MissionDeliveryCeiling,
+  MissionDeliveryGrant,
+  MissionDeliveryGrantAct,
+  missionEnded,
+  missionEndedReason,
+  namedDeployTargets,
   Progress,
   TargetDate,
   TeamId,
@@ -185,6 +195,51 @@ export const MissionAutoPostView = Schema.Struct({
 export type MissionAutoPostView = typeof MissionAutoPostView.Type
 
 export const MissionAutoPostSet = Schema.Struct({ on: Schema.Boolean })
+
+/** What the Mission's PM may deliver without asking, and who allowed it; inactive once revoked, expired or ended. */
+export const MissionDeliveryGrantView = Schema.Union([
+  Schema.Struct({
+    active: Schema.Literal(true),
+    grantId: Schema.String,
+    ceiling: MissionDeliveryCeiling,
+    /** Empty unless `ceiling` is `deploy`. */
+    deployTargets: Schema.Array(Schema.String),
+    grantedBy: UserId,
+    grantedAt: Schema.String,
+    /** Left out when it does not expire. */
+    expiresAt: Schema.optionalKey(Schema.String)
+  }),
+  Schema.Struct({ active: Schema.Literal(false) })
+])
+
+export type MissionDeliveryGrantView = typeof MissionDeliveryGrantView.Type
+
+export const MissionDeliveryGrantSet = Schema.Struct({
+  ceiling: MissionDeliveryCeiling,
+  /** The Deploy targets it covers: at least one with `deploy`, none otherwise. */
+  deployTargets: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** When it stops applying, later than now; left out, it does not expire. */
+  expiresAt: Schema.optionalKey(Schema.DateFromString)
+})
+
+const { projectId: _projectId, actedAt: _actedAt, updatedAt: _updatedAt, ...actFields } = MissionDeliveryGrantAct.fields
+
+export const MissionDeliveryGrantActView = Schema.Struct({
+  ...actFields,
+  actedAt: Schema.String,
+  /** When its outcome last changed. */
+  updatedAt: Schema.String
+})
+
+export type MissionDeliveryGrantActView = typeof MissionDeliveryGrantActView.Type
+
+/** A page of the acts under the Mission's delivery grants, past and active, newest first. */
+export const MissionDeliveryGrantActList = Schema.Struct({
+  items: Schema.Array(MissionDeliveryGrantActView),
+  nextCursor: Schema.optionalKey(Schema.String)
+})
+
+export type MissionDeliveryGrantActList = typeof MissionDeliveryGrantActList.Type
 
 /** The drafts waiting for the viewer, oldest first. */
 export const MissionUpdateDraftList = Schema.Struct({ items: Schema.Array(MissionUpdateDraftView) })
@@ -348,6 +403,26 @@ const autoPostView = (projectId: MissionId, grant: MissionPmPostGrant | undefine
     ? { projectId, on: false }
     : { projectId, on: true, grantId: grant.id, grantedBy: grant.grantedBy, grantedAt: grant.grantedAt.toISOString() }
 
+const deliveryGrantView = (grant: MissionDeliveryGrant): MissionDeliveryGrantView => ({
+  active: true,
+  grantId: grant.id,
+  ceiling: grant.ceiling,
+  deployTargets: grant.deployTargets,
+  grantedBy: grant.grantedBy,
+  grantedAt: grant.grantedAt.toISOString(),
+  ...(grant.expiresAt === undefined ? undefined : { expiresAt: grant.expiresAt.toISOString() })
+})
+
+const noDeliveryGrant: MissionDeliveryGrantView = { active: false }
+
+const deliveryGrantActView = (recorded: MissionDeliveryGrantAct): MissionDeliveryGrantActView => {
+  const { projectId: _, actedAt, updatedAt, ...act } = recorded
+
+  return { ...act, actedAt: actedAt.toISOString(), updatedAt: updatedAt.toISOString() }
+}
+
+const deliveryGrantActsPage = 50
+
 type InWorkspace = { readonly workspaceId: string }
 
 type OfProject = InWorkspace & { readonly projectId: MissionId }
@@ -372,6 +447,11 @@ export class MissionQueries extends Context.Service<
       input: OfProject & { readonly addresseeId: UserId }
     ) => Effect.Effect<MissionUpdateDraftList, MissionNotFound>
     readonly autoPost: (input: OfProject) => Effect.Effect<MissionAutoPostView, MissionNotFound>
+    readonly deliveryGrant: (input: OfProject) => Effect.Effect<MissionDeliveryGrantView, MissionNotFound>
+    /** The acts under any grant the Mission has had, newest first, `limit` (50) a page. */
+    readonly deliveryGrantActs: (
+      input: OfProject & { readonly limit?: number; readonly cursor?: string }
+    ) => Effect.Effect<MissionDeliveryGrantActList, MissionNotFound>
   }
 >()('@kitman/tasks/ProjectQueries') {}
 
@@ -444,7 +524,21 @@ export class MissionCommands extends Context.Service<
     readonly setAutoPost: (
       input: OfProject & ByActor & typeof MissionAutoPostSet.Type
     ) => Effect.Effect<MissionAutoPostView, MissionNotFound | PeopleOnly | AutoPostNotAllowed>
-    /** Readdresses the drafts waiting for a person who leaves the Workspace, or every Workspace when none is given, and lapses the auto-post grants of the Missions they lead. */
+    /**
+     * Lets the Mission's PM merge, tag or deploy its work up to a ceiling without asking, replacing the grant it has.
+     * For its lead or a Workspace admin who can see it, in person, while the Mission has not ended.
+     */
+    readonly setDeliveryGrant: (
+      input: OfProject & ByActor & typeof MissionDeliveryGrantSet.Type
+    ) => Effect.Effect<
+      MissionDeliveryGrantView,
+      MissionNotFound | PeopleOnly | DeliveryGrantNotAllowed | InvalidDeliveryGrant
+    >
+    /** Ends the Mission's delivery grant, if it has one, for those who may give it. */
+    readonly revokeDeliveryGrant: (
+      input: OfProject & ByActor
+    ) => Effect.Effect<MissionDeliveryGrantView, MissionNotFound | PeopleOnly | DeliveryGrantNotAllowed>
+    /** Readdresses the drafts waiting for a person who leaves the Workspace, or every Workspace when none is given, and ends the auto-post and delivery grants of the Missions they lead. */
     readonly releaseAddressee: (input: {
       readonly userId: UserId
       readonly workspaceId?: string
@@ -615,6 +709,24 @@ export const MissionQueriesLive = Layer.effect(
         const project = yield* projectIn(missions, input.workspaceId, input.projectId)
 
         return autoPostView(project.id, Option.getOrUndefined(yield* missions.activeAutoPost(project.id)))
+      }),
+      deliveryGrant: Effect.fn('ProjectQueries.deliveryGrant')(function* (input) {
+        const project = yield* projectIn(missions, input.workspaceId, input.projectId)
+        const grant = Option.getOrUndefined(yield* missions.unrevokedDeliveryGrant(project.id))
+
+        return grant !== undefined && isLiveDeliveryGrant(grant, project.status, yield* currentDate)
+          ? deliveryGrantView(grant)
+          : noDeliveryGrant
+      }),
+      deliveryGrantActs: Effect.fn('ProjectQueries.deliveryGrantActs')(function* (input) {
+        const project = yield* projectIn(missions, input.workspaceId, input.projectId)
+
+        const page = yield* missions.deliveryGrantActs(project.id, {
+          limit: input.limit ?? deliveryGrantActsPage,
+          cursor: input.cursor
+        })
+
+        return { ...page, items: page.items.map(deliveryGrantActView) }
       })
     })
   })
@@ -803,6 +915,33 @@ export const MissionCommandsLive = Layer.effect(
         return draftView(draft, at, autoPosted)
       })
 
+    /** Whether the person leads the Mission, or administers its Workspace and can see it. */
+    const leadsOrOversees = (project: Mission, person: UserId) =>
+      Effect.gen(function* () {
+        if (project.leadId === person) return true
+
+        if (!(yield* directory.adminsOf(project.workspaceId)).includes(person)) return false
+
+        return (yield* missions.seenBy(project.id, [person])).length > 0
+      })
+
+    /** The Mission, locked so it neither ends nor changes lead meanwhile, and the person who may change its grant. */
+    const deliveryGrantable = (input: OfProject & ByActor) =>
+      Effect.gen(function* () {
+        if (input.actor.type !== 'human')
+          return yield* new PeopleOnly({ action: "give, change or end a Mission's delivery grant" })
+
+        const person = UserId.make(input.actor.id)
+
+        yield* missions.lock(input.projectId)
+        const project = yield* projectIn(missions, input.workspaceId, input.projectId)
+
+        if (!(yield* leadsOrOversees(project, person)))
+          return yield* new DeliveryGrantNotAllowed({ projectId: project.id })
+
+        return { project, person }
+      })
+
     const refuseStranger = (workspaceId: string, leadId: UserId | null | undefined) =>
       leadId === undefined || leadId === null
         ? Effect.void
@@ -954,10 +1093,15 @@ export const MissionCommandsLive = Layer.effect(
           if (current.status !== next.status)
             yield* missionEvents.statusChanged({ ...revised, from: current.status, to: next.status })
 
+          // Completion ends the grant in its own transition, which a gate Task's completion takes too.
+          if (missionEnded(next.status))
+            yield* missions.revokeDeliveryGrant(next.id, { reason: missionEndedReason, at: revised.at })
+
           if (current.leadId !== next.leadId) {
             yield* missionEvents.leadChanged({ ...revised, from: current.leadId, to: next.leadId })
             // A new lead decides again whether the PM posts without approval.
             yield* missions.revokeAutoPost(next.id, { reason: "The Mission's lead changed", at: revised.at })
+            yield* missions.revokeDeliveryGrant(next.id, { reason: "The Mission's lead changed", at: revised.at })
           }
 
           if (current.targetDate !== next.targetDate)
@@ -1342,12 +1486,8 @@ export const MissionCommandsLive = Layer.effect(
           Effect.gen(function* () {
             const project = yield* projectIn(missions, input.workspaceId, input.projectId)
 
-            const allowed =
-              project.leadId === person ||
-              ((yield* directory.adminsOf(project.workspaceId)).includes(person) &&
-                (yield* missions.seenBy(project.id, [person])).length > 0)
-
-            if (!allowed) return yield* new AutoPostNotAllowed({ projectId: project.id })
+            if (!(yield* leadsOrOversees(project, person)))
+              return yield* new AutoPostNotAllowed({ projectId: project.id })
 
             const at = yield* now
 
@@ -1378,12 +1518,57 @@ export const MissionCommandsLive = Layer.effect(
           })
         )
       }),
+      setDeliveryGrant: Effect.fn('ProjectCommands.setDeliveryGrant')(function* (input) {
+        return yield* transaction.run(
+          Effect.gen(function* () {
+            const { project, person } = yield* deliveryGrantable(input)
+            const at = yield* now
+
+            const terms = {
+              ceiling: input.ceiling,
+              deployTargets: namedDeployTargets(input.deployTargets ?? []),
+              ...(input.expiresAt === undefined ? undefined : { expiresAt: input.expiresAt })
+            }
+
+            const problem = deliveryGrantProblem(terms, project.status, at)
+
+            if (problem !== undefined)
+              return yield* new InvalidDeliveryGrant({ projectId: project.id, reason: problem })
+
+            const grant = new MissionDeliveryGrant({
+              ...terms,
+              id: yield* ids.next,
+              projectId: project.id,
+              grantedBy: person,
+              grantedAt: at
+            })
+
+            yield* missions.revokeDeliveryGrant(project.id, { by: person, reason: 'Replaced', at })
+            yield* missions.insertDeliveryGrant(project.workspaceId, grant)
+            yield* recorded(input, 'delivery_granted', project.id)
+
+            return deliveryGrantView(grant)
+          })
+        )
+      }),
+      revokeDeliveryGrant: Effect.fn('ProjectCommands.revokeDeliveryGrant')(function* (input) {
+        return yield* transaction.run(
+          Effect.gen(function* () {
+            const { project, person } = yield* deliveryGrantable(input)
+
+            if (yield* missions.revokeDeliveryGrant(project.id, { by: person, reason: 'Revoked', at: yield* now }))
+              yield* recorded(input, 'delivery_revoked', project.id)
+
+            return noDeliveryGrant
+          })
+        )
+      }),
       releaseAddressee: Effect.fn('ProjectCommands.releaseAddressee')(function* (input) {
         // Their Missions lose their lead, so a new lead decides again.
-        yield* missions.lapseAutoPostLedBy(input.userId, input.workspaceId, {
-          reason: "The Mission's lead left",
-          at: yield* now
-        })
+        const left = { reason: "The Mission's lead left", at: yield* now }
+
+        yield* missions.lapseAutoPostLedBy(input.userId, input.workspaceId, left)
+        yield* missions.revokeDeliveryGrantsLedBy(input.userId, input.workspaceId, left)
 
         const waiting = yield* missions.draftsAddressedTo(input.userId, input.workspaceId)
 

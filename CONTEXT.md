@@ -210,6 +210,12 @@ The word on how a Mission is going: a health of `on_track`, `at_risk` or `off_tr
 
 _Avoid_: Project Update, status update, check-in
 
+## Mission Delivery Grant
+
+A person's leave for a Mission's [PM](#pm) to deliver that Mission's work without asking, up to a ceiling: `merge`, `tag` or `deploy`, each including those before it. A grant up to `deploy` names the Deploy targets it covers, and any grant may expire. The Mission's lead, or a Workspace admin who can see it, gives, changes or ends it in person; a Mission has at most one at a time. It ends when the Mission completes or is canceled, and when its lead changes or leaves. Each merge, tag or deploy done or refused under it is recorded as one of its acts, which stay, like past grants, once it ends. It bounds Kitman's own merge, tag publish and `deploy` command steps, not external CI pipelines that a merge or tag push triggers automatically.
+
+_Avoid_: auto-merge setting, delivery policy (a Team's or repository's, not a Mission's)
+
 ## Saved View
 
 A named, shareable way of looking at Tasks: a typed filter, a grouping, an ordering and a layout (list or board). A Saved View belongs to one person, one Team or the Workspace; one of a Private Team is Private with it. A Saved View stores a query, never the placement of a Task.

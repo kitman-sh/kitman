@@ -25,6 +25,9 @@ import {
   MissionUpdateDraftList,
   MissionAutoPostSet,
   MissionAutoPostView,
+  MissionDeliveryGrantActList,
+  MissionDeliveryGrantSet,
+  MissionDeliveryGrantView,
   MissionUpdateList,
   MissionUpdatePost,
   MissionUpdateView,
@@ -240,6 +243,10 @@ const PageQuery = standard(
     )
   })
 )
+
+/** What a delivery grant does not cover, as every one of its routes says. */
+const deliveryGrantBoundary =
+  "A Mission delivery grant bounds Kitman's own merge, tag publish and `deploy` command steps. It does not bound external CI pipelines that a merge or tag push triggers automatically, such as a deploy job in the repository's own CI."
 
 const asMember = <A, E, HandlerContext extends object>(
   context: HandlerContext,
@@ -1226,6 +1233,68 @@ export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
       detail: {
         description:
           "Let the Mission's current PM Runs post their Updates at once, without approval (on), or make them wait for approval again (off). For its lead or a Workspace admin who can see it, in person: an agent is refused with PeopleOnly. The grant lapses when the lead changes; turning it off leaves posted Updates as they are."
+      }
+    }
+  )
+  .get(
+    '/workspaces/:workspaceId/missions/:missionId/delivery-grant',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, () =>
+        Effect.flatMap(MissionQueries, queries => queries.deliveryGrant(params))
+      ),
+    {
+      params: ProjectParams,
+      response: { 200: standard(MissionDeliveryGrantView) },
+      detail: {
+        description: `How far the Mission's PM may deliver its work without asking (\`merge\`, \`tag\` or \`deploy\`), on which Deploy targets, until when, and who allowed it; \`active: false\` once it is revoked or expired or the Mission ended. ${deliveryGrantBoundary}`
+      }
+    }
+  )
+  .put(
+    '/workspaces/:workspaceId/missions/:missionId/delivery-grant',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(MissionCommands, commands =>
+          commands.setDeliveryGrant({ ...body, ...params, actor: taskActor(actor) })
+        )
+      ),
+    {
+      params: ProjectParams,
+      body: standard(MissionDeliveryGrantSet),
+      response: { 200: standard(MissionDeliveryGrantView) },
+      detail: {
+        description: `Let the Mission's PM deliver its work without asking up to \`ceiling\`, replacing the grant it has. \`deploy\` names at least one of \`deployTargets\`, \`merge\` and \`tag\` none; \`expiresAt\` is later than now, or left out. For its lead or a Workspace admin who can see it, in person: an agent is refused with PeopleOnly. The grant ends when the Mission completes or is canceled, and when its lead changes or leaves. ${deliveryGrantBoundary}`
+      }
+    }
+  )
+  .delete(
+    '/workspaces/:workspaceId/missions/:missionId/delivery-grant',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(MissionCommands, commands =>
+          commands.revokeDeliveryGrant({ ...params, actor: taskActor(actor) })
+        )
+      ),
+    {
+      params: ProjectParams,
+      response: { 200: standard(MissionDeliveryGrantView) },
+      detail: {
+        description: `End the Mission's delivery grant; a Mission with none stays without one. For those who may give it, in person. Its history and acts stay. ${deliveryGrantBoundary}`
+      }
+    }
+  )
+  .get(
+    '/workspaces/:workspaceId/missions/:missionId/delivery-grant/acts',
+    ({ params, query, ...context }) =>
+      asMember(context, params.workspaceId, () =>
+        Effect.flatMap(MissionQueries, queries => queries.deliveryGrantActs({ ...query, ...params }))
+      ),
+    {
+      params: ProjectParams,
+      query: PageQuery,
+      response: { 200: standard(MissionDeliveryGrantActList) },
+      detail: {
+        description: `The merges, tags and deploys done or refused under the Mission's past and active delivery grants, newest first, \`limit\` (50) a page; pass \`nextCursor\` back as \`cursor\` for the next. A refused act with no \`grantId\` had no live grant. ${deliveryGrantBoundary}`
       }
     }
   )
