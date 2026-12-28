@@ -1,7 +1,7 @@
 import { approveChangeRequest, ask, call, MergedFinding, step, stepName } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
-import { verifyHead } from './change-request-body'
+import { landingTier, verifyHead } from './change-request-body'
 import { OutOfScopeFinding } from './out-of-scope'
 import { ReviewInput, ReviewOutput } from './review'
 import { ReviewedScope } from './reviewed-scope'
@@ -177,7 +177,8 @@ export const approved = step('approved', {
       if (reviewIt === 'Wait')
         return yield* new LeftToPerson({ head, why: `A person approves ${head}`, ...kept(outOfScopeFindings) })
 
-      const { notRun: headNotRun } = yield* verifyHead('verify', head)
+      const tier = yield* landingTier('forge-checks', changeRequestId)
+      const { notRun: headNotRun } = yield* verifyHead('verify', head, tier)
       const notRun = [...new Set([...known, ...headNotRun])]
 
       const change = yield* call('review', reviewLoop(), {

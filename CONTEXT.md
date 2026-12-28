@@ -834,7 +834,7 @@ _Avoid_: check run, verify step
 
 ## Check Tier
 
-When a repository's check runs. An `inner` check runs in every round of a Loop's work, on only what the change affects when the check says how. A `gate` check, such as the repository's pipeline or a check that reads the target branch, runs once, before the change lands ([ADR-0128](docs/adr/0128-verify-in-an-inner-and-a-gate-tier.md)).
+When a repository's check runs. An `inner` check runs in every round of a Loop's work, on only what the change affects when the check says how. A `gate` check, such as the repository's pipeline or a check that reads the target branch, runs once, before the change lands. A landing runs both tiers, the pipeline apart and a check with `affected` on only what the change affects, when the forge must pass its own checks before the merge. It runs every check, whole, when the forge need not or Kitman cannot tell ([ADR-0128](docs/adr/0128-verify-in-an-inner-and-a-gate-tier.md)).
 
 ## EvidenceRef
 

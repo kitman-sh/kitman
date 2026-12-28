@@ -1780,7 +1780,7 @@ describe('Runner RPC group', () => {
       }).pipe(Effect.scoped)
   )
 
-  it.effect('reads a pipeline with `behind` only when the program asks for it', () =>
+  it.effect('reads a pipeline with `behind` and `forgeChecksRequired` only when the program asks for each', () =>
     Effect.gen(function* () {
       const requests: unknown[] = []
       const read = { head: 'h1', status: 'success' as const, source: 'forge' as const, jobs: [], behind: true }
@@ -1805,14 +1805,24 @@ describe('Runner RPC group', () => {
         RpcClient.withHeaders(
           Effect.all([
             client.PipelineStatus({ lease: workLease, step: 'held', changeRequestId: 'cr-1', behind: true }),
+            client.PipelineStatus({
+              lease: workLease,
+              step: 'forge-checks',
+              changeRequestId: 'cr-1',
+              forgeChecksRequired: true
+            }),
             client.PipelineStatus({ lease: workLease, step: 'pipeline', changeRequestId: 'cr-1' })
           ]),
           programHeaders
         )
       )
 
-      expect(answers).toMatchObject([{ behind: true }, { behind: true }])
-      expect(requests).toEqual([{ changeRequestId: 'cr-1', behind: true }, { changeRequestId: 'cr-1' }])
+      expect(answers).toMatchObject([{ behind: true }, { behind: true }, { behind: true }])
+      expect(requests).toEqual([
+        { changeRequestId: 'cr-1', behind: true },
+        { changeRequestId: 'cr-1', forgeChecksRequired: true },
+        { changeRequestId: 'cr-1' }
+      ])
     }).pipe(Effect.scoped)
   )
 

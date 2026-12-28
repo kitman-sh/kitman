@@ -420,6 +420,8 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
         unjudgedFailure: Schema.optionalKey(Schema.Boolean),
         /** Stored skipped tests from a run with JUnit reports that ran tests; lets a head detect newly skipped tests. */
         skippedTests: Schema.optionalKey(Schema.Array(Schema.String)),
+        /** The head's stored evidence passed. */
+        passed: Schema.optionalKey(Schema.Boolean),
         /** Stored ran test digests from a run with JUnit reports that ran tests; lets a head tell dropped skips from new ones. */
         ranDigests: Schema.optionalKey(Schema.Array(Schema.String)),
         /** The head's stored evidence with JUnit reports, less its Run Files, so its skips can be run again. */
@@ -812,7 +814,8 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       lease: ProgramLease,
       step: Schema.String,
       changeRequestId: Schema.String,
-      behind: Schema.optionalKey(Schema.Literal(true))
+      behind: Schema.optionalKey(Schema.Literal(true)),
+      forgeChecksRequired: Schema.optionalKey(Schema.Literal(true))
     },
     success: Schema.Struct({
       head: Schema.String,
@@ -839,6 +842,7 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       conflicts: Schema.optionalKey(Schema.Boolean),
       needsRebase: Schema.optionalKey(Schema.Boolean),
       behind: Schema.optionalKey(Schema.Boolean),
+      forgeChecksRequired: Schema.optionalKey(Schema.Boolean),
       target: Schema.optionalKey(
         Schema.Struct({
           branch: Schema.String,

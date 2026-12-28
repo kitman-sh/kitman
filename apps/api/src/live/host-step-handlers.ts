@@ -279,9 +279,13 @@ export const hostStepHandlersFor = ({
       ),
     recordRelease: (request, { lease, step, options }) =>
       withHostEffects(options, lease, effects => effects.recordRelease(lease, { step, ...request })),
-    pipelineStatus: ({ changeRequestId, behind }, { lease, options }) =>
+    pipelineStatus: ({ changeRequestId, behind, forgeChecksRequired }, { lease, options }) =>
       withHostEffects(options, lease, effects =>
-        effects.pipelineStatus(lease, { changeRequestId, ...(behind === true ? { behind } : undefined) })
+        effects.pipelineStatus(lease, {
+          changeRequestId,
+          ...(behind === true ? { behind } : undefined),
+          ...(forgeChecksRequired === true ? { forgeChecksRequired } : undefined)
+        })
       ),
     reviewThreads: ({ changeRequestId }, { lease, options }) =>
       withHostEffects(options, lease, effects => effects.reviewThreads(lease, { changeRequestId })),
