@@ -776,7 +776,27 @@ describe('verificationExecutor', () => {
         }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
       )
 
-      it.effect('has the whole check run at the baseline when it fails', () =>
+      it.effect('gives each of several checks asked of files at the baseline only its own', () =>
+        Effect.gen(function* () {
+          const failing = (name: string, file: string) => ({
+            ...skipping(testcase(file, 'fails', 'failed'), { [file]: testcase(file, 'fails') }, 'exit 1;'),
+            name
+          })
+
+          const { evidence } = yield* verifySkipping(failing('test', reads), { checks: [failing('unit', other)] })
+
+          expect(evidence?.baseline?.checks).toMatchObject([
+            { name: 'unit', outputTail: `${other}\n` },
+            { name: 'test', outputTail: `${reads}\n` }
+          ])
+          expect(evidence?.head.checks).toMatchObject([
+            { tests: { failuresSince: { atBaseline: 'passed' } } },
+            { tests: { failuresSince: { atBaseline: 'passed' } } }
+          ])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.effect('asks the baseline of the files of its failed tests too when it fails', () =>
         Effect.gen(function* () {
           const check = skipping(
             testcase(reads, 'reads', 'skipped') + testcase(other, 'passes', 'failed'),
@@ -786,10 +806,46 @@ describe('verificationExecutor', () => {
 
           const { evidence } = yield* verifySkipping(check)
 
-          expect(evidence?.head.checks).toMatchObject([{ status: 'failed' }])
-          expect(evidence?.baseline?.checks).toMatchObject([
-            { command: check.fullCommand, outputTail: 'whole\n', tests: { passed: 2 } }
+          expect(evidence?.head.checks).toMatchObject([
+            {
+              status: 'failed',
+              tests: {
+                failuresSince: { atBaseline: 'passed' },
+                skipsSince: { skippedSinceBaseline: [`${reads} > reads`] }
+              }
+            }
           ])
+          expect(evidence?.baseline?.checks).toMatchObject([
+            { outputTail: `${other}\n${reads}\n`, tests: { passed: 2 } }
+          ])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.effect('sends back no failure Kitman holds that names no test, as nothing of it changed', () =>
+        Effect.gen(function* () {
+          const check = skipping(testcase(reads, 'reads'), {}, 'exit 1;')
+
+          const { evidence } = yield* verifySkipping(check, {
+            known: ({ tree }) => [
+              {
+                tree,
+                name: 'test',
+                command: check.command,
+                evidence: {
+                  name: 'test',
+                  command: check.command,
+                  status: 'failed',
+                  exitCode: 1,
+                  durationMs: 10,
+                  outputTail: 'coverage is below its threshold',
+                  tests: checkTests([testcase(reads, 'reads')])
+                }
+              }
+            ]
+          })
+
+          expect(evidence?.head.checks).toEqual([])
+          expect(evidence?.baseline?.checks).toMatchObject([{ command: check.fullCommand }])
         }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
       )
 
