@@ -24,16 +24,33 @@ const inShort = (read: ProjectActivityResult): ProjectActivityResult => ({
   }))
 })
 
-const mostOmitted = {
+type Omitted = NonNullable<ProjectActivityResult['omitted']>
+
+const mostOmitted: Omitted = {
   runs: Number.MAX_SAFE_INTEGER,
   taskChanges: Number.MAX_SAFE_INTEGER,
   entries: Number.MAX_SAFE_INTEGER
 }
 
-const fitted = (read: ProjectActivityResult): ProjectActivityResult => {
-  const short = inShort(read)
+const leavingOut = (read: ProjectActivityResult, more: Omitted): ProjectActivityResult =>
+  more.runs + more.taskChanges + more.entries === 0
+    ? read
+    : {
+        ...read,
+        omitted: {
+          runs: (read.omitted?.runs ?? 0) + more.runs,
+          taskChanges: (read.omitted?.taskChanges ?? 0) + more.taskChanges,
+          entries: (read.omitted?.entries ?? 0) + more.entries
+        }
+      }
 
-  if (jsonBytes(short) <= activityMaxBytes) return short
+const sum = (counts: readonly number[]) => counts.reduce((total, count) => total + count, 0)
+
+const fitted = (read: ProjectActivityResult, olderEntries: readonly number[]): ProjectActivityResult => {
+  const short = inShort(read)
+  const whole = leavingOut(short, { runs: 0, taskChanges: 0, entries: sum(olderEntries) })
+
+  if (jsonBytes(whole) <= activityMaxBytes) return whole
 
   const taskChanges = leadingWithin(short.taskChanges, activityMaxBytes / 4)
 
@@ -58,22 +75,35 @@ const fitted = (read: ProjectActivityResult): ProjectActivityResult => {
     return { ...run, entries: entries.kept }
   })
 
-  return {
-    ...short,
-    runs,
-    taskChanges: taskChanges.kept,
-    omitted: {
-      runs: (read.omitted?.runs ?? 0) + short.runs.length - runs.length,
-      taskChanges: (read.omitted?.taskChanges ?? 0) + short.taskChanges.length - taskChanges.kept.length,
-      entries: (read.omitted?.entries ?? 0) + entriesOmitted
+  return leavingOut(
+    { ...short, runs, taskChanges: taskChanges.kept },
+    {
+      runs: short.runs.length - runs.length,
+      taskChanges: short.taskChanges.length - taskChanges.kept.length,
+      entries: entriesOmitted + sum(olderEntries.slice(0, runs.length))
     }
-  }
+  )
 }
 
 /**
  * A Mission's activity in short, within `activityMaxBytes`: its long texts cut, then the newest Task changes and Runs,
  * then the newest Transcript entries of each of those Runs, counting in `omitted` what it left out. It takes activity
- * newest first, and leaves what it already fitted as it is.
+ * newest first, with how many `olderEntries` each of its Runs has that it does not hold, and leaves what it already
+ * fitted as it is.
  */
 // SAFETY: it only cuts strings and leaves items out, so what comes back is of the type that went in.
-export const fitActivity = <Read extends ProjectActivityResult>(read: Read): Read => fitted(read) as Read
+export const fitActivity = <Read extends ProjectActivityResult>(
+  read: Read,
+  olderEntries: readonly number[] = []
+): Read => fitted(read, olderEntries) as Read
+
+/** The activity newest first: a Control Plane that does not say so gives it oldest first. */
+export const newestFirst = (read: ProjectActivityResult): ProjectActivityResult =>
+  read.newestFirst === true
+    ? read
+    : {
+        ...read,
+        newestFirst: true,
+        runs: read.runs.toReversed().map(run => ({ ...run, entries: run.entries.toReversed() })),
+        taskChanges: read.taskChanges.toReversed()
+      }

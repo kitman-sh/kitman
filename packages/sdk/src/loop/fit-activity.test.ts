@@ -63,6 +63,26 @@ describe('fitActivity', () => {
     expect(JSON.stringify(fitted)).not.toContain('\\ud83d')
   })
 
+  it('counts the older entries of the Runs it keeps, and of no other', () => {
+    const short = activity({ runs: 2, entries: 1, changes: 0, text: '429 from staging' })
+
+    expect(fitActivity(short, [5, 3]).omitted).toEqual({ runs: 0, taskChanges: 0, entries: 8 })
+
+    const large = activity({ runs: 1000, entries: 0, changes: 0 })
+
+    const fitted = fitActivity(
+      large,
+      large.runs.map(() => 5)
+    )
+
+    expect(fitted.runs.length).toBeLessThan(1000)
+    expect(fitted.omitted).toEqual({
+      runs: 1000 - fitted.runs.length,
+      taskChanges: 0,
+      entries: 5 * fitted.runs.length
+    })
+  })
+
   it('adds to what an earlier read left out, and changes nothing it already fitted', () => {
     const once = fitActivity({
       ...activity({ runs: 50, entries: 200, changes: 200 }),

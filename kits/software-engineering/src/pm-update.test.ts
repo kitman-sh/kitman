@@ -204,6 +204,7 @@ describe('what the writer of a Mission Update gets', () => {
       mission: { id: missionId, name: 'Launch' },
       health: 'on_track',
       since: '2026-12-01T10:00:00.000Z',
+      newestFirst: true,
       runs: [],
       taskChanges: Array.from({ length: 2000 }, (_, change) => ({
         taskKey: `KIT-${change}`,
@@ -236,6 +237,34 @@ describe('what the writer of a Mission Update gets', () => {
   })
 })
 
+describe('what the writer gets from a Control Plane that reads oldest first', () => {
+  it('is the newest of it, the newest first', async () => {
+    const host = missionHost({ reported: onTrack, parked })
+
+    const oldestFirst: ProjectActivityResult = {
+      mission: { id: missionId, name: 'Launch' },
+      runs: [],
+      taskChanges: Array.from({ length: 2000 }, (_, change) => ({
+        taskKey: `KIT-${change}`,
+        title: 'Rate-limit the API',
+        change: 'Moved to Done',
+        at: '2026-12-09T10:00:00.000Z'
+      }))
+    }
+
+    const ran = await run(host, {
+      recordedEvents: [leadChanged(101), completed],
+      activities: { ...host.activities, projectActivity: { run: () => Effect.succeed(oldestFirst) } }
+    })
+
+    const prompt = ran.agentLaunches.find(launch => launch.agent === 'writer')?.prompt ?? ''
+    const shown = [...prompt.matchAll(/"KIT-(\d+)"/gu)].map(([, change]) => Number(change))
+
+    expect(shown.length).toBeGreaterThan(50)
+    expect(shown).toEqual(shown.map((_, index) => 1999 - index))
+  })
+})
+
 describe('a Mission Update whose Mission cannot be read', () => {
   /** Fails the first read, as Kitman refusing it does. */
   const failingOnce = <A>(then: () => Effect.Effect<A>) => {
@@ -251,6 +280,9 @@ describe('a Mission Update whose Mission cannot be read', () => {
         })
     }
   }
+
+  const refusedRead = (_request: { readonly missionId: string }, step: string) =>
+    Effect.fail(new StepFailed({ step, reason: 'Project not found' }))
 
   it('is journaled as not drafted when its activity cannot be read, and tried again at the next Event', async () => {
     const host = missionHost({ reported: onTrack, parked })
@@ -276,18 +308,43 @@ describe('a Mission Update whose Mission cannot be read', () => {
     expect(host.drafts.get('102:mission.lead_changed')?.note).toBe(prose.note)
   })
 
-  it('is journaled as not drafted when its Tasks cannot be read', async () => {
+  it('is still drafted on an occasion, in the words of Kitman, when its activity cannot be read', async () => {
     const host = missionHost({ reported: onTrack })
 
     const ran = await run(host, {
       recordedEvents: [milestoneClosed, completed],
-      activities: { ...host.activities, missionWork: failingOnce(host.activities.missionWork.run) }
+      activities: { ...host.activities, projectActivity: { run: refusedRead } }
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(host.drafts.get('101:milestone.closed')?.note).toBe(
+      'Milestone Beta closed. It is on track: no Task is parked.'
+    )
+    expect(host.drafts.get('900:mission.completed')?.note).toBe(
+      'Its Mission completed. It is on track: no Task is parked.\n\nReleased:\n- KIT-1 Title of KIT-1: released in 1.2.0'
+    )
     expect(updates(ran.journal.activities)).toEqual([
-      ['update_not_drafted', 'Not drafted: its Tasks could not be read: Project not found'],
-      ['update_drafted', 'Its Mission completed.']
+      ['update_drafted', 'Milestone Beta closed. Its activity could not be read: Project not found'],
+      ['update_drafted', 'Its Mission completed. Its activity could not be read: Project not found']
+    ])
+  })
+
+  it('is still drafted on an occasion, without its Tasks, when they cannot be read', async () => {
+    const host = missionHost({ reported: onTrack })
+
+    const ran = await run(host, {
+      recordedEvents: [milestoneClosed, completed],
+      activities: { ...host.activities, missionWork: { run: refusedRead } }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(host.drafts.get('101:milestone.closed')?.note).toContain('A Milestone closed.')
+    expect(host.drafts.get('900:mission.completed')?.note).toEndWith(
+      '\n\nIts Tasks could not be read, so none is named here.'
+    )
+    expect(updates(ran.journal.activities)).toEqual([
+      ['update_drafted', 'A Milestone closed. Its Tasks could not be read: Project not found'],
+      ['update_drafted', 'Its Mission completed. Its Tasks could not be read: Project not found']
     ])
   })
 
@@ -311,6 +368,58 @@ describe('a Mission Update whose Mission cannot be read', () => {
     expect(updates(ran.journal.activities).slice(0, 2)).toEqual([
       ['update_not_drafted', 'Not drafted: its standing could not be read: Project not found'],
       ['update_drafted', 'Health moved from on track to at risk: the PM parked KIT-1.']
+    ])
+  })
+
+  /** The host's standing, refused at the Steps whose name `refuses` picks. */
+  const standingRefusedAt = (host: ReturnType<typeof missionHost>, refuses: (step: string) => boolean) => ({
+    run: (request: { readonly missionId: string }, step: string): Effect.Effect<MissionStanding, StepFailed> =>
+      refuses(step) ? refusedRead(request, step) : host.activities.missionStanding.run()
+  })
+
+  it('is journaled once while its standing cannot be read, and then drafted for the Milestone that closed meanwhile', async () => {
+    const host = missionHost({ reported: onTrack })
+    const missionStanding = standingRefusedAt(host, step => /:(?:99|100|101|102):/u.test(step))
+
+    const ran = await run(host, {
+      recordedEvents: [
+        leadChanged(99),
+        leadChanged(100),
+        milestoneClosed,
+        leadChanged(102),
+        leadChanged(103),
+        completed
+      ],
+      activities: { ...host.activities, missionStanding }
+    })
+
+    expect(updates(ran.journal.activities)).toEqual([
+      ['update_not_drafted', 'Not drafted: its standing could not be read: Project not found'],
+      ['update_not_drafted', 'Not drafted: its standing could not be read: Project not found'],
+      ['update_drafted', 'Milestone Beta closed.'],
+      ['update_drafted', 'Its Mission completed.']
+    ])
+    expect(drafted(host)).toEqual([
+      ['101:milestone.closed', 'on_track'],
+      ['900:mission.completed', 'on_track']
+    ])
+  })
+
+  it('leaves the PM running when its standing cannot be read as it starts, and carries out an earlier answer later', async () => {
+    const host = missionHost({ reported: onTrack, unappliedMove: 'question-1' })
+
+    const ran = await run(host, {
+      recordedEvents: [leadChanged(101), leadChanged(102), completed],
+      activities: { ...host.activities, missionStanding: standingRefusedAt(host, step => step === 'standing:start') }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(updates(ran.journal.activities)[0]).toEqual([
+      'update_not_drafted',
+      'Not drafted: its standing could not be read: Project not found'
+    ])
+    expect(ran.steps.filter(step => step.kind === 'move_target_date').map(step => step.name)).toEqual([
+      'move_target_date:question-1'
     ])
   })
 })
@@ -437,6 +546,39 @@ describe('a Mission Update when time alone changes health', () => {
       'update_drafted',
       'Health moved from on track to off track: its target date 2026-12-20 passed before it was completed.'
     ])
+  })
+
+  it('looks again within the hour, with no Events, when its Mission could not be read as the target date passed', async () => {
+    for (const unread of ['missionStanding', 'projectActivity'] as const) {
+      const host = missionHost({ reported: onTrack, targetDate: '2026-12-20' })
+      const { untils, nextEvents } = quietReads(host, 2)
+      let failed = false
+
+      const failingAtDeadline =
+        <Answer>(answer: () => Effect.Effect<Answer>) =>
+        (_request: { readonly missionId: string }, step: string): Effect.Effect<Answer, StepFailed> => {
+          if (failed || untils.length === 0) return answer()
+          failed = true
+
+          return Effect.fail(new StepFailed({ step, reason: 'Project not found' }))
+        }
+
+      const activity = () => Effect.succeed({ mission: { id: missionId, name: 'Launch' }, runs: [], taskChanges: [] })
+
+      await run(host, {
+        activities: {
+          ...host.activities,
+          nextEvents,
+          ...(unread === 'missionStanding'
+            ? { missionStanding: { run: failingAtDeadline(host.activities.missionStanding.run) } }
+            : { projectActivity: { run: failingAtDeadline(activity) } })
+        }
+      })
+
+      expect(untils[0]).toBe(deadline)
+      expect(untils[1]).toBeDefined()
+      expect(drafted(host)[0]).toEqual([`time:${untils[1]}`, 'off_track'])
+    }
   })
 
   it('wakes first when the forecast passes the target date', async () => {
@@ -618,6 +760,12 @@ describe('the done report', () => {
 
     expect(doneReport({ tasks, milestones: [] })).toBe(
       'Its 3000 Tasks are too many to name here.\nReleased: 2000\nNot done: 1000'
+    )
+  })
+
+  it('says how many Tasks a read left out, and names none of the others', () => {
+    expect(doneReport({ tasks: [task('KIT-1', { delivery: 'released' })], milestones: [], omittedTasks: 4000 })).toBe(
+      'Its 4001 Tasks are too many to name here.\nReleased: 1\nToo many to read: 4000'
     )
   })
 })

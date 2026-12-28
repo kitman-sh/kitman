@@ -89,13 +89,13 @@ export const missionActivityForRun = (
       input.readableAs(actsFor, workspaceId)
     )
 
-    let entriesOmitted = 0
+    const olderEntries: number[] = []
 
     const read = yield* Effect.forEach(found, run =>
       Effect.map(
         admitted.has(run.teamId) ? transcriptOf(db, run.id) : Effect.succeed({ entries: [], total: 0 }),
         ({ entries, total }) => {
-          entriesOmitted += total - entries.length
+          olderEntries.push(total - entries.length)
 
           return {
             runId: run.id,
@@ -138,11 +138,12 @@ export const missionActivityForRun = (
     const omitted = {
       runs: (found[0]?.total ?? 0) - found.length,
       taskChanges: (changes[0]?.total ?? 0) - changes.length,
-      entries: entriesOmitted
+      entries: 0
     }
 
-    return fitActivity({
+    const activity = {
       mission: project,
+      newestFirst: true as const,
       ...(latest === undefined ? undefined : { health: latest.health }),
       ...(since === undefined ? undefined : { since: since.toISOString() }),
       runs: read,
@@ -152,6 +153,8 @@ export const missionActivityForRun = (
         change: change.stateName === null ? changeWords(change.event) : `Moved to ${change.stateName}`,
         at: change.occurredAt.toISOString()
       })),
-      ...(omitted.runs + omitted.taskChanges + omitted.entries === 0 ? undefined : { omitted })
-    })
+      ...(omitted.runs + omitted.taskChanges === 0 ? undefined : { omitted })
+    }
+
+    return fitActivity(activity, olderEntries)
   })

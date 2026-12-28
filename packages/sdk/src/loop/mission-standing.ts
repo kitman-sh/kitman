@@ -1,6 +1,6 @@
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
-import { cutText, fitByCutting } from './fit'
+import { cutText, fitByCutting, jsonBytes, leadingWithin, resultMaxBytes } from './fit'
 import { defineStep } from './host-step'
 
 export const MissionHealth = Schema.Literals(['on_track', 'at_risk', 'off_track'])
@@ -77,7 +77,9 @@ export type MissionWorkTask = typeof MissionWorkTask.Type
 
 export const MissionWork = Schema.Struct({
   tasks: Schema.Array(MissionWorkTask),
-  milestones: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String }))
+  milestones: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
+  /** How many more Tasks it has than fit here; left out when `tasks` has them all. */
+  omittedTasks: Schema.optionalKey(Schema.Int)
 })
 
 export type MissionWork = typeof MissionWork.Type
@@ -95,22 +97,25 @@ const withTexts =
     }))
   })
 
+const shortestTexts = { title: 40, note: 0 }
+
+const shorterTexts = [{ title: 200, note: 300 }, { title: 80, note: 80 }, shortestTexts]
+
+const asManyAsFit = (work: MissionWork): MissionWork => {
+  const short = withTexts(shortestTexts)(work)
+  const around = jsonBytes({ ...short, tasks: [], omittedTasks: Number.MAX_SAFE_INTEGER })
+  const { kept } = leadingWithin(short.tasks, resultMaxBytes - around)
+
+  return { ...short, tasks: kept, omittedTasks: work.tasks.length - kept.length }
+}
+
 export const MissionWorkStep = defineStep({
   id: 'missionWork',
   kind: 'mission_work',
   capability: 'read_mission',
   request: Schema.Struct(OfMission),
   result: MissionWork,
-  // Every Task stays, as the done report names or counts them all.
-  fit: work =>
-    fitByCutting(
-      work,
-      [
-        { title: 200, note: 300 },
-        { title: 80, note: 80 },
-        { title: 40, note: 0 }
-      ].map(withTexts)
-    ),
+  fit: work => fitByCutting(work, [...shorterTexts.map(withTexts), asManyAsFit]),
   double: () => Effect.succeed({ tasks: [], milestones: [] })
 })
 

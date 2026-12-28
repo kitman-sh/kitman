@@ -8,7 +8,6 @@ import {
   getMission,
   handOn,
   missionCatchUp,
-  missionStanding,
   nextEvents,
   passTurn,
   pmAnswer,
@@ -58,7 +57,7 @@ import {
   releaseQuestionStep
 } from './pm-release-failure'
 import { settledWords, standingOf, taskClosed } from './pm-standing'
-import { type ReportCause, reportHealth, standingToReport, startReporting } from './pm-update'
+import { earliest, type ReportCause, reportHealth, type Reporting, standingToReport, startReporting } from './pm-update'
 import conductor from './conductor'
 import { stuckLandings } from './pm-stuck-landing'
 import {
@@ -1236,9 +1235,6 @@ const followPartialRun = (
       : oneConductor
   })
 
-const earliest = (one: string | undefined, other: string | undefined) =>
-  one === undefined || (other !== undefined && Date.parse(other) < Date.parse(one)) ? other : one
-
 const finished = (mission: MissionWithPermissions) =>
   mission.progress !== undefined && mission.progress.total > 0 && mission.progress.completed === mission.progress.total
 
@@ -1752,6 +1748,14 @@ export default defineLoop({
 
       for (const question of caughtUp.openQuestions) yield* catchUpQuestion(question)
 
+      if (caughtUp.omitted !== undefined)
+        yield* action('not_caught_up', {
+          v: 1,
+          kind: 'not_caught_up',
+          subject: { type: 'mission', id: missionId },
+          reason: `Not caught up on the oldest from before it started, too many to read at once: ${caughtUp.omitted.failedRuns} failed Runs and ${caughtUp.omitted.openQuestions} open Questions`
+        })
+
       const settle = (
         event: RecordedEvent,
         classified: ReleaseClassification,
@@ -1862,21 +1866,38 @@ export default defineLoop({
           }
         })
 
-      let standing = yield* missionStanding('standing:start', missionId)
-      // Answered while no PM Run was there to carry it out.
-      const { unappliedMove } = standing
-
-      if (unappliedMove !== undefined) {
-        yield* applyMove(missionId, unappliedMove, standing.at)
-        standing = yield* missionStanding('standing:moved', missionId)
-      }
-
-      const reporting = startReporting(standing)
+      const reporting: Reporting = {}
+      const handledMoves = new Set<string>()
       const askedDeadlines: AskedDeadlines = new Set()
+      let firstRead = true
+
+      /** The standing, or undefined when it cannot be read; the first one read once an earlier answer is carried out. */
+      const readStanding = (key: string, cause?: ReportCause) =>
+        Effect.gen(function* () {
+          const read = yield* standingToReport(key, missionId, cause, reporting)
+
+          if (read === undefined || !firstRead) return read
+
+          firstRead = false
+
+          // Answered while no PM Run was there to carry it out.
+          const { unappliedMove } = read
+
+          if (unappliedMove === undefined || handledMoves.has(unappliedMove)) return read
+
+          handledMoves.add(unappliedMove)
+          yield* applyMove(missionId, unappliedMove, read.at)
+
+          return yield* standingToReport(cause === undefined ? 'moved' : `${key}:moved`, missionId, cause, reporting)
+        })
+
+      const standing = yield* readStanding('start')
+
+      if (standing !== undefined) Object.assign(reporting, startReporting(standing))
 
       const followHealth = (key: string, cause: ReportCause) =>
         Effect.gen(function* () {
-          const standing = yield* standingToReport(key, missionId, cause, reporting)
+          const standing = yield* readStanding(key, cause)
 
           if (standing === undefined) return
 
@@ -1904,7 +1925,7 @@ export default defineLoop({
 
             yield* landings.resume()
             yield* followReleaseAnswer(event)
-            yield* followDeadlineAnswer(missionId, event, unappliedMove)
+            yield* followDeadlineAnswer(missionId, event, handledMoves)
 
             return
           }

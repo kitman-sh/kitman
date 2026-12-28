@@ -50,6 +50,7 @@ const busyActivity = {
   mission: { id: missionId, name: 'Launch' },
   health: 'on_track',
   since: '2026-12-01T10:00:00.000Z',
+  newestFirst: true,
   runs: Array.from({ length: 50 }, (_run, run) => ({
     runId: `run-${run}`,
     loopId: 'build',

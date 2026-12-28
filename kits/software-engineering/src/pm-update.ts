@@ -14,10 +14,12 @@ import {
   type StepFailed
 } from '@kitman-sh/sdk/loop'
 import * as Arr from 'effect/Array'
+import * as DateTime from 'effect/DateTime'
 import * as Effect from 'effect/Effect'
 import { flow } from 'effect/Function'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
+import { Activity } from 'effect/workflow'
 import { type ComputedHealth, healthOf, healthWords, nextHealthChange } from './mission-health'
 import { posted, written, writtenFromOf } from './mission-update'
 import { deadlineDue } from './pm-deadline'
@@ -36,7 +38,7 @@ export type ReportCause =
 
 /** What this Run knows of its Mission's reported health between Events. */
 export type Reporting = {
-  /** When time alone would next change the health, for the next read of Events to wait until. */
+  /** When to look at the health next with no Event: time alone changes it then, or a read that failed is tried again. */
   until?: string | undefined
   /** This Run's last draft: a person who discards it removes its record, but it was reported. */
   drafted?: { readonly updateId: string; readonly health: MissionHealth }
@@ -46,7 +48,18 @@ export type Reporting = {
     readonly update?: typeof Written.Type | undefined
     readonly reason: string
   }
+  /** Why the standing could not be read the last time, until it can. */
+  unread?: string
+  /** The Milestones that closed while the standing could not be read, each with its key. */
+  missed?: readonly { readonly key: string; readonly cause: ReportCause }[]
 }
+
+const readAgainMillis = 60 * 60 * 1000
+
+const readAgainAfter = (iso: string) => new Date(Date.parse(iso) + readAgainMillis).toISOString()
+
+export const earliest = (one: string | undefined, other: string | undefined) =>
+  one === undefined || (other !== undefined && Date.parse(other) < Date.parse(one)) ? other : one
 
 const lastReported = ({ reported }: MissionStanding, { drafted }: Reporting) =>
   drafted === undefined || drafted.updateId === reported?.updateId ? reported?.health : drafted.health
@@ -148,10 +161,10 @@ const underHeadings = (
  * Where that is too long it gives up titles, then a line per Task, then the ends of the PM's notes, but no Task; a
  * Mission with too many to name at all says so and counts them.
  */
-export const doneReport = ({ tasks }: MissionWork) => {
+export const doneReport = ({ tasks, omittedTasks = 0 }: MissionWork) => {
   const reported = tasks.map((task): Reported => ({ task, outcome: outcomeOf(task) }))
 
-  for (const longestNote of [Number.POSITIVE_INFINITY, 1000, 300, 80])
+  for (const longestNote of omittedTasks > 0 ? [] : [Number.POSITIVE_INFINITY, 1000, 300, 80])
     for (const linesOf of [byName, byKey, byReason]) {
       const report = underHeadings(
         reported,
@@ -162,8 +175,9 @@ export const doneReport = ({ tasks }: MissionWork) => {
     }
 
   return [
-    `Its ${tasks.length} Tasks are too many to name here.`,
-    ...underHeadings(reported, (heading, under) => `${heading}: ${under.length}`)
+    `Its ${tasks.length + omittedTasks} Tasks are too many to name here.`,
+    ...underHeadings(reported, (heading, under) => `${heading}: ${under.length}`),
+    ...(omittedTasks > 0 ? [`Too many to read: ${omittedTasks}`] : [])
   ].join('\n')
 }
 
@@ -172,6 +186,13 @@ export const withReport = (note: string, report: string) =>
   report === '' ? note : `${cut(note, noteChars - report.length - 2)}\n\n${report}`
 
 const text = flow(Schema.decodeUnknownOption(Schema.String), Option.getOrUndefined)
+
+type Occasion = {
+  readonly why: string
+  readonly report: string
+  /** Why it names no Tasks and no Milestone; left out when they were read. */
+  readonly unread?: string
+}
 
 /** What the PM reports whatever the health: a Milestone that closed, or its Mission done, with the done report. */
 const occasionOf = (key: string, missionId: string, cause: ReportCause, handledUntil: string | undefined) =>
@@ -184,7 +205,16 @@ const occasionOf = (key: string, missionId: string, cause: ReportCause, handledU
     if (type === 'milestone.closed' && handledUntil !== undefined && Date.parse(occurredAt) < Date.parse(handledUntil))
       return undefined
 
-    const work = yield* missionWork(`work:${key}`, missionId)
+    const work = yield* missionWork(`work:${key}`, missionId).pipe(
+      Effect.catchTag('StepFailed', ({ reason }) =>
+        Effect.succeed({ unread: `its Tasks could not be read: ${reason}` })
+      )
+    )
+
+    if ('unread' in work)
+      return type === 'mission.completed'
+        ? { why: 'Its Mission completed', report: 'Its Tasks could not be read, so none is named here.', ...work }
+        : { why: 'A Milestone closed', report: '', ...work }
 
     if (type === 'mission.completed') return { why: 'Its Mission completed', report: doneReport(work) }
 
@@ -194,11 +224,15 @@ const occasionOf = (key: string, missionId: string, cause: ReportCause, handledU
     return { why: `Milestone ${milestone?.name ?? milestoneId ?? ''} closed`.replace(/\s+/gu, ' '), report: '' }
   })
 
-const sentence = (words: string) => `${words.charAt(0).toUpperCase()}${words.slice(1)}.`
+const capitalized = (words: string) => `${words.charAt(0).toUpperCase()}${words.slice(1)}`
 
 const Written = Schema.Struct({ note: Schema.String, writtenFrom: DraftUpdateRequest.fields.writtenFrom })
 
-const Drafted = Schema.TaggedStruct('Drafted', { draftId: Schema.String })
+const Drafted = Schema.TaggedStruct('Drafted', {
+  draftId: Schema.String,
+  /** Why it was written without the Mission's activity; left out when that was read. */
+  unread: Schema.optional(Schema.String)
+})
 
 const Refused = Schema.TaggedStruct('Refused', {
   reason: Schema.String,
@@ -206,7 +240,14 @@ const Refused = Schema.TaggedStruct('Refused', {
   update: Schema.optional(Written)
 })
 
-/** The writer's Update, or one in Kitman's own words when the writer gives none. */
+type WrittenUpdate =
+  | { readonly update: typeof Written.Type; readonly unread?: string }
+  | { readonly update?: undefined; readonly unread: string }
+
+/**
+ * The writer's Update, or one in Kitman's own words when the writer gives none. Without the activity it is also in
+ * Kitman's own words, and there is one only for an occasion, which no later Event would report.
+ */
 const writtenUpdate = (missionId: string, { health, reason }: ComputedHealth, occasion: string | undefined) => {
   const own = [...(occasion === undefined ? [] : [occasion]), `It is ${healthWords[health]}: ${reason}.`].join(' ')
 
@@ -221,6 +262,16 @@ const writtenUpdate = (missionId: string, { health, reason }: ComputedHealth, oc
           StepFailed: () => Effect.succeed({ note: own, writtenFrom }),
           OutputInvalid: () => Effect.succeed({ note: own, writtenFrom })
         })
+      )
+    }),
+    Effect.map((update): WrittenUpdate => ({ update })),
+    Effect.catchTag('StepFailed', failed => {
+      const unread = `its activity could not be read: ${failed.reason}`
+
+      return Effect.succeed<WrittenUpdate>(
+        occasion === undefined
+          ? { unread }
+          : { update: { note: own, writtenFrom: { runs: 0, taskChanges: 0 } }, unread }
       )
     })
   )
@@ -247,7 +298,10 @@ export const reported = step('reported', {
   key: ({ cause }) => cause,
   run: ({ missionId, draftKey, health, reason, occasion, report, update: refused }) =>
     Effect.gen(function* () {
-      const update = refused ?? (yield* writtenUpdate(missionId, { health, reason }, occasion))
+      const { update, unread }: WrittenUpdate =
+        refused === undefined ? yield* writtenUpdate(missionId, { health, reason }, occasion) : { update: refused }
+
+      if (update === undefined) return Refused.make({ reason: unread })
 
       return yield* posted({
         missionId,
@@ -256,14 +310,10 @@ export const reported = step('reported', {
         writtenFrom: update.writtenFrom,
         draftKey
       }).pipe(
-        Effect.map(({ draftId }) => Drafted.make({ draftId })),
+        Effect.map(({ draftId }) => Drafted.make({ draftId, unread })),
         Effect.catchTag('StepFailed', failed => Effect.succeed(Refused.make({ reason: failed.reason, update })))
       )
-    }).pipe(
-      Effect.catchTag('StepFailed', failed =>
-        Effect.succeed(Refused.make({ reason: `its activity could not be read: ${failed.reason}` }))
-      )
-    )
+    })
 })
 
 const notDrafted = (key: string, missionId: string, at: string, reason: string) =>
@@ -275,17 +325,50 @@ const notDrafted = (key: string, missionId: string, at: string, reason: string) 
     reason: clipped(`Not drafted: ${reason}`)
   })
 
-const causeAt = (cause: ReportCause) => (cause._tag === 'Event' ? cause.event.occurredAt : cause.due)
+const readNow = (key: string) =>
+  Activity.make({
+    name: `now:${key}`,
+    success: Schema.String,
+    execute: Effect.map(DateTime.now, DateTime.formatIso)
+  })
 
-/** Reads the Mission's standing for `reportHealth`; undefined, with `update_not_drafted` journaled, when it cannot be read. */
-export const standingToReport = (key: string, missionId: string, cause: ReportCause, reporting: Reporting) =>
+const isEvent = (cause: ReportCause | undefined, type: string) => cause?._tag === 'Event' && cause.event.type === type
+
+/**
+ * Reads the Mission's standing for `reportHealth`, with no `cause` as the Run starts. When it cannot be read it is
+ * undefined, and is read again at the next Event or within the hour; `update_not_drafted` is journaled when the reason
+ * differs from the last time or an occasion goes unreported. A Milestone that closed meanwhile is left in `reporting`.
+ */
+export const standingToReport = (
+  key: string,
+  missionId: string,
+  cause: ReportCause | undefined,
+  reporting: Reporting
+) =>
   missionStanding(`standing:${key}`, missionId).pipe(
-    Effect.catchTag('StepFailed', (failed: StepFailed) =>
+    Effect.tap(() =>
+      Effect.sync(() => {
+        delete reporting.unread
+      })
+    ),
+    Effect.catchTag('StepFailed', ({ reason }: StepFailed) =>
       Effect.gen(function* () {
-        // A time already past would have the next read of Events return at once, again and again.
-        reporting.until = undefined
+        const now = yield* readNow(key)
+        const milestoneClosed = isEvent(cause, 'milestone.closed')
+        const known = reporting.unread === reason
 
-        yield* notDrafted(key, missionId, causeAt(cause), `its standing could not be read: ${failed.reason}`)
+        reporting.until = readAgainAfter(now)
+        reporting.unread = reason
+
+        if (cause !== undefined && milestoneClosed) reporting.missed = [...(reporting.missed ?? []), { key, cause }]
+
+        if (!known || milestoneClosed || isEvent(cause, 'mission.completed'))
+          yield* notDrafted(
+            key,
+            missionId,
+            cause?._tag === 'Event' ? cause.event.occurredAt : now,
+            `its standing could not be read: ${reason}`
+          )
 
         return undefined
       })
@@ -297,9 +380,9 @@ export const standingToReport = (key: string, missionId: string, cause: ReportCa
  * the PM reported, when a Milestone closed, and when the Mission completed, journaling `update_drafted`, or
  * `update_not_drafted` with why not, when that differs from the last time. The draft is keyed by its cause, so a PM
  * Run that handles the same Event again finds the draft it made; a health that changed since is then due at once. It
- * leaves in `reporting` when time alone changes the health next.
+ * leaves in `reporting` when to look at the health next with no Event.
  */
-export const reportHealth = (
+const reportCause = (
   key: string,
   missionId: string,
   standing: MissionStanding,
@@ -313,7 +396,7 @@ export const reportHealth = (
 
     reporting.until = nextHealthChange(standing)
 
-    const occasion = yield* occasionOf(key, missionId, cause, standing.handledUntil)
+    const occasion: Occasion | undefined = yield* occasionOf(key, missionId, cause, standing.handledUntil)
 
     if (reporting.refused?.health !== health) delete reporting.refused
 
@@ -328,7 +411,7 @@ export const reportHealth = (
               : `health moved from ${healthWords[last]} to ${healthWords[health]}: ${reason}`
           ]
 
-    const why = clipped(sentence([...(occasion === undefined ? [] : [occasion.why]), ...moved].join('; ')))
+    const why = clipped(`${capitalized([...(occasion === undefined ? [] : [occasion.why]), ...moved].join('; '))}.`)
     const refusedBefore = occasion === undefined ? reporting.refused : undefined
     const at = cause._tag === 'Event' ? cause.event.occurredAt : standing.at
 
@@ -345,6 +428,8 @@ export const reportHealth = (
 
     if (draft._tag === 'Refused') {
       if (occasion === undefined) reporting.refused = { health, update: draft.update, reason: draft.reason }
+
+      if (draft.update === undefined) reporting.until = earliest(reporting.until, readAgainAfter(standing.at))
 
       if (draft.reason === refusedBefore?.reason) return
 
@@ -373,10 +458,29 @@ export const reportHealth = (
       at,
       kind: 'update_drafted',
       subject: { type: 'update', id: draft.draftId },
-      reason: why
+      reason: clipped(
+        [
+          why,
+          ...[occasion?.unread, draft.unread].flatMap(unread => (unread === undefined ? [] : [capitalized(unread)]))
+        ].join(' ')
+      )
     })
-  }).pipe(
-    Effect.catchTag('StepFailed', failed =>
-      notDrafted(key, missionId, causeAt(cause), `its Tasks could not be read: ${failed.reason}`)
-    )
-  )
+  })
+
+/** Reports the health as `reportCause` does, first for each Milestone that closed while the standing could not be read. */
+export const reportHealth = (
+  key: string,
+  missionId: string,
+  standing: MissionStanding,
+  cause: ReportCause,
+  reporting: Reporting
+) =>
+  Effect.gen(function* () {
+    const missed = reporting.missed ?? []
+
+    delete reporting.missed
+
+    for (const { key, cause } of missed) yield* reportCause(key, missionId, standing, cause, reporting)
+
+    yield* reportCause(key, missionId, standing, cause, reporting)
+  })
