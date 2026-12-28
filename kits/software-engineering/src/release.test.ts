@@ -365,7 +365,14 @@ describe('release', () => {
           reason: 'The checks fail at abc123, and again alone on its Runner process in a fresh checkout: test',
           revision: 'abc123'
         })
-        expect(run.steps.map(step => step.name)).toEqual(['gate/verify', 'gate/retry', 'gate/code-failure'])
+        expect(run.steps.map(step => step.name)).toEqual([
+          'gate/verify',
+          'gate/retry',
+          'gate/code-failure',
+          'cut/version',
+          'cut/contents',
+          'notes/draft'
+        ])
         // What tells the code's failure from the environment's: the retry ran with nothing beside it.
         expect(stored).toEqual([
           expect.objectContaining({
@@ -530,7 +537,14 @@ describe('release', () => {
           reason: 'The checks fail at abc123, and again in a fresh checkout that did not run alone: test',
           revision: 'abc123'
         })
-        expect(run.steps.map(step => step.name)).toEqual(['gate/verify', 'gate/retry', 'gate/unisolated-failure'])
+        expect(run.steps.map(step => step.name)).toEqual([
+          'gate/verify',
+          'gate/retry',
+          'gate/unisolated-failure',
+          'cut/version',
+          'cut/contents',
+          'notes/draft'
+        ])
         expect(stored).toEqual([
           expect.objectContaining({
             kind: 'gate_unisolated_failure',
@@ -586,7 +600,14 @@ describe('release', () => {
           reason: 'The checks fail at abc123, and again alone on its Runner process in a fresh checkout: test',
           revision: 'abc123'
         })
-        expect(run.steps.map(step => step.name)).toEqual(['gate/verify', 'gate/retry', 'gate/code-failure'])
+        expect(run.steps.map(step => step.name)).toEqual([
+          'gate/verify',
+          'gate/retry',
+          'gate/code-failure',
+          'cut/version',
+          'cut/contents',
+          'notes/draft'
+        ])
         expect(stored).toEqual([expect.objectContaining({ kind: 'gate_code_failure' })])
         expect(released).toEqual([])
       })

@@ -347,6 +347,10 @@ export const implemented = step('implemented', {
     }),
     taskSplit: Schema.optional(Schema.Array(TaskSplitEntry)).annotate({
       description: "The Task's criteria that moved to another Task, which the implementer builds none of."
+    }),
+    verifyReproducing: Schema.optional(Schema.Boolean).annotate({
+      description:
+        'When false, skip the standalone reproducing check unless the implementer rebound it, because the caller verifies it immediately next.'
     })
   },
   success: Implemented,
@@ -360,7 +364,8 @@ export const implemented = step('implemented', {
     reproducing,
     planReviewed,
     offersSplit = false,
-    taskSplit = []
+    taskSplit = [],
+    verifyReproducing = true
   }) =>
     Effect.gen(function* () {
       const work = {
@@ -410,19 +415,21 @@ export const implemented = step('implemented', {
           ? implementedWith
           : rebound(implementedWith, rebindingAgain)
 
-      // The workspace is final here, so its reproducing test is run once, before any head is reviewed.
-      const running =
-        written === undefined
-          ? undefined
-          : yield* runningCheck(
-              'implemented',
-              written,
-              (name, prompt) =>
-                implementer(name, { prompt, output: Rebinding, ...(domain === undefined ? undefined : { domain }) }),
-              (attempt, check) =>
-                verify(attempt === 'first' ? 'reproducing' : 'reproducing-rebound', { checks: [], extra: [check] }),
-              setUpWith({ checks: [] })
-            )
+      // Only run standalone when rebound or when the caller will not immediately run `rallied` with it.
+      const shouldVerifyReproducing =
+        written !== undefined && (verifyReproducing || rebinding !== undefined || rebindingAgain !== undefined)
+
+      const running = shouldVerifyReproducing
+        ? yield* runningCheck(
+            'implemented',
+            written,
+            (name, prompt) =>
+              implementer(name, { prompt, output: Rebinding, ...(domain === undefined ? undefined : { domain }) }),
+            (attempt, check) =>
+              verify(attempt === 'first' ? 'reproducing' : 'reproducing-rebound', { checks: [], extra: [check] }),
+            setUpWith({ checks: [] })
+          )
+        : written
 
       const reproducingNow = changedCheck(reproducing, running)
 

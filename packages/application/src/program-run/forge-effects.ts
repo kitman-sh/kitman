@@ -156,6 +156,25 @@ export type RecordedApproval =
     }
   | { readonly approved: false; readonly reason: string }
 
+/** The ChangeRequest's place on its forge; undefined on a plain git remote, which has none. */
+export const forgeRepositoryOf = (
+  changeRequest: typeof changeRequests.$inferSelect
+): ChangeRequestRepository | undefined => {
+  const { provider } = changeRequest
+
+  if (provider === 'generic_git') return undefined
+
+  return {
+    workspaceId: changeRequest.workspaceId,
+    repoBindingId: changeRequest.repoBindingId,
+    provider,
+    host: changeRequest.host,
+    owner: changeRequest.owner,
+    name: changeRequest.repositoryName,
+    providerRepositoryId: changeRequest.providerRepositoryId
+  }
+}
+
 export interface ForgeEffectsStore {
   /** Checks the lease and `capability`, and finds the ChangeRequest in the Run's Team a host effect writes to. */
   readonly hostEffectTarget: (
@@ -428,9 +447,9 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
             `ChangeRequest "${target.changeRequestId}" is not in this Run's Team`
           )
 
-        const { provider } = changeRequest
+        const repository = forgeRepositoryOf(changeRequest)
 
-        if (provider === 'generic_git')
+        if (repository === undefined)
           return yield* new ApplicationError('step_refused', 'A plain git remote has no ChangeRequest comments')
 
         return {
@@ -438,15 +457,7 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
           teamId: changeRequest.teamId,
           runId: run.id,
           rootRunId: yield* rootRunOf(tx, run),
-          repository: {
-            workspaceId: changeRequest.workspaceId,
-            repoBindingId: changeRequest.repoBindingId,
-            provider,
-            host: changeRequest.host,
-            owner: changeRequest.owner,
-            name: changeRequest.repositoryName,
-            providerRepositoryId: changeRequest.providerRepositoryId
-          },
+          repository,
           changeRequestNumber: changeRequest.externalId,
           sourceBranch: changeRequest.sourceBranch,
           targetBranch: changeRequest.targetBranch

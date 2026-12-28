@@ -10,7 +10,7 @@ const taggedErrorName = /TaggedError(?:<\w+>\(\))?\(\s*'(\w+)'/g
 const sourceFiles = (repositoryRoot: string): string[] =>
   execFileSync('git', ['ls-files', '-z', '--', ...sourceRoots], { cwd: repositoryRoot, encoding: 'utf8' })
     .split('\0')
-    .filter(path => /\.(ts|vue)$/.test(path) && !/\.(test|fixture)\.ts$/.test(path))
+    .filter(path => /\.(ts|vue)$/.test(path) && !/\.(test|test-support|fixture)\.ts$/.test(path))
     .map(path => join(repositoryRoot, path))
 
 /** Every tagged error Kitman's source defines, sorted; the catalog has no Run failure codes because none is set. */

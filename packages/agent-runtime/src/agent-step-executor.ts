@@ -554,7 +554,7 @@ export const runCheckouts = (
     work: CheckoutWork,
     repoBinding: RepoBinding,
     checkpoint?: { readonly ref: string; readonly revision: string },
-    checkoutOptions?: { readonly seed?: boolean; readonly removeOnClose?: boolean }
+    checkoutOptions?: { readonly seed?: boolean; readonly removeOnClose?: boolean; readonly fetch?: boolean }
   ) =>
     Effect.gen(function* () {
       yield* inUse(work)
@@ -568,10 +568,18 @@ export const runCheckouts = (
       if (checkoutOptions?.removeOnClose === true)
         yield* Effect.addFinalizer(() => Effect.ignore(removeWorktree(work, repoBinding)))
 
-      // A checkpoint fetches its own ref below. Otherwise origin is fetched every time: the agent cannot reach the
-      // forge itself, so the target branch a Step merges or compares against is as fresh as this fetch. A base commit
-      // already here still starts the Step when the forge cannot be reached.
-      if (checkpoint === undefined) {
+      // A checkpoint fetches its own ref below. Otherwise origin is fetched every time unless the caller opted out
+      // (`fetch: false`, e.g. after already fetching for this verification or for a held immutable commit id). An
+      // immutable commit id that is not yet held is still fetched. A base commit already here still starts the Step
+      // when the forge cannot be reached.
+      const isImmutableRevision =
+        work.baseRevision !== undefined && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(work.baseRevision)
+
+      const shouldFetch =
+        checkpoint === undefined &&
+        (checkoutOptions?.fetch !== false || (isImmutableRevision && !(yield* holds(repository, work.baseRevision))))
+
+      if (shouldFetch) {
         const fetched = yield* Effect.exit(fetch(repository, env))
 
         if (Exit.isFailure(fetched)) {
@@ -680,6 +688,8 @@ export const runCheckouts = (
     tagCommit,
     transferEnv,
     reaches,
+    holds: (repoBinding: RepoBinding, revision: string | undefined) =>
+      inCloneOf(repoBinding)(Effect.flatMap(cloned(repoBinding), ({ directory }) => holds(directory, revision))),
     checkout,
     removeWorktree,
     scratch,

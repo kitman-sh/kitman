@@ -4534,7 +4534,9 @@ function startCanonicalHerdrRunnerCommand(input: {
               }).pipe(Effect.onError(() => Effect.sync(() => (handingOff = false))))
           }
 
-          yield* Effect.sleep('5 seconds').pipe(
+          yield* Effect.suspend(() =>
+            Effect.sleep(pressureMonitor.current().paused ? '1500 millis' : '5 seconds')
+          ).pipe(
             Effect.andThen(pressureMonitor.refresh),
             Effect.flatMap(({ previous, current }) =>
               throttleEased(
@@ -4627,7 +4629,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             pausedReason: () => pressureMonitor.current().summary,
             execute: defaultLocalVerificationExecutor({
               platform: effect => effect.pipe(Effect.provideContext(platform)),
-              postgres: dockerCheckPostgres(input.runnerId, replica.id, inSlice),
+              postgres: dockerCheckPostgres(input.runnerId, replica.id, { ...inSlice, sweepAbandonedOnStart: false }),
               budget: currentVerificationBudget,
               systemdScope: verificationSystemdScope,
               hostDocker,
@@ -5158,7 +5160,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               forgeAccess: rpcForgeAccess(rpc),
               commandRepositories: rpcCommandRepositories(rpc),
               runFiles: { client: rpc, storage },
-              postgres: dockerCheckPostgres(input.runnerId, replica.id, inSlice),
+              postgres: dockerCheckPostgres(input.runnerId, replica.id, { ...inSlice, sweepAbandonedOnStart: false }),
               ...(checkDocker === undefined ? undefined : { docker: checkDocker }),
               runsDeployScripts: personal || isNamedDeploy(work),
               threadBudget: computeThreadBudget(currentPools().compute, hostResources().cores),
