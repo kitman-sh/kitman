@@ -173,6 +173,17 @@ export const runnerEnvironments = (runnerId: string) =>
     return { files, imageMissing }
   })
 
+/**
+ * The version of Runner `runnerId`'s Engine that its service runs, for as long as that is all it may run: undefined
+ * without a service, and after a switch that was cut off, which goes back to another version.
+ */
+export const engineVersionInUse = (runnerId: string) =>
+  Effect.gen(function* () {
+    const { definition, files } = yield* engineOf(runnerId)
+
+    return (yield* cutOffSwitch(files.directory)) === undefined ? unitSays(definition).version : undefined
+  })
+
 /** Runner `runnerId`'s Engine on this machine, or undefined when none is installed; tests substitute one. */
 export const OpenRunnerEngine = Context.Reference<
   (runnerId: string) => Effect.Effect<EngineValue | undefined, Error, FileSystem.FileSystem | Path.Path>

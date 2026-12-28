@@ -238,7 +238,8 @@ const idleAfterMillis = 60 * 60 * 1000
 
 const imagesKept = 3
 
-const stagingPrefix = '.build-'
+/** What a build makes its image under. */
+export const imageStagingPrefix = '.build-'
 
 /** One build at a time for each repository, so Verifications that start together share it. */
 const building = new Map<string, Semaphore.Semaphore>()
@@ -291,7 +292,7 @@ export const projectImage = (spec: ProjectImageSpec) =>
       Effect.gen(function* () {
         const directory = path.dirname(file)
         yield* fs.makeDirectory(directory, { recursive: true })
-        const staging = yield* fs.makeTempDirectoryScoped({ directory, prefix: stagingPrefix })
+        const staging = yield* fs.makeTempDirectoryScoped({ directory, prefix: imageStagingPrefix })
         yield* fs.writeFileString(path.join(staging, 'text'), text)
         yield* fs.rename(path.join(staging, 'text'), file)
       }).pipe(Effect.scoped)
@@ -310,7 +311,7 @@ export const projectImage = (spec: ProjectImageSpec) =>
         )
 
         const archives = entries.filter(({ name }) => name.endsWith('.tar')).toSorted((a, b) => b.usedAt - a.usedAt)
-        const builds = entries.filter(({ name }) => name.startsWith(stagingPrefix))
+        const builds = entries.filter(({ name }) => name.startsWith(imageStagingPrefix))
         const records = entries.filter(entry => !archives.includes(entry) && !builds.includes(entry))
 
         for (const { name, usedAt } of [...archives.slice(imagesKept), ...builds])
@@ -370,7 +371,7 @@ export const projectImage = (spec: ProjectImageSpec) =>
           return yield* new CheckEnvironmentLost({ reason: 'Docker gave no digest of the image it built' })
 
         const saved = (yield* shell.own(id, 'ls "$1/saved"', environmentRoot)).split('\n').filter(Boolean)
-        const staging = yield* fs.makeTempDirectoryScoped({ directory, prefix: stagingPrefix })
+        const staging = yield* fs.makeTempDirectoryScoped({ directory, prefix: imageStagingPrefix })
         const archive = path.join(staging, 'image.tar')
 
         yield* Effect.scoped(
