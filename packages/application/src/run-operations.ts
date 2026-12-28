@@ -146,7 +146,7 @@ import {
   unstartedJudgeColumns,
   unstartedJudgesOf
 } from './run-displays'
-import { activitySucceeded, runGraphOf, runGraphsOf, stoppedByFirst, succeeded } from './run-graph'
+import { activitySucceeded, readRunGraph, runGraphsOf, stoppedByFirst, succeeded } from './run-graph'
 import { listRuns, type RunListInput } from './run-list'
 import { lockedUnsettled, pauseIn, unpauseIn } from './run-pause'
 import { retakePmIn } from './pm'
@@ -2420,7 +2420,7 @@ export const RunOperationsLive = Layer.effect(
                 .pipe(Effect.map(leased => leased.length > 0)),
               runnerOnline: Effect.flatMap(currentDate, now => eligibleRunnerOnline(db, run, now)),
               slotWaitOf: Effect.flatMap(currentDate, now => slotWaitsOf(db, store, [runId], now)),
-              graph: Effect.flatMap(currentDate, now => runGraphOf(db, store, run, now)),
+              graph: Effect.flatMap(currentDate, now => readRunGraph(db, store, run, now)),
               header: runHeaderOf(db, run)
             },
             { concurrency: 8 }
@@ -2535,7 +2535,10 @@ export const RunOperationsLive = Layer.effect(
               closedAt: closure.createdAt.toISOString()
             }))
           }
-        }).pipe(readingOneSnapshot),
+        }).pipe(
+          readingOneSnapshot,
+          Effect.flatMap(({ graph, ...shown }) => Effect.map(graph(), graph => ({ ...shown, graph })))
+        ),
       steer: input =>
         Effect.flatMap(currentDate, now => db.transaction(tx => sendSteer(tx, { ...input, now }))).pipe(
           Effect.tap(() => wakeSteeredWaits(db, input.runId))
