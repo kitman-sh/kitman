@@ -1513,7 +1513,7 @@ describe('pm planning an accepted Mission', () => {
   const openConcern = 'api bundles two domains'
 
   /** A PM whose Plan Run fails with `code`, its lead then answering Plan again. */
-  const replannedAfter = (code: string) => {
+  const replannedAfter = (code: string, hostSteps: NonNullable<Parameters<typeof testLoop>[1]['hostSteps']> = {}) => {
     const question = `plan_again:m-1:${planRunId}`
 
     return run({
@@ -1526,7 +1526,8 @@ describe('pm planning an accepted Mission', () => {
         ...withGate(planRunId, null),
         [`replan:test-question/${question}`]: read('m-1'),
         'proposal:m-1#2': revision,
-        ...endingAt(5)
+        ...endingAt(5),
+        ...hostSteps
       },
       answers: { [question]: 'Plan again' },
       childSettlements: {
@@ -1542,8 +1543,48 @@ describe('pm planning an accepted Mission', () => {
         Schema.decodeUnknownSync(Schema.Struct({ input: Schema.Record(Schema.String, Schema.Json) }))(request).input
     )
 
+  const keptPlan = {
+    artifact: {
+      artifactId: 'kept',
+      title: 'In plan review: Carts',
+      text: openConcern,
+      data: {
+        missionId: 'm-1',
+        asked: 'A buyer can save a cart.',
+        plan: {
+          title: 'Carts',
+          spec: 'Buyers save a cart.',
+          tickets: [
+            {
+              key: 'api',
+              title: 'Save carts',
+              body: 'Store them.',
+              promise: 'A cart is kept',
+              outOfScope: [],
+              acceptanceCriteria: ['A saved cart is there on the next visit'],
+              blockedBy: []
+            }
+          ],
+          uiWork: { level: 'none', reason: 'Only the API changes' },
+          outOfScope: [],
+          afterMerge: []
+        },
+        concerns: [{ id: 'c1', ticket: 'api', concern: openConcern }]
+      }
+    }
+  }
+
+  const keptPlanStep = (runId: string) => `keptPlanRead[${runId}]/kept-plan`
+
+  const reasonsGiven = (ran: Awaited<ReturnType<typeof run>>) =>
+    ran.openedQuestions.map(question => question.request.pm?.reason)
+
+  const goesOn = 'A new Plan Run goes on from the last plan kept and any concerns still open on it.'
+
+  const startsOver = 'A new Plan Run starts over from the accepted Proposal.'
+
   it('says why a Plan whose review did not converge failed, and plans again from more than its Proposal', async () => {
-    const ran = await replannedAfter('ReviewNotConverging')
+    const ran = await replannedAfter('ReviewNotConverging', { [keptPlanStep(planRunId)]: keptPlan })
     const [first, again] = planInputs(ran)
 
     expect(first).not.toHaveProperty('fromPlanRunId')
@@ -1653,13 +1694,76 @@ describe('pm planning an accepted Mission', () => {
     expect(resumed?.prompt).toContain(openConcern)
   })
 
-  it.each(['RunnerStopped', 'PlanInputRefused', 'NeedsDecision', 'unknown'])(
-    'plans again from the accepted Proposal alone after a Plan Run failed with %s',
+  it.each(['ReviewNotConverging', 'RunnerStopped', 'StepFailed', 'unknown'])(
+    'goes on from the plan a Plan Run kept before it failed with %s, and says so',
     async code => {
-      const [first, again] = planInputs(await replannedAfter(code))
+      const ran = await replannedAfter(code, { [keptPlanStep(planRunId)]: keptPlan })
+      const [first, again] = planInputs(ran)
+
+      expect(again).toEqual({ ...first, fromPlanRunId: planRunId })
+      expect(reasonsGiven(ran)).toEqual([expect.stringContaining(goesOn)])
+    }
+  )
+
+  it('goes on from the plan a failed Plan Run had taken over when it failed before it kept one', async () => {
+    const secondRunId = `test-started/plan/key:${encodeURIComponent(`plan:m-1:test-question/plan_again:m-1:${planRunId}`)}`
+
+    const [first, second] = [planRunId, secondRunId].map(runId => `plan_again:m-1:${runId}`)
+    const failed = { status: 'failed' as const, failure: { summary: 'git failed', code: 'StepFailed' } }
+
+    const ran = await run({
+      input: { visionId },
+      attended: true,
+      hostSteps: {
+        ...listed(),
+        ...onAcceptance,
+        'proposal:m-1#1': revision,
+        'proposal:m-1#2': revision,
+        'proposal:m-1#3': revision,
+        ...withGate(planRunId, null),
+        ...withGate(secondRunId, null),
+        [`replan:test-question/${first}`]: read('m-1'),
+        [`replan:test-question/${second}`]: read('m-1'),
+        [keptPlanStep(planRunId)]: keptPlan,
+        [`keptPlanRead[${planRunId}]#2/kept-plan`]: keptPlan,
+        [keptPlanStep(secondRunId)]: {},
+        [`keptPlanRead[${secondRunId}]/kept-plan-run`]: {
+          runId: secondRunId,
+          loop: 'plan',
+          status: 'failed',
+          input: { fromPlanRunId: planRunId }
+        },
+        ...endingAt(8)
+      },
+      answers: { [first ?? '']: 'Plan again', [second ?? '']: 'Plan again' },
+      childSettlements: { 'plan:m-1#1': failed, 'plan:m-1#2': failed },
+      recordedEvents: [acceptance]
+    })
+
+    expect(planInputs(ran).map(input => input.fromPlanRunId)).toEqual([undefined, planRunId, planRunId])
+    expect(reasonsGiven(ran)).toEqual([expect.stringContaining(goesOn), expect.stringContaining(goesOn)])
+  })
+
+  it('hands on a Plan Run whose kept plan it may not read, and says that it cannot tell', async () => {
+    const ran = await replannedAfter('StepFailed', {
+      [keptPlanStep(planRunId)]: scriptedFailure(`Run ${planRunId} not found`, 'not_found')
+    })
+
+    expect(planInputs(ran)[1]).toMatchObject({ fromPlanRunId: planRunId })
+    expect(reasonsGiven(ran)).toEqual([
+      expect.stringMatching(/goes on from the last plan kept.*or starts over.*may not read which/)
+    ])
+  })
+
+  it.each(['RunnerStopped', 'PlanInputRefused', 'NeedsDecision', 'unknown'])(
+    'plans again from the accepted Proposal alone after a Plan Run failed with %s before it kept a plan, and says so',
+    async code => {
+      const ran = await replannedAfter(code)
+      const [first, again] = planInputs(ran)
 
       expect(first).toMatchObject({ mode: 'file', goal: 'A buyer can save a cart.' })
       expect(again).toEqual(first)
+      expect(reasonsGiven(ran)).toEqual([expect.stringContaining(startsOver)])
     }
   )
 
@@ -1676,7 +1780,7 @@ describe('pm planning an accepted Mission', () => {
     expect(await advised('ReviewNotConverging')).toMatchObject([
       {
         recommendation: 'Plan again',
-        reason: expect.stringMatching(/goes on from the last revised plan.*or plans anew when it cannot read them/)
+        reason: expect.stringContaining('may settle the concerns that were left')
       }
     ])
   })

@@ -194,6 +194,10 @@
   ],
   "plan": [
     {
+      "name": "keptPlanRead",
+      "from": "@kitman-sh/software-engineering"
+    },
+    {
       "name": "reviewRevised",
       "from": "@kitman-sh/software-engineering"
     },
@@ -295,7 +299,12 @@
       "exported": "steps.posted"
     }
   ],
-  "pm": [],
+  "pm": [
+    {
+      "name": "keptPlanRead",
+      "from": "@kitman-sh/software-engineering"
+    }
+  ],
   "pm-mission": [
     {
       "name": "reported",
