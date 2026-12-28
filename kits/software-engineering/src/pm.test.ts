@@ -256,6 +256,34 @@ describe('pm on a Vision', () => {
     expect(ran.result).toEqual(expect.objectContaining({ value: expect.objectContaining({ status: 'completed' }) }))
     expect(ran.childRuns.map(child => child.status)).toEqual(['completed'])
   })
+
+  it('starts a new Child Run for an active Mission whose Child Run failed, and claims the Mission for it', async () => {
+    const end = visionStatus('active', 'canceled')
+
+    const ran = await run({
+      input: { visionId },
+      hostSteps: {
+        missions: { missions: [mission('m-1', 'active', { visionId })], cursor: 0 },
+        'events:2': { events: [end], cursor: end.sequence }
+      },
+      childSettlements: {
+        'mission:m-1': { status: 'failed', failure: { summary: 'Its program crashed', code: 'ProgramCrashed' } }
+      }
+    })
+
+    const requested = (kind: string) =>
+      ran.hostRequests.filter(asked => asked.kind === kind).map(({ request }) => request)
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(ran.childRuns.map(child => child.status)).toEqual(['failed', 'canceled'])
+    expect(requested('start_child')).toEqual([
+      expect.objectContaining({ loop: 'pm-mission', input: expect.objectContaining({ missionId: 'm-1' }) }),
+      expect.objectContaining({ loop: 'pm-mission', input: expect.objectContaining({ missionId: 'm-1' }) })
+    ])
+    expect(requested('claim_mission_pm')).toEqual(
+      ran.childRuns.map(child => ({ missionId: 'm-1', childRunId: child.runId }))
+    )
+  })
 })
 
 describe('pm on a standalone Mission', () => {
