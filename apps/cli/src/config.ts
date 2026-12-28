@@ -94,6 +94,21 @@ export function resolveConfig(input: ResolveConfigInput): Required<Pick<CliConfi
 /** KITMAN_API_URL, when set. */
 export const apiUrlFromEnv = Config.String('KITMAN_API_URL').pipe(Config.option, Effect.map(Option.getOrUndefined))
 
+/** The web app that goes with `apiUrl`: KITMAN_WEB_URL, else the hosted or local one; undefined for any other API. */
+export const webUrlFor = (apiUrl: string) =>
+  Config.String('KITMAN_WEB_URL').pipe(
+    Config.withDefault(''),
+    Effect.map(named => {
+      if (named.trim() !== '') return named.trim()
+
+      if (apiUrl === DefaultApiUrl) return 'https://kitman.sh/app'
+
+      return URL.canParse(apiUrl) && ['localhost', '127.0.0.1'].includes(new URL(apiUrl).hostname)
+        ? 'http://localhost:3010'
+        : undefined
+    })
+  )
+
 /** KITMAN_CONVERSE_CREDENTIAL, the credential a converse claim minted for the session it launched. */
 export const converseCredentialFromEnv = Config.String('KITMAN_CONVERSE_CREDENTIAL').pipe(
   Config.option,

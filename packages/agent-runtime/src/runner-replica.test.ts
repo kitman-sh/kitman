@@ -1983,6 +1983,60 @@ describe('superviseReplica', () => {
     })
   )
 
+  it.effect('counts the compute work of an older process against its cap, and runs none beside exclusive work', () =>
+    Effect.gen(function* () {
+      let older = { compute: 1, exclusive: 0 }
+      const permits = computePermits(Effect.succeed(2), { older: () => older })
+
+      const own = yield* takePermit(permits)
+      expect(yield* permits.take).toBeUndefined()
+      expect(yield* permits.held).toBe(1)
+      yield* own.give
+
+      older = { compute: 1, exclusive: 1 }
+      expect(yield* permits.take).toBeUndefined()
+
+      older = { compute: 1, exclusive: 0 }
+      let alone = false
+      yield* Effect.forkChild(permits.exclusive(Effect.sync(() => (alone = true))))
+      yield* Effect.yieldNow
+      expect(alone).toBe(false)
+
+      older = { compute: 0, exclusive: 0 }
+      yield* permits.notify
+      yield* Effect.yieldNow
+      yield* Effect.yieldNow
+      expect(alone).toBe(true)
+    })
+  )
+
+  it.effect('borrows every permit once it hands over, also for what already waits for one', () =>
+    Effect.gen(function* () {
+      const permits = computePermits(Effect.succeed(1))
+      const own = yield* takePermit(permits)
+      const ran: string[] = []
+      const waiting = yield* Effect.forkChild(permits.withPermit(Effect.sync(() => ran.push('waiting'))))
+      yield* Effect.yieldNow
+      expect(ran).toEqual([])
+
+      let lent = 0
+      yield* permits.borrowFrom(work =>
+        Effect.andThen(
+          Effect.sync(() => (lent += 1)),
+          work
+        )
+      )
+      yield* Fiber.join(waiting)
+      yield* own.give
+      yield* permits.withPermit(Effect.sync(() => ran.push('later')))
+
+      expect(ran).toEqual(['waiting', 'later'])
+      expect(lent).toBe(2)
+      expect(yield* permits.take).toBeUndefined()
+      expect(yield* permits.held).toBe(0)
+    })
+  )
+
   it.effect('claims compute work as soon as other compute work gives its permit back, with no new signal', () =>
     Effect.gen(function* () {
       const permits = computePermits(Effect.succeed(1))
@@ -2848,7 +2902,7 @@ describe('replica signals', () => {
                 concurrency: Effect.succeed(computeSlots(2)),
                 permits,
                 deploysBesideSlots: true,
-                unnamedDeploysBesideSlots: true,
+                unnamedDeploysBesideSlots: Effect.succeed(2),
                 control: capacitySlot => ({
                   ...idleControl([])(capacitySlot),
                   claim: (_idempotencyKey, options) =>
@@ -2911,7 +2965,7 @@ describe('replica signals', () => {
       }).pipe(Effect.scoped)
     )
 
-    it.effect('runs as many unnamed deploys at once as it has compute slots', () =>
+    it.effect('runs as many unnamed deploys at once as it is told, with no compute slot left', () =>
       Effect.gen(function* () {
         const claims: string[] = []
         const queued = ['deploy-a', 'deploy-b', 'deploy-c']
@@ -2920,8 +2974,8 @@ describe('replica signals', () => {
           Effect.gen(function* () {
             yield* Effect.forkScoped(
               superviseReplica({
-                concurrency: Effect.succeed(computeSlots(2)),
-                unnamedDeploysBesideSlots: true,
+                concurrency: Effect.succeed(computeSlots(0)),
+                unnamedDeploysBesideSlots: Effect.succeed(2),
                 control: slot => ({
                   ...idleControl([])(slot),
                   claim: (_idempotencyKey, options) =>
