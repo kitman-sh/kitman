@@ -1808,7 +1808,12 @@ export const RunHeader = Schema.Struct({
   changeRequest: Schema.optionalKey(Schema.Struct({ id: Id, title: Schema.String, url: Schema.String })),
   startedBy: Schema.optionalKey(
     Schema.Union([
-      Schema.Struct({ kind: Schema.Literal('person'), name: Schema.String }),
+      Schema.Struct({
+        kind: Schema.Literal('person'),
+        name: Schema.String,
+        /** The person's own agent, when they turned on this PM through it. */
+        through: Schema.optionalKey(Schema.String)
+      }),
       Schema.Struct({ kind: Schema.Literal('event'), event: Schema.String })
     ])
   ),

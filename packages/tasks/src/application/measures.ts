@@ -42,6 +42,7 @@ import {
   TeamDirectory,
   VisionEventAdmission,
   WorkTransaction,
+  type DecisionThroughAgent,
   type MeasuredVision,
   type MeasureHistory,
   type OrderedMeasureValue
@@ -126,19 +127,22 @@ type OfMeasure = OfVision & { readonly measureId: MeasureId }
 
 type ByActor = { readonly actor: Actor }
 
+/** A change by the person `actor` names; `through` when their own agent carried it out for them. */
+type ByPerson = ByActor & { readonly through?: DecisionThroughAgent | undefined }
+
 export class VisionMeasures extends Context.Service<
   VisionMeasures,
   {
     /** Kitman's own reads, with no TeamReader, see every Vision. */
     readonly list: (input: OfVision) => Effect.Effect<MeasureList, VisionNotFound>
     readonly add: (
-      input: OfVision & ByActor & typeof MeasureAdd.Type
+      input: OfVision & ByPerson & typeof MeasureAdd.Type
     ) => Effect.Effect<
       MeasureView,
       VisionNotFound | MeasuresNotAllowed | MeasureNameTaken | CatalogMeasureFixed | MeasureUnitMissing
     >
     readonly update: (
-      input: OfMeasure & ByActor & typeof MeasureUpdate.Type
+      input: OfMeasure & ByPerson & typeof MeasureUpdate.Type
     ) => Effect.Effect<
       MeasureView,
       | VisionNotFound
@@ -151,7 +155,7 @@ export class VisionMeasures extends Context.Service<
     >
     /** Removes the measure and its values. */
     readonly remove: (
-      input: OfMeasure & ByActor
+      input: OfMeasure & ByPerson
     ) => Effect.Effect<void, VisionNotFound | MeasureNotFound | MeasuresNotAllowed>
     /**
      * Keeps the value; when it is the newest and differs from the one before it, records `vision.measure_moved`. A
@@ -232,14 +236,17 @@ export const VisionMeasuresLive = Layer.effect(
         return vision
       })
 
-    // Workspace audit is not filtered by Vision membership, so it would name a private Vision's measures to non-members.
-    const recorded = (input: OfVision & ByActor, vision: MeasuredVision, verb: string, measureId: MeasureId) =>
-      vision.visibility === 'workspace'
+    // The audit log shows only decisions made through an agent by who can see their Vision, so a person's own change
+    // would name a private Vision's measures to non-members.
+    const recorded = (input: OfVision & ByPerson, vision: MeasuredVision, verb: string, measure: Measure) =>
+      vision.visibility === 'workspace' || input.through !== undefined
         ? audit.record({
             workspaceId: input.workspaceId,
             actor: input.actor,
             action: `vision.measure_${verb}`,
-            entity: { type: 'vision_measure', id: measureId }
+            entity: { type: 'vision_measure', id: measure.id },
+            through: input.through,
+            about: { title: measure.name, visionId: vision.id }
           })
         : Effect.void
 
@@ -291,7 +298,7 @@ export const VisionMeasuresLive = Layer.effect(
 
             if (!(yield* measures.insert(measure))) return yield* new MeasureNameTaken({ measureName: input.name })
 
-            yield* recorded(input, vision, 'added', measure.id)
+            yield* recorded(input, vision, 'added', measure)
 
             return measureView(measure, undefined)
           })
@@ -356,7 +363,7 @@ export const VisionMeasuresLive = Layer.effect(
 
             if (!(yield* measures.update(next))) return yield* new MeasureNameTaken({ measureName: next.name })
 
-            yield* recorded(input, vision, 'updated', next.id)
+            yield* recorded(input, vision, 'updated', next)
 
             return yield* viewOf(next, vision)
           })
@@ -369,7 +376,7 @@ export const VisionMeasuresLive = Layer.effect(
             const measure = yield* lockedMeasure(input)
 
             yield* measures.delete(measure.id)
-            yield* recorded(input, vision, 'removed', measure.id)
+            yield* recorded(input, vision, 'removed', measure)
           })
         )
       }),
@@ -446,7 +453,7 @@ export const keepValue = (
     return added
   })
 
-/** Whether the actor may change a Vision's measures: its owner or a Workspace admin, in person. */
+/** Whether the actor may change a Vision's measures: its owner or a Workspace admin. */
 export const mayChangeMeasures = (
   directory: typeof TeamDirectory.Service,
   workspaceId: string,

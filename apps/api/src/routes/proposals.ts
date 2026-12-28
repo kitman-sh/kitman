@@ -10,7 +10,8 @@ import {
   ProposalComment,
   ProposalRevision,
   ProposalStatus,
-  ProposalTargetType
+  ProposalTargetType,
+  PersonsDecision
 } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import { Elysia } from 'elysia'
@@ -54,7 +55,7 @@ const MissionProposalList = Schema.Struct({
   items: Schema.Array(Schema.Struct({ proposal: Proposal, revision: ProposalRevision }))
 })
 
-/** An applied mission Proposal's application names the Mission it created. */
+/** What deciding a Proposal recorded; an applied mission Proposal's names the Mission it created. */
 const AppliedProposal = Schema.Struct({
   ...ProposalApplication.fields,
   revertOfApplicationId: Schema.optionalKey(Schema.String),
@@ -70,11 +71,13 @@ const ProposalQuery = Schema.Struct({
 
 /** A Task Proposal names the Team its Task goes to; `revisionId` is the revision reviewed, required for a mission Proposal. */
 const ProposalApproval = Schema.Struct({
+  ...PersonsDecision.fields,
   teamId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
   revisionId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1)))
 })
 
 const ProposalApplicationInputSchema = Schema.Struct({
+  ...PersonsDecision.fields,
   revisionId: Schema.String.check(Schema.isMinLength(1)),
   targetVersionBefore: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))),
   targetVersionAfter: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))),
@@ -226,7 +229,7 @@ export const ProposalRoutes = new Elysia({ tags: ['Proposals'] })
     {
       params: standard(Schema.Struct({ proposalId: Schema.String })),
       body: standard(ProposalApplicationInputSchema),
-      response: { 200: standardResponse(Proposal) }
+      response: { 200: standardResponse(AppliedProposal) }
     }
   )
   .post(

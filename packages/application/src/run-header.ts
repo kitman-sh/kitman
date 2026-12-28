@@ -8,9 +8,19 @@ import {
 } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
-import { changeRequests, missions, repoBindings, runIntegrationBranches, type runs, tasks, users } from '@kitman/db'
+import {
+  auditEvents,
+  changeRequests,
+  missions,
+  pmRuns,
+  repoBindings,
+  runIntegrationBranches,
+  type runs,
+  tasks,
+  users
+} from '@kitman/db'
 import { readableMission, readableTeam, TeamReader } from '@kitman/db/team-reader'
-import { and, desc, eq, inArray } from 'drizzle-orm'
+import { and, desc, eq, inArray, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import type { KitmanDb } from './db'
@@ -120,12 +130,38 @@ const releaseFacts = (db: KitmanDb['Service'], run: typeof runs.$inferSelect, ma
     }
   })
 
+/** The agent a person turned a PM on through, as the audit log has it; none when they did so themselves. */
+const turnedOnThrough = (db: KitmanDb['Service'], runId: string) =>
+  db
+    .select({ agentName: sql<string>`${auditEvents.metadataJson}->>'agentName'` })
+    .from(pmRuns)
+    .innerJoin(
+      auditEvents,
+      and(
+        or(
+          and(
+            eq(auditEvents.entityType, 'vision'),
+            eq(auditEvents.entityId, pmRuns.visionId),
+            eq(auditEvents.action, 'vision.pm_turned_on')
+          ),
+          and(
+            eq(auditEvents.entityType, 'mission'),
+            eq(auditEvents.entityId, pmRuns.missionId),
+            eq(auditEvents.action, 'mission.pm_turned_on')
+          )
+        ),
+        sql`${auditEvents.metadataJson}->>'runId' = ${pmRuns.runId}`
+      )
+    )
+    .where(eq(pmRuns.runId, runId))
+    .limit(1)
+
 export const runHeaderOf = (db: KitmanDb['Service'], run: typeof runs.$inferSelect): Effect.Effect<RunHeader, Error> =>
   Effect.gen(function* () {
     const requestedBy = run.triggerJson.metadata?.requestedByUserId
     const { branch, repoBindingId } = run
 
-    const { manifestOf, changeRequested, requested, repository, integrations } = yield* Effect.all(
+    const { manifestOf, changeRequested, requested, through, repository, integrations } = yield* Effect.all(
       {
         manifestOf: runManifests(db, [run]),
         changeRequested:
@@ -140,6 +176,7 @@ export const runHeaderOf = (db: KitmanDb['Service'], run: typeof runs.$inferSele
         requested: RuntimeType.isString(requestedBy)
           ? db.select({ name: users.name }).from(users).where(eq(users.id, requestedBy)).limit(1)
           : Effect.succeed([]),
+        through: run.purpose === 'pm' ? turnedOnThrough(db, run.id) : Effect.succeed([]),
         repository:
           repoBindingId === null ||
           (run.projectPlatform !== null && (run.baseBranchLayer === null || run.baseBranch !== null))
@@ -204,7 +241,11 @@ export const runHeaderOf = (db: KitmanDb['Service'], run: typeof runs.$inferSele
             startedBy:
               requester === undefined
                 ? { kind: 'event' as const, event: run.triggerJson.event }
-                : { kind: 'person' as const, name: requester.name }
+                : {
+                    kind: 'person' as const,
+                    name: requester.name,
+                    ...(through[0] === undefined ? undefined : { through: through[0].agentName })
+                  }
           }),
       ...(yield* releaseFacts(db, run, manifest))
     }

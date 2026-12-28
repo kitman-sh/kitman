@@ -3609,6 +3609,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       makeVmHost,
       checkEnvironmentsSweepInterval,
       makeCheckEnvironments,
+      makeEnvironmentSnapshots,
       pausableEngine,
       vmSupport,
       withVm,
@@ -4478,6 +4479,11 @@ function startCanonicalHerdrRunnerCommand(input: {
                     Effect.catchCause(cause => Effect.logWarning('environment_ends_not_taken', cause))
                   )
 
+          const snapshots =
+            environments === undefined
+              ? undefined
+              : yield* makeEnvironmentSnapshots({ directory: environments.files.snapshots, isAlone: aloneHere })
+
           // Only this process's own Environments are known to be in use here.
           if (checkEnvironments !== undefined)
             yield* Effect.suspend(() => (aloneHere() ? checkEnvironments.sweep(rpc.workUnitHolds) : Effect.void)).pipe(
@@ -4830,6 +4836,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                   files: environments.files,
                   runnerId: input.runnerId,
                   environments: checkEnvironments,
+                  ...(snapshots === undefined ? undefined : { snapshots }),
                   otherwise
                 }
           }

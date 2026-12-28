@@ -1,6 +1,8 @@
 import { describe, expect, it } from '@effect/vitest'
+import { agentSessionHeader } from '@kitman/core/persons-decision'
 import * as Effect from 'effect/Effect'
 import { ForbiddenError } from '../http-error'
+import { StepCredentialHeader } from '../routes/step-attempts'
 import { AgentBindings, agentSessionActor, type AgentBinding } from './agent-actor'
 
 const withBindings = (binding: AgentBinding | undefined, asked: Array<readonly [string, string | undefined]> = []) =>
@@ -51,6 +53,29 @@ describe('agentSessionActor', () => {
         credentialType: 'agent_auth'
       })
     })
+  )
+
+  it.effect(
+    'names the session its client sends, unless that is no plain id, and whether a Step credential comes with it',
+    () =>
+      Effect.gen(function* () {
+        const session = {
+          user: { id: 'user-1' },
+          agent: {
+            id: 'agent-1',
+            mode: 'delegated',
+            capabilityGrants: [{ capability: 'kitman_api', status: 'active' }]
+          }
+        }
+
+        const actorWith = (headers: Record<string, string>) =>
+          agentSessionActor(session, new Headers(headers)).pipe(withBindings(undefined))
+
+        expect(yield* actorWith({ [agentSessionHeader]: 'session-1' })).toMatchObject({ sessionId: 'session-1' })
+        expect(yield* actorWith({ [agentSessionHeader]: '<b>session</b>' })).not.toHaveProperty('sessionId')
+        expect(yield* actorWith({})).not.toHaveProperty('inStep')
+        expect(yield* actorWith({ [StepCredentialHeader]: 'step' })).toMatchObject({ inStep: true })
+      })
   )
 
   it.effect(
