@@ -168,7 +168,7 @@ const fetchGitSparse = (url: string, ref: string | undefined, paths: readonly st
 export const fetchGit = (declared: GitLocation, what: string, paths?: readonly string[]) =>
   Effect.gen(function* () {
     const { url, ref } = (yield* GitSourceLocation)(declared)
-    const sparsePaths = /^https?:\/\//i.test(url) ? normalizeSparsePaths(paths) : undefined
+    const sparsePaths = /^(https?|file):\/\//i.test(url) ? normalizeSparsePaths(paths) : undefined
 
     if (sparsePaths !== undefined) {
       const sparse = yield* fetchGitSparse(url, ref, sparsePaths)
