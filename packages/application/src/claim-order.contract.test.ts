@@ -2301,6 +2301,46 @@ contract('Claiming the oldest Run first', () => {
     })
   )
 
+  /** An agent's or a program's Question of the Run, answered when given an answer. */
+  const asked = (
+    space: Effect.Success<typeof workspace>,
+    runId: string,
+    prompt: string,
+    answer?: { readonly value: string; readonly byDefault?: true },
+    options: { readonly program?: true; readonly freeText?: true; readonly pmTargetDate?: string } = {}
+  ) =>
+    Effect.gen(function* () {
+      const db = yield* KitmanDb
+      const id = createId()
+      const stepAttemptId = options.program === true ? undefined : yield* agentStep(space, runId)
+
+      yield* db.insert(questions).values({
+        id,
+        workspaceId: space.id,
+        teamId: space.teamId,
+        runId,
+        stepKey: 'implement',
+        waitId: id,
+        prompt,
+        options: ['Allow github.com', 'Leave Rune out'],
+        freeText: options.freeText === true,
+        ...(options.pmTargetDate === undefined ? undefined : { pmTargetDate: options.pmTargetDate }),
+        ...(stepAttemptId === undefined ? undefined : { stepAttemptId }),
+        responderPolicyJson: { eligibleMemberIds: ['user-1'], allowWorkspaceAdmins: true },
+        ...(answer === undefined
+          ? undefined
+          : {
+              status: 'answered',
+              answerJson: {
+                value: answer.value,
+                ...(answer.byDefault === true ? { byDefault: true } : { answeredByUserId: 'user-1' }),
+                answeredAt: hoursAgo(0).toISOString(),
+                idempotencyKey: id
+              }
+            })
+      })
+    })
+
   it.live("gives a Child Run's Steps every answer to its lineage's agent and program Questions", () =>
     Effect.gen(function* () {
       const space = yield* run(workspace)
@@ -2308,50 +2348,14 @@ contract('Claiming the oldest Run first', () => {
       const reviewRun = yield* run(openRun(space, hoursAgo(2), { parent: build }))
       const unrelated = yield* run(openRun(space, hoursAgo(1)))
 
-      const asked = (
-        runId: string,
-        prompt: string,
-        answer?: { readonly value: string; readonly byDefault?: true },
-        options: { readonly program?: true } = {}
-      ) =>
-        Effect.gen(function* () {
-          const db = yield* KitmanDb
-          const id = createId()
-          const stepAttemptId = options.program === true ? undefined : yield* agentStep(space, runId)
-
-          yield* db.insert(questions).values({
-            id,
-            workspaceId: space.id,
-            teamId: space.teamId,
-            runId,
-            stepKey: 'implement',
-            waitId: id,
-            prompt,
-            options: ['Allow github.com', 'Leave Rune out'],
-            ...(stepAttemptId === undefined ? undefined : { stepAttemptId }),
-            responderPolicyJson: { eligibleMemberIds: ['user-1'], allowWorkspaceAdmins: true },
-            ...(answer === undefined
-              ? undefined
-              : {
-                  status: 'answered',
-                  answerJson: {
-                    value: answer.value,
-                    ...(answer.byDefault === true ? { byDefault: true } : { answeredByUserId: 'user-1' }),
-                    answeredAt: hoursAgo(0).toISOString(),
-                    idempotencyKey: id
-                  }
-                })
-          })
-        })
-
-      yield* run(asked(build, 'How do we get Rune?', { value: 'Leave Rune out' }))
-      yield* run(asked(reviewRun, 'Which port?', { value: 'Allow github.com', byDefault: true }))
-      yield* run(asked(build, 'Still open?'))
-      yield* run(asked(build, 'Build again?', { value: 'Leave Rune out' }, { program: true }))
-      yield* run(asked(unrelated, 'Elsewhere?', { value: 'Leave Rune out' }))
+      yield* run(asked(space, build, 'How do we get Rune?', { value: 'Leave Rune out' }))
+      yield* run(asked(space, reviewRun, 'Which port?', { value: 'Allow github.com', byDefault: true }))
+      yield* run(asked(space, build, 'Still open?'))
+      yield* run(asked(space, build, 'Build again?', { value: 'Leave Rune out' }, { program: true }))
+      yield* run(asked(space, unrelated, 'Elsewhere?', { value: 'Leave Rune out' }))
 
       for (const index of Array.from({ length: 25 }, (_, at) => at))
-        yield* run(asked(reviewRun, `Round ${index}?`, { value: 'Leave Rune out' }))
+        yield* run(asked(space, reviewRun, `Round ${index}?`, { value: 'Leave Rune out' }))
 
       const answers = yield* run(withStep(store => store.lineageAnswers(reviewRun)))
 
@@ -2368,6 +2372,26 @@ contract('Claiming the oldest Run first', () => {
       expect(answers.map(answer => answer.prompt)).toHaveLength(28)
       expect(answers.map(answer => answer.prompt)).not.toContain('Still open?')
       expect(answers.map(answer => answer.prompt)).not.toContain('Elsewhere?')
+    })
+  )
+
+  it.live('tells an answer in words apart from an option picked or a later target date', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const build = yield* run(openRun(space, hoursAgo(1)))
+      const offered = ['Allow github.com', 'Leave Rune out']
+
+      yield* run(asked(space, build, 'Words?', { value: 'Both, github.com first' }, { freeText: true }))
+      yield* run(asked(space, build, 'Picked?', { value: 'Leave Rune out' }, { freeText: true }))
+      yield* run(
+        asked(space, build, 'Deadline?', { value: '2027-02-01' }, { freeText: true, pmTargetDate: '2027-01-01' })
+      )
+
+      expect(yield* run(withStep(store => store.lineageAnswers(build)))).toEqual([
+        { prompt: 'Words?', options: offered, answer: 'Both, github.com first', inWords: true },
+        { prompt: 'Picked?', options: offered, answer: 'Leave Rune out' },
+        { prompt: 'Deadline?', options: offered, answer: '2027-02-01' }
+      ])
     })
   )
 

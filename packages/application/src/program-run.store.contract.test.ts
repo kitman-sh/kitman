@@ -168,7 +168,7 @@ import { offerResume } from './program-journal'
 import { pauseIn } from './run-pause'
 import { failedRunner, lossesLimit, recordLoss } from './program-run/lost-runners'
 import { pmTurnLimitMillis } from './program-run/pm-turn'
-import { RunService, RunServiceLive } from './run.service'
+import { RunService, RunServiceLive, type StepQuestion } from './run.service'
 import { makeLocalObjectStorage, ObjectStorage } from './object-storage'
 import { RunFileStore, runFileStoreLayer } from './run-file.store'
 import {
@@ -23361,20 +23361,58 @@ contract('ProgramRunStore journal against Postgres', () => {
                 secret
               }
 
-              return {
-                ask: run(
+              const ask = (question: StepQuestion) =>
+                run(
                   RunService.use(
                     service =>
-                      service.askFromStep?.({
-                        ...step,
-                        prompt: 'Which failures matter most?',
-                        options: ['The failing deploys', 'The flaky checks'],
-                        freeText: true,
-                        recommended: 'The failing deploys',
-                        recommendationReason: 'They hold back every release.'
-                      }) ?? Effect.die('askFromStep is not available')
+                      service.askFromStep?.({ ...step, ...question }) ?? Effect.die('askFromStep is not available')
                   )
-                ),
+                )
+
+              const submitInvalid = run(
+                RunService.use(
+                  service =>
+                    service.submitStepOutput?.({ ...step, output: {} }) ??
+                    Effect.die('submitStepOutput is not available')
+                )
+              )
+
+              return {
+                ask: ask({
+                  prompt: 'Which failures matter most?',
+                  options: ['The failing deploys', 'The flaky checks'],
+                  freeText: true,
+                  recommended: 'The failing deploys',
+                  recommendationReason: 'They hold back every release.'
+                }),
+                askForInformation: ask({
+                  prompt: 'What is the deploy secret called?',
+                  informationOnly: true,
+                  recommendationReason: 'Only a person knows its name.'
+                }),
+                /** Submits invalid Outputs until Kitman puts its own Question about them. */
+                refuseOutputs: Effect.gen(function* () {
+                  yield* run(
+                    RunService.use(
+                      service =>
+                        service.recordStepBrief?.({
+                          attemptId: step.attemptId,
+                          brief: {
+                            stepAttemptId: step.attemptId,
+                            harness: 'pi',
+                            prompt: 'Shape',
+                            outputSchema: {
+                              type: 'object',
+                              required: ['summary'],
+                              properties: { summary: { type: 'string' } }
+                            }
+                          }
+                        }) ?? Effect.die('recordStepBrief is not available')
+                    )
+                  )
+                  expect(yield* submitInvalid).toMatchObject({ status: 'rejected' })
+                  expect(yield* submitInvalid).toMatchObject({ status: 'parked' })
+                }),
                 read: (questionId: string) =>
                   run(
                     RunService.use(
@@ -23384,6 +23422,15 @@ contract('ProgramRunStore journal against Postgres', () => {
                   )
               }
             })
+
+          /** Has a Schedule, not a person, start the Run. */
+          const unattend = (runId: string) =>
+            withDb(db =>
+              db
+                .update(runs)
+                .set({ triggerJson: sql`jsonb_set(${runs.triggerJson}, '{event}', '"schedule.due"')` })
+                .where(eq(runs.id, runId))
+            )
 
           const interruptionsOf = (visionId: string) =>
             run(
@@ -23480,18 +23527,72 @@ contract('ProgramRunStore journal against Postgres', () => {
                 expect((yield* attended.read(replaced.id)).status).toBe('cancelled')
                 expect(yield* interruptionsOf(driven.visionId)).toEqual({ asked: 1, rated: 0, mine: 0 })
 
-                yield* run(
-                  withDb(db =>
-                    db
-                      .update(runs)
-                      .set({ triggerJson: sql`jsonb_set(${runs.triggerJson}, '{event}', '"schedule.due"')` })
-                      .where(eq(runs.id, driven.pm.id))
-                  )
-                )
+                yield* run(unattend(driven.pm.id))
                 const unattended = yield* askingStep(driven.pm.id, pmRunLease)
 
                 expect((yield* unattended.ask).answer).toMatchObject({ value: 'The failing deploys', byDefault: true })
                 expect(yield* interruptionsOf(driven.visionId)).toEqual({ asked: 1, rated: 0, mine: 0 })
+              })
+          )
+
+          it.live('keeps a Question that reached a person counted when one that counts for nothing replaces it', () =>
+            Effect.gen(function* () {
+              yield* run(seedSubjects)
+              yield* run(seedPeople)
+              const driven = yield* run(drivenMission(undefined, { leasePm: true }))
+              const pmRunLease = driven.pmRunLease
+
+              if (pmRunLease === undefined) return yield* Effect.die('the PM Run was not leased')
+
+              const refused = yield* askingStep(driven.child.id, driven.childLease)
+              const askedBeforeRefusal = yield* refused.ask
+
+              yield* refused.refuseOutputs
+              expect((yield* refused.read(askedBeforeRefusal.id)).status).toBe('cancelled')
+              expect(yield* interruptionsOf(driven.visionId)).toEqual({ asked: 1, rated: 0, mine: 0 })
+
+              yield* run(unattend(driven.pm.id))
+              const unattended = yield* askingStep(driven.pm.id, pmRunLease)
+              const waited = yield* unattended.askForInformation
+
+              expect(waited.status).toBe('open')
+              expect((yield* unattended.ask).answer).toMatchObject({ byDefault: true })
+              expect((yield* unattended.read(waited.id)).status).toBe('cancelled')
+              expect(yield* interruptionsOf(driven.visionId)).toEqual({ asked: 2, rated: 0, mine: 0 })
+            })
+          )
+
+          it.live(
+            "counts neither Kitman's own Question about a PM Step's refused Outputs nor a work Run's agent's",
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+
+                yield* (yield* askingStep(driven.child.id, driven.childLease)).refuseOutputs
+                expect(yield* interruptionsOf(driven.visionId)).toEqual({ asked: 0, rated: 0, mine: 0 })
+
+                const work = yield* run(admitWith({ missionId: driven.missionId }))
+                const asked = yield* (yield* askingStep(work.id, leaseOf(yield* run(claimRun(work.id))))).ask
+
+                yield* run(
+                  withStore(store =>
+                    store.answerQuestion({
+                      questionId: asked.id,
+                      value: 'The flaky checks',
+                      answeredByUserId: lead,
+                      idempotencyKey: createId()
+                    })
+                  )
+                )
+                expect(asked.askedByPm).toBeUndefined()
+                expect(
+                  yield* failure(
+                    withStore(store => store.rateQuestion({ questionId: asked.id, userId: lead, mine: true }))
+                  )
+                ).toBe('question_not_pm_interruption')
+                expect(yield* interruptionsOf(driven.visionId)).toEqual({ asked: 0, rated: 0, mine: 0 })
               })
           )
 

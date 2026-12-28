@@ -566,19 +566,6 @@ export const RunServiceLive = Layer.effect(
         } else {
           // Lock the asking Run before its Questions and any PM Runs, in Row lock order.
           yield* tx.select({ id: runs.id }).from(runs).where(eq(runs.id, run.id)).for('no key update').limit(1)
-
-          // An attempt waits on one Question: asking again, as after a lost reply, replaces the one still open.
-          yield* tx
-            .update(questions)
-            .set({
-              status: 'cancelled',
-              // Its replacement is the one interruption.
-              askedByRunId: null,
-              pmTurn: sql`case when ${questions.pmTurn} = 'open' then 'ended' else ${questions.pmTurn} end`,
-              resolvedAt: now,
-              updatedAt: now
-            })
-            .where(and(eq(questions.stepAttemptId, row.id), eq(questions.status, 'open')))
         }
 
         const defaultAt = defaultValue === undefined ? undefined : yield* defaultDueAt(tx, run, now, undefined)
@@ -587,6 +574,20 @@ export const RunServiceLive = Layer.effect(
         const reachesPerson = !endsStep && (defaultAt === undefined || defaultAt > now)
         // One that `waitsForPerson` is Kitman's own, not the PM's.
         const interruptsForPm = reachesPerson && !waitsForPerson && (yield* isPmRunIn(tx, run))
+
+        // An attempt waits on one Question: asking again, as after a lost reply, replaces the one still open.
+        if (!endsStep)
+          yield* tx
+            .update(questions)
+            .set({
+              status: 'cancelled',
+              // A replacement that counts is the one interruption; otherwise the person asked stays counted.
+              ...(interruptsForPm ? { askedByRunId: null } : undefined),
+              pmTurn: sql`case when ${questions.pmTurn} = 'open' then 'ended' else ${questions.pmTurn} end`,
+              resolvedAt: now,
+              updatedAt: now
+            })
+            .where(and(eq(questions.stepAttemptId, row.id), eq(questions.status, 'open')))
 
         const [stored] = yield* tx
           .insert(questions)

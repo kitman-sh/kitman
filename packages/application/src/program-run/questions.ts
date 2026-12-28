@@ -1198,6 +1198,9 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
                 prompt,
                 ...(options === undefined ? undefined : { options }),
                 answer: redactCredentials(answer.value),
+                ...(options !== undefined && takesWords(row) && !options.includes(answer.value)
+                  ? { inWords: true as const }
+                  : undefined),
                 ...(answer.byDefault === true || answer.byAuto === true ? { byDefault: true as const } : undefined)
               }
             ]
