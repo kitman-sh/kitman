@@ -1,4 +1,5 @@
 import {
+  minEnvironmentDiskGib,
   NetworkHost,
   PinnedHarnessId,
   PinnedHarnessIds,
@@ -158,17 +159,17 @@ export const appliedCheckSandbox = ({ settings, agents, ...host }: CheckSandboxC
   return host.available.includes(applied.sandbox) ? applied : { ...applied, sandbox: agents }
 }
 
-/** The Problems of where agents and checks run, one of each code, as Kitman keeps them. */
-export const sandboxProblems = (
-  agents: RunnerProblemReport | undefined,
-  checks: RunnerProblemReport | undefined
+/** Two Problems, as one when their code is the same: Kitman keeps one of each code. */
+export const joinedProblems = (
+  first: RunnerProblemReport | undefined,
+  second: RunnerProblemReport | undefined
 ): readonly RunnerProblemReport[] => {
-  if (agents === undefined || checks === undefined || agents.code !== checks.code)
-    return [agents, checks].filter(problem => problem !== undefined)
+  if (first === undefined || second === undefined || first.code !== second.code)
+    return [first, second].filter(problem => problem !== undefined)
 
   const joined = (a: string, b: string) => (a === b ? a : `${a} ${b}`.slice(0, 500))
 
-  return [{ ...agents, message: joined(agents.message, checks.message), fix: joined(agents.fix, checks.fix) }]
+  return [{ ...first, message: joined(first.message, second.message), fix: joined(first.fix, second.fix) }]
 }
 
 type CheckSandboxChoice = Pick<SandboxChoice, 'personal' | 'available' | 'unavailable' | 'fullAccessAllowed'> & {
@@ -222,7 +223,8 @@ const settingFlags = {
   '--check-registry-image': 'checkRegistryImage',
   '--failed-workspace-retention-hours': 'failedWorkspaceRetentionHours',
   '--memory': 'memoryGib',
-  '--cpu': 'cpuCores'
+  '--cpu': 'cpuCores',
+  '--environment-disk': 'environmentDiskGib'
 } as const satisfies Record<string, RunnerSettingName>
 
 export const isRunnerSettingFlag = (flag: string): flag is keyof typeof settingFlags => flag in settingFlags
@@ -244,7 +246,7 @@ export const settingFromFlag = (flag: keyof typeof settingFlags, value: string):
       ? value.trim() === 'auto'
         ? 'auto'
         : wholeNumber(value)
-      : setting === 'memoryGib' || setting === 'cpuCores'
+      : setting === 'memoryGib' || setting === 'cpuCores' || setting === 'environmentDiskGib'
         ? value.trim() === 'auto'
           ? 'auto'
           : decimalNumber(value)
@@ -307,6 +309,7 @@ const settingFlagRefused: Record<RunnerSettingName, string> = {
   memoryGib: '--memory takes auto or a number of GiB from 1 up',
   cpuCores: '--cpu takes auto or a number of cores from 1 up',
   previousHarnesses: `--harness-version takes <harness>=previous or <harness>=current, for ${PinnedHarnessIds.join(', ')}`,
+  environmentDiskGib: `--environment-disk takes auto or a number of GiB from ${minEnvironmentDiskGib} up`,
   disabledHarnesses: 'disabledHarnesses takes harness identifiers',
   disabledModels: 'disabledModels takes model identifiers'
 }

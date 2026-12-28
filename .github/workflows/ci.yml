@@ -1,4 +1,5 @@
-# The checks every change must pass: the platform's lint, types, build and tests, and the desktop app's.
+# The checks every change must pass: the platform's lint, types, build and tests, the desktop app's, and, for a change
+# that can affect them, the release images'.
 #
 # Pull requests from forks never run here. Only kitman-sh members can push branches to this repository, so a pull
 # request whose branch lives here is a member's; one from a fork is skipped. To check an outside contribution, a
@@ -20,13 +21,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Decide whether the Rust desktop crate needs to be built and tested.
+  # Decide whether the Rust desktop crate needs to be built and tested, and whether the release images need to be built.
   changes:
     if: github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       desktop: ${{ steps.filter.outputs.desktop }}
+      images: ${{ steps.filter.outputs.images }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,7 +36,7 @@ jobs:
           filter: blob:none
           persist-credentials: false
       - id: filter
-        name: Detect desktop changes
+        name: Detect desktop and image changes
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
@@ -43,6 +45,7 @@ jobs:
         run: |
           set -euo pipefail
           desktop=true
+          images=true
           if [ "$EVENT_NAME" = "merge_group" ]; then
             base="$MERGE_BASE_SHA"
             head="$MERGE_HEAD_SHA"
@@ -54,19 +57,21 @@ jobs:
             head=""
           fi
           if [ -n "$base" ] && [ -n "$head" ]; then
-            if changed="$(git diff --name-only "${base}...${head}")"; then
+            if changed="$(git diff --name-only --no-renames "${base}...${head}")"; then
               if grep -qE '^apps/desktop/' <<<"$changed"; then
                 desktop=true
               else
                 desktop=false
               fi
+              images="$(scripts/affects-images.sh <<<"$changed")"
             else
-              echo "Diff against ${base}...${head} failed; defaulting desktop=true."
+              echo "Diff against ${base}...${head} failed; defaulting desktop=true and images=true."
             fi
           else
-            echo "Missing diff refs; defaulting desktop=true."
+            echo "Missing diff refs; defaulting desktop=true and images=true."
           fi
           echo "desktop=${desktop}" | tee -a "$GITHUB_OUTPUT"
+          echo "images=${images}" | tee -a "$GITHUB_OUTPUT"
 
   # Static checks, builds, and non-Vitest suites run beside the Vitest shards.
   lint:
@@ -173,11 +178,23 @@ jobs:
           save-cache: ${{ matrix.shard == 1 && 'true' || 'false' }}
       - run: bun run test:vitest --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
+  # The jobs a release tag runs, without its publish.
+  images:
+    needs: changes
+    if: needs.changes.outputs.images == 'true'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/build-images.yml
+    with:
+      version: 0.0.0-check
+      release: false
+
   # The one name the merge rules wait for. It always runs: a required check that is skipped counts as passed, and
   # GitHub skips a job whose `needs` failed.
   platform:
     if: always() && (github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository)
-    needs: [lint, typecheck, web-build, site-build, test-rest, tests]
+    needs: [lint, typecheck, web-build, site-build, test-rest, tests, changes, images]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -190,6 +207,12 @@ jobs:
           SITE_BUILD: ${{ needs.site-build.result }}
           TEST_REST: ${{ needs.test-rest.result }}
           TESTS: ${{ needs.tests.result }}
+      - name: The release images were built or are unaffected
+        run: test "$CHANGES" = 'success' && { test "$IMAGES_CHANGED" != 'true' || test "$IMAGES" = 'success'; }
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          IMAGES_CHANGED: ${{ needs.changes.outputs.images }}
+          IMAGES: ${{ needs.images.result }}
 
   # The desktop app is a Rust crate, outside the Bun workspace that the jobs above check.
   desktop-build:

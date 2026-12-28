@@ -239,6 +239,8 @@ export type SuggestedVerification = {
   readonly name: string
   readonly command: string
   readonly workingDirectory?: string
+  /** The repository's check it runs a part of, such as one test: it gets that check's services, never its Secrets. */
+  readonly partOf?: string
 }
 
 export type QuestionLaunch = Launch &

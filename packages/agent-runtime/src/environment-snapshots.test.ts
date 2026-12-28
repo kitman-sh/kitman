@@ -3,12 +3,14 @@ import { describe, expect, it } from '@effect/vitest'
 import type { VerificationWorkUnit } from '@kitman/core'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import type { RepositoryProfile } from '@kitman-sh/sdk/repository'
+import * as Clock from 'effect/Clock'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Logger from 'effect/Logger'
+import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
 import * as Schedule from 'effect/Schedule'
 import * as TestClock from 'effect/testing/TestClock'
@@ -852,6 +854,50 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
       yield* building(newer, 'newer', Effect.void)
       expect(yield* found('newer')).toBeDefined()
       expect(yield* newer.find(owner, 'older')).toBeUndefined()
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('are built only while the disk has room, and show when one was last started from', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-snapshots-' })
+      const owner = { workspaceId: 'workspace-1', repoBindingId: 'repo-1' }
+      let hasRoom = false
+      let builds = 0
+      const snapshots = yield* makeEnvironmentSnapshots({ directory, hasRoom: () => hasRoom })
+
+      const build = snapshots.build(owner, 'key', 'revision', file =>
+        Effect.gen(function* () {
+          builds += 1
+          yield* fs.writeFileString(file, 'saved')
+
+          return { revision: 'revision', lfsObjects: [] }
+        }).pipe(Effect.orDie)
+      )
+
+      yield* build
+      expect(yield* fs.readDirectory(directory)).toEqual([])
+
+      hasRoom = true
+      yield* build
+
+      const { directory: built = '' } =
+        (yield* snapshots
+          .find(owner, 'key')
+          .pipe(
+            Effect.repeat({ until: snapshot => snapshot !== undefined, schedule: Schedule.spaced('20 millis') }),
+            Effect.timeout('20 seconds')
+          )) ?? {}
+
+      expect(builds).toBe(1)
+      yield* fs.utimes(built, 1000, 1000)
+      yield* snapshots.find(owner, 'another key')
+      const usedAt = Effect.map(fs.stat(built), ({ mtime }) => Option.getOrUndefined(mtime)?.getTime() ?? 0)
+      expect(yield* usedAt).toBe(1_000_000)
+
+      const before = yield* Clock.currentTimeMillis
+      yield* snapshots.find(owner, 'key')
+      expect(yield* usedAt).toBeGreaterThanOrEqual(before - 1)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

@@ -114,6 +114,42 @@ describe('an Engine that pauses', () => {
     })
   )
 
+  it.effect('pauses for one work at a time, and says what is on its way meanwhile', () =>
+    Effect.gen(function* () {
+      const { engine, launching, whilePaused } = yield* opened
+      const finish = yield* Deferred.make<void>()
+      const did: string[] = []
+
+      const work = (name: string, until: Effect.Effect<void>) =>
+        Effect.forkChild(
+          whilePaused(
+            Effect.andThen(
+              until,
+              Effect.sync(() => did.push(name))
+            )
+          ),
+          {
+            startImmediately: true
+          }
+        )
+
+      const first = yield* work('first', Deferred.await(finish))
+      const second = yield* work('second', Effect.void)
+      const making = yield* Effect.forkChild(engine.create(spec), { startImmediately: true })
+      yield* Effect.yieldNow
+      expect(did).toEqual([])
+      // It is held back, so nothing uses the Engine.
+      expect(launching()).toEqual([])
+
+      yield* Deferred.succeed(finish, undefined)
+      yield* Fiber.join(first)
+      yield* Fiber.join(second)
+      yield* Fiber.join(making)
+      expect(did).toEqual(['first', 'second'])
+      expect(launching()).toEqual([])
+    })
+  )
+
   it.effect('does work without an answer of the Engine only when no VM runs and none was paused', () =>
     Effect.gen(function* () {
       const { engine, memory, whileNoneRuns } = yield* opened
