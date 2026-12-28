@@ -9,7 +9,10 @@
   },
   "scripts": {
     "typecheck": "bun ../../scripts/with-threads.ts bun check --no-script",
-    "test": "../../scripts/bun-test.sh loops"
+    "test": "bun run --parallel --no-exit-on-error test:kit-contract test:release-flows-contract test:unit",
+    "test:kit-contract": "../../scripts/bun-test.sh loops-1 ./src/kit.contract.test.ts",
+    "test:release-flows-contract": "../../scripts/bun-test.sh loops-2 ./src/release-flows.contract.test.ts",
+    "test:unit": "../../scripts/bun-test.sh loops-3 --path-ignore-patterns \"**/kit.contract.test.ts\" --path-ignore-patterns \"**/release-flows.contract.test.ts\""
   },
   "dependencies": {
     "@kitman-sh/sdk": "workspace:*",
