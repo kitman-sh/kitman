@@ -125,9 +125,9 @@ export type OfferedSnapshots = {
     like: EnvironmentLike,
     reason: string
   ) => Effect.Effect<void, never, HostServices>
-  /** Notes that an Environment started from one and has what the checks need. */
+  /** Notes that an Environment started from one and made its first checkout there. */
   readonly used: (snapshot: Snapshot) => Effect.Effect<void>
-  /** Notes that an Environment started from one and could not be given that; one it keeps happening to is replaced. */
+  /** Notes that an Environment started from one and got no first checkout; one it keeps happening to is replaced. */
   readonly unusable: (
     snapshot: Snapshot,
     like: EnvironmentLike,
@@ -449,6 +449,13 @@ find "$2" -mindepth 1 -maxdepth 1 ! -name objects ! -name lfs -exec rm -rf {} +
 mv "$1"/* "$2/"
 rmdir "$1"`
 
+/** Puts the checkout $1 back as the commit $2 has it, but for what git ignores there. */
+const cleanCheckout = `set -e
+revision=$2
+cd "$1"
+${resetHard}
+git clean -ffdq`
+
 /**
  * Makes the checkout $2 of the commit $3 with a repository of its own, whose objects are links to those of $1: git
  * replaces an object's file and never writes in it. One a snapshot has is moved to that commit, and keeps what git
@@ -686,7 +693,10 @@ export const setupScript = (steps: readonly SetupStep[], directories: readonly s
 
 /** The Environment of one Work Unit's checks or commands. */
 export type CheckEnvironment = {
-  /** Checks out anew, in the Environment, the commit a `worktree` of the Runner is at. */
+  /**
+   * Checks out anew, in the Environment, the commit a `worktree` of the Runner is at. When the first checkout fails in
+   * one that started from a snapshot, it is made in one that starts from the image instead.
+   */
   readonly checkOut: (worktree: string) => Effect.Effect<void, CheckEnvironmentFailure, HostServices>
   /**
    * Leaves an Environment that started from a snapshot for one made from the image, which has no checkout yet. False,
@@ -845,6 +855,14 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
       ? undefined
       : prepared?.postgres
 
+    /** The snapshot it started from, until the first checkout there is made. */
+    let untried:
+      | {
+          readonly used: Effect.Effect<void>
+          readonly unusable: (reason: string) => Effect.Effect<void, never, HostServices>
+        }
+      | undefined
+
     /** The names of the Git LFS objects its repository has. */
     let lfsObjectNames: readonly string[] = []
     /** Marks of scripts whose processes were let run on. */
@@ -959,6 +977,10 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         return environment
       })
 
+    /** Whether the Engine or Egress is away, which says nothing of the snapshot an Environment started from. */
+    const mayPass = (error: CheckEnvironmentLost) =>
+      error.engineAway === true ? Effect.succeed(true) : Effect.map(egressStart, start => start === undefined)
+
     /** Makes one, from a snapshot when `startsFrom` has one for it. */
     const newlyMade = (startsFrom: OfferedSnapshots | undefined) =>
       Effect.gen(function* () {
@@ -1020,13 +1042,16 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
 
             // The snapshot's checkout has the first number.
             if (!offered.withCheckout) made = 1
-            yield* offered.used(snapshot)
+            untried = {
+              used: offered.used(snapshot),
+              unusable: reason => offered.unusable(snapshot, like, reason)
+            }
 
             return restored
           }).pipe(
             Effect.catchTag('CheckEnvironmentLost', error =>
               Effect.gen(function* () {
-                if (error.engineAway === true || (yield* egressStart) === undefined) return yield* error
+                if (yield* mayPass(error)) return yield* error
 
                 if (restored !== undefined) yield* environments.discard(restored)
 
@@ -1078,19 +1103,41 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
 
     const opened = Effect.suspend(() => current)
 
-    const leaveSnapshot = Effect.gen(function* () {
-      if (prepared === undefined) return false
-      yield* environments.remove(yield* opened)
-      left = []
-      made = 0
-      prepared = undefined
-      sparePostgres = undefined
-      checkouts.clear()
-      unreaped.clear()
-      current = yield* openedBy(newlyMade(undefined))
+    /** Has one made from the image take the place of this one, which `remove` deletes. */
+    const startOver = (remove: (environment: string) => Effect.Effect<void>) =>
+      Effect.gen(function* () {
+        yield* remove(yield* opened)
+        left = []
+        made = 0
+        prepared = undefined
+        sparePostgres = undefined
+        untried = undefined
+        checkouts.clear()
+        unreaped.clear()
+        current = yield* openedBy(newlyMade(undefined))
+      })
 
-      return true
-    })
+    const leaveSnapshot = Effect.suspend(() =>
+      prepared === undefined ? Effect.succeed(false) : Effect.as(startOver(environments.remove), true)
+    )
+
+    const checkedOut = (worktree: string) =>
+      Effect.gen(function* () {
+        const environment = yield* opened
+        const revision = (yield* gitAt(worktree)('rev-parse', 'HEAD')).trim()
+
+        const { command, number } = yield* begun(
+          environment,
+          digestOf('checkout', revision),
+          Effect.succeed({}),
+          place => ({
+            command: ['sh', '-c', checkOut, 'sh', `${root}/git`, checkoutPath(place.checkout), revision]
+          })
+        )
+
+        yield* succeeding(Effect.succeed(command))
+        checkouts.set(worktree, { number, revision })
+      })
 
     const readIfThere = <E>(
       environment: string,
@@ -1341,22 +1388,25 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         }).pipe(preparing),
       postgres: runningPostgres,
       checkOut: worktree =>
-        Effect.gen(function* () {
-          const environment = yield* opened
-          const revision = (yield* gitAt(worktree)('rev-parse', 'HEAD')).trim()
-
-          const { command, number } = yield* begun(
-            environment,
-            digestOf('checkout', revision),
-            Effect.succeed({}),
-            place => ({
-              command: ['sh', '-c', checkOut, 'sh', `${root}/git`, checkoutPath(place.checkout), revision]
+        checkedOut(worktree).pipe(
+          Effect.catchTag('CheckEnvironmentLost', error =>
+            Effect.gen(function* () {
+              if (untried === undefined || (yield* mayPass(error))) return yield* error
+              yield* untried.unusable(error.reason)
+              yield* startOver(environments.discard)
+              yield* checkedOut(worktree)
             })
-          )
+          ),
+          Effect.andThen(
+            Effect.suspend(() => {
+              const used = untried?.used ?? Effect.void
+              untried = undefined
 
-          yield* succeeding(Effect.succeed(command))
-          checkouts.set(worktree, { number, revision })
-        }).pipe(preparing),
+              return used
+            })
+          ),
+          preparing
+        ),
       leaveSnapshot: preparing(leaveSnapshot),
       save: (file, services) =>
         Effect.gen(function* () {
@@ -1368,6 +1418,8 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           // `setup` runs again in what starts from it, and would meet what it started before.
           for (const processesId of unreaped) yield* own(environment, reap, processesId)
           yield* own(environment, keepOnlyImages)
+          // What starts from it does the same first, and could not work if `setup` left what git cannot delete.
+          yield* own(environment, cleanCheckout, checkoutPath(checkout.number), checkout.revision)
 
           const postgres = services.postgres ? yield* runningPostgres('snapshot') : undefined
           yield* own(environment, 'rm -rf "$1"/run-*', root)

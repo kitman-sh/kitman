@@ -15,6 +15,7 @@ import { engineRunningHere, inVm, verifying } from './check-engine.test-support'
 import { makeCheckEnvironments } from './check-environments'
 import { checkedOrigin, checkedWork } from './checked-origin.test-support'
 import { EngineRefused, type EngineValue, EnvironmentImage } from './environment/engine'
+import { CheckPostgresUnavailable } from './check-postgres-container'
 import { makeEnvironmentSnapshots, snapshotKey, SnapshotNotMade, snapshotRetryTime } from './environment-snapshots'
 
 const declaring = (profile: RepositoryProfile) => ({
@@ -54,6 +55,32 @@ const takingNoFiles = (engine: EngineValue, restored: readonly string[], isBroke
       ? Effect.fail(new EngineRefused({ operation: 'write a file', reason: 'it was busy' }))
       : engine.writeFile(environment, path, bytes)
 })
+
+/** `engine` with each checkout in an Environment of `restored` failing while `isBroken`. */
+const checkingNothingOut = (
+  engine: EngineValue,
+  restored: readonly string[],
+  isBroken: () => boolean
+): EngineValue => ({
+  ...engine,
+  run: (environment, spec) =>
+    engine.run(
+      environment,
+      isBroken() && restored.includes(environment) && spec.command.some(word => word.endsWith('/checkout-1'))
+        ? { ...spec, command: ['sh', '-c', 'echo not removed; exit 1'] }
+        : spec
+    )
+})
+
+/** Adds to `said` what a Runner logs of each snapshot that did not come about. */
+const notBuiltSaid = (said: string[]) =>
+  Logger.layer([
+    Logger.make(({ message }) => {
+      const text = encodeUnknownJsonStringSync(message)
+
+      if (text.includes('environment_snapshot_not_built')) said.push(text)
+    })
+  ])
 
 /** A Runner that keeps snapshots, and verifies one Work Unit after another. */
 const runner = Effect.gen(function* () {
@@ -222,21 +249,7 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
         expect(here.restored).toEqual([])
         expect(yield* kept).toEqual([])
       }
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.merge(
-          BunServices.layer,
-          Logger.layer([
-            Logger.make(({ message }) => {
-              const text = encodeUnknownJsonStringSync(message)
-
-              if (text.includes('environment_snapshot_not_built')) said.push(text)
-            })
-          ])
-        )
-      )
-    )
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(BunServices.layer, notBuiltSaid(said))))
   })
 
   it.live('leave the old one once the base branch adds a service, and have one built with that running', () =>
@@ -496,6 +509,72 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live('give way to the image when their checkout fails, and are built again once it did three times in a row', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const repository = yield* checkedOrigin({ main: installing, feature: {} })
+      const { here, snapshots, verify, built } = yield* runner
+      const work = checkedWork(repository, [installed])
+      yield* verify(work)
+      yield* built(1)
+      const [broken = ''] = here.saved
+      const environments = makeCheckEnvironments({ engine: here.engine, runnerId: 'runner-1', noteKey: 'note-key' })
+
+      const verifyWhere = (isBroken: boolean) =>
+        verifying(
+          {
+            sandbox: inVm(
+              checkingNothingOut(here.engine, here.restored, () => isBroken),
+              undefined,
+              { environments, snapshots }
+            ),
+            resolveChecks: ({ checks }) => Effect.succeed({ checks })
+          },
+          work
+        )
+
+      const fromImage = [{ status: 'passed', outputTail: 'lock of main\n' }]
+      const fromSnapshot = [{ status: 'passed', outputTail: 'lock of main\nlock of main\n' }]
+
+      for (const isBroken of [true, true, false, true, true])
+        expect((yield* verifyWhere(isBroken)).evidence?.head.checks).toMatchObject(isBroken ? fromImage : fromSnapshot)
+
+      expect(yield* fs.exists(broken)).toBe(true)
+      expect((yield* verifyWhere(true)).evidence?.head.checks).toMatchObject(fromImage)
+      yield* built(2)
+      expect(yield* fs.exists(broken)).toBe(false)
+      expect(yield* here.engine.list({})).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('are not saved when setup leaves what git cannot delete', ({ skip }) => {
+    const said: string[] = []
+
+    return Effect.gen(function* () {
+      // Root can delete what a closed directory holds.
+      skip(process.getuid?.() === 0)
+
+      const repository = yield* checkedOrigin({
+        main: declaring({ commands: { setup: 'mkdir closed && touch closed/file && chmod 500 closed' } }),
+        feature: {}
+      })
+
+      const { here, kept, verify } = yield* runner
+      const work = checkedWork(repository, [{ name: 'test', command: 'true' }])
+      expect((yield* verify(work)).evidence?.head.checks).toMatchObject([{ status: 'passed' }])
+
+      yield* Effect.sync(() => said.length > 0).pipe(
+        Effect.repeat({ until: heard => heard, schedule: Schedule.spaced('20 millis') }),
+        Effect.timeout('20 seconds')
+      )
+      expect((yield* verify(work)).evidence?.head.checks).toMatchObject([{ status: 'passed' }])
+
+      expect(said).toEqual([expect.stringContaining('closed/file')])
+      expect(here.saved).toEqual([])
+      expect(yield* kept).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(BunServices.layer, notBuiltSaid(said))))
+  })
+
   it.effect('are named by the digest in the name of an image built for a project, without a read of it', () =>
     Effect.gen(function* () {
       const { engine } = yield* engineRunningHere()
@@ -592,12 +671,18 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect('are tried again after an hour when a build failed on what may pass, and not when it lasts', () =>
+  it.effect('are tried again an hour after a build failed, whatever it failed on, and not when that lasts', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-snapshots-' })
       const snapshots = yield* makeEnvironmentSnapshots({ directory })
-      const tries = { passing: 0, lasting: 0 }
+      const tries = { failing: 0, dying: 0, lasting: 0 }
+
+      const ends = {
+        failing: Effect.fail(new CheckPostgresUnavailable({ reason: 'the registry was away' })),
+        dying: Effect.die('a fault'),
+        lasting: Effect.fail(new SnapshotNotMade({ reason: 'its setup names a Secret' }))
+      }
 
       const build = (repoBindingId: keyof typeof tries) =>
         Effect.gen(function* () {
@@ -608,14 +693,14 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
               tries[repoBindingId] += 1
               yield* Deferred.succeed(tried, undefined)
 
-              return yield* new SnapshotNotMade({ reason: 'failed', isLasting: repoBindingId === 'lasting' })
+              return yield* ends[repoBindingId]
             })
           )
 
           return tried
         })
 
-      for (const kind of ['passing', 'lasting'] as const) {
+      for (const kind of ['failing', 'dying', 'lasting'] as const) {
         yield* Effect.flatMap(build(kind), Deferred.await)
         // Its failure is noted once its directory is gone.
         yield* fs.readDirectory(`${directory}/workspace-1/${kind}`).pipe(
@@ -626,11 +711,12 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
         yield* build(kind)
       }
 
-      expect(tries).toEqual({ passing: 1, lasting: 1 })
+      expect(tries).toEqual({ failing: 1, dying: 1, lasting: 1 })
       yield* TestClock.adjust(snapshotRetryTime)
-      yield* Effect.flatMap(build('passing'), Deferred.await)
+
+      for (const kind of ['failing', 'dying'] as const) yield* Effect.flatMap(build(kind), Deferred.await)
       yield* build('lasting')
-      expect(tries).toEqual({ passing: 2, lasting: 1 })
+      expect(tries).toEqual({ failing: 2, dying: 2, lasting: 1 })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

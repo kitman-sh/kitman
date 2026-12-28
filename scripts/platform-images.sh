@@ -18,7 +18,8 @@ archive() {
   mkdir -p "$(dirname "$file")"
   trap 'docker image rm "$tag" >/dev/null 2>&1 || true; rm -f "$file.partial"' EXIT
   docker buildx build --load --provenance=false --tag "$tag" "$context"
-  docker save -o "$file.partial" "$tag"
+  # The Engine reads it whole several times at each start from a snapshot.
+  docker save "$tag" | gzip -1n >"$file.partial"
   mv "$file.partial" "$file"
 }
 

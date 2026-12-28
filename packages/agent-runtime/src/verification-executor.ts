@@ -654,7 +654,6 @@ const offeredSnapshots = (
 
         if (secret !== undefined)
           return yield* new SnapshotNotMade({
-            isLasting: true,
             reason: `its setup names the Secret ${secret}, and a snapshot must hold none, so its Environments all start from their image`
           })
 
@@ -687,10 +686,7 @@ const offeredSnapshots = (
         yield* runSetup(worktree, run, steps, directories)
 
         return yield* environment.save(file, { postgres: services.some(({ kind }) => kind === 'postgres') })
-      }).pipe(
-        Effect.scoped,
-        Effect.catchTag('InstallFailed', ({ message }) => new SnapshotNotMade({ isLasting: false, reason: message }))
-      )
+      }).pipe(Effect.scoped)
 
     /** Starts one from it, which has the Engine unpack it before the first check needs it. */
     const tried = (file: string) =>
@@ -699,14 +695,7 @@ const offeredSnapshots = (
           { workUnitId: undefined, kind: 'preparation' },
           Effect.map(engine.restore(file, { runnerId, work: { kind: 'preparation', repoBindingId } }), ({ id }) => id)
         )
-        .pipe(
-          Effect.flatMap(engine.start),
-          Effect.scoped,
-          Effect.catchTags({
-            EngineRefused: ({ message }) => new SnapshotNotMade({ isLasting: false, reason: message }),
-            EnvironmentLost: ({ message }) => new SnapshotNotMade({ isLasting: false, reason: message })
-          })
-        )
+        .pipe(Effect.flatMap(engine.start), Effect.scoped)
 
     const built = (key: string, image: EnvironmentImage) =>
       builds

@@ -54,16 +54,15 @@ export type Snapshot = SnapshotContent & {
   readonly directory: string
 }
 
-/** How long a build that something passing may have failed, such as a registry that was away, is not tried again. */
+/** How long a build that failed, as when a registry was away, is not tried again. */
 export const snapshotRetryTime = Duration.hours(1)
 
 /** How often in a row an Environment may start from a snapshot and be of no use before another snapshot is built. */
 const unusableInARow = 3
 
-/** No snapshot came of the base branch: `isLasting` when none will until it changes. */
+/** No snapshot will come of the base branch until it changes. */
 export class SnapshotNotMade extends Data.TaggedError('SnapshotNotMade')<{
   readonly reason: string
-  readonly isLasting: boolean
 }> {
   override get message() {
     return this.reason
@@ -295,8 +294,8 @@ export const makeEnvironmentSnapshots = ({
         }),
       /**
        * Deletes what `owner` has and has `build` save another to the file it is given, in the background. Does nothing
-       * beside another process of the Runner, while one is being built for `owner`, or once a build of the same came to nothing: for good when that lasts, and
-       * for `snapshotRetryTime` otherwise.
+       * beside another process of the Runner, while one is being built for `owner`, or once a build of the same came to
+       * nothing: for good after a `SnapshotNotMade`, and for `snapshotRetryTime` after any other failure.
        */
       build: (
         owner: SnapshotOwner,
@@ -313,6 +312,16 @@ export const makeEnvironmentSnapshots = ({
           if (!isAlone() || building.has(at) || (failed?.of === of && now < failed.until)) return
           building.add(at)
 
+          const holdOff = (error?: Error) =>
+            Effect.map(Clock.currentTimeMillis, failedAt => {
+              const until =
+                error instanceof SnapshotNotMade
+                  ? Number.POSITIVE_INFINITY
+                  : failedAt + Duration.toMillis(snapshotRetryTime)
+
+              futile.set(at, { of, until })
+            })
+
           yield* Effect.gen(function* () {
             yield* fs.makeDirectory(at, { recursive: true, mode: 0o700 })
 
@@ -328,19 +337,14 @@ export const makeEnvironmentSnapshots = ({
             yield* Effect.logInfo('environment_snapshot_built', { ...owner, revision })
           }).pipe(
             Effect.catch(error =>
-              Effect.gen(function* () {
-                if (error instanceof SnapshotNotMade)
-                  futile.set(at, {
-                    of,
-                    until: error.isLasting
-                      ? Number.POSITIVE_INFINITY
-                      : (yield* Clock.currentTimeMillis) + Duration.toMillis(snapshotRetryTime)
-                  })
-
-                yield* Effect.logWarning('environment_snapshot_not_built', { ...owner, reason: error.message })
-              })
+              Effect.andThen(
+                holdOff(error),
+                Effect.logWarning('environment_snapshot_not_built', { ...owner, reason: error.message })
+              )
             ),
-            Effect.catchDefect(defect => Effect.logError('environment_snapshot_not_built', defect)),
+            Effect.catchDefect(defect =>
+              Effect.andThen(holdOff(), Effect.logError('environment_snapshot_not_built', defect))
+            ),
             Effect.ensuring(Effect.sync(() => building.delete(at))),
             // Nothing of the work it is built beside, which may end first.
             Effect.updateContext(runners),

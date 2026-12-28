@@ -2641,7 +2641,7 @@ export default defineRepository({
     )
 
     it.effect(
-      "starts a repository's second Environment from a snapshot of its base branch, with its tools and packages, whose Postgres answers in under 5 seconds of its start, not counting the Engine's restore before that",
+      "starts a repository's second Environment from a snapshot of its base branch, with its tools and packages, whose Postgres answers in under 5 seconds of its restore's start",
       ({ skip }) =>
         Effect.gen(function* () {
           skip(dockerObstacle !== undefined, dockerObstacle)
@@ -2652,22 +2652,28 @@ export default defineRepository({
 
           /** What asks, as soon as a restored Environment for checks started, until its Postgres answers. */
           const asked = `until docker exec $(docker ps --quiet) psql --host 127.0.0.1 --username postgres --command 'select 1'; do sleep 0.05; done`
-          const restored = new Set<string>()
+          /** When the restore of each Environment for checks began. */
+          const restored = new Map<string, number>()
 
           const watched: EngineValue = {
             ...engine,
             save: (environment, file) =>
               Effect.tap(engine.save(environment, file), () => Effect.sync(() => void (saves += 1))),
             restore: (file, spec) =>
-              Effect.tap(engine.restore(file, spec), ({ id, work }) =>
-                Effect.sync(() => void (work.kind === 'check' && restored.add(id)))
-              ),
-            start: environment =>
               Effect.gen(function* () {
                 const startedAt = performance.now()
-                yield* engine.start(environment)
+                const environment = yield* engine.restore(file, spec)
 
-                if (!restored.has(environment)) return
+                if (environment.work.kind === 'check') restored.set(environment.id, startedAt)
+
+                return environment
+              }),
+            start: environment =>
+              Effect.gen(function* () {
+                yield* engine.start(environment)
+                const startedAt = restored.get(environment)
+
+                if (startedAt === undefined) return
                 yield* engine.run(environment, { command: ['sh', '-c', asked] }).pipe(
                   Effect.flatMap(command => Effect.provideService(readCommandOutput(command), Engine, engine)),
                   Effect.orDie
@@ -2709,6 +2715,7 @@ export default defineRepository({
             verify(
               { ...checkedWork(origin, []), id },
               {
+                budget: defaultBudget,
                 resolveChecks: () =>
                   Effect.succeed({
                     checks: [
@@ -2747,7 +2754,10 @@ export default defineRepository({
             expected('installed beside 0\ninstalled beside 0\n')
           )
           expect(answeredAfter).toHaveLength(1)
-          expect(answeredAfter[0]).toBeLessThan(5000)
+
+          // As below, only `test:environments` measures it.
+          if (required) expect(answeredAfter[0]).toBeLessThan(5000)
+
           expect(saves).toBe(1)
           expect(yield* left).toEqual([])
         }).pipe(Effect.provide(BunServices.layer)),
