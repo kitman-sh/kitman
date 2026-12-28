@@ -63,11 +63,15 @@ export type SkipsSince = typeof SkipsSince.Type
 
 /**
  * How the head's failed tests compare with the baseline `baselineTree`, when its Runner asked that only of the files
- * that hold them: `shared` when each of them failed there too.
+ * that hold them.
  */
 export const FailuresSince = Schema.Struct({
   baselineTree: SkipsSince.fields.baselineTree,
-  shared: Schema.Boolean
+  /**
+   * `failed` or `passed` when each of them did there, `someFailed` when only some failed, and `notAllRan` when none
+   * failed but one is new at the head, or was skipped there.
+   */
+  atBaseline: Schema.Literals(['failed', 'passed', 'someFailed', 'notAllRan'])
 })
 
 export type FailuresSince = typeof FailuresSince.Type

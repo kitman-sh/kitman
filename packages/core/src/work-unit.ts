@@ -297,20 +297,21 @@ export const SelectedCheck = Schema.Struct({
 export const wholeCheck = ({ fullCommand, ...check }: SelectedCheck): SelectedCheck =>
   fullCommand === undefined ? check : { ...check, command: fullCommand }
 
-const onSkippedFiles = ({ command }: SelectedCheck) => `${command.slice(0, 1_900)} # on the files of skipped tests, `
+/** Also how the evidence of a Runner that asked only of skipped tests names it, and what an older server knows it by. */
+const onTestFiles = ({ command }: SelectedCheck) => `${command.slice(0, 1_900)} # on the files of skipped tests, `
 
 /**
  * The check as its evidence names it when the baseline ran `command` on only the files of tests the head skipped or
  * failed, which `digest` tells from others. That evidence never answers for the check itself.
  */
-export const skippedFilesCheck = (check: SelectedCheck, digest: string): SelectedCheck => ({
+export const testFilesCheck = (check: SelectedCheck, digest: string): SelectedCheck => ({
   ...wholeCheck(check),
-  command: `${onSkippedFiles(check)}${digest}`
+  command: `${onTestFiles(check)}or failed ones, ${digest}`
 })
 
-/** Whether `command` is one `skippedFilesCheck` gave this check. */
-export const isSkippedFilesCommand = (check: SelectedCheck, command: string) =>
-  check.fullCommand !== undefined && command.startsWith(onSkippedFiles(check))
+/** Whether `command` is one `testFilesCheck` gave this check. */
+export const isTestFilesCommand = (check: SelectedCheck, command: string) =>
+  check.fullCommand !== undefined && command.startsWith(onTestFiles(check))
 
 /**
  * The checks a `verify` runs: those of one tier, `all`, or what a `landing` needs where the forge must pass its own

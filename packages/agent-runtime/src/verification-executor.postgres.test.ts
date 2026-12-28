@@ -374,7 +374,7 @@ describe('verificationExecutor', () => {
           expect(outcome.evidence?.head.checks).toMatchObject([
             {
               status: 'failed',
-              tests: { failuresSince: { baselineTree: outcome.evidence?.baseline?.tree, shared: true } }
+              tests: { failuresSince: { baselineTree: outcome.evidence?.baseline?.tree, atBaseline: 'failed' } }
             }
           ])
           expect(fake.started).toEqual(['verification-1', 'verification-1-baseline'])
@@ -392,7 +392,9 @@ describe('verificationExecutor', () => {
           )
 
           expect(outcome.evidence?.baseline?.checks).toMatchObject([{ outputTail: `${reads}\n${writes}\n` }])
-          expect(outcome.evidence?.head.checks).toMatchObject([{ tests: { failuresSince: { shared: false } } }])
+          expect(outcome.evidence?.head.checks).toMatchObject([
+            { tests: { failuresSince: { atBaseline: 'someFailed' } } }
+          ])
         }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
       )
 
@@ -415,13 +417,26 @@ describe('verificationExecutor', () => {
         }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
       )
 
+      it.live('says the tests passed at the baseline when a fresh one fails them too', () =>
+        Effect.gen(function* () {
+          const { outcome } = yield* verifyWith(
+            affected({ head: { [`${reads} > a`]: 'failed' }, files: { [`${reads} > a`]: 'passed' } }),
+            { manifest }
+          )
+
+          expect(outcome.evidence?.head.checks).toMatchObject([
+            { status: 'failed', tests: { failuresSince: { atBaseline: 'passed' } } }
+          ])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
       it.live('judges a test new at the head without the whole check at the baseline', () =>
         Effect.gen(function* () {
           const inNewFile = yield* verifyWith(affected({ head: { 'feature.txt > fresh': 'failed' } }), { manifest })
 
           expect(inNewFile.outcome.evidence?.baseline?.checks).toEqual([])
           expect(inNewFile.outcome.evidence?.head.checks).toMatchObject([
-            { status: 'failed', tests: { failuresSince: { shared: false } } }
+            { status: 'failed', tests: { failuresSince: { atBaseline: 'notAllRan' } } }
           ])
           expect(inNewFile.fake.started).toEqual(['verification-1'])
 
@@ -432,7 +447,7 @@ describe('verificationExecutor', () => {
 
           expect(inOldFile.outcome.evidence?.baseline?.checks).toMatchObject([{ outputTail: `${reads}\n` }])
           expect(inOldFile.outcome.evidence?.head.checks).toMatchObject([
-            { status: 'failed', tests: { failuresSince: { shared: false } } }
+            { status: 'failed', tests: { failuresSince: { atBaseline: 'notAllRan' } } }
           ])
           expect(inOldFile.fake.started).toEqual(['verification-1', 'verification-1-baseline'])
         }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
@@ -506,7 +521,7 @@ describe('verificationExecutor', () => {
                       `<testcase classname="${reads}" name="a"><failure/></testcase><testcase classname="${writes}" name="b"><skipped/></testcase>`
                     ]),
                     skipsSince: { baselineTree, skippedSinceBaseline: [`${writes} > b`], newNotRun: [] },
-                    failuresSince: { baselineTree, shared: true }
+                    failuresSince: { baselineTree, atBaseline: 'failed' }
                   }
                 }
               }
@@ -545,7 +560,7 @@ describe('verificationExecutor', () => {
                     outputTail: 'held',
                     tests: {
                       ...checkTests([`<testcase classname="${reads}" name="a"><failure/></testcase>`]),
-                      failuresSince: { baselineTree: baselineTreeOf(host), shared: false }
+                      failuresSince: { baselineTree: baselineTreeOf(host), atBaseline: 'passed' }
                     }
                   }
                 }
@@ -561,7 +576,7 @@ describe('verificationExecutor', () => {
             {
               rechecked: true,
               outputTail: 'held',
-              tests: { failuresSince: { baselineTree: moved.outcome.evidence?.baseline?.tree, shared: true } }
+              tests: { failuresSince: { baselineTree: moved.outcome.evidence?.baseline?.tree, atBaseline: 'failed' } }
             }
           ])
         }).pipe(Effect.scoped, Effect.provide(BunServices.layer))

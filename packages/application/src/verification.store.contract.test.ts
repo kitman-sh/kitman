@@ -12,7 +12,7 @@ import {
   journalSuccess,
   redactSecretValues,
   gateProofHours,
-  skippedFilesCheck,
+  testFilesCheck,
   type ProfileChecks,
   missingDirectoryOutput,
   storableTestId,
@@ -3108,7 +3108,7 @@ contract('Evidence against Postgres', () => {
         tier: 'inner' as const
       }
 
-      const ofFiles = skippedFilesCheck(
+      const ofFiles = testFilesCheck(
         { name: affected.name, command: affected.affected, fullCommand: affected.command },
         'digest'
       ).command
@@ -4697,34 +4697,36 @@ contract('Evidence against Postgres', () => {
             )
           )
 
-          const shown = yield* run(Effect.flatMap(RunOperations, operations => operations.show(admitted.id)))
+          const preExisting = run(
+            Effect.map(
+              Effect.flatMap(RunOperations, operations => operations.show(admitted.id)),
+              shown => shown.evidence.map(entry => entry.preExisting)
+            )
+          )
 
-          return {
-            stored,
-            log: log.file.id,
-            verificationId: verifying.workUnitId,
-            preExisting: shown.evidence.map(entry => entry.preExisting)
-          }
+          return { stored, log: log.file.id, verificationId: verifying.workUnitId, preExisting }
         })
 
-      const compared = (baselineTree: string, shared: boolean) => ({
+      const compared = (baselineTree: string, atBaseline: 'passed' | 'failed') => ({
         ...failed('test'),
         tests: {
           ...checkTests(['<testcase classname="s.test.ts" name="reads"><failure/></testcase>']),
-          failuresSince: { baselineTree, shared }
+          failuresSince: { baselineTree, atBaseline }
         }
       })
 
-      const first = yield* verifyAt(older, log => ({ ...compared(older, false), fileIds: [log] }))
-      expect(first.preExisting).toEqual([false])
+      const first = yield* verifyAt(older, log => ({ ...compared(older, 'failed'), fileIds: [log] }))
+      expect(yield* first.preExisting).toEqual([true])
 
-      const again = yield* verifyAt(newer, () => ({ ...compared(newer, true), rechecked: true }))
-      expect(again.preExisting).toEqual([true])
+      const again = yield* verifyAt(newer, () => ({ ...compared(newer, 'passed'), rechecked: true }))
+      expect(yield* again.preExisting).toEqual([false])
+      expect(yield* first.preExisting).toEqual([true])
       expect(again.stored).toMatchObject({ fileIds: [first.log], verificationId: first.verificationId })
 
       // One that ran again, which no fresh service judged, still has its comparison and its own log recorded.
-      const ran = yield* verifyAt(older, log => ({ ...compared(older, true), fileIds: [log] }))
-      expect(ran.preExisting).toEqual([true])
+      const ran = yield* verifyAt(older, log => ({ ...compared(older, 'failed'), fileIds: [log] }))
+      expect(yield* ran.preExisting).toEqual([true])
+      expect(yield* again.preExisting).toEqual([false])
       expect(ran.stored).toMatchObject({ fileIds: [ran.log], verificationId: ran.verificationId })
     })
   )

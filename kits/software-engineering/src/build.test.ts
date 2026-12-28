@@ -5712,7 +5712,7 @@ describe('a Build gated on what its last review holds', () => {
         ])
         expect(unknown).toMatchObject([{ id: 'check: test', severity: 'blocker' }])
         expect(unknown[0]).not.toHaveProperty('basis')
-        expect(unknown[0]?.detail).toContain('no result on the base is recorded')
+        expect(unknown[0]?.detail).toContain('no result on the base shows it passed there')
 
         for (const baseline of [{ baseline: 'passed' as const }, {}]) {
           const { run } = yield* building({

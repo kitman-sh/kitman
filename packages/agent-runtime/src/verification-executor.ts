@@ -25,6 +25,7 @@ import {
   privateHostsIgnoredLine,
   type CheckEvidence,
   type CheckTests,
+  type FailuresSince,
   MeasureSample,
   type ParallelFailure,
   type ParallelFailureOutput,
@@ -41,7 +42,7 @@ import {
   type ReleasedDeploy,
   type RepositoryCheck,
   type SelectedCheck,
-  skippedFilesCheck,
+  testFilesCheck,
   wholeCheck,
   type ResolvedChecks,
   type SecretDestination,
@@ -1955,7 +1956,7 @@ const askedOfFiles = (
   return {
     asks: 'files',
     files,
-    check: skippedFilesCheck(check, digest),
+    check: testFilesCheck(check, digest),
     runs: check.command,
     toldBy: ran => {
       const reported = new Set(
@@ -4510,9 +4511,9 @@ export const verificationExecutor =
               const failures = failuresOf(first)
               const asked = new Set(named(failures))
 
-              const compared = (shared: boolean) => ({
+              const compared = (atBaseline: FailuresSince['atBaseline']) => ({
                 ...evidence,
-                tests: { ...evidence.tests, failuresSince: { baselineTree, shared } }
+                tests: { ...evidence.tests, failuresSince: { baselineTree, atBaseline } }
               })
 
               if (evidence.status !== 'failed' || first.evidence.status !== 'failed') return evidence
@@ -4520,6 +4521,7 @@ export const verificationExecutor =
               if (ask?.asks === 'nothing' && evidence === first.evidence) return evidence
 
               if (failed.length === 0 || !failed.every(name => asked.has(name))) {
+                if (evidence.tests.failuresSince === undefined) return evidence
                 const { failuresSince: _ofOtherFailures, ...tests } = evidence.tests
 
                 return { ...evidence, tests }
@@ -4528,18 +4530,23 @@ export const verificationExecutor =
               if (ask?.asks === 'nothing') {
                 const held = first.evidence.tests.failuresSince
 
-                return held?.baselineTree === baselineTree ? compared(held.shared) : evidence
+                return held?.baselineTree === baselineTree ? compared(held.atBaseline) : evidence
               }
 
               if (ask?.asks !== 'files') return evidence
 
-              if (ask.files.length === 0) return compared(false)
+              if (ask.files.length === 0) return compared('notAllRan')
               const ran = baselineRan.find(other => sameCheck(other.evidence)(ask.check))
 
               if (ran === undefined) return evidence
               const failedThere = new Set(named(failedIn(ran, failures)))
+              const passedThere = new Set(named(passedIn(ran, failures)))
 
-              return compared(failed.every(name => failedThere.has(name)))
+              if (failed.every(name => failedThere.has(name))) return compared('failed')
+
+              if (failed.some(name => failedThere.has(name))) return compared('someFailed')
+
+              return compared(failed.every(name => passedThere.has(name)) ? 'passed' : 'notAllRan')
             }
 
             const withComparison = (first: RanCheck, evidence: RanCheck['evidence']) =>

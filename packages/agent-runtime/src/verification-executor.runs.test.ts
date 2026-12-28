@@ -790,8 +790,8 @@ describe('verificationExecutor', () => {
             { name: 'test', outputTail: `${reads}\n` }
           ])
           expect(evidence?.head.checks).toMatchObject([
-            { tests: { failuresSince: { shared: false } } },
-            { tests: { failuresSince: { shared: false } } }
+            { tests: { failuresSince: { atBaseline: 'passed' } } },
+            { tests: { failuresSince: { atBaseline: 'passed' } } }
           ])
         }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
       )
@@ -809,12 +809,43 @@ describe('verificationExecutor', () => {
           expect(evidence?.head.checks).toMatchObject([
             {
               status: 'failed',
-              tests: { failuresSince: { shared: false }, skipsSince: { skippedSinceBaseline: [`${reads} > reads`] } }
+              tests: {
+                failuresSince: { atBaseline: 'passed' },
+                skipsSince: { skippedSinceBaseline: [`${reads} > reads`] }
+              }
             }
           ])
           expect(evidence?.baseline?.checks).toMatchObject([
             { outputTail: `${other}\n${reads}\n`, tests: { passed: 2 } }
           ])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.effect('sends back no failure Kitman holds that names no test, as nothing of it changed', () =>
+        Effect.gen(function* () {
+          const check = skipping(testcase(reads, 'reads'), {}, 'exit 1;')
+
+          const { evidence } = yield* verifySkipping(check, {
+            known: ({ tree }) => [
+              {
+                tree,
+                name: 'test',
+                command: check.command,
+                evidence: {
+                  name: 'test',
+                  command: check.command,
+                  status: 'failed',
+                  exitCode: 1,
+                  durationMs: 10,
+                  outputTail: 'coverage is below its threshold',
+                  tests: checkTests([testcase(reads, 'reads')])
+                }
+              }
+            ]
+          })
+
+          expect(evidence?.head.checks).toEqual([])
+          expect(evidence?.baseline?.checks).toMatchObject([{ command: check.fullCommand }])
         }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
       )
 

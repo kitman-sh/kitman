@@ -10,7 +10,7 @@ import {
   type ProjectPlatform,
   projectPlatformsOf,
   windowsRunRefusal,
-  isSkippedFilesCommand,
+  isTestFilesCommand,
   tierOf,
   wholeCheck,
   type ProfileChecks,
@@ -20,6 +20,7 @@ import {
   type MeasureSpec,
   type ResolveSpec,
   type DeploySpec,
+  type FailuresSince,
   type VersionsSpec,
   type CompareSpec,
   type TrainSpec,
@@ -78,6 +79,8 @@ import {
   type SQLWrapper
 } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import * as Option from 'effect/Option'
+import * as Schema from 'effect/Schema'
 import * as Struct from 'effect/Struct'
 import type { KitmanDbValue } from '../db'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
@@ -2003,7 +2006,7 @@ const isOfCheck = (evidence: { readonly name: string; readonly command: string }
   check.name === evidence.name &&
   (check.command === evidence.command ||
     check.fullCommand === evidence.command ||
-    isSkippedFilesCommand(check, evidence.command))
+    isTestFilesCommand(check, evidence.command))
 
 const isPipelineCheck = (
   verification: Pick<Verification, 'checksJson'>,
@@ -2273,8 +2276,29 @@ export type VerificationChecksOptions = {
 
 type CheckedVerification = Pick<
   typeof runVerifications.$inferSelect,
-  'id' | 'repoBindingId' | 'checksJson' | 'targetHead'
+  'id' | 'repoBindingId' | 'checksJson' | 'targetHead' | 'resultJson'
 >
+
+const SettledChecks = Schema.Struct({
+  checks: Schema.Array(
+    Schema.Struct({
+      evidenceId: Schema.String,
+      status: Schema.Literals(['passed', 'failed']),
+      preExisting: Schema.Boolean,
+      baseline: Schema.optionalKey(Schema.Literals(['passed', 'failed']))
+    })
+  )
+})
+
+const decodeSettledChecks = Schema.decodeUnknownOption(SettledChecks)
+
+/** What a settled verification found of each check's failure, which a later one of its head tree does not change. */
+const settledFailures = ({ resultJson }: CheckedVerification) =>
+  new Map(
+    Option.match(decodeSettledChecks(resultJson), { onNone: () => [], onSome: result => result.checks })
+      .filter(check => check.status === 'failed')
+      .map(check => [check.evidenceId, check] as const)
+  )
 
 type VerificationCheckBatchEntry = CheckedVerification & {
   readonly headTree: string
@@ -2322,6 +2346,30 @@ const verificationEvidenceSelection = (options?: VerificationChecksOptions) => {
   }
 }
 
+type EvidenceRow = typeof verificationEvidence.$inferSelect
+
+/** How a check that failed at the head came out at the baseline, as far as evidence there shows. */
+const failureAtBaseline = (compared: FailuresSince | undefined, whole: EvidenceRow | undefined) => {
+  const ofWhole =
+    whole === undefined
+      ? undefined
+      : { baseline: whole.status, preExisting: whole.status === 'failed' && !exitedUnstarted(whole) }
+
+  // What the Runner found of the failed tests themselves says more than whether the whole check failed there.
+  switch (compared?.atBaseline) {
+    case undefined:
+      return ofWhole
+    case 'failed':
+      return { baseline: 'failed' as const, preExisting: true }
+    case 'passed':
+      return { baseline: 'passed' as const, preExisting: false }
+    case 'notAllRan':
+      return ofWhole?.baseline === 'passed' ? ofWhole : undefined
+    case 'someFailed':
+      return undefined
+  }
+}
+
 const matchVerificationChecks = (
   verification: CheckedVerification,
   headTree: string,
@@ -2351,27 +2399,28 @@ const matchVerificationChecks = (
 
   // What the whole check showed of a tree covers what the change affects there.
   const heads = verification.checksJson.map(check => at(headTree, check) ?? at(headTree, wholeCheck(check)))
+  const settled = settledFailures(verification)
   // A test one check skipped ran at the head when another check ran it.
   const ranAtHead = new Set(heads.flatMap(head => head?.testsJson?.ranDigests ?? []))
 
   return verification.checksJson.map((check, index) => {
     const head = heads[index]
     const baseline = baselineTree === undefined ? undefined : at(baselineTree, wholeCheck(check))
-    const compared = head?.status === 'failed' ? head.testsJson?.failuresSince : undefined
+    const compared = head?.testsJson?.failuresSince
 
-    // What the Runner found of the failed tests themselves says more than whether the whole check failed there.
-    const atBaseline =
-      compared !== undefined && compared.baselineTree === baselineTree
-        ? { status: compared.shared ? ('failed' as const) : ('passed' as const), started: true }
+    const found =
+      head?.status === 'failed'
+        ? (settled.get(head.id) ??
+          failureAtBaseline(compared?.baselineTree === baselineTree ? compared : undefined, baseline))
         : baseline === undefined
           ? undefined
-          : { status: baseline.status, started: !exitedUnstarted(baseline) }
+          : { baseline: baseline.status, preExisting: false }
 
     return {
       check,
       head,
-      preExisting: head?.status === 'failed' && atBaseline?.status === 'failed' && atBaseline.started,
-      ...(atBaseline === undefined ? undefined : { baseline: atBaseline.status }),
+      preExisting: found?.preExisting === true,
+      ...(found?.baseline === undefined ? undefined : { baseline: found.baseline }),
       notRun:
         testsNotRun(head?.testsJson ?? undefined, baseline?.testsJson ?? undefined, ranAtHead) ??
         (baselineTree === undefined
