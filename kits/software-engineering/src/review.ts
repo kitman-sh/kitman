@@ -2271,17 +2271,35 @@ export default defineLoop({
     Effect.gen(function* () {
       const seats = yield* panelFor(input)
       const range = yield* ranged({ input })
-      const checks = yield* checked({ input, range })
 
-      const outputs = yield* Effect.forEach(
-        seats,
-        seat =>
-          Effect.map(seated({ input, range, checks, seat, reviewers: seats.length }), output => ({
-            seat: seat.name,
-            output
-          })),
-        { concurrency: 'unbounded' }
-      )
+      const runSeats = (checks: Checked, seatInput: typeof Input.Type) =>
+        Effect.forEach(
+          seats,
+          seat =>
+            Effect.map(seated({ input: seatInput, range, checks, seat, reviewers: seats.length }), output => ({
+              seat: seat.name,
+              output
+            })),
+          { concurrency: 'unbounded' }
+        )
+
+      const [checks, outputs] =
+        input.changeRequestId !== undefined
+          ? yield* Effect.all(
+              [
+                checked({ input, range }),
+                runSeats(new Checked({ failing: input.failing ?? [], notRun: input.notRun ?? [] }), {
+                  ...input,
+                  verifying: true
+                })
+              ],
+              { concurrency: 'unbounded' }
+            )
+          : yield* Effect.gen(function* () {
+              const verified = yield* checked({ input, range })
+
+              return [verified, yield* runSeats(verified, input)] as const
+            })
 
       const reviewed = yield* judged({ input, range, checks, outputs })
       const { changeRequestId } = input

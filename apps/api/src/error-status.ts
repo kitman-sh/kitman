@@ -155,6 +155,7 @@ const ApplicationBadRequestCodes = new Set([
   'narrow_criteria_mismatch',
   'narrow_takes_all',
   'narrow_not_approved',
+  'narrowed_before',
   'mission_without_vision',
   'vision_seen_more_widely',
   'split_not_approved',

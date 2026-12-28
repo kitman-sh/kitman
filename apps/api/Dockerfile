@@ -63,8 +63,7 @@ USER 0
 RUN --mount=type=cache,target=/tmp/bun-cache bun install --frozen-lockfile --ignore-scripts
 RUN bun --filter @kitman/api test && bun --filter @kitman/api typecheck
 
-FROM --platform=$BUILDPLATFORM ${BUN_IMAGE} AS build
-ARG TARGETARCH
+FROM --platform=$BUILDPLATFORM ${BUN_IMAGE} AS build-deps
 WORKDIR /app
 ENV BUN_CONFIG_NO_UPDATE_NOTIFIER=1 BUN_INSTALL_CACHE_DIR=/tmp/bun-cache CI=1
 COPY --from=manifests /app ./
@@ -72,9 +71,8 @@ COPY --from=manifests /app ./
 RUN --mount=type=cache,target=/tmp/bun-cache bun install --frozen-lockfile --ignore-scripts --os='*' --cpu='*'
 COPY --from=source /app ./
 COPY scripts/compile-kitman.ts scripts/
-RUN case "${TARGETARCH}" in amd64) target=bun-linux-x64 ;; arm64) target=bun-linux-arm64 ;; *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; esac \
-  && ln -s /app/node_modules /tmp/node_modules && cd /tmp \
-  && bun /app/scripts/compile-kitman.ts /app/apps/api/src/index.ts "$target" /out/kitman-api
+
+FROM build-deps AS runner-build
 COPY --from=runner-source /app ./
 ARG KITMAN_VERSION=0.0.0-dev
 # The release's Environment image, by the digest scripts/platform-images.sh pushed it with.
@@ -84,18 +82,32 @@ RUN printf 'export const kitmanVersion: string | undefined = "%s"\n' "$KITMAN_VE
     printf 'export const releasedEnvironmentImage: string | undefined = "%s"\n' "$KITMAN_ENVIRONMENT_IMAGE" \
       > /app/packages/agent-runtime/src/environment/released-environment-image.ts; \
   fi \
-  && cd /tmp && for platform in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do \
+  && ln -s /app/node_modules /tmp/node_modules \
+  && mkdir -p /out/runner \
+  && cd /tmp \
+  && pids="" \
+  && for platform in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do \
     bun /app/scripts/compile-kitman.ts /app/apps/cli/src/index.ts "bun-$(echo "$platform" | sed 's/amd64/x64/')" \
-      "/out/runner/kitman-${platform}" --helper-scripts || exit 1; \
+      "/out/runner/kitman-${platform}" --helper-scripts & \
+    pids="$pids $!"; \
   done \
+  && status=0 \
+  && for pid in $pids; do wait "$pid" || status=1; done \
+  && [ "$status" -eq 0 ] \
   && cd /out/runner && sha256sum kitman-* > SHA256SUMS && echo "$KITMAN_VERSION" > VERSION
+
+FROM build-deps AS build
+ARG TARGETARCH
+RUN case "${TARGETARCH}" in amd64) target=bun-linux-x64 ;; arm64) target=bun-linux-arm64 ;; *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; esac \
+  && ln -s /app/node_modules /tmp/node_modules && cd /tmp \
+  && bun /app/scripts/compile-kitman.ts /app/apps/api/src/index.ts "$target" /out/kitman-api
 
 FROM ${RUNTIME_IMAGE} AS runtime
 ARG KITMAN_VERSION=0.0.0-dev
 ARG KITMAN_COMMIT
 WORKDIR /app
 COPY --from=build --chown=1000:1000 /out/kitman-api /app/kitman-api
-COPY --from=build --chown=1000:1000 /out/runner /app/runner
+COPY --from=runner-build --chown=1000:1000 /out/runner /app/runner
 ENV NODE_ENV=production KITMAN_RUNNER_BINARIES_DIR=/app/runner KITMAN_VERSION=${KITMAN_VERSION} KITMAN_COMMIT=${KITMAN_COMMIT}
 # Code Mode extracts its sandbox here; user 1000 has no home to cache it in.
 ENV XDG_CACHE_HOME=/tmp/cache

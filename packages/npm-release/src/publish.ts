@@ -91,7 +91,7 @@ export const publishTarballs = <R>(input: {
             )
           )
       }),
-    { discard: true }
+    { concurrency: 4, discard: true }
   )
 
 const isPrerelease = (version: string) => /^\d+\.\d+\.\d+-/.test(version)

@@ -126,6 +126,9 @@ const pipelineStart = '5 minutes'
 
 const pipelinePoll = '10 minutes'
 
+/** Shorter grace once required forge checks already report success, before confirming no second workflow starts. */
+const pipelineSettle = '60 seconds'
+
 /** The reads of a train's pipeline, about six hours of them, before it lands without the train. */
 const pipelineLooks = 36
 
@@ -163,10 +166,16 @@ export const trainWatched = step('trainWatched', {
         const nothingRuns = read.status === 'none' || (read.status === 'success' && passed.length === 0)
         const since = look === 1 && rerun !== true ? everSince : read.readAt
 
+        const timeout = nothingRuns
+          ? pipelineStart
+          : read.status === 'success' && passed.length > 0
+            ? pipelineSettle
+            : pipelinePoll
+
         const woke = yield* waitFor(`ended:${look}`, {
           event: 'branch.pipeline',
           filter: { branch, head: revision },
-          timeout: nothingRuns ? pipelineStart : pipelinePoll,
+          timeout,
           ...(since === undefined ? undefined : { since })
         }).pipe(Effect.catchTag('WaitTimedOut', () => Effect.undefined))
 
