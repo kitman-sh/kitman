@@ -5,12 +5,14 @@ import type { JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import {
   buildRoutingPreview,
+  choiceLack,
   createId,
   CuratedModelCatalogue,
   DefaultKitmanHosting,
   ImageUrl,
   type AgentFeedbackBugs,
   type KitmanHosting,
+  providerAcceptance,
   type RunnerHarnessHold,
   type RunnerHarnessHoldEntry,
   resolveAgentFeedback,
@@ -356,7 +358,7 @@ const effectiveFleetHolds = (runners: readonly WorkspaceModelRoutingFleetRunner[
       if (seen.has(key)) continue
       seen.add(key)
 
-      const capable = runners.filter(candidate => candidate.harnesses.includes(hold.harness))
+      const capable = runners.filter(candidate => choiceLack(candidate, hold) === undefined)
 
       if (
         capable.length > 0 &&
@@ -392,13 +394,14 @@ export function modelRoutingForActor(
 
     const preview = buildRoutingPreview({
       policy,
-      fleetHarnesses,
+      fleetRunners,
       fleetHolds,
       ...(query?.domain === undefined ? undefined : { domain: query.domain })
     })
 
     return {
       policy,
+      providerAcceptance: providerAcceptance(policy),
       catalogue: [...CuratedModelCatalogue],
       fleet: {
         onlineRunnerCount: fleetRunners.length,
@@ -685,6 +688,9 @@ export const WorkspaceServiceLive = Layer.effect(
                   id: runner.id,
                   name: runner.name,
                   harnesses: [...runner.capabilities.harnesses],
+                  ...(runner.capabilities.harnessProviders === undefined
+                    ? undefined
+                    : { harnessProviders: runner.capabilities.harnessProviders }),
                   disabledHarnesses: [...(runner.disabledHarnesses ?? [])],
                   disabledModels: [...(runner.disabledModels ?? [])],
                   holds: holdsByRunner.get(runner.id) ?? []

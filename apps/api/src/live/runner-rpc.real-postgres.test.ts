@@ -12,7 +12,10 @@ import {
   KitStoreLive,
   ApplicationError,
   DeployFileReader,
+  NetworkHostStore,
+  type NetworkHostChange,
   NetworkHostStoreLive,
+  NeverBlockedHosts,
   PolicyStoreLive,
   ProgramRunStore,
   ProgramRunStoreLive,
@@ -20,6 +23,7 @@ import {
   RunServiceLive,
   SecretKeyringLive,
   SecretStore,
+  environmentsOf,
   sizesOf,
   type StepQuestion,
   TranscriptStoreLive,
@@ -33,8 +37,10 @@ import {
   mintProgramCredential,
   mintStepCredential,
   type DeployFile,
+  type HarnessProviders,
   type ReportedSize,
-  type RunnerCapabilities
+  type RunnerCapabilities,
+  type RunnerHeartbeatInput
 } from '@kitman/core'
 import { Compression } from '@kitman/core/compression'
 import { digestSha256 } from '@kitman/core/crypto'
@@ -89,6 +95,7 @@ import { GateStartNotAllowed } from '@kitman/tasks/domain'
 import {
   Canceled,
   LeaseRevoked,
+  NetworkHostsChanged,
   RunnerHeaders,
   RunnerRpcError,
   RunnerRpcProtocolVersion,
@@ -577,6 +584,10 @@ contract('Runner RPC group against Postgres', () => {
     Layer.provide(Layer.mergeAll(db, forgeConnections, encryption, config))
   )
 
+  const networkHostStore = NetworkHostStoreLive.pipe(
+    Layer.provide(Layer.merge(kitmanDb, Layer.succeed(NeverBlockedHosts, { kitman: [], modelsOf: () => [] })))
+  )
+
   const gitlab = fakeGitlab()
 
   const runnerService = RunnerServiceLive.pipe(
@@ -592,7 +603,7 @@ contract('Runner RPC group against Postgres', () => {
         storage,
         runFiles,
         secrets,
-        NetworkHostStoreLive.pipe(Layer.provide(kitmanDb)),
+        networkHostStore,
         PolicyStoreLive.pipe(Layer.provide(kitmanDb)),
         TranscriptStoreLive.pipe(Layer.provide(Layer.merge(kitmanDb, secrets))),
         forgeTokens,
@@ -771,7 +782,10 @@ contract('Runner RPC group against Postgres', () => {
         expect(received[0]).toEqual(WorkAvailable.make({}))
         expect(received.at(-1)).toEqual(Canceled.make({ workUnitId: work.id }))
 
-        expect(yield* authorized(rpc.Heartbeat({ workUnitId: work.id, lease }))).toEqual({ settled: false })
+        expect(yield* authorized(rpc.Heartbeat({ workUnitId: work.id, lease }))).toEqual({
+          settled: false,
+          networkRevision: expect.any(String)
+        })
 
         const stale = yield* Effect.flip(
           authorized(rpc.Heartbeat({ workUnitId: work.id, lease: { ...lease, fencingToken: 'stale-fence' } }))
@@ -1370,6 +1384,55 @@ contract('Runner RPC group against Postgres', () => {
       const stored = yield* inRuntime(Effect.flatMap(Db, db => sizesOf(db, { runnerId, workspaceIds: [workspaceId] })))
 
       expect(stored.items).toMatchObject([{ repository: { repoBindingId }, work: { kind: 'agent' }, sizes: 2 }])
+    }).pipe(Effect.scoped)
+  )
+
+  it.live('takes how the Environments of a Runner ended', () =>
+    Effect.gen(function* () {
+      const workUnitId = `${id}-environments`
+
+      yield* inRuntime(
+        Effect.gen(function* () {
+          const db = yield* Db
+
+          const run = yield* (yield* ProgramRunStore).admit({
+            workspaceId,
+            teamId,
+            loop: 'rpc-contract',
+            input: {},
+            actor: { actorType: 'human', actorId: 'user-1' },
+            requestedByUserId: 'user-1'
+          })
+
+          yield* db.insert(workUnits).values({
+            id: workUnitId,
+            workspaceId,
+            teamId,
+            runId: run.id,
+            kind: 'verification'
+          })
+        })
+      )
+
+      const rpc = yield* rpcClient
+      const end = { workUnitId, backend: 'vm' as const }
+
+      yield* RpcClient.withHeaders(
+        rpc.ReportEnvironments({
+          ends: [
+            { ...end, environment: 'one', end: 'ended' },
+            { ...end, environment: 'two', end: 'lost', loss: 'machine_restarted' }
+          ]
+        }),
+        headers
+      )
+
+      expect(yield* inRuntime(Effect.flatMap(Db, db => environmentsOf(db, { runnerId })))).toMatchObject({
+        runs: 1,
+        environments: 2,
+        lost: 1,
+        losses: { machine_restarted: 1, unknown: 0 }
+      })
     }).pipe(Effect.scoped)
   )
 
@@ -2393,6 +2456,47 @@ contract('Runner RPC group against Postgres', () => {
     20_000
   )
 
+  it.live(
+    'shows the Runs whose Environments an update of the Engine waits for, until a heartbeat leaves the update out',
+    () =>
+      Effect.gen(function* () {
+        const { runner, runId } = yield* verifying('services-update')
+
+        const servicesUpdate = {
+          engine: '1.46.0',
+          since: '2026-11-28T15:13:00.000Z',
+          claimsUntil: '2026-11-29T15:13:00.000Z'
+        }
+
+        const heartbeat = (input: RunnerHeartbeatInput) =>
+          inRuntime(
+            Effect.flatMap(RunnerService, service =>
+              service.heartbeat(
+                {
+                  actorType: 'agent',
+                  actorId: runner.agentId,
+                  agentId: runner.agentId,
+                  runnerId: runner.runnerId,
+                  workspaceId: runner.workspaceId,
+                  activeWorkspaceId: runner.workspaceId
+                },
+                runner.runnerId,
+                input
+              )
+            )
+          )
+
+        const waiting = yield* heartbeat({ servicesUpdate: { ...servicesUpdate, runIds: [runId, createId()] } })
+
+        expect(waiting.servicesUpdate).toEqual({
+          ...servicesUpdate,
+          waitingFor: [expect.objectContaining({ runId })]
+        })
+        expect((yield* heartbeat({})).servicesUpdate).toBeUndefined()
+      }),
+    20_000
+  )
+
   const revocations = [
     {
       name: 'revoking its agent',
@@ -2596,6 +2700,7 @@ contract('Runner RPC group against Postgres', () => {
       )
 
       return {
+        runner,
         runId,
         verificationId,
         admitNewer,
@@ -3348,6 +3453,38 @@ contract('Runner RPC group against Postgres', () => {
           }
 
           yield* reporting(current)
+
+          // Its replica drains under memory pressure, which holds every claim but this one.
+          const problem = { message: 'x', fix: 'x', startedAt: '2026-12-26T22:40:00.000Z' }
+          const memory = { ...problem, code: 'memory_pressure' } as const
+
+          const draining = (problemsJson: (typeof runners.$inferInsert)['problemsJson']) =>
+            change(db =>
+              Effect.andThen(
+                db.update(runners).set({ problemsJson }).where(eq(runners.id, runnerId)),
+                db
+                  .update(runnerReplicas)
+                  .set({ healthStatus: 'degraded', drainState: 'draining' })
+                  .where(eq(runnerReplicas.id, replicaId))
+              )
+            )
+
+          yield* draining([memory, { ...problem, code: 'disk_low' }])
+          expect((yield* refusalOf(claim('disk-low'))).message).toContain('replica_not_accepting')
+
+          yield* draining([memory])
+
+          for (const pool of ['io', 'compute'] as const) {
+            const inSlot = mine.rpc.Claim({
+              runnerReplicaId: replicaId,
+              capacitySlot: `${pool}-1`,
+              pool,
+              idempotencyKey: `${runnerId}-${pool}`
+            })
+
+            expect((yield* refusalOf(mine.as(inSlot))).message).toContain('replica_not_accepting')
+          }
+
           expect((yield* claim('newer')).workUnit).toMatchObject({
             deploy: {
               tag: released.tag,
@@ -5271,6 +5408,47 @@ contract('Runner RPC group against Postgres', () => {
     })
   )
 
+  it.live('hands a claim without checks no verify Step but one it carries on', () =>
+    Effect.gen(function* () {
+      const mine = yield* claimedRun(`${id}-without-checks`, true)
+
+      yield* inRuntime(
+        Effect.gen(function* () {
+          const store = yield* ProgramRunStore
+          yield* store.startVerification(mine.lease, {
+            step: 'verify',
+            deferredName: 'verify/verify',
+            revision: 'head-1'
+          })
+          yield* store.suspend(mine.lease)
+        })
+      )
+
+      const [verification] = yield* inRuntime(
+        Effect.flatMap(Db, db =>
+          db.select({ id: runVerifications.id }).from(runVerifications).where(eq(runVerifications.runId, mine.run.id))
+        )
+      )
+
+      const claim = (options: { readonly withoutChecks?: true; readonly carriesOn?: readonly string[] }) =>
+        Effect.map(
+          mine.as(
+            mine.rpc.Claim({
+              runnerReplicaId: mine.runner.replicaId,
+              capacitySlot: 'slot-2',
+              pool: 'compute',
+              idempotencyKey: createId(),
+              ...options
+            })
+          ),
+          ({ workUnit }) => workUnit?.kind
+        )
+
+      expect(yield* claim({ withoutChecks: true })).toBeUndefined()
+      expect(yield* claim({ withoutChecks: true, carriesOn: [verification?.id ?? ''] })).toBe('verification')
+    })
+  )
+
   it.live('hands a full Runner a resolveRevisions Step beside its slots, and its slots only checks', () =>
     Effect.gen(function* () {
       const mine = yield* claimedRun(`${id}-resolve-beside`, true)
@@ -5325,6 +5503,65 @@ contract('Runner RPC group against Postgres', () => {
       expect(yield* claim('resolve-1', { resolveOnly: true })).toBe('pin')
       expect(yield* claim('resolve-1', { resolveOnly: true })).toBeUndefined()
     })
+  )
+
+  it.live(
+    'hands a full Runner a deploy to a target that names none beside its slots, once it says it takes it so',
+    () =>
+      Effect.gen(function* () {
+        const mine = yield* claimedRun(`${id}-deploy-beside`, true)
+
+        const reports = (more: Partial<RunnerCapabilities>) =>
+          inRuntime(
+            Effect.flatMap(Db, db =>
+              db
+                .update(runners)
+                .set({ capabilitiesJson: { ...capabilities, deploy: true, command: true, profile: true, ...more } })
+                .where(eq(runners.id, mine.runner.runnerId))
+            )
+          )
+
+        yield* inRuntime(
+          Effect.gen(function* () {
+            const store = yield* ProgramRunStore
+
+            for (const step of ['first', 'second', 'deploy', 'later'])
+              yield* store.startVerification(mine.lease, { step, deferredName: `verify/${step}`, revision: 'head-1' })
+            yield* (yield* Db)
+              .update(runVerifications)
+              .set({ deployJson: { tag: 'v1.0.0' } })
+              .where(and(eq(runVerifications.runId, mine.run.id), inArray(runVerifications.step, ['deploy', 'later'])))
+            yield* store.suspend(mine.lease)
+          })
+        )
+
+        const claim = (capacitySlot: string, options: { readonly unnamedDeployOnly?: true } = {}) =>
+          Effect.map(
+            mine.as(
+              mine.rpc.Claim({
+                runnerReplicaId: mine.runner.replicaId,
+                capacitySlot,
+                pool: options.unnamedDeployOnly === true ? 'io' : 'compute',
+                idempotencyKey: createId(),
+                ...options
+              })
+            ),
+            ({ workUnit }) => (workUnit?.kind === 'verification' ? workUnit.stepKey : workUnit?.kind)
+          )
+
+        yield* reports({})
+        expect(yield* claim('unnamed-deploy-1', { unnamedDeployOnly: true })).toBeUndefined()
+
+        yield* reports({ unnamedDeployBesideSlots: true })
+        expect([yield* claim('slot-1'), yield* claim('slot-2'), yield* claim('slot-3')]).toEqual([
+          'first',
+          'second',
+          undefined
+        ])
+        expect(yield* claim('unnamed-deploy-1', { unnamedDeployOnly: true })).toBe('deploy')
+        expect(yield* claim('unnamed-deploy-2', { unnamedDeployOnly: true })).toBe('later')
+        expect(yield* claim('unnamed-deploy-3', { unnamedDeployOnly: true })).toBeUndefined()
+      })
   )
 
   it.live('still hands a Runner from before resolveOnly a resolveRevisions Step in a slot', () =>
@@ -5498,6 +5735,81 @@ contract('Runner RPC group against Postgres', () => {
   )
 
   it.live(
+    'claims an OpenCode Step for a Runner only once it reports being signed in to the model’s provider',
+    () =>
+      Effect.gen(function* () {
+        const mine = yield* claimedRun(`${id}-provider`)
+
+        const reports = (harnessProviders?: HarnessProviders) =>
+          inRuntime(
+            Effect.flatMap(Db, db =>
+              db
+                .update(runners)
+                .set({
+                  capabilitiesJson: {
+                    ...capabilities,
+                    harnesses: ['opencode'],
+                    ...(harnessProviders === undefined ? undefined : { harnessProviders })
+                  }
+                })
+                .where(eq(runners.id, mine.runner.runnerId))
+            )
+          )
+
+        const { stepAttemptId } = yield* inRuntime(
+          Effect.gen(function* () {
+            const store = yield* ProgramRunStore
+
+            const started = yield* store.startAgentStep(mine.lease, {
+              step: 'build',
+              deferredName: 'agent_work/build',
+              role: 'implementer',
+              agentId: 'agent-implementer',
+              prompt: 'Build it',
+              outputSchema: { type: 'object' }
+            })
+
+            const choice = { harness: 'opencode', model: 'google-ai-plan/gemini-4-neon' }
+
+            yield* (yield* Db)
+              .update(stepAttempts)
+              .set({
+                launchJson: sql`${stepAttempts.launchJson} || ${encodeJsonStringSync({ ...choice, choices: [choice] })}::jsonb`
+              })
+              .where(eq(stepAttempts.id, started.stepAttemptId))
+            yield* store.suspend(mine.lease)
+
+            return started
+          })
+        )
+
+        const claim = (key: string) =>
+          Effect.map(
+            mine.as(
+              mine.rpc.Claim({
+                runnerReplicaId: mine.runner.replicaId,
+                capacitySlot: 'slot-2',
+                pool: 'io',
+                idempotencyKey: `${id}-provider-${key}`,
+                leaseDurationSeconds: 60
+              })
+            ),
+            ({ workUnit }) => workUnit?.id
+          )
+
+        yield* reports()
+        expect(yield* claim('silent')).not.toBe(stepAttemptId)
+
+        yield* reports({ opencode: ['opencode-go'] })
+        expect(yield* claim('elsewhere')).not.toBe(stepAttemptId)
+
+        yield* reports({ opencode: ['opencode-go', 'google-ai-plan'] })
+        expect(yield* claim('signed-in')).toBe(stepAttemptId)
+      }).pipe(Effect.scoped),
+    30_000
+  )
+
+  it.live(
     "hands a claimed agent Step and check its own levels' network hosts, no other Team's or Run's, and each blocked host with its level",
     () =>
       Effect.gen(function* () {
@@ -5637,6 +5949,134 @@ contract('Runner RPC group against Postgres', () => {
             { host: 'team-only.example', level: 'team' }
           ]
         })
+      }).pipe(Effect.scoped),
+    30_000
+  )
+
+  it.live(
+    'names the held work a changed host applies to, and gives its Runner the new list and its heartbeats the revision',
+    () =>
+      Effect.gen(function* () {
+        const { runner, run, lease, rpc, as } = yield* claimedRun(`${id}-hosts-change`, true)
+        const team = `${runner.workspaceId}-team`
+        const otherTeam = `${runner.workspaceId}-other-team`
+        const parent = `${run.id}-parent`
+
+        const verificationId = yield* inRuntime(
+          Effect.gen(function* () {
+            const db = yield* Db
+            const store = yield* ProgramRunStore
+            const now = toDate(wallClockMillis())
+            const [own] = yield* db.select().from(runs).where(eq(runs.id, run.id))
+
+            if (own === undefined) return yield* new TestFailure({ message: 'expected the Run' })
+
+            yield* db.insert(teams).values({
+              id: otherTeam,
+              organizationId: runner.workspaceId,
+              name: otherTeam,
+              createdAt: now,
+              updatedAt: now
+            })
+            yield* db.insert(runs).values({ ...own, id: parent })
+            yield* db.update(runs).set({ parentRunId: parent }).where(eq(runs.id, run.id))
+
+            const started = yield* store.startVerification(lease, {
+              step: 'verify',
+              deferredName: 'verify/verify',
+              revision: 'head-1',
+              resourceClass: 'exclusive'
+            })
+
+            yield* store.suspend(lease)
+
+            return started.verificationId
+          })
+        )
+
+        const { workUnit } = yield* as(
+          rpc.Claim({
+            runnerReplicaId: runner.replicaId,
+            capacitySlot: 'slot-2',
+            pool: 'compute',
+            idempotencyKey: `${id}-hosts-change-claim`,
+            leaseDurationSeconds: 60
+          })
+        )
+
+        expect(workUnit?.id).toBe(verificationId)
+
+        if (workUnit === undefined) return yield* new TestFailure({ message: 'expected the check' })
+        const { leaseExpiresAt: _expires, lastHeartbeatAt: _heartbeat, ...held } = workUnit.lease
+
+        const beat = Effect.map(
+          as(rpc.Heartbeat({ workUnitId: workUnit.id, lease: held })),
+          ({ networkRevision }) => networkRevision
+        )
+
+        const read = as(rpc.NetworkHosts({ lease: { ...held, workUnitId: workUnit.id } }))
+
+        const change = (
+          kind: 'add' | 'remove',
+          input: Omit<NetworkHostChange, 'workspaceId' | 'actor'> &
+            ({ teamId: string } | { runId: string } | { level: 'workspace' })
+        ) =>
+          NetworkHostStore.use((store): Effect.Effect<unknown, Error> =>
+            store[kind]({
+              ...input,
+              workspaceId: runner.workspaceId,
+              actor: { actorType: 'human', actorId: runner.ownerId, userId: runner.ownerId, workspaceRole: 'owner' }
+            })
+          ).pipe(Effect.provide(networkHostStore))
+
+        const before = yield* read
+        expect(before).toEqual({ revision: expect.any(String), allowed: [], blocked: [] })
+        expect(yield* beat).toBe(before.revision)
+
+        const heard = yield* as(
+          Stream.runCollect(
+            Stream.takeUntil(
+              rpc.Signals({ runnerReplicaId: runner.replicaId, networkHosts: true }),
+              Predicate.isTagged('RunSettled')
+            )
+          )
+        ).pipe(Effect.timeout('15 seconds'), Effect.forkChild)
+
+        yield* Effect.sleep('300 millis')
+        yield* change('add', { teamId: otherTeam, host: 'elsewhere.example' })
+        expect(yield* beat).toBe(before.revision)
+
+        yield* change('add', { runId: parent, host: 'from-parent.example' })
+        yield* change('add', { teamId: team, host: 'blocked.example', effect: 'block' })
+        yield* change('add', { level: 'workspace', host: 'shared.example' })
+        // Added before, so nothing changed.
+        yield* change('add', { level: 'workspace', host: 'shared.example' })
+
+        const after = yield* read
+        expect(after).toMatchObject({
+          allowed: ['from-parent.example', 'shared.example'],
+          blocked: [{ host: 'blocked.example', level: 'team' }]
+        })
+        expect(after.revision).not.toBe(before.revision)
+        expect(yield* beat).toBe(after.revision)
+
+        yield* change('remove', { level: 'workspace', host: 'shared.example' })
+        expect((yield* read).allowed).toEqual(['from-parent.example'])
+
+        yield* inRuntime(
+          Effect.flatMap(Db, db =>
+            db.execute(
+              sql`SELECT pg_notify('kitman_work_signal_fanout', ${JSON.stringify({ workspaceId: runner.workspaceId, runId: 'last', runSettled: true })})`
+            )
+          )
+        )
+
+        expect((yield* Fiber.join(heard)).filter(Predicate.isTagged('NetworkHostsChanged'))).toEqual(
+          Array.from({ length: 4 }, () => NetworkHostsChanged.make({ workUnitId: workUnit.id }))
+        )
+
+        yield* as(rpc.Release({ workUnitId: workUnit.id, lease: held }))
+        expect(yield* Effect.flip(read)).toMatchObject({ code: 'stale_lease' })
       }).pipe(Effect.scoped),
     30_000
   )

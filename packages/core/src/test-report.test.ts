@@ -9,10 +9,13 @@ import {
   missingDirectoryOutput,
   ranNoTests,
   reportedTestId,
+  reportedTests,
   storableTestId,
   storableTests,
   testDigest,
-  testsNotRun
+  testFilesAmong,
+  testsNotRun,
+  testsNotRunSince
 } from './test-report'
 
 /** As `bun test --reporter=junit` writes it: nested suites, a file attribute and entity-encoded names. */
@@ -524,6 +527,27 @@ describe('testsNotRun', () => {
     }
   })
 
+  test('takes what its Runner asked of that baseline alone, less what has run since', () => {
+    const asked = {
+      ...head,
+      skipsSince: {
+        baselineTree: 'base',
+        skippedSinceBaseline: ['s.test.ts > decodes the path', 's.test.ts > ran on the rerun'],
+        newNotRun: ['d.test.ts > starts a container']
+      }
+    }
+
+    expect(testsNotRunSince(asked, 'base')).toEqual({
+      skippedSinceBaseline: ['s.test.ts > decodes the path'],
+      newNotRun: ['d.test.ts > starts a container']
+    })
+    expect(testsNotRunSince(asked, 'base', new Set([testDigest('d.test.ts > starts a container')]))).toMatchObject({
+      newNotRun: []
+    })
+    expect(testsNotRunSince(asked, 'another')).toBeUndefined()
+    expect(testsNotRunSince(head, 'base')).toBeUndefined()
+  })
+
   test('stores a test id unambiguously, and reads it back as reported', () => {
     const ids = [
       's > a\u0000b',
@@ -545,6 +569,45 @@ describe('testsNotRun', () => {
     expect(stored.every(id => !/\0|\p{Cs}/u.test(id))).toBe(true)
     expect(storableTestId('s > ab')).toBe('s > ab')
     expect(storableTestId('s > \u{1f600}')).toBe('s > \u{1f600}')
+  })
+
+  test('storableTests escapes the skipped tests of skippedRerun and skipsSince as well as skippedTests', () => {
+    const tests = {
+      ...checkTests([`<testcase classname="s.test.ts" name="a&#0;b"><skipped/></testcase>`]),
+      skippedRerun: { skippedTests: ['s.test.ts > a\u0000b'], failedTests: ['s.test.ts > c'] },
+      skipsSince: { baselineTree: 'base', skippedSinceBaseline: ['s.test.ts > a\u0000b'], newNotRun: ['\ud800'] }
+    }
+
+    expect(reportedTests(storableTests(tests))).toEqual(tests)
+    expect(storableTests(tests)).toMatchObject({
+      skippedTests: [storableTestId('s.test.ts > a\u0000b')],
+      skippedRerun: { skippedTests: [storableTestId('s.test.ts > a\u0000b')], failedTests: ['s.test.ts > c'] },
+      skipsSince: {
+        skippedSinceBaseline: [storableTestId('s.test.ts > a\u0000b')],
+        newNotRun: [storableTestId('\ud800')]
+      }
+    })
+  })
+})
+
+describe('testFilesAmong', () => {
+  const filesOf = testFilesAmong([
+    'a.test.ts',
+    'packages/x/src/a.test.ts',
+    'packages/y/src/a.test.ts',
+    'src/b > c.test.ts'
+  ])
+
+  test('finds the file a report names from the root or from a workspace, in each workspace that has it', () => {
+    expect(filesOf('packages/x/src/a.test.ts > suite > name')).toEqual(['packages/x/src/a.test.ts'])
+    expect(filesOf('src/a.test.ts > name')).toEqual(['packages/x/src/a.test.ts', 'packages/y/src/a.test.ts'])
+    expect(filesOf('./src/b > c.test.ts > name')).toEqual(['src/b > c.test.ts'])
+  })
+
+  test('finds none for a test whose report names no file, or one that is not there', () => {
+    expect(filesOf('github.com/acme/store > TestSaves')).toEqual([])
+    expect(filesOf('src/gone.test.ts > name')).toEqual([])
+    expect(filesOf('test.ts > name')).toEqual([])
   })
 })
 

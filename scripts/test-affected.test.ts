@@ -46,6 +46,13 @@ describe('affectedCommands', () => {
     expect(commands).not.toContain('bun packages/agent-runtime/scripts/generate-kitman-skill.ts --check')
   })
 
+  test('runs no suite whole for a change to the ADRs, which no test reads', () => {
+    const commands = affectedCommands('abc', ['docs/adr/0001-a.md', 'docs/adr/0002-b.md'])
+
+    if (commands === 'all') throw new Error('An ADR runs every test')
+    expect(commands.filter(command => !command.endsWith(' --changed=abc'))).toEqual([])
+  })
+
   test('runs every test for a change to the workspaces or the test setup, and none for no change', () => {
     expect(affectedCommands('abc', ['packages/core/package.json'])).toBe('all')
     expect(affectedCommands('abc', ['docs/a.md', 'bun.lock'])).toBe('all')
@@ -79,8 +86,10 @@ const fixture = Effect.gen(function* () {
   yield* fs.symlink(path.join(root, 'node_modules'), path.join(repo, 'node_modules'))
 
   yield* write({
-    '.gitignore': 'node_modules\n',
-    'vitest.config.js': "export default { test: { projects: ['core', 'web'] } }\n",
+    '.gitignore': 'node_modules\n.vitest-cache\n',
+    // Its own module cache: the one in the shared node_modules is cleared by any other Vitest that starts meanwhile.
+    'vitest.config.js':
+      "export default { test: { projects: ['core', 'web'], fsModuleCachePath: `${import.meta.dirname}/.vitest-cache` } }\n",
     'core/package.json': '{ "name": "core", "type": "module" }',
     'web/package.json': '{ "name": "web", "type": "module" }',
     'core/a.ts': 'export const value = 1\n',

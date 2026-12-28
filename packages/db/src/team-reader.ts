@@ -79,13 +79,18 @@ const notPrivateIn = (table: PgTable) => (id: AnyPgColumn | SQL) =>
 export const runReadByEveryReaderOf = (
   alias: string,
   viewer: { readonly runId: AnyPgColumn | SQL; readonly teamId: AnyPgColumn | SQL }
-) => {
-  const teamId = sql.raw(`${alias}.team_id`)
-  const taskId = sql.raw(`${alias}.task_id`)
+) =>
+  sql`(${sql.raw(`${alias}.id`)} = ${viewer.runId} OR ((${sql.raw(`${alias}.team_id`)} = ${viewer.teamId} OR ${runTeamNotPrivate(alias)}) AND ${runContextNotPrivate(alias)}))`
+
+/** Holds when the `runs` row `alias` names is in no private Team. */
+export const runTeamNotPrivate = (alias: string) => notPrivateIn(teams)(sql.raw(`${alias}.team_id`))
+
+/** Holds when the `runs` row `alias` names has a Task, or a Mission and Vision that are not private. */
+export const runContextNotPrivate = (alias: string) => {
   const missionId = sql`(${sql.raw(`${alias}.context_json`)} -> 'mission' ->> 'id')`
   const visionId = sql`(${sql.raw(`${alias}.context_json`)} -> 'vision' ->> 'id')`
 
-  return sql`(${sql.raw(`${alias}.id`)} = ${viewer.runId} OR ((${teamId} = ${viewer.teamId} OR ${notPrivateIn(teams)(teamId)}) AND (${taskId} IS NOT NULL OR (${notPrivateIn(missions)(missionId)} AND ${notPrivateIn(visions)(visionId)}))))`
+  return sql`(${sql.raw(`${alias}.task_id`)} IS NOT NULL OR (${notPrivateIn(missions)(missionId)} AND ${notPrivateIn(visions)(visionId)}))`
 }
 
 /**
@@ -122,3 +127,22 @@ export const runReadByEveryReaderOfVision = (runId: string, visionId: string) =>
 /** Holds when everyone who may read the Run, or a Run above it, may read Runs of `teamId`. */
 export const teamReadByEveryReaderOfRun = (teamId: AnyPgColumn | SQL, runId: string) =>
   sql`(${teamId} IS NULL OR NOT EXISTS (SELECT 1 FROM ${teams} AS source_team WHERE source_team.id = ${teamId} AND source_team.visibility = 'private') OR ${everyReaderOfRunAndAncestors(runId, userId => sql`EXISTS (SELECT 1 FROM ${teamMembers} AS source_reader WHERE source_reader.team_id = ${teamId} AND source_reader.user_id = ${userId})`)})`
+
+/** Holds when `id` is the `scope` of the Run and of each Run above it, none of which has a Task. */
+const scopeOfRunAndAncestors = (scope: 'mission' | 'vision', id: SQL, runId: string) => {
+  const scopeOf = (contextJson: AnyPgColumn | SQL) => sql`(${contextJson} -> ${sql.raw(`'${scope}'`)} ->> 'id')`
+
+  return sql`NOT EXISTS (WITH RECURSIVE lineage(task_id, scope_id, parent_run_id) AS (SELECT ${runs.taskId}, ${scopeOf(runs.contextJson)}, ${runs.parentRunId} FROM ${runs} WHERE ${runs.id} = ${runId} UNION SELECT parent.task_id, ${scopeOf(sql`parent.context_json`)}, parent.parent_run_id FROM ${runs} AS parent JOIN lineage ON parent.id = lineage.parent_run_id) SELECT 1 FROM lineage WHERE lineage.task_id IS NOT NULL OR lineage.scope_id IS DISTINCT FROM ${id})`
+}
+
+/**
+ * Holds for a `runs` row that everyone who may read the Run `runId`, or a Run above it, may read: its Team's, and for
+ * a row with no Task, its Run Context's Mission's and Vision's. Only for a row the Run's Delivery Owner may read, as
+ * they read their own Runs whatever Mission and Vision those are for.
+ */
+export const runsReadByEveryReaderOfRun = (runId: string) => {
+  const mission = sql`(${runs.contextJson} -> 'mission' ->> 'id')`
+  const vision = sql`(${runs.contextJson} -> 'vision' ->> 'id')`
+
+  return sql`(${teamReadByEveryReaderOfRun(runs.teamId, runId)} AND (${runs.taskId} IS NOT NULL OR ((${mission} IS NULL OR ${missionReadByEveryReaderOfRun(mission, runId)} OR ${scopeOfRunAndAncestors('mission', mission, runId)}) AND (${vision} IS NULL OR ${visionReadByEveryReaderOfRun(vision, runId)} OR ${scopeOfRunAndAncestors('vision', vision, runId)}))))`
+}

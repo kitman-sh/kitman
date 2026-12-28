@@ -56,6 +56,7 @@ import type {
   EffectObservationKind,
   EffectOwnerKind,
   EffectReservationPhase,
+  EnvironmentLoss,
   ExternalEffect,
   ExternalEffectLookupIdentity,
   ExternalEffectOutcome,
@@ -92,6 +93,7 @@ import type {
   RunState,
   RunStatus,
   RunnerAppliedSettings,
+  RunnerServicesUpdateReport,
   RunnerUpdateDrainReport,
   RunnerCapabilities,
   RunnerSettingsUpdate,
@@ -108,6 +110,7 @@ import type {
   TaskMemberCapability,
   TaskMemberRole,
   QuestionSplit,
+  ReportedEnvironmentEnd,
   DeployFilesQuestion,
   AgentSandboxNetwork,
   LoopLayer,
@@ -1513,6 +1516,8 @@ export const runners = pgTable(
     appliedSettingsJson: jsonb('applied_settings_json').$type<RunnerAppliedSettings>(),
     /** Its drain for an update, as its last heartbeat reported it; null while it takes work. */
     updateDrainJson: jsonb('update_drain_json').$type<RunnerUpdateDrainReport>(),
+    /** The update of its Engine or Egress that waits for its Environments, as its last heartbeat reported it. */
+    servicesUpdateJson: jsonb('services_update_json').$type<RunnerServicesUpdateReport>(),
     lastHeartbeatAt: timestamp('last_heartbeat_at'),
     createdByUserId: text('created_by_user_id'),
     /** When Kitman provisioned the identity's credential for this Runner, which gives it the Runner's authority. */
@@ -1723,6 +1728,32 @@ export const runnerLosses = pgTable(
   table => [
     index('runner_losses_runner_idx').on(table.runnerId, table.lostAt),
     index('runner_losses_step_idx').on(table.runId, table.deferredName)
+  ]
+)
+
+/** How each Environment of a Runner ended. */
+export const runnerEnvironments = pgTable(
+  'runner_environments',
+  {
+    runnerId: text('runner_id')
+      .notNull()
+      .references(() => runners.id, { onDelete: 'cascade' }),
+    environment: text('environment').notNull(),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    /** No reference: a Work Unit is deleted 14 days after it settles, and the count needs its Environments for longer. */
+    workUnitId: text('work_unit_id').notNull(),
+    /** The SandboxBackend it ran in. */
+    backend: text('backend').$type<ReportedEnvironmentEnd['backend']>().notNull(),
+    /** Why its work lost it; null for one that was not lost. */
+    loss: text('loss').$type<EnvironmentLoss>(),
+    reportedAt: timestamp('reported_at').notNull()
+  },
+  table => [
+    primaryKey({ columns: [table.runnerId, table.environment] }),
+    index('runner_environments_runner_run_idx').on(table.runnerId, table.runId),
+    index('runner_environments_run_idx').on(table.runId)
   ]
 )
 
@@ -2681,7 +2712,7 @@ export const questions = pgTable(
     responderPolicyJson: jsonb('responder_policy_json').$type<Question['responderPolicy']>().notNull(),
     /** `openQuestion`'s: settling it records `question.settled` rather than resuming the Run. */
     settlesAsEvent: boolean('settles_as_event').default(false).notNull(),
-    /** A PM's Question: its kind, recommendation and reason, the PM Run that asked it and the Mission it names. */
+    /** A PM's Question: its kind, recommendation and reason, the PM Run that asked it and the Mission it names. One its agent asked from a Step has only `asked_by_run_id`. */
     pmKind: text('pm_kind').$type<NonNullable<Question['pm']>['kind']>(),
     pmRecommendation: text('pm_recommendation'),
     pmReason: text('pm_reason'),
@@ -2698,7 +2729,7 @@ export const questions = pgTable(
     answeredByRunId: text('answered_by_run_id'),
     /** The PM Run that handed it on to a person. */
     handedOnByRunId: text('handed_on_by_run_id'),
-    /** Its addressee's rating of a PM's Question: whether it was theirs to decide. */
+    /** The rating of a PM's Question by the person it was put to: whether it was theirs to decide. */
     pmRatedMine: boolean('pm_rated_mine'),
     /** Answering it approves, or requests changes on, this ChangeRequest as the person who answers. */
     approvesChangeRequestId: text('approves_change_request_id'),

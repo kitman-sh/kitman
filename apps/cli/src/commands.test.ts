@@ -33,6 +33,7 @@ import type { KvmAccess } from '@kitman/agent-runtime/kvm-host'
 import { HerdrCore, HerdrCoreIncompatible, HerdrCoreMissing } from '@kitman/agent-runtime/herdr-core-connection'
 import { makeFakeHerdrCore } from '@kitman/agent-runtime/herdr-core-connection.test-support'
 import { CliError } from './errors'
+import { RunnerEgressProblem } from './runner-egress'
 import { OpenRunnerEngine } from './runner-engine'
 import { OpenHerdrCore } from './runner-startup'
 import { ServiceManager } from './init'
@@ -2789,6 +2790,7 @@ describe('CLI commands', () => {
       /** Whether access disappears once a VM stopped. */
       readonly losesAccess?: boolean
       readonly engine?: boolean | 'unreadable' | 'broken'
+      readonly egress?: 'down'
       readonly backend?: 'herdr'
       readonly env?: Readonly<Record<string, string>>
     }) =>
@@ -2842,6 +2844,13 @@ describe('CLI commands', () => {
           ),
           Effect.provideService(ServiceManager, fakeServiceManager('linux').manager),
           Effect.provideService(RunnerKvmDevice, Effect.succeed({ open: Effect.sync(() => access) })),
+          Effect.provideService(RunnerEgressProblem, () =>
+            Effect.succeed(
+              options.egress === 'down'
+                ? { code: 'egress_down', message: 'Egress does not run.', fix: 'Restart it.' }
+                : undefined
+            )
+          ),
           Effect.provideService(OpenRunnerEngine, runnerId => {
             asked.push(runnerId)
 
@@ -2920,6 +2929,17 @@ describe('CLI commands', () => {
       )
     )
 
+    it.live('prints egress_down and its fix, rather than blame KVM', () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const printed = yield* doctor({ json: false, engine: 'broken', egress: 'down' })
+
+          expect(printed).toContain('runner-1): egress_down: Egress does not run.\n  fix: Restart it.')
+          expect(printed).not.toContain('no_kvm')
+        })
+      )
+    )
+
     it.live("points at the Runner's Engine when that did not start a VM", () =>
       cliTest(() =>
         Effect.gen(function* () {
@@ -2972,6 +2992,63 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('runner show counts lost Environments since a time, and says when Kitman cannot', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const counted = {
+          since: '2026-12-18T00:00:00.000Z',
+          runs: 250,
+          environments: 310,
+          lost: 3,
+          losses: { engine: 2, vm_exited: 0, out_of_memory: 1, machine_restarted: 0, unknown: 0 }
+        }
+
+        let counts = true
+
+        const fetch = fakeFetch(input => {
+          const { pathname, searchParams } = new URL(input.toString())
+
+          if (pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [runner()] })
+
+          if (pathname === '/v1/runners/runner-1/state') return Response.json(runner())
+
+          return counts &&
+            pathname === '/v1/runners/runner-1/environments' &&
+            searchParams.get('since') === counted.since
+            ? Response.json(counted)
+            : new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        const show = (...flags: readonly string[]) =>
+          run(['runner', 'show', 'runner-1', ...flags, '--json', '--api-url', 'https://api.kitman.test'], fetch)
+
+        yield* show('--since', '2026-12-18')
+        counts = false
+        yield* show()
+
+        const [since, without] = yield* loggedLines
+
+        expect(decodeJsonStringSync(since ?? '')).toMatchObject({
+          items: [
+            {
+              vmSince: counted.since,
+              vmRuns: 250,
+              environments: 310,
+              environmentsLost: 3,
+              environmentsLostTo: 'engine: 2, out_of_memory: 1'
+            }
+          ]
+        })
+        expect(without).not.toContain('environmentsLost')
+        expect(yield* failureMessage(show('--since', '2026-12-18'))).toContain('does not count Environments')
+        expect(yield* failureMessage(show('--since', 'yesterday'))).toContain('ISO timestamp')
+      })
+    )
+  )
+
   it.live('runner show reports when a Runner started draining to update, and the Runs it waits on', () =>
     cliTest(() =>
       Effect.gen(function* () {
@@ -3011,6 +3088,51 @@ describe('CLI commands', () => {
         })
       })
     )
+  )
+
+  it.live(
+    'runner show reports the update of its Engine and Egress a Runner waits to make, and the Runs it waits on',
+    () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const servicesUpdate = {
+            engine: '1.46.0',
+            egress: '0.126.12',
+            since: '2026-12-17T09:20:00.000Z',
+            claimsUntil: '2026-12-18T09:20:00.000Z',
+            waitingFor: [{ runId: 'run-1', loopId: 'build', taskKey: 'KIT-756' }],
+            othersWaitingFor: 1
+          }
+
+          const fetch = fakeFetch(input => {
+            const pathname = new URL(input.toString()).pathname
+
+            if (pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [runner()] })
+
+            return pathname === '/v1/runners/runner-1/state'
+              ? Response.json(runner({ servicesUpdate }))
+              : new Response(null, { status: 404 })
+          })
+
+          yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+          yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+          yield* run(['runner', 'show', 'Kitman Loop runner', '--json', '--api-url', 'https://api.kitman.test'], fetch)
+
+          expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toMatchObject({
+            items: [
+              {
+                id: 'runner-1',
+                updatingEngineTo: '1.46.0',
+                updatingEgressTo: '0.126.12',
+                servicesUpdateSince: '2026-12-17T09:20:00.000Z',
+                claimsChecksUntil: '2026-12-18T09:20:00.000Z',
+                servicesUpdateWaitingOn: 'KIT-756 build, 1 other Run'
+              }
+            ]
+          })
+        })
+      )
   )
 
   it.live('runner show reports what host pressure makes the Runner hold back, and the throttle it applies', () =>

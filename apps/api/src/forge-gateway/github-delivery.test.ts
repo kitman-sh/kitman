@@ -5,7 +5,14 @@ import { isJsonObject, isString, type JsonObject, type JsonValue } from '@kitman
 import { withCommentMarker } from 'forges/helpers'
 import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
-import { behindOn, checksOn, enqueueOn, mergeOn, mergeQueueOn } from '../services/forge-writes.service'
+import {
+  behindOn,
+  checksOn,
+  checksRequiredOn,
+  enqueueOn,
+  mergeOn,
+  mergeQueueOn
+} from '../services/forge-writes.service'
 import { ForgeClient } from './client'
 import { DeliveryForge } from './forge'
 import { forgeProvider } from './provider'
@@ -854,6 +861,38 @@ describe('DeliveryForge on GitHub', () => {
         checkContexts: ['checks']
       })
     })
+  )
+
+  it.effect(
+    'reads whether a branch requires checks from its rulesets and classic protection, unless it hides some',
+    () =>
+      Effect.gen(function* () {
+        const requires = (branch: JsonObject, rules: readonly JsonValue[]) =>
+          checksRequiredOn(
+            github(request =>
+              ends(request, '/rules/branches/main')
+                ? rules
+                : ends(request, '/branches/main')
+                  ? { name: 'main', commit: { sha: A }, ...branch }
+                  : ends(request, '/branches/main/protection')
+                    ? new Response('{"message":"Resource not accessible by integration"}', { status: 403 })
+                    : undefined
+            ).client,
+            'main'
+          )
+
+        const platform = { required_status_checks: [{ context: 'platform' }] }
+
+        const classic = (contexts: readonly string[]) => ({
+          protected: true,
+          protection: { enabled: true, required_status_checks: { enforcement_level: 'everyone', contexts, checks: [] } }
+        })
+
+        expect(yield* requires({}, [{ type: 'required_status_checks', parameters: platform }])).toBe(true)
+        expect(yield* requires(classic(['platform']), [])).toBe(true)
+        expect(yield* requires({}, [{ type: 'deletion' }])).toBe(false)
+        expect(yield* requires(classic([]), [])).toBeUndefined()
+      })
   )
 
   const rulesets = (body: readonly JsonValue[]) => (request: Sent) => (ends(request, '/rulesets') ? body : undefined)

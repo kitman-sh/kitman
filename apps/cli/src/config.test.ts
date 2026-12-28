@@ -2,7 +2,7 @@ import { describe, expect, it, test } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as FileSystem from 'effect/FileSystem'
-import { resolveConfig, writeUserAuth } from './config'
+import { resolveConfig, webUrlFor, writeUserAuth } from './config'
 import { cliTest, join, makeDir, readText, writeText } from './test-support'
 
 const modeOf = (path: string) =>
@@ -33,6 +33,26 @@ describe('CLI config resolution', () => {
 
     expect(resolved.userAgentPreferences).toEqual({ defaultHarness: 'codex' })
   })
+})
+
+describe('the web app that goes with an API', () => {
+  const cases = [
+    ['https://api.kitman.sh', {}, 'https://kitman.sh/app'],
+    ['http://localhost:3002', {}, 'http://localhost:3010'],
+    ['https://api.kitman.example', {}, undefined],
+    ['https://api.kitman.example', { KITMAN_WEB_URL: ' ' }, undefined],
+    ['https://api.kitman.sh', { KITMAN_WEB_URL: 'https://kitman.example/app' }, 'https://kitman.example/app']
+  ] as const
+
+  it.live.each(cases)('of %s with %o is %s', ([apiUrl, env, webUrl]) =>
+    cliTest(
+      () =>
+        Effect.gen(function* () {
+          expect(yield* webUrlFor(apiUrl)).toBe(webUrl)
+        }),
+      env
+    )
+  )
 })
 
 describe('CLI auth storage', () => {

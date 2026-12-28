@@ -13,12 +13,14 @@ function useFilesUrl() {
     `${config.public.kitmanApiBaseUrl}/v1/runs/${encodeURIComponent(runId)}/files${path}`
 }
 
+export const runFilesKey = (runId: string, step?: string) => ['kitman', 'run', runId, 'files', step ?? null]
+
 /** A Run's files, or one Step's: the list, or only its count without access to the Run's repositories. */
 export function useRunFileList(runId: () => string, step: () => string | undefined = () => undefined) {
   const filesUrl = useFilesUrl()
 
   return useQuery<RunFileList>({
-    queryKey: computed(() => ['kitman', 'run', runId(), 'files', step() ?? null]),
+    queryKey: computed(() => runFilesKey(runId(), step())),
     enabled: useHydratedQueryEnabled(() => runId().length > 0),
     queryFn: ({ signal }) => {
       const only = step()
@@ -41,6 +43,8 @@ export function useRunFiles(input: {
 }) {
   const filesUrl = useFilesUrl()
 
+  const refetchInTurn = useRefetchInTurn()
+
   const list = useRunFileList(input.runId, input.step)
 
   const view = computed(() =>
@@ -51,7 +55,7 @@ export function useRunFiles(input: {
     workspaceId: computed(input.workspaceId),
     teamId: computed(input.teamId),
     changed: event => isRunFileChange(event, input.runId()),
-    refresh: () => void list.refetch()
+    refresh: () => void refetchInTurn({ queryKey: runFilesKey(input.runId(), input.step?.()) })
   })
 
   const links = computed(() => {

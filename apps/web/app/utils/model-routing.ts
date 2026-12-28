@@ -1,4 +1,5 @@
 import type {
+  AcceptableProviderId,
   CatalogModel,
   CustomModelEntry,
   ModelProvider,
@@ -131,6 +132,7 @@ export type NormalizedModelRoutingPolicy = {
   readonly customModels: readonly CustomModelEntry[]
   readonly overrides: Readonly<Record<string, readonly ModelRoutingChoice[]>>
   readonly crossVendorReview: boolean
+  readonly acceptedProviders: readonly AcceptableProviderId[]
 }
 
 export const normalizeModelRoutingPolicy = (policy?: WorkspaceModelRoutingPolicy): NormalizedModelRoutingPolicy => ({
@@ -139,7 +141,8 @@ export const normalizeModelRoutingPolicy = (policy?: WorkspaceModelRoutingPolicy
   disabledModels: [...(policy?.disabledModels ?? defaultWorkspaceModelRoutingPolicy.disabledModels)],
   customModels: [...(policy?.customModels ?? defaultWorkspaceModelRoutingPolicy.customModels)],
   overrides: { ...(policy?.overrides ?? defaultWorkspaceModelRoutingPolicy.overrides) },
-  crossVendorReview: policy?.crossVendorReview ?? defaultWorkspaceModelRoutingPolicy.crossVendorReview
+  crossVendorReview: policy?.crossVendorReview ?? defaultWorkspaceModelRoutingPolicy.crossVendorReview,
+  acceptedProviders: [...(policy?.acceptedProviders ?? defaultWorkspaceModelRoutingPolicy.acceptedProviders)]
 })
 
 export const policiesEqual = (a: NormalizedModelRoutingPolicy, b: NormalizedModelRoutingPolicy): boolean =>
@@ -308,6 +311,14 @@ export const availabilityBadge = (status: RoutingAvailabilityStatus): RoutingAva
   }
 }
 
+/** The provider sign-ins a role's choices need and no online Runner has; undefined when none is missing. */
+export const missingSignInsText = (cell: Pick<RoutingPreviewCell, 'missingSignIns'>): string | undefined =>
+  cell.missingSignIns === undefined || cell.missingSignIns.length === 0
+    ? undefined
+    : `No online Runner is signed in to ${cell.missingSignIns
+        .map(({ harness, provider }) => `${provider} on ${harnessLabel(harness)}`)
+        .join(' or ')}`
+
 export const livePreviewCells = (
   policy: NormalizedModelRoutingPolicy,
   fleet: WorkspaceModelRoutingFleet | undefined,
@@ -323,7 +334,7 @@ export const livePreviewCells = (
 
   const preview = buildRoutingPreview({
     policy,
-    fleetHarnesses: fleet?.harnesses,
+    fleetRunners: fleet?.runners,
     domain: domainFilter === 'all' ? undefined : domainFilter,
     roles: PreviewRoles
   })

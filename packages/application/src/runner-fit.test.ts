@@ -9,6 +9,8 @@ import {
   drainWaits,
   heldBackByHostPressure,
   servesRun,
+  takesBesideSlots,
+  takesNeed,
   unrunnable,
   verificationNeed,
   type OnlineRunner,
@@ -36,12 +38,13 @@ const personal = (owner: string, more: Partial<RunnerCapabilities> = {}): Online
   capabilities: capabilities(more),
   reach: personalReach,
   takesWork: true,
-  takesCompute: true
+  takesCompute: true,
+  takesNamedDeploys: true
 })
 
 const teamless = { teamId: null, requestedByUserId: 'ada', heldFor: null }
 
-const codexStep = { kind: 'agent_step', harnesses: ['codex'], sandbox: null } as const
+const codexStep = { kind: 'agent_step', choices: [{ harness: 'codex' }], sandbox: null } as const
 
 describe('which online Runner reaches work in no Team', () => {
   test("another user's personal Runner neither hides the wait nor is named as its reason", () => {
@@ -73,7 +76,7 @@ describe('which online Runner reaches work in no Team', () => {
 })
 
 describe('which online Runner claims an agent Step', () => {
-  const step = { ...codexStep, harnesses: ['pi'] }
+  const step = { ...codexStep, choices: [{ harness: 'pi' }] }
   const work = { ...teamless, heldIn: null }
   const ada = personal('ada')
 
@@ -107,19 +110,62 @@ describe('which online Runner claims an agent Step', () => {
     expect(optedOut.capabilities.defaultHarness).toBe('claude')
     expect(optedOut.disabledHarnesses).toEqual(['antigravity'])
     expect(optedOut.disabledModels).toEqual(['claude/haiku'])
-    expect(claimantsOf([optedOut], work, { kind: 'agent_step', harnesses: ['antigravity'], sandbox: null })).toEqual([])
-    expect(claimantsOf([optedOut], work, { kind: 'agent_step', harnesses: ['claude'], sandbox: null })).toEqual([
-      optedOut
-    ])
     expect(
-      unrunnable([optedOut], teamless, { kind: 'agent_step', harnesses: ['antigravity'], sandbox: null })?.why
+      claimantsOf([optedOut], work, { kind: 'agent_step', choices: [{ harness: 'antigravity' }], sandbox: null })
+    ).toEqual([])
+    expect(
+      claimantsOf([optedOut], work, { kind: 'agent_step', choices: [{ harness: 'claude' }], sandbox: null })
+    ).toEqual([optedOut])
+    expect(
+      unrunnable([optedOut], teamless, { kind: 'agent_step', choices: [{ harness: 'antigravity' }], sandbox: null })
+        ?.why
     ).toBe('Runner "ada-laptop" has none of its Harnesses (antigravity)')
+  })
+})
+
+describe('which online Runner claims an OpenCode Step', () => {
+  const google = { harness: 'opencode', model: 'google-ai-plan/gemini-4-neon' }
+  const step = { kind: 'agent_step', choices: [google], sandbox: null } as const
+  const work = { ...teamless, heldIn: null }
+
+  const withProviders = (...providers: readonly string[]) =>
+    personal('ada', { harnesses: ['opencode'], harnessProviders: { opencode: providers } })
+
+  test('only one signed in to the choice’s provider', () => {
+    const signedIn = withProviders('google-ai-plan')
+
+    expect(claimantsOf([signedIn, withProviders('opencode-go'), personal('ada')], work, step)).toEqual([signedIn])
+    expect(unrunnable([signedIn, withProviders('opencode-go')], teamless, step)).toBeUndefined()
+  })
+
+  test('names the provider each Runner lacks, with the Harness when it lacks that too', () => {
+    expect(
+      unrunnable(
+        [withProviders('opencode-go'), personal('ada', { harnesses: ['opencode'] }), personal('ada')],
+        teamless,
+        {
+          ...step,
+          choices: [google, { ...google, model: 'google-ai-plan/other' }]
+        }
+      )?.why
+    ).toBe(
+      'Runner "ada-laptop" is not signed in to google-ai-plan on opencode; Runner "ada-laptop" is not signed in to google-ai-plan on opencode; Runner "ada-laptop" has none of its Harnesses (opencode) and is not signed in to google-ai-plan on opencode'
+    )
+  })
+
+  test('says when a model names no provider', () => {
+    expect(
+      unrunnable([withProviders('opencode-go')], teamless, {
+        ...step,
+        choices: [{ harness: 'opencode', model: 'deepseek-v4.1-flash' }]
+      })?.why
+    ).toBe('Runner "ada-laptop" cannot launch deepseek-v4.1-flash, which names no provider')
   })
 })
 
 describe('the platform a project needs', () => {
   const inTeam = { ...teamless, teamId: 'team-1' }
-  const macosStep = { ...codexStep, harnesses: ['pi'], projectPlatform: 'macos' } as const
+  const macosStep = { ...codexStep, choices: [{ harness: 'pi' }], projectPlatform: 'macos' } as const
   const linux = personal('ada', { projectPlatforms: ['linux'] })
   const mac = personal('bob', { projectPlatforms: ['macos', 'linux'] })
 
@@ -166,6 +212,7 @@ describe('the platform a project needs', () => {
 describe('why no online Runner can run a Work Unit', () => {
   const verification = {
     deploy: true,
+    deployCommand: false,
     deployScriptFound: true,
     measure: false,
     resolve: false,
@@ -303,7 +350,8 @@ describe('why no online Runner can run a Work Unit', () => {
       capabilities: capabilities(),
       reach: { teams: 'every', teamless: 'any', ownRunsOnly: false },
       takesWork: true,
-      takesCompute: true
+      takesCompute: true,
+      takesNamedDeploys: true
     }
 
     const open = { kind: 'orchestration', openNetwork: true } as const
@@ -328,17 +376,69 @@ describe('why no online Runner can run a Work Unit', () => {
       }),
       reach: { teams: 'every', teamless: 'any', ownRunsOnly: false },
       takesWork: true,
-      takesCompute: true
+      takesCompute: true,
+      takesNamedDeploys: true
     }
 
-    expect(unrunnable([shared], { ...teamless, teamId: 'team-1' }, { ...codexStep, harnesses: ['pi'] })?.why).toBe(
-      'Runner "ci" takes no agent Steps'
-    )
+    expect(
+      unrunnable([shared], { ...teamless, teamId: 'team-1' }, { ...codexStep, choices: [{ harness: 'pi' }] })?.why
+    ).toBe('Runner "ci" takes no agent Steps')
+  })
+})
+
+describe('which work a Runner claims beside its slots', () => {
+  const verification = {
+    deploy: false,
+    deployCommand: false,
+    deployScriptFound: false,
+    measure: false,
+    resolve: false,
+    versions: false,
+    compare: false,
+    command: false,
+    profile: false,
+    resourceClass: 'compute' as const,
+    requestedByUserId: 'ada',
+    verificationPlatform: null,
+    namedDeploy: null
+  }
+
+  const script = verificationNeed({ ...verification, deploy: true })
+  const command = verificationNeed({ ...verification, command: true, deployCommand: true })
+  const current = personal('ada', { deployBesideSlots: true, unnamedDeployBesideSlots: true })
+
+  test('a deploy to a target that names no Runner, by script or by command, on a Runner that says so', () => {
+    const older = personal('ada', { deployBesideSlots: true })
+
+    for (const deploy of [script, command]) {
+      expect(takesBesideSlots(current, deploy)).toBe(true)
+      expect(takesBesideSlots(older, deploy)).toBe(false)
+    }
+  })
+
+  test('neither another command nor a check', () => {
+    expect(takesBesideSlots(current, verificationNeed({ ...verification, command: true }))).toBe(false)
+    expect(takesBesideSlots(current, verificationNeed({ ...verification, profile: true }))).toBe(false)
+  })
+
+  test('such a deploy still waits while the Runner takes no work, unlike one to a target that names it', () => {
+    const named = verificationNeed({
+      ...verification,
+      deploy: true,
+      namedDeploy: { target: 'production', runners: [{ id: 'ada-laptop', name: 'ada-laptop', serves: true }] }
+    })
+
+    const cpuPressure = { ...current, takesCompute: false }
+    const memoryPressure = { ...cpuPressure, takesWork: false }
+
+    expect(takesNeed(cpuPressure, script)).toBe(true)
+    expect(takesNeed(memoryPressure, script)).toBe(false)
+    expect(takesNeed(memoryPressure, named)).toBe(true)
   })
 })
 
 describe('which online Runners hold work back while they drain for an update', () => {
-  const step = { ...codexStep, harnesses: ['pi'] }
+  const step = { ...codexStep, choices: [{ harness: 'pi' }] }
   const work = { ...teamless, heldIn: null }
   const updateDrain = { version: '0.14.2', since: '2026-11-28T15:13:00.000Z', until: '2026-11-28T15:43:00.000Z' }
   const draining = { ...personal('ada'), takesWork: false, updateDrain }
@@ -356,7 +456,7 @@ describe('which online Runners hold work back while they drain for an update', (
 })
 
 describe('which online Runners paused claiming because their disk is low', () => {
-  const step = { ...codexStep, harnesses: ['pi'] }
+  const step = { ...codexStep, choices: [{ harness: 'pi' }] }
   const work = { ...teamless, heldIn: null }
   const paused = { ...personal('ada'), takesWork: false, diskLow: true }
 
@@ -373,7 +473,7 @@ describe('which online Runners paused claiming because their disk is low', () =>
 })
 
 describe('which online Runners hold work back under host pressure', () => {
-  const step = { ...codexStep, harnesses: ['pi'] }
+  const step = { ...codexStep, choices: [{ harness: 'pi' }] }
   const check = { kind: 'verification', pool: 'compute' } as const
   const work = { ...teamless, heldIn: null }
   const cpu = [{ code: 'host_overloaded', reading: 'other processes use 62% of the host CPU' }] as const
@@ -425,6 +525,56 @@ describe('which online Runners hold work back under host pressure', () => {
     expect(heldBackByHostPressure([draining], work, { kind: 'orchestration', openNetwork: false })).toEqual([draining])
   })
 
+  test('it holds back no deploy to a target that names it, which an update or a low disk still does', () => {
+    const memory = [{ code: 'memory_pressure', reading: '4% RAM free' }] as const
+
+    const deploy = {
+      kind: 'verification',
+      pool: 'compute',
+      named: { target: 'production', runners: [{ id: 'ada-laptop', name: 'ada-laptop', serves: true }] }
+    } as const
+
+    const pressured = {
+      ...personal('ada', { deployBesideSlots: true, deployUnderMemoryPressure: true }),
+      hostPressure: memory,
+      takesWork: false,
+      takesCompute: false
+    }
+
+    expect(takesNeed(pressured, deploy)).toBe(true)
+    expect(takesNeed(pressured, check)).toBe(false)
+    expect(heldBackByHostPressure([pressured], work, deploy)).toEqual([])
+
+    const diskLow = { ...pressured, takesNamedDeploys: false, diskLow: true }
+
+    expect(takesNeed(diskLow, deploy)).toBe(false)
+    expect(heldBackByHostPressure([diskLow], work, deploy)).toEqual([])
+    expect(pausedForDiskLow([diskLow], work, deploy)).toEqual([diskLow])
+  })
+
+  test('memory pressure alone holds such a deploy back on a Runner that does not claim it then', () => {
+    const memory = { code: 'memory_pressure', reading: '4% RAM free' } as const
+    const cpu = { code: 'host_overloaded' } as const
+
+    const deploy = {
+      kind: 'verification',
+      pool: 'compute',
+      named: { target: 'production', runners: [{ id: 'ada-laptop', name: 'ada-laptop', serves: true }] }
+    } as const
+
+    const older = {
+      ...personal('ada', { deployBesideSlots: true }),
+      hostPressure: [cpu, memory],
+      takesWork: false,
+      takesCompute: false,
+      takesNamedDeploys: false
+    }
+
+    expect(heldBackByHostPressure([older], work, deploy)).toEqual([{ ...older, hostPressure: [memory] }])
+    expect(heldBackByHostPressure([{ ...older, hostPressure: [cpu] }], work, deploy)).toEqual([])
+    expect(heldBackByHostPressure([{ ...older, takesNamedDeploys: true }], work, deploy)).toEqual([])
+  })
+
   test('none while another Runner that could run the work takes it, or for one that takes no work for another reason', () => {
     expect(heldBackByHostPressure([draining, { ...personal('ada'), id: 'ada-desktop' }], work, step)).toEqual([])
     expect(heldBackByHostPressure([{ ...personal('ada'), takesWork: false }], work, step)).toEqual([])
@@ -432,7 +582,7 @@ describe('which online Runners hold work back under host pressure', () => {
 })
 
 describe('which online Runners could run a Work Unit, whether or not they take work now', () => {
-  const step = { ...codexStep, harnesses: ['pi'] }
+  const step = { ...codexStep, choices: [{ harness: 'pi' }] }
   const ada = personal('ada')
   const attached = { ...ada, workspaceId: 'elsewhere', reach: { ...personalReach, ownRunsOnly: true } }
 

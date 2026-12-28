@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { injectRegistry, useAtomValue } from '@effect/atom-vue'
+import { useAtomValue } from '@effect/atom-vue'
 import { readValue, readView } from '~/utils/kitman-atoms'
 import { teamsAtom } from '~/utils/team-atoms'
 import {
@@ -100,9 +100,7 @@ const now = useNow({ interval: 30_000 })
 
 const rows = computed(() => (readValue(view.value)?.items ?? []).map(item => runListRow(item, now.value)))
 
-const registry = injectRegistry()
-
-const refresh = () => registry.refresh(atom())
+const refresh = useReadInTurn(atom)
 
 useRunScopeLive({
   workspaceId: computed(() => props.workspaceId),

@@ -1,10 +1,11 @@
 import { AtomRegistry, registryKey } from '@effect/atom-vue'
-import type { Measure, Vision } from '@kitman-sh/sdk/effect'
+import { KitmanEffectClient, type Measure, type Vision } from '@kitman-sh/sdk/effect'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import VisionsPage from '~/pages/visions/index.vue'
 import VisionRoutePage from '~/pages/visions/[id].vue'
 import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, test, vi } from 'vitest'
+import { forgetUnheld } from '~~/test/forget-unheld'
 import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
 import { measureChart, visionAtom, visionMeasuresAtom } from '~/utils/visions'
 import VisionPage from './VisionPage.vue'
@@ -246,6 +247,7 @@ const mountVision = async (vision: Vision = growth) => {
 }
 
 const readAgainAnswering = async (wrapper: Awaited<ReturnType<typeof mountVision>>, status: number) => {
+  await forgetUnheld()
   visionStatus = status
   wrapper.registry.refresh(visionAtom('ws-1')('growth'))
   await flushPromises()
@@ -319,6 +321,21 @@ describe('a Vision page', () => {
       { method: 'POST', path: '/v1/proposals/second/approve', body: { revisionId: 'second-r1' } },
       { method: 'POST', path: '/v1/proposals/second/apply', body: { revisionId: 'second-r1' } }
     ])
+  })
+
+  test("accepts a proposed Mission through the SDK's acceptMissionProposal, as the CLI does", async () => {
+    const accept = vi.spyOn(KitmanEffectClient.prototype, 'acceptMissionProposal')
+
+    try {
+      const wrapper = await mountVision()
+
+      await wrapper.get('button[aria-label="Accept Onboarding"]').trigger('click')
+      await flushPromises()
+
+      expect(accept).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'second' }), 'second-r1')
+    } finally {
+      accept.mockRestore()
+    }
   })
 
   test('applies an approved proposed Mission without approving it again', async () => {
@@ -587,6 +604,7 @@ describe('the Vision routes', () => {
     expect(wrapper.find('ul[aria-label="Measures"]').exists()).toBe(true)
 
     for (const status of [403, 503]) {
+      await forgetUnheld()
       measuresStatus = status
       wrapper.registry.refresh(visionMeasuresAtom('ws-1')('growth'))
       await flushPromises()

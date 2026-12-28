@@ -42,7 +42,7 @@ describe('a check whose test process is killed', () => {
           checkout,
           checks: [{ name: 'test', command }],
           setup: undefined,
-          network: [],
+          network: { hosts: [], privateHosts: [] },
           secrets: {},
           repositoryHost: undefined
         }).pipe(Effect.forkScoped)

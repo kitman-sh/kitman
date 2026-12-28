@@ -190,9 +190,14 @@ const conductorOn = (
       changeRequestRead: {
         pipeline: request =>
           Effect.sync(() => {
+            const at = (index: number) => pipelines[Math.min(index, pipelines.length - 1)] ?? green('h')
+
+            // Asks only what the forge requires, of the ChangeRequest as it was last read.
+            if (request.forgeChecksRequired === true) return at(Math.max(read - 1, 0))
+
             pipelineReads.push(request)
 
-            const pipeline = pipelines[Math.min(read++, pipelines.length - 1)] ?? green('h')
+            const { forgeChecksRequired: _required, ...pipeline } = at(read++)
 
             if (!script.behindWhenAsked || request.behind === true) return pipeline
 
@@ -602,6 +607,39 @@ describe('conductor', () => {
     expect(Exit.isFailure(attended.result)).toBe(true)
     expect(attended.steps.map(step => step.name).at(-1)).toBe('released/release-gate-failed')
   })
+
+  it.each([true, false])(
+    'asks a person about a Release whose services did not start, saying so, with full auto %p',
+    async fullAuto => {
+      const reason =
+        'The services the checks need did not start in 3 tries, so the code at merged-1 was not tested: docker is not running'
+
+      const run = await Effect.runPromise(
+        conductorOn([green('h1')], {
+          fullAuto,
+          input: { merge: true },
+          answers: { 'released/ship': 'Release' },
+          events: {
+            'looked/mergeable': event('change_request.mergeable', { changeRequestId: 'cr-1', mergeable: true }),
+            'looked/approved': event('change_request.approval', {
+              changeRequestId: 'cr-1',
+              approved: true,
+              source: 'kitman'
+            })
+          },
+          children: { 'released/release': { status: 'services_not_started', reason, revision: 'merged-1' } }
+        })
+      )
+
+      // Nobody answered it, full auto included.
+      expect(Exit.isFailure(run.result)).toBe(true)
+      expect(run.steps.at(-1)?.name).toBe('released/release-failed')
+      expect(run.steps.map(step => step.name)).not.toContain('released/release-gate-failed')
+      expect(run.questions.find(question => question.step === 'released/release-failed')?.prompt).toBe(
+        `Merged at merged-1, but its Release ended services_not_started: ${reason}`
+      )
+    }
+  )
 
   it('merges only the head it was told was approved, or a catch-up of it, and stops for a person at any other', async () => {
     const run = await Effect.runPromise(
@@ -1815,6 +1853,155 @@ describe('conductor', () => {
       expect(merged.merges).toEqual([{ changeRequestId: 'cr-1', head: before }])
     })
 
+    it('merges without asking when verify reran skipped baseline tests and they passed, and asks with what the rerun found when it still skips or fails them', async () => {
+      const checkAt = (
+        extra: {
+          readonly skippedSinceBaseline?: readonly string[]
+          readonly skippedRerun?: {
+            readonly skippedTests?: readonly string[]
+            readonly failedTests?: readonly string[]
+            readonly rerunFailed?: boolean
+          }
+        },
+        status: 'passed' | 'failed' = 'passed'
+      ) => ({
+        revision: before,
+        tree: 't',
+        passed: true,
+        checks: [
+          {
+            name: 'test',
+            command: 'bun run test',
+            status,
+            preExisting: status === 'failed',
+            durationMs: 1,
+            evidenceId: 'e-1',
+            ...extra
+          }
+        ]
+      })
+
+      const cleared = await Effect.runPromise(
+        conductorOn([green(before)], {
+          fullAuto: true,
+          verifications: { 'looked/headReviewed/approved/verify': checkAt({}) },
+          events: { 'looked/mergeable': landed['looked/mergeable'] },
+          children: { 'looked/headReviewed/approved/review': reviewed([]), 'released/release': released }
+        })
+      )
+
+      expect(output(cleared.result)).toMatchObject({ status: 'merged' })
+      expect(cleared.merges).toEqual([{ changeRequestId: 'cr-1', head: before }])
+      expect(cleared.answers).toContainEqual(
+        expect.objectContaining({ step: 'looked/merge', value: 'Merge', byAuto: true })
+      )
+
+      const stillSkipped = await Effect.runPromise(
+        conductorOn([green(before)], {
+          fullAuto: true,
+          verifications: {
+            'looked/headReviewed/approved/verify': checkAt({
+              skippedSinceBaseline: ['db > my-teams > reads', 'db > runner-eligibility > claims'],
+              skippedRerun: { skippedTests: ['db > my-teams > reads', 'db > runner-eligibility > claims'] }
+            })
+          },
+          events: { 'looked/mergeable': landed['looked/mergeable'] },
+          children: { 'looked/headReviewed/approved/review': reviewed([]), 'released/release': released }
+        })
+      )
+
+      const skippedQuestion = stillSkipped.questions.find(question => question.step === 'looked/merge')
+
+      expect(output(stillSkipped.result)).toMatchObject({ status: 'ready' })
+      expect(stillSkipped.merges).toEqual([])
+      expect(stillSkipped.answers.find(answer => answer.step === 'looked/merge')).toEqual({
+        step: 'looked/merge',
+        value: 'Wait'
+      })
+      expect(skippedQuestion?.prompt).toContain(
+        'test skipped 2 tests on the tree t that ran on the baseline, and the rerun still skipped them: db > my-teams > reads; db > runner-eligibility > claims'
+      )
+
+      const rerunFailed = await Effect.runPromise(
+        conductorOn([green(before)], {
+          fullAuto: true,
+          verifications: {
+            'looked/headReviewed/approved/verify': checkAt(
+              {
+                skippedRerun: { failedTests: ['db > my-teams > reads', 'db > runner-eligibility > claims'] }
+              },
+              'failed'
+            )
+          },
+          events: { 'looked/mergeable': landed['looked/mergeable'] },
+          children: { 'looked/headReviewed/approved/review': reviewed([]), 'released/release': released }
+        })
+      )
+
+      const failedQuestion = rerunFailed.questions.find(question => question.step === 'looked/merge')
+
+      expect(output(rerunFailed.result)).toMatchObject({ status: 'ready' })
+      expect(rerunFailed.merges).toEqual([])
+      expect(rerunFailed.answers.find(answer => answer.step === 'looked/merge')).toEqual({
+        step: 'looked/merge',
+        value: 'Wait'
+      })
+      expect(failedQuestion?.prompt).toContain('rerunning tests that skipped on the first run failed')
+      expect(failedQuestion?.prompt).toContain(
+        'test skipped 2 tests on the tree t that ran on the baseline, and the rerun failed them: db > my-teams > reads; db > runner-eligibility > claims'
+      )
+
+      const couldNotRerun = await Effect.runPromise(
+        conductorOn([green(before)], {
+          fullAuto: true,
+          verifications: {
+            'looked/headReviewed/approved/verify': checkAt({
+              skippedSinceBaseline: ['db > my-teams > reads'],
+              skippedRerun: { rerunFailed: true }
+            })
+          },
+          events: { 'looked/mergeable': landed['looked/mergeable'] },
+          children: { 'looked/headReviewed/approved/review': reviewed([]), 'released/release': released }
+        })
+      )
+
+      const couldNotRerunQuestion = couldNotRerun.questions.find(question => question.step === 'looked/merge')
+
+      expect(output(couldNotRerun.result)).toMatchObject({ status: 'ready' })
+      expect(couldNotRerunQuestion?.prompt).toContain('verify never ran some of its tests')
+      expect(couldNotRerunQuestion?.prompt).toContain(
+        'test skipped 1 test on the tree t that ran on the baseline, and the rerun could not run it: db > my-teams > reads'
+      )
+
+      const partialMixed = await Effect.runPromise(
+        conductorOn([green(before)], {
+          fullAuto: true,
+          verifications: {
+            'looked/headReviewed/approved/verify': checkAt(
+              {
+                skippedSinceBaseline: ['db > a', 'db > c'],
+                skippedRerun: {
+                  skippedTests: ['db > a'],
+                  failedTests: ['db > b'],
+                  rerunFailed: true
+                }
+              },
+              'failed'
+            )
+          },
+          events: { 'looked/mergeable': landed['looked/mergeable'] },
+          children: { 'looked/headReviewed/approved/review': reviewed([]), 'released/release': released }
+        })
+      )
+
+      const partialMixedQuestion = partialMixed.questions.find(question => question.step === 'looked/merge')
+
+      expect(output(partialMixed.result)).toMatchObject({ status: 'ready' })
+      expect(partialMixedQuestion?.prompt).toContain(
+        'test skipped tests on the tree t that ran on the baseline; the rerun still skipped 1 (db > a), failed 1 (db > b) and could not run 1 (db > c)'
+      )
+    })
+
     describe('unattended, in a gated Team', () => {
       const unattended = { merge: true, level: true, unattended: true, branch: 'main' }
       const notRun = ['test skipped 1 new test on the tree t, so verify never ran them: docker.test.ts > waits']
@@ -1969,6 +2156,63 @@ describe('conductor', () => {
         loop: 'release',
         input: { revision: 'merged-1', review: 'approval-1' }
       })
+    })
+
+    it('verifies the head as a Build round does when the forge must pass its checks before the merge', async () => {
+      const forgeRequiresChecks = { forgeChecksRequired: true }
+
+      const run = await Effect.runPromise(
+        conductorOn([{ ...green(before), ...forgeRequiresChecks }], {
+          fullAuto: true,
+          events: { 'looked/mergeable': landed['looked/mergeable'] },
+          children: { 'looked/headReviewed/approved/review': reviewed([]), 'released/release': released }
+        })
+      )
+
+      expect(output(run.result)).toMatchObject({ status: 'merged' })
+      expect(run.verifyLaunches.map(({ revision, tier }) => ({ revision, tier }))).toEqual([
+        { revision: before, tier: 'landing' }
+      ])
+    })
+
+    it.each([
+      ['requires no checks', { forgeChecksRequired: false }],
+      ['does not say whether it requires checks', {}]
+    ])('verifies the head with every whole check when the forge %s', async (_, forge) => {
+      const run = await Effect.runPromise(
+        conductorOn([{ ...green(before), ...forge }], {
+          fullAuto: true,
+          events: { 'looked/mergeable': landed['looked/mergeable'] },
+          children: { 'looked/headReviewed/approved/review': reviewed([]), 'released/release': released }
+        })
+      )
+
+      expect(output(run.result)).toMatchObject({ status: 'merged' })
+      expect(run.verifyLaunches).toEqual([{ step: 'looked/headReviewed/approved/verify', revision: before }])
+    })
+
+    it('merges nothing while a check the forge requires is pending or failing', async () => {
+      const required = { forgeChecksRequired: true, approved: before }
+      const running: PipelineStatus = { ...green(before), status: 'running', ...required }
+
+      const pending = await Effect.runPromise(
+        conductorOn([running], { fullAuto: true, input: { merge: true, maxCycles: 2 } })
+      )
+
+      const failing = await Effect.runPromise(
+        conductorOn([{ ...red(before), ...required }], {
+          fullAuto: true,
+          input: { merge: true },
+          outputs: {
+            'ciFixed/ci-fix': { verdict: 'infrastructure', summary: 'The runner stopped the job before its tests' }
+          }
+        })
+      )
+
+      expect(pending.merges).toEqual([])
+      expect(output(pending.result).status).toBe('needs_you')
+      expect(failing.merges).toEqual([])
+      expect(output(failing.result).status).toBe('needs_you')
     })
 
     it("approves a head with another Run's passed Review of it instead of reviewing it again, and says which", async () => {

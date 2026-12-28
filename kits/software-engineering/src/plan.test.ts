@@ -56,6 +56,7 @@ const drafted = (tickets: readonly ReturnType<typeof ticket>[], title = 'Single 
   title,
   spec: `# ${title}\n\nAdmins sign in with SSO.`,
   tickets,
+  uiWork: { level: 'none', reason: 'Only the API changes' },
   outOfScope: ['SAML', 'Self-service sign-up'],
   afterMerge: []
 })
@@ -224,6 +225,7 @@ describe('plan', () => {
 
         expect(Exit.isSuccess(run.result) && run.result.value.outOfScope).toEqual(['SAML', 'Self-service sign-up'])
         expect(stored.find(entry => entry.kind === 'plan_spec')?.data).toEqual({
+          uiWork: { level: 'none', reason: 'Only the API changes' },
           outOfScope: ['SAML', 'Self-service sign-up']
         })
       })
@@ -1710,6 +1712,8 @@ describe('plan', () => {
           '# Single sign-on',
           '# Single sign-on',
           'Admins sign in with SSO.',
+          '## UI work',
+          '`none`: Only the API changes',
           '## Out of scope',
           '- SAML\n- Self-service sign-up',
           '## Tickets',
@@ -1728,7 +1732,7 @@ describe('plan', () => {
           revision: 1,
           comments: [
             placed('c1', 'Admins', 5, 'Members sign in too.'),
-            placed('c2', 'Build api', 14, 'Name what the API does.'),
+            placed('c2', 'Build api', 18, 'Name what the API does.'),
             { id: 'c3', quote: 'gone', body: 'Not in the plan.', line: 2 }
           ]
         }
@@ -1775,7 +1779,7 @@ describe('plan', () => {
 
         expect(revise?.agent).toBe('planner')
         expect(revise?.prompt).toContain('c1, on line 5: "Admins"\nMembers sign in too.')
-        expect(revise?.prompt).toContain('c2, on line 14: "Build api"\nName what the API does.')
+        expect(revise?.prompt).toContain('c2, on line 18: "Build api"\nName what the API does.')
         expect(revise?.prompt).toContain('c3, on line 2: "gone"\nNot in the plan.')
         expect(revise?.prompt).toContain('Admins sign in with SSO.')
 
@@ -1789,7 +1793,7 @@ describe('plan', () => {
               revision: 1,
               comments: [
                 { ...review.comments[0], quote: 'Admins', line: 5 },
-                { ...review.comments[1], quote: 'Build api', line: 14 },
+                { ...review.comments[1], quote: 'Build api', line: 18 },
                 review.comments[2]
               ]
             },
@@ -2390,6 +2394,185 @@ describe('plan', () => {
         })
       })
     ))
+
+  describe('UI work', () => {
+    const needsDesign = { level: 'needs_design', reason: 'Adds a sign-in screen' }
+    const section = '## UI work\n\n`needs_design`: Adds a sign-in screen'
+
+    const definitions = [
+      '`needs_design`: a new screen, a new flow, a layout change or a new component pattern.',
+      '`minor`: copy, spacing, or reuse of existing components where they already belong.',
+      '`none`: nothing a person sees changes.',
+      'When unsure, `needs_design`.'
+    ]
+
+    const { uiWork: _uiWork, ...unstated } = drafted([ticket('api')])
+
+    const storing = () => {
+      const stored: { readonly kind: string; readonly text: string; readonly data?: unknown }[] = []
+
+      return {
+        textOf: (kind: string) => stored.findLast(entry => entry.kind === kind)?.text,
+        dataOf: (kind: string) => stored.findLast(entry => entry.kind === kind)?.data,
+        artifact: {
+          run: (request: (typeof stored)[number]) =>
+            Effect.sync(() => {
+              stored.push(request)
+
+              return { artifactId: `artifact-${stored.length}` }
+            })
+        }
+      }
+    }
+
+    const modes = [
+      { mode: 'interactively', input: { words: 'add SSO' }, made: 'drafted/' },
+      {
+        mode: 'in file mode',
+        input: {
+          mode: 'file',
+          missionId: 'mission-1',
+          goal: 'add SSO',
+          scope: { in: [], out: [] },
+          teamId: 'team-1'
+        },
+        made: ''
+      }
+    ]
+
+    describe.each(modes)('$mode', ({ input, made }) => {
+      it.each([
+        ['no uiWork', unstated],
+        ['an unknown level', { ...unstated, uiWork: { level: 'major', reason: 'Adds a screen' } }],
+        ['an empty reason', { ...unstated, uiWork: { level: 'none', reason: '' } }],
+        ['a blank reason', { ...unstated, uiWork: { level: 'none', reason: ' \n' } }]
+      ])('refuses a plan with %s', (_, refused) =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const run = yield* planLoop({
+              input,
+              outputs: { [`${made}plan`]: refused },
+              sentBack: { [`${made}plan`]: [refused] }
+            })
+
+            expect(Exit.isFailure(run.result) && Exit.findErrorOption(run.result)).toMatchObject({
+              value: expect.any(OutputInvalid)
+            })
+            expect(run.agentLaunches[1]?.prompt).toContain('uiWork')
+          })
+        )
+      )
+
+      it('shows the level and reason after the spec, stores them with it, and defines the levels to planner and reviewer', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const { textOf, dataOf, artifact } = storing()
+
+            const run = yield* planLoop({
+              input,
+              outputs: {
+                [`${made}plan`]: { ...drafted([ticket('api')]), uiWork: needsDesign },
+                [`${made}plan-review`]: noConcerns,
+                [`${made}criteria-check`]: noneMet
+              },
+              answers: { 'chosen/next': 'Finish' },
+              activities: { ...missionWithPromise({ promise: 'People sign in' }).activities, artifact }
+            })
+
+            expect(Exit.isSuccess(run.result)).toBe(true)
+            expect(textOf('plan_document')).toContain(`Admins sign in with SSO.\n\n${section}\n\n## Out of scope`)
+            expect(dataOf('plan_spec')).toMatchObject({ uiWork: needsDesign })
+
+            for (const step of ['plan', 'plan-review']) {
+              const prompt = run.agentLaunches.find(launch => launch.step === `${made}${step}`)?.prompt
+
+              for (const definition of definitions) expect(prompt).toContain(definition)
+            }
+
+            expect(run.agentLaunches.find(launch => launch.step === `${made}plan-review`)?.prompt).toContain(section)
+          })
+        ))
+    })
+
+    it('revises a level the reviewer holds wrong, and says in the changelog that it changed', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { textOf, dataOf, artifact } = storing()
+          const refinedPlan = drafted([ticket('api'), ticket('web')])
+
+          const run = yield* planLoop({
+            input: { words: 'add SSO' },
+            outputs: {
+              ...planned,
+              'drafted/plan': drafted([ticket('api')]),
+              'refined/refine-plan': refinedPlan,
+              'refined/plan-review': { concerns: [{ concern: 'web adds a screen, so its UI work needs a design' }] },
+              'refined/plan-review:revise': { ...refinedPlan, uiWork: needsDesign, declined: [] },
+              'refined/plan-review:recheck': noConcerns,
+              'refined/criteria-check': noneMet
+            },
+            answers: {
+              'chosen/next': 'Refine',
+              'refined/refine': 'Add a sign-in screen',
+              'chosen#2/next': 'Finish'
+            },
+            activities: { artifact }
+          })
+
+          expect(Exit.isSuccess(run.result)).toBe(true)
+
+          const prompt = (step: string) => run.agentLaunches.find(launch => launch.step === step)?.prompt
+
+          expect(prompt('refined/plan-review:revise')).toContain('c1: web adds a screen, so its UI work needs a design')
+
+          for (const step of ['refine-plan', 'plan-review', 'plan-review:revise', 'plan-review:recheck'])
+            for (const definition of definitions) expect(prompt(`refined/${step}`)).toContain(definition)
+
+          expect(prompt('refined/plan-review:recheck')).toContain(section)
+          expect(textOf('plan_document')).toContain(section)
+          expect(dataOf('plan_spec')).toMatchObject({ uiWork: needsDesign })
+          expect(textOf('plan_changes')).toBe(
+            [
+              'Asked: Add a sign-in screen',
+              '- Added web: Build web',
+              '- Changed the UI work from `none` to `needs_design`: Adds a sign-in screen'
+            ].join('\n')
+          )
+        })
+      ))
+
+    it('revises a wrong level in file mode before it files the plan', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { textOf, dataOf, artifact } = storing()
+          const mission = missionWithPromise({ promise: 'People sign in' })
+
+          const run = yield* planLoop({
+            input: modes[1]?.input ?? {},
+            outputs: {
+              plan: drafted([ticket('api')]),
+              'plan-review': { concerns: [{ concern: 'api adds a screen, so its UI work needs a design' }] },
+              'reviewRevised[1]/plan-review:revise': {
+                ...drafted([ticket('api')]),
+                uiWork: needsDesign,
+                declined: []
+              },
+              'reviewRevised[1]/plan-review:recheck': noConcerns,
+              'criteria-check': noneMet
+            },
+            activities: { ...mission.activities, artifact }
+          })
+
+          expect(Exit.isSuccess(run.result)).toBe(true)
+
+          for (const { step, prompt } of run.agentLaunches.filter(launch => launch.step.startsWith('reviewRevised')))
+            for (const definition of definitions) expect(prompt, step).toContain(definition)
+
+          expect(textOf('plan_document')).toContain(section)
+          expect(dataOf('plan_spec')).toMatchObject({ uiWork: needsDesign })
+        })
+      ))
+  })
 
   it("files a ticket's Promise and Out of scope list, and shows them in the plan a person reviews", () =>
     Effect.runPromise(
@@ -3164,7 +3347,7 @@ describe('plan', () => {
         })
       ))
 
-    it('fails with ReviewNotConverging when a revision still holds a concern raised before on the same ticket', () =>
+    it('fails with ReviewNotConverging when a concern is held again on a ticket the revision left as it was', () =>
       Effect.runPromise(
         Effect.gen(function* () {
           const { run, mission } = yield* fileLoop({
@@ -3179,7 +3362,153 @@ describe('plan', () => {
           })
 
           expect(failure(run.result)).toMatchObject({ _tag: 'ReviewNotConverging', revisions: 1 })
+          expect(String(failure(run.result))).toContain('raised before on api, which the revision left as it was')
           expect(mission.requests).toEqual([])
+        })
+      ))
+
+    it('fails with ReviewNotConverging when a concern on the whole plan is held again and the plan is as it was', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, mission } = yield* fileLoop({
+            outputs: {
+              plan: reworked,
+              'plan-review': { concerns: [{ concern: 'No ticket covers sign-out' }, ...concerns('web').concerns] },
+              'reviewRevised[1]/plan-review:revise': { ...reworked, declined: [] },
+              'reviewRevised[1]/plan-review:recheck': {
+                concerns: [{ concern: 'No ticket covers sign-out', earlier: 'c1' }]
+              }
+            }
+          })
+
+          expect(failure(run.result)).toMatchObject({ _tag: 'ReviewNotConverging', revisions: 1 })
+          expect(String(failure(run.result))).toContain('raised before on the whole plan')
+          expect(mission.requests).toEqual([])
+        })
+      ))
+
+    it('fails with ReviewNotConverging when a concern is held again on a ticket the revision only renamed', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, mission } = yield* fileLoop({
+            outputs: {
+              plan: drafted([ticket('api'), ticket('web')]),
+              'plan-review': concerns('api', 'web'),
+              'reviewRevised[1]/plan-review:revise': {
+                ...drafted([{ ...ticket('api'), key: 'sign-in-api', title: 'Build the sign-in API' }, ticket('web')]),
+                declined: []
+              },
+              'reviewRevised[1]/plan-review:recheck': {
+                concerns: [{ ticket: 'sign-in-api', concern: 'It is still too big', earlier: 'c1' }]
+              }
+            }
+          })
+
+          expect(failure(run.result)).toMatchObject({ _tag: 'ReviewNotConverging', revisions: 1 })
+          expect(String(failure(run.result))).toContain('raised before on sign-in-api (api before)')
+          expect(mission.requests).toEqual([])
+        })
+      ))
+
+    it('follows a concern onto a ticket split from its own, until a revision leaves that ticket as it was', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const split = drafted([ticket('api-login'), ticket('api-logout'), ticket('web')])
+
+          const { run, mission } = yield* fileLoop({
+            outputs: {
+              plan: drafted([ticket('api'), ticket('web')]),
+              'plan-review': {
+                concerns: [...concerns('api', 'web').concerns, { ticket: 'web', concern: 'No limits' }]
+              },
+              'reviewRevised[1]/plan-review:revise': { ...split, declined: [] },
+              'reviewRevised[1]/plan-review:recheck': {
+                concerns: [
+                  { ticket: 'api-logout', concern: 'It is still too big', earlier: 'c1' },
+                  { ticket: 'web', concern: 'It names no route' }
+                ]
+              },
+              'reviewRevised[2]/plan-review:revise': {
+                ...drafted([ticket('api-login'), ticket('api-logout'), { ...ticket('web'), body: 'Serve /login' }]),
+                declined: []
+              },
+              'reviewRevised[2]/plan-review:recheck': {
+                concerns: [{ ticket: 'api-logout', concern: 'It is still too big', earlier: 'c1' }]
+              }
+            }
+          })
+
+          expect(failure(run.result)).toMatchObject({ _tag: 'ReviewNotConverging', revisions: 2 })
+          expect(String(failure(run.result))).toContain(
+            'raised before on api-logout, which the revision left as it was'
+          )
+          expect(mission.requests).toEqual([])
+        })
+      ))
+
+    it('revises again when a revision cuts 18 concerns to 8, one of them raised before on a ticket it changed', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const raised = (count: number, about: string) =>
+            Array.from({ length: count }, (_, index) => ({ ticket: 'api', concern: `${about} ${index + 1} is open` }))
+
+          const followRetry = ticket('deploy-job-follow-retry')
+          const revisedApi = { ...ticket('api'), body: 'What api needs, with each decision made' }
+
+          const revisedFollowRetry = {
+            ...followRetry,
+            title: 'Follow a retried deploy job',
+            body: 'Follow the job a retry starts, up to its end',
+            acceptanceCriteria: ['A retried deploy job is followed to its end']
+          }
+
+          const revised = drafted([
+            revisedApi,
+            revisedFollowRetry,
+            ticket('deploy-log-read'),
+            ticket('deploy-log-show', ['deploy-log-read']),
+            ticket('deploy-state')
+          ])
+
+          const settled = drafted([
+            { ...revisedApi, body: 'What api needs, with its limits stated' },
+            { ...revisedFollowRetry, body: 'Follow the job a retry starts, up to its end or its timeout' },
+            ...revised.tickets.slice(2)
+          ])
+
+          const { run, mission } = yield* fileLoop({
+            outputs: {
+              plan: drafted([ticket('api'), followRetry, ticket('deploy-log'), ticket('deploy-status')]),
+              'plan-review': {
+                concerns: [
+                  { ticket: 'deploy-job-follow-retry', concern: 'It does not say when following ends' },
+                  { ticket: 'deploy-log', concern: 'It leaves the log format open' },
+                  { ticket: 'deploy-status', concern: 'It leaves the state names open' },
+                  ...raised(15, 'Decision')
+                ]
+              },
+              'reviewRevised[1]/plan-review:revise': { ...revised, declined: [] },
+              'reviewRevised[1]/plan-review:recheck': {
+                concerns: [
+                  {
+                    ticket: 'deploy-job-follow-retry',
+                    concern: 'It does not say what happens at a timeout',
+                    earlier: 'c1'
+                  },
+                  { ticket: 'deploy-log-read', concern: 'It leaves the log format open', earlier: 'c2' },
+                  { ticket: 'deploy-state', concern: 'It leaves the state names open', earlier: 'c3' },
+                  ...raised(5, 'Limit')
+                ]
+              },
+              'reviewRevised[2]/plan-review:revise': { ...settled, declined: [] },
+              'reviewRevised[2]/plan-review:recheck': noConcerns,
+              'criteria-check': noneMet
+            }
+          })
+
+          expect(failure(run.result)).toBeUndefined()
+          expect(run.agentLaunches.map(launch => launch.step)).toContain('reviewRevised[2]/plan-review:revise')
+          expect(mission.requests).toHaveLength(1)
         })
       ))
 
@@ -3201,6 +3530,201 @@ describe('plan', () => {
           expect(mission.requests).toEqual([])
         })
       ))
+
+    it('ends every sequence of reviews, at the latest after as many revisions as the first review held concerns', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const first = 3
+          const counts = [0, 1, 2, 3]
+          const sequences = counts.flatMap(one => counts.flatMap(two => counts.map(three => [one, two, three])))
+
+          const held = (count: number) =>
+            Array.from({ length: count }, (_, index) => ({ ticket: 'api', concern: `Decision ${index + 1} is open` }))
+
+          const revisedIn = (round: number) => drafted([{ ...ticket('api'), body: `What api needs, take ${round}` }])
+
+          for (const sequence of sequences) {
+            const { run, mission } = yield* fileLoop({
+              outputs: {
+                plan: drafted([ticket('api')]),
+                'plan-review': { concerns: held(first) },
+                ...Object.fromEntries(
+                  sequence.flatMap((count, index) => [
+                    [`reviewRevised[${index + 1}]/plan-review:revise`, { ...revisedIn(index + 1), declined: [] }],
+                    [
+                      `reviewRevised[${index + 1}]/plan-review:recheck`,
+                      { concerns: held(count).map((concern, at) => ({ ...concern, earlier: `c${at + 1}` })) }
+                    ]
+                  ])
+                ),
+                'criteria-check': noneMet
+              }
+            })
+
+            const ended = failure(run.result)
+            const revised = run.agentLaunches.filter(launch => launch.step.endsWith(':revise')).length
+
+            expect(revised, sequence.join()).toBeLessThanOrEqual(first)
+
+            if (sequence[revised - 1] === 0) {
+              expect(ended, sequence.join()).toBeUndefined()
+              expect(mission.requests, sequence.join()).toHaveLength(1)
+            } else {
+              expect(ended, sequence.join()).toMatchObject({ _tag: 'ReviewNotConverging', revisions: revised })
+              expect(mission.requests, sequence.join()).toEqual([])
+            }
+          }
+        })
+      ))
+
+    describe('from a Plan Run whose review did not converge', () => {
+      const lastRevised = { ...reworked, spec: 'Admins sign in with SSO, through the identity gateway.' }
+
+      const stillRaised = { ticket: 'api', concern: 'api bundles two domains', earlier: 'c1' }
+
+      /** What a Plan Run that did not converge kept, as Kitman would give it to a later one. */
+      const keptBy = (outputs: TestLoopScript['outputs'], input?: { readonly reviewRevisions: number }) =>
+        Effect.gen(function* () {
+          const kept: {
+            readonly kind: string
+            readonly title: string
+            readonly text: string
+            readonly data?: Schema.Json | undefined
+          }[] = []
+
+          const { run, mission } = yield* fileLoop({
+            ...(input === undefined ? undefined : { input }),
+            outputs: outputs ?? {},
+            activities: {
+              artifact: {
+                run: request => Effect.sync(() => (kept.push(request), { artifactId: request.title }))
+              }
+            }
+          })
+
+          expect(failure(run.result)).toMatchObject({ _tag: 'ReviewNotConverging' })
+          expect(mission.requests).toEqual([])
+          expect(kept.map(({ kind }) => kind)).toEqual(['plan_unsettled'])
+
+          return kept.map(({ title, text, data }) => ({
+            artifactId: 'kept',
+            title,
+            text,
+            ...(data === undefined ? undefined : { data })
+          }))[0]
+        })
+
+      const unsettled = keptBy({
+        plan: reworked,
+        'plan-review': concerns('api'),
+        'reviewRevised[1]/plan-review:revise': { ...lastRevised, declined: [] },
+        'reviewRevised[1]/plan-review:recheck': { concerns: [stillRaised] }
+      })
+
+      const continued = (artifact: Schema.Json | undefined, outputs: TestLoopScript['outputs']) =>
+        fileLoop({
+          input: { fromPlanRunId: 'plan-run-1' },
+          hostSteps: { 'unsettled-plan-of': artifact === undefined ? {} : { artifact } },
+          outputs: outputs ?? {}
+        })
+
+      it('revises the last revised plan against its open concerns, and files it only once reviewed again', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const { run, mission } = yield* continued(yield* unsettled, {
+              'reviewRevised[1]/plan-review:revise': { ...lastRevised, declined: [] },
+              'reviewRevised[1]/plan-review:recheck': noConcerns,
+              'criteria-check': noneMet
+            })
+
+            expect(Exit.isSuccess(run.result)).toBe(true)
+            expect(run.agentLaunches.map(launch => launch.step)).toEqual([
+              'reviewRevised[1]/plan-review:revise',
+              'reviewRevised[1]/plan-review:recheck',
+              'criteria-check'
+            ])
+            expect(run.agentLaunches[0]?.prompt).toContain(lastRevised.spec)
+            expect(run.agentLaunches[0]?.prompt).toContain(stillRaised.concern)
+
+            const steps = run.steps.map(({ name }) => name)
+
+            expect(steps.indexOf('file-tasks')).toBeGreaterThan(steps.indexOf('reviewRevised[1]/plan-review:recheck'))
+            expect(mission.requests).toHaveLength(1)
+          })
+        ))
+
+      it('files nothing when the reviewer still holds the concern, and keeps the plan for the next Run', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const { run, mission } = yield* continued(yield* unsettled, {
+              'reviewRevised[1]/plan-review:revise': { ...lastRevised, declined: [] },
+              'reviewRevised[1]/plan-review:recheck': { concerns: [stillRaised] }
+            })
+
+            expect(failure(run.result)).toMatchObject({ _tag: 'ReviewNotConverging', revisions: 1 })
+            expect(mission.requests).toEqual([])
+            expect(run.steps.map(({ name }) => name)).toContain('unsettled-plan')
+          })
+        ))
+
+      it('keeps the plan too when reviewRevisions spent its revisions', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const kept = yield* keptBy({ plan: reworked, 'plan-review': concerns('api') }, { reviewRevisions: 0 })
+
+            expect(kept?.text).toContain('api is too big')
+          })
+        ))
+
+      const anew = {
+        plan: reworked,
+        'plan-review': noConcerns,
+        'criteria-check': noneMet
+      }
+
+      it.each([
+        ['Mission', { missionId: 'another-mission' }],
+        ['goal', { goal: 'Admins sign in with a passkey' }],
+        ['scope', { scope: { in: ['Passkeys'], out: [] } }]
+      ])('refuses a Run that planned another %s, planning and filing nothing', (_, input) =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const artifact = yield* unsettled
+
+            const { run, mission } = yield* fileLoop({
+              input: { fromPlanRunId: 'plan-run-1', ...input },
+              hostSteps: { 'unsettled-plan-of': artifact === undefined ? {} : { artifact } },
+              outputs: {}
+            })
+
+            expect(failure(run.result)).toMatchObject({ _tag: 'PlanInputRefused' })
+            expect(String(failure(run.result))).toContain('plan-run-1 planned another Mission, goal or scope')
+            expect(run.agentLaunches).toEqual([])
+            expect(mission.requests).toEqual([])
+          })
+        )
+      )
+
+      it.each([
+        ['kept none', {}],
+        ['kept one this Plan cannot read', { artifact: { artifactId: 'a', title: 'Plan', text: 'Plan', data: {} } }],
+        ['may not be read', scriptedFailure('Run plan-run-1 not found', 'not_found')]
+      ])('plans anew, and reviews that plan, when the Run it goes on from %s', (_, read) =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const { run, mission } = yield* fileLoop({
+              input: { fromPlanRunId: 'plan-run-1' },
+              hostSteps: { 'unsettled-plan-of': read },
+              outputs: anew
+            })
+
+            expect(Exit.isSuccess(run.result)).toBe(true)
+            expect(run.agentLaunches.map(launch => launch.step)).toEqual(['plan', 'plan-review', 'criteria-check'])
+            expect(mission.requests).toHaveLength(1)
+          })
+        )
+      )
+    })
 
     it('refuses mode file with implement true, planning nothing', () =>
       Effect.runPromise(

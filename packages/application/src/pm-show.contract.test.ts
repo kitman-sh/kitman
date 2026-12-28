@@ -208,35 +208,38 @@ const runLike = (
     })
   )
 
-/** An agent Step attempt of the Run that reported these tokens, or none. */
+/** An agent Step attempt of the Run that reported these tokens, or none; its id. */
 const attempt = (runId: string, tokens: readonly [number, number, number] | 'none') =>
   db(kitman => {
     const now = toDate(wallClockMillis())
     const attemptId = createId()
 
-    return kitman.insert(stepAttempts).values({
-      id: attemptId,
-      workspaceId,
-      runId,
-      stepKey: `step-${attemptId}`,
-      sequence: 0,
-      required: false,
-      outputRejections: 0,
-      reviewEvidenceJson: [],
-      attempt: 1,
-      status: 'completed',
-      inputManifestJson: { manifestVersion: 1, assembledAt: now.toISOString(), entries: [] },
-      executionJson: { agent: { id: 'pm' }, metadata: {} },
-      deferredName: `deferred-${attemptId}`,
-      checkout: 'none',
-      startedAt: now,
-      completedAt: now,
-      ...(tokens === 'none'
-        ? { tokensReported: false }
-        : { tokensReported: true, inputTokens: tokens[0], outputTokens: tokens[1], cachedTokens: tokens[2] }),
-      createdAt: now,
-      updatedAt: now
-    })
+    return kitman
+      .insert(stepAttempts)
+      .values({
+        id: attemptId,
+        workspaceId,
+        runId,
+        stepKey: `step-${attemptId}`,
+        sequence: 0,
+        required: false,
+        outputRejections: 0,
+        reviewEvidenceJson: [],
+        attempt: 1,
+        status: 'completed',
+        inputManifestJson: { manifestVersion: 1, assembledAt: now.toISOString(), entries: [] },
+        executionJson: { agent: { id: 'pm' }, metadata: {} },
+        deferredName: `deferred-${attemptId}`,
+        checkout: 'none',
+        startedAt: now,
+        completedAt: now,
+        ...(tokens === 'none'
+          ? { tokensReported: false }
+          : { tokensReported: true, inputTokens: tokens[0], outputTokens: tokens[1], cachedTokens: tokens[2] }),
+        createdAt: now,
+        updatedAt: now
+      })
+      .pipe(Effect.as(attemptId))
   })
 
 /** A Task of the Team now in `missionId`, released at `minutes` while it was in `releasedIn`. */
@@ -375,6 +378,8 @@ const questionIn = (
     readonly handedOn?: string
     readonly mine?: boolean
     readonly aboutMission?: string
+    /** Its agent asked it from this Step attempt, so it has no kind. */
+    readonly fromStep?: string
   }
 ) =>
   db(kitman =>
@@ -390,9 +395,9 @@ const questionIn = (
       ...(by === undefined
         ? undefined
         : {
-            pmKind: 'mission_scope' as const,
-            pmRecommendation: 'Narrow',
-            pmReason: 'Two weeks saved.',
+            ...(by.fromStep === undefined
+              ? { pmKind: 'mission_scope' as const, pmRecommendation: 'Narrow', pmReason: 'Two weeks saved.' }
+              : { stepAttemptId: by.fromStep }),
             askedByRunId: by.asked ?? null,
             handedOnByRunId: by.handedOn ?? null,
             pmRatedMine: by.mine ?? null,
@@ -588,6 +593,25 @@ contract("a PM's state, actions and spend, against Postgres", () => {
           rated: 0,
           mine: 0
         })
+      })
+  )
+
+  it.live(
+    "leaves out a Question a pm-mission Child Run's agent asked from its Step about a private Mission the reader cannot see",
+    () =>
+      Effect.gen(function* () {
+        yield* seedOnce
+        const visionId = yield* visionOf('Private Step asking')
+        const subject = { kind: 'vision', id: visionId } as const
+        const secret = yield* missionOf('Secret Step', { visionId, privateTo: [insider] })
+        const pmRun = yield* pmRunOf(subject, 10)
+        const child = yield* runLike(pmRun, 'pm-mission', { parentRunId: pmRun, missionId: secret })
+
+        yield* questionIn(pmRun, { asked: pmRun, fromStep: yield* attempt(pmRun, 'none') })
+        yield* questionIn(child, { asked: child, fromStep: yield* attempt(child, 'none'), mine: true })
+
+        expect((yield* show(subject, outsider)).interruptions).toEqual({ asked: 1, rated: 0, mine: 0 })
+        expect((yield* show(subject, insider)).interruptions).toEqual({ asked: 2, rated: 1, mine: 1 })
       })
   )
 

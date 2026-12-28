@@ -273,7 +273,7 @@ export const RepositoryCheck = Schema.Struct({
   readsTarget: Schema.optionalKey(Schema.Boolean),
   /** When it runs; `gate` for a check that is the pipeline or reads its target, else `inner`, when left out. */
   tier: Schema.optionalKey(CheckTier),
-  /** What an `inner` verify runs in place of `command`: only what the change affects since `KITMAN_BASE_REVISION`. */
+  /** What an `inner` or `landing` verify runs in place of `command`: only what the change affects since `KITMAN_BASE_REVISION`. */
   affected: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000))),
   /** The Secrets it gets in its environment, as references in a sandbox. */
   secrets: Schema.optionalKey(Schema.Array(SecretName).check(Schema.isMaxLength(50)))
@@ -287,8 +287,8 @@ export const tierOf = (check: Pick<RepositoryCheck, 'tier' | 'pipeline' | 'reads
 export const SelectedCheck = Schema.Struct({
   ...Struct.omit(RepositoryCheck.fields, ['tier', 'affected']),
   /**
-   * The whole check, when `command` runs only what the change affects. The baseline runs this one: nothing is affected
-   * there, so `command` would pass without showing a failure the baseline already has.
+   * The whole check, when `command` runs only what the change affects. The baseline runs this one once `command`
+   * failed: nothing is affected there, so `command` would pass without showing a failure the baseline already has.
    */
   fullCommand: Schema.optionalKey(RepositoryCheck.fields.command)
 })
@@ -297,8 +297,26 @@ export const SelectedCheck = Schema.Struct({
 export const wholeCheck = ({ fullCommand, ...check }: SelectedCheck): SelectedCheck =>
   fullCommand === undefined ? check : { ...check, command: fullCommand }
 
-/** The checks a `verify` runs: those of one tier, or `all`. */
-export const VerifyTier = Schema.Literals(['inner', 'gate', 'all'])
+const onSkippedFiles = ({ command }: SelectedCheck) => `${command.slice(0, 1_900)} # on the files of skipped tests, `
+
+/**
+ * The check as its evidence names it when the baseline ran `command` on only the files of tests the head skipped, which
+ * `digest` tells from others. That evidence never answers for the check itself.
+ */
+export const skippedFilesCheck = (check: SelectedCheck, digest: string): SelectedCheck => ({
+  ...wholeCheck(check),
+  command: `${onSkippedFiles(check)}${digest}`
+})
+
+/** Whether `command` is one `skippedFilesCheck` gave this check. */
+export const isSkippedFilesCommand = (check: SelectedCheck, command: string) =>
+  check.fullCommand !== undefined && command.startsWith(onSkippedFiles(check))
+
+/**
+ * The checks a `verify` runs: those of one tier, `all`, or what a `landing` needs where the forge must pass its own
+ * checks before the merge: both tiers but the pipeline, each on only what the change affects when it says how.
+ */
+export const VerifyTier = Schema.Literals(['inner', 'gate', 'all', 'landing'])
 
 /** What a `verify` asked for, which Kitman selects its checks by once a Runner has read the Repository Profile. */
 export const VerifyRequest = Schema.Struct({
@@ -784,6 +802,9 @@ export const WorkUnitClaimResult = Schema.Struct({
   replicaFull: Schema.optionalKey(Schema.Literal(true))
 })
 
+/** The most Work Units a claim names as those it carries on. */
+export const MaxCarriedOnWorkUnits = 100
+
 /** Runner-supplied lease identity for an immediate claim. */
 export const WorkUnitClaimInput = Schema.Struct({
   /** Optional only for the Runner control plane; it selects eligible work server-side. */
@@ -804,7 +825,13 @@ export const WorkUnitClaimInput = Schema.Struct({
   /** `true` to take only a `resolveRevisions` Step, which holds none of the Runner's slots. */
   resolveOnly: Schema.optionalKey(Schema.Boolean),
   /** `true` to take only a deploy to a target that names the Runner, which holds none of its slots. */
-  deployOnly: Schema.optionalKey(Schema.Boolean)
+  deployOnly: Schema.optionalKey(Schema.Boolean),
+  /** `true` to take only a deploy to a target that names no Runner, which holds none of the Runner's slots. */
+  unnamedDeployOnly: Schema.optionalKey(Schema.Boolean),
+  /** `true` to be offered no verify Step, measure or command but `deploy`, as while the Runner can start no Environment. */
+  withoutChecks: Schema.optionalKey(Schema.Boolean),
+  /** Verify Steps whose checks run on in an Environment of this Runner, which a claim `withoutChecks` is offered too. */
+  carriesOn: Schema.optionalKey(Schema.Array(Id).check(Schema.isMaxLength(MaxCarriedOnWorkUnits)))
 })
 
 /** Canonical lease-renewal payload for any externally executed Work Unit. */
@@ -824,6 +851,17 @@ export const WorkUnitHeartbeatInput = Schema.Struct({
   )
 })
 
+/** Who holds a Work Unit, as its Runner sees it: `held` by that Runner itself, under a lease that has not ended. */
+export const WorkUnitHold = Schema.Union([
+  Schema.Struct({ workUnitId: Schema.String, state: Schema.Literals(['settled', 'held', 'held_elsewhere']) }),
+  Schema.Struct({
+    workUnitId: Schema.String,
+    state: Schema.Literal('unclaimed'),
+    /** How long ago its last lease ended, or it was first offered. */
+    unclaimedMillis: Schema.Finite
+  })
+])
+
 /** `settled` means the control plane already recorded this Work Unit's outcome; the Runner stops and reports nothing. */
 export const WorkUnitHeartbeatResult = Schema.Struct({
   settled: Schema.Boolean,
@@ -837,21 +875,24 @@ export const WorkUnitHeartbeatResult = Schema.Struct({
   /** An agent Step's agent waits on a Question: the Runner parks the Step rather than hold its slot. */
   questionOpen: Schema.optionalKey(Schema.Boolean),
   /** Those of the heartbeat's `secrets` deleted or replaced since they were delivered: their references stop working. */
-  revokedSecrets: Schema.optionalKey(Schema.Array(SecretName))
+  revokedSecrets: Schema.optionalKey(Schema.Array(SecretName)),
+  /** The `revision` of the Work Unit's `WorkUnitNetworkHosts`; a Runner that applied another reads them again. */
+  networkRevision: Schema.optionalKey(Schema.String)
 })
 
 export const programCrashOutputChars = 4000
 
 /**
  * The error class a failed Step names as its code: a conflict only a person or a rebase settles, herdr-core refusing
- * the Step's pane, a check that stalled with no progress — these two are the Runner's infrastructure — a verify with
- * nothing to run as the base branch declares no checks, or a deploy that started nothing, as its released tags do not
+ * the Step's pane, a check that stalled with no progress, services a check needs that a Runner could not start — these
+ * three are the Runner's infrastructure — a verify with nothing to run as the base branch declares no checks, or a deploy that started nothing, as its released tags do not
  * allow it, or a person refused its deploy files.
  */
 export const WorkUnitFailureClass = Schema.Literals([
   'BranchConflict',
   'HerdrCoreRpcError',
   'CheckStalled',
+  'ServicesUnavailable',
   'NoChecks',
   'DeployRefused',
   'DeployNotApproved'
@@ -902,7 +943,9 @@ export const CheckEvidence = Schema.Struct({
   /** The Run Files the check kept: its log and what it left in `KITMAN_RUN_FILES_DIR`. */
   fileIds: Schema.optionalKey(Schema.Array(Schema.String).check(Schema.isMaxLength(51))),
   /** What the JUnit reports the check left in `KITMAN_RUN_FILES_DIR` say; absent from older Runners. */
-  tests: Schema.optionalKey(CheckTests)
+  tests: Schema.optionalKey(CheckTests),
+  /** Evidence Kitman already held, with the tests it skipped run again; it is recorded over what Kitman held. */
+  rechecked: Schema.optionalKey(Schema.Boolean)
 })
 
 /** Checks run at one revision; `tree` is the revision's git tree id. Checks the tree already had are left out. */
@@ -1183,6 +1226,8 @@ export type WorkUnitClaimInput = (typeof WorkUnitClaimInput)['Type']
 export type WorkUnitHeartbeatInput = (typeof WorkUnitHeartbeatInput)['Type']
 
 export type WorkUnitHeartbeatResult = (typeof WorkUnitHeartbeatResult)['Type']
+
+export type WorkUnitHold = (typeof WorkUnitHold)['Type']
 
 export type WorkUnitReleaseInput = (typeof WorkUnitReleaseInput)['Type']
 

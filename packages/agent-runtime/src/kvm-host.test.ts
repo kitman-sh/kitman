@@ -21,24 +21,39 @@ const refused: KvmAccess = { kind: 'refused', holder: { owner: 'root', group: 'k
 
 const engineFix = 'Look at the Engine that join started.'
 
+type KvmState = { access: KvmAccess; opened: number }
+
+type EgressState = { problem: RunnerProblemReport | undefined; asked: number }
+
+const egressDown: RunnerProblemReport = { code: 'egress_down', message: 'Egress does not run.', fix: 'Restart it.' }
+
 /** A machine whose KVM device opens as `access` says, and an in-memory Engine to change. */
 const machine = (
   access: KvmAccess,
   changed: (engine: EngineValue, kvm: { access: KvmAccess }) => Partial<EngineValue> = () => ({})
 ) =>
   Effect.gen(function* () {
-    const kvm = { access, opened: 0 }
+    const kvm: KvmState = { access, opened: 0 }
+    const egress: EgressState = { problem: undefined, asked: 0 }
     const fake = makeInMemoryEngine()
     const inMemory = yield* Effect.provide(Effect.service(Engine), fake.layer)
     const engine = { ...inMemory, ...changed(inMemory, kvm) }
 
-    const host = makeVmHost({
-      open: Effect.sync(() => {
-        kvm.opened += 1
+    const host = makeVmHost(
+      {
+        open: Effect.sync(() => {
+          kvm.opened += 1
 
-        return kvm.access
-      })
-    })
+          return kvm.access
+        })
+      },
+      () =>
+        Effect.sync(() => {
+          egress.asked += 1
+
+          return egress.problem
+        })
+    )
 
     const check = (options: { readonly usesVm?: boolean; readonly engine?: EngineValue | undefined } = {}) =>
       Effect.gen(function* () {
@@ -52,7 +67,7 @@ const machine = (
         return yield* Fiber.join(checking)
       })
 
-    return { kvm, host, check, left: engine.list({}) }
+    return { kvm, egress, host, check, left: engine.list({}) }
   })
 
 describe('a check of a machine for VMs', () => {
@@ -206,6 +221,74 @@ describe('a heartbeat on a machine for VMs', () => {
       kvm.access = open
 
       expect(yield* host.heartbeat(true)).toBeUndefined()
+    })
+  )
+})
+
+describe('a machine whose Egress is down', () => {
+  it.effect('starts no VM, and tests one once it is back', () =>
+    Effect.gen(function* () {
+      const started: string[] = []
+
+      const { check, egress } = yield* machine(open, engine => ({
+        start: id => Effect.tap(engine.start(id), () => Effect.sync(() => started.push(id)))
+      }))
+
+      egress.problem = egressDown
+
+      expect(yield* check()).toEqual(egressDown)
+      expect(started).toEqual([])
+
+      egress.problem = undefined
+
+      expect(yield* check()).toBeUndefined()
+      expect(started).toHaveLength(1)
+    })
+  )
+
+  it.effect('does not take an Egress that stopped during the test for a machine that starts no VMs', () =>
+    Effect.gen(function* () {
+      const { check, egress, host } = yield* machine(open, () => ({
+        start: () =>
+          Effect.suspend(() => {
+            egress.problem = egressDown
+
+            return Effect.fail(new EngineRefused({ operation: 'start an Environment', reason: 'no' }))
+          })
+      }))
+
+      expect(yield* check()).toEqual(egressDown)
+      egress.problem = undefined
+      expect(yield* host.heartbeat(true)).toBeUndefined()
+    })
+  )
+
+  it.effect('reports it at each heartbeat until it is back, after what is wrong with KVM', () =>
+    Effect.gen(function* () {
+      const { check, egress, host, kvm } = yield* machine(open)
+      yield* check()
+      egress.problem = egressDown
+
+      expect(yield* host.heartbeat(true)).toEqual(egressDown)
+      expect(yield* host.heartbeat(false)).toBeUndefined()
+
+      kvm.access = missing
+      expect(yield* host.heartbeat(true)).toMatchObject({ code: 'no_kvm' })
+
+      kvm.access = open
+      egress.problem = undefined
+      expect(yield* host.heartbeat(true)).toBeUndefined()
+    })
+  )
+
+  it.effect('says nothing of it without an Engine, which has no Egress', () =>
+    Effect.gen(function* () {
+      const { check, egress, host } = yield* machine(open)
+      egress.problem = egressDown
+
+      expect(yield* check({ engine: undefined })).toBeUndefined()
+      expect(yield* host.heartbeat(true)).toBeUndefined()
+      expect(egress.asked).toBe(0)
     })
   )
 })

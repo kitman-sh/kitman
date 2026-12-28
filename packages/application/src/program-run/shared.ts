@@ -19,6 +19,7 @@ import {
   questions,
   resourceClaims,
   runnerReplicas,
+  runnerWorkspaceAttachments,
   stepAttempts,
   tasks,
   taskTeams,
@@ -29,8 +30,8 @@ import {
   workUnits,
   type WorkUnitKind
 } from '@kitman/db'
-import { runReadByEveryReaderOf } from '@kitman/db/team-reader'
-import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, lte, not, or, sql } from 'drizzle-orm'
+import { runContextNotPrivate, runReadByEveryReaderOf, runTeamNotPrivate } from '@kitman/db/team-reader'
+import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, lte, not, or, sql, type SQL } from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
@@ -274,9 +275,11 @@ export class ClaimTurnPassed extends Data.TaggedError('ClaimTurnPassed')<{ reado
 export interface BesideSlotsClaim {
   readonly resolveOnly?: boolean | undefined
   readonly deployOnly?: boolean | undefined
+  readonly unnamedDeployOnly?: boolean | undefined
 }
 
-export const asksBesideSlots = (claim: BesideSlotsClaim) => claim.resolveOnly === true || claim.deployOnly === true
+export const asksBesideSlots = (claim: BesideSlotsClaim) =>
+  claim.resolveOnly === true || claim.deployOnly === true || claim.unnamedDeployOnly === true
 
 type SlotClaim = PoolSlots &
   BesideSlotsClaim & {
@@ -346,14 +349,23 @@ type LeasingClaim = PoolSlots &
  * Passes the turn of the claim's pool on by the Work Unit it is about to lease, whose `claim_rank` the lease changes. Work
  * claimed outside the claim order, beside the slots or a completed Run's Judgement, takes no turn.
  */
-const passClaimTurn = (tx: Transaction, workUnitId: string, claim: LeasingClaim, now: Date) =>
+const passClaimTurn = (
+  tx: Transaction,
+  unit: Pick<typeof workUnits.$inferSelect, 'id' | 'workspaceId'>,
+  claim: LeasingClaim,
+  now: Date
+) =>
   Effect.gen(function* () {
     if (asksBesideSlots(claim) || claim.finishedJudgement === true) return
 
     const [claimed] = yield* tx
-      .select({ claimRank: workUnits.claimRank, ships: claimShips, overdueSince: claimOverdueSince(now) })
+      .select({
+        claimRank: workUnits.claimRank,
+        ships: claimShips,
+        overdueSince: claimOverdueSince(now, { workspaceId: unit.workspaceId })
+      })
       .from(workUnits)
-      .where(eq(workUnits.id, workUnitId))
+      .where(eq(workUnits.id, unit.id))
 
     if (claimed === undefined) return
     const turn = yield* replicaClaimTurn(tx, claim.runnerReplicaId, claim.pool)
@@ -372,7 +384,7 @@ const passClaimTurn = (tx: Transaction, workUnitId: string, claim: LeasingClaim,
 
 export const leaseWorkUnit = (tx: Transaction, unit: typeof workUnits.$inferSelect, claim: LeasingClaim, now: Date) =>
   Effect.gen(function* () {
-    yield* passClaimTurn(tx, unit.id, claim, now)
+    yield* passClaimTurn(tx, unit, claim, now)
 
     const [leased] = yield* tx
       .update(workUnits)
@@ -577,11 +589,14 @@ export const claimPriority = sql<number>`coalesce((
   WHERE ${runs.id} = ${workUnits.runId}
 ), 5)`.mapWith(Number)
 
-/** The Work Unit's `hoursPerPriorityLevel` in `QueuedWork`: its Team's, or the default. */
-export const claimHoursPerPriorityLevel = sql<number>`coalesce((
+const hoursPerPriorityLevelOf = (teamId: AnyPgColumn | SQL) =>
+  sql<number>`coalesce((
   SELECT ${teamDeliverySettings.hoursPerPriorityLevel} FROM ${teamDeliverySettings}
-  WHERE ${teamDeliverySettings.teamId} = ${workUnits.teamId}
+  WHERE ${teamDeliverySettings.teamId} = ${teamId}
 ), ${sql.raw(String(DefaultHoursPerPriorityLevel))})`.mapWith(Number)
+
+/** The Work Unit's `hoursPerPriorityLevel` in `QueuedWork`: its Team's, or the default. */
+export const claimHoursPerPriorityLevel = hoursPerPriorityLevelOf(workUnits.teamId)
 
 /** `agedUrgency` in SQL: the priority, one level more urgent for each period the Work Unit has waited by `now`. */
 export const claimUrgency = (now: Date) =>
@@ -621,10 +636,22 @@ export const queuedForSlot = (unit: string, run: string, now: Date) => {
   )`
 }
 
+/** Whether the Work Unit aliased `unit` settled in the window before `now` that throughput is read over. */
+const servedLately = (unit: string, now: Date) => {
+  const served = sql.raw(unit)
+
+  return sql<boolean>`(
+    ${served}.status IN ('completed', 'failed')
+    AND ${served}.settled_at > ${now.toISOString()}::timestamp - make_interval(hours => ${sql.raw(String(ThroughputWindowHours))})
+    AND ${served}.settled_at <= ${now.toISOString()}::timestamp
+  )`
+}
+
 /**
  * `QueueThroughput.queued` in SQL: the Work Unit's Workspace's live Work Units queued for a slot at `now` no later
  * than it (excluding paused Runs, completed Runs' Judgements, agent Steps parked on an open Question, and other
- * `resolveRevisions` Steps, which need no slot) that every reader of the Work Unit may read.
+ * `resolveRevisions` Steps, which need no slot) that every reader of the Work Unit may read. This, `claimServed` and
+ * `claimLatestOverdue` read the queue again for each row, so a claim orders by `passedBounds` instead.
  */
 export const claimQueued = (now: Date) =>
   sql<number>`(
@@ -645,9 +672,8 @@ export const claimServed = (now: Date) =>
   sql<number>`(
   SELECT count(*) FROM ${workUnits} AS served
   JOIN ${runs} AS served_run ON served_run.id = served.run_id
-  WHERE served.workspace_id = ${workUnits.workspaceId} AND served.status IN ('completed', 'failed')
-    AND served.settled_at > ${now.toISOString()}::timestamp - make_interval(hours => ${sql.raw(String(ThroughputWindowHours))})
-    AND served.settled_at <= ${now.toISOString()}::timestamp
+  WHERE served.workspace_id = ${workUnits.workspaceId}
+    AND ${servedLately('served', now)}
     AND NOT ${resolvesRevisions(sql`served.id`)}
     AND ${runReadByEveryReaderOf('served_run', { runId: workUnits.runId, teamId: workUnits.teamId })}
 )`.mapWith(Number)
@@ -667,16 +693,94 @@ export const claimLatestOverdue = (now: Date) =>
     AND ${runReadByEveryReaderOf('recorded_run', { runId: workUnits.runId, teamId: workUnits.teamId })}
 )`.mapWith(workUnits.createdAt)
 
-/** `passedBoundAt` in SQL: when the Work Unit went past its bound, as recorded or by `overdueAfterMillis`, or null. */
-export const claimOverdueSince = (now: Date) =>
-  sql<Date | null>`coalesce(${workUnits.overdueSince}, (
-  SELECT CASE WHEN bound.at <= ${now.toISOString()}::timestamp THEN greatest(bound.at, ${claimLatestOverdue(now)}) END
-  FROM (SELECT ${workUnits.createdAt} + make_interval(secs => least(
-    ${sql.raw(String(NoPriority))} * 3600.0 * ${claimHoursPerPriorityLevel},
-    ${sql.raw(String(OverdueDrainMultiple))} * ${claimQueued(now)} * ${sql.raw(String(ThroughputWindowHours * 3600))}.0
-      / nullif(${claimServed(now)}, 0)
-  )) AS at) AS bound
-))`.mapWith(workUnits.createdAt)
+/** The Workspaces whose queues a claim reads: its Runner's own, and with `runnerId` those the Runner is attached to. */
+export interface ClaimScope {
+  readonly workspaceId: string
+  readonly runnerId?: string
+}
+
+/** An array, not an OR with a subquery, so Postgres seeks the indexes of `work_units` that lead with the Workspace. */
+const inScope = (workspaceId: SQL, scope: ClaimScope | undefined) => {
+  if (scope === undefined)
+    return sql`${workspaceId} = ANY(ARRAY(SELECT DISTINCT active.workspace_id FROM ${workUnits} AS active WHERE active.status = 'active'))`
+
+  const attached =
+    scope.runnerId === undefined
+      ? sql``
+      : sql` UNION SELECT attachment.workspace_id FROM ${runnerWorkspaceAttachments} AS attachment WHERE attachment.runner_id = ${scope.runnerId}`
+
+  return sql`${workspaceId} = ANY(ARRAY(SELECT ${scope.workspaceId}::text${attached}))`
+}
+
+/**
+ * `passedBoundAt` of every active Work Unit of `scope`, or of every Workspace without one, that is past its bound at
+ * `now` with none recorded, as rows of its `id`, `at`, and whether it is `queued` for a slot.
+ *
+ * It reads the queue once for all of them. Each counted Work Unit has one `audience`, the widest whose every reader may
+ * read its Run: the Workspace, the Run's private Team, or the Run alone. A Work Unit's `QueueThroughput` is what those
+ * three hold of its own, as `runReadByEveryReaderOf` has it: running counts over `created_at` for `queued`, and
+ * `tally` for `served` and `latestOverdue`.
+ */
+export const passedBounds = (now: Date, scope?: ClaimScope) => {
+  const queuedBefore = (audience: 'workspace' | 'team' | 'run') => {
+    const readers = sql.raw(`unit.${audience}`)
+
+    return sql`count(*) FILTER (WHERE unit.queued AND NOT unit.beside_slots AND unit.audience = ${readers})
+      OVER (PARTITION BY ${readers} ORDER BY unit.created_at)`
+  }
+
+  return sql`(
+  WITH unit AS MATERIALIZED (
+    SELECT counted.*, CASE
+      WHEN NOT counted.context_shared THEN counted.run
+      WHEN counted.team_shared THEN counted.workspace
+      ELSE counted.team
+    END AS audience
+    FROM (
+      SELECT work.id, work.team_id, work.created_at, work.overdue_since, work.status = 'active' AS active,
+        'workspace:' || work.workspace_id AS workspace, 'team:' || work.team_id AS team, 'run:' || work.run_id AS run,
+        ${runTeamNotPrivate('work_run')} AS team_shared, ${runContextNotPrivate('work_run')} AS context_shared,
+        ${queuedForSlot('work', 'work_run', now)} AS queued, ${resolvesRevisions(sql`work.id`)} AS beside_slots
+      FROM ${workUnits} AS work
+      JOIN ${runs} AS work_run ON work_run.id = work.run_id
+      WHERE ${inScope(sql`work.workspace_id`, scope)} AND (work.status = 'active' OR ${servedLately('work', now)})
+    ) AS counted
+  ), tally AS (
+    SELECT unit.audience, count(*) FILTER (WHERE NOT unit.active) AS served,
+      max(unit.overdue_since) FILTER (WHERE unit.queued) AS latest_overdue
+    FROM unit WHERE NOT unit.beside_slots GROUP BY unit.audience
+  )
+  SELECT bounded.id, bounded.queued, greatest(bounded.bound, bounded.latest_overdue) AS at
+  FROM (
+    SELECT unit.id, unit.queued, unit.overdue_since,
+      greatest(of_workspace.latest_overdue, of_team.latest_overdue, of_run.latest_overdue) AS latest_overdue,
+      unit.created_at + make_interval(secs => least(
+        ${sql.raw(String(NoPriority))} * 3600.0 * ${hoursPerPriorityLevelOf(sql`unit.team_id`)},
+        ${sql.raw(String(OverdueDrainMultiple))} * (
+          ${queuedBefore('workspace')} + ${queuedBefore('team')} + ${queuedBefore('run')}
+          + (unit.queued AND unit.beside_slots)::int
+        ) * ${sql.raw(String(ThroughputWindowHours * 3600))}.0
+          / nullif(coalesce(of_workspace.served, 0) + coalesce(of_team.served, 0) + coalesce(of_run.served, 0), 0)
+      )) AS bound
+    FROM unit
+    LEFT JOIN tally AS of_workspace ON of_workspace.audience = unit.workspace
+    LEFT JOIN tally AS of_team ON of_team.audience = unit.team
+    LEFT JOIN tally AS of_run ON of_run.audience = unit.run
+    WHERE unit.active
+  ) AS bounded
+  WHERE bounded.overdue_since IS NULL AND bounded.bound <= ${now.toISOString()}::timestamp
+)`
+}
+
+/**
+ * `passedBoundAt` in SQL: when the Work Unit went past its bound, as recorded or by `overdueAfterMillis`, or null. The
+ * `passedBounds` of `scope`, which holds the Work Unit's Workspace, names no row of the query, so Postgres reads them
+ * once for all its rows, and only when it has one to order.
+ */
+export const claimOverdueSince = (now: Date, scope: ClaimScope) =>
+  sql<Date | null>`coalesce(${workUnits.overdueSince}, ((
+  SELECT jsonb_object_agg(passed.id, passed.at) FROM ${passedBounds(now, scope)} AS passed
+) ->> ${workUnits.id})::timestamp)`.mapWith(workUnits.createdAt)
 
 /** `ClaimOrdered.overdueRecorded` in SQL. */
 export const claimOverdueRecorded = sql<boolean>`(${workUnits.overdueSince} IS NOT NULL)`.mapWith(Boolean)
@@ -701,13 +805,14 @@ export const claimShips = sql<boolean>`EXISTS (
 /**
  * `compareClaimOrder` in SQL at `now` for a replica on `turn`: ship what is merged, by stored rank, then work in
  * progress when it is its turn, then overdue work by when it became overdue, then finish what is started, then the
- * Task's priority, then the most aged urgency, then the oldest.
+ * Task's priority, then the most aged urgency, then the oldest. `overdueSince` is `claimOverdueSince`, or the name a
+ * query selects it as, which then reads it once.
  */
-export const claimOrderBy = (now: Date, turn: ClaimTurn) =>
+export const claimOrderBy = (now: Date, turn: ClaimTurn, overdueSince: SQL) =>
   [
     asc(sql`CASE WHEN ${claimShips} THEN ${workUnits.claimRank} ELSE ${sql.raw(String(StoredClaimRanks.length))} END`),
     ...(turn === 'in_progress' ? [asc(sql`least(${workUnits.claimRank}, 1)`)] : []),
-    asc(claimOverdueSince(now)),
+    asc(overdueSince),
     desc(claimOverdueRecorded),
     asc(workUnits.claimRank),
     asc(claimPriority),

@@ -3,6 +3,8 @@ import { runnerDataLayout } from '../runner-storage'
 /** Where one Runner's Egress keeps its files, which only the Runner's user can open. */
 export type EgressFiles = {
   readonly directory: string
+  /** One copy of `kitman` per version it was started with, which an update of the Runner's leaves alone. */
+  readonly versions: string
   /** One file per Environment, named by its VM's id. */
   readonly policies: string
   /** What the Engine shows with each connection, as 64 hex digits. Kept, as running VMs hold it. */
@@ -13,6 +15,7 @@ export type EgressFiles = {
 
 export const egressFilesIn = (directory: string): EgressFiles => ({
   directory,
+  versions: `${directory}/versions`,
   policies: `${directory}/policies`,
   token: `${directory}/token`,
   socket: `${directory}/control.sock`

@@ -1,11 +1,13 @@
 import {
   isBlocking,
+  pipelineStatus,
   testsNotRunReasons,
   verify,
   type MergedFinding,
   type ScopeJudgement,
   type SettledRound,
-  type VerifyResult
+  type VerifyResult,
+  type VerifyTier
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Struct from 'effect/Struct'
@@ -41,11 +43,26 @@ const nothingToVerify = (reason: string) =>
   reason.includes('declares no checks; add some to its checks')
 
 /**
+ * The tier a landing verifies with, by a read that asked for `forgeChecksRequired`: `landing` where the forge must pass
+ * its own checks, which run the whole suite, before the merge. None, for every check whole, where it need not or Kitman
+ * cannot tell.
+ */
+export const landingTierOf = ({ forgeChecksRequired }: { readonly forgeChecksRequired?: boolean | undefined }) =>
+  forgeChecksRequired === true ? ('landing' as const) : undefined
+
+/** Reads the tier a landing of a ChangeRequest verifies with, as `landingTierOf` gives it. */
+export const landingTier = (name: string, changeRequestId: string) =>
+  pipelineStatus(name, { changeRequestId, forgeChecksRequired: true }).pipe(
+    Effect.map(landingTierOf),
+    Effect.catchTag('StepFailed', () => Effect.undefined)
+  )
+
+/**
  * Verify at a ChangeRequest's head: the checks it broke and the tests it never ran. A repository with nothing for verify
  * to run has no skips to compare; a head Kitman otherwise could not verify ran none.
  */
-export const verifyHead = (name: string, revision: string) =>
-  verify(name, { revision }).pipe(
+export const verifyHead = (name: string, revision: string, tier?: VerifyTier) =>
+  verify(name, { revision, ...(tier === undefined ? undefined : { tier }) }).pipe(
     Effect.map(head => ({ failing: brokenChecks(head).map(check => check.name), notRun: testsNotRunReasons(head) })),
     Effect.catchTag('StepFailed', failed =>
       Effect.succeed({
@@ -155,12 +172,21 @@ export const unsettledItems = (settled: SettledRound) =>
 
 /** The tests the checks skipped on the head where the baseline ran them or did not have them. */
 export const notVerifiedSection = (head: VerifyResult) => {
-  const listed = head.checks.flatMap(entry => [
-    ...(entry.newNotRun ?? []).map(test => `- ${entry.name}: \`${test}\` is new and was skipped`),
-    ...(entry.skippedSinceBaseline ?? []).map(
-      test => `- ${entry.name}: \`${test}\` was skipped, and ran on the base branch`
-    )
-  ])
+  const listed = head.checks.flatMap(entry => {
+    const rerunSkipped = new Set(entry.skippedRerun?.skippedTests ?? [])
+    const rerunCouldNotRun = entry.skippedRerun?.rerunFailed === true
+
+    return [
+      ...(entry.newNotRun ?? []).map(test => `- ${entry.name}: \`${test}\` is new and was skipped`),
+      ...(entry.skippedSinceBaseline ?? []).map(
+        test =>
+          `- ${entry.name}: \`${test}\` was skipped, and ran on the base branch${rerunSkipped.has(test) ? ' (the rerun still skipped it)' : rerunCouldNotRun ? ' (the rerun could not run it)' : ''}`
+      ),
+      ...(entry.skippedRerun?.failedTests ?? []).map(
+        test => `- ${entry.name}: \`${test}\` was skipped on the first run and failed on the rerun`
+      )
+    ]
+  })
 
   return listed.length === 0
     ? undefined

@@ -130,6 +130,8 @@ import type {
   RunnerWorkspaceAttachmentList,
   RunnerDefaultHarnessInput,
   RunnerSettingsHistory,
+  RunnerEnvironments,
+  RunnerEnvironmentsQuery,
   RunnerSizes,
   RunnerSettingsUpdate,
   RunnerRescope,
@@ -3352,6 +3354,22 @@ export class KitmanEffectClient {
     })
   }
 
+  /**
+   * Accepts a mission Proposal: approves `revisionId`, unless the Proposal is approved already, and applies it, which
+   * creates its Mission once. When only applying fails, the error's `operation` is `applyProposal` and accepting it
+   * again finishes it.
+   */
+  acceptMissionProposal(
+    proposal: Pick<Proposal, 'id' | 'status'>,
+    revisionId: string
+  ): Effect.Effect<ProposalApplicationResult, KitmanClientError> {
+    const apply = this.applyProposal(proposal.id, { revisionId })
+
+    return proposal.status === 'approved' || proposal.status === 'applied'
+      ? apply
+      : Effect.andThen(this.approveProposal(proposal.id, { revisionId }), apply)
+  }
+
   rejectProposal(
     proposalId: string,
     input: ProposalApplicationInput
@@ -4220,6 +4238,18 @@ export class KitmanEffectClient {
 
   listRunnerSizes(runnerId: string): Effect.Effect<RunnerSizes, KitmanClientError> {
     return this.request('listRunnerSizes', `/runners/${segment(runnerId)}/sizes`, {
+      headers: this.headers()
+    })
+  }
+
+  /** Over the Runner's last 200 Runs that used `vm`, or with `since` over every such Run that began after it. */
+  getRunnerEnvironments(
+    runnerId: string,
+    options: RunnerEnvironmentsQuery = {}
+  ): Effect.Effect<RunnerEnvironments, KitmanClientError> {
+    const query = options.since === undefined ? '' : `?${new URLSearchParams({ since: options.since }).toString()}`
+
+    return this.request('getRunnerEnvironments', `/runners/${segment(runnerId)}/environments${query}`, {
       headers: this.headers()
     })
   }

@@ -12,6 +12,7 @@ import type { Runner, WorkUnit } from '@kitman/core'
 import {
   Canceled,
   LeaseRevoked,
+  NetworkHostsChanged,
   RunnerCapabilityRpcs,
   RunnerHeaders,
   RunnerJournalRpcs,
@@ -35,6 +36,7 @@ import * as Fiber from 'effect/Fiber'
 import * as Layer from 'effect/Layer'
 import * as Logger from 'effect/Logger'
 import * as Option from 'effect/Option'
+import * as Predicate from 'effect/Predicate'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import { ConnectionError, SqlError, UnknownError } from 'effect/sql/SqlError'
@@ -1432,6 +1434,12 @@ describe('Runner RPC group', () => {
             answer: { runId: 'run-2', loop: 'plan', status: 'completed', output: { planned: true } },
             result: { runId: 'run-2', loop: 'plan', status: 'completed', output: { planned: true } }
           },
+          runArtifact: {
+            request: { runId: 'run-2', kind: 'plan' },
+            reaches: ['runArtifact', { runId: 'run-2', kind: 'plan' }],
+            answer: { artifact: { artifactId: 'artifact-1', title: 'Plan', text: 'Ship it', data: { tickets: [] } } },
+            result: { artifact: { artifactId: 'artifact-1', title: 'Plan', text: 'Ship it', data: { tickets: [] } } }
+          },
           openConversation: {
             request: { role: 'pm', agent: 'agent-pm', prompt: 'Shape it', output: { type: 'object' } },
             reaches: [
@@ -1778,7 +1786,7 @@ describe('Runner RPC group', () => {
       }).pipe(Effect.scoped)
   )
 
-  it.effect('reads a pipeline with `behind` only when the program asks for it', () =>
+  it.effect('reads a pipeline with `behind` and `forgeChecksRequired` only when the program asks for each', () =>
     Effect.gen(function* () {
       const requests: unknown[] = []
       const read = { head: 'h1', status: 'success' as const, source: 'forge' as const, jobs: [], behind: true }
@@ -1803,14 +1811,24 @@ describe('Runner RPC group', () => {
         RpcClient.withHeaders(
           Effect.all([
             client.PipelineStatus({ lease: workLease, step: 'held', changeRequestId: 'cr-1', behind: true }),
+            client.PipelineStatus({
+              lease: workLease,
+              step: 'forge-checks',
+              changeRequestId: 'cr-1',
+              forgeChecksRequired: true
+            }),
             client.PipelineStatus({ lease: workLease, step: 'pipeline', changeRequestId: 'cr-1' })
           ]),
           programHeaders
         )
       )
 
-      expect(answers).toMatchObject([{ behind: true }, { behind: true }])
-      expect(requests).toEqual([{ changeRequestId: 'cr-1', behind: true }, { changeRequestId: 'cr-1' }])
+      expect(answers).toMatchObject([{ behind: true }, { behind: true }, { behind: true }])
+      expect(requests).toEqual([
+        { changeRequestId: 'cr-1', behind: true },
+        { changeRequestId: 'cr-1', forgeChecksRequired: true },
+        { changeRequestId: 'cr-1' }
+      ])
     }).pipe(Effect.scoped)
   )
 
@@ -2515,6 +2533,56 @@ describe('Runner RPC group', () => {
         SessionUpdated.make({ workUnitId: 'work-1' }),
         WorkAvailable.make({})
       ])
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect('names the held work a change of network hosts applies to, only to a replica that reads it', () =>
+    Effect.gen(function* () {
+      const asked: unknown[] = []
+
+      // The connection claimed nothing itself, as one made after a drop has not.
+      const heardAs = (replica: { readonly networkHosts?: true }) =>
+        Effect.gen(function* () {
+          const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
+            heldUnderNetworkHosts: (runnerId, runnerReplicaId, { teamId }) =>
+              Effect.sync(() => {
+                asked.push([runnerId, runnerReplicaId, teamId])
+
+                return ['work-1', 'work-2']
+              })
+          })
+
+          const client = yield* harness.client
+
+          const signals = yield* authorized(
+            Stream.runCollect(
+              Stream.takeUntil(
+                client.Signals({ runnerReplicaId: 'replica-1', ...replica }),
+                Predicate.isTagged('RunSettled')
+              )
+            )
+          ).pipe(Effect.forkChild)
+
+          yield* Effect.repeat(Effect.yieldNow, { times: 20 })
+          yield* harness.push({
+            workspaceId: 'ws-1',
+            teamId: 'team-1',
+            networkHostsChange: 'change-1',
+            claimable: false
+          })
+          yield* harness.push({ workspaceId: 'ws-1', runId: 'run-9', runSettled: true })
+
+          return yield* Fiber.join(signals)
+        })
+
+      expect(yield* heardAs({ networkHosts: true })).toEqual([
+        WorkAvailable.make({}),
+        NetworkHostsChanged.make({ workUnitId: 'work-1' }),
+        NetworkHostsChanged.make({ workUnitId: 'work-2' }),
+        RunSettled.make({ runId: 'run-9' })
+      ])
+      expect(yield* heardAs({})).toEqual([WorkAvailable.make({}), RunSettled.make({ runId: 'run-9' })])
+      expect(asked).toEqual([['runner-1', 'replica-1', 'team-1']])
     }).pipe(Effect.scoped)
   )
 

@@ -34,6 +34,10 @@ export * from './check-stall'
 
 export * from './check-environment'
 
+export * from './check-environments'
+
+export * from './environment/engine-pause'
+
 export * from './step-containers'
 
 export * from './workspace-retention'
@@ -87,6 +91,10 @@ export * from './materialization-plan'
 export { withSourceResolutionCache } from './source-resolver'
 
 export * from './runner-replica'
+
+export * from './replica-telemetry'
+
+export * from './network-host-watch'
 
 export * from './deploy-consent'
 

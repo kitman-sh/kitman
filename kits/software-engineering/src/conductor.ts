@@ -62,6 +62,7 @@ import { implementer } from './agents'
 import backport from './backport'
 import { BackportInput, BackportOutput } from './backport-schemas'
 import { approved } from './approved'
+import { landingTier } from './change-request-body'
 import { DeliveryFields, epicOf, ownDeliveryTarget } from './delivery'
 import landEpic, { LandEpicInput, LandEpicOutput } from './land-epic'
 import { OutOfScopeFinding } from './out-of-scope'
@@ -1999,9 +2000,13 @@ export const targetVerified = step('targetVerified', {
     Effect.gen(function* () {
       const checks = pipeline.targetChecks ?? []
 
-      const checked = yield* verify('target-verify', { revision: pipeline.head, checks }).pipe(
-        Effect.catchTag('StepFailed', error => Effect.succeed({ failed: error.reason }))
-      )
+      const tier = yield* landingTier('target-forge-checks', charge.changeRequestId)
+
+      const checked = yield* verify('target-verify', {
+        revision: pipeline.head,
+        checks,
+        ...(tier === undefined ? undefined : { tier })
+      }).pipe(Effect.catchTag('StepFailed', error => Effect.succeed({ failed: error.reason })))
 
       if ('failed' in checked)
         return new NeedsYou({
@@ -2868,7 +2873,15 @@ export const landedInLine = step('landedInLine', {
 
       if (ready.length === 0) return new Onward({ at: cleared })
 
-      const tested = yield* trainTested({ target, cars: [own, ...ready].slice(0, trainCap), gate })
+      // Only on a forge that runs the train's CI do the Runner's checks leave the whole suite to it.
+      const tier =
+        gate.forge && gate.checks.length > 0 ? yield* landingTier('train-forge-checks', changeRequestId) : undefined
+
+      const tested = yield* trainTested({
+        target,
+        cars: [own, ...ready].slice(0, trainCap),
+        gate: { ...gate, ...(tier === undefined ? undefined : { tier }) }
+      })
 
       if (tested._tag === 'TrainOff')
         return new Onward({
@@ -3401,10 +3414,16 @@ export const looked = step('looked', {
       const unaccepted = charge.notRunAccepted === true ? notRunBeyond(notRun, charge.notRun ?? []) : notRun
       const mergesUnasked = charge.merge && unaccepted.length === 0
 
+      const rerunFailedOnly = notRun.length > 0 && notRun.every(item => item.includes('and the rerun failed'))
+
+      const unrun = rerunFailedOnly
+        ? 'rerunning tests that skipped on the first run failed'
+        : 'verify never ran some of its tests'
+
       if (!mergesUnasked && charge.unattended === true)
         return new NeedsYou({
           at: yield* passTurn(at),
-          reason: `Reviewed, green and mergeable at ${head}, but verify never ran some of its tests: ${unaccepted.join('; ')}`
+          reason: `Reviewed, green and mergeable at ${head}, but ${unrun}: ${unaccepted.join('; ')}`
         })
 
       // The merge takes the turn again.
@@ -3417,7 +3436,7 @@ export const looked = step('looked', {
             prompt:
               notRun.length === 0
                 ? 'The ChangeRequest is approved, green and mergeable. Merge now?'
-                : `The ChangeRequest is ${unapproved === undefined ? 'approved' : 'reviewed with nothing blocking but not approved'}, green and mergeable, but verify never ran some of its tests:\n${notRun.map(item => `- ${item}`).join('\n')}\n\nMerge now?`,
+                : `The ChangeRequest is ${unapproved === undefined ? 'approved' : 'reviewed with nothing blocking but not approved'}, green and mergeable, but ${unrun}:\n${notRun.map(item => `- ${item}`).join('\n')}\n\nMerge now?`,
             options: [
               { value: 'Merge', description: 'Merges the head whose pipeline passed.' },
               { value: 'Wait', description: 'Leaves the merge to a person.' }
@@ -3426,7 +3445,9 @@ export const looked = step('looked', {
             recommendationReason:
               notRun.length === 0
                 ? 'It is approved, green and mergeable, which is everything a merge waits for.'
-                : 'Nobody has seen those tests pass, so run them by hand before it lands.',
+                : rerunFailedOnly
+                  ? 'The rerun failed tests that skipped on the first run, so check them before it lands.'
+                  : 'Nobody has seen those tests pass, so run them by hand before it lands.',
             default: 'Wait',
             // A full-auto Team merges what its Review approved and its checks passed.
             ...(notRun.length === 0
@@ -3489,7 +3510,7 @@ const headFixedAt = (wanted: Wanted, changed: boolean): Conducting => {
  */
 export default defineLoop({
   id: 'conductor',
-  version: '3.1.0',
+  version: '3.2.0',
   intent: {
     goal: 'See its ChangeRequest through to merge, or stop and say what a person must do.',
     doneWhen: [

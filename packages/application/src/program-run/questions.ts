@@ -17,6 +17,7 @@ import {
 import { needsDecisionCode, type QuestionsPolicy } from '@kitman/core/needs-decision'
 import { redactCredentials } from '@kitman/core/redaction'
 import * as RuntimeType from '@kitman/core/runtime-type'
+import { pmInterruptionOf } from '@kitman/core/pm-interruption'
 import { targetDateAnswered } from '@kitman/core/target-date-answer'
 import { currentDate, toDate } from '@kitman/core/time'
 import {
@@ -45,6 +46,7 @@ import { questionFromRow, questionRow } from '../run.service'
 import { isPmRunIn, pmQuestionRecipientIn, runHiddenFromIn } from '../pm-questions'
 import { questionSettledIn, runQuestionAskedIn, runSubjectsIn } from '../run-events'
 import { teamDelivery } from '../team-delivery'
+import { type DeliverySettings, deliverySettingsIn } from '../delivery-settings'
 import { announceQuestionApprovalIn, reviewThroughQuestionIn } from '../approval-questions'
 import { approveDeployThroughQuestionIn } from '../deploy-approvals'
 import { confirmThroughQuestionIn, sendOption } from '../feedback-confirm-questions'
@@ -135,8 +137,8 @@ export interface QuestionsStore {
     pass: { readonly questionId: string; readonly reason: string }
   ) => Effect.Effect<Question, Error>
   /**
-   * The addressee of an answered PM interruption, a Question a PM asked or handed on, rates whether it was theirs to
-   * decide; they can change it.
+   * The person an answered PM interruption, a Question a PM asked or handed on, was put to rates whether it was theirs
+   * to decide: its addressee, or who answered one a PM's agent asked from its Step. They can change it.
    */
   readonly rateQuestion: (rating: {
     readonly questionId: string
@@ -175,6 +177,8 @@ export type PmQuestionGrounds = {
   readonly run: {
     readonly id: string
     readonly loop: string
+    /** It deploys an earlier tag on purpose. */
+    readonly rollback?: true
     readonly steps: readonly { readonly name: string; readonly status: string; readonly failure?: string }[]
   }
   readonly task?: {
@@ -198,10 +202,13 @@ export type PmQuestionGrounds = {
     readonly releaseTrigger?: ReleaseTrigger
     readonly targetBranch?: string
   }
+  readonly deliverySettings?: readonly DeliverySettings[]
 }
 
 /** The ChangeRequest a Run's Input names, as a Conductor's does. */
 const changeRequestInput = Schema.decodeUnknownOption(Schema.Struct({ changeRequestId: Schema.String }))
+
+const isRollback = Schema.is(Schema.Struct({ rollback: Schema.Literal(true) }))
 
 /** The most of a Step's failure the PM's grounds carry. */
 const groundsFailureChars = 500
@@ -950,7 +957,9 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
 
           if (question === undefined) return yield* new ApplicationNotFoundError('Question not found')
 
-          if (!isPmInterruption(question))
+          const interruption = pmInterruptionOf(questionFromRow(question))
+
+          if (interruption === undefined)
             return yield* new ApplicationError(
               'question_not_pm_interruption',
               'Only a Question a PM asked or handed on is rated'
@@ -959,10 +968,10 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
           if (question.status !== 'answered')
             return yield* new ApplicationError('question_not_answered', 'A PM interruption is rated once answered')
 
-          if (addresseeOfInterruption(question) !== userId)
+          if (interruption.raterId !== userId)
             return yield* new ApplicationError(
               'question_rating_not_addressee',
-              'Only the person a PM interruption was addressed to rates it'
+              "Only the person a PM interruption was addressed to, or who answered one a PM's agent asked, rates it"
             )
 
           const [rated] = yield* tx
@@ -1057,6 +1066,7 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
           run: {
             id: asking.id,
             loop: asking.loopId,
+            ...(isRollback(asking.inputJson) ? { rollback: true as const } : undefined),
             steps: attempts
               .toSorted((a, b) => a.sequence - b.sequence)
               .map(({ name, status, failure }) => ({
@@ -1086,7 +1096,8 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
             ...(mission.promise === null ? undefined : { promise: mission.promise }),
             releaseTrigger,
             ...(mission.targetBranch === null ? undefined : { targetBranch: mission.targetBranch })
-          }
+          },
+          deliverySettings: yield* deliverySettingsIn(tx, asking, mission.id)
         }
       })
     ),
@@ -1187,6 +1198,9 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
                 prompt,
                 ...(options === undefined ? undefined : { options }),
                 answer: redactCredentials(answer.value),
+                ...(options !== undefined && takesWords(row) && !options.includes(answer.value)
+                  ? { inWords: true as const }
+                  : undefined),
                 ...(answer.byDefault === true || answer.byAuto === true ? { byDefault: true as const } : undefined)
               }
             ]
@@ -1258,19 +1272,12 @@ const takenBy = (answer: Answer) =>
 
 type QuestionRow = typeof questions.$inferSelect
 
-/** A Question a PM asked or handed on to a person. */
-const isPmInterruption = (question: QuestionRow) =>
-  question.pmKind !== null && (question.askedByRunId !== null || question.handedOnByRunId !== null)
-
-/** Who a PM interruption was addressed to, and so who rates it: `putQuestion` and `handOn` name them first. */
-const addresseeOfInterruption = (question: QuestionRow) => question.responderPolicyJson.eligibleMemberIds[0]
-
-/** Asks the addressee of an answered PM interruption whether it was theirs to decide. */
+/** Asks the rater of an answered PM interruption whether it was theirs to decide. */
 const askForRatingIn = (tx: Transaction, question: QuestionRow) =>
   Effect.gen(function* () {
-    const addressee = addresseeOfInterruption(question)
+    const addressee = pmInterruptionOf(questionFromRow(question))?.raterId
 
-    if (!isPmInterruption(question) || addressee === undefined) return
+    if (addressee === undefined) return
 
     const [run] = yield* tx.select().from(runs).where(eq(runs.id, question.runId)).limit(1)
 
@@ -1278,6 +1285,9 @@ const askForRatingIn = (tx: Transaction, question: QuestionRow) =>
 
     yield* notify(tx, { run, kind: 'question_rating', cause: question.waitId, shown: question.stepKey, addressee })
   })
+
+/** Whether it takes any words beside its options; a deadline Question's `freeText` takes only a later target date. */
+const takesWords = (question: QuestionRow) => question.freeText && question.pmTargetDate === null
 
 const takesTargetDate = (question: QuestionRow) => question.pmTargetDate !== null && question.freeText
 
@@ -1376,6 +1386,7 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
     if (
       question.options !== null &&
       !question.options.includes(answer.value) &&
+      !takesWords(question) &&
       !movesTargetDate(question, answer.value)
     )
       return yield* new ApplicationError(

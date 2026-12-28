@@ -6,6 +6,8 @@ export * from './errors'
 
 export * from './event.service'
 
+export * from './environment-ends'
+
 export * from './expected-size'
 
 export { ProgramEvents, ProgramEventsLive, type ProgramStart } from './program-events'
@@ -99,13 +101,13 @@ export * from './review-queue'
 
 export * from './run-displays'
 
-export { runsBesideSlots } from './named-deploys'
+export { isDeployVerification, runsBesideSlots } from './named-deploys'
 
 export { agentWorkClaimable, attachedToWorkspace, attachedWork, runnerServesRepository } from './runner-eligibility'
 
 export { servedRepository } from './step-checkpoints'
 
-export { drainWaits, onlineRunnersOf, runsHeldBy, type OnlineRunner } from './runner-fit'
+export { drainWaits, onlineRunnersOf, runsHeldBy, runsNamed, type OnlineRunner } from './runner-fit'
 
 export { notifyRunnerPeople } from './runner-people'
 

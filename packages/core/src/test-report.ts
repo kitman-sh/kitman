@@ -33,6 +33,33 @@ export const EnvironmentFailure = Schema.Struct({
 
 export type EnvironmentFailure = typeof EnvironmentFailure.Type
 
+/**
+ * What a rerun on a fresh service found for tests that skipped on the head after running on the baseline: any it still
+ * skipped, any it failed, or `rerunFailed` when the rerun could not run them. Left out when every skipped test ran and
+ * passed on the rerun.
+ */
+export const SkippedRerun = Schema.Struct({
+  skippedTests: Schema.optionalKey(Schema.Array(TestId).check(Schema.isMaxLength(maxSkippedTests))),
+  failedTests: Schema.optionalKey(FailedTests),
+  rerunFailed: Schema.optionalKey(Schema.Boolean)
+})
+
+export type SkippedRerun = typeof SkippedRerun.Type
+
+const SkippedTestIds = Schema.Array(TestId).check(Schema.isMaxLength(maxSkippedTests))
+
+/**
+ * How the head's skipped tests compare with the baseline `baselineTree`, when its Runner asked that only of the files
+ * that hold them, so no evidence of the whole check there says it.
+ */
+export const SkipsSince = Schema.Struct({
+  baselineTree: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)),
+  skippedSinceBaseline: SkippedTestIds,
+  newNotRun: SkippedTestIds
+})
+
+export type SkipsSince = typeof SkipsSince.Type
+
 /** What a check's JUnit reports say about its tests at one tree. */
 export const CheckTests = Schema.Struct({
   /** How many reports were read; none means the check left no report, so nothing is known of its tests. */
@@ -47,6 +74,9 @@ export const CheckTests = Schema.Struct({
   /** The failed tests its reports and its output name, the first `maxFailedTests`; left out when they name none. */
   failedTests: Schema.optionalKey(FailedTests),
   environmentFailure: Schema.optionalKey(EnvironmentFailure),
+  /** What a rerun found for tests that skipped on the head after running on the baseline. */
+  skippedRerun: Schema.optionalKey(SkippedRerun),
+  skipsSince: Schema.optionalKey(SkipsSince),
   /** Evidence a run again on a fresh service settled; a failure without it runs again at a head whose baseline passes. */
   environmentJudged: Schema.optionalKey(Schema.Boolean)
 })
@@ -319,11 +349,28 @@ export const failedTestsOf = (reported: readonly string[], printed: readonly str
   return [...named]
 }
 
-/** `tests` with each skipped test's id made storable; its digests are of the ids as reported. */
-export const storableTests = (tests: CheckTests): CheckTests => ({
+const withSkippedIds = (tests: CheckTests, as: (id: string) => string): CheckTests => ({
   ...tests,
-  skippedTests: tests.skippedTests.map(storableTestId)
+  skippedTests: tests.skippedTests.map(as),
+  ...(tests.skippedRerun?.skippedTests === undefined
+    ? undefined
+    : { skippedRerun: { ...tests.skippedRerun, skippedTests: tests.skippedRerun.skippedTests.map(as) } }),
+  ...(tests.skipsSince === undefined
+    ? undefined
+    : {
+        skipsSince: {
+          ...tests.skipsSince,
+          skippedSinceBaseline: tests.skipsSince.skippedSinceBaseline.map(as),
+          newNotRun: tests.skipsSince.newNotRun.map(as)
+        }
+      })
 })
+
+/** `tests` with each skipped test's id made storable; its digests are of the ids as reported. */
+export const storableTests = (tests: CheckTests): CheckTests => withSkippedIds(tests, storableTestId)
+
+/** `tests` with each skipped test's id as reported, undoing `storableTests`. */
+export const reportedTests = (tests: CheckTests): CheckTests => withSkippedIds(tests, reportedTestId)
 
 /** Each test of a check's JUnit reports by its full id; a test reported twice counts once, failed over skipped over passed. */
 export const testOutcomes = (reports: readonly string[]): ReadonlyMap<string, TestCase['status']> => {
@@ -632,5 +679,55 @@ export const testsNotRun = (
   return {
     skippedSinceBaseline: fresh.filter(id => ranOnBaseline.has(testDigest(reportedTestId(id)))),
     newNotRun: fresh.filter(id => !ranOnBaseline.has(testDigest(reportedTestId(id))))
+  }
+}
+
+/**
+ * `testsNotRun` as the head's Runner found it at `baselineTree` by running only the files of its skipped tests; those a
+ * rerun has run since are left out.
+ */
+export const testsNotRunSince = (
+  head: CheckTests | undefined,
+  baselineTree: string,
+  ranAtHead: ReadonlySet<string> = new Set()
+): TestsNotRun | undefined => {
+  if (head?.skipsSince?.baselineTree !== baselineTree) return undefined
+  const { skippedSinceBaseline, newNotRun } = head.skipsSince
+  const skipped = new Set(head.skippedTests)
+  const stillSkipped = (id: string) => skipped.has(id) && !ranAtHead.has(testDigest(reportedTestId(id)))
+
+  return { skippedSinceBaseline: skippedSinceBaseline.filter(stillSkipped), newNotRun: newNotRun.filter(stillSkipped) }
+}
+
+const fileName = (path: string) => path.slice(path.lastIndexOf('/') + 1)
+
+/**
+ * Finds which of `files`, paths from the repository's root, may hold a test by the file its report's id names. That path
+ * can be from a workspace's directory, so it can be more than one's; none when the id names no file of these.
+ */
+export const testFilesAmong = (files: readonly string[]) => {
+  const byName = new Map<string, string[]>()
+
+  for (const file of files) {
+    const named = byName.get(fileName(file))
+
+    if (named === undefined) byName.set(fileName(file), [file])
+    else named.push(file)
+  }
+
+  return (id: string): readonly string[] => {
+    const parts = id.split(' > ')
+
+    for (let length = 1; length <= parts.length; length++) {
+      const named = parts.slice(0, length).join(' > ').replace(/^\.\//u, '')
+
+      const found = /\.\w+$/u.test(named)
+        ? (byName.get(fileName(named)) ?? []).filter(file => isPathOf(file, named))
+        : []
+
+      if (found.length > 0) return found
+    }
+
+    return []
   }
 }

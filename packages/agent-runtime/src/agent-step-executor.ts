@@ -1,6 +1,7 @@
 import {
   findForbiddenRepoBindingSecretPath,
   loopSafeTextMaxLength,
+  networkHostsOverlap,
   platformNotRun,
   redactCredentials,
   withPolicyBlock,
@@ -23,7 +24,7 @@ import {
   type WorkUnitFailureClass,
   type WorkUnitOutcome
 } from '@kitman/core'
-import { RunSettled, UpdateAvailable, WorkAvailable } from '@kitman/live/rpc/runner'
+import { NetworkHostsChanged, RunSettled, UpdateAvailable, WorkAvailable } from '@kitman/live/rpc/runner'
 import { checkpointSessionFile } from '@kitman/core/run-file'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -65,10 +66,11 @@ import {
   type Git,
   type RepositoryGit
 } from './checkout-git'
+import { ChangeNotBroughtBack, type CheckEnvironmentLost } from './check-environment'
 import { preparing } from './checks-under-way'
 import { conflictMarker, conflictRegions, reformatsMergedLines } from './conflict-resolution'
 import { appliedMessage, authorOf, changeSpan, needsNothing } from './merged-change'
-import { harnessAdapter, type HarnessAdapter } from './harness-adapters'
+import { harnessAdapter, modelHosts, type HarnessAdapter } from './harness-adapters'
 import { dockerHome } from './docker-sandbox'
 import { warmBases, type SeedWorktreeResult, type WarmBases } from './warm-bases'
 import { workspaceRetention, type SettledRunInfo, type WorkspaceRetention } from './workspace-retention'
@@ -91,23 +93,28 @@ import { loggedProviderRefusal, sessionLines, transcriptRelay, type ProviderRefu
 import { harnessErrorDiagnosis, harnessLogErrors } from './harness-error-diagnosis'
 import type { SecretRefusal } from './secret-proxy'
 import { RepoMaterializationError, repositoryUrl } from './repo-materializer'
+import type { NetworkHostWatch } from './network-host-watch'
+import { withProcessLock } from './process-lock'
 import { controlFailureKind, type HarnessSpend, type ReplicaSignals } from './runner-replica'
 import { tempDirectoryScoped } from './temp-directory'
 import {
+  approvedNetwork,
   configProfile,
+  noRepositoryNetwork,
   profileAtBase,
   profileAtBaseWhere,
   profileAtHead,
   remoteBranch,
-  profileNetwork,
   profileSignsOff,
   readRepositoryProfile,
   repositoryCommand,
+  type RepositoryNetwork,
   setupCommand,
   withHosts,
   withProfilePolicies
 } from './repository-profile'
 import { conventionFiles, type SetupStep } from './repository-conventions'
+import type { AfterMergeUnrun } from './verification-executor'
 import { stepSandbox } from './sandbox-host'
 import { repositoryConfigFile } from '@kitman-sh/sdk/repository/evaluate'
 
@@ -284,7 +291,13 @@ export const gitRemote = (repoBinding: RepoBinding, credential: GitCredential | 
 
 const clonePermits = new Map<string, Semaphore.Semaphore>()
 
-/** One at a time in a clone: a replica runs several Steps, and git cannot clone or fetch into one repository twice. */
+/** `<root>/locks/<repoBindingId>` for the clone `<root>/repos/<repoBindingId>`. */
+const cloneLock = (directory: string) => directory.replace(/\/repos\/([^/]+)$/u, '/locks/$1')
+
+/**
+ * One at a time in a clone: a replica runs several Steps, git cannot clone or fetch into one repository twice, and while
+ * a Runner updates two of its processes use the clone.
+ */
 const inClone =
   (directory: string) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>) => {
@@ -292,7 +305,7 @@ const inClone =
 
     clonePermits.set(directory, permit)
 
-    return permit.withPermits(1)(effect)
+    return permit.withPermits(1)(withProcessLock(cloneLock(directory))(effect))
   }
 
 /** Attempts whose worktrees are in use, by Run directory, shared by every `runCheckouts` of the process. */
@@ -721,6 +734,8 @@ export { WorkAvailable }
 
 const isRunSettled = Schema.is(RunSettled)
 
+const isNetworkHostsChanged = Schema.is(NetworkHostsChanged)
+
 const isUpdateAvailable = Schema.is(UpdateAvailable)
 
 /**
@@ -783,6 +798,8 @@ export const listenForSignals = (input: {
     Partial<Pick<RunnerRpcClient, 'settledRunStates'>>
   readonly runnerReplicaId: string
   readonly signals: ReplicaSignals
+  /** Reads the network hosts of the work in Environments again when they changed or may have. */
+  readonly networkHosts?: Pick<NetworkHostWatch, 'changed' | 'reconnected'>
   readonly checkouts: RunCheckouts
   readonly reconnectAfter: Duration.Input
   /** Tracks retained failed-Run workspaces and deferred active Drops; defaults to an internal instance. */
@@ -806,7 +823,7 @@ export const listenForSignals = (input: {
     if (!dropped) return Effect.void
     dropped = false
 
-    return input.signals.reconnected
+    return Effect.andThen(input.signals.reconnected, input.networkHosts?.reconnected ?? Effect.void)
   })
 
   return Effect.gen(function* () {
@@ -892,7 +909,9 @@ export const listenForSignals = (input: {
               Effect.void)
           : isRunSettled(signal)
             ? reconcileSettled([signal.runId])
-            : input.signals.push(signal)
+            : isNetworkHostsChanged(signal)
+              ? (input.networkHosts?.changed(signal.workUnitId) ?? Effect.void)
+              : input.signals.push(signal)
       )
     )
   }).pipe(
@@ -1469,7 +1488,10 @@ const afterMergeAtTarget = (
 /** A Step as the Run's Repository Profile leaves it, or why it cannot start. */
 type StepProfile =
   | {
+      /** Its `hosts` are Kitman's alone. */
       readonly work: AgentStepWorkUnit
+      /** What the repository lets it reach besides. */
+      readonly network?: RepositoryNetwork
       readonly constraints?: ProfileConstraints | undefined
       readonly signOff?: boolean
     }
@@ -1499,20 +1521,16 @@ const profileOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit, repoBin
       return { work: withPlatform(work, constraints), constraints }
     }
 
-    const { read, at } = yield* profileAtBaseWhere(
-      { runId: work.runId, id: work.id, baseline: work.baseline, repoBinding },
-      checkouts
-    )
+    const source = { runId: work.runId, id: work.id, baseline: work.baseline, repoBinding }
+    const { read, at } = yield* profileAtBaseWhere(source, checkouts)
 
     const config = configProfile(read)
     const constraints = profileAtHead(read, at.branch)
     const placed = withPlatform(work, constraints)
 
     return {
-      work:
-        config === undefined
-          ? placed
-          : withProfilePolicies(withHosts(placed, profileNetwork(config.profile)), config.profile),
+      work: config === undefined ? placed : withProfilePolicies(placed, config.profile),
+      network: yield* approvedNetwork(source, checkouts, read),
       constraints,
       signOff: config !== undefined && profileSignsOff(config.profile)
     }
@@ -1529,6 +1547,26 @@ const profileOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit, repoBin
       })
     )
   )
+
+/**
+ * `summary` of a failed Step after the blocks that keep its Harness from its models, each with the level that has to
+ * lift it, since a proxy's own refusal may name neither.
+ */
+const withModelBlocks = (work: AgentStepWorkUnit, summary: string) => {
+  const { harness } = work.brief
+  const models = harness === undefined ? [] : modelHosts([harness])
+
+  const blocks = (work.blockedHosts ?? [])
+    .filter(({ host }) => models.some(model => networkHostsOverlap(host, model)))
+    .map(({ host, level }) => `${host} (by the ${level === 'workspace' ? 'Workspace' : 'Team'})`)
+
+  return blocks.length === 0
+    ? summary
+    : `Blocked hosts where ${harness} reaches its models: ${blocks.join(', ')}. ${summary}`.slice(
+        0,
+        loopSafeTextMaxLength
+      )
+}
 
 const hasNoWebSearch = (adapter: HarnessAdapter | undefined): adapter is HarnessAdapter =>
   adapter !== undefined && adapter.webSearchOff === undefined
@@ -1873,25 +1911,33 @@ export type AfterMergeRan = { readonly exitCode: number | undefined; readonly ou
 
 /**
  * Runs a base sync's `after-merge` command in `worktree` with `args` appended, each one argument, after preparing it
- * with the target's `setup` command or, without one, the worktree's own devcontainer or lockfiles.
+ * with the target's `setup` command or, without one, the worktree's own devcontainer or lockfiles. It may reach
+ * `repositoryNetwork` besides the hosts of `work`, which are Kitman's alone and may change while it runs.
  */
 export type AfterMergeRun = (
   work: AgentStepWorkUnit,
+  repositoryNetwork: RepositoryNetwork,
   worktree: string,
   command: AfterMergeCommand,
   args: readonly string[],
   setup: SetupStep | undefined
-) => Effect.Effect<AfterMergeRan, Error, FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner>
+) => Effect.Effect<
+  AfterMergeRan,
+  AfterMergeUnrun | ChangeNotBroughtBack | CheckEnvironmentLost,
+  FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
+>
 
 /** The most of a failed `after-merge` command's output the agent is given. */
 const afterMergeOutputLimit = 4000
 
 /**
  * Runs the repository's `after-merge` command on a clean merge, leaving what it changed in the worktree for the push to
- * commit after the merge. A failure puts the worktree back and is the note the agent starts with.
+ * commit after the merge. A failure puts the worktree back and is the note the agent starts with, but for a change its
+ * Environment did not give back and an Environment that was lost.
  */
 const runAfterMerge = (
   work: AgentStepWorkUnit,
+  repositoryNetwork: RepositoryNetwork,
   worktree: string,
   targetCommit: string,
   command: AfterMergeCommand,
@@ -1902,8 +1948,10 @@ const runAfterMerge = (
     const ran =
       run === undefined
         ? { exitCode: undefined, output: 'This Runner cannot run it.', unstarted: true }
-        : yield* run(work, worktree, command, [targetCommit], setup).pipe(
-            Effect.catch(error => Effect.succeed({ exitCode: undefined, output: error.message, unstarted: true }))
+        : yield* run(work, repositoryNetwork, worktree, command, [targetCommit], setup).pipe(
+            Effect.catchTag('AfterMergeUnrun', error =>
+              Effect.succeed({ exitCode: undefined, output: error.message, unstarted: true })
+            )
           )
 
     if (ran.exitCode === 0) return undefined
@@ -2120,6 +2168,8 @@ const stepAttempt =
 
       if ('failed' in hosted) return { status: 'failed', failureSummary: hosted.failed } satisfies WorkUnitOutcome
 
+      const { network = noRepositoryNetwork } = hosted
+      const agentWork = withHosts(hosted.work, network)
       const signOff = hosted.signOff === true
       const holding = yield* holdProfileConstraints(input, work, hosted.constraints)
 
@@ -2216,13 +2266,20 @@ const stepAttempt =
         merge?.clean === 'merged' && afterMerge.command !== undefined
           ? yield* runAfterMerge(
               hosted.work,
+              network,
               worktree,
               merge.target,
               afterMerge.command,
               afterMerge.setup,
               input.runAfterMerge
-            )
+            ).pipe(Effect.catchTag('ChangeNotBroughtBack', Effect.succeed))
           : undefined
+
+      if (afterMergeFailed instanceof ChangeNotBroughtBack)
+        return {
+          status: 'failed',
+          failureSummary: redactCredentials(`${afterMergeCommandName}: ${afterMergeFailed.message}`)
+        } satisfies WorkUnitOutcome
 
       // A change that applied cleanly, or was there already, leaves no agent anything to do.
       if (appliedChange !== undefined && work.branch !== undefined) return yield* deliver(work.branch)
@@ -2251,8 +2308,8 @@ const stepAttempt =
       )
 
       const backend = stepSandbox(
-        hosted.work,
-        (Predicate.isFunction(input.sandbox) ? input.sandbox(hosted.work) : input.sandbox) ?? 'host',
+        agentWork,
+        (Predicate.isFunction(input.sandbox) ? input.sandbox(agentWork) : input.sandbox) ?? 'host',
         input.platform
       )
 
@@ -2503,13 +2560,17 @@ const stepAttempt =
               yield* source === undefined ? relay.flush : relay.read(source)
             })
 
-      const webSearchBlock = hosted.work.policies?.webSearch
+      const webSearchBlock = agentWork.policies?.webSearch
+      const { privateHosts } = network
 
       if (relay !== undefined)
         yield* relay.record([
           { kind: 'lifecycle', state: transcript === undefined ? 'started' : 'resumed' },
           ...(webSearchBlock !== undefined && hasNoWebSearch(adapter)
             ? [{ kind: 'no_web_search' as const, harness: adapter.id, level: webSearchBlock.level }]
+            : []),
+          ...(privateHosts.length > 0 && (backend === 'srt' || backend === 'docker')
+            ? [{ kind: 'private_hosts_ignored' as const, sandbox: backend, hosts: privateHosts }]
             : [])
         ])
 
@@ -2654,7 +2715,7 @@ const stepAttempt =
 
       const ran = yield* input
         .runAgent(
-          hosted.work,
+          agentWork,
           worktree,
           session,
           note =>
@@ -2783,10 +2844,16 @@ const stepAttempt =
           )
         )
 
+        // The host enforces no block, and a provider that names a limit was reached.
+        const explained = (summary: string, hold: HarnessHold['reason'] | undefined) =>
+          backend === 'host' || ran.status !== 'failed' || hold === 'out_of_quota' || hold === 'rate_limited'
+            ? summary
+            : withModelBlocks(agentWork, summary)
+
         if (refused !== undefined)
           return {
             status: 'failed',
-            failureSummary: refused.summary,
+            failureSummary: explained(refused.summary, refused.kind),
             harnessHold: refusalHold(refused),
             ...spent
           } satisfies WorkUnitOutcome
@@ -2794,7 +2861,7 @@ const stepAttempt =
         if (backend === 'docker' && 'restart' in ran && ran.restart?.reason === 'login_revoked')
           return {
             status: 'failed',
-            failureSummary: ran.summary,
+            failureSummary: explained(ran.summary, undefined),
             harnessHold: refusalHold({ summary: ran.summary, kind: 'login_refused' }),
             ...spent
           } satisfies WorkUnitOutcome
@@ -2803,10 +2870,12 @@ const stepAttempt =
 
         return {
           status: ran.status,
-          failureSummary:
+          failureSummary: explained(
             harnessErrorSaid === undefined || ran.summary.length + recordedWhy.length > loopSafeTextMaxLength
               ? ran.summary
               : `${ran.summary}${recordedWhy}`,
+            'harnessHold' in ran ? ran.harnessHold?.reason : undefined
+          ),
           ...('harnessHold' in ran && ran.harnessHold !== undefined ? { harnessHold: ran.harnessHold } : undefined),
           ...('harnessStarted' in ran && ran.harnessStarted === false ? { harnessStarted: false as const } : undefined),
           ...('restart' in ran && ran.restart !== undefined ? { restart: ran.restart } : undefined),

@@ -128,6 +128,27 @@ describe('programStepContext', () => {
     )
   })
 
+  it('names no option as declined by an answer in words, only what was offered', () => {
+    const context = programStepContext({
+      runArtifacts: [],
+      earlierArtifacts: [],
+      handoff: [],
+      answers: [
+        {
+          prompt: 'Which failures matter most?',
+          options: ['The failing deploys', 'The flaky checks'],
+          answer: 'Both, the failing deploys first',
+          inWords: true
+        }
+      ]
+    })
+
+    expect(context).toContain(
+      '- Which failures matter most?\n  Offered: The failing deploys; The flaky checks\n  Answer, in words: Both, the failing deploys first'
+    )
+    expect(context).not.toContain('Declined:')
+  })
+
   it('keeps the first answer however many follow it, and cuts only the middle of a long prompt, never an answer', () => {
     const context =
       programStepContext({

@@ -134,6 +134,15 @@ export const pipelineOn = (
     }
   })
 
+/**
+ * Whether the forge holds a merge into `branch` until its own checks pass; undefined when it asks for none that Kitman
+ * can see, but keeps some of the branch's rules from it.
+ */
+export const checksRequiredOn = (client: ForgeClient, branch: string) =>
+  Effect.map(client.branchRules(branch), ({ requiredChecks, requiresAllChecks, warnings = [] }) =>
+    requiredChecks.length > 0 || requiresAllChecks === true ? true : warnings.length > 0 ? undefined : false
+  )
+
 /** `forges` calls a canceled check a failure; GitHub and GitLab spell the word differently. */
 const wasCanceled = ({ state, stateRaw, conclusionRaw }: CheckRecord) =>
   state === 'failure' && ['cancelled', 'canceled'].includes(conclusionRaw ?? stateRaw)
@@ -486,6 +495,7 @@ export const ForgeWritesLive = Layer.effect(
             mergeQueue: ({ number }) => mergeQueueOn(forge, number),
             enqueue: ({ number, head }) => enqueueOn(forge, number, head),
             pipeline: request => pipelineOn(client, request),
+            checksRequired: ({ branch }) => checksRequiredOn(client, branch),
             checksAt: ({ revision }) => checksOn(client, revision),
             pipelineAt: ({ branch }) =>
               Effect.gen(function* () {

@@ -60,6 +60,8 @@ export * from './resource-class'
 
 export * from './runner'
 
+export * from './runner-environment'
+
 export * from './runner-size'
 
 export * from './release-channel'
@@ -119,6 +121,8 @@ export * from './delivery-target'
 export * from './target-branch'
 
 export * from './vision-events'
+
+export * from './vision-record'
 
 export * from './run-context'
 

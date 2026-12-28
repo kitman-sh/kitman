@@ -8,6 +8,7 @@ import {
   defaultWorkspaceModelRoutingPolicy,
   extractTaskPaths,
   inferWorkDomain,
+  providerAcceptance,
   providerOfChoice,
   resolveRoutingRole,
   routeModelChoices,
@@ -18,7 +19,9 @@ import {
   familyOfChoice,
   RoutingPostures,
   ModelTiers,
+  type BuildRoutingPreviewInput,
   type CustomModelEntry,
+  type ModelRoutingChoice,
   type RouteModelChoicesInput,
   type ModelProvider,
   type RoutingPosture,
@@ -926,7 +929,7 @@ describe('designer', () => {
       policy,
       roles: ['designer'],
       domain: 'design',
-      fleetHarnesses: ['claude']
+      fleetRunners: [{ harnesses: ['claude'] }]
     }).cells
 
     expect(cell).toMatchObject({ choices: [], primary: {}, availability: 'unavailable' })
@@ -1007,7 +1010,7 @@ describe('buildRoutingPreview', () => {
         policy,
         roles: ['judge'],
         domain: 'backend',
-        fleetHarnesses: ['antigravity', 'pi']
+        fleetRunners: [{ harnesses: ['antigravity', 'pi'] }]
       }).cells[0]
 
     const onlyAntigravity = preview({ overrides: { judge: [{ harness: 'antigravity', model: 'gemini-4-neon' }] } })
@@ -1032,7 +1035,7 @@ describe('buildRoutingPreview', () => {
 
   test('computes complete role × domain matrix with fleet availability statuses', () => {
     const matrix = buildRoutingPreview({
-      fleetHarnesses: ['claude'],
+      fleetRunners: [{ harnesses: ['claude'] }],
       fleetHolds: [{ harness: 'claude', model: 'opus', reason: 'out_of_quota' }]
     })
 
@@ -1052,7 +1055,7 @@ describe('buildRoutingPreview', () => {
     const allHeld = buildRoutingPreview({
       domain: 'frontend',
       roles: ['implementer'],
-      fleetHarnesses: ['claude'],
+      fleetRunners: [{ harnesses: ['claude'] }],
       fleetHolds: [{ harness: 'claude', model: '', reason: 'out_of_quota' }]
     })
 
@@ -1063,7 +1066,7 @@ describe('buildRoutingPreview', () => {
     const noFleet = buildRoutingPreview({
       domain: 'backend',
       roles: ['implementer'],
-      fleetHarnesses: []
+      fleetRunners: []
     })
 
     expect(noFleet.cells[0]?.availability).toBe('unavailable')
@@ -1074,7 +1077,7 @@ describe('buildRoutingPreview', () => {
       policy: { overrides: { judge: [{ harness: 'antigravity' }, { harness: 'claude', model: 'opus' }] } },
       roles: ['judge'],
       domain: 'backend',
-      fleetHarnesses: ['antigravity', 'claude']
+      fleetRunners: [{ harnesses: ['antigravity', 'claude'] }]
     }).cells
 
     expect(cell?.provenance.source).toBe('workspace-override')
@@ -1089,7 +1092,7 @@ describe('buildRoutingPreview', () => {
       policy: { overrides: { judge: [{ harness: 'antigravity' }] } },
       roles: ['judge'],
       domain: 'backend',
-      fleetHarnesses: ['antigravity', 'claude']
+      fleetRunners: [{ harnesses: ['antigravity', 'claude'] }]
     }).cells
 
     expect(cell?.choices).toEqual([])
@@ -1103,7 +1106,7 @@ describe('buildRoutingPreview', () => {
       policy: { disabledHarnesses: ['claude', 'pi'] },
       roles: ['judge'],
       domain: 'backend',
-      fleetHarnesses: ['antigravity', 'codex']
+      fleetRunners: [{ harnesses: ['antigravity', 'codex'] }]
     }).cells
 
     expect(cell?.provenance.source).toBe('default')
@@ -1115,10 +1118,236 @@ describe('buildRoutingPreview', () => {
       policy: { overrides: { implementer: [{ harness: 'antigravity' }] } },
       roles: ['implementer'],
       domain: 'backend',
-      fleetHarnesses: ['antigravity']
+      fleetRunners: [{ harnesses: ['antigravity'] }]
     }).cells
 
     expect(cell?.activeChoice).toEqual({ harness: 'antigravity' })
     expect(cell?.availability).toBe('available')
+  })
+
+  describe('for a model that names an OpenCode provider', () => {
+    const google = { harness: 'opencode', model: 'google-ai-plan/gemini-4-neon' }
+    const signIn = { harness: 'opencode', provider: 'google-ai-plan' }
+
+    const previewOn = (
+      fleetRunners: BuildRoutingPreviewInput['fleetRunners'],
+      choices: readonly ModelRoutingChoice[] = [google]
+    ) =>
+      buildRoutingPreview({
+        policy: { overrides: { implementer: [...choices] }, acceptedProviders: ['opencode/google-ai-plan'] },
+        roles: ['implementer'],
+        domain: 'backend',
+        fleetRunners
+      }).cells[0]
+
+    test('is unavailable, naming the provider, when no online Runner reports it', () => {
+      for (const fleet of [
+        [],
+        [{ harnesses: ['claude'] }],
+        [{ harnesses: ['opencode'] }],
+        [{ harnesses: ['opencode'], harnessProviders: { opencode: ['opencode-go'] } }]
+      ])
+        expect(previewOn(fleet)).toMatchObject({ availability: 'unavailable', missingSignIns: [signIn] })
+    })
+
+    test('counts only a Runner that offers OpenCode and is signed in to the provider itself', () => {
+      expect(
+        previewOn([
+          { harnesses: ['opencode'], harnessProviders: { opencode: ['opencode-go'] } },
+          { harnesses: ['claude'], harnessProviders: { opencode: ['google-ai-plan'] } }
+        ])
+      ).toMatchObject({ availability: 'unavailable', missingSignIns: [signIn] })
+
+      const served = previewOn([
+        { harnesses: ['opencode'] },
+        { harnesses: ['opencode'], harnessProviders: { opencode: ['google-ai-plan'] } }
+      ])
+
+      expect(served?.availability).toBe('available')
+      expect(served).not.toHaveProperty('missingSignIns')
+    })
+
+    test('names it once though a fallback serves the role, and names none for a fleet it does not know', () => {
+      const fallback = { harness: 'claude', model: 'opus' }
+
+      expect(
+        previewOn(
+          [{ harnesses: ['opencode', 'claude'] }],
+          [google, { ...google, model: 'google-ai-plan/other' }, fallback]
+        )
+      ).toMatchObject({
+        availability: 'available',
+        activeChoice: fallback,
+        activeChoiceIndex: 2,
+        missingSignIns: [signIn]
+      })
+      expect(previewOn(undefined)).not.toHaveProperty('missingSignIns')
+    })
+  })
+})
+
+describe('providers that need acceptance', () => {
+  const neon = { harness: 'opencode', model: 'google-ai-plan/gemini-4-neon' }
+  const modelOnly = { model: 'google-ai-plan/gemini-4-neon' }
+  const accepted: WorkspaceModelRoutingPolicy = { acceptedProviders: ['opencode/google-ai-plan'] }
+
+  const neonModel = customModel(neon.model, { id: 'opencode/neon', harness: 'opencode', provider: 'google' })
+
+  const inputs = {
+    'a Step override': policy => ({ policy, role: 'implementer', stepOverride: neon }),
+    'a Workspace override': policy => ({
+      policy: { ...policy, overrides: { implementer: [neon] } },
+      role: 'implementer'
+    }),
+    'a Kit pin': policy => ({ policy, role: 'implementer', kitAgent: neon }),
+    'a custom model': policy => ({ policy: { ...policy, customModels: [neonModel] }, role: 'implementer' }),
+    'a Workspace override with no Harness': policy => ({
+      policy: { ...policy, overrides: { implementer: [modelOnly] } },
+      role: 'implementer'
+    }),
+    'a Kit pin with no Harness': policy => ({ policy, role: 'implementer', kitAgent: modelOnly })
+  } satisfies Record<string, (policy: WorkspaceModelRoutingPolicy) => RouteModelChoicesInput>
+
+  const modelsOf = (input: RouteModelChoicesInput) => routeModelChoices(input).choices.map(choice => choice.model)
+
+  test.each(Object.entries(inputs))('%s reaches the provider only once it is accepted', (_name, input) => {
+    const refused = routeModelChoices(input({}))
+
+    expect(refused.choices.length).toBeGreaterThan(0)
+    expect(refused.choices.map(choice => choice.model)).not.toContain(neon.model)
+    expect(refused.provenance.source).toBe('auto')
+    expect(refused.leftOut).toEqual([expect.objectContaining({ model: neon.model, reason: 'not_accepted' })])
+
+    const allowed = routeModelChoices(input(accepted))
+
+    expect(allowed.choices.map(choice => choice.model)).toContain(neon.model)
+    expect(allowed.leftOut).toEqual([])
+  })
+
+  test('an accepted choice leads its own layer', () => {
+    expect(routeModelChoices(inputs['a Step override'](accepted))).toMatchObject({
+      choices: [neon],
+      provenance: { source: 'step-override' }
+    })
+    expect(routeModelChoices(inputs['a Workspace override with no Harness'](accepted))).toMatchObject({
+      choices: [modelOnly],
+      provenance: { source: 'workspace-override' }
+    })
+    expect(routeModelChoices(inputs['a Kit pin with no Harness'](accepted))).toMatchObject({
+      choices: [modelOnly],
+      provenance: { source: 'kit-pin' }
+    })
+  })
+
+  test('a layer keeps the choices the rule leaves, and one left with none falls through to the next', () => {
+    const opus = { harness: 'claude', model: 'opus' }
+
+    expect(routeModelChoices({ role: 'implementer', stepOverride: [neon, opus] })).toMatchObject({
+      choices: [opus],
+      provenance: { source: 'step-override' }
+    })
+    expect(routeModelChoices({ role: 'implementer', kitAgent: { ...neon, fallbacks: [opus] } })).toMatchObject({
+      choices: [opus],
+      provenance: { source: 'kit-pin' }
+    })
+    expect(
+      routeModelChoices({
+        role: 'implementer',
+        stepOverride: neon,
+        policy: { overrides: { implementer: [neon] } },
+        kitAgent: opus
+      })
+    ).toMatchObject({
+      choices: [opus],
+      provenance: { source: 'kit-pin' },
+      leftOut: [{ ...neon, reason: 'not_accepted' }]
+    })
+  })
+
+  test('an override for one domain left with none gives way to the role’s own', () => {
+    const opus = { harness: 'claude', model: 'opus' }
+
+    expect(
+      routeModelChoices({
+        role: 'implementer',
+        domain: 'backend',
+        policy: { overrides: { 'implementer:backend': [neon], implementer: [opus] } }
+      })
+    ).toMatchObject({ choices: [opus], provenance: { source: 'workspace-override' } })
+  })
+
+  test.each([
+    { harness: ' OpenCode ', model: ' Google-AI-Plan/gemini-4-neon' },
+    { harness: 'opencode', model: 'google-ai-plan /gemini-4-neon' },
+    { model: ' GOOGLE-AI-PLAN/gemini-4-neon' },
+    { model: 'google-ai-plan' }
+  ])('ignores case and surrounding space: %j', stepOverride => {
+    expect(routeModelChoices({ stepOverride }).provenance.source).toBe('auto')
+  })
+
+  test.each([
+    { harness: 'opencode', model: 'google/gemini-4-neon' },
+    { harness: 'opencode', model: 'openrouter/google-ai-plan/gemini-4-neon' },
+    { harness: 'antigravity', model: 'google-ai-plan/gemini-4-neon' },
+    { harness: 'opencode' },
+    { effort: 'high' as const }
+  ])('leaves a choice that names no listed provider: %j', stepOverride => {
+    expect(routeModelChoices({ stepOverride })).toMatchObject({
+      choices: [stepOverride],
+      provenance: { source: 'step-override' },
+      leftOut: []
+    })
+  })
+
+  test('the disabled Harness and model settings still apply to an accepted provider', () => {
+    const policy = { ...accepted, customModels: [neonModel] }
+
+    expect(modelsOf({ policy, role: 'implementer' })).toContain(neon.model)
+
+    for (const disabled of [{ disabledModels: [neon.model] }, { disabledHarnesses: ['opencode'] }])
+      expect(routeModelChoices({ policy: { ...policy, ...disabled }, role: 'implementer' })).toMatchObject({
+        choices: expect.not.arrayContaining([expect.objectContaining({ model: neon.model })]),
+        leftOut: []
+      })
+  })
+
+  test('a review is not told to accept a Google plan it would never use', () => {
+    const review = routeModelChoices({ policy: { customModels: [neonModel] }, role: 'reviewer' })
+
+    expect(review.choices.length).toBeGreaterThan(0)
+    expect(review.leftOut).toEqual([])
+  })
+
+  test('the policy refuses a provider that needs no acceptance', () => {
+    const isPolicy = Schema.is(WorkspaceModelRoutingPolicy)
+
+    expect(isPolicy(accepted)).toBe(true)
+    expect(isPolicy({ acceptedProviders: [] })).toBe(true)
+    expect(isPolicy({ acceptedProviders: ['opencode/openrouter'] })).toBe(false)
+  })
+
+  test('says which providers need acceptance, their terms and whether they are accepted', () => {
+    expect(providerAcceptance({})).toEqual([
+      {
+        id: 'opencode/google-ai-plan',
+        label: expect.any(String),
+        terms: expect.stringMatching(/Google logs prompts, code, tool calls and responses.*human review/),
+        accepted: false
+      }
+    ])
+    expect(providerAcceptance(accepted)).toMatchObject([{ id: 'opencode/google-ai-plan', accepted: true }])
+  })
+
+  test('the preview gives the reason a choice is left out', () => {
+    const cellOf = (policy: WorkspaceModelRoutingPolicy) =>
+      buildRoutingPreview({ policy, roles: ['implementer'], domain: 'backend' }).cells[0]
+
+    const overrides = { implementer: [neon] }
+
+    expect(cellOf({ overrides })).toMatchObject({
+      leftOut: [{ ...neon, reason: 'not_accepted' }],
+      provenance: { source: 'auto' }
+    })
+    expect(cellOf({ ...accepted, overrides })).not.toHaveProperty('leftOut')
   })
 })

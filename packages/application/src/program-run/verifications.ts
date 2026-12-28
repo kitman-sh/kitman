@@ -3,12 +3,14 @@ import {
   JournalStepFailed,
   journalFailure,
   type ApprovedCheck,
+  type CheckEvidence,
   type RepositoryCheck,
   type SelectedCheck,
   type VerifyTier,
   type ProjectPlatform,
   projectPlatformsOf,
   windowsRunRefusal,
+  isSkippedFilesCommand,
   tierOf,
   wholeCheck,
   type ProfileChecks,
@@ -34,6 +36,7 @@ import {
   ranNoTests,
   storableTests,
   testsNotRun,
+  testsNotRunSince,
   type TestsNotRun,
   type TreeEvidence,
   type ProgramCrash,
@@ -88,6 +91,7 @@ import {
   awaitsDeployApproval,
   deployHeldUp,
   deployLostBefore,
+  isDeploy,
   isNamedDeploy,
   namedDeploy,
   namedDeployClaimLock,
@@ -110,6 +114,7 @@ import {
   requireGranted,
   anyRow,
   claimOrderBy,
+  claimOverdueSince,
   reachesEveryTeam,
   reachedWorkUnit,
   requestedBy,
@@ -249,6 +254,14 @@ export interface VerificationsStore {
     readonly resolveOnly?: boolean
     /** Offered only a deploy to a target that names the Runner, however many leases its replica holds. */
     readonly deployOnly?: boolean
+    /** Offered only a deploy to a target that names no Runner, however many leases its replica holds. */
+    readonly unnamedDeployOnly?: boolean
+    /** The Runner claims every deploy beside its slots; a claim for one of them is offered none. */
+    readonly deploysBesideSlots?: boolean
+    /** Offered no verify Step, measure or command but `deploy`. */
+    readonly withoutChecks?: boolean
+    /** The verify Steps a claim `withoutChecks` is offered all the same. */
+    readonly carriesOn?: readonly string[]
     /** Takes back only a lease this claim already holds, never offered work. */
     readonly heldOnly?: boolean
     /** The turn the claim's order was read on: it fails with `ClaimTurnPassed` once the replica is on another. */
@@ -266,9 +279,10 @@ export interface VerificationsStore {
   readonly releaseVerification: (lease: ProgramLease, crashed?: ProgramCrash) => Effect.Effect<void, Error>
   /**
    * Checks Kitman already holds evidence for at these trees of the verification's repository, the head's first. A pass
-   * at the head older than `gateProofHours` is left out, save in an `inner` verify. One that read the target counts only
-   * where that was `targetHead`. With `reuseProof` the checks a pipeline proved at the head are known too, and are in the
-   * result's `proof` in place of its checks; `green` is a commit of the head's tree the forge's pipeline passed at.
+   * at the head older than `gateProofHours` is left out, save in an `inner` verify or for a `landing`'s affected run. One
+   * that read the target counts only where that was `targetHead`. With `reuseProof` the checks a pipeline proved at the
+   * head are known too, and are in the result's `proof` in place of its checks; `green` is a commit of the head's tree the
+   * forge's pipeline passed at.
    */
   readonly knownEvidence: (
     lease: ProgramLease,
@@ -281,6 +295,10 @@ export interface VerificationsStore {
       readonly command: string
       readonly setup?: string
       readonly unjudgedFailure?: boolean
+      readonly passed?: boolean
+      readonly skippedTests?: readonly string[]
+      readonly ranDigests?: readonly string[]
+      readonly evidence?: CheckEvidence
     }[],
     Error
   >
@@ -347,12 +365,15 @@ const namedTwice = (request: VerifyRequest) => {
 /** As many checks as a verification's Work Unit carries. */
 const mostChecksPerVerify = 50
 
-/** The check as it runs in a verify of `tier`: whole, or only what the change affects in an `inner` one. */
+/** Whether a verify of `tier` leaves the whole suite and the pipeline to a later one, or to the forge. */
+const leavesWhole = (tier: VerifyTier) => tier === 'inner' || tier === 'landing'
+
+/** The check as it runs in a verify of `tier`: whole, or only what the change affects. */
 const selectedIn = (tier: VerifyTier, check: RepositoryCheck): SelectedCheck => {
   const { affected } = check
   const whole = Struct.omit(check, ['tier', 'affected'])
 
-  return tier === 'inner' && affected !== undefined
+  return leavesWhole(tier) && affected !== undefined
     ? { ...whole, command: affected, fullCommand: check.command }
     : whole
 }
@@ -361,9 +382,9 @@ const selectedIn = (tier: VerifyTier, check: RepositoryCheck): SelectedCheck => 
  * The checks a `verify` runs of the repository's `checks`: those it names, those of its tier, or every one, its
  * pipeline checks included, so what a verify of every tier passes covers what a ChangeRequest's pipeline and its target
  * run. Then its extra checks, each an available check of its name or labelled as suggested. Its suggested checks run in
- * place of them when the repository has none to run. An `inner` verify never runs a pipeline check an agent gave it. It
- * may have nothing to run, when every check is the other tier's. Refused, with why, when it names one the repository
- * does not have.
+ * place of them when the repository has none to run. An `inner` or `landing` verify never runs a pipeline check an
+ * agent gave it. It may have nothing to run, when every check is the other tier's. Refused, with why, when it names one
+ * the repository does not have.
  */
 export const selectChecks = (
   checks: readonly RepositoryCheck[],
@@ -371,7 +392,10 @@ export const selectChecks = (
   source: CheckSource
 ): CheckSelection => {
   const tier = request.tier ?? 'all'
-  const ofTier = tier === 'all' ? checks : checks.filter(check => tierOf(check) === tier)
+
+  const ofTier = checks.filter(check =>
+    tier === 'landing' ? check.pipeline !== true : tier === 'all' || tierOf(check) === tier
+  )
 
   const isPipeline = (given: ApprovedCheck) =>
     checks.some(check => check.pipeline === true && (check.name === given.name || sameCommand(check, given)))
@@ -424,11 +448,13 @@ export const selectChecks = (
   const asChecked = extraChecks.flatMap(extra => {
     const found = checkAs(extra)
 
-    return found === undefined || runsAnyway(found.name) || (tier === 'inner' && found.pipeline === true) ? [] : [found]
+    return found === undefined || runsAnyway(found.name) || (leavesWhole(tier) && found.pipeline === true)
+      ? []
+      : [found]
   })
 
   const extras = extraChecks.filter(
-    extra => checkAs(extra) === undefined && !runsAnyway(extra.name) && !(tier === 'inner' && isPipeline(extra))
+    extra => checkAs(extra) === undefined && !runsAnyway(extra.name) && !(leavesWhole(tier) && isPipeline(extra))
   )
 
   const missing = named.filter(name => !runnable.some(check => check.name === name))
@@ -471,6 +497,16 @@ export const readsBaseProfile = or(
 
 const isDeployCommand = sql`${runVerifications.commandJson}->>'run' = ${deployCommandName}`
 
+/** The verifications that never run in an Environment. */
+const needsNoEnvironment = or(
+  isDeployCommand,
+  isNotNull(runVerifications.deployJson),
+  isNotNull(runVerifications.resolveJson),
+  isNotNull(runVerifications.versionsJson),
+  isNotNull(runVerifications.compareJson),
+  isNotNull(runVerifications.trainJson)
+)
+
 const deployLost = (now: Date) => lte(workUnits.leaseExpiresAt, deployLostBefore(now))
 
 const isDeployCommandJson = (verification: Pick<Verification, 'commandJson'>) =>
@@ -488,6 +524,10 @@ export const offeredVerification = (
     readonly resolves?: boolean | undefined
     readonly resolveOnly?: boolean | undefined
     readonly deployOnly?: boolean | undefined
+    readonly unnamedDeployOnly?: boolean | undefined
+    readonly deploysBesideSlots?: boolean | undefined
+    readonly withoutChecks?: boolean | undefined
+    readonly carriesOn?: readonly string[] | undefined
     readonly deploys?: boolean | undefined
     readonly readsVersions?: boolean | undefined
     readonly compares?: boolean | undefined
@@ -597,12 +637,25 @@ export const offeredVerification = (
 
   return and(
     claimable,
-    inPool(input.pool),
+    input.unnamedDeployOnly === true
+      ? isDeploy(workUnits.id)
+      : and(inPool(input.pool), input.deploysBesideSlots === true ? not(isDeploy(workUnits.id)) : undefined),
     reachedWorkUnit(q, input, false),
     not(isNamedDeploy(workUnits.id)),
     or(isNull(workUnits.leaseExpiresAt), lte(workUnits.leaseExpiresAt, now)),
     or(isNull(workUnits.leaseExpiresAt), deployLost(now), notExists(deployCommandWhere())),
     input.resolveOnly === true ? resolvesRevisions(workUnits.id) : undefined,
+    input.withoutChecks === true
+      ? or(
+          exists(
+            q
+              .select({ id: runVerifications.id })
+              .from(runVerifications)
+              .where(and(eq(runVerifications.id, workUnits.id), needsNoEnvironment))
+          ),
+          inArray(workUnits.id, [...(input.carriesOn ?? [])])
+        )
+      : undefined,
     supported,
     // A Runner from before isolation would run it beside other work, and its failure would be charged to the code.
     input.isolates === true ? undefined : ne(workUnits.resourceClass, 'exclusive'),
@@ -934,7 +987,7 @@ export const verificationsStore = ({
 
                     const [unit] = yield* leased()
                       .where(offeredWhere(tx))
-                      .orderBy(...claimOrderBy(now, turn))
+                      .orderBy(...claimOrderBy(now, turn, claimOverdueSince(now, input)))
                       .for('update', { skipLocked: true })
                       .limit(1)
 
@@ -1148,6 +1201,7 @@ export const verificationsStore = ({
             revision: verificationEvidence.revision,
             readsTarget: verificationEvidence.readsTarget,
             createdAt: verificationEvidence.createdAt,
+            durationMs: verificationEvidence.durationMs,
             name: verificationEvidence.name,
             command: verificationEvidence.command,
             workingDirectory: verificationEvidence.workingDirectory,
@@ -1174,12 +1228,17 @@ export const verificationsStore = ({
 
         const since = provesSince(yield* currentDate)
 
-        // An inner verify only has to find what a change broke; a gate's pass has to hold now.
+        const tier = verification.requestJson?.tier
+
+        // An inner verify, or the affected run of a landing, only has to find what a change broke; a gate's pass has to
+        // hold now.
+        const findsBreaks = (name: string) =>
+          tier === 'inner' ||
+          (tier === 'landing' &&
+            verification.checksJson.some(check => check.name === name && check.fullCommand !== undefined))
+
         const proves = (stored: (typeof known)[number]) =>
-          stored.tree !== headTree ||
-          stored.status === 'failed' ||
-          verification.requestJson?.tier === 'inner' ||
-          stored.createdAt > since
+          stored.tree !== headTree || stored.status === 'failed' || findsBreaks(stored.name) || stored.createdAt > since
 
         // A pipeline can fail on its network or services, so its failure is run again rather than reused.
         // Evidence of a check of this name and command from another directory is not this check's.
@@ -1197,7 +1256,11 @@ export const verificationsStore = ({
                 {
                   ...entry,
                   ...(stored.setupDigest === null ? undefined : { setup: stored.setupDigest }),
-                  ...(stored.status === 'failed' && !environmentJudged ? { unjudgedFailure: true } : undefined)
+                  ...(stored.status === 'failed' && !environmentJudged ? { unjudgedFailure: true } : undefined),
+                  ...(stored.tree === headTree ? undefined : ranTests(stored.testsJson)),
+                  ...(stored.tree === headTree && trees.length > 1
+                    ? { ...(stored.status === 'passed' ? { passed: true } : undefined), ...heldEvidence(stored) }
+                    : undefined)
                 }
               ]
         })
@@ -1934,9 +1997,12 @@ const requireCheckFiles = (tx: Transaction, verification: Verification, evidence
     if (kept.length !== fileIds.length) return yield* new ApplicationNotFoundError('Run File not found')
   })
 
-/** Whether the evidence is of this check, run whole or for what the change affects. */
+/** Whether the evidence is of this check, run whole, for what the change affects, or on the files of skipped tests. */
 const isOfCheck = (evidence: { readonly name: string; readonly command: string }) => (check: SelectedCheck) =>
-  check.name === evidence.name && (check.command === evidence.command || check.fullCommand === evidence.command)
+  check.name === evidence.name &&
+  (check.command === evidence.command ||
+    check.fullCommand === evidence.command ||
+    isSkippedFilesCommand(check, evidence.command))
 
 const isPipelineCheck = (
   verification: Pick<Verification, 'checksJson'>,
@@ -2038,14 +2104,19 @@ const withStorableTestIds = (reported: Parameters<VerificationsStore['completeVe
         }
       }
 
+const checkKey = (check: { readonly name: string; readonly command: string }) => `${check.name}\0${check.command}`
+
 /**
- * One EvidenceRef per check at a tree; evidence a tree already has is kept, save a failure run again or a pass too old
- * to prove the tree. A check that reads the target gets a row of its own per verification.
+ * One EvidenceRef per check at a tree; evidence a tree already has is kept, save a failure run again, a pass too old
+ * to prove the tree, or one whose skipped tests ran again, which keeps its age. A check that reads the target gets a row
+ * of its own per verification.
  */
 // ponytail: two verifications of one new tree may both run its checks; the first recorded wins. Lock per tree if that costs.
 const recordEvidence = (tx: Transaction, verification: Verification, evidence: TreeEvidence) =>
   Effect.gen(function* () {
     const now = yield* currentDate
+
+    const rechecked = new Set(evidence.checks.filter(check => check.rechecked === true).map(checkKey))
 
     const rows = evidence.checks.map(check => ({
       id: createId(),
@@ -2117,10 +2188,16 @@ const recordEvidence = (tx: Transaction, verification: Verification, evidence: T
     const replaces = (row: (typeof rows)[number]) =>
       reruns(verification, row) || row.status === 'passed' || row.testsJson?.environmentJudged === true
 
-    const rerun = rows.filter(row => !readsTarget(verification, row) && replaces(row))
-    const others = rows.filter(row => !readsTarget(verification, row) && !replaces(row))
+    const ofTree = rows.filter(row => !readsTarget(verification, row))
+    const reheld = ofTree.filter(row => rechecked.has(checkKey(row)))
+    const rerun = ofTree.filter(row => !rechecked.has(checkKey(row)) && replaces(row))
+    const others = ofTree.filter(row => !rechecked.has(checkKey(row)) && !replaces(row))
 
-    const recordOver = (recorded: typeof rows, storedWhere: SQL) =>
+    const recordOver = (
+      recorded: typeof rows,
+      storedWhere: SQL | undefined,
+      createdAt: SQL = sql`excluded.created_at`
+    ) =>
       tx
         .insert(verificationEvidence)
         .values(recorded)
@@ -2143,12 +2220,14 @@ const recordEvidence = (tx: Transaction, verification: Verification, evidence: T
             fileIds: sql`excluded.file_ids`,
             testsJson: sql`excluded.tests_json`,
             setupDigest: sql`excluded.setup_digest`,
-            createdAt: sql`excluded.created_at`
+            createdAt
           },
-          setWhere: storedWhere
+          ...(storedWhere === undefined ? undefined : { setWhere: storedWhere })
         })
 
     if (others.length > 0) yield* recordOver(others, outdated)
+
+    if (reheld.length > 0) yield* recordOver(reheld, undefined, sql`${verificationEvidence.createdAt}`)
 
     if (rerun.length > 0) yield* recordOver(rerun, sql`(${eq(verificationEvidence.status, 'failed')} OR ${outdated})`)
 
@@ -2270,7 +2349,11 @@ const matchVerificationChecks = (
       head,
       preExisting: head?.status === 'failed' && baseline?.status === 'failed' && !exitedUnstarted(baseline),
       ...(baseline === undefined ? undefined : { baseline: baseline.status }),
-      notRun: testsNotRun(head?.testsJson ?? undefined, baseline?.testsJson ?? undefined, ranAtHead)
+      notRun:
+        testsNotRun(head?.testsJson ?? undefined, baseline?.testsJson ?? undefined, ranAtHead) ??
+        (baselineTree === undefined
+          ? undefined
+          : testsNotRunSince(head?.testsJson ?? undefined, baselineTree, ranAtHead))
     }
   })
 }
@@ -2385,7 +2468,8 @@ const verifyResult = (
                 ? { notStarted: true, outputTail: head.outputTail }
                 : undefined),
               ...(check.suggested === true && lacksProgram(head) ? { couldNotStart: true } : undefined),
-              ...notRunFields(notRun)
+              ...notRunFields(notRun),
+              ...skippedRerunField(head, notRun)
             }
           ]
     )
@@ -2428,3 +2512,54 @@ export const notRunFields = (notRun: TestsNotRun | undefined) => ({
     : { skippedSinceBaseline: notRun.skippedSinceBaseline }),
   ...(notRun === undefined || notRun.newNotRun.length === 0 ? undefined : { newNotRun: notRun.newNotRun })
 })
+
+/** Which tests stored evidence ran and skipped, once its reports name any; a head's skips are read against them. */
+const ranTests = (tests: (typeof verificationEvidence.$inferSelect)['testsJson']) =>
+  tests !== null && tests.reports > 0 && tests.ranDigests.length + tests.skippedTests.length > 0
+    ? { skippedTests: tests.skippedTests, ranDigests: tests.ranDigests }
+    : undefined
+
+/** A check's stored evidence with JUnit reports, less its Run Files, which belong to the verification that kept them. */
+const heldEvidence = (
+  stored: Pick<
+    typeof verificationEvidence.$inferSelect,
+    'name' | 'command' | 'status' | 'exitCode' | 'durationMs' | 'outputTail' | 'testsJson'
+  >
+): { readonly evidence: CheckEvidence } | undefined =>
+  stored.testsJson === null || stored.testsJson.reports === 0
+    ? undefined
+    : {
+        evidence: {
+          name: stored.name,
+          command: stored.command,
+          status: stored.status,
+          ...(stored.exitCode === null ? undefined : { exitCode: stored.exitCode }),
+          durationMs: stored.durationMs,
+          outputTail: stored.outputTail,
+          tests: stored.testsJson
+        }
+      }
+
+/** What a rerun found for tests that skipped on the head after running on the baseline; left out when empty. */
+export const skippedRerunField = (
+  evidence: Pick<typeof verificationEvidence.$inferSelect, 'testsJson'>,
+  notRun: TestsNotRun | undefined
+) => {
+  const rerun = evidence.testsJson?.skippedRerun
+
+  if (rerun === undefined) return undefined
+  const skippedBaseline = new Set(notRun?.skippedSinceBaseline ?? [])
+  const skippedTests = rerun.skippedTests?.filter(id => skippedBaseline.has(id)) ?? []
+  const failedTests = rerun.failedTests ?? []
+  const rerunFailed = rerun.rerunFailed === true && skippedBaseline.size > skippedTests.length
+
+  if (skippedTests.length === 0 && failedTests.length === 0 && !rerunFailed) return undefined
+
+  return {
+    skippedRerun: {
+      ...(skippedTests.length === 0 ? undefined : { skippedTests }),
+      ...(failedTests.length === 0 ? undefined : { failedTests }),
+      ...(rerunFailed ? { rerunFailed: true } : undefined)
+    }
+  }
+}

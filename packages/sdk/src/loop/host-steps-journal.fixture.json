@@ -662,6 +662,10 @@
           "startedByRunId": "test-run"
         }
       },
+      "run_artifact/run-artifact/1": {
+        "_tag": "Success",
+        "value": {}
+      },
       "file_kitman_bug/bug-filed/1": {
         "_tag": "Success",
         "value": {
@@ -1106,7 +1110,8 @@
         "loop": "plan",
         "status": "running",
         "startedByRunId": "test-run"
-      }
+      },
+      "artifact": {}
     },
     "bugFiled": {
       "blockerTaskId": "kitman-bug:mission",
@@ -1999,6 +2004,12 @@
         "status": "running",
         "startedByRunId": "test-run"
       }
+    },
+    {
+      "name": "run-artifact",
+      "kind": "run_artifact",
+      "status": "succeeded",
+      "result": {}
     }
   ]
 }

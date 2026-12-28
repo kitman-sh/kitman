@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   agentNetworkAllowlist,
+  EnvironmentDefaultHosts,
   environmentNetworkHosts,
   PackageRegistryHosts,
   programNetworkHosts,
@@ -83,52 +84,57 @@ describe('agentNetworkAllowlist', () => {
 })
 
 describe('environmentNetworkHosts', () => {
-  const check = { apiUrl: 'https://api.kitman.dev:8443', repoBindingHost: 'gitlab.com' }
+  const check = { apiUrl: 'https://api.kitman.dev:8443', repoBindingHost: 'gitlab.com', providerHosts: [] }
 
-  it("adds what a checkout's setup fetches its tools from to a check's hosts, each a name without a port", () => {
-    expect(
-      environmentNetworkHosts({ ...check, hosts: ['*.Example.com:443', 'example.com:80', 'example.com'] })
-    ).toEqual(
-      expect.arrayContaining([
-        'api.kitman.dev',
-        'gitlab.com',
-        'registry.npmjs.org',
-        '*.example.com',
-        'example.com',
-        'mise-versions.jdx.dev',
-        'github.com',
-        'release-assets.githubusercontent.com',
-        'nodejs.org',
-        'registry-1.docker.io',
-        'auth.docker.io',
-        'production.cloudfront.docker.com'
-      ])
+  it('has what common projects need, Kitman and its storage, the git host and what is added, and no more', () => {
+    const hosts = environmentNetworkHosts({
+      ...check,
+      storageOrigin: 'https://s3.kitman.dev',
+      hosts: ['*.example.com:443', 'example.com']
+    })
+
+    const defaults = EnvironmentDefaultHosts.flatMap(group => group.hosts.map(({ host }) => host))
+
+    expect(hosts.toSorted()).toEqual(
+      ['api.kitman.dev:8443', 's3.kitman.dev', 'gitlab.com', '*.example.com:443', 'example.com', ...defaults].toSorted()
+    )
+    expect(defaults).toEqual(
+      expect.arrayContaining(['registry.npmjs.org', 'mise-versions.jdx.dev', 'registry-1.docker.io', 'deb.debian.org'])
     )
   })
 
-  it('names nothing twice, and nothing of the machine it runs on', () => {
+  it('leaves the lists of the other sandboxes as they were', () => {
+    expect(hostsOf(verificationNetworkAllowlist(check))).toEqual([
+      'api.kitman.dev:8443',
+      ...PackageRegistryHosts,
+      'gitlab.com'
+    ])
+  })
+
+  it('names nothing twice, and nothing that is no network host', () => {
     const hosts = environmentNetworkHosts({
-      apiUrl: 'http://localhost:3000',
+      apiUrl: 'http://kitman-api:3000',
       repoBindingHost: 'github.com',
-      hosts: ['127.0.0.1:5432', '10.0.0.5']
+      providerHosts: [],
+      hosts: ['[::1]:5432', 'example.com']
     })
 
     expect(hosts).toEqual([...new Set(hosts)])
+    expect(hosts).toContain('example.com')
 
-    for (const address of ['localhost', '127.0.0.1', '10.0.0.5']) expect(hosts).not.toContain(address)
+    for (const other of ['kitman-api:3000', '[::1]:5432']) expect(hosts).not.toContain(other)
   })
 
-  it('leaves out a host that is blocked even in part, as the Engine cannot refuse that part alone', () => {
+  it('leaves out a host that is blocked whole, and keeps one blocked in part, for Egress to refuse that part', () => {
     const hosts = environmentNetworkHosts({
       ...check,
       hosts: ['*.example.com', 'git.example.org'],
       blocked: ['private.example.com', 'git.example.org:22', 'nodejs.org', '*.githubusercontent.com']
     })
 
-    expect(hosts).toEqual(expect.arrayContaining(['github.com', 'gitlab.com']))
+    expect(hosts).toEqual(expect.arrayContaining(['github.com', 'gitlab.com', '*.example.com', 'git.example.org']))
 
-    for (const blocked of ['*.example.com', 'git.example.org', 'nodejs.org', 'objects.githubusercontent.com'])
-      expect(hosts).not.toContain(blocked)
+    for (const blocked of ['nodejs.org', 'release-assets.githubusercontent.com']) expect(hosts).not.toContain(blocked)
   })
 })
 

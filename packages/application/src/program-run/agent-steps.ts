@@ -18,12 +18,14 @@ import {
   type AttemptTokens,
   type HarnessHold,
   type HarnessHoldReason,
+  type HarnessProviders,
   type PassOverReason,
   type SkippedChoice,
   type StepRestart,
   type WorkDomain,
   type WorkUnitFailureClass
 } from '@kitman/core'
+import { encodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import type { ResourceClass, ResourcePool } from '@kitman/core/resource-class'
@@ -81,7 +83,7 @@ import {
 import { failedRunner, recordLoss } from './lost-runners'
 import { intentBriefIn, isBaseSync, isChangeApply, isJudgement, judgementPrefix } from '../oversight'
 import { platformAmong, runPlatform, stepPlatform, worksInProject } from '../project-platform'
-import { claimableRun, unpausedRun } from '../runner-eligibility'
+import { claimableRun, launchesModel, unpausedRun } from '../runner-eligibility'
 import { failPendingSteers, pendingSteers, recordSteerDelivery, returnTakenSteers, takeQueuedSteers } from '../steering'
 import {
   recordHostCauseIn,
@@ -99,6 +101,7 @@ import {
   requireGranted,
   anyRow,
   claimOrderBy,
+  claimOverdueSince,
   reachedWorkUnit,
   heldByClaim,
   inPool,
@@ -212,6 +215,8 @@ export interface AgentStepsStore {
     readonly defaultHarness?: string
     /** Which of them start in `srt`, where the Runner reports it: a macOS project's Step launches on no other. */
     readonly harnessesInSrt?: readonly string[]
+    /** The providers its Harnesses are signed in to; a choice whose provider is missing is skipped. */
+    readonly harnessProviders?: HarnessProviders
     /** Models opted out on this Runner; choices naming them are skipped. */
     readonly disabledModels?: readonly string[]
     /** SandboxBackends the Runner advertises; a Step whose Agent requires another is left for one that has it. */
@@ -325,6 +330,7 @@ type StepClaimant = TeamReach & {
   readonly harnesses: readonly string[]
   readonly defaultHarness?: string | undefined
   readonly harnessesInSrt?: readonly string[] | undefined
+  readonly harnessProviders?: HarnessProviders | undefined
   readonly disabledModels?: readonly string[] | undefined
   readonly sandboxBackends: readonly string[]
   /** The Runner applies a merged change; otherwise it is offered no `applyChange` Step. */
@@ -489,6 +495,11 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
         WHEN ${forcedIntoSrt} THEN ${launchableOn(srtRunner)}
         ELSE ${launchableOn(input)}
       END
+      AND ${launchesModel({
+        providers: sql`${encodeJsonStringSync(input.harnessProviders ?? {})}::jsonb`,
+        harness: sql`launch.harness`,
+        model: sql`launch.model`
+      })}
       ${
         input.disabledModels === undefined || input.disabledModels.length === 0
           ? sql``
@@ -735,7 +746,7 @@ export const agentStepsStore = ({
 
             const candidates = yield* leased()
               .where(offeredWhere(tx))
-              .orderBy(...claimOrderBy(now, turn))
+              .orderBy(...claimOrderBy(now, turn, claimOverdueSince(now, input)))
               .limit(20)
 
             for (const candidateRow of candidates) {

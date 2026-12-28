@@ -2517,7 +2517,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['questions', 'rate'],
     tags: ['runs'],
     summary:
-      'Rate an answered PM interruption, a Question a PM asked or handed on, as yours to decide (`mine: true`) or not; only its addressee may, and may change it.'
+      'Rate an answered PM interruption, a Question a PM asked or handed on, as yours to decide (`mine: true`) or not; only the person it was addressed to, or who answered one a PM’s agent asked from its Step, may, and may change it.'
   },
   {
     name: 'listRunActions',
@@ -2795,6 +2795,14 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['runners'],
     summary:
       'What a Runner expects work to need, by repository and kind of work or check: how many sizes it learned from, the expected memory, cores and duration, and the highest seen. Only repositories you may read.'
+  },
+  {
+    name: 'getRunnerEnvironments',
+    parameters: ['runnerId', ['options', false]],
+    namespacePath: ['runners', 'environments'],
+    tags: ['runners'],
+    summary:
+      "How many of a Runner's Environments were lost, by reason, over its last 200 Runs that used `vm`; with `options.since`, an ISO timestamp, over every such Run that began after it."
   },
   {
     name: 'setRunnerDefaultHarness',

@@ -4,10 +4,16 @@ import {
   FurtherRepositoryName,
   furtherRepositoryNameRefused
 } from '@kitman/core/further-repository'
-import { NetworkHost, networkHostRefused } from '@kitman/core/network-host'
+import {
+  NetworkHost,
+  networkHostRefused,
+  PrivateNetworkHost,
+  privateNetworkHostRefused
+} from '@kitman/core/network-host'
 import { PinnedImage } from '@kitman/core/pinned-image'
 import { ProjectPlatform } from '@kitman/core/project-platform'
 import { RegistryConnectionName, registryConnectionNameRefused } from '@kitman/core/registry-connection'
+import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 
 const NonEmptyString = Schema.String.check(Schema.isNonEmpty())
@@ -15,6 +21,25 @@ const NonEmptyString = Schema.String.check(Schema.isNonEmpty())
 const isNetworkHost = Schema.is(NetworkHost)
 
 const RepositoryNetworkHost = Schema.String.check(Schema.makeFilter(host => isNetworkHost(host) || networkHostRefused))
+
+const isPrivateNetworkHost = Schema.is(PrivateNetworkHost)
+
+/** One host that may have a private address, which only an Environment reaches. */
+export const RepositoryPrivateHost = Schema.Struct({
+  /** A name, or an IP address with its port. */
+  host: Schema.String.check(Schema.makeFilter(host => isPrivateNetworkHost(host) || privateNetworkHostRefused)),
+  private: Schema.Literal(true)
+})
+
+export type RepositoryPrivateHost = typeof RepositoryPrivateHost.Type
+
+export const RepositoryNetworkEntry = Schema.Union([RepositoryNetworkHost, RepositoryPrivateHost])
+
+export type RepositoryNetworkEntry = typeof RepositoryNetworkEntry.Type
+
+/** What tells two entries apart, as `kitman validate` names them. */
+export const networkEntryKey = (entry: RepositoryNetworkEntry) =>
+  Predicate.isString(entry) ? entry : `${entry.host} (private)`
 
 const isPinnedImage = Schema.is(PinnedImage)
 
@@ -63,8 +88,9 @@ export const RepositoryCheck = Schema.Union([
      */
     tier: Schema.optionalKey(Schema.Literals(['inner', 'gate'])),
     /**
-     * What an `inner` verify runs in place of `command`: only what the change affects since the commit
-     * `KITMAN_BASE_REVISION` names. It must run everything when it cannot tell. The baseline runs `command`.
+     * What an `inner` verify, and a landing whose forge requires its own checks, runs in place of `command`: only what the change affects since the commit
+     * `KITMAN_BASE_REVISION` names. It must run everything when it cannot tell. The baseline runs
+     * `command` once this failed, and this for the files of the tests it skipped.
      */
     affected: Schema.optionalKey(NonEmptyString),
     /** The names of the Secrets it gets as environment variables. */
@@ -250,8 +276,8 @@ const profileFields = {
   constraints: Schema.optionalKey(
     Schema.Array(NonEmptyString.check(Schema.isMaxLength(1_000))).check(Schema.isMaxLength(100))
   ),
-  /** Hosts its Steps and checks may reach beyond the default. */
-  network: Schema.optionalKey(Schema.Array(RepositoryNetworkHost)),
+  /** Hosts its Steps and checks may reach beyond the default; only those marked private may have a private address. */
+  network: Schema.optionalKey(Schema.Array(RepositoryNetworkEntry)),
   /** Further repositories of the Workspace that one command each may read or push to. */
   repositories: Schema.optionalKey(RepositoryAccesses),
   /**

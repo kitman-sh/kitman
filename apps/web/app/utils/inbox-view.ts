@@ -1,5 +1,6 @@
 import { missionCopy } from '~~/shared/types/mission-copy'
 import type { InboxItem, MyTeamsCard, Notification, Question, Runner } from '@kitman/core'
+import { pmInterruptionOf } from '@kitman/core/pm-interruption'
 import type { InboxChange } from './inbox-atoms'
 import { runStatus, type RunStatusRole } from './run-status'
 
@@ -21,14 +22,9 @@ export const inboxHeadline = (item: InboxItem) => {
   return latest?.payload.taskKey ?? latest?.title ?? ''
 }
 
-/** Answered PM interruptions, Questions a PM asked or handed on, addressed to the person, who rates each one. */
+/** Answered PM interruptions, Questions a PM asked or handed on, that the person rates. */
 export const ratablePmQuestions = (questions: readonly Question[], userId: string) =>
-  questions.filter(
-    question =>
-      question.pm !== undefined &&
-      question.status === 'answered' &&
-      question.responderPolicy.eligibleMemberIds[0] === userId
-  )
+  questions.filter(question => question.status === 'answered' && pmInterruptionOf(question)?.raterId === userId)
 
 /** The label of the action an item asks for. */
 export const inboxActionLabel = (item: InboxItem) => (item.action === undefined ? undefined : actionLabels[item.action])

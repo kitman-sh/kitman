@@ -66,7 +66,8 @@ export const RunnerProblemCodes = [
   'host_overloaded',
   'memory_pressure',
   'claims_stalled',
-  'no_kvm'
+  'no_kvm',
+  'egress_down'
 ] as const
 
 const RunnerProblemText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))
@@ -407,8 +408,18 @@ export const RunnerHarnessUnavailable = Schema.Struct({
 
 export type RunnerHarnessUnavailable = (typeof RunnerHarnessUnavailable)['Type']
 
+/** The provider ids each Harness is signed in to, in the Harness's own naming, and never anything of a credential. */
+export const HarnessProviders = Schema.Record(
+  RuntimeImplementationId,
+  Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(160))).check(Schema.isMaxLength(100))
+).check(Schema.isMaxProperties(10))
+
+export type HarnessProviders = (typeof HarnessProviders)['Type']
+
 export const RunnerCapabilities = Schema.Struct({
   harnesses: Schema.Array(RuntimeImplementationId),
+  /** Without an entry for it, a Harness's choices need no sign-in, except OpenCode's (ADR-0117). */
+  harnessProviders: Schema.optionalKey(HarnessProviders),
   /** The Harness an Agent that names none launches on. */
   defaultHarness: Schema.optionalKey(RuntimeImplementationId),
   harnessUnavailable: Schema.optionalKey(Schema.Array(RunnerHarnessUnavailable).check(Schema.isMaxLength(10))),
@@ -453,6 +464,10 @@ export const RunnerCapabilities = Schema.Struct({
   deploy: Schema.optionalKey(Schema.Boolean),
   /** It claims deploys to targets that name it in a slot of their own; a Runner without it is offered none. */
   deployBesideSlots: Schema.optionalKey(Schema.Boolean),
+  /** It claims deploys to targets that name no Runner beside its slots, so its slots' claims are offered none. */
+  unnamedDeployBesideSlots: Schema.optionalKey(Schema.Boolean),
+  /** It keeps claiming such deploys under memory pressure; one without it holds that claim back like its others. */
+  deployUnderMemoryPressure: Schema.optionalKey(Schema.Boolean),
   /**
    * It runs such a deploy from the released tag that supplies its script; a Runner without it is offered none, since it
    * would run the base branch's.
@@ -798,6 +813,31 @@ export const RunnerUpdateDrain = Schema.Struct({
   othersWaitingFor: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)))
 })
 
+/** The most Runs a Runner names among what its services' update waits for. */
+export const MaxServicesUpdateRuns = 100
+
+/**
+ * An update of the Engine and Egress beside a Runner, to the version of each that is named, as the Runner reports it:
+ * it has waited since `since` for a moment when no Environment runs, and claims no work that needs one from
+ * `claimsUntil` on. `runIds` are the Runs of the Environments that run.
+ */
+export const RunnerServicesUpdateReport = Schema.Struct({
+  engine: Schema.optionalKey(RunnerVersion),
+  egress: Schema.optionalKey(RunnerVersion),
+  since: Timestamp,
+  claimsUntil: Timestamp,
+  runIds: Schema.Array(Id).check(Schema.isMaxLength(MaxServicesUpdateRuns))
+})
+
+const { runIds: _runIds, ...servicesUpdateFields } = RunnerServicesUpdateReport.fields
+
+/** An update of the services beside a Runner, and the Runs whose Environments it waits for. */
+export const RunnerServicesUpdate = Schema.Struct({
+  ...servicesUpdateFields,
+  waitingFor: RunnerUpdateDrain.fields.waitingFor,
+  othersWaitingFor: RunnerUpdateDrain.fields.othersWaitingFor
+})
+
 /** What a Runner is registered for, when not any work: `deploy` takes only deploys to targets that name it. */
 export const RunnerRole = Schema.Literals(['deploy'])
 
@@ -829,6 +869,8 @@ export const Runner = Schema.Struct({
   automaticUpdates: Schema.Boolean,
   /** While it is online and drains for an update: it takes no work until it switches. */
   updateDrain: Schema.optionalKey(RunnerUpdateDrain),
+  /** While it is online and waits to update the Engine or Egress beside it. */
+  servicesUpdate: Schema.optionalKey(RunnerServicesUpdate),
   /** Its Workspace's release channel, which decides the releases it updates itself to. */
   releaseChannel: Schema.optionalKey(ReleaseChannel),
   /** Absent from a control plane that keeps none. */
@@ -1042,10 +1084,17 @@ export const RunnerReplicaPlacement = Schema.Struct({
   zone: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(160)))
 })
 
+/** How many held compute slots a replica reports at most; it leaves out the rest. */
+export const MaxReportedStepChecks = 256
+
 export const RunnerReplicaTelemetry = Schema.Struct({
   activeWorkUnits: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   queuedWorkUnits: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-  cacheHitRate: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(1)))
+  cacheHitRate: Schema.optionalKey(
+    Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(1))
+  ),
+  /** The agent Steps whose `kitman verify` checks hold compute slots now, by Work Unit, once per slot. */
+  stepChecks: Schema.optionalKey(Schema.Array(Id).check(Schema.isMaxLength(MaxReportedStepChecks)))
 })
 
 export const RunnerReplicaCacheHint = Schema.Struct({
@@ -1188,7 +1237,9 @@ export const RunnerHeartbeatInput = Schema.Struct({
   environmentSettings: Schema.optionalKey(RunnerSettingsUpdate),
   appliedSettings: Schema.optionalKey(RunnerAppliedSettingsReport),
   /** Its drain for an update; left out while it takes work. */
-  updateDrain: Schema.optionalKey(RunnerUpdateDrainReport)
+  updateDrain: Schema.optionalKey(RunnerUpdateDrainReport),
+  /** The update of its Engine or Egress that waits for its Environments; left out while none does. */
+  servicesUpdate: Schema.optionalKey(RunnerServicesUpdateReport)
 })
 
 export const RunnerCapabilitiesUpdate = Schema.Struct({
@@ -1967,7 +2018,7 @@ export const RunnerList = Schema.Struct({
   items: Schema.Array(Runner)
 })
 
-/** What a Runner is doing now: the work holding its slots, and how many slots its replicas offer. */
+/** What a Runner is doing now: the work it runs, and how many slots its replicas offer. */
 export const RunnerActivity = Schema.Struct({
   runnerId: Id,
   working: Schema.Array(
@@ -1975,6 +2026,10 @@ export const RunnerActivity = Schema.Struct({
       runId: Id,
       /** Absent while the Run's orchestration, not one of its Steps, holds the slot. */
       stepKey: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
+      /** The slot is held by checks the Step's agent runs with `kitman verify`, beside the slot the Step itself holds. */
+      agentChecks: Schema.optionalKey(Schema.Literal(true)),
+      /** A deploy the Runner runs beside its slots, holding none of them. */
+      besideSlots: Schema.optionalKey(Schema.Literal(true)),
       task: Schema.optionalKey(Schema.Struct({ id: Id, taskKey: TaskKey, title: Schema.String }))
     })
   ),
@@ -2039,6 +2094,10 @@ export type RunnerUpdateRequested = (typeof RunnerUpdateRequested)['Type']
 export type RunnerUpdateDrainReport = (typeof RunnerUpdateDrainReport)['Type']
 
 export type RunnerUpdateDrain = (typeof RunnerUpdateDrain)['Type']
+
+export type RunnerServicesUpdateReport = (typeof RunnerServicesUpdateReport)['Type']
+
+export type RunnerServicesUpdate = (typeof RunnerServicesUpdate)['Type']
 
 export type RunnerRemoveResult = (typeof RunnerRemoveResult)['Type']
 
@@ -2375,11 +2434,22 @@ export function findForbiddenRunnerCapabilitiesPath(capabilities: RunnerCapabili
   return findForbiddenRunnerValuePath(rest, [])
 }
 
+/**
+ * Whether what a Runner reports stops the claim it makes for deploys alone, which memory pressure does not. A replica
+ * under memory pressure drains just as one that updates or whose disk is low does, so its drain state cannot say.
+ */
+export const stopsNamedDeploys = (reported: {
+  readonly updating: boolean
+  readonly problems: readonly Pick<RunnerProblemReport, 'code'>[]
+}) => reported.updating || reported.problems.some(problem => problem.code === 'disk_low')
+
 export function matchRunnerReplicaForWork(input: {
   readonly runner: Runner
   readonly replica: RunnerReplica
   readonly now: Date
   readonly staleAfterSeconds?: number
+  /** The claim asks only for deploys to targets that name the Runner. */
+  readonly deployOnly?: boolean
 }) {
   const { now } = input
   const staleAfterSeconds = input.staleAfterSeconds ?? DefaultRunnerHeartbeatStaleAfterSeconds
@@ -2397,7 +2467,15 @@ export function matchRunnerReplicaForWork(input: {
   if (input.replica.healthStatus !== 'healthy' && input.replica.healthStatus !== 'degraded')
     reasons.push('replica_unhealthy')
 
-  if (input.replica.drainState !== 'accepting') reasons.push('replica_not_accepting')
+  const drainsForMemoryAlone =
+    input.replica.healthStatus === 'degraded' &&
+    !stopsNamedDeploys({
+      updating: input.runner.updateDrain !== undefined,
+      problems: input.runner.state.kind === 'needs_attention' ? input.runner.state.problems : []
+    })
+
+  if (input.replica.drainState !== 'accepting' && !(input.deployOnly === true && drainsForMemoryAlone))
+    reasons.push('replica_not_accepting')
 
   if (isHeartbeatStale(input.replica.lastHeartbeatAt, now, staleAfterSeconds)) reasons.push('replica_heartbeat_stale')
 

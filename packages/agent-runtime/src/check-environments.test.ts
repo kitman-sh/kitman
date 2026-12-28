@@ -1,0 +1,239 @@
+import { describe, expect, it } from '@effect/vitest'
+import type { WorkUnitHold } from '@kitman/core'
+import type { ReportedEnvironmentEnd } from '@kitman/core/runner-environment'
+import * as Context from 'effect/Context'
+import * as Effect from 'effect/Effect'
+import * as Layer from 'effect/Layer'
+import * as TestClock from 'effect/testing/TestClock'
+import { makeCheckEnvironments } from './check-environments'
+import { Engine, EnvironmentImage, GiB } from './environment/engine'
+import { makeInMemoryEngine } from './environment/in-memory-engine.test-support'
+
+const minutes = (count: number) => count * 60_000
+
+const left = Effect.gen(function* () {
+  const memory = makeInMemoryEngine()
+  const engine = Context.get(yield* Layer.build(memory.layer), Engine)
+
+  const make = (workUnitId: string, runnerId = 'runner-1', kind: 'check' | 'command' | 'agent' = 'check') =>
+    Effect.map(
+      engine.create({
+        runnerId,
+        work: { kind, runId: 'run-1', workUnitId, repoBindingId: 'repo-1' },
+        image: EnvironmentImage.make(`registry.test/environment@sha256:${'0'.repeat(64)}`),
+        cpus: 1,
+        memory: GiB.make(2)
+      }),
+      ({ id }) => id
+    )
+
+  return {
+    engine,
+    make,
+    kill: memory.kill,
+    environments: makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' }),
+    units: Effect.map(engine.list({}), found => found.map(({ work }) => work.workUnitId))
+  }
+})
+
+describe("a Runner's check Environments", () => {
+  it.effect('are deleted once no Runner will carry on in them', () =>
+    Effect.gen(function* () {
+      const { make, environments, units } = yield* left
+
+      const holds: readonly WorkUnitHold[] = [
+        { workUnitId: 'settled', state: 'settled' },
+        { workUnitId: 'elsewhere', state: 'held_elsewhere' },
+        { workUnitId: 'given-up', state: 'unclaimed', unclaimedMillis: minutes(30) },
+        { workUnitId: 'waiting', state: 'unclaimed', unclaimedMillis: minutes(29) },
+        { workUnitId: 'held', state: 'held' }
+      ]
+
+      yield* Effect.forEach([...holds.map(({ workUnitId }) => workUnitId), 'gone'], unit => make(unit))
+      yield* make('of-another', 'runner-2')
+      yield* make('an-agent', 'runner-1', 'agent')
+      yield* environments.sweep(() => Effect.succeed(holds))
+
+      expect(yield* units).toEqual(['waiting', 'held', 'of-another', 'an-agent'])
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect('are kept while a Verification uses them, also one that began during the sweep', () =>
+    Effect.gen(function* () {
+      const { make, environments, units } = yield* left
+      yield* environments.using({ workUnitId: 'used', kind: 'check' }, make('used'))
+      const idle = yield* make('taken-up')
+
+      yield* environments.sweep(() =>
+        Effect.as(environments.using({ workUnitId: 'taken-up', kind: 'check' }, Effect.succeed(idle)), [
+          { workUnitId: 'taken-up', state: 'settled' }
+        ])
+      )
+
+      expect(yield* units).toEqual(['used', 'taken-up'])
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect(
+    'are kept from when an attempt finds what another left, and taken up by none once a sweep deletes them',
+    () =>
+      Effect.gen(function* () {
+        const { make, environments, units } = yield* left
+        const settled = (workUnitId: string) => Effect.succeed([{ workUnitId, state: 'settled' as const }])
+        const found = yield* make('found')
+
+        expect(yield* environments.leftBy('found')).toMatchObject([{ id: found }])
+        yield* environments.sweep(() => settled('found'))
+        expect(yield* units).toEqual(['found'])
+
+        yield* environments.remove(found)
+        const swept = yield* make('swept')
+        yield* environments.sweep(() => settled('swept'))
+        expect(yield* environments.leftBy('swept')).toEqual([])
+        expect(swept).not.toBe(found)
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect('are reported lost when a sweep finds their VMs ended, and ended when it deletes them itself', () =>
+    Effect.gen(function* () {
+      const { make, kill, environments } = yield* left
+      const idle = yield* make('idle')
+      const dead = yield* make('dead')
+      yield* kill(dead, 'machine_restarted')
+      yield* environments.sweep(() => Effect.succeed([]))
+      const reported: ReportedEnvironmentEnd[] = []
+      yield* environments.report(ends => Effect.sync(() => void reported.push(...ends)))
+
+      expect(reported).toEqual([
+        { environment: idle, workUnitId: 'idle', backend: 'vm', end: 'ended' },
+        { environment: dead, workUnitId: 'dead', backend: 'vm', end: 'lost', loss: 'machine_restarted' }
+      ])
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect('are reported until Kitman takes them, a hundred at most at a time, and then no more', () =>
+    Effect.gen(function* () {
+      const { make, environments } = yield* left
+      yield* Effect.forEach(Array.from({ length: 101 }), (_, index) => make(`unit-${index}`))
+      yield* environments.sweep(() => Effect.succeed([]))
+      const batches: number[] = []
+      const take = (ends: readonly ReportedEnvironmentEnd[]) => Effect.sync(() => void batches.push(ends.length))
+
+      expect(yield* Effect.flip(environments.report(() => Effect.fail('away')))).toBe('away')
+      const report = environments.report(take)
+      yield* report
+      yield* report
+      yield* make('later')
+      yield* environments.sweep(() => Effect.succeed([]))
+      yield* report
+
+      expect(batches).toEqual([100, 1, 1])
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect('have notes only their Runner can write, each for one Environment', () =>
+    Effect.gen(function* () {
+      const { environments } = yield* left
+      const note = environments.sign('environment-1', 'what ran')
+
+      expect(environments.signed('environment-1', note)).toBe('what ran')
+      expect(environments.signed('environment-2', note)).toBeUndefined()
+      expect(environments.signed('environment-1', note.replace('what', 'more'))).toBeUndefined()
+      expect(environments.signed('environment-1', 'what ran')).toBeUndefined()
+      expect(environments.signed('environment-1', '')).toBeUndefined()
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect('name the work whose checks run on and that no attempt follows', () =>
+    Effect.gen(function* () {
+      const { engine, make, environments } = yield* left
+      const running = (...given: Parameters<typeof make>) => Effect.tap(make(...given), engine.start)
+
+      yield* running('left')
+      yield* running('left')
+      yield* make('never-started')
+      yield* running('a-command', 'runner-1', 'command')
+      yield* running('of-another', 'runner-2')
+      yield* environments.using({ workUnitId: 'followed', kind: 'check' }, running('followed'))
+
+      expect(yield* environments.left).toEqual(['left'])
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect('are swept with test VMs that were left, but not with one a test may still use', () =>
+    Effect.gen(function* () {
+      const { engine, environments } = yield* left
+
+      const testVm = engine.create({
+        runnerId: 'runner-1',
+        work: { kind: 'other' },
+        image: EnvironmentImage.make(`registry.test/environment@sha256:${'0'.repeat(64)}`),
+        cpus: 1,
+        memory: GiB.make(1)
+      })
+
+      const sweep = environments.sweep(() => Effect.die('no checks were left'))
+      yield* testVm
+      yield* sweep
+      yield* TestClock.adjust('9 minutes')
+      const { id: later } = yield* testVm
+      yield* sweep
+      expect(yield* engine.list({})).toHaveLength(2)
+
+      yield* TestClock.adjust('1 minute')
+      yield* sweep
+      expect(yield* engine.list({})).toMatchObject([{ id: later }])
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect('are deleted when they are of work that starts over, whoever holds it, unless it runs', () =>
+    Effect.gen(function* () {
+      const { make, environments, units } = yield* left
+      yield* environments.using({ workUnitId: 'running', kind: 'command' }, make('running', 'runner-1', 'command'))
+      yield* make('left', 'runner-1', 'command')
+      yield* environments.sweep(() => Effect.die('no checks were left'))
+
+      expect(yield* units).toEqual(['running'])
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect('are kept while they are being made', () =>
+    Effect.gen(function* () {
+      const { make, environments, units } = yield* left
+
+      yield* environments.using(
+        { workUnitId: 'new', kind: 'command' },
+        Effect.tap(make('new', 'runner-1', 'command'), () => environments.sweep(() => Effect.succeed([])))
+      )
+
+      expect(yield* units).toEqual(['new'])
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect('are left as their Runner stops only when they are of checks', () =>
+    Effect.gen(function* () {
+      const { make, environments, units } = yield* left
+
+      yield* Effect.forEach(['check', 'command'] as const, kind =>
+        Effect.scoped(
+          Effect.andThen(
+            environments.using({ workUnitId: kind, kind }, make(kind, 'runner-1', kind)),
+            environments.leave(kind)
+          )
+        )
+      )
+
+      expect(yield* units).toEqual(['check'])
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect('are all kept while Kitman does not say who holds their work', () =>
+    Effect.gen(function* () {
+      const { make, environments, units } = yield* left
+      yield* make('unit-1')
+      yield* Effect.flip(environments.sweep(() => Effect.fail('away')))
+
+      expect(yield* units).toEqual(['unit-1'])
+    }).pipe(Effect.scoped)
+  )
+})

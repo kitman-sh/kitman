@@ -3,8 +3,14 @@ import { expect } from '@effect/vitest'
 import { runCommand } from '@kitman/agent-runtime/command'
 import { CheckPostgresImage } from '@kitman/agent-runtime/check-postgres-container'
 import { cgroupCpuTime, CheckStalled, makeCheckHistory } from '@kitman/agent-runtime/check-stall'
-import { checkedOrigin, checkedWork } from '@kitman/agent-runtime/checked-origin.test-support'
+import {
+  checkedOrigin,
+  checkedWork,
+  declaringCommands,
+  syncWork
+} from '@kitman/agent-runtime/checked-origin.test-support'
 import { startDockerSecretProxy } from '@kitman/agent-runtime/docker-secret-proxy'
+import { decodeJsonStringSync } from '@kitman/core/json'
 import { egressControl } from '@kitman/agent-runtime/egress/control'
 import { startEgress } from '@kitman/agent-runtime/egress/egress'
 import { egressFilesIn } from '@kitman/agent-runtime/egress/egress-files'
@@ -29,8 +35,17 @@ import { environmentObstacle } from '@kitman/agent-runtime/environment/environme
 import { listening, portOf } from '@kitman/agent-runtime/half-close.test-support'
 import { resolvesKit, unlinkedWorkspace, unlinkOnce } from '@kitman/agent-runtime/unlinked-workspace.test-support'
 import { kvmDevice, makeVmHost } from '@kitman/agent-runtime/kvm-host'
+import { verificationBudget } from '@kitman/agent-runtime/resource-budget'
 import { parseSecretRefusals, secretRefusalLog, writeSecretRegistry } from '@kitman/agent-runtime/secret-proxy'
-import { defaultRunnerSettings, type PinnedHarnessId, PinnedHarnessIds, type ReportedSize } from '@kitman/core'
+import {
+  autoComputeConcurrency,
+  defaultRunnerSettings,
+  type PinnedHarnessId,
+  PinnedHarnessIds,
+  type ReportedSize,
+  type WorkUnitOutcome
+} from '@kitman/core'
+import { digestSha256 } from '@kitman/core/crypto'
 import * as Config from 'effect/Config'
 import * as Console from 'effect/Console'
 import * as Context from 'effect/Context'
@@ -44,6 +59,7 @@ import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import * as FetchHttpClient from 'effect/http/FetchHttpClient'
+import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { createSocket } from 'node:dgram'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- a server of the test's own, outside any Effect
 import { createServer as createHttpServer } from 'node:http'
@@ -62,7 +78,7 @@ import { checkOutInside, copyIn } from './checkout.test-support'
 import { killDocker, machineDockerWatch, verifyingOn } from './checks-in-vm.test-support'
 import { deciderAnswer, egressDecider, egressDeciderTo } from './egress-decider.test-support'
 import { downloads } from './engine-downloads.test-support'
-import { engineService, systemctl } from './engine-service.test-support'
+import { egressService, engineService, systemctl } from './engine-service.test-support'
 import { CliError } from './errors'
 import { fakeModelServer } from './fake-model-server.test-support'
 import { fakeLoginFile, fakeSignIn } from './fake-sign-in.test-support'
@@ -70,7 +86,8 @@ import { type HarnessUnderTest, harnessesUnderTest, keptDownloads } from './harn
 import { type EgressBinding, mediatedMachines } from './mediated-machines.test-support'
 import { herdrCoreProgram, ownHerdrCore } from './own-herdr-core.test-support'
 import { inOwnNetwork, ownNetworkObstacle, ownNetworkScript } from './own-network.test-support'
-import { freePort } from './runner-engine'
+import { freePort } from './user-unit'
+import { runnerService } from './runner-service.test-support'
 import { harnessVersionFromFlag, previousHarnessesAfter } from './runner-settings'
 import { secretProxyDecider } from './secret-proxy-decider.test-support'
 
@@ -85,6 +102,18 @@ const images = {
   ),
   docker: EnvironmentImage.make(
     'mirror.gcr.io/library/docker:28-dind@sha256:2a232a42256f70d78e3cc5d2b5d6b3276710a0de0596c145f627ecfae90282ac'
+  ),
+  /** Runs as a normal user, and has the Java of its agent and git. */
+  jenkinsAgent: EnvironmentImage.make(
+    'mirror.gcr.io/jenkins/inbound-agent@sha256:f049411749dda6fe6fb4693458f9da6fadc8dd54f9fd52afa687db28b14fe322'
+  ),
+  /** Runs as root, and has a CA store but no git. */
+  curl: EnvironmentImage.make(
+    'mirror.gcr.io/library/buildpack-deps:stable-curl@sha256:913983eb93286eb9744814b63737c6015887fa8af1ecbb06bdc4affa47501dd9'
+  ),
+  /** `curl` with git. */
+  git: EnvironmentImage.make(
+    'mirror.gcr.io/library/buildpack-deps:stable-scm@sha256:89616a31658cb4824ce7265ae639c9240d91662ac28a88538e644b5ae277e02f'
   ),
   /** Registers QEMU for other architectures; the one .github/workflows/images.yml builds with. */
   binfmt: EnvironmentImage.make(
@@ -125,14 +154,33 @@ class Machines extends Context.Service<Machines, ReturnType<typeof mediatedMachi
 /** Where the Engine under test has its files, for what its own interface does not give. */
 class EngineFilesUnderTest extends Context.Service<EngineFilesUnderTest, EngineFiles>()('EngineFilesUnderTest') {}
 
+/** The Egress beside the Engine under test, and the Runner both belong to. */
+class EgressUnderTest extends Context.Service<
+  EgressUnderTest,
+  Pick<Effect.Success<ReturnType<typeof egressService>>, 'files'> & {
+    readonly runnerId: string
+    readonly log: Effect.Effect<string>
+    readonly stop: Effect.Effect<void>
+    readonly start: Effect.Effect<void>
+  }
+>()('EgressUnderTest') {}
+
 const realEngine = Layer.unwrap(
   Effect.gen(function* () {
     const services = yield* Effect.context<BunServices.BunServices>()
-    const { files, unit } = yield* engineService()
+    const { files, unit, runnerId } = yield* engineService()
+    const egressUnderTest = yield* egressService(runnerId)
     const machines = mediatedMachines(files.socket)
 
     return Layer.mergeAll(
-      engineLayer(files.socket),
+      engineLayer(files.socket, egressUnderTest.control),
+      Layer.succeed(EgressUnderTest, {
+        files: egressUnderTest.files,
+        runnerId,
+        log: egressUnderTest.log.pipe(Effect.orDie, Effect.provide(services)),
+        stop: egressUnderTest.stop.pipe(Effect.orDie, Effect.provide(services)),
+        start: egressUnderTest.start.pipe(Effect.orDie, Effect.provide(services))
+      }),
       Layer.succeed(Machines, machines),
       Layer.succeed(EngineFilesUnderTest, files),
       Layer.succeed(EngineUnderTest, {
@@ -161,6 +209,30 @@ const kitmanImage = Effect.gen(function* () {
     })
 
   return yield* defaultEnvironmentImage(files)
+})
+
+const ResearchedProject = Schema.fromJsonString(
+  Schema.Struct({
+    repository: Schema.String,
+    commit: Schema.String,
+    steps: Schema.Array(Schema.Struct({ step: Schema.String, command: Schema.String }))
+  })
+)
+
+/** An origin of the project that stands for `type` in docs/research/environments/project-types.md, at its commit. */
+const researchedProject = Effect.fnUntraced(function* (type: string) {
+  const fs = yield* FileSystem.FileSystem
+  const file = `${import.meta.dirname}/../../../docs/research/environments/project-types/${type}.json`
+
+  const { repository, commit, steps } = yield* Schema.decodeEffect(ResearchedProject)(yield* fs.readFileString(file))
+  const url = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-project-' })
+  const git = (...args: readonly string[]) => runCommand('git', ['-C', url, ...args], { timeout: '5 minutes' })
+
+  yield* git('init', '--quiet', '--initial-branch', 'main')
+  yield* git('fetch', '--quiet', repository, commit)
+  yield* git('reset', '--quiet', '--hard', 'FETCH_HEAD')
+
+  return { url, feature: commit, steps }
 })
 
 /** The Harnesses of a Runner on the Engine under test, and its `kitman`, built here once as for any checkout. */
@@ -458,6 +530,71 @@ const environmentBehindEgress = Effect.gen(function* () {
   yield* machines.shell(machine, 'kitman-environment-ready')
 
   return { vm, port, lookups, refusals, shell: (script: string) => machines.shell(machine, script) }
+})
+
+/**
+ * A started Environment tied to no Work Unit, which may reach `listed.test` on `port` of this machine, and its shell.
+ * Its image looks up no names itself.
+ */
+const environmentReaching = Effect.fnUntraced(function* (port: number) {
+  const { runnerId } = yield* EgressUnderTest
+  const engine = yield* Engine
+
+  const { id } = yield* Effect.acquireRelease(
+    engine.create({
+      runnerId,
+      work: { kind: 'other' },
+      image: images.alpine,
+      cpus: 1,
+      memory: GiB.make(1),
+      network: { allowed: [`listed.test:${port}`], blocked: [] }
+    }),
+    environment => Effect.orDie(engine.remove(environment.id))
+  )
+
+  yield* engine.start(id)
+
+  const shell = (script: string) =>
+    Effect.flatMap(engine.run(id, { command: ['sh', '-c', script] }), command => readCommandOutput(command)).pipe(
+      Effect.map(({ output }) => output)
+    )
+
+  yield* shell(`echo '${placeholderAddress} listed.test other.test' >>/etc/hosts`)
+
+  return { id, engine, shell }
+})
+
+/** A server of this machine that answers `reached`, and how many connections it got. */
+const countingServer = Effect.gen(function* () {
+  let connections = 0
+  const server = createHttpServer((_, response) => void response.end('reached'))
+  server.on('connection', () => (connections += 1))
+
+  return { port: yield* portOf(yield* listening(server)), connections: () => connections }
+})
+
+/** Gives 200 MB over about 20 seconds, and says how much it has given and what all of it hashes to. */
+const slowDownload = Effect.gen(function* () {
+  const parts = 200
+  const block = SecureRandom.randomBytesUnsafe(1_000_000)
+  const part = (nth: number) => Buffer.from(block).fill(`part ${nth}.`, 0, 16)
+  const sha256 = digestSha256(Buffer.concat(Array.from({ length: parts }, (_, nth) => part(nth))), 'hex')
+  let given = 0
+
+  const server = createHttpServer((_, response) => {
+    response.writeHead(200, { 'content-length': String(parts * block.length) })
+
+    const next = () => {
+      if (given === parts) return void response.end()
+      given += 1
+      // oxlint-disable-next-line effecttsgo/global-timers -- a server of the test's own, outside any Effect
+      response.write(part(given - 1), () => setTimeout(next, 100))
+    }
+
+    next()
+  })
+
+  return { port: yield* portOf(yield* listening(server)), given: () => given / parts, sha256 }
 })
 
 /** Makes the image `local`, which holds curl and what it needs, from files the Environment has. */
@@ -815,10 +952,38 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
     it.effect('passes the check of a machine for VMs', () =>
       Effect.gen(function* () {
         const engine = yield* Engine
-        const host = makeVmHost(yield* kvmDevice)
+        const host = makeVmHost(yield* kvmDevice, () => Effect.undefined)
 
         expect(yield* host.check({ usesVm: true, runnerId: 'runner-check', engine, engineFix: '' })).toBeUndefined()
         expect(yield* engine.list({ runnerId: 'runner-check' })).toEqual([])
+      }).pipe(Effect.provide(BunServices.layer))
+    )
+
+    it.effect("says that the machine's kernel ended a VM for memory", () =>
+      Effect.gen(function* () {
+        const engine = yield* Engine
+        const machines = yield* Machines
+        const fs = yield* FileSystem.FileSystem
+        const { image } = yield* EngineUnderTest
+
+        const { id } = yield* Effect.acquireRelease(
+          engine.create({ runnerId: 'runner-1', work: { kind: 'other' }, image, cpus: 1, memory: GiB.make(1) }),
+          ({ id }) => Effect.orDie(engine.remove(id))
+        )
+
+        yield* engine.start(id)
+        const pid = yield* Effect.fromNullishOr((yield* machines.inspect(id)).pid)
+        const cgroup = (yield* fs.readFileString(`/proc/${pid}/cgroup`)).trim().replace('0::', '')
+        yield* fs.writeFileString(`/sys/fs/cgroup${cgroup}/memory.swap.max`, '0')
+        yield* fs.writeFileString(`/sys/fs/cgroup${cgroup}/memory.max`, '1M')
+
+        const loss = yield* Effect.sleep('100 millis').pipe(
+          Effect.andThen(engine.lossOf(id)),
+          Effect.repeat({ until: loss => loss !== undefined }),
+          Effect.timeout('30 seconds')
+        )
+
+        expect(loss).toBe('out_of_memory')
       }).pipe(Effect.provide(BunServices.layer))
     )
 
@@ -945,6 +1110,112 @@ engineSuite('the Engine as its service, with real VMs', realEngine, {
           expect(new Set(lookups)).toEqual(new Set(['listed.test']))
         }).pipe(Effect.provide(BunServices.layer)),
       { timeout: 900_000 }
+    )
+
+    it.effect(
+      "finishes a 200 MB download through Egress while the Runner's service restarts",
+      () =>
+        Effect.gen(function* () {
+          const { files: egress, runnerId } = yield* EgressUnderTest
+          const runner = yield* runnerService(runnerId, { engine: yield* EngineFilesUnderTest, egress })
+          const download = yield* slowDownload
+          const { shell } = yield* environmentReaching(download.port)
+
+          const downloading = yield* Effect.forkChild(
+            shell(
+              `wget -qO- http://listed.test:${download.port}/ | tee /tmp/download | sha256sum; wc -c </tmp/download`
+            )
+          )
+
+          yield* Effect.sync(download.given).pipe(
+            Effect.repeat({ until: given => given > 0.05, schedule: Schedule.spaced('100 millis') }),
+            Effect.timeout('30 seconds')
+          )
+          const before = yield* runner.pid
+          const reports = yield* Effect.forkChild(runner.reported, { startImmediately: true })
+          yield* runner.restart
+
+          expect(yield* runner.pid).not.toBe(before)
+          expect(download.given()).toBeLessThan(1)
+          expect(yield* Fiber.join(downloading)).toBe(`${download.sha256}  -\n200000000\n`)
+          // The Runner that started meanwhile tried a VM on the same Engine and Egress.
+          expect(yield* Fiber.join(reports)).toEqual(['herdr_core_missing'])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 400_000 }
+    )
+
+    it.effect(
+      'refuses every connection while Egress is stopped, and allows the next once it runs again',
+      () =>
+        Effect.gen(function* () {
+          const egress = yield* EgressUnderTest
+          const { port, connections } = yield* countingServer
+          const { id, engine, shell } = yield* environmentReaching(port)
+          const asks = (address: string) => shell(`wget -T 20 -qO- http://${address}/ 2>/dev/null || echo refused`)
+
+          expect(yield* asks(`listed.test:${port}`)).toBe('reached')
+          expect(yield* asks(`other.test:${port}`)).toBe('refused\n')
+
+          yield* egress.stop
+          const reached = connections()
+
+          for (const address of [`listed.test:${port}`, `other.test:${port}`, '192.0.2.1:443', '1.1.1.1:80'])
+            expect([address, yield* asks(address)]).toEqual([address, 'refused\n'])
+
+          expect(connections()).toBe(reached)
+
+          yield* egress.start
+          expect(yield* asks(`listed.test:${port}`)).toBe('reached')
+
+          // A resumed VM shows Egress another id.
+          yield* engine.pause(id)
+          yield* engine.resume(id)
+          expect(yield* asks(`listed.test:${port}`)).toBe('reached')
+          expect(yield* asks(`other.test:${port}`)).toBe('refused\n')
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 300_000 }
+    )
+
+    it.effect(
+      'refuses UDP and a direct connection to an address from an Environment',
+      () =>
+        Effect.gen(function* () {
+          const machines = yield* Machines
+          const { port, connections } = yield* countingServer
+          const { port: udpPort, received } = yield* udpListener
+          const { id, shell } = yield* environmentReaching(port)
+          // The VM's gateway is this machine's loopback.
+          const gateway = (yield* shell("ip route | awk '/^default/ { print $3 }'")).trim()
+
+          yield* shell(
+            `for to in "192.0.2.1 123" "1.1.1.1 443" "${gateway} ${udpPort}"; do echo hello | nc -u -w 1 $to || :; done`
+          )
+
+          const denied = { transport: 'udp', action: 'deny' }
+
+          expect(yield* machines.decisions(id)).toEqual(
+            expect.arrayContaining([
+              { ...denied, destination: '192.0.2.1:123' },
+              { ...denied, destination: '1.1.1.1:443' },
+              { ...denied, destination: `${gateway}:${udpPort}` }
+            ])
+          )
+          expect(received).toEqual([])
+          // The Engine answers lookups itself, whichever server they are sent to.
+          expect(yield* shell('nslookup -type=a example.com 1.1.1.1 2>&1 | grep -o NXDOMAIN')).toBe('NXDOMAIN\n')
+
+          for (const address of [`${gateway}:${port}`, `127.0.0.1:${port}`, '1.1.1.1:80'])
+            expect([address, yield* shell(`wget -T 20 -qO- http://${address}/ 2>/dev/null || echo refused`)]).toEqual([
+              address,
+              'refused\n'
+            ])
+
+          // One that names no host at all.
+          expect(yield* shell(`echo hello | nc -w 5 ${gateway} ${port}`)).toBe('')
+          expect(connections()).toBe(0)
+          expect(yield* shell(`wget -qO- http://listed.test:${port}/`)).toBe('reached')
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 300_000 }
     )
 
     it.effect(
@@ -1637,13 +1908,53 @@ timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
         Engine
       )
 
-      const verify = yield* verifyingOn(engine, {
+      const { verify, sync } = yield* verifyingOn(engine, {
         files: yield* EngineFilesUnderTest,
         image: yield* kitmanImage,
         runnerId
       })
 
-      return { verify, sizes, left: engine.list({ runnerId }), engine, runnerId }
+      return { verify, sync, sizes, left: engine.list({ runnerId }), engine, runnerId }
+    })
+
+    /** The evidence of a Verification, with only whether each check took time. */
+    const untimed = ({ evidence }: Pick<WorkUnitOutcome, 'evidence'>) =>
+      [evidence?.head, evidence?.baseline].map(tree => ({
+        ...tree,
+        checks: tree?.checks.map(({ durationMs, ...check }) => ({ ...check, timed: durationMs > 0 }))
+      }))
+
+    const machineOf32Gib = { cores: 24, totalMemoryBytes: 32 * 1024 ** 3 }
+
+    /** What one Verification may use on such a machine with every setting on `auto`, for which a VM gets 5 GiB. */
+    const defaultBudget = verificationBudget({
+      ...machineOf32Gib,
+      computeConcurrency: autoComputeConcurrency(machineOf32Gib.cores, machineOf32Gib.totalMemoryBytes)
+    })
+
+    /** An origin with this checkout's last commit as `main`, and a `feature` that adds a file oxlint refuses. */
+    const kitmanOrigin = Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const url = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-linted-' })
+
+      const git = (...args: readonly string[]) =>
+        runCommand('git', ['-C', url, '-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', ...args])
+
+      const commit = (name: string, content: string) =>
+        Effect.gen(function* () {
+          yield* fs.writeFileString(`${url}/${name}`, content)
+          yield* git('add', name)
+          yield* git('commit', '--quiet', '-m', name)
+        })
+
+      yield* git('init', '--quiet', '--initial-branch', 'main')
+      yield* git('fetch', '--quiet', `${import.meta.dirname}/../../..`, 'HEAD')
+      yield* git('reset', '--quiet', '--hard', 'FETCH_HEAD')
+      yield* commit('.tool-versions', 'bun 1.5.0\n')
+      yield* git('checkout', '--quiet', '-b', 'feature')
+      yield* commit('packages/core/src/planted.ts', 'export const planted = (given: unknown) => given\n')
+
+      return { url, feature: (yield* git('rev-parse', 'HEAD')).trim() }
     })
 
     it.effect(
@@ -1660,12 +1971,6 @@ timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
 
           const inVm = yield* verify(work)
           const inSrt = yield* verify(work, { in: 'srt' })
-
-          const untimed = (outcome: typeof inVm) =>
-            [outcome.evidence?.head, outcome.evidence?.baseline].map(tree => ({
-              ...tree,
-              checks: tree?.checks.map(({ durationMs, ...check }) => ({ ...check, timed: durationMs > 0 }))
-            }))
 
           expect(inVm.evidence?.head.checks).toMatchObject([
             { name: 'passes', status: 'passed', exitCode: 0 },
@@ -1686,6 +1991,43 @@ timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
         }).pipe(Effect.provide(BunServices.layer)),
       { timeout: 300_000 }
     )
+
+    // It installs Kitman's dependencies four times, which takes minutes, so only `test:environments` runs it.
+    if (required)
+      it.effect(
+        "lints Kitman's own repository with oxlint in an Environment of the default size, with the result srt gives",
+        ({ skip }) =>
+          Effect.gen(function* () {
+            skip(dockerObstacle !== undefined, dockerObstacle)
+            const { verify } = yield* verifications
+            const origin = yield* kitmanOrigin
+
+            const work = {
+              ...checkedWork(origin, [{ name: 'lint', command: 'bun run lint:code' }]),
+              // Another suite on this machine stops the processes of a Work Unit with the id it shares.
+              id: `lint-${SecureRandom.uuidV4Unsafe().slice(0, 8)}`
+            }
+
+            const options = { budget: defaultBudget, resolveChecks: () => Effect.succeed({ checks: work.checks }) }
+            const inVm = yield* verify(work, options)
+
+            expect(inVm.failureSummary).toBeUndefined()
+            expect(inVm.evidence).toMatchObject({
+              head: {
+                checks: [
+                  {
+                    status: 'failed',
+                    exitCode: 1,
+                    outputTail: expect.stringContaining('packages/core/src/planted.ts:1:')
+                  }
+                ]
+              },
+              baseline: { checks: [{ status: 'passed', exitCode: 0 }] }
+            })
+            expect(untimed(inVm)).toEqual(untimed(yield* verify(work, { ...options, in: 'srt' })))
+          }).pipe(Effect.provide(BunServices.layer)),
+        { timeout: 1_200_000 }
+      )
 
     it.effect(
       "gives a check in an Environment the tools only version files name and a clean checkout, and nothing of this machine's home directory",
@@ -1712,19 +2054,58 @@ timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
               { name: 'tools', command: 'jq --version && node --version' },
               { name: 'clean', command: 'git status --porcelain && git rev-parse HEAD' },
               { name: 'home', command: `cat ${home}/secret` },
-              { name: 'network', command: 'curl -sS --max-time 10 https://example.com' }
+              { name: 'network', command: 'curl -sS --max-time 10 https://unlisted.example.com' }
             ])
           )
+
+          const refused = (yield* (yield* EgressUnderTest).log)
+            .split('\n')
+            .filter(line => line.includes('"unlisted.example.com"'))
 
           expect(outcome.failureSummary).toBeUndefined()
           expect(outcome.evidence?.head.checks).toMatchObject([
             { name: 'tools', status: 'passed', outputTail: 'jq-1.8.2\nv26.15.1\n' },
             { name: 'clean', status: 'passed', outputTail: `${origin.feature}\n` },
             { name: 'home', status: 'failed', outputTail: expect.stringContaining('No such file') },
-            { name: 'network', status: 'failed', outputTail: expect.stringContaining('Could not resolve host') }
+            { name: 'network', status: 'failed' }
           ])
+          expect(refused).not.toEqual([])
+
+          for (const line of refused)
+            expect(decodeJsonStringSync(line)).toMatchObject({
+              event: 'egress_refused',
+              host: 'unlisted.example.com',
+              port: 443,
+              reason: 'not_allowed'
+            })
         }).pipe(Effect.provide(BunServices.layer)),
       { timeout: 600_000 }
+    )
+
+    it.effect.each(['node-pnpm', 'python-uv', 'dotnet'])(
+      'installs and tests the %s project of the research in an Environment with nothing set',
+      (type, { skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const { verify, left } = yield* verifications
+          const { steps, ...origin } = yield* researchedProject(type)
+
+          const outcome = yield* verify({
+            ...checkedWork(
+              origin,
+              steps.flatMap(({ step, command }) => (step === 'build' ? [] : [{ name: step, command }]))
+            ),
+            id: `${type}-${SecureRandom.uuidV4Unsafe().slice(0, 8)}`
+          })
+
+          expect(outcome.failureSummary).toBeUndefined()
+          expect(outcome.evidence?.head.checks).toMatchObject([
+            { name: 'install', status: 'passed' },
+            { name: 'test', status: 'passed' }
+          ])
+          expect(yield* left).toEqual([])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
     )
 
     it.effect(
@@ -1792,6 +2173,110 @@ timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
       { timeout: 300_000 }
     )
 
+    /** Says how often it ran in its Environment, after 40 lines over 20 seconds. */
+    const counts = `echo ran >>/var/tmp/runs
+for line in $(seq 40); do echo "line $line"; sleep 0.5; done
+echo "runs $(wc -l </var/tmp/runs)"`
+
+    const wholeOutput = [...Array.from({ length: 40 }, (_, line) => `line ${line + 1}`), 'runs 1', ''].join('\n')
+
+    /** Waits until `counts` has run for 2 seconds in the only Environment of a Runner. */
+    const countingIn = (runnerId: string) =>
+      Effect.gen(function* () {
+        const engine = yield* Engine
+        const [environment] = yield* engine.list({ runnerId, kind: 'check' })
+        const { id } = yield* Effect.fromNullishOr(environment)
+        yield* engine.readFile(id, '/var/tmp/runs', 1024)
+
+        return id
+      }).pipe(
+        Effect.retry(Schedule.spaced('200 millis')),
+        Effect.timeout('2 minutes'),
+        Effect.tap(() => Effect.sleep('2 seconds'))
+      )
+
+    it.effect(
+      "ends a Verification's check with its whole output, run once, after its Runner is killed with SIGKILL and starts again",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const fs = yield* FileSystem.FileSystem
+          const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+          const engine = yield* Engine
+          const { socket } = yield* EngineFilesUnderTest
+          const { files: egress } = yield* EgressUnderTest
+          const image = yield* kitmanImage
+          const origin = yield* checkedOrigin({ main: {}, feature: {} })
+          const home = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-killed-' })
+          const created = `${home}/created`
+          const completion = `${home}/completion.json`
+          // The Runner stops every process on this machine that is marked with the id.
+          const workUnitId = `verification-${process.pid}`
+
+          const startRunner = spawner.spawn(
+            ChildProcess.make(
+              process.execPath,
+              [
+                `${import.meta.dirname}/runner-process.fixture.ts`,
+                home,
+                socket,
+                egress.socket,
+                image,
+                origin.url,
+                origin.feature,
+                workUnitId,
+                counts,
+                created,
+                completion
+              ],
+              { stdin: 'ignore', stdout: 'inherit', stderr: 'inherit' }
+            )
+          )
+
+          const killed = yield* startRunner
+          const environment = yield* countingIn('runner-1')
+          yield* killed.kill({ killSignal: 'SIGKILL' })
+          expect(yield* engine.list({ runnerId: 'runner-1' })).toMatchObject([{ id: environment, state: 'running' }])
+
+          yield* startRunner
+
+          const completed = yield* fs
+            .readFileString(completion)
+            .pipe(Effect.retry(Schedule.spaced('200 millis')), Effect.timeout('3 minutes'))
+
+          expect(decodeJsonStringSync(completed)).toMatchObject({
+            workUnitId,
+            outcome: { evidence: { head: { checks: [{ name: 'counts', status: 'passed', outputTail: wholeOutput }] } } }
+          })
+          expect(yield* fs.readFileString(created)).toBe(`${environment}\n`)
+          expect(yield* engine.list({ runnerId: 'runner-1' })).toEqual([])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 600_000 }
+    )
+
+    it.effect(
+      "ends a Verification's check with its whole output, run once, after its Engine restarts",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const { verify, left, runnerId } = yield* verifications
+
+          const work = checkedWork(yield* checkedOrigin({ main: {}, feature: {} }), [
+            { name: 'counts', command: counts }
+          ])
+
+          const running = yield* Effect.forkChild(verify(work))
+          yield* countingIn(runnerId)
+          yield* (yield* EngineUnderTest).restart
+
+          expect((yield* Fiber.join(running)).evidence?.head.checks).toMatchObject([
+            { name: 'counts', status: 'passed', outputTail: wholeOutput }
+          ])
+          expect(yield* left).toEqual([])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 600_000 }
+    )
+
     it.effect(
       "runs a Verification's next check after one that ends the Environment's Docker",
       ({ skip }) =>
@@ -1810,6 +2295,266 @@ timeout 20 ${agy} --settings /tmp/settings.json -p hello </dev/null 2>&1`)
             { name: 'kills', status: 'passed', outputTail: expect.stringMatching(/no Docker\n$/u) },
             { name: 'next', status: 'passed', outputTail: 'new\n' }
           ])
+          expect(yield* left).toEqual([])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 300_000 }
+    )
+
+    /** Verifies a project that holds `files`, by branch, with `checks`. */
+    const verifyingProject = Effect.fnUntraced(function* (
+      files: Parameters<typeof checkedOrigin>[0],
+      checks: Parameters<typeof checkedWork>[1]
+    ) {
+      const { verify, left } = yield* verifications
+      const work = checkedWork(yield* checkedOrigin(files), [])
+      const verified = verify(work, { resolveChecks: () => Effect.succeed({ checks }) })
+
+      return { verified, left }
+    })
+
+    const projectConfig = (profile: string) => ({
+      'kitman.config.ts': `import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository(${profile})\n`
+    })
+
+    it.effect(
+      "runs a check in the image a project names by digest, with that image's tools, and names Docker as missing there",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+
+          const main = projectConfig(
+            `{ network: ['listed.example.com'], sandbox: { image: '${images.jenkinsAgent}' } }`
+          )
+
+          const java = {
+            name: 'java',
+            command: 'command -v java && java -version && id -un && cat feature.txt && getent hosts listed.example.com'
+          }
+
+          const { verified, left } = yield* verifyingProject({ main, feature: {} }, [java])
+          const outcome = yield* verified
+
+          expect(outcome.failureSummary).toBeUndefined()
+          expect(outcome.evidence?.head.checks).toMatchObject([
+            {
+              name: 'java',
+              status: 'passed',
+              outputTail: expect.stringMatching(
+                /^\/opt\/java\/openjdk\/bin\/java\nopenjdk .*\njenkins\nnew\n198\.18\.0\.2 +listed\.example\.com\n$/su
+              )
+            }
+          ])
+
+          const needing = yield* verifyingProject({ main, feature: {} }, [{ name: 'containers', command: 'docker ps' }])
+
+          expect(yield* needing.verified).toMatchObject({
+            status: 'failed',
+            failureSummary: expect.stringContaining('The check containers needs Docker')
+          })
+          expect(yield* left).toEqual([])
+          expect(yield* needing.left).toEqual([])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 600_000 }
+    )
+
+    it.effect(
+      "builds a project's image once from the base branch's Dockerfile and files, whatever the change makes of them",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const fs = yield* FileSystem.FileSystem
+
+          const dockerfile = (branch: string) =>
+            [
+              `FROM ${images.git}`,
+              'COPY app/VERSION /project-version',
+              `RUN echo of-${branch} >/project-branch && useradd --create-home --uid 1000 dev`,
+              'USER dev',
+              ''
+            ].join('\n')
+
+          const { verified, left } = yield* verifyingProject(
+            {
+              main: {
+                ...projectConfig("{ network: ['mirror.gcr.io'], sandbox: { dockerfile: 'dev.Dockerfile' } }"),
+                'dev.Dockerfile': dockerfile('base')
+              },
+              feature: { 'dev.Dockerfile': dockerfile('change'), 'app/VERSION': '2\n' }
+            },
+            [{ name: 'made', command: 'cat /project-branch /project-version app/VERSION && id -un' }]
+          )
+
+          const passed = [{ name: 'made', status: 'passed', outputTail: 'of-base\n1\n2\ndev\n' }]
+          const outcome = yield* verified
+          expect(outcome.failureSummary).toBeUndefined()
+          expect(outcome.evidence?.head.checks).toMatchObject(passed)
+
+          const directory = `${(yield* EngineFilesUnderTest).images}/projects/repo-1`
+
+          const archives = Effect.gen(function* () {
+            const names = (yield* fs.readDirectory(directory)).filter(name => name.endsWith('.tar'))
+
+            return yield* Effect.forEach(names, name =>
+              Effect.map(fs.stat(`${directory}/${name}`), ({ ino }) => ({ name, ino }))
+            )
+          })
+
+          const kept = yield* archives
+          expect(kept).toHaveLength(1)
+          expect((yield* verified).evidence?.head.checks).toMatchObject(passed)
+          expect(yield* archives).toEqual(kept)
+          expect(yield* left).toEqual([])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
+    )
+
+    it.effect(
+      "says what a project's image is missing: glibc in Alpine, git and a normal user together, or this machine's architecture",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+
+          const refusalIn = Effect.fnUntraced(function* (main: Readonly<Record<string, string>>) {
+            const { verified, left } = yield* verifyingProject({ main, feature: {} }, [
+              { name: 'runs', command: 'true' }
+            ])
+
+            const { status, failureSummary } = yield* verified
+
+            expect(status).toBe('failed')
+            expect(yield* left).toEqual([])
+
+            return failureSummary
+          })
+
+          const refusalOf = (image: EnvironmentImage) => refusalIn(projectConfig(`{ sandbox: { image: '${image}' } }`))
+
+          expect(yield* refusalOf(images.alpine)).toMatch(
+            /missing glibc.*Alpine or other musl image.*as a container in the default image/su
+          )
+          expect(yield* refusalOf(images.curl)).toMatch(
+            /missing git and a normal user.*RUN apt-get update && apt-get install -y git\nRUN useradd .*\nUSER dev$/su
+          )
+
+          expect(
+            yield* refusalIn({
+              ...projectConfig("{ network: ['mirror.gcr.io'], sandbox: { dockerfile: 'dev.Dockerfile' } }"),
+              'dev.Dockerfile': `FROM ${images.curl}\nRUN rm "$(command -v setsid)"\n`
+            })
+          ).toMatch(/missing git, a normal user.* and `setsid`\..*apt-get install -y git util-linux\n/su)
+
+          expect(yield* refusalOf(images.binfmt)).toMatch(/missing a shell.*glibc, git, a CA store and a normal user/su)
+
+          expect(yield* refusalOf(EnvironmentImage.make(`127.0.0.1:5000/acme/dev@sha256:${'0'.repeat(64)}`))).toMatch(
+            /cannot be started: .*private or loopback address/su
+          )
+
+          if (process.arch === 'x64')
+            expect(yield* refusalOf(images.alpineArm64)).toMatch(/another CPU architecture.*linux\/amd64/su)
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 600_000 }
+    )
+
+    const changesFiles = 'echo 2 >app/VERSION; echo added >added.txt; rm feature.txt'
+
+    const threeChanged = ['A\tadded.txt', 'M\tapp/VERSION', 'D\tfeature.txt']
+
+    it.effect(
+      "pushes what a base sync's after-merge changed in an Environment, without what its setup left",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const { sync, left } = yield* verifications
+
+          const origin = yield* checkedOrigin({
+            main: declaringCommands({
+              setup: 'echo left >left.txt; echo by setup >>secret.txt',
+              'after-merge': `grep -q left left.txt && test "$(cat secret.txt)" = "of another Run" || exit 9
+${changesFiles}; true`
+            }),
+            feature: {}
+          })
+
+          expect(yield* sync(syncWork(origin))).toMatchObject({ status: 'completed', cleanSync: 'merged' })
+          expect(yield* origin.changed('synced')).toEqual(threeChanged)
+          expect(yield* origin.git('show', 'synced:app/VERSION', 'synced:added.txt')).toBe('2\nadded')
+          expect(yield* left).toEqual([])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 300_000 }
+    )
+
+    it.effect(
+      'pushes what a command Step changed in an Environment, and nothing when it fails',
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const { verify, left } = yield* verifications
+
+          const origin = yield* checkedOrigin({
+            main: declaringCommands({ works: changesFiles, fails: `${changesFiles}; exit 3` }),
+            feature: {}
+          })
+
+          const commanded = (run: string) =>
+            verify({ ...checkedWork(origin, []), id: `command-${run}`, command: { run, branch: run } })
+
+          const worked = yield* commanded('works')
+          expect(worked.evidence?.commanded).toMatchObject({ status: 'exited', exitCode: 0 })
+          expect(worked.evidence?.pushed).toBe(yield* origin.git('rev-parse', 'works'))
+          expect(yield* origin.changed('works')).toEqual(threeChanged)
+
+          const failed = yield* commanded('fails')
+          expect(failed.evidence?.commanded).toMatchObject({ status: 'exited', exitCode: 3 })
+          expect(failed.evidence?.pushed).toBeUndefined()
+          expect(yield* origin.branches).not.toContain('fails')
+          expect(yield* left).toEqual([])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 300_000 }
+    )
+
+    it.effect(
+      'measures two revisions in one Environment, with the metrics srt gives',
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const { verify, left } = yield* verifications
+          const origin = yield* checkedOrigin({ main: {}, feature: {} })
+
+          const work = {
+            ...checkedWork(origin, []),
+            measure: {
+              base: 'origin/main',
+              plan: {
+                prepare: 'ls >files',
+                command: `echo "{\\"files\\": $(wc -l <files)}"`,
+                warmup: 1,
+                metrics: [{ name: 'wall_ms', direction: 'lower', role: 'primary' }]
+              },
+              samples: 2,
+              calibrate: true
+            }
+          } satisfies Parameters<typeof verify>[0]
+
+          const inVm = yield* verify(work)
+          const inSrt = yield* verify(work, { in: 'srt' })
+
+          const side = (files: number, peak = {}) =>
+            Array.from({ length: 2 }, () => ({
+              files,
+              wall_ms: expect.any(Number),
+              cpu_ms: expect.any(Number),
+              ...peak
+            }))
+
+          const peak = { peak_rss_kb: expect.any(Number) }
+
+          expect(inVm.evidence).toEqual({
+            head: { revision: origin.feature, tree: expect.any(String), checks: [] },
+            measurement: { base: side(2, peak), head: side(3, peak), baseAgain: side(2, peak) }
+          })
+          expect(inSrt.evidence).toMatchObject(inVm.evidence === undefined ? {} : { head: inVm.evidence.head })
+          // This machine may have no `time` program.
+          expect(inSrt.evidence?.measurement).toMatchObject({ base: side(2), head: side(3), baseAgain: side(2) })
           expect(yield* left).toEqual([])
         }).pipe(Effect.provide(BunServices.layer)),
       { timeout: 300_000 }
@@ -1879,7 +2624,7 @@ export default defineRepository({
             {
               name: 'unlisted',
               status: 'failed',
-              outputTail: expect.stringMatching(/no such host.*Docker was refused mirror\.gcr\.io/su)
+              outputTail: expect.stringMatching(/connection reset by peer.*Docker was refused mirror\.gcr\.io/su)
             }
           ]
 

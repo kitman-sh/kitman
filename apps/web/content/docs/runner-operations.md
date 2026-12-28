@@ -14,7 +14,7 @@ Pairing a machine (see [Set up your machine](/docs/start/machine)) or `kitman in
 - On Linux, a systemd user unit `kitman-runner-<runner-id>.service`. Check it with `systemctl --user status kitman-runner-<runner-id>`. Its unit sets `TimeoutStopSec=infinity`, so systemd never kills a Runner that is still handing back its checks as it stops; a Runner started from a unit without it adds it. `systemctl --user stop` stops one gracefully, waiting for it to hand its checks back; `systemctl --user kill --signal=SIGKILL kitman-runner-<runner-id>` forces it to stop at once and loses its running work.
 - On macOS, a launchd agent `dev.kitman.kitman-runner-<runner-id>` in `~/Library/LaunchAgents`. Check it with `launchctl print gui/$(id -u)/dev.kitman.kitman-runner-<runner-id>`.
 
-`kitman runner doctor` shows each Runner's service state on this machine. It also shows the delivery the Runner's Team works under, `gated` or `auto` for full auto, and what that makes its provider actions: under `gated`, approve, merge and release are `gated`, for a person to decide. A Runner that serves more than one Team shows `per_team`, for its delivery and for those actions, until `--team` names one; `--team` leaves a Runner owned by one Team on that Team. When Kitman cannot read the Team's delivery, the row shows `unknown` and `deliveryUnknownBecause` says why. On Linux it also tests whether this machine can start VMs for each Runner it runs, by opening `/dev/kvm`, starting and stopping one small VM if the Runner has an Engine, and opening the device again. `vms` then says `ready`, `not tried:` with why, such as `no Engine`, or `no_kvm` with what is wrong and its fix: a machine without virtualisation, a user who may not open the device, or access that a VM's start or stop took away, which only a udev rule keeps. Personal Runners run on Linux and macOS, on x86_64 or arm64.
+`kitman runner doctor` shows each Runner's service state on this machine. It also shows the delivery the Runner's Team works under, `gated` or `auto` for full auto, and what that makes its provider actions: under `gated`, approve, merge and release are `gated`, for a person to decide. A Runner that serves more than one Team shows `per_team`, for its delivery and for those actions, until `--team` names one; `--team` leaves a Runner owned by one Team on that Team. When Kitman cannot read the Team's delivery, the row shows `unknown` and `deliveryUnknownBecause` says why. On Linux it also tests whether this machine can start VMs for each Runner it runs, by opening `/dev/kvm`, starting and stopping one small VM if the Runner has an Engine, and opening the device again. `vms` then says `ready`, `not tried:` with why, such as `no Engine`, or `no_kvm` with what is wrong and its fix: a machine without virtualisation, a user who may not open the device, or access that a VM's start or stop took away, which only a udev rule keeps. It says `egress_down` while Egress, the service every connection out of the Runner's Environments goes through, does not run: they then reach nothing, and the Runner starts no new one until the command in the fix has restarted it. Personal Runners run on Linux and macOS, on x86_64 or arm64.
 
 ### Runner settings
 
@@ -24,10 +24,10 @@ Kitman keeps how your Runner behaves, so you change it on the Runner's page in t
 - **Compute concurrency**: how many Work Units that keep the CPU busy it runs at once, such as the Verifications that test a Step's work. By default, `auto`, it runs one per 3 of its machine's cores, rounded up, and fewer on a machine with less than about 5 GiB of memory for each: up to 8 on 24 cores, 3 on 8. The cores are those the Runner may use, so a container or pod with a CPU limit of 4 counts 4. The Runner's page shows the number it applies, such as "auto (8 on this machine)". Each Step and check is also told to use the cores divided by this number (through `GOMAXPROCS`, `RAYON_NUM_THREADS`, `UV_THREADPOOL_SIZE` and `VITEST_MAX_WORKERS`); tools that read none of these size their own pools.
 - **Priority**: `normal` (the default) or `background`. In the background, your Runner's work runs only on CPU nothing else on your machine wants, so your desktop stays responsive while Builds run, and it still uses every core while you are away. It applies a change within about 10 seconds, without a restart, to the work already running too. See [Your Runner's slice](#your-runners-slice).
 - **Sandbox**: `srt` (the default), Docker (`docker`), Virtual machine (`vm`) or Host (`host`). The page disables one your Runner reports it cannot run, and says what is missing. New Steps and checks use a change; a running Step keeps its own.
-- **Checks run in**: a sandbox for checks alone, or **Same as agents**, the default; with the CLI, `--check-sandbox`, where `none` is the same as agents. `vm` runs a Verification's checks in a new virtual machine each time, which sees nothing of your machine. Checks that use Postgres or Docker get both inside it. A Verification with a check that names Secrets, `command` Steps and measures still run in another sandbox, and so do agents. When your machine cannot run `vm`, checks run in another sandbox too, and the `sandbox_missing` Runner Problem says what is missing, such as KVM.
+- **Checks run in**: a sandbox for checks alone, or **Same as agents**, the default; with the CLI, `--check-sandbox`, where `none` is the same as agents. `vm` runs a Verification's checks, a measure, a `command` Step and a base sync's `after-merge` each in a new virtual machine, which sees nothing of your machine; what a command that succeeds changed comes back to be pushed. Checks that use Postgres or Docker get both inside it. A Verification with a check that names Secrets, and commands that name Secrets or have further repositories, still run in another sandbox, and so do agents. Deploys never run in a virtual machine. When your machine cannot run `vm`, all of these run in another sandbox too, and the `sandbox_missing` Runner Problem says what is missing, such as KVM.
 - **Docker image**: the image `docker` runs agents in, pinned by digest. It applies when the Runner restarts.
 - **Check hosts**: hosts every check this Runner runs, for any Team, may also reach.
-- **Memory** and **processor**: how much of its machine your Runner may use, set with `--memory` in GiB and `--cpu` in cores. By default, `auto`, it leaves room for the machine's other users: 2 GiB or a tenth of the memory, whichever is more, and whatever other processes use now, so it falls when they need more. A number applies as it is, up to what the machine has. They change nothing about what your Runner starts yet; IO and compute concurrency still decide that. `kitman runner show <runner>` prints what it may use now, and what others use.
+- **Memory** and **processor**: how much of its machine your Runner may use, set with `--memory` in GiB and `--cpu` in cores. By default, `auto`, it leaves room for the machine's other users: 2 GiB or a tenth of the memory, whichever is more, and whatever other processes use now, so it falls when they need more. A number applies as it is, up to what the machine has. They change nothing about what your Runner starts yet; IO and compute concurrency still decide that. `kitman runner show <runner>` prints what it may use now, and what others use. For a Runner that uses `vm` it also prints how many Environments its last 200 such Runs used and lost, and to what: `engine`, `vm_exited`, `out_of_memory`, `machine_restarted` or `unknown`; `--since <time>` counts every such Run that began after that time instead.
 - **Harness versions**, with the CLI: each `kitman` release pins two versions of Claude Code, Codex, Pi, OpenCode and Antigravity for work in VMs, and downloads them from their makers. `--harness-version codex=previous` gives the next VM the older one, for when a new version misbehaves; `codex=current` undoes it. Work outside a VM uses the Harness installed on your machine. No version of kitman runs agents in a VM yet, so this changes nothing until one does.
 - **Checks' Docker image** and **checks' registry image**: for a pipeline check's own Docker daemon (below), each pinned by digest. They apply when the Runner restarts, and do nothing for checks in `vm`.
 
@@ -68,7 +68,7 @@ Kitman never copies, swaps or renews a Claude subscription login. To run Claude 
 
 `srt` cannot reach Unix sockets or the host's loopback, so tests that need docker, an SSH agent or a database on your machine cannot run in a Step or a check, apart from the Postgres a repository's `kitman.config.ts` gives its checks (below). Checks run with `KITMAN_CHECK_SANDBOX` set, so a repository's tests can skip those. A Runner offers no Codex while its agents run in `srt`.
 
-A check reaches Kitman, package registries and the repository's git host. Where a Team's agent Steps and checks need another host, such as a git dependency on `github.com`, allow it to that Team, or to the whole Workspace, in **Settings → Agent boundaries → Network hosts**, which lists every allowed and blocked host with its level, who approved it and when. The CLI does the same:
+In `srt` and `docker` a check reaches Kitman, package registries and the repository's git host; in `vm` it reaches [more](#what-a-virtual-machine-reaches). Where a Team's agent Steps and checks need another host, such as a git dependency on `github.com`, allow it to that Team, or to the whole Workspace, in **Settings → Agent boundaries → Network hosts**, which lists every allowed and blocked host with its level, who approved it and when. The CLI does the same:
 
 ```sh
 kitman network-host add github.com --team <team>   # or --workspace
@@ -76,7 +76,7 @@ kitman network-host list --team <team>
 kitman network-host remove github.com --team <team>
 ```
 
-To allow a host for one Run and its Child Runs only, name the Run. This takes a person who may answer the Run's Questions: who requested it, whom one of its open Questions is addressed to, or a Workspace owner or admin. The Work Units handed out from then on get the host. It stops counting when the Run settles, stays listed for that Run, and counts again if the Run is resumed.
+To allow a host for one Run and its Child Runs only, name the Run. This takes a person who may answer the Run's Questions: who requested it, whom one of its open Questions is addressed to, or a Workspace owner or admin. The allowance stops counting when the Run settles, stays listed for that Run, and counts again if the Run is resumed.
 
 ```sh
 kitman network-host add docs.example.com --run <run>
@@ -84,7 +84,9 @@ kitman network-host list --run <run>
 kitman network-host remove docs.example.com --run <run>
 ```
 
-A Workspace or a Team can also block a host, in the same settings or with the CLI. A block wins over every allowance: a Run's, a repository's, an Agent's own hosts, a Runner's check hosts and an Agent with an open network. `*.example.com` blocks every name under it, and a host without a port is blocked on every port. A block holds for the name, not for the addresses behind it. Neither a repository nor a Run can block.
+A Workspace or a Team can also block a host, in the same settings or with the CLI. A block wins over every allowance: a Run's, a repository's, an Agent's own hosts, a Runner's check hosts and an Agent with an open network. `*.example.com` blocks every name under it, and a host without a port is blocked on every port. A block holds for the name, not for the addresses behind it. Neither a repository nor a Run can block. Kitman's own hosts can't be blocked, nor can the model hosts of the Harnesses your Runners offer: Kitman refuses and says why. For a Harness that works with many model providers, such as Pi, that is every provider Kitman supports in it. Remove a block of a model host before you add a Harness that needs it.
+
+In `srt` and `docker`, a change to what Kitman allows or blocks holds from the next Step or check on. Work that runs in `vm` has it from its next connection: a connection that is already open goes on when its host is removed, and is closed when its host is blocked.
 
 ```sh
 kitman network-host block evil.example --workspace   # or --team <team>
@@ -95,7 +97,75 @@ An Agent with an open network runs behind a proxy that refuses what is blocked a
 
 A repository names its own hosts in the `network` list of the `kitman.config.ts` at the head of a Run's base branch, such as `network: ['github.com']`, so they are versioned and reviewed with its code. The Runner reads that file as each agent Step, check, command or measure starts, and adds its hosts to the ones Kitman allows the Step's Workspace and Team. A branch that changes `network` widens nothing until it merges, for the checks a sandboxed agent runs itself with `kitman verify run` too, and a file that does not evaluate fails the Step with its error.
 
-A host is a name, `name:port` or `*.domain`. A host kept in Kitman is reached only by that Workspace's, Team's or Run's Steps and checks, on any Runner, and each change to it is in the audit log; one in `kitman.config.ts` changes as the file merges. A member of the Team, or a Workspace owner or admin, may change a Team's hosts; the Workspace's own take an owner or admin. Only a person can change them: Kitman refuses an agent. A host never opens the network: only an Agent that declares `network: 'open'` does.
+To let its virtual machines reach one host on your private network, a repository marks it: `{ host: '10.0.0.4:5432', private: true }`, or a name such as `db.internal`. Ranges, wildcards and an address without a port are refused. It counts only where the default branch lists it as well as the Run's base branch. Every other private address stays refused, and so do loopback, link-local, cloud metadata and the Runner's own addresses, whatever the file lists. Only the `vm` sandbox reaches it: with `srt` or `docker`, a Step's Transcript and the output of a check that fails name the hosts it ignored.
+
+A plain host is a name, `name:port` or `*.domain`. A host kept in Kitman is reached only by that Workspace's, Team's or Run's Steps and checks, on any Runner, and each change to it is in the audit log; one in `kitman.config.ts` changes as the file merges. A member of the Team, or a Workspace owner or admin, may change a Team's hosts; the Workspace's own take an owner or admin. Only a person can change them: Kitman refuses an agent. A host never opens the network: only an Agent that declares `network: 'open'` does.
+
+#### What a virtual machine reaches
+
+With nothing set, work in `vm` reaches Kitman's API and storage, the repository's git host, and the hosts below, which common projects need to install, test and build. An agent also reaches its model's hosts; a check does not. Nothing else is open.
+
+```sh
+kitman network-host list --defaults
+```
+
+A Workspace or Team can block any host in this list, such as `kitman network-host block conda.anaconda.org --workspace`. A host for usage data is never in it. One that anyone with an account can upload to is in it only where a kind of project can't install without it. So `ghcr.io`, `pkg-containers.githubusercontent.com`, which serves its image layers, and `registry.yarnpkg.com` are not: if your images need them, allow them, or list them under `network` in `kitman.config.ts`.
+
+<!-- Generated by `bun packages/loop-docs/scripts/generate-default-hosts.ts` from EnvironmentDefaultHosts; do not edit. -->
+
+**Registries and their file hosts**
+
+- `registry.npmjs.org`, which takes uploads: npm, pnpm and Bun install packages from it
+- `pypi.org`
+- `files.pythonhosted.org`
+- `proxy.golang.org`
+- `sum.golang.org`
+- `index.crates.io`
+- `static.crates.io`
+- `repo.maven.apache.org`
+- `plugins.gradle.org`, which takes uploads: Gradle installs plugins from it
+- `plugins-artifacts.gradle.org`
+- `api.nuget.org`
+- `repo.packagist.org`
+- `rubygems.org`, which takes uploads: Bundler installs gems from it
+- `index.rubygems.org`
+
+**Docker Hub and other public image registries**
+
+- `registry-1.docker.io`, which takes uploads: Docker pulls the services of a Compose project from it
+- `auth.docker.io`
+- `production.cloudfront.docker.com`
+- `mcr.microsoft.com`
+- `*.data.mcr.microsoft.com`
+
+**Debian and Ubuntu packages**
+
+- `deb.debian.org`
+
+**GitHub downloads**
+
+- `github.com`, which takes uploads: mise installs tools from its releases
+- `api.github.com`, which takes uploads: Composer installs packages from it
+- `codeload.github.com`
+- `release-assets.githubusercontent.com`
+
+**Toolchain downloads**
+
+- `mise-versions.jdx.dev`
+- `mise-java.jdx.dev`
+- `tuf-repo-cdn.sigstore.dev`
+- `nodejs.org`
+- `deb.nodesource.com`
+- `dl.google.com`
+- `sh.rustup.rs`
+- `static.rust-lang.org`
+- `services.gradle.org`
+- `dot.net`
+- `builds.dotnet.microsoft.com`
+- `getcomposer.org`
+- `conda.anaconda.org`
+
+<!-- End of the generated list. -->
 
 #### Switch web search off
 
@@ -147,7 +217,18 @@ export default defineRepository({
 - `dockerfile` is the path of a Dockerfile inside the checkout, from the directory of the repository's `kitman.config.ts`, also when a config it extends names it. Name `image` or `dockerfile`, not both.
 - `platform` is `linux`, `macos` or `windows`, and `linux` when left out.
 
-Nothing uses `image` and `dockerfile` yet: Steps and checks still run in the Runner's own sandbox. With `extends`, the config's own keys win over inherited ones, and an `image` replaces an inherited `dockerfile`, as a `dockerfile` does an `image`. `kitman validate` prints what they resolve to and where each comes from. As with the rest of the file, a ChangeRequest that changes them needs a person's approval.
+Where a Runner runs checks in `vm`, a Verification's virtual machine starts from that image; without one, from Kitman's default image. Agents, measures, `command` Steps, a base sync's `after-merge`, the checks that `vm` does not take yet, and the other sandboxes do not use it.
+
+- Kitman reads both from the Run's base branch, never from the change. It builds the Dockerfile in a virtual machine of the default image, with the base branch's files, from the repository's root, as its context. The build reaches Docker Hub and the hosts a check may reach; `network` adds others, such as another registry. When it fails, the verification does too, with the build's last lines.
+- The image needs glibc, a shell, git, a CA store and a normal user (uid 1000 or higher) that it runs as, and `tar`, `setsid`, `find`, `awk`, `sed` and `grep`. A repository with Git LFS files also needs `git-lfs`. When any are missing, the verification fails and names them all, with the lines to add to a Dockerfile.
+- An Alpine or other musl image is refused. Run it as a container in the default image instead: leave it out of `sandbox`, and start it with `docker run` in the checks that need it.
+- An image in a registry that needs a login, or one for another CPU architecture than the Runner's, is refused by name.
+- The image needs no Docker. A check whose command runs `docker` itself then fails by name before any check starts, unless the command looks for it first, as with `command -v docker`. So does a pipeline check, or one that `sandbox.services` gives a Postgres. One that runs it from a script fails when it gets there.
+- Programs in the image reach the hosts a check may reach by name, but not those that only a wildcard such as `*.example.com` allows.
+- Version files install their tools only where the image has `mise`.
+- The Runner keeps a built image and uses it again until the base branch's files change. Checks then run again in the new image.
+
+With `extends`, the config's own keys win over inherited ones, and an `image` replaces an inherited `dockerfile`, as a `dockerfile` does an `image`. `kitman validate` prints what they resolve to and where each comes from. As with the rest of the file, a ChangeRequest that changes them needs a person's approval.
 
 A project's Steps and checks go only to a Runner that runs its `platform`:
 
@@ -160,7 +241,7 @@ While no online Runner runs the project's platform, the Run says so. Kitman keep
 
 A check marked as the repository's pipeline, such as one running `gitlab-ci-local`, gets a rootless Docker daemon of its own, never your machine's: the sandbox still blocks `/var/run/docker.sock`, and the check's `DOCKER_HOST` points at its own daemon. Set the Runner's checks' Docker image to a `docker:*-dind-rootless` image, and its checks' registry image to a `registry:3` image, each pinned by digest, then restart it. The Runner starts that daemon with docker on its host, unprivileged, with none of your files mounted and an empty image store each time, and lets its containers reach only the check's allowed hosts. It pulls Docker Hub's images through a registry mirror whose cache it keeps between checks, in the `kitman-check-registry-cache-<runner>` volume, which no check can push to. Neither your Docker logins nor your `~/.gitlab-ci-local/variables.yml` reach it. Without both settings, a pipeline check's verification fails and says why.
 
-In `vm` a pipeline check uses the virtual machine's own Docker, and neither setting does anything. What the check leaves there, such as containers and tagged images, is removed once it ends. Images come from Docker Hub without a login. For an image from another registry, list that registry's hosts under `network` in `kitman.config.ts`; a check that fails on a refused pull names the host in its output.
+In `vm` a pipeline check uses the virtual machine's own Docker, and neither setting does anything. What the check leaves there, such as containers and tagged images, is removed once it ends. Images come from Docker Hub or Microsoft's registry without a login. For an image from another registry, such as `ghcr.io`, list that registry's hosts under `network` in `kitman.config.ts`; a check that fails on a refused pull names the host in its output.
 
 When it starts, a Runner whose agents run in `srt` runs each detected Harness's `--version` there, trying each binary of that name on its `PATH` in order, and launches the first that starts. A launcher that writes to your home directory or downloads first, such as a `mise use -g` or `mise x tool@latest` wrapper, cannot start in `srt`, so put the installed binary's directory on the Runner's `PATH` as well. A Harness none of whose binaries start is not offered, and the Runners tab and `kitman runner doctor` say which binaries were tried. Each binary that does not start adds up to 10 seconds to the Runner's start.
 
@@ -176,7 +257,9 @@ When a check ends, every process it started is stopped too, before the next chec
 
 An agent on `host` reaches Docker through a socket of its Step's, set as its `DOCKER_HOST`, which labels each container, network and volume it creates with the Step. When the Step ends, your Runner removes them, each container with its anonymous volumes, and a Runner that starts again removes what its crashed Steps left. To keep one past its Step, create it with the `kitman.handed-on` label, such as `docker run --label kitman.handed-on=review …`. When a disk that holds the Runner's checkouts, its temp directory or Docker's data has less free than 10 GiB, or a tenth of its size if that is less, your Runner shows the `disk_nearly_full` Runner Problem, before checks fail on it.
 
-When Kitman serves a release on your Workspace's release channel newer than your Runner's, your Runner installs it and restarts on it by itself. It keeps taking queued work while it waits, and switches at a moment when no Step runs on it, so no Step is cut and no queued Run waits for the update. A Runner that runs several Steps at once can wait long for that moment while Runs are queued; press "Switch now" to stop waiting. Only when Kitman stops giving it work until it updates, or you press "Update now" with automatic updates off, does it drain instead: it stops claiming and lets its running work finish, for up to 5 minutes, and keeps waiting for any running Verification, such as a Build's checks or a deploy command, until it finishes, however long that takes, so an update never makes checks start over; an agent Step still running once the 5 minutes are up goes back to Kitman and resumes from its last checkpoint on the updated Runner or another one, and a Step without one starts again. A release that arrives while it waits or drains joins that update: the Runner downloads it meanwhile and restarts once, onto the newest. While it drains, its panel and `kitman runner show` give the release, when it started draining, the Runs it waits for and the time its agent Steps go back to Kitman. Each queued Run that only that Runner could take says so instead of its place in the queue. A personal Runner's owner, or a Workspace admin, can press "Switch now" on the panel while it waits or drains: the Runner switches at once, and the work it still runs goes back to the queue for a Runner to take. A Runner in a container cannot update itself, so it shows the `update_required` Runner Problem with the release to run its image with, and keeps working on its current version.
+When Kitman serves a release on your Workspace's release channel newer than your Runner's, your Runner installs it and moves to it by itself, also while queued Runs keep all its slots full. It starts the new version beside the old one. The old one finishes the Steps and Verifications it runs, and the new one takes queued work on each slot as it frees up, so no Step is cut and no queued Run waits for the update. Together they never use more than your Runner's slots, though the machine runs two Runner processes until the last old Step ends. Your Runner's page shows the new version as soon as it takes work. If the new version does not start, your Runner stays on its version, keeps taking work and shows the `update_failed` Runner Problem. With automatic updates off, press "Update now" on its panel to update it the same way.
+
+A Runner on a release from before this still waits for a moment when no Step runs on it. If Runs keep all its slots full, press "Switch now" on its panel once: it switches at once, and the work it still runs goes back to the queue for a Runner to take. A Runner in a container cannot update itself, so it shows the `update_required` Runner Problem with the release to run its image with, and keeps working on its current version.
 
 ### Release channel
 
@@ -191,9 +274,9 @@ Kitman at kitman.sh runs only stable releases. A release candidate is published 
 
 Moving back from `next` to `stable` never downgrades a Runner: one on a release candidate keeps running it until Kitman serves a stable release newer than it. The Runners page and `kitman runner status` show the channel each Runner follows.
 
-When a Kitman release raises the protocol its Runners speak, Kitman gives an older Runner no more work and shows it with the `update_required` Runner Problem. The Runner installs the release Kitman serves and restarts on it by itself. If the release still reads the older protocol's work calls, the Runner first lets its running work finish, for up to 5 minutes (and until any running deploy command finishes), and any Step still running then goes back to Kitman for another Runner. Otherwise its running Steps stop and go back to Kitman once their leases expire. A Runner in a container cannot update itself: it waits for its work the same way, then stops. Run it from an image with the release Kitman serves.
+When a Kitman release raises the protocol its Runners speak, Kitman gives an older Runner no more work and shows it with the `update_required` Runner Problem. The Runner installs the release Kitman serves and starts it by itself. If the release still reads the older protocol's work calls, the old version finishes its running work beside the new one. Otherwise its running Steps stop and go back to Kitman once their leases expire. A Runner in a container cannot update itself: it lets its running work finish, for up to 5 minutes (and until any running deploy command finishes), then stops. Run it from an image with the release Kitman serves.
 
-A Run waiting on a forge pipeline, an approval or another Event holds no slot of your Runner, and takes one again once it has work to do. Your Runner serves Runs already in progress before it starts new ones, but a new Run or a Conductor that has waited past its bound, about twice as long as the queue takes to drain, goes ahead of them at every other claim, so it starts however many Builds a Plan keeps starting. A queued Run shows its place in the queue, what is ahead of it and when its bound takes it ahead of Runs in progress, and so does a Run waiting on a queued Run it called, such as a Build on its Review; while every Runner that could run it has all its slots taken, it also names the Runs that hold them, such as "the 3 io slots of Runner "studio" are held by 3 Runs: KIT-12 build, KIT-15 build and 1 other Run". A Run you cannot see is counted but not named. A queued Verification counts the same way, by the compute slots of the Runners that could run it.
+A Run waiting on a forge pipeline, an approval or another Event holds no slot of your Runner, and takes one again once it has work to do. Your Runner serves Runs already in progress before it starts new ones, but a new Run or a Conductor that has waited past its bound, about twice as long as the queue takes to drain, goes ahead of them at every other claim, so it starts however many Builds a Plan keeps starting. A queued Run shows its place in the queue, what is ahead of it and when its bound takes it ahead of Runs in progress, and so does a Run waiting on a queued Run it called, such as a Build on its Review; while every Runner that could run it has all its slots taken, it also names the Runs that hold them, such as "the 3 io slots of Runner "studio" are held by 3 Runs: KIT-12 build, KIT-15 build and 1 other Run". A Run you cannot see is counted but not named. A queued Verification counts the same way, by the compute slots of the Runners that could run it; a check an agent runs with `kitman verify` takes one of those slots too, and names its Run. A deploy takes no slot, so it does not wait for them.
 
 A Runner checks each Verification it holds against the processes its checks run, every 30 seconds and as soon as it gets its connection to Kitman back after losing it. A Verification is given back to Kitman to run again, freeing its compute slot without restarting the Runner, when it should be running a check yet runs no process for it, or when it has run no check for 5 minutes, as one stuck before its first check or after its last, and in either case still is 30 seconds later. A Verification that only resolves revisions, reads versions, compares revisions or deploys runs no check, so it is never given back for that.
 
@@ -201,7 +284,9 @@ A Runner's slot runs one piece of work at a time, so Kitman counts a Runner's ca
 
 Some work needs a Runner new enough to run its kind, such as a Release's deploy, a benchmark or resolving revisions. While no online Runner that serves such work can run it, its Run says so instead of its place in the queue, and names the Runners that serve it and the Kitman version each runs. Within a few minutes, busy or not, each such Runner's owner, or the Workspace admins for a shared one, is told once per piece of work, with how to update it. An agent Step that no online Runner serving it can launch, for want of its Harness or sandbox, or because the Runner takes no agent Steps, says so the same way.
 
-Every Runner start updates herdr-core to its latest release within the same protocol generation, keeping your terminals running, so herdr-core follows each Kitman update. An update that cannot happen, such as on a machine that is offline or a herdr-core a package manager installed, leaves the Runner working on the herdr-core it has and shows the `update_failed` Runner Problem with its fix.
+Every start of a Runner's service updates herdr-core to its latest release within the same protocol generation, keeping your terminals running. A Kitman update of a running Runner updates it too when the new version needs that. An update that cannot happen, such as on a machine that is offline or a herdr-core a package manager installed, leaves the Runner working on the herdr-core it has and shows the `update_failed` Runner Problem with its fix.
+
+A Kitman update can also bring a new version of the two services beside a Runner that runs work in VMs: the Engine, which runs them, and Egress, which decides their connections. Your Runner downloads the new version, then switches at a moment when no VM runs, so no work is cut. It keeps claiming work for up to 24 hours while it looks for that moment. After that it claims no more work that needs a VM until it has switched. While it waits, its panel and `kitman runner show` give the new versions, the Runs it waits for and when it stops claiming that work. If the new version does not answer within a minute, your Runner puts the old one back, goes on working and shows the `update_failed` Runner Problem with how to try again.
 
 A Runner without a herdr-core it can use shows the `herdr_core_missing` Runner Problem and stops:
 
@@ -243,6 +328,8 @@ The Runner renews every OAuth login in `~/.pi/agent/auth.json` but a Claude subs
 A Pi agent can write its own session file, so the Runner limits what it takes from one. The Transcript leaves out a session line of 8 MiB or more, and the Runner logs `runner_transcript_line_passed_over` the first time. A tool call shows up to 200,000 characters of its arguments, and a longer value in them shows as a note of its length. The Runner stops reading a session while 16 MiB of its Transcript is unsent, and reads on once Kitman takes it. A session that gzips to more than 32 MiB, well above real ones, keeps its last checkpoint, and the Runner logs `runner_session_unread`.
 
 An Agent that names no Harness or model, which includes the shipped ones, is routed by its role over the Harnesses and models your Workspace enables. By default Gemini Neon plans, Claude Opus designs, builds, releases and reviews plans, and Claude Sonnet reviews code, each falling back to other models; no review goes to a Google model unless an override names one, and design work waits for a flagship model instead of taking a cheaper one. `kitman routing` prints each role's whole order, and an admin changes it under **Settings → Model routing**.
+
+Kitman routes no Step to a provider that trains on what it is sent until a Workspace admin accepts its terms, whatever names it: an override, a custom model or an Agent. The Google AI Ultra plan in OpenCode is one, because Google logs prompts, code, tool calls and responses to improve its models, including through human review. `kitman routing` lists each such provider, its terms and whether your Workspace accepts it, and marks the choices left out as not accepted.
 
 The claiming Runner's default Harness runs a Step whose choice names no Harness, or one for which the Workspace leaves no model, except design work, and reviews left with only Google models, which then fail. The default is the one chosen for the Runner, else the first of Pi, Claude Code, Codex and Antigravity the Runner offers. Choose it under **Agents → Runners** with **Default Harness**: the owner chooses for a personal Runner, a Workspace admin for any other. An Agent that names a Harness runs only on Runners that offer it.
 

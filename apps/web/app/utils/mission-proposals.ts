@@ -1,8 +1,7 @@
 import { Atom } from '@effect/atom-vue'
 import type { MissionProposalList } from '@kitman-sh/sdk/effect'
-import * as Effect from 'effect/Effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
-import { kitmanRuntime, withApi } from './kitman-atoms'
+import { kitmanRuntime, taggedWith, withApi } from './kitman-atoms'
 import { missionsKey } from './missions'
 import { visionsKey } from './visions'
 
@@ -14,7 +13,7 @@ const missionProposalsKey = (visionId: string) => `vision:${visionId}:mission-pr
 export const missionProposalsAtom = Atom.family((visionId: string) =>
   kitmanRuntime
     .atom(withApi(api => api.listMissionProposals(visionId)))
-    .pipe(Atom.withReactivity([missionProposalsKey(visionId)]))
+    .pipe(taggedWith([missionProposalsKey(visionId)]))
 )
 
 /** One revision of a Proposal, keyed `<proposalId>@<revision>`. */
@@ -33,16 +32,9 @@ const decided = (input: Decision) =>
     missionsKey(input.workspaceId)
   ])
 
-/** Accepting approves the Proposal, unless it already is, and applies its latest revision, which creates the Mission. */
+/** Accepts the Proposal's latest revision, which creates the Mission. */
 export const acceptMissionProposalAtom = kitmanRuntime.fn((input: Decision) =>
-  withApi(api =>
-    Effect.gen(function* () {
-      if (input.item.proposal.status !== 'approved')
-        yield* api.approveProposal(input.item.proposal.id, { revisionId: input.item.revision.id })
-
-      return yield* api.applyProposal(input.item.proposal.id, { revisionId: input.item.revision.id })
-    })
-  ).pipe(decided(input))
+  withApi(api => api.acceptMissionProposal(input.item.proposal, input.item.revision.id)).pipe(decided(input))
 )
 
 export const rejectMissionProposalAtom = kitmanRuntime.fn((input: Decision) =>
