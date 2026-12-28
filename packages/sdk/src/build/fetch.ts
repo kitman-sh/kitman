@@ -94,11 +94,28 @@ export const GitSourceLocation = Context.Reference<(declared: GitLocation) => Gi
   { defaultValue: () => declared => declared }
 )
 
-/** A shallow checkout of `ref`, or of the default branch, in a directory that lasts as long as the build. */
-export const fetchGit = (declared: GitLocation, what: string) =>
+const normalizeSparsePaths = (paths: readonly string[] | undefined): readonly string[] | undefined => {
+  if (paths === undefined || paths.length === 0) return undefined
+  const normalized = new Set<string>()
+
+  for (const raw of paths) {
+    if (raw.includes('\0') || raw.startsWith('/')) return undefined
+
+    const segments = raw
+      .replaceAll('\\', '/')
+      .split('/')
+      .filter(segment => segment !== '' && segment !== '.')
+
+    if (segments.length === 0 || segments.some(segment => segment === '..')) return undefined
+    normalized.add(segments.join('/'))
+  }
+
+  return [...normalized].toSorted()
+}
+
+const fetchGitPlain = (url: string, ref: string | undefined, what: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
-    const { url, ref } = (yield* GitSourceLocation)(declared)
     const checkout = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-git-' })
 
     for (const args of [
@@ -115,6 +132,51 @@ export const fetchGit = (declared: GitLocation, what: string) =>
     }
 
     return checkout
+  })
+
+const fetchGitSparse = (url: string, ref: string | undefined, paths: readonly string[]) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const checkout = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-git-' })
+
+    const discard = () =>
+      fs.remove(checkout, { recursive: true, force: true }).pipe(Effect.ignore, Effect.as(undefined))
+
+    for (const args of [
+      ['init', '--quiet'],
+      ['sparse-checkout', 'init', '--cone'],
+      ['sparse-checkout', 'set', '--', ...paths],
+      ['fetch', '--quiet', '--depth', '1', '--filter=blob:none', '--', url, ref ?? 'HEAD'],
+      ['checkout', '--quiet', 'FETCH_HEAD']
+    ]) {
+      const result = yield* run('git', args, checkout).pipe(Effect.orElseSucceed(() => undefined))
+
+      if (result === undefined || !result.ok) return yield* discard()
+    }
+
+    for (const requested of paths) {
+      const info = yield* fs.stat(path.join(checkout, requested)).pipe(Effect.orElseSucceed(() => undefined))
+
+      if (info?.type !== 'Directory') return yield* discard()
+    }
+
+    return checkout
+  })
+
+/** A shallow checkout of `ref`, or of the default branch, in a directory that lasts as long as the build. */
+export const fetchGit = (declared: GitLocation, what: string, paths?: readonly string[]) =>
+  Effect.gen(function* () {
+    const { url, ref } = (yield* GitSourceLocation)(declared)
+    const sparsePaths = /^(https?|file):\/\//i.test(url) ? normalizeSparsePaths(paths) : undefined
+
+    if (sparsePaths !== undefined) {
+      const sparse = yield* fetchGitSparse(url, ref, sparsePaths)
+
+      if (sparse !== undefined) return sparse
+    }
+
+    return yield* fetchGitPlain(url, ref, what)
   })
 
 /** An npm package's files at the exact version or dist-tag `wanted`, its tarball checked against npm's integrity. */
