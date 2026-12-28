@@ -9,6 +9,7 @@ import { runCommand } from './command'
 import type { StartCheckPostgres } from './check-postgres'
 import { makeChecksUnderWay } from './checks-under-way'
 import { CheckStalled, makeCheckHistory } from './check-stall'
+import { verificationBudget } from './resource-budget'
 import { resolvesKit, unlinkAlways, unlinkedWorkspace, unlinkOnce } from './unlinked-workspace.test-support'
 import { verificationExecutor, type KnownEvidence } from './verification-executor'
 import { probeCowSupport } from './warm-bases'
@@ -19,6 +20,7 @@ import {
   pipelineCheck,
   postgresFor,
   withManifest,
+  withRunnerEnv,
   work
 } from './verification-executor.test-support'
 
@@ -36,6 +38,9 @@ const checkoutsOnOtherFilesystem = await Effect.runPromise(
     Effect.provide(BunServices.layer)
   )
 )
+
+// oxlint-disable-next-line effecttsgo/process-env -- the Runner reads its own environment
+const runnerEnv = (name: string) => process.env[name]
 
 describe('verificationExecutor', () => {
   it.effect('runs a check again whose evidence is from a checkout set up another way (KIT-1238)', () =>
@@ -330,6 +335,75 @@ describe('verificationExecutor', () => {
       expect(whileLookingUp.length).toBeGreaterThan(0)
       expect(new Set(whileLookingUp)).toEqual(new Set(['idle']))
       expect(yield* checks.state(unit.id)).toBe('unwatched')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('gives test the whole budget of its slot when it outlasts lint and typecheck', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const host = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+      const bin = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-fake-systemd-' })
+      const log = `${bin}/workers`
+
+      // Shows the check the limits its scope was asked to set, then runs it without a scope.
+      yield* fs.writeFileString(
+        `${bin}/systemd-run`,
+        `#!/bin/sh
+while [ "$1" != -- ]; do
+  case "$1" in
+    --property=CPUQuota=*) export SCOPE_CPU_QUOTA="\${1#--property=CPUQuota=}" ;;
+    --property=MemoryMax=*) export SCOPE_MEMORY_MAX="\${1#--property=MemoryMax=}" ;;
+  esac
+  shift
+done
+shift
+exec "$@"
+`
+      )
+      yield* fs.chmod(`${bin}/systemd-run`, 0o755)
+      yield* withRunnerEnv('PATH', `${bin}:${runnerEnv('PATH') ?? ''}`)
+
+      const budget = verificationBudget({ cores: 24, totalMemoryBytes: 32 * 1024 ** 3, computeConcurrency: 4 })
+
+      const lasting = (name: string, seconds: number) => ({
+        name,
+        command: [
+          `echo "$VITEST_MAX_WORKERS" >> '${log}'`,
+          `sleep ${seconds}`,
+          `echo "-$VITEST_MAX_WORKERS" >> '${log}'`,
+          'printf %s "$VITEST_MAX_WORKERS $SCOPE_CPU_QUOTA $SCOPE_MEMORY_MAX"'
+        ].join(' && ')
+      })
+
+      const outcome = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.succeed([]),
+        budget,
+        systemdScope: { scoped: true, platform: 'linux' }
+      })({
+        ...work(host.origin, host.revision),
+        checks: [lasting('lint', 0.1), lasting('typecheck', 0.1), lasting('test', 1)]
+      })
+
+      const budgetOfTest = (checks: readonly { readonly name: string; readonly outputTail: string }[] | undefined) =>
+        checks?.find(check => check.name === 'test')?.outputTail
+
+      const whole = `${budget.workers} ${budget.cpuQuotaPercent}% ${budget.memoryMaxBytes}`
+
+      expect({
+        head: budgetOfTest(outcome.evidence?.head.checks),
+        baseline: budgetOfTest(outcome.evidence?.baseline?.checks)
+      }).toEqual({ head: whole, baseline: whole })
+
+      let workers = 0
+
+      const workersAtOnce = (yield* fs.readFileString(log))
+        .trim()
+        .split('\n')
+        .map(change => (workers += Number(change)))
+
+      expect(Math.max(...workersAtOnce)).toBeLessThanOrEqual(budget.workers)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
