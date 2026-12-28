@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, it } from '@effect/vitest'
+import { expect, it } from '@effect/vitest'
 import { NpmRegistry, NpmRegistryError } from '@kitman/core/npm-registry'
 import { kits } from '@kitman/db'
 import * as Deferred from 'effect/Deferred'
@@ -37,10 +37,6 @@ contract('Kits installed from npm against Postgres and a fake registry', () => {
     offline,
     follow
   } = h
-
-  beforeAll(() => h.setupAll(), 60_000)
-
-  afterAll(() => h.teardownAll())
 
   it.live(
     'follows npm with no Run: one lookup per Kit and channel moves every unpinned install, a pin stays, and a Run starts on the install as it stands',

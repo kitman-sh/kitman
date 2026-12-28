@@ -5,10 +5,7 @@ import { EngineRelease, type EngineReleaseValue } from '@kitman/agent-runtime/en
 import { KitmanProgram } from '@kitman/agent-runtime/environment/harnesses'
 import * as Effect from 'effect/Effect'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
-import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
-import * as Schedule from 'effect/Schedule'
-import * as TestClock from 'effect/testing/TestClock'
 import { archiveOf, archiveServer, sha256, writeMachines } from './fake-engine-release.test-support'
 import { ServiceManager } from './init'
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- test harness moved from services-update.test.ts
@@ -32,15 +29,10 @@ export const makeRunnerId = () => `u${SecureRandom.uuidV4Unsafe().slice(0, 7)}`
 
 export const engineUnitOf = (runnerId: string) => `kitman-engine-${runnerId}.service`
 
-export const egressUnitOf = (runnerId: string) => `kitman-egress-${runnerId}.service`
-
 const program = (command: string) => `#!/bin/sh\nexec '${process.execPath}' ${command}\n`
 
 /** `kitman egress serve` of this checkout, which stands in for a compiled `kitman`. */
 const ownKitman = program(`'${import.meta.dirname}/index.ts' "$@"`)
-
-export const otherEgress = (version: string) =>
-  program(`'${import.meta.dirname}/other-egress.fixture.ts' ${version} "$@"`)
 
 export const neverAnswers = 'setInterval(() => {}, 1000)\n'
 
@@ -164,26 +156,4 @@ export const setup = (
       beforeSwitch: `${engine}/before-switch.service`,
       waitFile: `${engine}/update-waits-since`
     }
-  })
-
-export const until = (check: () => boolean) =>
-  Effect.sync(check).pipe(
-    Effect.repeat({ until: held => held, schedule: Schedule.spaced('20 millis') }),
-    Effect.timeout('20 seconds')
-  )
-
-/** Has the test clock move until `fiber` ends, slowly enough for services to start; how many seconds that took. */
-export const finished = <A, E>(fiber: Fiber.Fiber<A, E>) =>
-  Effect.gen(function* () {
-    let seconds = 0
-
-    while (fiber.pollUnsafe() === undefined && seconds < 400) {
-      yield* TestClock.withLive(Effect.sleep('50 millis'))
-      yield* TestClock.adjust('1 second')
-      seconds += 1
-    }
-
-    yield* Fiber.join(fiber)
-
-    return seconds
   })

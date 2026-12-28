@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from '@effect/vitest'
+import { afterEach, describe, expect, it } from '@effect/vitest'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import {
@@ -38,6 +38,7 @@ import {
   runners,
   runs,
   stepAttempts,
+  storageDisposals,
   teamDeliverySettings,
   users,
   workSessionUpdates,
@@ -45,6 +46,7 @@ import {
 } from '@kitman/db'
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import { seedTask } from '@kitman/db/test-tasks'
+import { testPostgresUrl as postgresUrl } from '@kitman/db/test-postgres'
 import { TestFailure } from '@kitman/core/test-failure'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
@@ -59,17 +61,17 @@ import { failedRunner, lossesLimit, recordLoss } from './program-run/lost-runner
 import { RunService } from './run.service'
 import { ObjectStorage } from './object-storage'
 import { RunFileStore } from './run-file.store'
-import { useStorage, workspaceStorageUsage } from './workspace-storage'
+import { reserveStorage, useStorage, workspaceStorageUsage } from './workspace-storage'
 import pg from 'pg'
 import {
   contract,
   createProgramRunHarness,
   activeWorkUnits,
   humanActor as actor,
+  quotaBytes,
   withStore,
   withOperations,
-  withDb,
-  postgresUrl
+  withDb
 } from './program-run.store.test-support'
 
 contract('ProgramRunStore journal against Postgres', () => {
@@ -84,29 +86,67 @@ contract('ProgramRunStore journal against Postgres', () => {
     replicaB,
     loopSlug,
     digest,
-    quotaBytes,
     repositoryOwner,
     runtime,
     run,
     reofferEveryExpiredLease,
     failure,
-    disposalOf,
     admit,
     claim,
     leaseOf,
     claimRun,
-    uploading,
-    discarded,
     launchStep,
     claimStep,
     claimStepOf,
     stepLease
   } = h
 
-  beforeAll(() => h.setupAll())
-  beforeEach(() => h.refreshReplicas())
-  afterEach(() => h.cancelActiveSteps())
-  afterAll(() => h.teardownAll())
+  const disposalOf = (objectKey: string) =>
+    withDb(db =>
+      db
+        .select({ bytes: storageDisposals.bytes, purpose: storageDisposals.purpose })
+        .from(storageDisposals)
+        .where(eq(storageDisposals.objectKey, objectKey))
+    )
+
+  /** An upload a maker started on `runId` and never completed. */
+  const uploading = (runId: string) =>
+    withDb(db =>
+      db.transaction(tx =>
+        Effect.gen(function* () {
+          const fileId = createId()
+          const objectKey = `${id}/uploads/${fileId}`
+
+          yield* reserveStorage(tx, { workspaceId, purpose: 'run_file', bytes: 7, quotaBytes: 1024 ** 4 })
+          yield* tx.insert(runFiles).values({
+            id: fileId,
+            workspaceId,
+            runId,
+            step: 'screenshots',
+            madeBy: 'program',
+            name: fileId,
+            contentType: 'text/plain',
+            kind: 'text',
+            byteSize: 7,
+            sha256: digestSha256('started', 'hex'),
+            status: 'uploading',
+            objectKey,
+            slotExpiresAt: toDate(wallClockMillis() + 60_000)
+          })
+
+          return { fileId, objectKey }
+        })
+      )
+    )
+
+  const discarded = (upload: { readonly fileId: string; readonly objectKey: string }) =>
+    Effect.gen(function* () {
+      const [file] = yield* run(
+        withDb(db => db.select({ status: runFiles.status }).from(runFiles).where(eq(runFiles.id, upload.fileId)))
+      )
+
+      return { status: file?.status, queued: (yield* run(disposalOf(upload.objectKey))).length }
+    })
 
   it.live('discards an upload left open when its Run finishes, and releases its bytes', () =>
     Effect.gen(function* () {

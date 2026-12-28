@@ -1,13 +1,6 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
-import { describe } from '@effect/vitest'
-import {
-  type Event,
-  journalFailure,
-  runFailedEvent,
-  runQuestionAskedEvent,
-  UnsupportedEventType,
-  createId
-} from '@kitman/core'
+import { afterAll, afterEach, beforeAll, beforeEach, describe } from '@effect/vitest'
+import { journalFailure, runFailedEvent, runQuestionAskedEvent, UnsupportedEventType, createId } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { toDate, wallClockMillis } from '@kitman/core/time'
@@ -20,11 +13,9 @@ import {
   organizations,
   pmRuns,
   repoBindings,
-  runFiles,
   runnerReplicas,
   runners,
   runs,
-  storageDisposals,
   teams,
   users,
   visions,
@@ -61,9 +52,8 @@ import {
 import { type RunFileStore, runFileStoreLayer } from './run-file.store'
 import { RunOperations, RunOperationsLive, type RunOperationsValue } from './run-operations'
 import { type RunService, RunServiceLive } from './run.service'
-import { taskEvent } from './task-event-envelope'
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- test harness moved from program-run.store.contract.test.ts
-import { makeWorkspaceStorage, reserveStorage, WorkspaceStorage } from './workspace-storage'
+import { makeWorkspaceStorage, WorkspaceStorage } from './workspace-storage'
 
 export const withStore = <A, E>(use: (store: ProgramRunStoreValue) => Effect.Effect<A, E>) =>
   Effect.gen(function* () {
@@ -80,9 +70,9 @@ export const withDb = <A, E>(use: (db: KitmanDbValue) => Effect.Effect<A, E>) =>
     return yield* use(yield* KitmanDb)
   })
 
-export const postgresUrl = testPostgresUrl
+export const contract = testPostgresUrl === undefined ? describe.skip : describe
 
-export const contract = postgresUrl === undefined ? describe.skip : describe
+export const quotaBytes = 1024 ** 3
 
 export type ProgramRunServices =
   | ProgramRunStore
@@ -129,69 +119,9 @@ export const createProgramRunHarness = (tag: string) => {
 
   const otherDigest = digestSha256(`${id}:old`, 'hex')
 
-  const askOnlySlug = `${id}-ask-only`
-
-  const askOnlyDigest = digestSha256(`${id}:ask-only`, 'hex')
-
   const writerSlug = `${id}-writer`
 
   const writerDigest = digestSha256(`${id}:writer`, 'hex')
-
-  const browserSlug = `${id}-browser`
-
-  const browserDigest = digestSha256(`${id}:browser`, 'hex')
-
-  const fetcherSlug = `${id}-fetcher`
-
-  const fetcherDigest = digestSha256(`${id}:fetcher`, 'hex')
-
-  const otherTeamId = `${id}-other-team`
-
-  const greeterSlug = `${id}-greeter`
-
-  /** A Loop that takes a merged ChangeRequest's change back out, as Revert does. */
-  const reverterSlug = `${id}-reverter`
-
-  const greeterDigest = digestSha256(`${id}:greeter`, 'hex')
-
-  const followUpSlug = `${id}-follow-up`
-
-  const readerSlug = `${id}-reader`
-
-  /** A checkout-free Loop that calls Loops working on a repository, as Hindsight does. */
-  const retrospectiveSlug = `${id}-retrospective`
-
-  const workspaceLoopSlug = `${id}-workspace-greeter`
-
-  const workspaceLoopDigest = digestSha256(`${id}:workspace-greeter`, 'hex')
-
-  const readerDigest = digestSha256(`${id}:reader`, 'hex')
-
-  const taskInput = { type: 'object', properties: { taskId: { type: 'string' } }, required: ['taskId'] }
-
-  const taskReaderSlug = `${id}-task-reader`
-
-  const taskBuilderSlug = `${id}-task-builder`
-
-  const changeRequestLoopSlug = `${id}-change-request-loop`
-
-  const changeRequestReaderSlug = `${id}-change-request-reader`
-
-  const backportSlug = `${id}-backport`
-
-  const greeterManifest = {
-    id: greeterSlug,
-    capabilities: ['ask', 'agent_work', 'call'],
-    checkout: 'none',
-    input: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] },
-    offers: [
-      { id: 'follow-up', title: 'Follow up', loop: followUpSlug },
-      { id: 'retry', title: 'Retry', loop: greeterSlug },
-      { id: 'greet-next', title: 'Greet the next one', loop: followUpSlug, from: 'next' }
-    ]
-  }
-
-  const quotaBytes = 1024 ** 3
 
   const repositoryOwner = `acme-${process.pid}-${wallClockMillis()}`
 
@@ -311,169 +241,10 @@ export const createProgramRunHarness = (tag: string) => {
     })
     yield* deployedLoop({
       workspaceId,
-      digest: askOnlyDigest,
-      loopSlug: askOnlySlug,
-      manifest: { id: askOnlySlug, capabilities: ['ask'], checkout: 'none' },
-      bundle: 'ask'
-    })
-    yield* deployedLoop({
-      workspaceId,
       digest: writerDigest,
       loopSlug: writerSlug,
       manifest: { id: writerSlug, capabilities: ['agent_work', 'change_request'], checkout: 'none' },
       bundle: 'writer'
-    })
-    yield* deployedLoop({
-      workspaceId,
-      digest: browserDigest,
-      loopSlug: browserSlug,
-      manifest: { id: browserSlug, capabilities: [], checkout: 'none', network: 'open' },
-      bundle: 'browser'
-    })
-    yield* deployedLoop({
-      workspaceId,
-      digest: fetcherDigest,
-      loopSlug: fetcherSlug,
-      manifest: { id: fetcherSlug, capabilities: [], checkout: 'none', network: { hosts: ['api.example.com'] } },
-      bundle: 'fetcher'
-    })
-    yield* db.insert(teams).values({ id: otherTeamId, organizationId: workspaceId, name: otherTeamId, createdAt: now })
-    yield* deployedLoop({
-      workspaceId,
-      digest: greeterDigest,
-      loopSlug: greeterSlug,
-      manifest: greeterManifest,
-      bundle: 'g'
-    })
-    yield* deployedLoop({
-      workspaceId,
-      digest: workspaceLoopDigest,
-      loopSlug: workspaceLoopSlug,
-      manifest: { ...greeterManifest, id: workspaceLoopSlug, version: '1.2.0', offers: [] },
-      bundle: 'w'
-    })
-    yield* deployedLoop({
-      workspaceId,
-      digest: readerDigest,
-      loopSlug: readerSlug,
-      manifest: { id: readerSlug, capabilities: ['agent_work'], checkout: 'read' },
-      bundle: 'r'
-    })
-    yield* deployedLoop({
-      workspaceId,
-      digest: digestSha256(`${id}:retrospective`, 'hex'),
-      loopSlug: retrospectiveSlug,
-      manifest: {
-        id: retrospectiveSlug,
-        capabilities: ['read_transcripts', 'agent_work', 'propose', 'call', 'verify', 'change_request'],
-        ownCapabilities: ['read_transcripts', 'agent_work', 'propose'],
-        checkout: 'none'
-      },
-      bundle: 'retrospective'
-    })
-    yield* deployedLoop({
-      workspaceId,
-      digest: digestSha256(`${id}:follow-up`, 'hex'),
-      loopSlug: followUpSlug,
-      manifest: {
-        ...greeterManifest,
-        id: followUpSlug,
-        input: {
-          type: 'object',
-          properties: { name: { type: 'string' }, revision: { type: 'string' }, branch: { type: 'string' } },
-          required: ['name']
-        },
-        offers: []
-      },
-      bundle: 'f'
-    })
-    yield* deployedLoop({
-      workspaceId,
-      digest: digestSha256(`${id}:task-reader`, 'hex'),
-      loopSlug: taskReaderSlug,
-      manifest: {
-        id: taskReaderSlug,
-        capabilities: ['ask', 'agent_work'],
-        checkout: 'read',
-        input: taskInput,
-        outline: [{ kind: 'end', statuses: ['done', 'blocked'], at: 'reader.ts:9' }]
-      },
-      bundle: 'tr'
-    })
-    yield* deployedLoop({
-      workspaceId,
-      digest: digestSha256(`${id}:task-builder`, 'hex'),
-      loopSlug: taskBuilderSlug,
-      manifest: { id: taskBuilderSlug, capabilities: ['agent_work'], checkout: 'write', input: taskInput },
-      bundle: 'tb'
-    })
-    yield* deployedLoop({
-      workspaceId,
-      digest: digestSha256(`${id}:change-request-loop`, 'hex'),
-      loopSlug: changeRequestLoopSlug,
-      manifest: {
-        id: changeRequestLoopSlug,
-        capabilities: ['agent_work'],
-        checkout: 'write',
-        input: {
-          type: 'object',
-          properties: { taskId: { type: 'string' }, changeRequestId: { type: 'string' } },
-          required: ['changeRequestId']
-        }
-      },
-      bundle: 'crl'
-    })
-    yield* deployedLoop({
-      workspaceId,
-      digest: digestSha256(`${id}:backport`, 'hex'),
-      loopSlug: backportSlug,
-      manifest: {
-        id: backportSlug,
-        capabilities: ['agent_work'],
-        checkout: 'write',
-        input: {
-          type: 'object',
-          properties: { mergedChangeRequestId: { type: 'string' }, branch: { type: 'string' } },
-          required: ['mergedChangeRequestId', 'branch']
-        }
-      },
-      bundle: 'bp'
-    })
-    yield* deployedLoop({
-      workspaceId,
-      digest: digestSha256(`${id}:reverter`, 'hex'),
-      loopSlug: reverterSlug,
-      manifest: {
-        id: reverterSlug,
-        capabilities: ['agent_work', 'read_change_request', 'write_back'],
-        checkout: 'write',
-        input: {
-          type: 'object',
-          properties: {
-            changeRequestId: { type: 'string' },
-            reason: { type: 'string' },
-            reverts: { type: 'boolean' }
-          },
-          required: ['changeRequestId']
-        }
-      },
-      bundle: 'reverter'
-    })
-    yield* deployedLoop({
-      workspaceId,
-      digest: digestSha256(`${id}:change-request-reader`, 'hex'),
-      loopSlug: changeRequestReaderSlug,
-      manifest: {
-        id: changeRequestReaderSlug,
-        capabilities: ['agent_work'],
-        checkout: 'read',
-        input: {
-          type: 'object',
-          properties: { taskId: { type: 'string' }, changeRequestId: { type: 'string' } },
-          required: ['changeRequestId']
-        }
-      },
-      bundle: 'crr'
     })
 
     for (const [loop, outcome] of [
@@ -491,7 +262,11 @@ export const createProgramRunHarness = (tag: string) => {
           capabilities: loop === 'build' ? ['agent_work', 'call'] : ['agent_work'],
           checkout: loop === 'build' ? 'write' : 'none',
           offers: loop === 'build' ? [{ id: 'build-again', title: 'Build again', loop }] : [],
-          input: { ...taskInput, properties: { ...taskInput.properties, outcome: { type: 'string' } } }
+          input: {
+            type: 'object',
+            properties: { taskId: { type: 'string' }, outcome: { type: 'string' } },
+            required: ['taskId']
+          }
         },
         bundle: loop
       })
@@ -532,25 +307,14 @@ export const createProgramRunHarness = (tag: string) => {
     )
   )
 
-  type Services =
-    | ProgramRunStore
-    | RunOperations
-    | RunService
-    | RunFileStore
-    | ObjectStorage
-    | KitmanDb
-    | Notifications
-    | InboxQueries
-    | TaskCommands
-    | TaskProgress
-
-  const run = <A, E>(effect: Effect.Effect<A, E, Services>) => Effect.promise(() => runtime.runPromise(effect))
+  const run = <A, E>(effect: Effect.Effect<A, E, ProgramRunServices>) =>
+    Effect.promise(() => runtime.runPromise(effect))
 
   const reofferEveryExpiredLease = run(withStore(store => store.reofferExpiredLeases())).pipe(
     Effect.repeat({ until: reoffered => reoffered === 0 })
   )
 
-  const failure = <A>(effect: Effect.Effect<A, Error, Services>) =>
+  const failure = <A>(effect: Effect.Effect<A, Error, ProgramRunServices>) =>
     run(Effect.flip(effect)).pipe(Effect.map(error => (error instanceof ApplicationError ? error.code : error.message)))
 
   const setupAll = () => runtime.runPromise(seed)
@@ -578,14 +342,6 @@ export const createProgramRunHarness = (tag: string) => {
     )
 
   const teardownAll = () => runtime.dispose()
-
-  const disposalOf = (objectKey: string) =>
-    withDb(db =>
-      db
-        .select({ bytes: storageDisposals.bytes, purpose: storageDisposals.purpose })
-        .from(storageDisposals)
-        .where(eq(storageDisposals.objectKey, objectKey))
-    )
 
   const admit = (loop = loopSlug, constraints?: readonly string[]) =>
     Effect.gen(function* () {
@@ -655,45 +411,6 @@ export const createProgramRunHarness = (tag: string) => {
       }
 
       return yield* Effect.die(`no Work Unit for ${runId}`)
-    })
-
-  /** An upload a maker started on `runId` and never completed. */
-  const uploading = (runId: string) =>
-    withDb(db =>
-      db.transaction(tx =>
-        Effect.gen(function* () {
-          const fileId = createId()
-          const objectKey = `${id}/uploads/${fileId}`
-
-          yield* reserveStorage(tx, { workspaceId, purpose: 'run_file', bytes: 7, quotaBytes: 1024 ** 4 })
-          yield* tx.insert(runFiles).values({
-            id: fileId,
-            workspaceId,
-            runId,
-            step: 'screenshots',
-            madeBy: 'program',
-            name: fileId,
-            contentType: 'text/plain',
-            kind: 'text',
-            byteSize: 7,
-            sha256: digestSha256('started', 'hex'),
-            status: 'uploading',
-            objectKey,
-            slotExpiresAt: toDate(wallClockMillis() + 60_000)
-          })
-
-          return { fileId, objectKey }
-        })
-      )
-    )
-
-  const discarded = (upload: { readonly fileId: string; readonly objectKey: string }) =>
-    Effect.gen(function* () {
-      const [file] = yield* run(
-        withDb(db => db.select({ status: runFiles.status }).from(runFiles).where(eq(runFiles.id, upload.fileId)))
-      )
-
-      return { status: file?.status, queued: (yield* run(disposalOf(upload.objectKey))).length }
     })
 
   const launchStep = (
@@ -801,6 +518,11 @@ export const createProgramRunHarness = (tag: string) => {
       )
     ).pipe(Effect.map(rows => rows.map(row => [row.recipient, row.kind, row.resolvedAt !== null])))
 
+  beforeAll(setupAll)
+  beforeEach(refreshReplicas)
+  afterEach(cancelActiveSteps)
+  afterAll(teardownAll)
+
   return {
     id,
     workspaceId,
@@ -810,49 +532,16 @@ export const createProgramRunHarness = (tag: string) => {
     replicaB,
     loopSlug,
     digest,
-    otherDigest,
-    askOnlySlug,
-    askOnlyDigest,
     writerSlug,
-    writerDigest,
-    browserSlug,
-    browserDigest,
-    fetcherSlug,
-    fetcherDigest,
-    otherTeamId,
-    greeterSlug,
-    reverterSlug,
-    greeterDigest,
-    followUpSlug,
-    readerSlug,
-    retrospectiveSlug,
-    workspaceLoopSlug,
-    workspaceLoopDigest,
-    readerDigest,
-    taskInput,
-    taskReaderSlug,
-    taskBuilderSlug,
-    changeRequestLoopSlug,
-    changeRequestReaderSlug,
-    backportSlug,
-    greeterManifest,
-    quotaBytes,
     repositoryOwner,
     runtime,
-    setupAll,
-    refreshReplicas,
-    cancelActiveSteps,
-    teardownAll,
     run,
     reofferEveryExpiredLease,
     failure,
-    disposalOf,
     admit,
     claim,
     leaseOf,
     claimRun,
-    uploading,
-    discarded,
     launchStep,
     claimStep,
     claimStepOf,
@@ -863,25 +552,12 @@ export const createProgramRunHarness = (tag: string) => {
   }
 }
 
-export type ProgramRunHarness = ReturnType<typeof createProgramRunHarness>
+type ProgramRunHarness = ReturnType<typeof createProgramRunHarness>
 
 export const createEventsHelpers = (h: ProgramRunHarness) => {
   const { id, workspaceId } = h
 
-  const stateChanged = (taskId: string, taskTeamId: string, version: number) =>
-    taskEvent({
-      id: `${taskId}:moved:${version}:${createId()}`,
-      workspaceId,
-      teamId: taskTeamId,
-      taskId,
-      eventType: 'task.state_changed',
-      aggregateVersion: version,
-      data: { taskId, teamId: taskTeamId, fromStateId: `state-${version - 1}`, toStateId: `state-${version}` },
-      deduplicationScope: 'task_event',
-      at: toDate(wallClockMillis())
-    })
-
-  const record = (event: Event) =>
+  const record = (event: Parameters<typeof storeEventIn>[1]) =>
     Effect.flatMap(KitmanDb, db =>
       db.transaction(tx => Effect.flatMap(storeEventIn(tx, event), stored => intakeIn(tx, stored)))
     )
@@ -908,7 +584,7 @@ export const createEventsHelpers = (h: ProgramRunHarness) => {
       return taskId
     })
 
-  return { stateChanged, record, readAfter, latest, seededTask }
+  return { record, readAfter, latest, seededTask }
 }
 
 export const createMissionEventsHelpers = (h: ProgramRunHarness, events: ReturnType<typeof createEventsHelpers>) => {

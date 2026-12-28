@@ -38,7 +38,6 @@ import {
   type Call,
   type defaultSettings,
   fakeKitman,
-  type HostProbe,
   prependToPath,
   setPath,
   srtHost,
@@ -558,7 +557,7 @@ describe('kitman runner start on herdr-core', () => {
         readonly shown: string
         readonly active?: boolean
         readonly machine?: RunnerMachineValue
-        readonly probe?: HostProbe
+        readonly probe?: (command: string, args: readonly string[]) => Effect.Effect<boolean>
         /** Its unit's directory refuses new files, even to root. */
         readonly locked?: boolean
         /** The file systemd loaded its unit from; its own unit file by default. */

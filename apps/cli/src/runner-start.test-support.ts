@@ -112,7 +112,7 @@ export const storeRunnerCredential = Effect.gen(function* () {
   })
 })
 
-export type HostProbe = (command: string, args: readonly string[]) => Effect.Effect<boolean>
+type HostProbe = (command: string, args: readonly string[]) => Effect.Effect<boolean>
 
 /** A host with what srt needs and no docker daemon. */
 export const srtHost: HostProbe = command => Effect.succeed(command !== 'docker')
@@ -265,7 +265,7 @@ export const onCore = (core: HerdrCoreValue | FakeCore, sessions: (string | unde
     return 'layer' in core ? Effect.provide(Effect.service(HerdrCore), core.layer) : Effect.succeed(core)
   })
 
-export const sharedRunner = { ...personalRunner, ownership: { kind: 'team', teamId: 'team-1' } }
+const sharedRunner = { ...personalRunner, ownership: { kind: 'team', teamId: 'team-1' } }
 
 export const asShared = (route: string) =>
   route === 'POST /v1/runners/runner-1/heartbeat' ? Response.json(sharedRunner) : undefined

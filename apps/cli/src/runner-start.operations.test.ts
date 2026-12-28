@@ -69,7 +69,6 @@ import {
   scopedMachine,
   onCore,
   type FakeCore,
-  sharedRunner,
   asShared,
   agentStep,
   verification,
@@ -239,6 +238,8 @@ describe('a Runner set to vm that cannot run it', () => {
 
   const heartbeatsOf = (calls: readonly Call[]) =>
     calls.flatMap(call => (call.route === 'POST /v1/runners/runner-1/heartbeat' ? [call.body] : []))
+
+  const sharedRunner = { ...personalRunner, ownership: { kind: 'team', teamId: 'team-1' } }
 
   const runnerWith = (runner: typeof personalRunner | typeof sharedRunner, settings: Partial<typeof defaultSettings>) =>
     fakeKitman(route =>

@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from '@effect/vitest'
+import { describe, expect, it } from '@effect/vitest'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import {
   createId,
@@ -87,11 +87,6 @@ contract('ProgramRunStore journal against Postgres', () => {
 
   const { visionId, missionId, otherMissionId, seedSubjects, admitWith, failAtImplement, readerAt, earlierPm } =
     missionEvents
-
-  beforeAll(() => h.setupAll())
-  beforeEach(() => h.refreshReplicas())
-  afterEach(() => h.cancelActiveSteps())
-  afterAll(() => h.teardownAll())
 
   describe('reading recorded Events after a cursor', () => {
     describe('Run Events of Runs in a Mission or Vision', () => {

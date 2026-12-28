@@ -1,6 +1,6 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { materializeKitSetup } from '@kitman/agent-runtime/kit-setup-materializer'
-import { afterAll, beforeAll, expect, it } from '@effect/vitest'
+import { expect, it } from '@effect/vitest'
 import { digestSha256, digestSha512 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { KitDeclarations } from '@kitman/core/kit-declarations'
@@ -43,10 +43,6 @@ contract('Kits installed from npm against Postgres and a fake registry', () => {
     pinsOf,
     follow
   } = h
-
-  beforeAll(() => h.setupAll(), 60_000)
-
-  afterAll(() => h.teardownAll())
 
   it.live(
     'refuses a package with no built Kit, a tampered tarball, an unserved protocol and records only a deploy may declare, recording nothing',

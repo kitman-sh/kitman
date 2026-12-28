@@ -1,5 +1,5 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
-import { describe } from '@effect/vitest'
+import { afterAll, beforeAll, describe } from '@effect/vitest'
 import { createId, type KitDeployRequest } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
@@ -283,6 +283,10 @@ export const createKitInstallHarness = (tag: string, fixtureScope: `@${string}`)
       .then(() => runtime.dispose())
       .then(() => Effect.runPromise(Scope.close(registryScope, Exit.void)))
 
+  beforeAll(setupAll, 60_000)
+
+  afterAll(teardownAll)
+
   return {
     id,
     workspaceId,
@@ -311,8 +315,6 @@ export const createKitInstallHarness = (tag: string, fixtureScope: `@${string}`)
     stableAgain,
     countingLatest,
     offline,
-    follow,
-    setupAll,
-    teardownAll
+    follow
   }
 }

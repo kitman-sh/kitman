@@ -10,21 +10,40 @@ import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as Layer from 'effect/Layer'
 import * as Schema from 'effect/Schema'
+import * as Schedule from 'effect/Schedule'
 import * as TestClock from 'effect/testing/TestClock'
 import { machine } from './fake-engine-release.test-support'
 import type { ServiceUpdate } from './service-switch'
 import { joinedUpdateFailures, servicesUpdater } from './services-update'
-import {
-  egressUnitOf,
-  engineUnitOf,
-  finished,
-  makeRunnerId,
-  neverAnswers,
-  otherEgress,
-  setup,
-  until
-} from './services-update.test-support'
+import { engineUnitOf, makeRunnerId, neverAnswers, setup } from './services-update.test-support'
 import { cliTest, exists, logged, readText } from './test-support'
+
+const egressUnitOf = (runnerId: string) => `kitman-egress-${runnerId}.service`
+
+const otherEgress = (version: string) =>
+  `#!/bin/sh\nexec '${process.execPath}' '${import.meta.dirname}/other-egress.fixture.ts' ${version} "$@"\n`
+
+const until = (check: () => boolean) =>
+  Effect.sync(check).pipe(
+    Effect.repeat({ until: held => held, schedule: Schedule.spaced('20 millis') }),
+    Effect.timeout('20 seconds')
+  )
+
+/** Has the test clock move until `fiber` ends, slowly enough for services to start; how many seconds that took. */
+const finished = <A, E>(fiber: Fiber.Fiber<A, E>) =>
+  Effect.gen(function* () {
+    let seconds = 0
+
+    while (fiber.pollUnsafe() === undefined && seconds < 400) {
+      yield* TestClock.withLive(Effect.sleep('50 millis'))
+      yield* TestClock.adjust('1 second')
+      seconds += 1
+    }
+
+    yield* Fiber.join(fiber)
+
+    return seconds
+  })
 
 const runnerId = makeRunnerId()
 

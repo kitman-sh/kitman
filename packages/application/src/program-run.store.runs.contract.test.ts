@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from '@effect/vitest'
+import { beforeAll, describe, expect, it } from '@effect/vitest'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import {
   createId,
@@ -101,29 +101,7 @@ contract('ProgramRunStore journal against Postgres', () => {
     replicaB,
     loopSlug,
     digest,
-    askOnlySlug,
-    askOnlyDigest,
     writerSlug,
-    writerDigest,
-    browserSlug,
-    browserDigest,
-    fetcherSlug,
-    fetcherDigest,
-    otherTeamId,
-    greeterSlug,
-    reverterSlug,
-    greeterDigest,
-    followUpSlug,
-    readerSlug,
-    retrospectiveSlug,
-    workspaceLoopSlug,
-    workspaceLoopDigest,
-    taskInput,
-    taskReaderSlug,
-    taskBuilderSlug,
-    changeRequestLoopSlug,
-    changeRequestReaderSlug,
-    backportSlug,
     repositoryOwner,
     runtime,
     run,
@@ -140,10 +118,214 @@ contract('ProgramRunStore journal against Postgres', () => {
     othersSkipped
   } = h
 
-  beforeAll(() => h.setupAll())
-  beforeEach(() => h.refreshReplicas())
-  afterEach(() => h.cancelActiveSteps())
-  afterAll(() => h.teardownAll())
+  const askOnlySlug = `${id}-ask-only`
+  const askOnlyDigest = digestSha256(`${id}:ask-only`, 'hex')
+  const writerDigest = digestSha256(`${id}:writer`, 'hex')
+  const browserSlug = `${id}-browser`
+  const browserDigest = digestSha256(`${id}:browser`, 'hex')
+  const fetcherSlug = `${id}-fetcher`
+  const fetcherDigest = digestSha256(`${id}:fetcher`, 'hex')
+  const otherTeamId = `${id}-other-team`
+  const greeterSlug = `${id}-greeter`
+  /** A Loop that takes a merged ChangeRequest's change back out, as Revert does. */
+  const reverterSlug = `${id}-reverter`
+  const greeterDigest = digestSha256(`${id}:greeter`, 'hex')
+  const followUpSlug = `${id}-follow-up`
+  const readerSlug = `${id}-reader`
+  /** A checkout-free Loop that calls Loops working on a repository, as Hindsight does. */
+  const retrospectiveSlug = `${id}-retrospective`
+  const workspaceLoopSlug = `${id}-workspace-greeter`
+  const workspaceLoopDigest = digestSha256(`${id}:workspace-greeter`, 'hex')
+  const readerDigest = digestSha256(`${id}:reader`, 'hex')
+  const taskInput = { type: 'object', properties: { taskId: { type: 'string' } }, required: ['taskId'] }
+  const taskReaderSlug = `${id}-task-reader`
+  const taskBuilderSlug = `${id}-task-builder`
+  const changeRequestLoopSlug = `${id}-change-request-loop`
+  const changeRequestReaderSlug = `${id}-change-request-reader`
+  const backportSlug = `${id}-backport`
+
+  const greeterManifest = {
+    id: greeterSlug,
+    capabilities: ['ask', 'agent_work', 'call'],
+    checkout: 'none',
+    input: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] },
+    offers: [
+      { id: 'follow-up', title: 'Follow up', loop: followUpSlug },
+      { id: 'retry', title: 'Retry', loop: greeterSlug },
+      { id: 'greet-next', title: 'Greet the next one', loop: followUpSlug, from: 'next' }
+    ]
+  }
+
+  beforeAll(() =>
+    runtime.runPromise(
+      Effect.gen(function* () {
+        const db = yield* KitmanDb
+        const now = toDate(wallClockMillis())
+
+        yield* deployedLoop({
+          workspaceId,
+          digest: askOnlyDigest,
+          loopSlug: askOnlySlug,
+          manifest: { id: askOnlySlug, capabilities: ['ask'], checkout: 'none' },
+          bundle: 'ask'
+        })
+        yield* deployedLoop({
+          workspaceId,
+          digest: browserDigest,
+          loopSlug: browserSlug,
+          manifest: { id: browserSlug, capabilities: [], checkout: 'none', network: 'open' },
+          bundle: 'browser'
+        })
+        yield* deployedLoop({
+          workspaceId,
+          digest: fetcherDigest,
+          loopSlug: fetcherSlug,
+          manifest: { id: fetcherSlug, capabilities: [], checkout: 'none', network: { hosts: ['api.example.com'] } },
+          bundle: 'fetcher'
+        })
+        yield* db
+          .insert(teams)
+          .values({ id: otherTeamId, organizationId: workspaceId, name: otherTeamId, createdAt: now })
+        yield* deployedLoop({
+          workspaceId,
+          digest: greeterDigest,
+          loopSlug: greeterSlug,
+          manifest: greeterManifest,
+          bundle: 'g'
+        })
+        yield* deployedLoop({
+          workspaceId,
+          digest: workspaceLoopDigest,
+          loopSlug: workspaceLoopSlug,
+          manifest: { ...greeterManifest, id: workspaceLoopSlug, version: '1.2.0', offers: [] },
+          bundle: 'w'
+        })
+        yield* deployedLoop({
+          workspaceId,
+          digest: readerDigest,
+          loopSlug: readerSlug,
+          manifest: { id: readerSlug, capabilities: ['agent_work'], checkout: 'read' },
+          bundle: 'r'
+        })
+        yield* deployedLoop({
+          workspaceId,
+          digest: digestSha256(`${id}:retrospective`, 'hex'),
+          loopSlug: retrospectiveSlug,
+          manifest: {
+            id: retrospectiveSlug,
+            capabilities: ['read_transcripts', 'agent_work', 'propose', 'call', 'verify', 'change_request'],
+            ownCapabilities: ['read_transcripts', 'agent_work', 'propose'],
+            checkout: 'none'
+          },
+          bundle: 'retrospective'
+        })
+        yield* deployedLoop({
+          workspaceId,
+          digest: digestSha256(`${id}:follow-up`, 'hex'),
+          loopSlug: followUpSlug,
+          manifest: {
+            ...greeterManifest,
+            id: followUpSlug,
+            input: {
+              type: 'object',
+              properties: { name: { type: 'string' }, revision: { type: 'string' }, branch: { type: 'string' } },
+              required: ['name']
+            },
+            offers: []
+          },
+          bundle: 'f'
+        })
+        yield* deployedLoop({
+          workspaceId,
+          digest: digestSha256(`${id}:task-reader`, 'hex'),
+          loopSlug: taskReaderSlug,
+          manifest: {
+            id: taskReaderSlug,
+            capabilities: ['ask', 'agent_work'],
+            checkout: 'read',
+            input: taskInput,
+            outline: [{ kind: 'end', statuses: ['done', 'blocked'], at: 'reader.ts:9' }]
+          },
+          bundle: 'tr'
+        })
+        yield* deployedLoop({
+          workspaceId,
+          digest: digestSha256(`${id}:task-builder`, 'hex'),
+          loopSlug: taskBuilderSlug,
+          manifest: { id: taskBuilderSlug, capabilities: ['agent_work'], checkout: 'write', input: taskInput },
+          bundle: 'tb'
+        })
+        yield* deployedLoop({
+          workspaceId,
+          digest: digestSha256(`${id}:change-request-loop`, 'hex'),
+          loopSlug: changeRequestLoopSlug,
+          manifest: {
+            id: changeRequestLoopSlug,
+            capabilities: ['agent_work'],
+            checkout: 'write',
+            input: {
+              type: 'object',
+              properties: { taskId: { type: 'string' }, changeRequestId: { type: 'string' } },
+              required: ['changeRequestId']
+            }
+          },
+          bundle: 'crl'
+        })
+        yield* deployedLoop({
+          workspaceId,
+          digest: digestSha256(`${id}:backport`, 'hex'),
+          loopSlug: backportSlug,
+          manifest: {
+            id: backportSlug,
+            capabilities: ['agent_work'],
+            checkout: 'write',
+            input: {
+              type: 'object',
+              properties: { mergedChangeRequestId: { type: 'string' }, branch: { type: 'string' } },
+              required: ['mergedChangeRequestId', 'branch']
+            }
+          },
+          bundle: 'bp'
+        })
+        yield* deployedLoop({
+          workspaceId,
+          digest: digestSha256(`${id}:reverter`, 'hex'),
+          loopSlug: reverterSlug,
+          manifest: {
+            id: reverterSlug,
+            capabilities: ['agent_work', 'read_change_request', 'write_back'],
+            checkout: 'write',
+            input: {
+              type: 'object',
+              properties: {
+                changeRequestId: { type: 'string' },
+                reason: { type: 'string' },
+                reverts: { type: 'boolean' }
+              },
+              required: ['changeRequestId']
+            }
+          },
+          bundle: 'reverter'
+        })
+        yield* deployedLoop({
+          workspaceId,
+          digest: digestSha256(`${id}:change-request-reader`, 'hex'),
+          loopSlug: changeRequestReaderSlug,
+          manifest: {
+            id: changeRequestReaderSlug,
+            capabilities: ['agent_work'],
+            checkout: 'read',
+            input: {
+              type: 'object',
+              properties: { taskId: { type: 'string' }, changeRequestId: { type: 'string' } },
+              required: ['changeRequestId']
+            }
+          },
+          bundle: 'crr'
+        })
+      })
+    )
+  )
 
   it.live("starts a Child Run's Intent with the constraints its parent hands it, besides the parent's own", () =>
     Effect.gen(function* () {

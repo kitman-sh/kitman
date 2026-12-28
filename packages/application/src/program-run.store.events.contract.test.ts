@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from '@effect/vitest'
+import { describe, expect, it } from '@effect/vitest'
 import { ChildFailed, GateLeft, GateStarted } from '@kitman-sh/sdk/loop'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
@@ -77,6 +77,7 @@ import { pmEvent } from './pm-event-envelope'
 import { pmEventKeys } from './mission-event-names'
 import { offerResume } from './program-journal'
 import { pauseIn } from './run-pause'
+import { taskEvent } from './task-event-envelope'
 import { failedRunner, lossesLimit } from './program-run/lost-runners'
 import { RunService } from './run.service'
 import { proposalPrompt } from '../../../kits/software-engineering/src/pm-proposals'
@@ -117,14 +118,22 @@ contract('ProgramRunStore journal against Postgres', () => {
   } = h
 
   const eventHelpers = createEventsHelpers(h)
-  const { stateChanged, record, readAfter, latest, seededTask } = eventHelpers
+  const { record, readAfter, latest, seededTask } = eventHelpers
   const missionEvents = createMissionEventsHelpers(h, eventHelpers)
   const { visionId, missionId, otherMissionId, seedSubjects, admitWith, failAtImplement, readerAt } = missionEvents
 
-  beforeAll(() => h.setupAll())
-  beforeEach(() => h.refreshReplicas())
-  afterEach(() => h.cancelActiveSteps())
-  afterAll(() => h.teardownAll())
+  const stateChanged = (taskId: string, taskTeamId: string, version: number) =>
+    taskEvent({
+      id: `${taskId}:moved:${version}:${createId()}`,
+      workspaceId,
+      teamId: taskTeamId,
+      taskId,
+      eventType: 'task.state_changed',
+      aggregateVersion: version,
+      data: { taskId, teamId: taskTeamId, fromStateId: `state-${version - 1}`, toStateId: `state-${version}` },
+      deduplicationScope: 'task_event',
+      at: toDate(wallClockMillis())
+    })
 
   describe('reading recorded Events after a cursor', () => {
     it.live('returns, in order, every Event recorded while no read waited to the next read after the old cursor', () =>
