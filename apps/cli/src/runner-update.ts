@@ -19,6 +19,7 @@ import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
 import * as Result from 'effect/Result'
 import { downloadManagedKitman, linkManagedKitman, servedKitmanRelease } from './managed-install'
+import type { HandoffFailed, PreparedRelease } from './runner-siblings'
 
 /** The managed `kitman` links to `version` now; the Runner exits non-zero so its service manager restarts it there. */
 export class RunnerUpdated extends Data.TaggedError('RunnerUpdated')<{ readonly version: string }> {
@@ -68,8 +69,9 @@ export const holdsUpdateDrain = (work: WorkUnit) => work.kind === 'verification'
 
 /**
  * Updates a Runner's managed `kitman` when its control plane signals a new version: download and verify it, check that
- * it starts, keep claiming until a moment when no Step runs, however long that takes, switch the link and exit. Only a
- * person or a protocol refusal makes it drain. A failure before the switch keeps this version running and claiming, and
+ * it starts, and hand over to a worker of that version beside this one, which goes on until its last Step ends. Without
+ * `handOff` it keeps claiming until a moment when no Step runs, however long that takes, switches the link and exits;
+ * only a person or a protocol refusal then makes it drain. A failure before the switch keeps this version running and claiming, and
  * is reported as `update_failed` until the Runner restarts; only a person makes it try that version again before then.
  */
 export const runnerUpdater = (input: {
@@ -91,8 +93,12 @@ export const runnerUpdater = (input: {
   readonly releaseChannel?: () => ReleaseChannel | undefined
   /** Whether its owner lets it update by itself now, without which an offered update stays waiting; true when left out. */
   readonly automaticUpdates?: () => boolean
+  /** Starts a worker of the release beside this one; done once that one claims in its place. */
+  readonly handOff?: (release: PreparedRelease) => Effect.Effect<void, HandoffFailed>
 }) => {
   let claiming = true
+  let handedOff = false
+  const finished = Deferred.makeUnsafe<void>()
   /** Done at a drain's DrainLimit: work run through `handsOver` goes back to Kitman then. */
   let handOver = Deferred.makeUnsafe<void>()
   let updating = false
@@ -334,6 +340,16 @@ export const runnerUpdater = (input: {
 
       const maySwitch = () => input.automaticUpdates?.() !== false && onChannel(ready.version)
 
+      if (input.handOff !== undefined) {
+        const mayHandOff = Effect.gen(function* () {
+          while (!maySwitch() && !mustSwitchNow && !mustDrain) yield* Effect.sleep('1 second')
+        })
+
+        if (how === 'offered') yield* following(mayHandOff, getNewest)
+
+        return yield* handOverTo(input.handOff, ready)
+      }
+
       if (how !== 'offered' || (yield* quietMoment(maySwitch, getNewest)) === 'drain')
         yield* drain(ready.version, getNewest)
 
@@ -341,6 +357,20 @@ export const runnerUpdater = (input: {
 
       return yield* new RunnerUpdated({ version: ready.version })
     }).pipe(Effect.ensuring(Effect.sync(() => (newestOffered = undefined))))
+
+  /** Hands over to `release`, then waits for this worker's own work, for its programs only up to ProgramGrace. */
+  const handOverTo = (handOff: NonNullable<typeof input.handOff>, release: PreparedRelease) =>
+    Effect.gen(function* () {
+      yield* handOff(release).pipe(step('start'))
+      handedOff = true
+      claiming = false
+
+      while (input.steps === undefined ? (yield* input.inFlight) > 0 : input.steps().running > 0)
+        yield* Effect.sleep('1 second')
+
+      yield* idle.pipe(Effect.timeoutOrElse({ duration: ProgramGrace, orElse: () => Effect.void }))
+      yield* Deferred.succeed(finished, undefined)
+    })
 
   /** Turns an update under way that waits, or will wait, for a quiet moment into a drain. */
   const drainAtOnce = Effect.suspend(() => {
@@ -362,6 +392,8 @@ export const runnerUpdater = (input: {
    */
   const update = (version: string, options?: { readonly now?: boolean; readonly requested?: boolean }) =>
     Effect.suspend(() => {
+      if (handedOff) return Effect.void
+
       if (updating && (newestOffered === undefined || newerKitmanVersion(version, newestOffered)))
         newestOffered = version
 
@@ -389,8 +421,11 @@ export const runnerUpdater = (input: {
       const untilNewer = Effect.gen(function* () {
         for (;;) {
           const reason = yield* attempt(how).pipe(
+            Effect.as(undefined),
             Effect.catchTag('NothingNewer', ({ reason }) => Effect.succeed(reason))
           )
+
+          if (reason === undefined) return
 
           yield* Console.error(
             `Not updating kitman to ${version} yet: ${reason}. Checking again in ${Duration.toMinutes(OfferedRetryAfter)} minutes.`
@@ -426,6 +461,7 @@ export const runnerUpdater = (input: {
    * this version running, and is tried again after RequiredRetryAfter; Kitman reports it as `update_required`.
    */
   const updateRequired = Effect.gen(function* () {
+    if (handedOff) return
     const now = yield* Clock.currentTimeMillis
 
     // Kitman gives it no work, so an offered update waiting for a quiet moment drains instead.
@@ -510,6 +546,8 @@ export const runnerUpdater = (input: {
   return {
     /** False while the Runner drains for an update, or pauses claiming to switch to one. */
     claiming: () => claiming && !quietNow(),
+    /** Done once this worker handed over and its last work ended. */
+    finished: Deferred.await(finished),
     /** The drain for an update under way, which its heartbeat reports. */
     updateDrain: () => draining?.report,
     problems: () => problems,
