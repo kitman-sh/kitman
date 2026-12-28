@@ -93,9 +93,13 @@ export const mediatedMachines = (socket: string) => {
     /** A running machine's memory, disks and processes, as a file `restore` takes. */
     checkpoint: (name: string) => send('POST', `/${name}/checkpoint`),
     decisions: (name: string) => Effect.map(ask(Decisions, 'GET', `/${name}/mediation-events`), ({ events }) => events),
-    /** What a shell script prints in a machine; it fails unless it exits with 0. */
-    shell: (name: string, script: string) =>
-      ask(Executed, 'POST', `/${name}/exec`, { command: ['sh', '-c', script], autoStart: false }).pipe(
+    /** What a shell script prints in a machine, as its image's user or another; it fails unless it exits with 0. */
+    shell: (name: string, script: string, user?: string) =>
+      ask(Executed, 'POST', `/${name}/exec`, {
+        command: ['sh', '-c', script],
+        autoStart: false,
+        ...(user === undefined ? undefined : { user })
+      }).pipe(
         Effect.filterOrFail(
           ({ exitCode }) => exitCode === 0,
           ({ exitCode, stderr }) => new CliError({ message: `${script} exited with ${exitCode}: ${stderr}` })

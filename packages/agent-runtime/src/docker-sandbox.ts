@@ -1,4 +1,3 @@
-import { CA_TRUST_VARS } from '@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-utils.js'
 import type { AgentSandboxPolicy } from '@kitman/core'
 import type { ResourcePool } from '@kitman/core/resource-class'
 import * as Data from 'effect/Data'
@@ -6,6 +5,7 @@ import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import { ChildProcessSpawner } from 'effect/process'
+import { certificateVariables } from './certificate-trust'
 import { runCommand, runProcess, type CpuTime, type OutputSink, type ProcessResult, type StallWatch } from './command'
 import { dockerContainerCpuTime } from './check-stall'
 import { runnerAddresses } from './docker-secret-proxy'
@@ -333,7 +333,7 @@ export const startDockerSandbox = (input: {
         http_proxy: egressProxyAddress,
         NO_PROXY: 'localhost,127.0.0.1',
         no_proxy: 'localhost,127.0.0.1',
-        ...(secretProxy === undefined ? undefined : Object.fromEntries(CA_TRUST_VARS.map(name => [name, trustBundle])))
+        ...(secretProxy === undefined ? undefined : certificateVariables(trustBundle))
       },
       command: ['sleep', 'infinity']
     })
