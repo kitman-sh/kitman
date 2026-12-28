@@ -1,5 +1,6 @@
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
+import { createId } from '@kitman/core'
 import { decodeJsonStringOption, encodePrettyJsonString } from '@kitman/core/json'
 import { McpServer, fromJsonSchema } from '@modelcontextprotocol/server'
 import * as Effect from 'effect/Effect'
@@ -111,6 +112,7 @@ export function createKitmanMcpServer(options: CreateKitmanMcpServerOptions = {}
             fetch: createAgentAuthSignedFetch({
               apiUrl: options.config.apiUrl,
               credential: options.config.credential,
+              sessionId: createId(),
               ...(options.fetch ? { fetch: options.fetch } : undefined)
             })
           })

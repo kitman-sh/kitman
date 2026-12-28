@@ -36,6 +36,10 @@ export type ActorContext =
       readonly actorId: string
       readonly delegatedByUserId: string
       readonly toolName: string
+      /** The session its client says it calls from. */
+      readonly sessionId?: string
+      /** Calls with a Step's credential, so from inside a Run. */
+      readonly inStep?: true
       readonly workspaceId?: string
       readonly activeWorkspaceId?: string
       readonly workspaceRole?: string

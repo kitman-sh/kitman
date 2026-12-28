@@ -1,4 +1,4 @@
-import { createId } from '@kitman/core'
+import { auditedThroughAgent, createId } from '@kitman/core'
 import { auditEvents } from '@kitman/db'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -9,19 +9,25 @@ export const AuditLogLive = Layer.effect(
   AuditLog,
   Effect.map(TasksDb, db =>
     AuditLog.of({
-      record: entry =>
-        db
+      record: entry => {
+        const { metadata, ...actor } =
+          entry.through === undefined
+            ? { actorType: entry.actor.type, actorId: entry.actor.id, metadata: {} }
+            : auditedThroughAgent(entry.through, entry.about ?? {})
+
+        return db
           .insert(auditEvents)
           .values({
             id: createId(),
             workspaceId: entry.workspaceId,
-            actorType: entry.actor.type,
-            actorId: entry.actor.id,
+            ...actor,
             action: entry.action,
             entityType: entry.entity.type,
-            entityId: entry.entity.id
+            entityId: entry.entity.id,
+            metadataJson: metadata
           })
           .pipe(Effect.asVoid, Effect.orDie)
+      }
     })
   )
 )
