@@ -2669,7 +2669,10 @@ const stepAttempt =
                 if (state.value.questionOpen === true) {
                   questionSeen = true
 
-                  if (quiet && input.checkpoints !== undefined && (yield* parks)) return { status: 'parked' } as const
+                  // An agent that looks for its answer again and again writes to its session, but does no work.
+                  const idle = quiet || (yield* relay.idleFor(limit))
+
+                  if (idle && input.checkpoints !== undefined && (yield* parks)) return { status: 'parked' } as const
                   continue
                 }
 
@@ -2744,7 +2747,10 @@ const stepAttempt =
               let askedByLastCheck = false
 
               const waitsOnPerson = Effect.gen(function* () {
-                return (yield* relay.asking) || ((yield* relay.scriptRunning) && (yield* questionOpen))
+                return (
+                  (yield* relay.asking) ||
+                  (((yield* relay.scriptRunning) || (yield* relay.onlyWaits)) && (yield* questionOpen))
+                )
               })
 
               for (;;) {

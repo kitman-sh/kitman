@@ -1033,6 +1033,176 @@ describe('transcript relay', () => {
     })
   )
 
+  describe('of a Claude Code session that asks from its REPL tool', () => {
+    const replCall = (id: string, code: string) => toolCall(id, 'REPL', { code })
+    const sleeps = "await sleep(560000); 'waited'"
+
+    /** As Claude Code 2.1.358 writes a script that kept its ask: the call inside it after the script, with no result. */
+    const askedUnawaited = [
+      replCall('toolu_ask', "globalThis.askP = tools['mcp__kitman__ask']({ prompt: 'Which?' }); 'asked'"),
+      claude.result('toolu_ask', '<repl-output>\n<result>asked</result>\n</repl-output>'),
+      toolCall('repl_ask', 'mcp__kitman__ask', { prompt: 'Which?' }),
+      claude.result('repl_ask', '')
+    ]
+
+    const ended = (task: string) => ({
+      type: 'queue-operation',
+      operation: 'enqueue',
+      content: `<task-notification>\n<task-id>${task}</task-id>\n<status>completed</status>\n</task-notification>`
+    })
+
+    const replayed = Effect.gen(function* () {
+      const { fs, path, relay, source } = yield* relayedSession
+
+      return {
+        relay,
+        replay: (...values: readonly JsonValue[]) =>
+          Effect.andThen(appended(fs, path, lines(...values)), relay.read(source))
+      }
+    })
+
+    it.effect('may wait while a script sleeps after an ask whose result is empty', () =>
+      Effect.gen(function* () {
+        const { relay, replay } = yield* replayed
+
+        yield* replay(...askedUnawaited)
+        expect(yield* relay.asking).toBe(false)
+        expect(yield* relay.onlyWaits).toBe(false)
+
+        yield* replay(replCall('toolu_1', sleeps))
+        expect(yield* relay.onlyWaits).toBe(true)
+
+        yield* replay(claude.result('toolu_1', 'waited'))
+        expect(yield* relay.onlyWaits).toBe(false)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect('may wait while a script awaits its ask, which the session does not show yet', () =>
+      Effect.gen(function* () {
+        const { relay, replay } = yield* replayed
+
+        yield* replay(replCall('toolu_1', "const a = await tools.mcp__kitman__ask({ prompt: 'Which?' }); a"))
+
+        expect(yield* relay.asking).toBe(false)
+        expect(yield* relay.onlyWaits).toBe(true)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect('does not wait while another call it made still works', () =>
+      Effect.gen(function* () {
+        const { relay, replay } = yield* replayed
+
+        yield* replay(...askedUnawaited, replCall('toolu_1', sleeps), replCall('toolu_2', 'await $`bun test`'))
+        expect(yield* relay.onlyWaits).toBe(false)
+
+        yield* replay(claude.result('toolu_2', 'passed'))
+        expect(yield* relay.onlyWaits).toBe(true)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect.each([
+      ['outlived its timeout', '[stderr] $: moved to the background. It went on as task bg1, writing to a file.'],
+      ['was started in the background', 'Command running in background with ID: bg1. Output is being written'],
+      ['is a Monitor', 'Monitor started (task bg1, expires in 30m)']
+    ] as const)('does not wait until a command that %s has ended', ([, started]) =>
+      Effect.gen(function* () {
+        const { relay, replay } = yield* replayed
+
+        yield* replay(
+          replCall('toolu_1', 'await $`bun test`'),
+          claude.result('toolu_1', started),
+          replCall('toolu_2', sleeps)
+        )
+        expect(yield* relay.onlyWaits).toBe(false)
+
+        yield* replay(ended('bg1'))
+        expect(yield* relay.onlyWaits).toBe(true)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect('does not wait beside a command a script left running, until its end is told', () =>
+      Effect.gen(function* () {
+        const { relay, replay } = yield* replayed
+
+        yield* replay(
+          replCall('toolu_1', "globalThis.tests = $`bun test`; 'started'"),
+          claude.result(
+            'toolu_1',
+            '1 tool call(s) were still running when the script ended, before their results came: Bash. Do not'
+          ),
+          toolCall('repl_tests', 'Bash', { command: 'bun test' }),
+          claude.result('repl_tests', ''),
+          replCall('toolu_2', 'await globalThis.tests')
+        )
+        expect(yield* relay.onlyWaits).toBe(false)
+
+        yield* replay(ended('repl_tests'))
+        expect(yield* relay.onlyWaits).toBe(true)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect('waits beside its own ask, moved to the background', () =>
+      Effect.gen(function* () {
+        const { relay, replay } = yield* replayed
+
+        yield* replay(
+          replCall('toolu_1', "await tools.mcp__kitman__ask({ prompt: 'Which?' })"),
+          claude.result(
+            'toolu_1',
+            'mcp__kitman__ask moved to the background:\n  MCP tool "kitman/ask" is still running after 570s. It was moved to the background as task kq1 and keeps running'
+          ),
+          replCall('toolu_2', sleeps)
+        )
+
+        expect(yield* relay.onlyWaits).toBe(true)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect('is idle once it only looked again for the time given, and not while it works', () =>
+      Effect.gen(function* () {
+        const { relay, replay } = yield* replayed
+        const looks = 'await sleep(540000); await $`kitman run show 01a2`.text()'
+        const limit = 20 * 60_000
+
+        yield* replay(...askedUnawaited)
+
+        for (const turn of [1, 2]) {
+          yield* replay(replCall(`toolu_${turn}`, looks))
+          yield* TestClock.adjust('10 minutes')
+          yield* replay(
+            claude.result(`toolu_${turn}`, 'Waiting'),
+            toolCall(`repl_${turn}`, 'Bash', { command: 'kitman run show 01a2' }),
+            claude.result(`repl_${turn}`, ''),
+            claude.said('Still waiting.')
+          )
+        }
+
+        expect(yield* relay.stalledFor(limit)).toBe(false)
+        expect(yield* relay.idleFor(limit)).toBe(true)
+
+        yield* replay(replCall('toolu_3', "await edit('a.ts', 'a', 'b')"))
+        expect(yield* relay.idleFor(limit)).toBe(false)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect('is not idle while a subagent writes', () =>
+      Effect.gen(function* () {
+        const { fs, path, relay, source } = yield* relayedSession
+        const subagents = `${path}-subagents`
+        const read = relay.read({ ...source, subagents })
+        yield* fs.makeDirectory(subagents)
+        yield* appended(fs, path, lines(...askedUnawaited))
+        yield* read
+        yield* TestClock.adjust('20 minutes')
+        expect(yield* relay.idleFor(20 * 60_000)).toBe(true)
+        yield* appended(fs, `${subagents}/agent-a.jsonl`, lines(claude.said('Reading')))
+        yield* read
+
+        expect(yield* relay.idleFor(20 * 60_000)).toBe(false)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+  })
+
   it.effect('sends nothing from a host file an agent linked as its session', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem

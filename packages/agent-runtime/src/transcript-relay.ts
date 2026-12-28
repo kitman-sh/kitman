@@ -15,6 +15,7 @@ import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Result from 'effect/Result'
 import * as Schema from 'effect/Schema'
+import { claudeActivity } from './claude-activity'
 import { readSessionRange, sessionExtent, subagentFiles, type TranscriptSource } from './harness-sessions'
 import {
   databaseStamp,
@@ -23,6 +24,7 @@ import {
   linesPerTurn,
   lookAtOpencode,
   maxLineBytes,
+  ownText,
   readOpencode,
   sliceBytes,
   type OpencodeFrame,
@@ -143,9 +145,6 @@ const shownArguments = (args: JsonValue): JsonValue => {
 
   return shown(args, maxArgumentDepth)
 }
-
-/** A cut string can share the memory of the whole line it came from, so what outlives a line is kept as its own copy. */
-const ownText = (text: string) => new TextDecoder().decode(new TextEncoder().encode(text))
 
 const cutId = (id: string) => (id.length > maxIdChars ? ownText(id.slice(0, maxIdChars)) : id)
 
@@ -1067,6 +1066,8 @@ export const transcriptRelay = (input: {
   const asking = new Set<string>()
   /** OpenCode's scripts still running, which may wait on a person inside; only Kitman knows whether one does. */
   const scripts = new Set<string>()
+  const activity = input.harness === 'claude' ? claudeActivity() : undefined
+  let subagentsSeen: number | undefined
   let loginLost: string | undefined
   let refusal: ProviderRefusal | undefined
   let harnessError: string | undefined
@@ -1211,11 +1212,12 @@ export const transcriptRelay = (input: {
 
   const drain = Effect.gen(function* () {
     while (queued.length > 0) {
-      yield* Effect.suspend(() =>
+      yield* Effect.flatMap(Clock.currentTimeMillis, now =>
         record(
           queued.splice(0, linesPerTurn).flatMap(line => {
             const value = decoded(line)
             tokens.saw(value)
+            activity?.saw(value, now)
 
             if (input.harness === 'claude') loginLost = claudeLoginLost(value) ?? loginLost
 
@@ -1255,7 +1257,11 @@ export const transcriptRelay = (input: {
         const end = bytes.indexOf(newline)
 
         // A line this long is still the agent working, though it gives the Transcript nothing.
-        if (bytes.length > 0) progressAt = yield* Clock.currentTimeMillis
+        if (bytes.length > 0) {
+          progressAt = yield* Clock.currentTimeMillis
+          activity?.worked(progressAt)
+        }
+
         position += end < 0 ? bytes.length : end + 1
         passingOver = end < 0
 
@@ -1560,6 +1566,10 @@ export const transcriptRelay = (input: {
       ),
     asking: Effect.sync(() => asking.size > 0),
     scriptRunning: Effect.sync(() => scripts.size > 0),
+    /** Whether a Claude session has calls running and none of them, nor anything in the background, can do more than wait. */
+    onlyWaits: Effect.sync(() => activity?.onlyWaits() === true && !backedUp()),
+    /** Whether a Claude session showed nothing for `millis` but waiting and looking again. */
+    idleFor: (millis: number) => Effect.map(Clock.currentTimeMillis, now => activity?.idleFor(millis, now) === true),
     /** What the Harness said, once the session has shown the API refused its login. */
     loginLost: Effect.sync(() => loginLost),
     /** Why the provider would not serve the Harness, once the session has said so. */
@@ -1650,7 +1660,13 @@ export const transcriptRelay = (input: {
           subagentsFrom = new Map(earlier.map(file => [file.path, file.size]))
         }
 
-        if (backedUp() || source.subagents !== undefined) yield* sawSession(yield* sessionExtent(source))
+        if (backedUp() || source.subagents !== undefined) {
+          const { own, subagents } = yield* sessionExtent(source)
+          yield* sawSession(own + subagents)
+
+          if (backedUp() || subagents !== subagentsSeen) activity?.worked(yield* Clock.currentTimeMillis)
+          subagentsSeen = subagents
+        }
 
         while (!backedUp() && (yield* take(source))) {
           yield* drain
