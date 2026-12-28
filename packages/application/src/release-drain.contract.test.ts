@@ -2,6 +2,7 @@ import { PgClient } from '@effect/sql-pg'
 import { afterAll, describe, expect, it } from '@effect/vitest'
 import { createId, type ReleaseTrigger } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
+import { mergeTurnResource } from '@kitman/core/resource-claim'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import {
   changeRequests,
@@ -11,6 +12,7 @@ import {
   releaseCommits,
   releaseDrainMerges,
   releases,
+  resourceClaims,
   runs,
   tasks
 } from '@kitman/db'
@@ -219,11 +221,13 @@ const line = (name: string, trigger: ReleaseTrigger | null = 'drain', maxWaitMin
       })
 
     /** A Build started on an open ChangeRequest, which may merge as the Conductor it calls may, and still writes code. */
-    const building = (changeRequestId: string) =>
-      run(
+    const building = (changeRequestId: string) => {
+      const runId = createId()
+
+      return run(
         Effect.flatMap(KitmanDb, db =>
           db.insert(runs).values({
-            id: createId(),
+            id: runId,
             workspaceId,
             teamId: team.id,
             repoBindingId,
@@ -237,6 +241,20 @@ const line = (name: string, trigger: ReleaseTrigger | null = 'drain', maxWaitMin
             status: 'running',
             resourceVersion: 1,
             claimable: false
+          })
+        )
+      ).pipe(Effect.as(runId))
+    }
+
+    /** Gives a Run the turn to merge into `branch`. */
+    const takesTurn = (runId: string, branch = 'main') =>
+      run(
+        Effect.flatMap(KitmanDb, db =>
+          db.insert(resourceClaims).values({
+            workspaceId,
+            resource: mergeTurnResource(repoBindingId, branch),
+            runId,
+            claimedAt: toDate(wallClockMillis())
           })
         )
       )
@@ -309,7 +327,20 @@ const line = (name: string, trigger: ReleaseTrigger | null = 'drain', maxWaitMin
       )
     )
 
-    return { workspaceId, repoBindingId, team, opened, merged, working, building, landOf, due, waiting, started }
+    return {
+      workspaceId,
+      repoBindingId,
+      team,
+      opened,
+      merged,
+      working,
+      building,
+      takesTurn,
+      landOf,
+      due,
+      waiting,
+      started
+    }
   })
 
 contract('Releases under the drain trigger against Postgres', () => {
@@ -376,6 +407,38 @@ contract('Releases under the drain trigger against Postgres', () => {
       yield* merged(landed)
 
       expect(yield* due()).toMatchObject([{ data: { changeRequestIds: [landed] } }])
+    })
+  )
+
+  it.effect('waits for a Build once it lands its ChangeRequest through the Conductor it calls', () =>
+    Effect.gen(function* () {
+      const { opened, merged, working, building, due } = yield* line('build-landing')
+      const [landed, continued] = [yield* opened('landed'), yield* opened('continued')]
+      const conductor = yield* working({ lands: continued, calledBy: yield* building(continued) })
+
+      yield* merged(landed)
+      expect(yield* due()).toEqual([])
+
+      yield* conductor.settled
+      expect(yield* due()).toMatchObject([{ data: { changeRequestIds: [landed] } }])
+    })
+  )
+
+  it.effect("waits for any Run holding the default branch's merge turn, and for no other branch's", () =>
+    Effect.gen(function* () {
+      for (const { name, branch, released } of [
+        { name: 'turn', branch: 'main', released: false },
+        { name: 'other-turn', branch: 'release/1.x', released: true }
+      ]) {
+        const { opened, merged, building, takesTurn, due } = yield* line(name)
+        const landed = yield* opened('landed')
+
+        yield* takesTurn(yield* building(yield* opened('continued', branch)), branch)
+        yield* merged(landed)
+
+        expect(yield* due()).toMatchObject(released ? [{ data: { changeRequestIds: [landed] } }] : [])
+        expect(yield* due(121)).toHaveLength(released ? 0 : 1)
+      }
     })
   )
 
