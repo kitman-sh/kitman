@@ -170,28 +170,53 @@ const pushTransfer = (git: RepositoryGit, env: TransferEnv, ...args: readonly st
 const forgeHiccup =
   /HTTP 5\d\d|returned error: 5\d\d|Operation too slow|Connection reset|Connection timed out|Failed to connect|Could not resolve host|remote end hung up unexpectedly|early EOF|unexpected disconnect|was not closed cleanly|SSL_read|TLS connection was non-properly terminated/i
 
-const isForgeHiccup = (error: Error) => forgeHiccup.test(error.message)
+/**
+ * What git says when another git process changed or locked a reference as a fetch came to write it. A reference git
+ * cannot read, or may not write, is no such race.
+ */
+const lostReferenceRace =
+  /cannot lock ref '.+': (?:is at |reference already exists|reference is missing|unable to resolve reference '.+'(?!:))|Another git process seems to be running/
 
-/** The Runner could not clone or fetch the repository through a forge outage; Kitman starts the Step again. */
+const passes = (error: Error) => forgeHiccup.test(error.message) || lostReferenceRace.test(error.message)
+
+/**
+ * The Runner could not clone or fetch the repository through a forge outage, or because other git processes kept its
+ * references from it; Kitman starts the Step again.
+ */
 export class ForgeUnreachable extends Data.TaggedError('ForgeUnreachable')<{ readonly message: string }> {}
 
-/** Retries a clone or fetch through a forge outage, and fails with ForgeUnreachable once retrying is spent. */
-const throughForgeHiccups = <A, E extends Error, R>(transfer: Effect.Effect<A, E, R>) =>
+/** Retries a transfer through a failure that passes, and fails with ForgeUnreachable once retrying is spent. */
+const throughPassingFailures = <A, E extends Error, R>(transfer: Effect.Effect<A, E, R>) =>
   transfer.pipe(
     Effect.retry({
       schedule: Schedule.exponential('2 seconds').pipe(Schedule.jittered),
       times: 4,
-      while: isForgeHiccup
+      while: passes
     }),
-    Effect.mapError(error => (isForgeHiccup(error) ? new ForgeUnreachable({ message: error.message }) : error))
+    Effect.mapError(error => (passes(error) ? new ForgeUnreachable({ message: error.message }) : error))
   )
+
+/**
+ * A fetch that may write references of the Runner's clone, which its worktrees share. It is quiet, as git's error would
+ * otherwise be cut from the end of its output by a line for each reference it updated.
+ */
+export const gitFetch = (
+  git: RepositoryGit,
+  env: TransferEnv,
+  args: readonly string[],
+  { timeout }: { readonly timeout: Duration.Input } = transfer
+) => preparing(throughPassingFailures(pastNewCredential(env, git.with({ timeout, env })('fetch', '--quiet', ...args))))
 
 const forgeUnreachableOutcome = (unreachable: ForgeUnreachable): WorkUnitOutcome => ({
   status: 'failed',
   failureSummary: redactCredentials(
     `The Runner could not fetch the repository from its forge: ${unreachable.message}`
   ).slice(0, 4_000),
-  restart: { reason: 'forge_unreachable' },
+  restart: { reason: 'forge_unreachable' }
+})
+
+const unstartedOutcome = (unreachable: ForgeUnreachable): WorkUnitOutcome => ({
+  ...forgeUnreachableOutcome(unreachable),
   harnessStarted: false
 })
 
@@ -385,7 +410,7 @@ export const runCheckouts = (
 
         if (origin !== url) yield* gitIn(directory)('remote', 'set-url', 'origin', url)
       } else
-        yield* throughForgeHiccups(
+        yield* throughPassingFailures(
           gitTransfer(gitAlone, env, 'clone', '--origin', 'origin', '--no-checkout', url, directory).pipe(
             Effect.tapError(() => Effect.ignore(fs.remove(directory, { recursive: true, force: true })))
           )
@@ -394,8 +419,7 @@ export const runCheckouts = (
       return { directory, env }
     })
 
-  const fetch = (directory: string, env: TransferEnv) =>
-    throughForgeHiccups(gitTransfer(gitIn(directory), env, 'fetch', '--prune', 'origin'))
+  const fetch = (directory: string, env: TransferEnv) => gitFetch(gitIn(directory), env, ['--prune', 'origin'])
 
   /** Waiting for the clone counts as preparing too: another attempt may hold it through a long fetch. */
   const inCloneOf =
@@ -413,14 +437,15 @@ export const runCheckouts = (
       const { directory, env } = yield* cloned(repoBinding)
       const ref = `refs/tags/${tag}`
 
-      const from = (...args: Parameters<Git>) => throughForgeHiccups(gitTransfer(gitIn(directory), env, ...args))
+      const git = gitIn(directory)
+      const listed = yield* throughPassingFailures(gitTransfer(git, env, 'ls-remote', 'origin', ref))
 
-      if ((yield* from('ls-remote', 'origin', ref)).trim() === '') return undefined
+      if (listed.trim() === '') return undefined
 
       // An ordinary fetch keeps a tag the clone holds, even once origin moved it.
-      yield* from('fetch', '--no-tags', '--force', 'origin', `${ref}:${ref}`)
+      yield* gitFetch(git, env, ['--no-tags', '--force', 'origin', `${ref}:${ref}`])
 
-      return (yield* gitIn(directory)('rev-parse', '--verify', `${ref}^{commit}`)).trim()
+      return (yield* git('rev-parse', '--verify', `${ref}^{commit}`)).trim()
     }).pipe(inCloneOf(repoBinding))
 
   /** The env a transfer of the binding's for `purpose` runs with, asked for just before it. */
@@ -598,7 +623,7 @@ export const runCheckouts = (
       }
 
       // The checkpoint commit's parent is the HEAD the agent had; its tree is the workspace, changes uncommitted.
-      yield* throughForgeHiccups(gitTransfer(gitIn(repository), env, 'fetch', 'origin', checkpoint.ref))
+      yield* gitFetch(gitIn(repository), env, ['origin', checkpoint.ref])
       yield* refuseBehindBranch(repository, work, checkpoint, env)
 
       if (shouldSeed) {
@@ -1032,7 +1057,7 @@ export const pushWork = (
     else if (!(yield* pushed)) {
       // Someone pushed to the branch meanwhile: their commits are merged in, and a conflict fails the Step.
       // A credential to push need not read.
-      yield* gitTransfer(git, yield* transferEnv('fetch'), 'fetch', 'origin', `refs/heads/${branch}`)
+      yield* gitFetch(git, yield* transferEnv('fetch'), ['origin', `refs/heads/${branch}`])
       yield* mergeBranchHead(worktree, branch, step)
       yield* push
     }
@@ -2154,7 +2179,7 @@ const stepAttempt =
           ? yield* checkouts.scratch(work)
           : yield* checkouts.checkout(work, repoBinding).pipe(Effect.catchTag('ForgeUnreachable', Effect.succeed)))
 
-      if (checkedOut instanceof ForgeUnreachable) return forgeUnreachableOutcome(checkedOut)
+      if (checkedOut instanceof ForgeUnreachable) return unstartedOutcome(checkedOut)
 
       const worktree = checkedOut
 
@@ -2164,7 +2189,7 @@ const stepAttempt =
           ? yield* policiesOfStep(runCheckouts(input.rootDir, input.repositoryAccess, { home }), work)
           : yield* profileOfStep(checkouts, work, repoBinding, worktree)
 
-      if ('unreachable' in hosted) return forgeUnreachableOutcome(hosted.unreachable)
+      if ('unreachable' in hosted) return unstartedOutcome(hosted.unreachable)
 
       if ('failed' in hosted) return { status: 'failed', failureSummary: hosted.failed } satisfies WorkUnitOutcome
 
@@ -2180,7 +2205,7 @@ const stepAttempt =
           ? { command: undefined, setup: undefined }
           : yield* afterMergeAtTarget(checkouts, work, repoBinding, worktree, merging)
 
-      if ('unreachable' in afterMerge) return forgeUnreachableOutcome(afterMerge.unreachable)
+      if ('unreachable' in afterMerge) return unstartedOutcome(afterMerge.unreachable)
 
       if ('failed' in afterMerge)
         return { status: 'failed', failureSummary: afterMerge.failed } satisfies WorkUnitOutcome
@@ -2207,7 +2232,15 @@ const stepAttempt =
 
           const pushed = yield* pushWork(worktree, branch, work.stepKey, sharedBranch(work), signOff, purpose =>
             checkouts.transferEnv(repoBinding, purpose)
-          ).pipe(Effect.catchTag('BranchConflict', conflict => Effect.succeed(conflict)))
+          ).pipe(
+            Effect.catchIf(
+              error => error instanceof BranchConflict || error instanceof ForgeUnreachable,
+              error => Effect.succeed(error)
+            )
+          )
+
+          if (pushed instanceof ForgeUnreachable)
+            return { ...forgeUnreachableOutcome(pushed), ...spent } satisfies WorkUnitOutcome
 
           if (pushed instanceof BranchConflict)
             return {

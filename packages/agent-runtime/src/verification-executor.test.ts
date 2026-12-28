@@ -36,10 +36,11 @@ import * as HttpClientResponse from 'effect/http/HttpClientResponse'
 import * as Option from 'effect/Option'
 import * as Stream from 'effect/Stream'
 import { tmpdir } from 'node:os'
-import type { ForgeAccess } from './agent-step-executor'
+import { repositoryClone, type ForgeAccess } from './agent-step-executor'
 import { settleCheckout } from './checkout-git'
 import { checkedOrigin, checkedWork, syncWork } from './checked-origin.test-support'
 import { runCommand } from './command'
+import { contendedReference } from './contended-reference.test-support'
 import { dockerContainerRunner, type ContainerRun, type ContainerRunner } from './docker-sandbox'
 import { dockerCheckDaemon, type StartCheckDocker } from './check-docker'
 import type { StartCheckPostgres } from './check-postgres'
@@ -354,6 +355,70 @@ describe('reading versions', () => {
         next: { major: 'v1.0.0', minor: 'v0.5.0', patch: 'v0.4.1' }
       })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+describe('a fetch another git process keeps a reference from', () => {
+  /** A replica that has cloned the origin, whose `main` has a tag and whose `feature` has moved since. */
+  const behind = Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const host = yield* forge
+    const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-contended-replica-' })
+    const execute = verificationExecutor({ rootDir, known: () => Effect.succeed([]) })
+    const checking = { ...work(host.origin, host.revision), checks: [{ name: 'test', command: 'test -f feature.txt' }] }
+
+    yield* execute(checking)
+    yield* runCommand('git', ['-C', host.origin, 'tag', 'v0.4.0', 'main'])
+    yield* runCommand('git', ['-C', host.origin, 'branch', '--force', 'feature', 'main'])
+
+    return { execute, checking: { ...checking, id: 'verification-2' }, clone: repositoryClone(rootDir, 'repo-1') }
+  })
+
+  it.live('is tried again, and the checks run', () =>
+    Effect.gen(function* () {
+      const { execute, checking, clone } = yield* behind
+      const contended = yield* contendedReference(clone, 'refs/remotes/origin/feature', 1)
+      const outcome = yield* execute(checking)
+
+      expect(outcome).toMatchObject({
+        status: 'completed',
+        evidence: { head: { checks: [{ name: 'test', status: 'passed' }] } }
+      })
+      expect(yield* contended.reads).toBeGreaterThan(1)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('is tried again for the tags too', () =>
+    Effect.gen(function* () {
+      const { execute, checking, clone } = yield* behind
+
+      // Else the checkout's fetch follows the tag, and meets its lock first.
+      yield* runCommand('git', ['-C', clone, 'config', 'remote.origin.tagOpt', '--no-tags'])
+
+      const contended = yield* contendedReference(clone, 'refs/tags/v0.4.0', 2)
+      const outcome = yield* execute({ ...checking, revision: 'origin/main', checks: [], versions: {} })
+
+      expect(outcome.evidence?.versions?.previous?.tag).toBe('v0.4.0')
+      // The checkout's one fetch, and two of the tags.
+      expect(yield* contended.reads).toBe(3)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live(
+    "leaves the verification for Kitman to offer again, with git's message, once its tries are spent",
+    () =>
+      Effect.gen(function* () {
+        const { execute, checking, clone } = yield* behind
+        const contended = yield* contendedReference(clone, 'refs/remotes/origin/feature', Infinity)
+        const unfetched = yield* Effect.flip(execute({ ...checking, revision: 'origin/main' }))
+
+        expect(unfetched).toMatchObject({
+          name: 'ForgeUnreachable',
+          message: expect.stringContaining("feature.lock': File exists")
+        })
+        expect(yield* contended.reads).toBe(5)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    90_000
   )
 })
 

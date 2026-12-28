@@ -16,6 +16,7 @@ import { readUserConfig, writeUserConfig } from './config'
 import {
   agentStepRunOutcome,
   deferredStalledVerification,
+  deferredUnfetchedVerification,
   herdrRunnerRootDir,
   loopRunnerCapabilities,
   parseCommand,
@@ -5040,6 +5041,17 @@ describe('agentStepRunOutcome', () => {
       ).toEqual({ status: 'failed', summary: 'It failed.' })
     }
   )
+})
+
+describe('deferredUnfetchedVerification', () => {
+  test("gives the verification back unrun with git's message, bounded", () => {
+    const message = `git failed: exit code 1: error: cannot lock ref 'refs/remotes/origin/main': ${'x'.repeat(600)}`
+
+    expect(deferredUnfetchedVerification({ message })).toEqual({
+      status: 'deferred',
+      crashed: { reason: message.slice(0, 500) }
+    })
+  })
 })
 
 describe('deferredStalledVerification', () => {

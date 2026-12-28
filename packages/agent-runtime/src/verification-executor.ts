@@ -74,6 +74,7 @@ import * as HttpClient from 'effect/http/HttpClient'
 import type { RunnerRpcClient } from '@kitman/live/rpc/runner-client'
 import {
   BranchConflict,
+  gitFetch,
   nothingStaged,
   unmergedPaths,
   pushWork,
@@ -2418,17 +2419,9 @@ const checkoutWithTags = (work: VerificationWorkUnit, checkouts: ReturnType<type
 
     const env = yield* checkouts.transferEnv(work.repoBinding, 'fetch')
 
-    yield* pastNewCredential(
-      env,
-      gitAt(checkout).with({ env, timeout: '5 minutes' })(
-        'fetch',
-        '--quiet',
-        '--force',
-        '--prune',
-        'origin',
-        '+refs/tags/*:refs/tags/*'
-      )
-    )
+    yield* gitFetch(gitAt(checkout), env, ['--force', '--prune', 'origin', '+refs/tags/*:refs/tags/*'], {
+      timeout: '5 minutes'
+    })
 
     const completed = (evidence: Omit<VerificationEvidence, 'head'>) =>
       Effect.gen(function* () {
