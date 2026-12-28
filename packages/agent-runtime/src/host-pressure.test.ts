@@ -85,7 +85,7 @@ describe('host-pressure', () => {
     expect(normal.reasons).toEqual([])
     expect(hostPressureProblems(normal)).toEqual([])
 
-    // Enter memory pressure via PSI full avg10 >= 10
+    // Enter soft memory throttle via moderate PSI (full avg10 >= 10, < 15)
     const entered = evaluateHostPressure(
       sample({
         memoryPsi: { some: { avg10: 30, avg60: 12, avg300: 5 }, full: { avg10: 12, avg60: 4, avg300: 1 } }
@@ -94,12 +94,14 @@ describe('host-pressure', () => {
     )
 
     expect(entered.paused).toBe(true)
-    expect(entered.memorySaturated).toBe(true)
+    expect(entered.memorySaturated).toBe(false)
+    expect(entered.memoryThrottled).toBe(true)
+    expect(hostThrottle(entered, 4)).toEqual({ holdsWork: false, computeConcurrency: 1 })
     expect(entered.reasons).toEqual(['memory_pressure'])
     expect(entered.summary).toContain('memory_pressure')
-    expect(hostPressureProblems(entered).map(p => p.code)).toEqual(['memory_pressure'])
+    expect(hostPressureProblems(entered, 4).map(p => p.code)).toEqual(['memory_pressure'])
 
-    // In hysteresis band (PSI dropped below enter threshold, still above exit threshold): must stay paused!
+    // In hysteresis band (PSI dropped below enter threshold, still above exit threshold): stays throttled!
     const band = evaluateHostPressure(
       sample({
         memoryPsi: { some: { avg10: 15, avg60: 8, avg300: 3 }, full: { avg10: 5, avg60: 2, avg300: 1 } }
@@ -108,7 +110,8 @@ describe('host-pressure', () => {
     )
 
     expect(band.paused).toBe(true)
-    expect(band.memorySaturated).toBe(true)
+    expect(band.memorySaturated).toBe(false)
+    expect(band.memoryThrottled).toBe(true)
 
     // Fully subsided below exit thresholds: resumes automatically.
     const recovered = evaluateHostPressure(
@@ -120,7 +123,76 @@ describe('host-pressure', () => {
 
     expect(recovered.paused).toBe(false)
     expect(recovered.memorySaturated).toBe(false)
+    expect(recovered.memoryThrottled).toBe(false)
     expect(hostPressureProblems(recovered)).toEqual([])
+  })
+
+  it('distinguishes soft throttle from hard saturation and fast-exits when RAM recovers and PSI avg10 clears', () => {
+    const normal = evaluateHostPressure(
+      sample({
+        memoryPsi: { some: { avg10: 0, avg60: 0, avg300: 0 }, full: { avg10: 0, avg60: 0, avg300: 0 } }
+      })
+    )
+
+    // Soft throttle: PSI full avg10 in [10, 15) with plenty of RAM free.
+    const soft = evaluateHostPressure(
+      sample({
+        memoryPsi: { some: { avg10: 28, avg60: 14, avg300: 6 }, full: { avg10: 11, avg60: 6, avg300: 2 } }
+      }),
+      normal
+    )
+
+    expect(soft.memorySaturated).toBe(false)
+    expect(soft.memoryThrottled).toBe(true)
+    expect(hostThrottle(soft, 3)).toEqual({ holdsWork: false, computeConcurrency: 1 })
+    expect(hostThrottle(soft, 0)).toEqual({ holdsWork: false, computeConcurrency: 0 })
+
+    // Escalates to hard saturation when PSI full avg10 >= 15.
+    const hard = evaluateHostPressure(
+      sample({
+        memoryPsi: { some: { avg10: 40, avg60: 20, avg300: 8 }, full: { avg10: 15, avg60: 9, avg300: 4 } }
+      }),
+      soft
+    )
+
+    expect(hard.memorySaturated).toBe(true)
+    expect(hard.memoryThrottled).toBe(false)
+    expect(hostThrottle(hard, 3)).toEqual({ holdsWork: true, computeConcurrency: 0 })
+
+    // Fast-exit: availRatio >= 0.25 && psi.full.avg10 <= 1 clears even while avg60/some.avg10 are still elevated.
+    const fastExited = evaluateHostPressure(
+      sample({
+        memory: {
+          totalBytes: 32 * gib,
+          availableBytes: 8 * gib,
+          swapTotalBytes: 8 * gib,
+          swapFreeBytes: 2 * gib
+        },
+        memoryPsi: { some: { avg10: 15, avg60: 12, avg300: 8 }, full: { avg10: 1, avg60: 7, avg300: 4 } }
+      }),
+      hard
+    )
+
+    expect(fastExited.memorySaturated).toBe(false)
+    expect(fastExited.memoryThrottled).toBe(false)
+    expect(fastExited.paused).toBe(false)
+    expect(hostThrottle(fastExited, 3)).toEqual({ holdsWork: false, computeConcurrency: 3 })
+
+    // Does NOT fast-exit when availRatio < 0.25 even if psi.full.avg10 <= 1.
+    const lowRam = evaluateHostPressure(
+      sample({
+        memory: {
+          totalBytes: 32 * gib,
+          availableBytes: 6 * gib,
+          swapTotalBytes: 8 * gib,
+          swapFreeBytes: 8 * gib
+        },
+        memoryPsi: { some: { avg10: 15, avg60: 12, avg300: 8 }, full: { avg10: 1, avg60: 7, avg300: 4 } }
+      }),
+      hard
+    )
+
+    expect(lowRam.memorySaturated).toBe(true)
   })
 
   it('triggers memory_pressure from RAM + swap fallback when PSI is unavailable', () => {

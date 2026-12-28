@@ -18,6 +18,7 @@ import { runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import { ensureRunnerDataDir, resolveRunnerDataDir, runnerDataLayout } from '@kitman/agent-runtime/runner-storage'
 import * as Console from 'effect/Console'
 import * as Context from 'effect/Context'
+import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
@@ -318,6 +319,11 @@ export const engineVmsRun = (runnerId: string) =>
       .some(path => path.includes(inUnit) && path.split(inUnit)[1] !== 'supervisor')
   })
 
+/** How long `runner engine install` waits for the Engine to list its running Environments before checking VMs directly. */
+export const EngineListTimeout = Context.Reference<Duration.Input>('kitman/cli/EngineListTimeout', {
+  defaultValue: () => '20 seconds'
+})
+
 /** How many Environments run on an installed Engine, which is started to ask it. */
 const runningEnvironments = (engine: Engine) =>
   Effect.gen(function* () {
@@ -328,8 +334,10 @@ const runningEnvironments = (engine: Engine) =>
       engineLayer(engine.files.socket, yield* egressControlOf(engine.runnerId))
     )
 
+    const listTimeout = yield* EngineListTimeout
+
     return yield* list({}).pipe(
-      Effect.timeout('20 seconds'),
+      Effect.timeout(listTimeout),
       Effect.map(found => found.filter(environmentRuns).length),
       Effect.catch(({ message }) =>
         Effect.gen(function* () {

@@ -3,12 +3,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "nuxt build",
+    "build": "bun --bun nuxt build",
     "dev": "nuxt dev",
     "preview": "nuxt preview",
     "postinstall": "nuxt prepare",
     "test": "vitest run",
-    "typecheck": "nuxt prepare && bun ../../scripts/with-threads.ts bun check --no-script --runExternalCode -b tsconfig.typecheck.json",
+    "typecheck": "bun ../../scripts/nuxt-prepare-if-needed.ts && bun ../../scripts/with-threads.ts bun check --no-script --runExternalCode -b tsconfig.typecheck.json",
     "lint:templates": "vize lint -c vize-lint.config.ts -q 'app/**/*.vue'"
   },
   "dependencies": {
