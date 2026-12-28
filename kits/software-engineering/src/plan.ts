@@ -28,6 +28,7 @@ import {
   type PlanReview,
   readPlanReview,
   runArtifact,
+  runResult,
   planWaves,
   IntegrationBranch,
   PlanTicket,
@@ -36,6 +37,7 @@ import {
   verify
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
+import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { reviewer } from './agents'
 import build from './build'
@@ -83,7 +85,7 @@ const Input = Schema.Struct({
   }),
   fromPlanRunId: Schema.optional(Schema.String).annotate({
     description:
-      'In file mode, a Plan Run whose plan review did not converge: this Run goes on from its last revised plan and the concerns still open, or plans anew when it cannot read them. Refused when that Run planned another Mission, goal or scope.'
+      'In file mode, an earlier Plan Run that filed nothing: this Run goes on from the last plan it kept and the concerns still open on it, or from what the Run before it kept, and plans anew when it finds none it can read. Refused when that plan is for another Mission, goal or scope.'
   }),
   repoBindingId: Schema.optional(Schema.String).annotate({
     description: "The Team's default RepoBinding when left out."
@@ -1563,6 +1565,89 @@ const outputOfPlan = ({ plan, rejected }: Drafted, docs: Drafted['docs'], asTask
 /** The plan as file mode's planner writes it: no docs, since it changes no files. */
 const FilePlan = Schema.Struct(reworkedPlan)
 
+/** A plan as file mode last had it, for a later Run to go on from. */
+const KeptPlan = Schema.Struct({
+  missionId: Schema.String,
+  /** The goal and scope it planned. */
+  asked: Schema.String,
+  plan: FilePlan,
+  /** What the reviewer last held on it or on the plan it revises; none when left out, as no review ended yet. */
+  concerns: Schema.optional(Schema.Array(HeldConcern))
+})
+
+type KeptPlan = typeof KeptPlan.Type
+
+const keptPlanKind = 'plan_unsettled'
+
+/** Keeps the plan for a later Run to go on from; without it that Run plans anew, so failing to keep it fails nothing. */
+const keepPlan = (step: string, kept: KeptPlan) =>
+  Schema.encodeEffect(Schema.toCodecJson(KeptPlan))(kept).pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(Schema.Json)),
+    Effect.flatMap(data =>
+      artifact(step, {
+        kind: keptPlanKind,
+        title: `In plan review: ${kept.plan.title}`,
+        text: documentText(kept.plan, kept.concerns ?? []),
+        data
+      })
+    ),
+    Effect.ignore
+  )
+
+export class PlanFound extends Schema.TaggedClass<PlanFound>()('PlanFound', { runId: Schema.String, kept: KeptPlan }) {}
+
+/** Kitman did not let this Run read what that Run kept, which a Run in the Plan's Team may still read. */
+export class PlanUnread extends Schema.TaggedClass<PlanUnread>()('PlanUnread', { runId: Schema.String }) {}
+
+export class NoPlanKept extends Schema.TaggedClass<NoPlanKept>()('NoPlanKept', {
+  /** The Run it was itself to go on from. */
+  fromPlanRunId: Schema.optional(Schema.String)
+}) {}
+
+const wentOnFrom = Schema.decodeUnknownOption(Schema.Struct({ fromPlanRunId: Schema.String }))
+
+/** Reads the newest plan one Plan Run kept. */
+export const keptPlanRead = step('keptPlanRead', {
+  payload: { runId: Schema.String },
+  success: Schema.Union([PlanFound, PlanUnread, NoPlanKept]),
+  key: ({ runId }) => runId,
+  run: ({ runId }) =>
+    Effect.gen(function* () {
+      const read = yield* runArtifact('kept-plan', { runId, kind: keptPlanKind }).pipe(
+        Effect.catchTag('StepFailed', () => Effect.undefined)
+      )
+
+      if (read === undefined) return new PlanUnread({ runId })
+
+      const kept = Schema.decodeUnknownOption(Schema.toCodecJson(KeptPlan))(read.artifact?.data)
+
+      if (Option.isSome(kept)) return new PlanFound({ runId, kept: kept.value })
+
+      const input = yield* runResult('kept-plan-run', runId).pipe(
+        Effect.map(result => result.input),
+        Effect.catchTag('StepFailed', () => Effect.undefined)
+      )
+
+      return new NoPlanKept(Option.getOrElse(wentOnFrom(input), () => ({})))
+    })
+})
+
+/** The newest plan the Plan Run kept, or the Run it went on from, and so on back; none when none of them kept one. */
+export const newestKeptPlan = (fromPlanRunId: string) =>
+  Effect.gen(function* () {
+    let runId: string | undefined = fromPlanRunId
+
+    while (runId !== undefined) {
+      const read: PlanFound | PlanUnread | NoPlanKept = yield* keptPlanRead({ runId })
+
+      if (read._tag !== 'NoPlanKept') return read
+
+      runId = read.fromPlanRunId
+    }
+
+    return undefined
+  })
+
 export class ReviewRevised extends Schema.TaggedClass<ReviewRevised>()('ReviewRevised', {
   plan: FilePlan,
   concerns: Schema.Array(HeldConcern)
@@ -1574,23 +1659,33 @@ export const reviewRevised = step('reviewRevised', {
     plan: FilePlan,
     concerns: Schema.Array(HeldConcern),
     asked: Schema.String.annotate({ description: 'The settled goal and scope.' }),
-    round: Schema.Int
+    round: Schema.Int,
+    missionId: Schema.optional(Schema.String).annotate({
+      description: 'The Mission it plans; given it, the Step keeps the revision for a later Run to go on from.'
+    })
   },
   success: ReviewRevised,
   key: ({ round }) => String(round),
-  run: ({ plan, concerns, asked }) =>
-    Effect.map(
-      revisedOnce({
-        plan,
-        asked,
-        held: concerns,
-        text: planText,
-        revise: (name, prompt) =>
-          planner(name, { prompt: [prompt, planRules].join('\n\n'), output: Reworked }).pipe(
-            Effect.map(({ declined, ...revised }) => ({ plan: revised, declined }))
+  run: ({ plan, concerns, asked, missionId }) =>
+    revisedOnce({
+      plan,
+      asked,
+      held: concerns,
+      text: planText,
+      revise: (name, prompt) =>
+        planner(name, { prompt: [prompt, planRules].join('\n\n'), output: Reworked }).pipe(
+          Effect.map(({ declined, ...revised }) => ({ plan: revised, declined })),
+          Effect.tap(revised =>
+            missionId === undefined
+              ? Effect.void
+              : keepPlan('revised-plan', { missionId, asked, plan: revised.plan, concerns })
           )
-      }),
-      revised => new ReviewRevised(revised)
+        )
+    }).pipe(
+      Effect.tap(rechecked =>
+        missionId === undefined ? Effect.void : keepPlan('rechecked-plan', { missionId, asked, ...rechecked })
+      ),
+      Effect.map(revised => new ReviewRevised(revised))
     )
 })
 
@@ -1624,48 +1719,13 @@ const fileModeOf = ({ implement, missionId, goal, scope, teamId }: typeof Input.
       ? Effect.fail(new PlanInputRefused({ reason: 'mode file needs missionId, goal, scope and teamId' }))
       : Effect.succeed({ missionId, goal, scope, teamId })
 
-/** The last plan of a Run whose plan review did not converge, and the concerns the reviewer still held on it. */
-const UnsettledPlan = Schema.Struct({
-  missionId: Schema.String,
-  /** The goal and scope it planned. */
-  asked: Schema.String,
-  plan: FilePlan,
-  concerns: Schema.Array(HeldConcern).check(Schema.isMinLength(1))
-})
-
-type UnsettledPlan = typeof UnsettledPlan.Type
-
-const unsettledPlanKind = 'plan_unsettled'
-
-/** Keeps the plan for a later Run to go on from; without it that Run plans anew, so failing to keep it fails nothing. */
-const keepUnsettled = (unsettled: UnsettledPlan) =>
-  Schema.encodeEffect(Schema.toCodecJson(UnsettledPlan))(unsettled).pipe(
-    Effect.flatMap(Schema.decodeUnknownEffect(Schema.Json)),
-    Effect.flatMap(data =>
-      artifact('unsettled-plan', {
-        kind: unsettledPlanKind,
-        title: `Not settled: ${unsettled.plan.title}`,
-        text: documentText(unsettled.plan, unsettled.concerns),
-        data
-      })
-    ),
-    Effect.ignore
-  )
-
-/** What a Run kept with `keepUnsettled`; none when it kept none or this Run may not read it. */
-export const unsettledPlanOf = (step: string, runId: string) =>
-  runArtifact(step, { runId, kind: unsettledPlanKind }).pipe(
-    Effect.flatMap(({ artifact: kept }) => Schema.decodeUnknownEffect(Schema.toCodecJson(UnsettledPlan))(kept?.data)),
-    Effect.catchTags({ StepFailed: () => Effect.undefined, SchemaError: () => Effect.undefined })
-  )
-
 /** Fails a Step's refused Question as the NeedsDecision it is. */
 const asNeedsDecision = (failed: StepFailed) => Effect.fail(needsDecisionOf(failed) ?? failed)
 
 /**
  * Plans the goal and scope with nobody to ask: every Question is refused with NeedsDecision, plan review revises until
- * it has no concerns or stops converging, and the reviewed tickets are filed with the gate into the Mission. Given
- * `fromPlanRunId`, it starts by revising that Run's unsettled plan against its open concerns.
+ * it has no concerns or stops converging, and the reviewed tickets are filed with the gate into the Mission. It keeps the
+ * plan as it goes; given `fromPlanRunId`, it starts from the newest plan kept and the concerns still open on it.
  */
 const filedUnattended = (input: typeof Input.Type) =>
   Effect.gen(function* () {
@@ -1677,32 +1737,34 @@ const filedUnattended = (input: typeof Input.Type) =>
       ...scope.out.map(item => `Out of scope: ${item}`)
     ].join('\n\n')
 
-    const unsettled =
-      input.fromPlanRunId === undefined ? undefined : yield* unsettledPlanOf('unsettled-plan-of', input.fromPlanRunId)
+    const found = input.fromPlanRunId === undefined ? undefined : yield* newestKeptPlan(input.fromPlanRunId)
+    const kept = found?._tag === 'PlanFound' ? found.kept : undefined
 
-    if (unsettled !== undefined && (unsettled.missionId !== missionId || unsettled.asked !== asked))
+    if (kept !== undefined && (kept.missionId !== missionId || kept.asked !== asked))
       return yield* new PlanInputRefused({
-        reason: `Run ${input.fromPlanRunId} planned another Mission, goal or scope, so this Run cannot go on from it`
+        reason: `Run ${found?.runId} planned another Mission, goal or scope, so this Run cannot go on from it`
       })
 
     const revisions = input.reviewRevisions ?? 'auto'
 
     let reviewed =
-      unsettled?.plan ?? (yield* planner('plan', { prompt: fileModePrompt(goal, scope), output: FilePlan }))
+      kept?.plan ??
+      (yield* planner('plan', { prompt: fileModePrompt(goal, scope), output: FilePlan }).pipe(
+        Effect.tap(plan => keepPlan('drafted-plan', { missionId, asked, plan }))
+      ))
 
     let held: readonly HeldConcern[] =
-      unsettled?.concerns ?? (yield* firstConcerns('plan-review', { asked, text: planText(reviewed) }))
+      kept?.concerns ??
+      (yield* firstConcerns('plan-review', { asked, text: planText(reviewed) }).pipe(
+        Effect.tap(concerns => keepPlan('reviewed-plan', { missionId, asked, plan: reviewed, concerns }))
+      ))
 
     for (let round = 1; held.length > 0; round++) {
       const spent = revisionsSpent(revisions, round - 1, held)
 
-      if (spent !== undefined) {
-        yield* keepUnsettled({ missionId, asked, plan: reviewed, concerns: held })
+      if (spent !== undefined) return yield* spent
 
-        return yield* spent
-      }
-
-      const revised = yield* reviewRevised({ plan: reviewed, concerns: held, asked, round })
+      const revised = yield* reviewRevised({ plan: reviewed, concerns: held, asked, round, missionId })
 
       const stopped = notConverging(
         revisions,
@@ -1711,11 +1773,7 @@ const filedUnattended = (input: typeof Input.Type) =>
         { text: planText(revised.plan), tickets: revised.plan.tickets, concerns: revised.concerns }
       )
 
-      if (stopped !== undefined) {
-        yield* keepUnsettled({ missionId, asked, plan: revised.plan, concerns: revised.concerns })
-
-        return yield* stopped
-      }
+      if (stopped !== undefined) return yield* stopped
 
       reviewed = revised.plan
       held = revised.concerns
@@ -1754,12 +1812,12 @@ const filedUnattended = (input: typeof Input.Type) =>
  * the plan from the user's words, or finish (ADR-0051). Nobody answering the menu files it as Tasks; started with `implement`, nobody answering
  * approves each revision and implements it. Started with mode `file`, it asks nobody: it plans the given goal and scope,
  * revises against plan review until it has no concerns, fails with ReviewNotConverging once a revision stops
- * converging, keeping that plan and its open concerns for a Run given `fromPlanRunId`, and files the tickets with the
- * gate into the Mission.
+ * converging, and files the tickets with the gate into the Mission. It keeps each plan and its open concerns for a Run
+ * given `fromPlanRunId`, however it ends.
  */
 export default defineLoop({
   id: 'plan',
-  version: '5.9.0',
+  version: '5.10.0',
   intent: {
     goal: 'Plan the goal it was given into reviewed tickets, then build them, file them as Tasks or leave them, as the person chose.',
     doneWhen: [
