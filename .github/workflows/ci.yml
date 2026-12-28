@@ -82,13 +82,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-          filter: blob:none
           persist-credentials: false
       - uses: ./.github/actions/platform
         with:
           postgres: 'false'
-          save-cache: 'true'
+          herdr-core: 'false'
       - run: bun scripts/verify-container-closure.ts
       - run: bun run lint
 
@@ -100,12 +98,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-          filter: blob:none
           persist-credentials: false
       - uses: ./.github/actions/platform
         with:
           postgres: 'false'
+          herdr-core: 'false'
       - run: bun run typecheck
 
   web-build:
@@ -116,12 +113,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-          filter: blob:none
           persist-credentials: false
       - uses: ./.github/actions/platform
         with:
           postgres: 'false'
+          herdr-core: 'false'
       - run: bun --filter @kitman/web build
       - run: bun run check:web-bundle-size
 
@@ -133,12 +129,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-          filter: blob:none
           persist-credentials: false
       - uses: ./.github/actions/platform
         with:
           postgres: 'false'
+          herdr-core: 'false'
       - run: bun --filter @kitman/site build
 
   test-rest:
@@ -149,12 +144,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-          filter: blob:none
           persist-credentials: false
       - uses: ./.github/actions/platform
         with:
           postgres: 'true'
+          herdr-core: 'false'
       - run: bun run test:rest
       - run: bun scripts/code-mode-smoke.ts
 
@@ -166,7 +160,7 @@ jobs:
       # A failing shard leaves the others running, so one round shows every failing test.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     env: *platform-env
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -175,6 +169,8 @@ jobs:
           filter: blob:none
           persist-credentials: false
       - uses: ./.github/actions/platform
+        with:
+          save-cache: ${{ matrix.shard == 1 && 'true' || 'false' }}
       - run: bun run test:vitest --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
   # The one name the merge rules wait for. It always runs: a required check that is skipped counts as passed, and
