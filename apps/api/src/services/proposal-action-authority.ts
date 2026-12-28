@@ -1,5 +1,6 @@
 import type { Proposal } from '@kitman/core'
 import type { ActorContext } from '../auth/actor-context'
+import { isPersonsOwnAgent, personsWordsMissing } from '../auth/person-deciding'
 
 type ProposalActionAuthorityInput = {
   readonly actor: ActorContext
@@ -48,12 +49,20 @@ function soleStarterMayDecide(input: ProposalActionAuthorityInput, userId: strin
   )
 }
 
-/** Only a person decides a mission Proposal, whatever its approval policy: the Vision's owner or a Workspace admin. */
+export const missionDecidedByPerson = 'Only a person decides or applies a mission Proposal.'
+
+/**
+ * Only a person decides a mission Proposal, whatever its approval policy: the Vision's owner or a Workspace admin. For
+ * their own agent, pass that person as the actor.
+ */
 function missionAuthority(input: ProposalActionAuthorityInput): ProposalActionAuthority {
   if (input.action === 'revert') return { available: false, reason: 'An applied mission Proposal cannot be reverted.' }
 
   if (input.actor.actorType !== 'human')
-    return { available: false, reason: 'Only a person decides or applies a mission Proposal.' }
+    return {
+      available: false,
+      reason: isPersonsOwnAgent(input.actor) ? personsWordsMissing : missionDecidedByPerson
+    }
 
   if (input.workspaceRole === 'owner' || input.workspaceRole === 'admin')
     return { available: true, reason: 'A Workspace admin may decide a mission Proposal.' }

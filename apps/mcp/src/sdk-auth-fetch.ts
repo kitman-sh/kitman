@@ -1,4 +1,5 @@
 import type { KitmanFetch } from '@kitman-sh/sdk/effect'
+import { agentSessionHeader } from '@kitman/core/persons-decision'
 import * as Effect from 'effect/Effect'
 import { AgentAuthClientError, createAgentAuthBearerToken, type AgentAuthClientCredential } from './agent-auth-client'
 import { runMcpEffect } from './platform'
@@ -8,6 +9,8 @@ type CreateAgentAuthSignedFetchInput = {
   readonly credential: AgentAuthClientCredential
   readonly fetch?: KitmanFetch
   readonly capabilities?: readonly string[]
+  /** Names the agent's session on each request. */
+  readonly sessionId?: string
 }
 
 export function createAgentAuthSignedFetch(input: CreateAgentAuthSignedFetchInput): KitmanFetch {
@@ -34,6 +37,8 @@ export function createAgentAuthSignedFetch(input: CreateAgentAuthSignedFetchInpu
 
         const headers = new Headers(request.headers)
         headers.set('authorization', `Bearer ${token}`)
+
+        if (input.sessionId !== undefined) headers.set(agentSessionHeader, input.sessionId)
 
         return yield* Effect.promise(() => fetchImpl(new Request(request, { headers })))
       })
