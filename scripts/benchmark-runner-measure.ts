@@ -57,7 +57,7 @@ const defaultFlags: RunnerFlags = {
 const scriptName = /^[A-Za-z0-9][A-Za-z0-9:_.-]*$/
 
 /** Checked as text, since Number rounds a long fraction to a whole number. */
-const wholeNumber = (text: string) => (/^\d+$/u.test(text) ? Number(text) : Number.NaN)
+export const wholeNumber = (text: string) => (/^\d+$/u.test(text) ? Number(text) : Number.NaN)
 
 /** The next Work Unit a slot of `pool` may claim. */
 export const takeNext = <Unit extends { readonly kind: string; readonly resourceClass?: ResourceClass }>(

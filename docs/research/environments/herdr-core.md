@@ -91,7 +91,7 @@ Still to decide there:
 
 ## The repeatable test
 
-`bun run test:environments` has four cases in [`environments.test.ts`](../../../apps/cli/src/environments.test.ts), all in
+`bun run test:environments` has four cases in [`environments-engine.test.ts`](../../../apps/cli/src/environments-engine.test.ts), all in
 Alpine and over the CLI route. Each starts a full-screen program under a herdr-core in an Environment, attaches from a
 pseudo-terminal of the machine, types a line and reads the program's answer to it.
 

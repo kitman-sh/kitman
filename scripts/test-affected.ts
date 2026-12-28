@@ -72,11 +72,26 @@ export const suites: readonly Suite[] = [
     scriptTest: './scripts/platform-images.test.ts'
   },
   {
+    run: 'bun run test:images-workflow',
+    reads: [
+      '.github/**',
+      'apps/{api,worker,web,site}/Dockerfile',
+      'scripts/{affects-images,image-smoke}.sh',
+      'scripts/code-mode-smoke.ts'
+    ],
+    scriptTest: './scripts/images-workflow.test.ts'
+  },
+  {
     run: 'bun run test:repository-config-evaluator',
     reads: [],
     scriptTest: './scripts/repository-config-evaluator.test.ts'
   },
   { run: 'bun run test:benchmark-runner', reads: [], scriptTest: './scripts/benchmark-runner.test.ts' },
+  {
+    run: 'bun run test:benchmark-environments',
+    reads: ['docker/environment/kitman-checks.Dockerfile', 'apps/*/Dockerfile', '.github/actions/platform/action.yml'],
+    scriptTest: './scripts/benchmark-environments.test.ts'
+  },
   {
     run: 'bun run test:test-environments',
     reads: [
