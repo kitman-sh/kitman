@@ -298,7 +298,7 @@ const cloneLock = (directory: string) => directory.replace(/\/repos\/([^/]+)$/u,
  * One at a time in a clone: a replica runs several Steps, git cannot clone or fetch into one repository twice, and while
  * a Runner updates two of its processes use the clone.
  */
-const inClone =
+export const inClone =
   (directory: string) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>) => {
     const permit = clonePermits.get(directory) ?? Semaphore.makeUnsafe(1)

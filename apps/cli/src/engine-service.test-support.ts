@@ -44,6 +44,7 @@ export const engineService = Effect.fnUntraced(function* ({
 
   yield* installEngineVersion(files)
   yield* fs.makeDirectory(files.images)
+  yield* fs.makeDirectory(files.snapshots)
   yield* fs.makeDirectory(units, { recursive: true })
 
   const starter = startedBy === undefined ? [] : yield* startedBy(directory)

@@ -42,6 +42,7 @@ export const pausableEngine = (engine: EngineValue) => {
     engine: {
       ...engine,
       create: spec => launch(engine.create(spec)),
+      restore: (file, spec) => launch(engine.restore(file, spec)),
       start: environment => launch(engine.start(environment)),
       resume: environment => launch(engine.resume(environment))
     } satisfies EngineValue,

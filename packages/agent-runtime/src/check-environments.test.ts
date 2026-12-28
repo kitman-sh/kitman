@@ -6,7 +6,7 @@ import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as TestClock from 'effect/testing/TestClock'
 import { makeCheckEnvironments } from './check-environments'
-import { Engine, EnvironmentImage, GiB } from './environment/engine'
+import { Engine, EnvironmentImage, type EnvironmentWork, GiB } from './environment/engine'
 import { makeInMemoryEngine } from './environment/in-memory-engine.test-support'
 
 const minutes = (count: number) => count * 60_000
@@ -15,11 +15,11 @@ const left = Effect.gen(function* () {
   const memory = makeInMemoryEngine()
   const engine = Context.get(yield* Layer.build(memory.layer), Engine)
 
-  const make = (workUnitId: string, runnerId = 'runner-1', kind: 'check' | 'command' | 'agent' = 'check') =>
+  const create = (work: EnvironmentWork, runnerId = 'runner-1') =>
     Effect.map(
       engine.create({
         runnerId,
-        work: { kind, runId: 'run-1', workUnitId, repoBindingId: 'repo-1' },
+        work,
         image: EnvironmentImage.make(`registry.test/environment@sha256:${'0'.repeat(64)}`),
         cpus: 1,
         memory: GiB.make(2)
@@ -27,7 +27,11 @@ const left = Effect.gen(function* () {
       ({ id }) => id
     )
 
+  const make = (workUnitId: string, runnerId?: string, kind: 'check' | 'command' | 'agent' = 'check') =>
+    create({ kind, runId: 'run-1', workUnitId, repoBindingId: 'repo-1' }, runnerId)
+
   return {
+    create,
     engine,
     make,
     kill: memory.kill,
@@ -71,6 +75,36 @@ describe("a Runner's check Environments", () => {
       )
 
       expect(yield* units).toEqual(['used', 'taken-up'])
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect('are kept while they are made for no Work Unit, and end without a report', () =>
+    Effect.gen(function* () {
+      const { create, environments, units } = yield* left
+      const forSnapshots = { workUnitId: undefined, kind: 'preparation' } as const
+
+      yield* environments
+        .using(
+          forSnapshots,
+          Effect.gen(function* () {
+            yield* Effect.scoped(environments.using(forSnapshots, create({ kind: 'preparation' })))
+            const id = yield* create({ kind: 'preparation' })
+            yield* environments.sweep(() => Effect.succeed([]))
+
+            return id
+          })
+        )
+        .pipe(
+          Effect.andThen(environments.sweep(() => Effect.succeed([]))),
+          Effect.andThen(Effect.map(units, found => expect(found).toHaveLength(1))),
+          Effect.scoped
+        )
+
+      expect(yield* units).toEqual([])
+      yield* environments.report(ends => Effect.sync(() => expect(ends).toEqual([])))
+      yield* create({ kind: 'preparation' })
+      yield* environments.sweep(() => Effect.succeed([]))
+      expect(yield* units).toEqual([])
     }).pipe(Effect.scoped)
   )
 
