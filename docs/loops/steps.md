@@ -1066,6 +1066,24 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | `NeedsYou` | result | `at`, `reason`, `conflicts?` |
 | `Ready` | result | `at`, `reason` |
 
+### `conflictLooked`
+
+`steps.conflictLooked` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/conductor.ts`](../../kits/software-engineering/src/conductor.ts). Called by Conductor.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, queueConflicts?, queueRefused?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
+| `head` | `string` | yes |  |
+| `waiting` | `StillAhead` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `StillAhead` | result | `moved`, `decided`, `since?` |
+| `Again` | result | `at`, `read?` |
+| `NeedsYou` | result | `at`, `reason`, `conflicts?` |
+| `MergedElsewhere` | result | `at`, `reason` |
+
 ### `queueLooked`
 
 `steps.queueLooked` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/conductor.ts`](../../kits/software-engineering/src/conductor.ts). Called by Conductor.

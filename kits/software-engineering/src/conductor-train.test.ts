@@ -682,6 +682,8 @@ describe("Conductor where the target lands through the forge's merge queue", () 
     payload: { changeRequestId: 'cr-1', merged: true, revision: sha('9') }
   }
 
+  const closedUnmerged = { type: 'change_request.closed', payload: { changeRequestId: 'cr-1', merged: false } }
+
   const dequeued = (reason: string) => ({
     type: 'change_request.dequeued',
     payload: { changeRequestId: 'cr-1', reason }
@@ -733,52 +735,157 @@ describe("Conductor where the target lands through the forge's merge queue", () 
     expect(run.merges).toEqual([])
   })
 
-  it.each(['MERGE_CONFLICT', 'merge_conflict'])(
-    'catches up without counting an eviction when the queue takes it out for %s, once what it conflicts with merged',
-    async reason => {
-      const again = 'looked#3/mergedOnTurn'
-      const level = { status: 'up_to_date', settled: [] }
-
-      const run = await conducting(own, {
-        hostSteps: {
-          [queue]: available,
-          [`${again}/queue`]: available,
-          'looked#5/mergedOnTurn/queue': available
-        },
-        events: {
-          [`${landing}/queueLooked/moved`]: dequeued(reason),
-          [`${landing}/target-moved`]: {
-            type: 'change_request.closed',
-            payload: { changeRequestId: 'cr-2', merged: true }
-          },
-          [`${again}/queueLanded/queueLooked/moved`]: dequeued('CI_FAILURE'),
-          'looked#5/mergedOnTurn/queueLanded/queueLooked/moved': closed
-        },
-        outputs: { 'looked#2/caughtUp/level/sync': level, 'looked#4/caughtUp/level/sync': level }
-      })
-
-      const order = names(run)
-
-      expect(run.output).toMatchObject({ status: 'merged', revision: sha('9') })
-      expect(order.indexOf(`${landing}/target-moved`)).toBeLessThan(order.indexOf('looked#2/caughtUp/level/sync'))
-    }
-  )
-
   /** Scripts `answer` at `step` of each of these looks' merges. */
   const inLooks = <Answer>(looks: readonly number[], step: string, answer: Answer) =>
     Object.fromEntries(looks.map(look => [`looked${look === 1 ? '' : `#${look}`}/mergedOnTurn/${step}`, answer]))
 
-  it('stops for a person when the queue keeps finding a conflict that merging the target in does not', async () => {
-    const run = await conducting(own, {
-      hostSteps: inLooks([1, 3, 5], 'queue', available),
-      events: inLooks([1, 3, 5], 'queueLanded/queueLooked/moved', dequeued('MERGE_CONFLICT')),
-      outputs: scriptedBy(step => (step.endsWith('/sync') ? { status: 'up_to_date', settled: [] } : undefined))
-    })
+  const level = sha('b')
 
+  const caughtUpFrom = (from: string) => ({
+    status: 'merged',
+    settled: [],
+    catchUp: { from, head: level, conflicted: [], rewritten: [], changed: [], truncated: false }
+  })
+
+  const queuedAt = (head: string) => ({ changeRequestId: own.changeRequestId, head })
+
+  const mergedAnother = { type: 'change_request.closed', payload: { changeRequestId: 'cr-2', merged: true } }
+
+  type Forge = { head: string; conflicts: boolean | undefined; queued: boolean }
+
+  /** Runs Conductor on `own` against a forge whose state its Steps change. */
+  const landingOn = async (
+    forge: Forge,
+    {
+      enqueued,
+      synced,
+      woken
+    }: {
+      readonly enqueued: () => NonNullable<Script['hostSteps']>[string]
+      readonly synced: () => NonNullable<Script['outputs']>[string]
+      readonly woken: (step: string) => typeof mergedAnother | ReturnType<typeof dequeued> | undefined
+    }
+  ) => {
+    const run = await Effect.runPromise(
+      testLoop(conductor, {
+        input: { changeRequestId: own.changeRequestId, branch: 'main', merge: true, offersBackports: false },
+        context: { continuing: undefined, team: undefined, releaseTrigger: { trigger: 'manual', layer: 'workspace' } },
+        hostSteps: scriptedBy(step => {
+          if (/\/enqueue[^/]*$/.test(step)) return enqueued()
+
+          return /\/queue[^/]*$/.test(step) ? { ...available, queued: forge.queued } : undefined
+        }),
+        outputs: scriptedBy(step => (step.endsWith('/sync') ? synced() : undefined)),
+        events: scriptedBy(woken),
+        activities: {
+          changeRequestRead: {
+            pipeline: () =>
+              Effect.sync(() => {
+                const { conflicts: _, ...ready } = readyAt(forge.head)
+
+                return forge.conflicts === undefined ? ready : { ...ready, conflicts: forge.conflicts }
+              }),
+            reviewThreads: () => Effect.succeed({ threads: [] })
+          }
+        }
+      })
+    )
+
+    if (!Exit.isSuccess(run.result)) throw new Error(String(run.result.cause))
+
+    return {
+      ...run,
+      output: run.result.value,
+      enqueued: run.hostRequests.flatMap(({ kind, request }) => (kind === 'enqueue_change_request' ? [request] : []))
+    }
+  }
+
+  /** The queue takes `own` out for a conflict with an entry ahead, until that entry merges; `wakes` says what merged at each wait. */
+  const behindAnEntry = (reason: string, wakes: (wait: number) => 'ahead' | 'another' | 'undecided' | undefined) => {
+    const forge: Forge = { head: own.head, conflicts: false, queued: false }
+    let waits = 0
+
+    return landingOn(forge, {
+      enqueued: () => {
+        forge.queued = forge.head === level
+
+        return { status: 'queued' }
+      },
+      synced: () => {
+        if (!forge.conflicts) return { status: 'up_to_date', settled: [] }
+
+        Object.assign(forge, { head: level, conflicts: false })
+
+        return caughtUpFrom(own.head)
+      },
+      woken: step => {
+        if (step.includes('/queueLooked')) return forge.queued ? closed : dequeued(reason)
+
+        if (!step.endsWith('/target-moved')) return undefined
+        const merged = wakes(++waits)
+
+        if (merged === 'ahead') forge.conflicts = true
+        else if (merged === 'undecided') forge.conflicts = undefined
+
+        return merged === undefined ? undefined : mergedAnother
+      }
+    })
+  }
+
+  it.each(['MERGE_CONFLICT', 'merge_conflict'])(
+    'catches up and queues again once the entry ahead it was taken out for (%s) merged',
+    async reason => {
+      const run = await behindAnEntry(reason, () => 'ahead')
+
+      expect(run.output).toMatchObject({ status: 'merged', revision: sha('9') })
+      expect(run.enqueued).toEqual([queuedAt(own.head), queuedAt(level)])
+      expect(run.questions).toEqual([])
+    }
+  )
+
+  it('keeps waiting for the entry ahead through quiet looks and other merges, trying the queue again only between', async () => {
+    const run = await behindAnEntry('MERGE_CONFLICT', wait =>
+      wait === 40 ? 'ahead' : wait % 3 === 0 ? 'another' : undefined
+    )
+
+    expect(run.output).toMatchObject({ status: 'merged', revision: sha('9') })
+    expect(run.enqueued.at(-1)).toEqual(queuedAt(level))
+    expect(run.enqueued.length).toBeLessThanOrEqual(4)
+    expect(run.questions).toEqual([])
+  })
+
+  it('stops for a person when the queue keeps finding a conflict the target never shows', async () => {
+    const run = await behindAnEntry('MERGE_CONFLICT', () => undefined)
+
+    const waited = run.waits.filter(({ step }) => step.endsWith('/target-moved'))
+    const days = waited.reduce((total, { timeoutMillis }) => total + timeoutMillis, 0) / 86_400_000
+
+    expect(run.enqueued).toHaveLength(5)
+    expect(days).toBeGreaterThan(4)
     expect(run.output).toMatchObject({
       status: 'needs_you',
-      reason: `The merge queue of main took ${own.head} out for a conflict 3 times, though merging main in shows none`
+      reason: `The merge queue of main took ${own.head} out for a conflict 5 times, though it shows none with main`
     })
+  })
+
+  it('reads again soon while the forge works out whether it conflicts with the target that moved', async () => {
+    const run = await behindAnEntry('MERGE_CONFLICT', wait => (wait === 1 ? 'undecided' : 'ahead'))
+    const waited = run.waits.filter(({ step }) => step.endsWith('/target-moved'))
+
+    expect(waited.map(({ timeoutMillis }) => timeoutMillis)).toEqual([1_800_000, 60_000])
+    expect(run.output).toMatchObject({ status: 'merged' })
+  })
+
+  it('ends when someone closes the ChangeRequest while it waits for the entry ahead', async () => {
+    const run = await conducting(own, {
+      hostSteps: { [queue]: available },
+      events: {
+        [`${landing}/queueLooked/moved`]: dequeued('MERGE_CONFLICT'),
+        [`${landing}/conflictLooked/target-moved`]: closedUnmerged
+      }
+    })
+
+    expect(run.output).toMatchObject({ status: 'needs_you', reason: 'The ChangeRequest was closed' })
   })
 
   it('stops with the reason of the forge when it keeps refusing to queue a head, merging nothing in', async () => {
@@ -797,6 +904,33 @@ describe("Conductor where the target lands through the forge's merge queue", () 
       status: 'needs_you',
       reason: `The forge would not put ${own.head} in the merge queue of main, asked 5 times: A required check is expected`
     })
+  })
+
+  it('ends at once when the forge refuses to queue a ChangeRequest someone closed', async () => {
+    const run = await conducting(own, {
+      hostSteps: { [queue]: available, [`${landing}/enqueue`]: { status: 'refused', reason: 'It is closed' } },
+      events: { [`${landing}/refused`]: closedUnmerged }
+    })
+
+    expect(run.output).toMatchObject({ status: 'needs_you', reason: 'The ChangeRequest was closed' })
+  })
+
+  it('counts refusals afresh once the forge queued the head', async () => {
+    const refused = { status: 'refused', reason: 'A required check is expected' }
+    const looks = [1, 2, 3, 4, 5, 6, 7]
+
+    const run = await conducting(own, {
+      hostSteps: {
+        ...inLooks(looks, 'queue', available),
+        ...inLooks([1, 2, 3, 4, 6], 'queueLanded/enqueue', refused)
+      },
+      events: {
+        ...inLooks([5], 'queueLanded/queueLooked/moved', dequeued('MERGE_CONFLICT')),
+        ...inLooks([7], 'queueLanded/queueLooked/moved', closed)
+      }
+    })
+
+    expect(run.output).toMatchObject({ status: 'merged' })
   })
 
   it('merges the target in when the forge refuses to queue a head that needs it', async () => {
@@ -829,63 +963,37 @@ describe("Conductor where the target lands through the forge's merge queue", () 
   })
 
   it('lands a head the queue refused once and then took out for a conflict, asking nobody', async () => {
-    const level = sha('b')
-    const forge = { head: own.head, conflicts: false, queued: false, refusals: 0 }
+    const forge: Forge = { head: own.head, conflicts: false, queued: false }
+    let refusals = 0
 
-    const enqueued = () => {
-      if (forge.conflicts) return { status: 'refused', reason: 'The pull request has conflicts' }
+    const run = await landingOn(forge, {
+      enqueued: () => {
+        if (forge.conflicts) return { status: 'refused', reason: 'The pull request has conflicts' }
 
-      if (forge.refusals === 0) {
-        forge.refusals++
+        if (refusals === 0) {
+          refusals++
 
-        return { status: 'refused', reason: 'GitHub rejected the delivery operation (200)' }
-      }
-
-      // Another ChangeRequest merges first, and the queue takes this head out at once without saying why.
-      if (forge.head === own.head) forge.conflicts = true
-      else forge.queued = true
-
-      return { status: 'queued' }
-    }
-
-    const synced = () => {
-      if (forge.head === own.head && !forge.conflicts) return { status: 'up_to_date', settled: [] }
-
-      Object.assign(forge, { head: level, conflicts: false })
-
-      return {
-        status: 'merged',
-        settled: [],
-        catchUp: { from: own.head, head: level, conflicted: [], rewritten: [], changed: [], truncated: false }
-      }
-    }
-
-    const run = await Effect.runPromise(
-      testLoop(conductor, {
-        input: { changeRequestId: own.changeRequestId, branch: 'main', merge: true, offersBackports: false },
-        context: { continuing: undefined, team: undefined, releaseTrigger: { trigger: 'manual', layer: 'workspace' } },
-        hostSteps: scriptedBy(step => {
-          if (/\/enqueue[^/]*$/.test(step)) return enqueued()
-
-          return /\/queue[^/]*$/.test(step) ? { ...available, queued: forge.queued } : undefined
-        }),
-        outputs: scriptedBy(step => (step.endsWith('/sync') ? synced() : undefined)),
-        events: scriptedBy(step => (forge.queued && step.includes('/queueLooked') ? closed : undefined)),
-        activities: {
-          changeRequestRead: {
-            pipeline: () => Effect.sync(() => ({ ...readyAt(forge.head), conflicts: forge.conflicts })),
-            reviewThreads: () => Effect.succeed({ threads: [] })
-          }
+          return { status: 'refused', reason: 'GitHub rejected the delivery operation (200)' }
         }
-      })
-    )
 
-    if (!Exit.isSuccess(run.result)) throw new Error(String(run.result.cause))
+        // Another ChangeRequest merges first, and the queue takes this head out at once without saying why.
+        if (forge.head === own.head) forge.conflicts = true
+        else forge.queued = true
 
-    const heads = run.hostRequests.flatMap(({ kind, request }) => (kind === 'enqueue_change_request' ? [request] : []))
+        return { status: 'queued' }
+      },
+      synced: () => {
+        if (forge.head === own.head && !forge.conflicts) return { status: 'up_to_date', settled: [] }
 
-    expect(run.result.value).toMatchObject({ status: 'merged', revision: sha('9') })
-    expect(heads).toEqual([own.head, own.head, level].map(head => ({ changeRequestId: 'cr-1', head })))
+        Object.assign(forge, { head: level, conflicts: false })
+
+        return caughtUpFrom(own.head)
+      },
+      woken: step => (forge.queued && step.includes('/queueLooked') ? closed : undefined)
+    })
+
+    expect(run.output).toMatchObject({ status: 'merged', revision: sha('9') })
+    expect(run.enqueued).toEqual([own.head, own.head, level].map(queuedAt))
     expect(run.questions).toEqual([])
   })
 })
