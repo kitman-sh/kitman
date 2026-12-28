@@ -1,6 +1,7 @@
 import { describe, expect, it } from '@effect/vitest'
 import { unixSocketsAllowed } from '@kitman/agent-runtime/unix-sockets.test-support'
 import * as Effect from 'effect/Effect'
+import { EngineListTimeout } from './runner-engine'
 import { engineUnitOf, makeRunnerId, neverAnswers, setup } from './services-update.test-support'
 import { cliTest } from './test-support'
 
@@ -26,7 +27,7 @@ describe.skipIf(!unixSocketsAllowed)('the services beside a Runner that updated 
           yield* setProcesses('supervisor')
           yield* install
           expect(yield* engineVersion).toBe('2.0.0')
-        })
+        }).pipe(Effect.provideService(EngineListTimeout, '500 millis'))
       ),
     60_000
   )
