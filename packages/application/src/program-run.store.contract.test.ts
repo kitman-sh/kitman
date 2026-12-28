@@ -168,7 +168,7 @@ import { offerResume } from './program-journal'
 import { pauseIn } from './run-pause'
 import { failedRunner, lossesLimit, recordLoss } from './program-run/lost-runners'
 import { pmTurnLimitMillis } from './program-run/pm-turn'
-import { RunService, RunServiceLive } from './run.service'
+import { RunService, RunServiceLive, type StepQuestion } from './run.service'
 import { proposalPrompt } from '../../../kits/software-engineering/src/pm-proposals'
 import { makeLocalObjectStorage, ObjectStorage } from './object-storage'
 import { RunFileStore, runFileStoreLayer } from './run-file.store'
@@ -23458,6 +23458,260 @@ contract('ProgramRunStore journal against Postgres', () => {
 
                 expect(humanOnly.pmTurn).toBeUndefined()
                 expect(yield* waiting(work.id)).toEqual([['user-1', 'question_waiting', false]])
+              })
+          )
+
+          /** Has the Run's agent running a Step, from which it asks Questions and submits its Output. */
+          const askingStep = (runId: string, lease: ProgramLease) =>
+            Effect.gen(function* () {
+              const secret = `${id}-pm-own-step-secret`
+
+              yield* run(launchStep(lease, 'shape'))
+              yield* run(withStore(store => store.suspend(lease)))
+              const claimed = yield* run(claimStepOf(runId))
+
+              const step = {
+                attemptId: claimed.attempt.id,
+                credential: mintStepCredential(secret, {
+                  stepAttemptId: claimed.attempt.id,
+                  leaseId: claimed.unit.leaseId ?? '',
+                  fencingToken: claimed.unit.fencingToken ?? ''
+                }),
+                secret
+              }
+
+              const ask = (question: StepQuestion) =>
+                run(
+                  RunService.use(
+                    service =>
+                      service.askFromStep?.({ ...step, ...question }) ?? Effect.die('askFromStep is not available')
+                  )
+                )
+
+              const submitInvalid = run(
+                RunService.use(
+                  service =>
+                    service.submitStepOutput?.({ ...step, output: {} }) ??
+                    Effect.die('submitStepOutput is not available')
+                )
+              )
+
+              return {
+                ask: ask({
+                  prompt: 'Which failures matter most?',
+                  options: ['The failing deploys', 'The flaky checks'],
+                  freeText: true,
+                  recommended: 'The failing deploys',
+                  recommendationReason: 'They hold back every release.'
+                }),
+                askForInformation: ask({
+                  prompt: 'What is the deploy secret called?',
+                  informationOnly: true,
+                  recommendationReason: 'Only a person knows its name.'
+                }),
+                /** Submits invalid Outputs until Kitman puts its own Question about them. */
+                refuseOutputs: Effect.gen(function* () {
+                  yield* run(
+                    RunService.use(
+                      service =>
+                        service.recordStepBrief?.({
+                          attemptId: step.attemptId,
+                          brief: {
+                            stepAttemptId: step.attemptId,
+                            harness: 'pi',
+                            prompt: 'Shape',
+                            outputSchema: {
+                              type: 'object',
+                              required: ['summary'],
+                              properties: { summary: { type: 'string' } }
+                            }
+                          }
+                        }) ?? Effect.die('recordStepBrief is not available')
+                    )
+                  )
+                  expect(yield* submitInvalid).toMatchObject({ status: 'rejected' })
+                  expect(yield* submitInvalid).toMatchObject({ status: 'parked' })
+                }),
+                read: (questionId: string) =>
+                  run(
+                    RunService.use(
+                      service =>
+                        service.stepQuestion?.({ ...step, questionId }) ?? Effect.die('stepQuestion is not available')
+                    )
+                  )
+              }
+            })
+
+          /** Has a Schedule, not a person, start the Run. */
+          const unattend = (runId: string) =>
+            withDb(db =>
+              db
+                .update(runs)
+                .set({ triggerJson: sql`jsonb_set(${runs.triggerJson}, '{event}', '"schedule.due"')` })
+                .where(eq(runs.id, runId))
+            )
+
+          const interruptionsOf = (visionId: string) =>
+            run(
+              withStore(store => store.showPm({ workspaceId, subject: { kind: 'vision', id: visionId } })).pipe(
+                Effect.map(shown => shown.interruptions)
+              )
+            )
+
+          it.live(
+            'counts a Question a PM Run or its Child Run asks from its own Step as a PM interruption the person who answered it rates, but not one the PM answered for a work Run',
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission(undefined, { leasePm: true }))
+                const pmRunLease = driven.pmRunLease
+
+                if (pmRunLease === undefined) return yield* Effect.die('the PM Run was not leased')
+
+                const words = 'Fix the failing deploys first, then the flaky checks.'
+                const interruptions = interruptionsOf(driven.visionId)
+
+                const answeredFromStep = (runId: string, lease: ProgramLease) =>
+                  Effect.gen(function* () {
+                    const step = yield* askingStep(runId, lease)
+                    const asked = yield* step.ask
+
+                    yield* run(
+                      withStore(store =>
+                        store.answerQuestion({
+                          questionId: asked.id,
+                          value: words,
+                          answeredByUserId: lead,
+                          idempotencyKey: createId()
+                        })
+                      )
+                    )
+
+                    expect((yield* step.read(asked.id)).answer).toMatchObject({ value: words, answeredByUserId: lead })
+                    expect((yield* noticesOf(runId)).filter(([, kind]) => kind === 'question_rating')).toEqual([
+                      [lead, 'question_rating', false]
+                    ])
+
+                    return asked.id
+                  })
+
+                const work = yield* run(workQuestion(driven.missionId))
+
+                yield* run(
+                  withStore(store =>
+                    store.pmAnswer(driven.childLease, {
+                      questionId: work.question.id,
+                      value: 'Narrow',
+                      reason: 'Saved carts can wait.'
+                    })
+                  )
+                )
+                expect(yield* interruptions).toEqual({ asked: 0, rated: 0, mine: 0 })
+
+                const fromPmRun = yield* answeredFromStep(driven.pm.id, pmRunLease)
+                const fromChildRun = yield* answeredFromStep(driven.child.id, driven.childLease)
+
+                expect(yield* interruptions).toEqual({ asked: 2, rated: 0, mine: 0 })
+
+                expect(
+                  yield* failure(
+                    withStore(store => store.rateQuestion({ questionId: fromPmRun, userId: 'user-1', mine: true }))
+                  )
+                ).toBe('question_rating_not_addressee')
+
+                yield* run(withStore(store => store.rateQuestion({ questionId: fromPmRun, userId: lead, mine: true })))
+                yield* run(
+                  withStore(store => store.rateQuestion({ questionId: fromChildRun, userId: lead, mine: false }))
+                )
+                expect(yield* interruptions).toEqual({ asked: 2, rated: 2, mine: 1 })
+              })
+          )
+
+          it.live(
+            'counts a Question a PM asks again from its Step once, and none whose default is taken with nobody asked',
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission(undefined, { leasePm: true }))
+                const pmRunLease = driven.pmRunLease
+
+                if (pmRunLease === undefined) return yield* Effect.die('the PM Run was not leased')
+
+                const attended = yield* askingStep(driven.child.id, driven.childLease)
+                const replaced = yield* attended.ask
+
+                yield* attended.ask
+                expect((yield* attended.read(replaced.id)).status).toBe('cancelled')
+                expect(yield* interruptionsOf(driven.visionId)).toEqual({ asked: 1, rated: 0, mine: 0 })
+
+                yield* run(unattend(driven.pm.id))
+                const unattended = yield* askingStep(driven.pm.id, pmRunLease)
+
+                expect((yield* unattended.ask).answer).toMatchObject({ value: 'The failing deploys', byDefault: true })
+                expect(yield* interruptionsOf(driven.visionId)).toEqual({ asked: 1, rated: 0, mine: 0 })
+              })
+          )
+
+          it.live('keeps a Question that reached a person counted when one that counts for nothing replaces it', () =>
+            Effect.gen(function* () {
+              yield* run(seedSubjects)
+              yield* run(seedPeople)
+              const driven = yield* run(drivenMission(undefined, { leasePm: true }))
+              const pmRunLease = driven.pmRunLease
+
+              if (pmRunLease === undefined) return yield* Effect.die('the PM Run was not leased')
+
+              const refused = yield* askingStep(driven.child.id, driven.childLease)
+              const askedBeforeRefusal = yield* refused.ask
+
+              yield* refused.refuseOutputs
+              expect((yield* refused.read(askedBeforeRefusal.id)).status).toBe('cancelled')
+              expect(yield* interruptionsOf(driven.visionId)).toEqual({ asked: 1, rated: 0, mine: 0 })
+
+              yield* run(unattend(driven.pm.id))
+              const unattended = yield* askingStep(driven.pm.id, pmRunLease)
+              const waited = yield* unattended.askForInformation
+
+              expect(waited.status).toBe('open')
+              expect((yield* unattended.ask).answer).toMatchObject({ byDefault: true })
+              expect((yield* unattended.read(waited.id)).status).toBe('cancelled')
+              expect(yield* interruptionsOf(driven.visionId)).toEqual({ asked: 2, rated: 0, mine: 0 })
+            })
+          )
+
+          it.live(
+            "counts neither Kitman's own Question about a PM Step's refused Outputs nor a work Run's agent's",
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+
+                yield* (yield* askingStep(driven.child.id, driven.childLease)).refuseOutputs
+                expect(yield* interruptionsOf(driven.visionId)).toEqual({ asked: 0, rated: 0, mine: 0 })
+
+                const work = yield* run(admitWith({ missionId: driven.missionId }))
+                const asked = yield* (yield* askingStep(work.id, leaseOf(yield* run(claimRun(work.id))))).ask
+
+                yield* run(
+                  withStore(store =>
+                    store.answerQuestion({
+                      questionId: asked.id,
+                      value: 'The flaky checks',
+                      answeredByUserId: lead,
+                      idempotencyKey: createId()
+                    })
+                  )
+                )
+                expect(asked.askedByPm).toBeUndefined()
+                expect(
+                  yield* failure(
+                    withStore(store => store.rateQuestion({ questionId: asked.id, userId: lead, mine: true }))
+                  )
+                ).toBe('question_not_pm_interruption')
+                expect(yield* interruptionsOf(driven.visionId)).toEqual({ asked: 0, rated: 0, mine: 0 })
               })
           )
 

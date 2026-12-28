@@ -69,6 +69,7 @@ import type { RunFileScope } from './run-file.store'
 import { settleAgentStep, type Transaction } from './program-journal'
 import { humanOnlyClass } from './program-run/human-only'
 import { pmTurnLapseReason } from './program-run/pm-turn'
+import { isPmRunIn } from './pm-questions'
 import { announceQuestionWithPmTurnIn, attended, defaultDueAt, fullAuto, takeDueDefault } from './program-run/questions'
 import { uncheckedFailureSummary } from './program-run/shared'
 import { leaseHolderServes } from './runner-eligibility'
@@ -81,6 +82,8 @@ import { withoutStrayDoneWhen } from '@kitman/oversight'
 
 export type StepQuestion = QuestionRecommendation & {
   readonly prompt: string
+  /** The person may answer in words beside the options. */
+  readonly freeText?: boolean
   readonly split?: readonly SplitEntry[]
   /** Only a person may answer it; Kitman also holds a split, or an ask after a refusal, to a person. */
   readonly humanOnly?: boolean
@@ -346,6 +349,14 @@ export function questionFromRow(row: typeof questions.$inferSelect): Question {
             ...(row.pmRatedMine === null ? undefined : { mine: row.pmRatedMine })
           }
         }),
+    ...(row.stepAttemptId === null || row.askedByRunId === null
+      ? undefined
+      : {
+          askedByPm: {
+            runId: row.askedByRunId,
+            ...(row.pmRatedMine === null ? undefined : { mine: row.pmRatedMine })
+          }
+        }),
     ...(row.pmTurn === null ? undefined : { pmTurn: row.pmTurn }),
     ...(row.answeredByRunId === null || row.pmReason === null
       ? undefined
@@ -563,21 +574,28 @@ export const RunServiceLive = Layer.effect(
         } else {
           // Lock the asking Run before its Questions and any PM Runs, in Row lock order.
           yield* tx.select({ id: runs.id }).from(runs).where(eq(runs.id, run.id)).for('no key update').limit(1)
+        }
 
-          // An attempt waits on one Question: asking again, as after a lost reply, replaces the one still open.
+        const defaultAt = defaultValue === undefined ? undefined : yield* defaultDueAt(tx, run, now, undefined)
+        const split = input.split === undefined ? undefined : yield* proposedSplit(tx, run, input.split)
+
+        const reachesPerson = !endsStep && (defaultAt === undefined || defaultAt > now)
+        // One that `waitsForPerson` is Kitman's own, not the PM's.
+        const interruptsForPm = reachesPerson && !waitsForPerson && (yield* isPmRunIn(tx, run))
+
+        // An attempt waits on one Question: asking again, as after a lost reply, replaces the one still open.
+        if (!endsStep)
           yield* tx
             .update(questions)
             .set({
               status: 'cancelled',
+              // A replacement that counts is the one interruption; otherwise the person asked stays counted.
+              ...(interruptsForPm ? { askedByRunId: null } : undefined),
               pmTurn: sql`case when ${questions.pmTurn} = 'open' then 'ended' else ${questions.pmTurn} end`,
               resolvedAt: now,
               updatedAt: now
             })
             .where(and(eq(questions.stepAttemptId, row.id), eq(questions.status, 'open')))
-        }
-
-        const defaultAt = defaultValue === undefined ? undefined : yield* defaultDueAt(tx, run, now, undefined)
-        const split = input.split === undefined ? undefined : yield* proposedSplit(tx, run, input.split)
 
         const [stored] = yield* tx
           .insert(questions)
@@ -590,7 +608,7 @@ export const RunServiceLive = Layer.effect(
             prompt: input.prompt,
             stepAttemptId: row.id,
             options: offered === undefined ? null : offered.options,
-            freeText: offered === undefined,
+            freeText: offered === undefined || input.freeText === true,
             ...questionRow({ ...input, ...offered }),
             humanOnly: classed.humanOnly,
             ...(classed.refusedOperation === undefined ? undefined : { refusedOperation: classed.refusedOperation }),
@@ -598,6 +616,7 @@ export const RunServiceLive = Layer.effect(
             ...(defaultValue === undefined ? undefined : { defaultValue }),
             ...(defaultAt === undefined ? undefined : { defaultAt }),
             ...(endsStep ? { status: 'cancelled' as const, resolvedAt: now } : undefined),
+            ...(interruptsForPm ? { askedByRunId: run.id } : undefined),
             responderPolicyJson: {
               eligibleMemberIds: RuntimeType.isString(requestedBy) ? [requestedBy] : [],
               allowWorkspaceAdmins: true
@@ -948,7 +967,8 @@ export const RunServiceLive = Layer.effect(
           if (refused !== undefined)
             return yield* new ApplicationError('question_needs_recommendation', `Question not asked. ${refused}`)
 
-          const splitRefusal = input.split === undefined ? undefined : splitEntriesProblem(input.split, input.options)
+          const splitRefusal =
+            input.split === undefined ? undefined : splitEntriesProblem(input.split, input.options, input.freeText)
 
           if (splitRefusal !== undefined)
             return yield* new ApplicationError('question_split_invalid', `Question not asked. ${splitRefusal}`)

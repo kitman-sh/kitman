@@ -112,6 +112,21 @@ describe('StepAttempt questions route', () => {
     })
   )
 
+  it.effect('passes freeText beside options to the service as the agent gave it', () =>
+    Effect.gen(function* () {
+      const { status, received } = yield* ask({
+        prompt: 'Which first?',
+        options: ['Deploys', 'Checks'],
+        freeText: true,
+        recommended: 'Deploys',
+        recommendationReason: 'They hold back releases.'
+      })
+
+      expect(status).toBe(200)
+      expect(received[0]).toMatchObject({ options: ['Deploys', 'Checks'], freeText: true })
+    })
+  )
+
   it.effect('passes a split to the service as the agent gave it', () =>
     Effect.gen(function* () {
       const { status, received } = yield* ask({

@@ -52,11 +52,11 @@ export type PmSpend = {
   readonly perTask: (TokenTotal & { readonly incomplete: boolean }) | 'none yet'
 }
 
-/** Questions the subject's PM Runs asked or handed on to a person, and how their addressees rated them. */
+/** Questions the subject's PM Runs asked or handed on to a person, and how the person who rates each rated them. */
 export type PmInterruptions = {
   readonly asked: number
   readonly rated: number
-  /** Rated as the addressee's to decide. */
+  /** Rated as the rater's to decide. */
   readonly mine: number
 }
 
@@ -257,7 +257,6 @@ const interruptionsIn = (
       .where(
         and(
           eq(questions.workspaceId, workspaceId),
-          isNotNull(questions.pmKind),
           or(inArray(questions.askedByRunId, attributed), inArray(questions.handedOnByRunId, attributed)),
           readableRunAs(getTableName(runs), reader),
           readableMission(aboutMission, reader)

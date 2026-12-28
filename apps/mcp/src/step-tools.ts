@@ -149,6 +149,11 @@ const AskArguments: JsonObject = {
       maxItems: 10,
       description: 'The answers to choose from, each with an optional description; leave out for a free-text answer.'
     },
+    freeText: {
+      type: 'boolean',
+      description:
+        'Set when the person may also answer in their own words instead of picking an option; the answer is then the option or their words. Without it, only an option is taken, so never offer words in the prompt. Not with split.'
+    },
     recommended: {
       type: 'string',
       description: 'The answer you would pick: one of the options, or a suggested free-text answer.'
@@ -217,6 +222,7 @@ const askBody = (args: JsonObject) => {
   return {
     prompt: RuntimeType.isString(args.prompt) ? args.prompt : '',
     ...(options === undefined ? undefined : { options }),
+    ...(args.freeText === true ? { freeText: true } : undefined),
     ...(RuntimeType.isString(args.recommended) ? { recommended: args.recommended } : undefined),
     ...(RuntimeType.isString(args.recommendationReason)
       ? { recommendationReason: args.recommendationReason }
@@ -613,7 +619,7 @@ export function registerStepTools(
 
       const refused =
         recommendationProblem(body) ??
-        (body.split === undefined ? undefined : splitEntriesProblem(body.split, body.options))
+        (body.split === undefined ? undefined : splitEntriesProblem(body.split, body.options, body.freeText))
 
       return refused === undefined
         ? run(Effect.flatMap(request<Question>('/questions', body), answerOf))
