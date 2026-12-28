@@ -10,7 +10,8 @@ const maxRanDigests = 100_000
 
 const TestId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1_000))
 
-const maxFailedTests = 50
+/** The most failed tests evidence names; a list this long may leave some out. */
+export const maxFailedTests = 50
 
 const maxFailedTestLength = 300
 
@@ -60,6 +61,21 @@ export const SkipsSince = Schema.Struct({
 
 export type SkipsSince = typeof SkipsSince.Type
 
+/**
+ * How the head's failed tests compare with the baseline `baselineTree`, when its Runner asked that only of the files
+ * that hold them.
+ */
+export const FailuresSince = Schema.Struct({
+  baselineTree: SkipsSince.fields.baselineTree,
+  /**
+   * `failed` or `passed` when each of them did there, `someFailed` when only some failed, and `notAllRan` when none
+   * failed but one is new at the head, or was skipped there.
+   */
+  atBaseline: Schema.Literals(['failed', 'passed', 'someFailed', 'notAllRan'])
+})
+
+export type FailuresSince = typeof FailuresSince.Type
+
 /** What a check's JUnit reports say about its tests at one tree. */
 export const CheckTests = Schema.Struct({
   /** How many reports were read; none means the check left no report, so nothing is known of its tests. */
@@ -77,6 +93,7 @@ export const CheckTests = Schema.Struct({
   /** What a rerun found for tests that skipped on the head after running on the baseline. */
   skippedRerun: Schema.optionalKey(SkippedRerun),
   skipsSince: Schema.optionalKey(SkipsSince),
+  failuresSince: Schema.optionalKey(FailuresSince),
   /** Evidence a run again on a fresh service settled; a failure without it runs again at a head whose baseline passes. */
   environmentJudged: Schema.optionalKey(Schema.Boolean)
 })

@@ -12,7 +12,7 @@ import {
   journalSuccess,
   redactSecretValues,
   gateProofHours,
-  skippedFilesCheck,
+  testFilesCheck,
   type ProfileChecks,
   missingDirectoryOutput,
   storableTestId,
@@ -3119,7 +3119,7 @@ contract('Evidence against Postgres', () => {
         tier: 'inner' as const
       }
 
-      const ofFiles = skippedFilesCheck(
+      const ofFiles = testFilesCheck(
         { name: affected.name, command: affected.affected, fullCommand: affected.command },
         'digest'
       ).command
@@ -4643,6 +4643,105 @@ contract('Evidence against Postgres', () => {
     })
   )
 
+  it.live("records how a failure's tests compare with a new baseline over what it holds, with that run's log", () =>
+    Effect.gen(function* () {
+      const [headTree, older, newer] = [tree('compared'), tree('compared-older'), tree('compared-newer')]
+
+      const verifyAt = (baselineTree: string, check: (log: string) => TreeEvidence['checks'][number]) =>
+        Effect.gen(function* () {
+          const { run: admitted, lease } = yield* run(orchestrate())
+
+          const store = <A>(use: (store: ProgramRunStore['Service']) => Effect.Effect<A, Error>) =>
+            run(Effect.flatMap(ProgramRunStore, use))
+
+          yield* store(programs =>
+            programs.startVerification(lease, {
+              step: 'verify',
+              deferredName: 'verify/verify',
+              revision: 'compared',
+              checks: ['test']
+            })
+          )
+          yield* store(programs => programs.suspend(lease))
+
+          let claimed = yield* run(claimVerification)
+
+          while (claimed !== undefined && claimed.verification.runId !== admitted.id) {
+            const leftover = verificationLease(claimed)
+            yield* store(programs => programs.releaseVerification(leftover))
+            claimed = yield* run(claimVerification)
+          }
+
+          if (claimed === undefined) return yield* Effect.die('no verification claimed')
+          const verifying = verificationLease(claimed)
+          yield* resolvedFromProfile(verifying)
+
+          const log = yield* run(
+            Effect.flatMap(RunFileStore, files =>
+              files.slot(
+                { workspaceId, runId: admitted.id, verification: verifying },
+                {
+                  step: 'verify',
+                  madeBy: 'program',
+                  name: 'test.log',
+                  contentType: 'text/x-log',
+                  byteSize: 2,
+                  sha256: digestSha256('ok', 'hex')
+                }
+              )
+            )
+          )
+
+          yield* store(programs =>
+            programs.completeVerification(verifying, {
+              status: 'completed',
+              evidence: {
+                head: evidence('compared', headTree, [check(log.file.id)]),
+                baseline: evidence('compared-main', baselineTree, [])
+              }
+            })
+          )
+
+          const [stored] = yield* run(
+            Effect.flatMap(KitmanDb, db =>
+              db.select().from(verificationEvidence).where(eq(verificationEvidence.treeFingerprint, headTree))
+            )
+          )
+
+          const preExisting = run(
+            Effect.map(
+              Effect.flatMap(RunOperations, operations => operations.show(admitted.id)),
+              shown => shown.evidence.map(entry => entry.preExisting)
+            )
+          )
+
+          return { stored, log: log.file.id, verificationId: verifying.workUnitId, preExisting }
+        })
+
+      const compared = (baselineTree: string, atBaseline: 'passed' | 'failed') => ({
+        ...failed('test'),
+        tests: {
+          ...checkTests(['<testcase classname="s.test.ts" name="reads"><failure/></testcase>']),
+          failuresSince: { baselineTree, atBaseline }
+        }
+      })
+
+      const first = yield* verifyAt(older, log => ({ ...compared(older, 'failed'), fileIds: [log] }))
+      expect(yield* first.preExisting).toEqual([true])
+
+      const again = yield* verifyAt(newer, () => ({ ...compared(newer, 'passed'), rechecked: true }))
+      expect(yield* again.preExisting).toEqual([false])
+      expect(yield* first.preExisting).toEqual([true])
+      expect(again.stored).toMatchObject({ fileIds: [first.log], verificationId: first.verificationId })
+
+      // One that ran again, which no fresh service judged, still has its comparison and its own log recorded.
+      const ran = yield* verifyAt(older, log => ({ ...compared(older, 'failed'), fileIds: [log] }))
+      expect(yield* ran.preExisting).toEqual([true])
+      expect(yield* again.preExisting).toEqual([false])
+      expect(ran.stored).toMatchObject({ fileIds: [ran.log], verificationId: ran.verificationId })
+    })
+  )
+
   describe('a command Step', () => {
     const commander = () => run(orchestrate(commanderSlug, { repoBindingId: commandRepoBindingId }))
 
@@ -4926,6 +5025,93 @@ contract('Evidence against Postgres', () => {
         const again = yield* claimCommand(admitted.id)
 
         expect(again?.verification).toMatchObject({ id: first.verification.id, attempt: first.verification.attempt })
+      })
+    )
+
+    it.live(
+      'is offered again, waiting longer each time, when its repository could not be fetched, five times at most',
+      () =>
+        Effect.gen(function* () {
+          const { run: admitted, lease } = yield* commander()
+          const { verificationId } = yield* startCommand(lease, 'unfetched', { run: 'unfetched' })
+          yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
+
+          const reason = "git failed: error: cannot lock ref 'refs/remotes/origin/main'"
+          const waits: number[] = []
+
+          const giveBack = Effect.gen(function* () {
+            const claimed = yield* claimCommand(admitted.id)
+
+            if (claimed === undefined) return yield* Effect.die('the command was not offered')
+            const before = wallClockMillis()
+
+            yield* run(
+              Effect.flatMap(ProgramRunStore, store =>
+                store.releaseUnstarted(verificationLease(claimed), 'verification', { reason })
+              )
+            )
+
+            return before
+          })
+
+          for (let restart = 0; restart < 5; restart += 1) {
+            const before = yield* giveBack
+            const unit = yield* run(workUnitOf(verificationId))
+
+            expect(unit).toMatchObject({ status: 'active', leaseId: null })
+            waits.push(Math.round(((unit?.wakeAt?.getTime() ?? 0) - before) / 60_000))
+            expect(yield* claimCommand(admitted.id)).toBeUndefined()
+
+            // As once the wait has ended.
+            yield* run(
+              Effect.flatMap(KitmanDb, db =>
+                db
+                  .update(workUnits)
+                  .set({ wakeAt: toDate(wallClockMillis() - 1_000) })
+                  .where(eq(workUnits.id, verificationId))
+              )
+            )
+          }
+
+          expect(waits).toEqual([1, 2, 4, 8, 16])
+          expect(yield* settledAs(admitted.id, 'command/unfetched')).toBeUndefined()
+
+          yield* giveBack
+
+          const settled = yield* settledAs(admitted.id, 'command/unfetched')
+
+          expect(settled !== undefined && Exit.isFailure(settled) && Cause.squash(settled.cause)).toEqual(
+            JournalStepFailed.make({
+              step: 'unfetched',
+              reason: `The Runner could not fetch the repository again after 5 fresh starts: ${reason}`,
+              code: 'ForgeUnreachable'
+            })
+          )
+          expect(yield* run(lossesOf(verificationId))).toEqual([])
+        })
+    )
+
+    it.live('wakes the Runners for a verification once its wait after a fetch that failed has ended', () =>
+      Effect.gen(function* () {
+        const { run: admitted, lease } = yield* commander()
+        const { verificationId } = yield* startCommand(lease, 'waited', { run: 'waited' })
+
+        yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
+
+        const claimed = yield* claimCommand(admitted.id)
+
+        if (claimed === undefined) return yield* Effect.die('the command was not offered')
+        yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.releaseUnstarted(verificationLease(claimed), 'verification', { reason: 'cannot lock ref' })
+          )
+        )
+        yield* run(
+          Effect.flatMap(ProgramRunStore, store => store.fireDueClocks(toDate(wallClockMillis() + 2 * 60_000)))
+        )
+
+        expect((yield* run(workUnitOf(verificationId)))?.wakeAt).toBeNull()
+        expect((yield* claimCommand(admitted.id))?.verification.id).toBe(verificationId)
       })
     )
 

@@ -23,7 +23,7 @@ import { intakeIn } from './program-events'
 import type { Transaction } from './program-journal'
 import { admitIn } from './program-run/admission'
 import { stopIn } from './program-run/lifecycle'
-import { endPmTurnsHeldByIn } from './program-run/pm-turn'
+import { endPmTurnsHeldByIn, pmStoppedReason } from './program-run/pm-turn'
 import { type StoreContext, unsettledStatuses } from './program-run/shared'
 import { showPmIn, type PmShow, type PmShowRequest } from './pm-show'
 import { pauseIn, unpauseIn } from './run-pause'
@@ -374,7 +374,7 @@ export const pmRunEndedIn = (tx: Transaction, run: { readonly id: string; readon
   Effect.gen(function* () {
     const now = yield* currentDate
 
-    yield* endPmTurnsHeldByIn(tx, run.id, `The PM stopped (${run.status})`)
+    yield* endPmTurnsHeldByIn(tx, run.id, pmStoppedReason(run.status))
     yield* tx.update(visions).set({ pmRunId: null }).where(eq(visions.pmRunId, run.id))
     yield* tx.update(missions).set({ pmRunId: null }).where(eq(missions.pmRunId, run.id))
     yield* tx.update(missions).set({ pmChildRunId: null }).where(eq(missions.pmChildRunId, run.id))
