@@ -16924,6 +16924,49 @@ contract('ProgramRunStore journal against Postgres', () => {
             })
         )
 
+        it.live('refuses grounds to a PM Run whose Delivery Owner cannot see the Vision or left the Workspace', () =>
+          Effect.gen(function* () {
+            const visionId = yield* run(visionOf('Withheld'))
+            const pm = yield* pmOfVision(visionId)
+            const owner = yield* memberOf('member')
+            const read = withStore(store => store.proposalGrounds(pm.lease, { visionId }))
+
+            yield* run(
+              withDb(db =>
+                Effect.gen(function* () {
+                  const [held] = yield* db.select().from(runs).where(eq(runs.id, pm.runId))
+
+                  if (held === undefined) return yield* Effect.die('no PM Run')
+
+                  yield* db
+                    .update(runs)
+                    .set({
+                      triggerJson: {
+                        ...held.triggerJson,
+                        metadata: { ...held.triggerJson.metadata, requestedByUserId: owner }
+                      }
+                    })
+                    .where(eq(runs.id, pm.runId))
+                })
+              )
+            )
+
+            expect((yield* run(read)).vision.id).toBe(visionId)
+
+            yield* run(withDb(db => db.update(visions).set({ visibility: 'private' }).where(eq(visions.id, visionId))))
+            expect(yield* failure(read)).toBe('not_the_pm')
+
+            yield* run(withDb(db => db.insert(visionMembers).values({ visionId, userId: owner })))
+            expect((yield* run(read)).vision.id).toBe(visionId)
+
+            yield* run(
+              withDb(db => db.update(visions).set({ visibility: 'workspace' }).where(eq(visions.id, visionId)))
+            )
+            yield* run(withDb(db => db.delete(members).where(eq(members.userId, owner))))
+            expect(yield* failure(read)).toBe('not_the_pm')
+          })
+        )
+
         it.live(
           'lets a new PM Run of the Vision revise and withdraw a Proposal its predecessor filed, and refuses one a person filed with NotYourProposal',
           () =>

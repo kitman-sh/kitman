@@ -275,6 +275,7 @@ export const runsPage = (tx: Transaction, subject: Subject, scope: SQL | undefin
 
     const itemOf = (row: (typeof rows)[number]): VisionRecordRun => {
       const failed = failedSteps.get(row.id) ?? []
+      const shown = query.id === undefined ? failed.slice(0, failedStepsShown) : failed
       const watched = row.loop === firewatchLoopId
 
       return {
@@ -292,13 +293,12 @@ export const runsPage = (tx: Transaction, subject: Subject, scope: SQL | undefin
         ...(failed.length === 0
           ? undefined
           : {
-              failedSteps: failed
-                .slice(0, query.id === undefined ? failedStepsShown : undefined)
-                .map(({ step, failure }) => ({
-                  step,
-                  ...(failure === undefined ? undefined : { failure: excerpt(failure, query) })
-                }))
+              failedSteps: shown.map(({ step, failure }) => ({
+                step,
+                ...(failure === undefined ? undefined : { failure: excerpt(failure, query) })
+              }))
             }),
+        ...(shown.length === failed.length ? undefined : { moreFailedSteps: failed.length - shown.length }),
         spend: spendOf(spent.get(row.id)),
         ...(watched && row.alert !== null ? { alert: excerpt(row.alert, query) } : undefined),
         ...(watched && row.fix !== null ? { fix: row.fix } : undefined)

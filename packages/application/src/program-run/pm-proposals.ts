@@ -23,7 +23,7 @@ import {
   visionMembers,
   visions
 } from '@kitman/db'
-import { readableMission, readableTeam, type TeamReaderValue } from '@kitman/db/team-reader'
+import { readableMission, readableTeam, readableVision, type TeamReaderValue } from '@kitman/db/team-reader'
 import { Notifications } from '@kitman/tasks/application'
 import { UserId } from '@kitman/tasks/domain'
 import { valueSeen } from '@kitman/tasks/infrastructure'
@@ -34,6 +34,7 @@ import { ApplicationError } from '../errors'
 import { deliveryOwnerOf } from '../notifications'
 import type { Transaction } from '../program-journal'
 import { clipped, visionRecordTotals } from '../vision-record-pages'
+import { readerOf } from './missions'
 import { type ProgramLease, type StoreContext, requireRunLease } from './shared'
 
 /** A PM Run may revise or withdraw only a Proposal its own Vision's PM filed. */
@@ -66,7 +67,7 @@ export type ProposedMission = { readonly proposalId: string; readonly revision: 
 export interface PmProposalsStore {
   /**
    * Reads what the Vision's PM shapes from, `at` when it read; `since` is the read of the last shape its PM recorded.
-   * Only the Vision's current PM Run may.
+   * Only the Vision's current PM Run may, while its Delivery Owner is in the Workspace and can see the Vision.
    */
   readonly proposalGrounds: (
     lease: ProgramLease,
@@ -149,6 +150,27 @@ const requirePmOfProposal = (tx: Transaction, lease: ProgramLease, visionId: str
   })
 
 type PmRun = Effect.Success<ReturnType<typeof requireVisionPm>>['run']
+
+/** The PM Run's Delivery Owner, as its shape reads; refused once they left the Workspace or cannot see the Vision. */
+const requireVisionReader = (tx: Transaction, run: PmRun, visionId: string) =>
+  Effect.gen(function* () {
+    const { person, member } = yield* readerOf(tx, run)
+    const reader = { person }
+
+    const [seen] = yield* tx
+      .select({ id: visions.id })
+      .from(visions)
+      .where(and(eq(visions.id, visionId), readableVision(visions.id, reader)))
+      .limit(1)
+
+    if (!member || seen === undefined)
+      return yield* new ApplicationError(
+        'not_the_pm',
+        `The Delivery Owner of the PM Run of Vision ${visionId} can no longer see the Vision`
+      )
+
+    return reader
+  })
 
 /** Who a PM's Proposal and its revisions are recorded as: its Run, acting for the Run's Delivery Owner. */
 const authorOf = (run: PmRun) => ({
@@ -478,7 +500,7 @@ export const pmProposalsStore = ({ db, noticed }: StoreContext): PmProposalsStor
       const { workspaceId, reader, ...grounds } = yield* db.transaction(tx =>
         Effect.gen(function* () {
           const { run, vision } = yield* requireVisionPm(tx, lease, visionId)
-          const reader = { person: deliveryOwnerOf(run) }
+          const reader = yield* requireVisionReader(tx, run, visionId)
           const at = yield* currentDate
           const description = vision.description ?? ''
 

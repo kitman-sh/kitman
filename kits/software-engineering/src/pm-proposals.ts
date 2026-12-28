@@ -54,9 +54,12 @@ const shares = {
   description: 8_000,
   measures: 10_000,
   missions: 12_000,
-  proposals: 16_000,
+  proposals: 12_000,
   teams: 4_000
 } as const satisfies Partial<Record<VisionRecordKind, number>>
+
+/** The most characters that name the Proposals its share leaves out. */
+const unshownProposals = 4_000
 
 const lineCharacters = 2_000
 
@@ -75,42 +78,61 @@ const readable: Record<VisionRecordKind, (since: string) => string> = {
   teams: () => 'the Teams you can name'
 }
 
-const clip = (text: string, characters: number) =>
-  text.length <= characters ? text : `${text.slice(0, characters - 1)}…`
+/** The text within `characters`, a cut one ending in `note` and never in half a character, which Postgres refuses in JSON. */
+const clip = (text: string, characters: number, note = '…') =>
+  text.length <= characters ? text : `${text.slice(0, characters - note.length).replace(/[\uD800-\uDBFF]$/, '')}${note}`
 
 const more = (left: number, read: keyof typeof shares) => `${left} more: read them with vision_record, read ${read}.`
 
-/** How many of `texts`, from the first, fit the share of `read`. */
-const fitting = (texts: readonly string[], read: keyof typeof shares) => {
+type Listed = { readonly id: string; readonly text: string }
+
+const listOf = (read: keyof typeof shares, items: readonly Listed[], share: number = shares[read]) => {
+  const lines = items.map(({ id, text }) =>
+    clip(`- ${text}`, lineCharacters, `… [cut: read it whole with vision_record, read ${read}, id ${id}]`)
+  )
+
   let characters = 0
 
-  const past = texts.findIndex(text => {
-    characters += text.length + 1
+  const past = lines.findIndex(line => {
+    characters += line.length + 1
 
-    return characters > shares[read]
+    return characters > share
   })
 
-  return past === -1 ? texts.length : past
-}
-
-const listOf = (read: keyof typeof shares, items: readonly string[]) => {
-  const lines = items.map(item => clip(`- ${item}`, lineCharacters))
-  const fit = fitting(lines, read)
+  const fit = past === -1 ? lines.length : past
 
   return [...lines.slice(0, fit), ...(fit === lines.length ? [] : [more(lines.length - fit, read)])].join('\n')
 }
 
 const jsonOf = (proposals: ProposalGrounds['proposals']) => {
   // Its own first: those it must revise rather than propose again.
-  const entries = proposals
-    .toSorted((a, b) => Number(b.ours) - Number(a.ours))
-    .map(proposal => JSON.stringify(proposal, null, 2))
+  const ordered = proposals.toSorted((a, b) => Number(b.ours) - Number(a.ours))
+  const shown: string[] = []
+  const unshown: Listed[] = []
+  let characters = 0
 
-  const fit = fitting(entries, 'proposals')
+  for (const proposal of ordered) {
+    const entry = JSON.stringify(proposal, null, 2)
+
+    if (characters + entry.length + 2 > shares.proposals) {
+      const { proposalId: id, ours, mission } = proposal
+
+      unshown.push({ id, text: `${mission.name} (${id}), ${ours ? 'ours' : 'not ours'}` })
+      continue
+    }
+
+    characters += entry.length + 2
+    shown.push(entry)
+  }
 
   return [
-    ...(fit === 0 ? [] : ['```json', `[${entries.slice(0, fit).join(',\n')}]`, '```']),
-    ...(fit === entries.length ? [] : [more(entries.length - fit, 'proposals')])
+    ...(shown.length === 0 ? [] : ['```json', `[${shown.join(',\n')}]`, '```']),
+    ...(unshown.length === 0
+      ? []
+      : [
+          'Not shown here: read one whole with vision_record, read proposals, by its id.',
+          listOf('proposals', unshown, unshownProposals)
+        ])
   ].join('\n')
 }
 
@@ -130,8 +152,10 @@ const valuesOf = (measure: Measure) => {
   return measure.noValue === undefined ? 'none' : noValue[measure.noValue]
 }
 
-const measureLine = (measure: Measure) =>
-  `${measure.name} (${measure.id}): target ${measure.target} ${measure.unit}, ${measure.direction === 'up' ? 'higher' : 'lower'} is better${measure.baseline === undefined ? '' : `, baseline ${measure.baseline}`}; newest values ${valuesOf(measure)}`
+const measureLine = (measure: Measure) => ({
+  id: measure.id,
+  text: `${measure.name} (${measure.id}): target ${measure.target} ${measure.unit}, ${measure.direction === 'up' ? 'higher' : 'lower'} is better${measure.baseline === undefined ? '' : `, baseline ${measure.baseline}`}; newest values ${valuesOf(measure)}`
+})
 
 const descriptionOf = ({ description, descriptionCut }: ProposalGrounds['vision']) => {
   if (description === undefined) return 'It has no description.'
@@ -176,10 +200,10 @@ export const proposalPrompt = (grounds: ProposalGrounds, reason: string) => {
       ? 'It has no Missions.'
       : listOf(
           'missions',
-          grounds.missions.map(
-            mission =>
-              `${mission.name} (${mission.id}), ${mission.status}${mission.promise === undefined ? '' : `: ${mission.promise}`}`
-          )
+          grounds.missions.map(({ id, name, status, promise }) => ({
+            id,
+            text: `${name} (${id}), ${status}${promise === undefined ? '' : `: ${promise}`}`
+          }))
         ),
     '## Open mission Proposals',
     grounds.proposals.length === 0 ? 'None.' : jsonOf(grounds.proposals),
@@ -188,7 +212,7 @@ export const proposalPrompt = (grounds: ProposalGrounds, reason: string) => {
       ? 'No Team you can name.'
       : `Name one of these as teamId:\n${listOf(
           'teams',
-          grounds.teams.map(team => `${team.name} (${team.id})`)
+          grounds.teams.map(({ id, name }) => ({ id, text: `${name} (${id})` }))
         )}`,
     ...(grounds.record === undefined ? [] : ['## Record', totalsOf(grounds.record, since)]),
     '## Read',
@@ -229,19 +253,29 @@ const missionOf = (entry: typeof NewMission.Type | typeof ReviseMission.Type) =>
  */
 export const proposeMissions = (visionId: string, key: string, reason: string, at?: string) =>
   Effect.gen(function* () {
-    const read = yield* proposalGrounds(`shape_context:${key}`, visionId)
-
-    if (read.vision.status !== 'active') return read
-
     const journal = (name: string, kind: string, subject: { type: ActionSubjectType; id: string }, why: string) =>
       action(name, { v: 1, kind, subject, reason: why, ...(at === undefined ? undefined : { at }) })
 
     const vision = { type: 'vision', id: visionId } as const
 
+    const journalFailure = (why: string) =>
+      Effect.as(journal(`shape_failed:${key}`, 'shape_failed', vision, why), Option.none())
+
+    const grounds = yield* proposalGrounds(`shape_context:${key}`, visionId).pipe(
+      Effect.asSome,
+      Effect.catchTag('StepFailed', failed => journalFailure(failed.reason))
+    )
+
+    if (Option.isNone(grounds)) return
+
+    const read = grounds.value
+
+    if (read.vision.status !== 'active') return
+
     if (read.measures.length === 0) {
       yield* journal(`shape_skipped:${key}`, 'shape_skipped', vision, unmeasuredReason)
 
-      return read
+      return
     }
 
     const proposal = (id: string) => ({ type: 'proposal', id }) as const
@@ -249,14 +283,12 @@ export const proposeMissions = (visionId: string, key: string, reason: string, a
     const ranked = yield* pm(`shape:${key}`, { prompt: proposalPrompt(read, reason), output: RankedMissions }).pipe(
       Effect.asSome,
       Effect.catchTags({
-        StepFailed: failed =>
-          Effect.as(journal(`shape_failed:${key}`, 'shape_failed', vision, failed.reason), Option.none()),
-        OutputInvalid: invalid =>
-          Effect.as(journal(`shape_failed:${key}`, 'shape_failed', vision, invalid.message), Option.none())
+        StepFailed: failed => journalFailure(failed.reason),
+        OutputInvalid: invalid => journalFailure(invalid.message)
       })
     )
 
-    if (Option.isNone(ranked)) return read
+    if (Option.isNone(ranked)) return
 
     if (ranked.value.entries.length === 0)
       yield* journal(
@@ -336,6 +368,4 @@ export const proposeMissions = (visionId: string, key: string, reason: string, a
     yield* recordProposalRound(`shaped:${key}`, visionId, read.at).pipe(
       Effect.catchTag('StepFailed', failed => refused(`shaped:${key}`, vision, failed))
     )
-
-    return read
   })

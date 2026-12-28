@@ -115,7 +115,8 @@ export const WithdrawMissionProposalStep = defineStep({
 
 /**
  * Reads what the Vision's PM shapes from: `since` is when the last shape its PM recorded read it. Only the Vision's
- * current PM Run may; any other fails with `not_the_pm`.
+ * current PM Run may, while its Delivery Owner is in the Workspace and can see the Vision; any other fails with
+ * `not_the_pm`.
  */
 export const proposalGrounds = (name: string, visionId: string) => ProposalGroundsStep.step(name, { visionId })
 

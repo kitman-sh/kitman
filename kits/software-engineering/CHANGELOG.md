@@ -58,7 +58,7 @@ What changes for a Kit that forks or imports these Loops.
 
 ### Fixed
 
-- **`pm` reads the data it ranks Missions by.** Its shape prompt told the agent to read Runs and Builds, Bug Tasks, Firewatch Runs, Releases, Tasks in no Mission and the Inbox, which no tool of its Step served. The prompt now names the reads of the Kitman MCP tool `vision_record`, and carries the Vision's description, when it became active, why a measure has no value and what its record holds, within 60,000 characters. A Kit with its own shape prompt can name the same reads, listed in the SDK's `VisionRecordKinds`.
+- **`pm` reads the data it ranks Missions by.** Its shape prompt told the agent to read Runs and Builds, Bug Tasks, Firewatch Runs, Releases, Tasks in no Mission and the Inbox, which no tool of its Step served. The prompt now names the reads of the Kitman MCP tool `vision_record`, and carries the Vision's description, when it became active, why a measure has no value and what its record holds, within 60,000 characters. A shape Kitman refuses its grounds, such as when the PM's Delivery Owner can no longer see the Vision, is journaled as `shape_failed` and leaves the PM driving its Missions. A Kit with its own shape prompt can name the same reads, listed in the SDK's `VisionRecordKinds`.
 
 ## 0.15.0
 

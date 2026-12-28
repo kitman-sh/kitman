@@ -71,6 +71,8 @@ export const VisionRecordRun = Schema.Struct({
   failedSteps: Schema.optionalKey(
     Schema.Array(Schema.Struct({ step: Schema.String, failure: Schema.optionalKey(Schema.String) }))
   ),
+  /** How many more Steps failed than a list shows; reading the Run by its id gives all of them. */
+  moreFailedSteps: Schema.optionalKey(Schema.Int),
   spend: VisionRunSpend,
   /** The title of the alert a Firewatch Run investigates. */
   alert: Schema.optionalKey(Schema.String),

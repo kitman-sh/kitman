@@ -1,7 +1,13 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { afterAll, describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
-import { createId, mintStepCredential, VisionRecordKinds, type VisionRecordKind } from '@kitman/core'
+import {
+  createId,
+  mintStepCredential,
+  VisionRecordKinds,
+  type VisionRecordKind,
+  type VisionRecordRun
+} from '@kitman/core'
 import { decodeJsonStringSync, encodeJsonStringSync } from '@kitman/core/json'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import { toDate, wallClockMillis } from '@kitman/core/time'
@@ -344,6 +350,9 @@ const seed = Effect.gen(function* () {
     .insert(stepAttempts)
     .values([
       attemptRow(failed, 'implement', { status: 'failed', failureSummary: 'The agent gave up' }),
+      ...Array.from({ length: 7 }, (_, index) =>
+        attemptRow(`${id}-firewatch`, `look-${index}`, { status: 'failed', failureSummary: 'It gave up' })
+      ),
       attemptRow(`${failed}-review`, 'review')
     ])
   yield* db
@@ -503,6 +512,18 @@ contract("What the agent of a Vision's PM reads", () => {
       expect(items).toEqual([
         expect.objectContaining({ tag: 'v1.0.0-open', repository: 'acme/open', visionTasks: [expect.any(String)] })
       ])
+    })
+  )
+
+  it.live('counts the failed Steps a listed Run leaves out, which reading it by its id gives', () =>
+    Effect.gen(function* () {
+      const [listed] = (yield* read<VisionRecordRun>('firewatch_runs')).items
+      const [whole] = (yield* read<VisionRecordRun>('firewatch_runs', { id: `${id}-firewatch` })).items
+
+      expect(listed?.failedSteps).toHaveLength(5)
+      expect(listed?.moreFailedSteps).toBe(2)
+      expect(whole?.failedSteps).toHaveLength(7)
+      expect(whole).not.toHaveProperty('moreFailedSteps')
     })
   )
 

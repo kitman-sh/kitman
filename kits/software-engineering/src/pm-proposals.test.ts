@@ -244,6 +244,60 @@ describe('pm shaping its Vision', () => {
       expect(prompt).toContain(`with vision_record, read ${read}.`)
   })
 
+  it('cuts a long line between whole characters and says how to read that item whole', async () => {
+    // The two Promises start one code unit apart, so one of the cuts would fall inside an emoji.
+    const prompt = await promptOf({
+      ...groundsOf(),
+      missions: ['', 'x'].map((lead, index) => ({
+        id: `m-${index}`,
+        name: 'Long',
+        status: 'active',
+        promise: `${lead}${'😀'.repeat(1_900)}`
+      }))
+    })
+
+    // Half a character, which Postgres refuses in JSON.
+    expect(prompt).not.toMatch(/\p{Surrogate}/u)
+
+    for (const id of ['m-0', 'm-1']) {
+      const line = prompt.split('\n').find(text => text.startsWith(`- Long (${id})`)) ?? ''
+
+      expect(line).toEndWith(`… [cut: read it whole with vision_record, read missions, id ${id}]`)
+      expect(line.length).toBeLessThanOrEqual(2_000)
+    }
+  })
+
+  it('names each open Proposal it has no room to show, and shows the others whole', async () => {
+    const open = (proposalId: string, ours: boolean, scope: readonly string[] = []) => ({
+      proposalId,
+      revision: 1,
+      status: 'proposed',
+      ours,
+      mission: { ...mission(`Mission ${proposalId}`, 1), scope: { in: scope, out: [] } }
+    })
+
+    const prompt = await promptOf(
+      groundsOf([
+        open(
+          'p-huge',
+          true,
+          Array.from({ length: 100 }, () => 's'.repeat(4_000))
+        ),
+        open('p-small', true),
+        open(
+          'p-theirs',
+          false,
+          Array.from({ length: 5 }, () => 't'.repeat(4_000))
+        )
+      ])
+    )
+
+    expect(prompt).toContain('"proposalId": "p-small"')
+    expect(prompt).toContain('- Mission p-huge (p-huge), ours')
+    expect(prompt).toContain('- Mission p-theirs (p-theirs), not ours')
+    expect(prompt).toContain('with vision_record, read proposals')
+  })
+
   it('files a New entry once, and a resumed or replayed PM adds no Proposal', async () => {
     const recordedEvents = [ended()]
 
@@ -363,6 +417,25 @@ describe('pm shaping its Vision', () => {
     expect(ran.steps.filter(step => step.kind === 'record_proposal_round').map(step => step.name)).toEqual([
       'shaped:start'
     ])
+  })
+
+  it('journals a shape Kitman refuses its grounds, asks no agent, and goes on driving its Missions', async () => {
+    const asked = event('vision.shape_requested', { visionId, requestedBy: 'owner' })
+    const refusal = scriptedFailure('Its Delivery Owner cannot see the Vision', 'not_the_pm')
+
+    const ran = await run({
+      input: { visionId },
+      recordedEvents: [asked, ended()],
+      hostSteps: { ...listed, 'shape_context:start': refusal, [`shape_context:${asked.sequence}`]: refusal }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(proposalRounds(ran)).toEqual([])
+    expect(actionsOfJournal(ran.journal.activities).map(({ entry }) => [entry.kind, entry.reason])).toEqual([
+      ['shape_failed', 'Its Delivery Owner cannot see the Vision'],
+      ['shape_failed', 'Its Delivery Owner cannot see the Vision']
+    ])
+    expect(ran.steps.filter(step => step.kind === 'record_proposal_round')).toEqual([])
   })
 
   it('acts once on each Proposal when several entries of one shape name it', async () => {

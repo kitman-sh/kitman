@@ -789,7 +789,7 @@ export function registerStepTools(
     'vision_record',
     {
       description:
-        "Read what a Vision's PM ranks Missions by, newest first, a page at a time: its Runs and Builds with their failures and spend, open Bug Tasks, Firewatch Runs, Releases, Tasks in no Mission and your Delivery Owner's Inbox. Only the agent of a Vision's PM may; it shows what its Delivery Owner may see and changes nothing.",
+        "Read what a Vision's PM ranks Missions by, newest first, a page at a time: its Runs and Builds with their failures and spend, open Bug Tasks, Firewatch Runs, Releases, Tasks in no Mission and your Delivery Owner's Inbox. A list cuts long texts and counts the failed Steps it leaves out as moreFailedSteps; an id gives one item whole. Only the agent of a Vision's PM may; it shows what its Delivery Owner may see and changes nothing.",
       inputSchema: adapt(VisionRecordArguments),
       outputSchema: adapt(AnyResult),
       annotations: { readOnlyHint: true, idempotentHint: true }
