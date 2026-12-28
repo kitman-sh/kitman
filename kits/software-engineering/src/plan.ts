@@ -1653,8 +1653,8 @@ const keepUnsettled = (unsettled: UnsettledPlan) =>
   )
 
 /** What a Run kept with `keepUnsettled`; none when it kept none or this Run may not read it. */
-const unsettledPlanOf = (runId: string) =>
-  runArtifact('unsettled-plan-of', { runId, kind: unsettledPlanKind }).pipe(
+export const unsettledPlanOf = (step: string, runId: string) =>
+  runArtifact(step, { runId, kind: unsettledPlanKind }).pipe(
     Effect.flatMap(({ artifact: kept }) => Schema.decodeUnknownEffect(Schema.toCodecJson(UnsettledPlan))(kept?.data)),
     Effect.catchTags({ StepFailed: () => Effect.undefined, SchemaError: () => Effect.undefined })
   )
@@ -1677,7 +1677,8 @@ const filedUnattended = (input: typeof Input.Type) =>
       ...scope.out.map(item => `Out of scope: ${item}`)
     ].join('\n\n')
 
-    const unsettled = input.fromPlanRunId === undefined ? undefined : yield* unsettledPlanOf(input.fromPlanRunId)
+    const unsettled =
+      input.fromPlanRunId === undefined ? undefined : yield* unsettledPlanOf('unsettled-plan-of', input.fromPlanRunId)
 
     if (unsettled !== undefined && (unsettled.missionId !== missionId || unsettled.asked !== asked))
       return yield* new PlanInputRefused({
