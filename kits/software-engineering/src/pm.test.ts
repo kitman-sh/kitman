@@ -1,7 +1,10 @@
-import { describe, expect, it } from 'bun:test'
+import { describe, expect, it, spyOn } from 'bun:test'
 import {
   actionsOfJournal,
+  type ArtifactRequest,
   capabilitiesOf,
+  type RunArtifactRead,
+  RunArtifactStep,
   scriptedFailure,
   type StepRecord,
   testLoop,
@@ -1558,6 +1561,96 @@ describe('pm planning an accepted Mission', () => {
     expect(shown).not.toContain('unknown')
     expect(shown).not.toContain(openConcern)
     expect(shown).not.toContain('Still raised')
+  })
+
+  it('plans again from the last revision and its open concerns after a Plan Run failed in its recheck', async () => {
+    const drafted = {
+      title: 'Carts',
+      spec: 'Buyers save a cart in their browser.',
+      tickets: [
+        {
+          key: 'api',
+          title: 'Save carts',
+          body: 'Store them.',
+          promise: 'A cart is kept',
+          outOfScope: ['Sharing carts'],
+          acceptanceCriteria: ['A saved cart is there on the next visit'],
+          blockedBy: []
+        }
+      ],
+      uiWork: { level: 'none', reason: 'Only the API changes' },
+      outOfScope: ['wishlists'],
+      afterMerge: []
+    }
+
+    const revised = { ...drafted, spec: 'Buyers save a cart to their account.' }
+    const kept = new Map<string, (typeof ArtifactRequest.Type)[]>()
+
+    const planRun = (runId: string, input: Schema.Json, outputs: Parameters<typeof testLoop>[1]['outputs'] = {}) =>
+      Effect.runPromise(
+        testLoop(plan, {
+          input,
+          fullAuto: true,
+          outputs,
+          activities: {
+            artifact: {
+              run: request =>
+                Effect.sync(() => {
+                  kept.set(runId, [...(kept.get(runId) ?? []), request])
+
+                  return { artifactId: `${runId}:${request.kind}` }
+                })
+            }
+          }
+        })
+      )
+
+    using _ = spyOn(RunArtifactStep, 'double').mockImplementation(() => ({ runId, kind }) => {
+      const newest = kept.get(runId)?.findLast(artifact => artifact.kind === kind)
+
+      const read: RunArtifactRead =
+        newest === undefined
+          ? {}
+          : {
+              artifact: {
+                artifactId: `${runId}:${kind}`,
+                title: newest.title,
+                text: newest.text,
+                ...(newest.data === undefined ? undefined : { data: newest.data })
+              }
+            }
+
+      return Effect.succeed(read)
+    })
+
+    const input = {
+      mode: 'file',
+      missionId: 'm-1',
+      goal: revision.mission.promise,
+      scope: revision.mission.scope,
+      teamId: revision.mission.teamId
+    }
+
+    const failed = await planRun(planRunId, input, {
+      plan: drafted,
+      'plan-review': { concerns: [{ ticket: 'api', concern: openConcern }] },
+      'reviewRevised[1]/plan-review:revise': { ...revised, declined: [] },
+      'reviewRevised[1]/plan-review:recheck': scriptedFailure('git could not read the repository')
+    })
+
+    expect(Exit.isFailure(failed.result)).toBe(true)
+    expect(failed.agentLaunches.at(-1)?.step).toBe('reviewRevised[1]/plan-review:recheck')
+
+    const [first, again] = planInputs(await replannedAfter('StepFailed'))
+
+    expect(first).toEqual(input)
+
+    const next = await planRun('plan-run-2', again ?? {})
+    const [resumed] = next.agentLaunches
+
+    expect(resumed?.step).not.toBe('plan')
+    expect(resumed?.prompt).toContain(revised.spec)
+    expect(resumed?.prompt).toContain(openConcern)
   })
 
   it.each(['RunnerStopped', 'PlanInputRefused', 'NeedsDecision', 'unknown'])(
