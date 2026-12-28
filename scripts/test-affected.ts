@@ -7,6 +7,7 @@ import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { runCommand, runScript, ScriptError } from './script'
+import { threadBudget } from './thread-budget'
 
 type Suite = {
   /** One command of `test:suites`, or of the `test:rest` it runs. */
@@ -55,6 +56,11 @@ export const suites: readonly Suite[] = [
   },
   { run: 'bun run test:token-report', reads: [], scriptTest: './scripts/token-report.test.ts' },
   { run: 'bun run test:test-affected', reads: [], scriptTest: './scripts/test-affected.test.ts' },
+  {
+    run: 'bun run test:test-rest',
+    reads: ['scripts/test-rest.ts', 'scripts/thread-budget.ts'],
+    scriptTest: './scripts/test-rest.test.ts'
+  },
   { run: 'bun run test:kitman-deploy', reads: ['.kitman/deploy'], scriptTest: './scripts/kitman-deploy.test.ts' },
   {
     run: 'bun run test:platform-images',
@@ -190,21 +196,25 @@ const exitAs = (command: string, args: readonly string[]) =>
     return exitCode
   }).pipe(Effect.scoped)
 
-/** Splits a command string into executable and arguments, adding JUnit output for batched `bun test` runs. */
-export const commandArgv = (command: string, runFiles: Option.Option<string>): readonly string[] => {
+/** Splits a command string into executable and arguments, adding concurrency and JUnit flags for batched `bun test` runs. */
+export const commandArgv = (
+  command: string,
+  runFiles: Option.Option<string>,
+  maxConcurrency?: number
+): readonly string[] => {
   const [executable = '', ...args] = command.split(' ')
 
-  if (command.startsWith(bunTestPrefix) && Option.isSome(runFiles) && runFiles.value !== '') {
-    const name = args.some(arg => arg.startsWith('--changed=')) ? 'scripts' : 'scripts-reads'
+  if (command.startsWith(bunTestPrefix)) {
+    const flags: string[] = []
 
-    return [
-      executable,
-      args[0] ?? '',
-      args[1] ?? '',
-      '--reporter=junit',
-      `--reporter-outfile=${runFiles.value}/${name}-junit.xml`,
-      ...args.slice(2)
-    ]
+    if (maxConcurrency !== undefined) flags.push(`--max-concurrency=${maxConcurrency}`)
+
+    if (Option.isSome(runFiles) && runFiles.value !== '') {
+      const name = args.some(arg => arg.startsWith('--changed=')) ? 'scripts' : 'scripts-reads'
+      flags.push('--reporter=junit', `--reporter-outfile=${runFiles.value}/${name}-junit.xml`)
+    }
+
+    if (flags.length > 0) return [executable, args[0] ?? '', args[1] ?? '', ...flags, ...args.slice(2)]
   }
 
   return [executable, ...args]
@@ -244,15 +254,18 @@ const main = Effect.gen(function* () {
     return yield* new ScriptError({ message: 'The test database could not be migrated' })
 
   const runFiles = yield* Config.option(Config.String('KITMAN_RUN_FILES_DIR'))
+  const vitestMaxWorkers = yield* Config.option(Config.String('VITEST_MAX_WORKERS'))
+  const goMaxProcs = yield* Config.option(Config.String('GOMAXPROCS'))
+  const budget = threadBudget(Option.getOrUndefined(Option.orElse(vitestMaxWorkers, () => goMaxProcs)))
 
   yield* Effect.forEach(
     commands,
     command => {
-      const [executable = '', ...args] = commandArgv(command, runFiles)
+      const [executable = '', ...args] = commandArgv(command, runFiles, budget)
 
       return exitAs(executable, args)
     },
-    { concurrency: 'unbounded' }
+    { concurrency: budget ?? 'unbounded' }
   )
 
   if (Option.isNone(postgres))

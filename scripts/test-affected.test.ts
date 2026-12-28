@@ -6,6 +6,7 @@ import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
 import * as Schema from 'effect/Schema'
 import { runCommand } from './script'
+import { restCommands } from './test-rest'
 import {
   affectedCommands,
   changedFiles,
@@ -38,9 +39,7 @@ describe('affectedCommands', () => {
       const commandsOf = (script: string) =>
         [...(scripts[script] ?? '').matchAll(/'([^']+)'/gu)].flatMap(([, run = '']) => run.split(' && '))
 
-      const commands = commandsOf('test:suites').flatMap(run =>
-        run === 'bun run test:rest' ? commandsOf('test:rest') : [run]
-      )
+      const commands = commandsOf('test:suites').flatMap(run => (run === 'bun run test:rest' ? restCommands : [run]))
 
       expect(suites.map(suite => suite.run).toSorted()).toEqual(commands.toSorted())
     }).pipe(Effect.provide(BunServices.layer), Effect.runPromise))
@@ -107,6 +106,36 @@ describe('affectedCommands', () => {
       'test',
       '--timeout=60000',
       './scripts/lint-code.test.ts'
+    ])
+  })
+
+  test('adds --max-concurrency to batched bun test commands when a budget is given', () => {
+    expect(commandArgv('bun test --timeout=60000 ./scripts/lint-code.test.ts', Option.none(), 2)).toEqual([
+      'bun',
+      'test',
+      '--timeout=60000',
+      '--max-concurrency=2',
+      './scripts/lint-code.test.ts'
+    ])
+
+    expect(
+      commandArgv('bun test --timeout=60000 --changed=abc ./scripts/token-report.test.ts', Option.some('/tmp/run'), 2)
+    ).toEqual([
+      'bun',
+      'test',
+      '--timeout=60000',
+      '--max-concurrency=2',
+      '--reporter=junit',
+      '--reporter-outfile=/tmp/run/scripts-junit.xml',
+      '--changed=abc',
+      './scripts/token-report.test.ts'
+    ])
+
+    expect(commandArgv('bun run test:vitest --changed=abc', Option.none(), 2)).toEqual([
+      'bun',
+      'run',
+      'test:vitest',
+      '--changed=abc'
     ])
   })
 

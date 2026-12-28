@@ -9,7 +9,7 @@ import * as Stream from 'effect/Stream'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { KitManifest } from '@kitman/core/npm-registry'
 import { readdirSync } from 'node:fs'
-import { fromKitSourceMirror } from './kit-source-mirror.test-support'
+import { fromKitSourceMirror, kitSourceMirrorEntries } from './kit-source-mirror.test-support'
 import { kitSources, packPublicPackages, publicPackages } from './pack'
 
 const version = '0.0.0-pack-test'
@@ -222,6 +222,24 @@ describe('the public npm packages', () => {
     ))
 })
 
+const buildScript = (expression: string) =>
+  [
+    "import * as BunServices from '@effect/platform-bun/BunServices'",
+    "import { buildKit, GitSourceLocation } from '@kitman-sh/sdk/build'",
+    "import * as Effect from 'effect/Effect'",
+    `const mirrors = new Map<string, string>(${JSON.stringify(kitSourceMirrorEntries())})`,
+    'const built = await Effect.runPromise(',
+    '  buildKit(process.cwd()).pipe(',
+    '    Effect.provideService(GitSourceLocation, declared => ({',
+    '      ...declared,',
+    "      url: mirrors.get(`${declared.url}#${declared.ref ?? ''}`) ?? declared.url",
+    '    })),',
+    '    Effect.provide(BunServices.layer)',
+    '  )',
+    ')',
+    `console.log(JSON.stringify(${expression}))`
+  ].join('\n')
+
 /** Scaffolds with the packed CLI, then installs from the tarballs, tests and builds the Kit as a deploy would. */
 const scaffolded = (args: readonly string[], name: string) =>
   Effect.gen(function* () {
@@ -241,13 +259,7 @@ const scaffolded = (args: readonly string[], name: string) =>
     yield* succeeds('bun', ['test'], directory)
     yield* fs.writeFileString(
       path.join(directory, 'build.ts'),
-      [
-        "import * as BunServices from '@effect/platform-bun/BunServices'",
-        "import { buildKit } from '@kitman-sh/sdk/build'",
-        "import * as Effect from 'effect/Effect'",
-        'const built = await Effect.runPromise(buildKit(process.cwd()).pipe(Effect.provide(BunServices.layer)))',
-        'console.log(JSON.stringify(built.declarations.loops.map(loop => loop.id)))'
-      ].join('\n')
+      buildScript('built.declarations.loops.map(loop => loop.id)')
     )
 
     return { manifest, loops: (yield* succeeds('bun', ['build.ts'], directory)).trim() }
@@ -333,13 +345,7 @@ describe('extending the published Kits', () => {
         })
         yield* fs.writeFileString(
           path.join(directory, 'build.ts'),
-          [
-            "import * as BunServices from '@effect/platform-bun/BunServices'",
-            "import { buildKit } from '@kitman-sh/sdk/build'",
-            "import * as Effect from 'effect/Effect'",
-            'const built = await Effect.runPromise(buildKit(process.cwd()).pipe(Effect.provide(BunServices.layer)))',
-            'console.log(JSON.stringify(built.declarations.carried?.map(kit => kit.name)))'
-          ].join('\n')
+          buildScript('built.declarations.carried?.map(kit => kit.name)')
         )
 
         expect(JSON.parse((yield* succeeds('bun', ['build.ts'], directory)).trim())).toEqual([

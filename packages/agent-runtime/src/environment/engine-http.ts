@@ -562,7 +562,7 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
 
         return [
           events,
-          Option.some({ from: next, wait: bytes.length > 0 ? 0 : Math.min(Math.max(wait * 2, 100), 2000) })
+          Option.some({ from: next, wait: bytes.length > 0 ? 0 : Math.min(Math.max(wait * 2, 100), 500) })
         ]
       })
     )

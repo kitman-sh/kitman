@@ -69,7 +69,7 @@ jobs:
           echo "desktop=${desktop}" | tee -a "$GITHUB_OUTPUT"
 
   # Static checks, builds, and non-Vitest suites run beside the Vitest shards.
-  lint-typecheck:
+  lint:
     if: github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -82,17 +82,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-          filter: blob:none
           persist-credentials: false
       - uses: ./.github/actions/platform
         with:
           postgres: 'false'
+          herdr-core: 'false'
       - run: bun scripts/verify-container-closure.ts
       - run: bun run lint
-      - run: bun run typecheck
 
-  web-site-build:
+  typecheck:
     if: github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -100,15 +98,43 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-          filter: blob:none
           persist-credentials: false
       - uses: ./.github/actions/platform
         with:
           postgres: 'false'
+          herdr-core: 'false'
+      - run: bun run typecheck
+
+  web-build:
+    if: github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env: *platform-env
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/platform
+        with:
+          postgres: 'false'
+          herdr-core: 'false'
       - run: bun --filter @kitman/web build
-      - run: bun --filter @kitman/site build
       - run: bun run check:web-bundle-size
+
+  site-build:
+    if: github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env: *platform-env
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/platform
+        with:
+          postgres: 'false'
+          herdr-core: 'false'
+      - run: bun --filter @kitman/site build
 
   test-rest:
     if: github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
@@ -118,12 +144,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-          filter: blob:none
           persist-credentials: false
       - uses: ./.github/actions/platform
         with:
           postgres: 'true'
+          herdr-core: 'false'
       - run: bun run test:rest
       - run: bun scripts/code-mode-smoke.ts
 
@@ -135,7 +160,7 @@ jobs:
       # A failing shard leaves the others running, so one round shows every failing test.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     env: *platform-env
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -144,21 +169,25 @@ jobs:
           filter: blob:none
           persist-credentials: false
       - uses: ./.github/actions/platform
+        with:
+          save-cache: ${{ matrix.shard == 1 && 'true' || 'false' }}
       - run: bun run test:vitest --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
   # The one name the merge rules wait for. It always runs: a required check that is skipped counts as passed, and
   # GitHub skips a job whose `needs` failed.
   platform:
     if: always() && (github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository)
-    needs: [lint-typecheck, web-site-build, test-rest, tests]
+    needs: [lint, typecheck, web-build, site-build, test-rest, tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Every part passed
-        run: test "$LINT_TYPECHECK $WEB_SITE_BUILD $TEST_REST $TESTS" = 'success success success success'
+        run: test "$LINT $TYPECHECK $WEB_BUILD $SITE_BUILD $TEST_REST $TESTS" = 'success success success success success success'
         env:
-          LINT_TYPECHECK: ${{ needs.lint-typecheck.result }}
-          WEB_SITE_BUILD: ${{ needs.web-site-build.result }}
+          LINT: ${{ needs.lint.result }}
+          TYPECHECK: ${{ needs.typecheck.result }}
+          WEB_BUILD: ${{ needs.web-build.result }}
+          SITE_BUILD: ${{ needs.site-build.result }}
           TEST_REST: ${{ needs.test-rest.result }}
           TESTS: ${{ needs.tests.result }}
 
