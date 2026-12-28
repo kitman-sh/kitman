@@ -28,39 +28,42 @@ jobs:
           persist-credentials: false
       - run: git merge-base --is-ancestor "$GITHUB_SHA" origin/master
 
-  # First, because the Runner binaries in the api image name it by its digest.
-  environment:
+  # Reuses the Environment image when docker/environment and scripts/platform-images.sh match an already-pushed tag.
+  environment-check:
     needs: released-from-master
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
-      image: ${{ steps.publish.outputs.image }}
+      reused: ${{ steps.check.outputs.reused }}
+      hash: ${{ steps.check.outputs.hash }}
+      tag: ${{ steps.check.outputs.tag }}
+      image: ${{ steps.check.outputs.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Set up arm64 emulation and a multi-platform builder
-        run: |
-          docker run --privileged --rm tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install arm64
-          docker buildx create --name kitman --driver docker-container --use --bootstrap
 
       - name: Log in to ghcr.io
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
-      - name: Build and push by digest
-        id: publish
-        env:
-          VERSION: ${{ github.ref_name }}
+      - name: Check for an existing Environment image with the same content hash
+        id: check
         run: |
-          scripts/platform-images.sh publish ghcr.io/kitman-sh/environment digests \
-            --label "org.opencontainers.image.source=https://github.com/kitman-sh/kitman" \
-            --label "org.opencontainers.image.version=${VERSION}" \
-            --label "org.opencontainers.image.revision=${GITHUB_SHA}"
-          echo "image=$(cat digests/environment)" >>"$GITHUB_OUTPUT"
+          hash="$(scripts/platform-images.sh content-hash)"
+          tag="content-${hash}"
+          echo "hash=${hash}" >>"$GITHUB_OUTPUT"
+          echo "tag=${tag}" >>"$GITHUB_OUTPUT"
+          if scripts/platform-images.sh reuse-if-present ghcr.io/kitman-sh/environment "$tag" digests; then
+            echo "reused=true" >>"$GITHUB_OUTPUT"
+            echo "image=$(cat digests/environment)" >>"$GITHUB_OUTPUT"
+          else
+            echo "reused=false" >>"$GITHUB_OUTPUT"
+          fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.check.outputs.reused == 'true'
         with:
           name: digest-environment
           path: digests/environment
@@ -69,48 +72,221 @@ jobs:
 
       # Its part of the platform release manifest, which scripts/platform-release.ts writes.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.check.outputs.reused == 'true'
         with:
           name: environment-artifacts
           path: digests/environment-artifacts.json
           if-no-files-found: error
 
-  image:
-    needs: environment
-    runs-on: ubuntu-24.04
+  environment-build:
+    needs: environment-check
+    if: needs.environment-check.outputs.reused != 'true'
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { component: api, dockerfile: api, target: runtime }
-          - { component: worker, dockerfile: worker, target: runtime }
-          - { component: web, dockerfile: web, target: runtime }
-          - { component: site, dockerfile: site, target: runtime }
-          - { component: migrate, dockerfile: api, target: migrate }
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Set up arm64 emulation and a multi-platform builder
-        run: |
-          docker run --privileged --rm tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install arm64
-          docker buildx create --name kitman --driver docker-container --use --bootstrap
+      - uses: crazy-max/ghaction-github-runtime@878d8b7a6623bf7103d29f99dc61bf060c1253a5 # v4.1.0
+
+      - name: Set up a native builder
+        run: docker buildx create --name kitman --driver docker-container --use --bootstrap
 
       - name: Log in to ghcr.io
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
-      - name: Build and push by digest
+      - name: Build and push architecture by digest
+        env:
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          scripts/platform-images.sh publish-arch ghcr.io/kitman-sh/environment "$ARCH" digests \
+            --cache-from "type=gha,scope=environment-${ARCH}" \
+            --cache-to "type=gha,mode=max,scope=environment-${ARCH}" \
+            --label "org.opencontainers.image.source=https://github.com/kitman-sh/kitman" \
+            --label "org.opencontainers.image.version=${VERSION}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: env-digest-${{ matrix.arch }}
+          path: digests/digest-${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 1
+
+  # First before api, because the Runner binaries in the api image name it by its digest.
+  environment-manifest:
+    needs: [environment-check, environment-build]
+    if: always() && needs.environment-check.result == 'success' && (needs.environment-check.outputs.reused == 'true' || needs.environment-build.result == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      image: ${{ steps.result.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.environment-check.outputs.reused != 'true'
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.environment-check.outputs.reused != 'true'
+        with:
+          pattern: env-digest-*
+          path: digests
+          merge-multiple: true
+
+      - name: Log in to ghcr.io
+        if: needs.environment-check.outputs.reused != 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Merge multi-platform Environment manifest
+        id: merge
+        if: needs.environment-check.outputs.reused != 'true'
+        env:
+          ENV_TAG: ${{ needs.environment-check.outputs.tag }}
+        run: |
+          scripts/platform-images.sh merge ghcr.io/kitman-sh/environment digests \
+            "$(cat digests/digest-amd64)" "$(cat digests/digest-arm64)" "$ENV_TAG"
+          echo "image=$(cat digests/environment)" >>"$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.environment-check.outputs.reused != 'true'
+        with:
+          name: digest-environment
+          path: digests/environment
+          if-no-files-found: error
+          retention-days: 1
+
+      # Its part of the platform release manifest, which scripts/platform-release.ts writes.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.environment-check.outputs.reused != 'true'
+        with:
+          name: environment-artifacts
+          path: digests/environment-artifacts.json
+          if-no-files-found: error
+
+      - name: Export Environment image reference
+        id: result
+        env:
+          REUSED: ${{ needs.environment-check.outputs.reused }}
+          REUSED_IMAGE: ${{ needs.environment-check.outputs.image }}
+          MERGED_IMAGE: ${{ steps.merge.outputs.image }}
+        run: |
+          if [ "$REUSED" = "true" ]; then
+            echo "image=${REUSED_IMAGE}" >>"$GITHUB_OUTPUT"
+          else
+            echo "image=${MERGED_IMAGE}" >>"$GITHUB_OUTPUT"
+          fi
+
+  # Independent of the Environment image: starts right after released-from-master.
+  image-base:
+    needs: released-from-master
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { component: worker, dockerfile: worker, target: runtime, arch: amd64, runner: ubuntu-24.04 }
+          - { component: worker, dockerfile: worker, target: runtime, arch: arm64, runner: ubuntu-24.04-arm }
+          - { component: web, dockerfile: web, target: runtime, arch: amd64, runner: ubuntu-24.04 }
+          - { component: web, dockerfile: web, target: runtime, arch: arm64, runner: ubuntu-24.04-arm }
+          - { component: site, dockerfile: site, target: runtime, arch: amd64, runner: ubuntu-24.04 }
+          - { component: site, dockerfile: site, target: runtime, arch: arm64, runner: ubuntu-24.04-arm }
+          - { component: migrate, dockerfile: api, target: migrate, arch: amd64, runner: ubuntu-24.04 }
+          - { component: migrate, dockerfile: api, target: migrate, arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: crazy-max/ghaction-github-runtime@878d8b7a6623bf7103d29f99dc61bf060c1253a5 # v4.1.0
+
+      - name: Set up a native builder
+        run: docker buildx create --name kitman --driver docker-container --use --bootstrap
+
+      - name: Log in to ghcr.io
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build and push architecture by digest
         env:
           COMPONENT: ${{ matrix.component }}
           DOCKERFILE: apps/${{ matrix.dockerfile }}/Dockerfile
           TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
           VERSION: ${{ github.ref_name }}
-          ENVIRONMENT_IMAGE: ${{ needs.environment.outputs.image }}
         run: |
           image="ghcr.io/kitman-sh/${COMPONENT}"
-          docker buildx build --platform linux/amd64,linux/arm64 \
+          docker buildx build --platform "linux/${ARCH}" \
+            --cache-from "type=gha,scope=${COMPONENT}-${ARCH}" \
+            --cache-to "type=gha,mode=max,scope=${COMPONENT}-${ARCH}" \
+            --output "type=image,name=${image},push-by-digest=true,name-canonical=true,push=true" \
+            --metadata-file metadata.json \
+            --build-arg "KITMAN_VERSION=${VERSION}" --build-arg "KITMAN_COMMIT=${GITHUB_SHA}" \
+            --label "org.opencontainers.image.source=https://github.com/kitman-sh/kitman" \
+            --label "org.opencontainers.image.version=${VERSION}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --label "org.opencontainers.image.licenses=LicenseRef-OSaaSy" \
+            -f "$DOCKERFILE" --target "$TARGET" .
+          mkdir -p digests
+          jq -er '.["containerimage.digest"]' metadata.json >"digests/digest-${ARCH}"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arch-digest-${{ matrix.component }}-${{ matrix.arch }}
+          path: digests/digest-${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 1
+
+  # Needs environment-manifest because the Runner binaries inside the api image embed its digest.
+  image-api:
+    needs: environment-manifest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { component: api, dockerfile: api, target: runtime, arch: amd64, runner: ubuntu-24.04 }
+          - { component: api, dockerfile: api, target: runtime, arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: crazy-max/ghaction-github-runtime@878d8b7a6623bf7103d29f99dc61bf060c1253a5 # v4.1.0
+
+      - name: Set up a native builder
+        run: docker buildx create --name kitman --driver docker-container --use --bootstrap
+
+      - name: Log in to ghcr.io
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build and push architecture by digest
+        env:
+          COMPONENT: ${{ matrix.component }}
+          DOCKERFILE: apps/${{ matrix.dockerfile }}/Dockerfile
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ github.ref_name }}
+          ENVIRONMENT_IMAGE: ${{ needs.environment-manifest.outputs.image }}
+        run: |
+          image="ghcr.io/kitman-sh/${COMPONENT}"
+          docker buildx build --platform "linux/${ARCH}" \
+            --cache-from "type=gha,scope=${COMPONENT}-${ARCH}" \
+            --cache-to "type=gha,mode=max,scope=${COMPONENT}-${ARCH}" \
             --output "type=image,name=${image},push-by-digest=true,name-canonical=true,push=true" \
             --metadata-file metadata.json \
             --build-arg "KITMAN_VERSION=${VERSION}" --build-arg "KITMAN_COMMIT=${GITHUB_SHA}" \
@@ -120,7 +296,46 @@ jobs:
             --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
             --label "org.opencontainers.image.licenses=LicenseRef-OSaaSy" \
             -f "$DOCKERFILE" --target "$TARGET" .
-          mkdir digests
+          mkdir -p digests
+          jq -er '.["containerimage.digest"]' metadata.json >"digests/digest-${ARCH}"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arch-digest-${{ matrix.component }}-${{ matrix.arch }}
+          path: digests/digest-${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 1
+
+  image-manifest:
+    needs: [image-base, image-api]
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [api, worker, web, site, migrate]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: arch-digest-${{ matrix.component }}-*
+          path: digests
+          merge-multiple: true
+
+      - name: Log in to ghcr.io
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Merge multi-platform manifest
+        env:
+          COMPONENT: ${{ matrix.component }}
+        run: |
+          image="ghcr.io/kitman-sh/${COMPONENT}"
+          # imagetools create needs a tag to push; publish moves the release tag and latest after smoke passes.
+          docker buildx imagetools create \
+            --tag "${image}:candidate-${GITHUB_SHA}" \
+            --metadata-file metadata.json \
+            "${image}@$(cat digests/digest-amd64)" "${image}@$(cat digests/digest-arm64)"
           jq -er --arg image "$image" '"\($image)@\(.["containerimage.digest"])"' metadata.json >"digests/${COMPONENT}"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -131,7 +346,7 @@ jobs:
           retention-days: 1
 
   smoke:
-    needs: image
+    needs: [environment-manifest, image-manifest]
     strategy:
       fail-fast: false
       matrix:
@@ -148,6 +363,12 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.5.0
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-${{ runner.arch }}-
       - run: bun install --frozen-lockfile
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
