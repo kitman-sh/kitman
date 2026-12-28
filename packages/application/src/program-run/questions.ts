@@ -7,7 +7,6 @@ import {
   type AnswerSchemaJson,
   type EarlierAnswer,
   journalSuccess,
-  runQuestionAskedEvent,
   storableNeedsDecision,
   type Question,
   type QuestionAdvice,
@@ -37,9 +36,8 @@ import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { ApplicationError, ApplicationNotFoundError, refuseClosed } from '../errors'
-import { visibleEvents } from '../event-visibility'
 import { lockEventWaits, lockLeasedEventWaits } from '../event-waits'
-import { deliveryOwnerOf, notify, resolveRun } from '../notifications'
+import { notify, resolveRun } from '../notifications'
 import { offerResume, resolveDeferred, type Transaction } from '../program-journal'
 import { resolveReleaseTriggerIn } from '../release-trigger'
 import { questionFromRow, questionRow } from '../run.service'
@@ -57,6 +55,7 @@ import { requireMissionPm } from './park-task'
 import { lockVerification, refuseWaitingDeploy } from './verifications'
 import { planTasksStore } from './plan-tasks'
 import { endLapsedPmTurnsIn, lapsingPmTurnWhere, noticeAfterPmTurnIn, pmTurnLimitMillis } from './pm-turn'
+import { pmReadsQuestionIn } from './pm-turn-reopen'
 import {
   type ProgramLease,
   type StoreContext,
@@ -369,20 +368,7 @@ const pmTurnHolderIn = (
 
     if (!runningRun(child) || child.parentRunId !== pm.id) return undefined
 
-    const readable = yield* visibleEvents(
-      tx,
-      [
-        {
-          eventType: runQuestionAskedEvent,
-          correlation: { ...subjects },
-          data: { runId: run.id, questionId: question.id, ...subjects }
-        }
-      ],
-      run.workspaceId,
-      { person: deliveryOwnerOf(pm) }
-    )
-
-    return readable.length > 0 ? child.id : undefined
+    return (yield* pmReadsQuestionIn(tx, pm, run, question.id, subjects)) ? child.id : undefined
   })
 
 /**

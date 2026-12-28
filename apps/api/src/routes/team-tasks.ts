@@ -364,6 +364,9 @@ const PmShowView = Schema.Struct({
     ),
     nextCursor: Schema.optionalKey(Schema.String)
   }),
+  undrivenMissions: Schema.Array(
+    Schema.Struct({ missionId: Schema.String, name: Schema.String, since: Schema.String })
+  ),
   lapsedTurns: Schema.Array(
     Schema.Struct({
       questionId: Schema.String,

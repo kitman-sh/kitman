@@ -666,22 +666,24 @@ const planReviewHandOff = {
     'Handed on: approving a plan decides what gets built, so a person decides it, above all over points the plan reviewer still disputes, which no default approves.'
 } as const
 
-/** Hands a Plan Run's review Question on to a person with why, journaling `handed_on`: the PM approves no plan. */
-const handOnPlanReview = (at: string, questionId: string) =>
+/** Hands a Plan Run's review Question on to a person with why, journaling `handed_on`: the PM approves no plan. Whether it did. */
+const handOnPlanReview = (at: string, questionId: string, key: string) =>
   Effect.gen(function* () {
-    const handed = yield* handOn(`hand_on:${questionId}`, questionId, planReviewHandOff).pipe(
+    const handed = yield* handOn(`hand_on:${key}`, questionId, planReviewHandOff).pipe(
       Effect.as(true),
       Effect.catchTag('StepFailed', () => Effect.succeed(false))
     )
 
     if (handed)
-      yield* action(`handed_on:${questionId}`, {
+      yield* action(`handed_on:${key}`, {
         v: 1,
         at,
         kind: 'handed_on',
         subject: { type: 'question', id: questionId },
         reason: planReviewHandOff.reason
       })
+
+    return handed
   })
 
 /** A work Run's open Question the PM may decide. */
@@ -691,6 +693,8 @@ type AskedQuestion = {
   readonly loop?: string | undefined
   readonly name?: string | undefined
   readonly at: string
+  /** The Event that said the PM got its turn only later, which names the Steps apart from those an earlier read took. */
+  readonly reopenedBy?: number
 }
 
 /**
@@ -700,7 +704,7 @@ type AskedQuestion = {
  * plan review it hands on to a person, as the PM approves no plan. A human-only Question, and one a PM's own Run asked,
  * is left alone.
  */
-export const decideWorkQuestion = (event: RecordedEvent, decided: Decided = new Set()) => {
+export const decideWorkQuestion = (event: RecordedEvent, decided: Decided = new Map()) => {
   const questionId = text(event.data.questionId)
 
   return questionId === undefined
@@ -711,36 +715,53 @@ export const decideWorkQuestion = (event: RecordedEvent, decided: Decided = new 
           humanOnly: event.data.humanOnly === true,
           loop: text(event.data.loop),
           name: text(event.data.name),
-          at: event.occurredAt
+          at: event.occurredAt,
+          ...(event.data.reopened === true ? { reopenedBy: event.sequence } : undefined)
         },
         decided
       )
 }
 
-/** The Questions a Run's PM decided, so its `run.question_asked` and a steered turn decide each once between them. */
-type Decided = Set<string>
+/**
+ * The Questions a Run's PM took up, so its `run.question_asked` and a steered turn decide each once between them. One it
+ * skipped, as it had no turn on it, it takes up again once it gets the turn.
+ */
+export type Decided = Map<string, 'taken' | 'skipped'>
 
 const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
   Effect.gen(function* () {
-    const { questionId } = asked
+    const { questionId, reopenedBy } = asked
+    const before = once.get(questionId)
 
-    if (asked.humanOnly || pmLoops.has(asked.loop ?? '') || once.has(questionId)) return
+    if (asked.humanOnly || pmLoops.has(asked.loop ?? '') || before === 'taken') return
 
-    once.add(questionId)
+    if (before === 'skipped' && reopenedBy === undefined) return
 
-    if (planReviewName.test(asked.name ?? '')) return yield* handOnPlanReview(asked.at, questionId)
+    const key = reopenedBy === undefined ? questionId : `${questionId}:${reopenedBy}`
+
+    once.set(questionId, 'taken')
+
+    if (planReviewName.test(asked.name ?? '')) {
+      if (!(yield* handOnPlanReview(asked.at, questionId, key))) once.set(questionId, 'skipped')
+
+      return
+    }
 
     const subject = { type: 'question' as const, id: questionId }
 
     const journal = (kind: string, reason: string) =>
-      action(`${kind}:${questionId}`, { v: 1, at: asked.at, kind, subject, reason })
+      action(`${kind}:${key}`, { v: 1, at: asked.at, kind, subject, reason })
 
-    const skipped = (refused: StepFailed) => journal('skipped', `Skipped: ${refused.reason}`)
+    const skipped = (refused: StepFailed) => {
+      once.set(questionId, 'skipped')
+
+      return journal('skipped', `Skipped: ${refused.reason}`)
+    }
 
     const pass = (why: string) => {
       const reason = clipped(`Passed: ${why}`)
 
-      return passTurn(`pass:${questionId}`, questionId, reason).pipe(
+      return passTurn(`pass:${key}`, questionId, reason).pipe(
         Effect.andThen(journal('passed', reason)),
         Effect.catchTag('StepFailed', skipped)
       )
@@ -753,7 +774,7 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
     const refusedRead = (refused: StepFailed) => Effect.asVoid(refusedWith('its read of the Question')(refused))
 
     const readGrounds = (step: string, onRefused = refusedRead) =>
-      pmQuestionGrounds(`${step}:${questionId}`, questionId).pipe(
+      pmQuestionGrounds(`${step}:${key}`, questionId).pipe(
         Effect.asSome,
         Effect.catchTag('StepFailed', refused => Effect.as(onRefused(refused), Option.none()))
       )
@@ -773,7 +794,7 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
     if (Option.isNone(grounds)) return
 
     const handOnAs = (handOff: ReturnType<typeof releaseHandOff>) =>
-      handOn(`hand_on:${questionId}`, questionId, handOff).pipe(
+      handOn(`hand_on:${key}`, questionId, handOff).pipe(
         Effect.andThen(journal('handed_on', handOff.reason)),
         Effect.catchTag('StepFailed', refusedWith('its hand-on'))
       )
@@ -787,7 +808,7 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
     if (release?.by === 'person') return yield* handOnAs(releaseHandOff(grounds.value, release.because))
 
     const answerWith = (value: string, reason: string) =>
-      pmAnswer(`decide:${questionId}`, questionId, value, reason).pipe(
+      pmAnswer(`decide:${key}`, questionId, value, reason).pipe(
         Effect.andThen(journal('answered', reason)),
         Effect.catchTag('StepFailed', refusedWith('its answer'))
       )
@@ -809,7 +830,7 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
         yield* answerWith(value, clipped(`Answered, as ${still.because}: ${reason}`))
       })
 
-    const decided = yield* pm(`${readBefore ? 'answer_again' : 'answer'}:${questionId}`, {
+    const decided = yield* pm(`${readBefore ? 'answer_again' : 'answer'}:${key}`, {
       prompt: answerPrompt(grounds.value, steer, release?.because),
       output: release === undefined ? PmDecision : PmReleaseDecision
     }).pipe(
@@ -832,7 +853,7 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
 
     const { kind, recommendation, reason } = decision
 
-    yield* handOn(`decide:${questionId}`, questionId, { kind, recommendation, reason }).pipe(
+    yield* handOn(`decide:${key}`, questionId, { kind, recommendation, reason }).pipe(
       Effect.andThen(journal('handed_on', `${kind}, recommending "${recommendation}": ${reason}`)),
       Effect.catchTag('StepFailed', refusedWith('its hand-on'))
     )
@@ -1628,7 +1649,7 @@ export default defineLoop({
       const actedOnPartial = new Set<string>()
       const read = yield* getMission('mission', missionId)
       const asked: Asked = { stalled: new Map(), diagnoses: new Map(), kitmanBugs: new Map() }
-      const decided: Decided = new Set()
+      const decided: Decided = new Map()
       const refusal: Refusal = {}
 
       if (read.gateReady) gate = yield* startReadyGate('gate:start', missionId)
@@ -1836,6 +1857,8 @@ export default defineLoop({
           types: missionEventTypes,
           correlate: { missionId },
           after,
+          // One at a time, so a new Child Run started in place of a failed one reads on from the Event that failed it.
+          max: 1,
           ...(reporting.until === undefined ? undefined : { until: reporting.until }),
           steered: true
         })
