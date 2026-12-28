@@ -405,6 +405,84 @@ describe('a Mission Update whose Mission cannot be read', () => {
     ])
   })
 
+  it('leaves the PM running when Kitman also refuses the draft for a Milestone it could not read the standing for', async () => {
+    const host = missionHost({ reported: onTrack })
+
+    host.refusals.push('Nobody can see the Mission')
+
+    const ran = await run(host, {
+      recordedEvents: [milestoneClosed, leadChanged(102), completed],
+      activities: { ...host.activities, missionStanding: standingRefusedAt(host, step => step.includes(':101:')) }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(updates(ran.journal.activities)).toEqual([
+      ['update_not_drafted', 'Not drafted: its standing could not be read: Project not found'],
+      ['update_not_drafted', 'Not drafted: Nobody can see the Mission: Milestone Beta closed.'],
+      ['update_drafted', 'Its Mission completed.']
+    ])
+  })
+
+  it('is drafted once, saying its health could not be checked, when the read after it fails', async () => {
+    const host = missionHost({ reported: onTrack, parked })
+
+    const ran = await run(host, {
+      recordedEvents: [milestoneClosed, leadChanged(102), leadChanged(103), completed],
+      activities: {
+        ...host.activities,
+        missionStanding: standingRefusedAt(host, step => step.includes(':101:') || step.endsWith(':drafted'))
+      }
+    })
+
+    expect(updates(ran.journal.activities)).toEqual([
+      ['update_not_drafted', 'Not drafted: its standing could not be read: Project not found'],
+      [
+        'update_drafted',
+        'Milestone Beta closed; health moved from on track to at risk: the PM parked KIT-1. Whether it has this health could not be read: Project not found'
+      ],
+      ['update_drafted', 'Its Mission completed.']
+    ])
+    expect(drafted(host)).toEqual([
+      ['101:milestone.closed', 'at_risk'],
+      ['900:mission.completed', 'at_risk']
+    ])
+  })
+
+  it("leaves a change of health to its own draft when the read after an earlier PM Run's draft fails", async () => {
+    const host = missionHost({ reported: onTrack })
+    const waits: (string | undefined)[] = []
+
+    const nextEvents = {
+      run: ({ after, until }: { readonly after: number; readonly until?: string | undefined }) =>
+        Effect.sync(() => {
+          if (after === 0) return { events: [milestoneClosed], cursor: 101 }
+          waits.push(until)
+
+          return until === undefined ? { events: [completed], cursor: 900 } : { events: [], cursor: after }
+        })
+    }
+
+    await run(host, { recordedEvents: [], activities: { ...host.activities, nextEvents } })
+    Object.assign(host.facts, { parked, at: '2026-12-11T10:00:00.000Z' })
+    waits.length = 0
+
+    await run(host, {
+      recordedEvents: [],
+      activities: {
+        ...host.activities,
+        nextEvents,
+        missionStanding: standingRefusedAt(host, step => step === 'standing:101:milestone.closed:drafted')
+      }
+    })
+
+    expect(waits).toEqual(['2026-12-11T11:00:00.000Z', undefined])
+    expect(drafted(host)).toEqual([
+      ['101:milestone.closed', 'on_track'],
+      ['900:mission.completed', 'on_track'],
+      ['time:2026-12-11T11:00:00.000Z', 'at_risk']
+    ])
+  })
+
   it('leaves the PM running when its standing cannot be read as it starts, and carries out an earlier answer later', async () => {
     const host = missionHost({ reported: onTrack, unappliedMove: 'question-1' })
 

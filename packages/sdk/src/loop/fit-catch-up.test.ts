@@ -60,4 +60,15 @@ describe('fitCatchUp', () => {
       openQuestions: 5000 - openQuestions.length
     })
   })
+
+  it.each([
+    ['Questions', { failedRuns: many(3, failure), openQuestions: many(5000, question) }],
+    ['failed Runs', { failedRuns: many(5000, failure), openQuestions: many(3, question) }]
+  ])('gives %s the room the others leave', (_kind, caughtUp) => {
+    const fitted = fitCatchUp(caughtUp)
+
+    expect(bytes(fitted)).toBeLessThanOrEqual(journalEntryMaxBytes)
+    expect(bytes(fitted)).toBeGreaterThan(journalEntryMaxBytes * 0.9)
+    expect(Math.min(fitted.failedRuns.length, fitted.openQuestions.length)).toBe(3)
+  })
 })

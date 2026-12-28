@@ -41,7 +41,12 @@ export type Reporting = {
   /** When to look at the health next with no Event: time alone changes it then, or a read that failed is tried again. */
   until?: string | undefined
   /** This Run's last draft: a person who discards it removes its record, but it was reported. */
-  drafted?: { readonly updateId: string; readonly health: MissionHealth }
+  drafted?: {
+    readonly updateId: string
+    readonly health: MissionHealth
+    /** The read after it failed, so it may be an earlier PM Run's, with another health; the next standing tells. */
+    readonly unconfirmed?: true
+  }
   /** A health change not drafted, tried again at each Event, without writing it again when it was written. */
   refused?: {
     readonly health: MissionHealth
@@ -63,6 +68,20 @@ export const earliest = (one: string | undefined, other: string | undefined) =>
 
 const lastReported = ({ reported }: MissionStanding, { drafted }: Reporting) =>
   drafted === undefined || drafted.updateId === reported?.updateId ? reported?.health : drafted.health
+
+/** When to look at the health next with no Event, within the hour while the last draft is unconfirmed. */
+const nextLook = (standing: MissionStanding, { drafted }: Reporting) =>
+  earliest(nextHealthChange(standing), drafted?.unconfirmed === true ? readAgainAfter(standing.at) : undefined)
+
+/** Takes an unconfirmed draft's health from the standing, and forgets a draft that is not the one reported. */
+const confirmDrafted = ({ reported }: MissionStanding, reporting: Reporting) => {
+  const { drafted } = reporting
+
+  if (drafted?.unconfirmed !== true) return
+
+  if (reported?.updateId === drafted.updateId) reporting.drafted = reported
+  else delete reporting.drafted
+}
 
 /**
  * What the Child Run knows as it starts. A health that already differs from the reported one, or from on track when none
@@ -346,9 +365,10 @@ export const standingToReport = (
   reporting: Reporting
 ) =>
   missionStanding(`standing:${key}`, missionId).pipe(
-    Effect.tap(() =>
+    Effect.tap(standing =>
       Effect.sync(() => {
         delete reporting.unread
+        confirmDrafted(standing, reporting)
       })
     ),
     Effect.catchTag('StepFailed', ({ reason }: StepFailed) =>
@@ -364,7 +384,7 @@ export const standingToReport = (
 
         if (!known || milestoneClosed || isEvent(cause, 'mission.completed'))
           yield* notDrafted(
-            key,
+            `${key}:standing`,
             missionId,
             cause?._tag === 'Event' ? cause.event.occurredAt : now,
             `its standing could not be read: ${reason}`
@@ -394,7 +414,7 @@ const reportCause = (
     const { health, reason } = computed
     const last = lastReported(standing, reporting)
 
-    reporting.until = nextHealthChange(standing)
+    reporting.until = nextLook(standing, reporting)
 
     const occasion: Occasion | undefined = yield* occasionOf(key, missionId, cause, standing.handledUntil)
 
@@ -438,20 +458,32 @@ const reportCause = (
 
     delete reporting.refused
 
-    if (health !== last) {
-      const now = yield* missionStanding(`standing:${key}:drafted`, missionId).pipe(
-        Effect.catchTag('StepFailed', () => Effect.undefined)
-      )
+    const now =
+      health === last
+        ? undefined
+        : yield* missionStanding(`standing:${key}:drafted`, missionId).pipe(
+            Effect.catchTag('StepFailed', failed =>
+              Effect.succeed({ unconfirmed: `whether it has this health could not be read: ${failed.reason}` })
+            )
+          )
 
-      // An earlier PM Run's draft for this Event stands; the change of health since is due at once, under its own key.
-      if (now !== undefined && now.reported?.updateId !== draft.draftId) {
-        reporting.until = now.at
+    const unconfirmed = now !== undefined && 'unconfirmed' in now ? now.unconfirmed : undefined
 
-        return
-      }
+    // An earlier PM Run's draft for this Event stands; the change of health since is due at once, under its own key.
+    if (now !== undefined && !('unconfirmed' in now) && now.reported?.updateId !== draft.draftId) {
+      reporting.until = now.at
+
+      return
     }
 
-    reporting.drafted = { updateId: draft.draftId, health }
+    const stillUnconfirmed = unconfirmed !== undefined || (now === undefined && reporting.drafted?.unconfirmed === true)
+
+    reporting.drafted = {
+      updateId: draft.draftId,
+      health,
+      ...(stillUnconfirmed ? { unconfirmed: true } : undefined)
+    }
+    reporting.until = nextLook(standing, reporting)
 
     yield* action(`update_drafted:${key}`, {
       v: 1,
@@ -461,7 +493,9 @@ const reportCause = (
       reason: clipped(
         [
           why,
-          ...[occasion?.unread, draft.unread].flatMap(unread => (unread === undefined ? [] : [capitalized(unread)]))
+          ...[occasion?.unread, draft.unread, unconfirmed].flatMap(unread =>
+            unread === undefined ? [] : [capitalized(unread)]
+          )
         ].join(' ')
       )
     })

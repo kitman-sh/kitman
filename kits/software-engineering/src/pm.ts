@@ -7,6 +7,7 @@ import {
   defineLoop,
   getMission,
   listMissions,
+  type MissionCatchUp,
   missionCatchUp,
   nextEvents,
   pauseChild,
@@ -248,10 +249,17 @@ export default defineLoop({
        */
       const catchUpOnHosts = (name: string, id: string) =>
         Effect.gen(function* () {
-          const failedRuns = yield* missionCatchUp(`host_catch_up:${name}`, id).pipe(
-            Effect.map(caughtUp => caughtUp.failedRuns),
-            Effect.catchTag('StepFailed', () => Effect.succeed([]))
+          const { failedRuns, omitted }: MissionCatchUp = yield* missionCatchUp(`host_catch_up:${name}`, id).pipe(
+            Effect.catchTag('StepFailed', () => Effect.succeed({ failedRuns: [], openQuestions: [] }))
           )
+
+          if (omitted !== undefined && omitted.failedRuns > 0)
+            yield* journal(
+              `not_caught_up:${name}`,
+              'not_caught_up',
+              { type: 'mission', id },
+              `Not caught up on whether a Runner's host failed the oldest from before it started, too many to read at once: ${omitted.failedRuns} failed Runs`
+            )
 
           for (const [index, { occurredAt, ...data }] of failedRuns.entries()) {
             const failure = hostFailureOf({ ...data, missionId: id }, 'failed', `${name}:${index}`)
