@@ -22,6 +22,17 @@ describe('the Event sequence up to which a Run dealt with what it read', () => {
     ).toBe(10)
   })
 
+  it('leaves out a read ahead, whose Events it has yet to deal with', () => {
+    expect(
+      handledCursor([
+        read('next_events/events:0', 10, 1),
+        read('next_events/events:1', 20, 1),
+        read('next_events/ahead:1', 40, 2),
+        read('next_events_more/ahead:1/1', 50, 1)
+      ])
+    ).toBe(10)
+  })
+
   it('is unknown when it read nothing, or only its first Events', () => {
     expect(handledCursor([])).toBeUndefined()
     expect(handledCursor([read('next_events/events:0', 10, 1)])).toBeUndefined()

@@ -1,12 +1,10 @@
-import * as BunServices from '@effect/platform-bun/BunServices'
-import { readOutlines, sdkSteps } from '@kitman-sh/sdk/build'
+import { sdkSteps } from '@kitman-sh/sdk/build'
 import { loopManifest } from '@kitman-sh/sdk/loop'
 import type { RunGraphNode } from '@kitman/core'
 import type { LoopOutline, OutlineNode } from '@kitman/core/loop-outline'
 import { runOutline, type ReturnedRun, type RunOutlineNode } from '@kitman/core/run-outline'
 import { describe, expect, it, setDefaultTimeout } from 'bun:test'
 import * as Effect from 'effect/Effect'
-import * as Path from 'effect/Path'
 import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import path from 'node:path'
@@ -15,6 +13,7 @@ import deploy from './deploy'
 import errand from './errand'
 import firewatch from './firewatch'
 import hillclimb from './hillclimb'
+import { readKitOutlines } from './outlines.test-support'
 import release from './release'
 import sweep from './sweep'
 import tidy from './tidy'
@@ -42,13 +41,7 @@ const nodesIn = (outline: LoopOutline, { intoSteps = true } = {}): OutlineNode[]
     }
   })
 
-const outlines = Effect.runPromise(
-  Effect.gen(function* () {
-    const path = yield* Path.Path
-
-    return yield* readOutlines(path.resolve(import.meta.dir, '..'))
-  }).pipe(Effect.provide(BunServices.layer))
-)
+const outlines = readKitOutlines()
 
 /** Where each Step and Child Run its `run` can ask for is written, once each. */
 const stepsOf = (outline: LoopOutline) =>
@@ -69,16 +62,16 @@ describe('the shipped Loops read for their outlines', () => {
       hindsight: 8,
       land: 7,
       'land-epic': 4,
-      plan: 65,
+      plan: 67,
       'mission-update': 6,
-      pm: 58,
-      'pm-mission': 104,
-      release: 34,
+      pm: 61,
+      'pm-mission': 112,
+      release: 35,
       'release-set': 6,
       research: 8,
-      review: 18,
+      review: 19,
       revert: 10,
-      conductor: 172,
+      conductor: 174,
       sweep: 26,
       'talk-to-pm': 2,
       tidy: 18
@@ -174,7 +167,7 @@ describe('the shipped Loops read for their outlines', () => {
       node => node.kind === 'step' && node.step === 'level'
     )
 
-    expect(level).toMatchObject({ kind: 'step', defined: true, at: 'src/conductor.ts:1055' })
+    expect(level).toMatchObject({ kind: 'step', defined: true, at: 'src/conductor.ts:1073' })
     expect(
       nodesIn(level?.kind === 'step' ? (level.outline ?? []) : []).flatMap(node =>
         node.kind === 'step' ? [node.step] : []
@@ -190,11 +183,14 @@ describe('the shipped Loops read for their outlines', () => {
     const stepsIn = (nodes: LoopOutline) =>
       nodesIn(nodes, { intoSteps: false }).flatMap(node => (node.kind === 'step' ? [node.step] : []))
 
-    expect(stepsIn(outline)).toEqual(['ranged', 'checked', 'seated', 'judged', 'followedUp'])
+    expect(stepsIn(outline)).toEqual(['ranged', 'checked', 'seated', 'checked', 'seated', 'judged', 'followedUp'])
 
-    const many = outline.flatMap(node => (node.kind === 'many' ? [node] : []))
+    const many = nodesIn(outline, { intoSteps: false }).flatMap(node => (node.kind === 'many' ? [node] : []))
 
-    expect(many.map(node => [node.label, stepsIn(node.nodes)])).toEqual([['Effect.forEach(seats)', ['seated']]])
+    expect(many.map(node => [node.label, stepsIn(node.nodes)])).toEqual([
+      ['Effect.forEach(seats)', ['seated']],
+      ['Effect.forEach(seats)', ['seated']]
+    ])
     expect(nodesIn(outline).filter(node => node.kind === 'runtime')).toEqual([])
 
     const endsOf = (step: string) =>
@@ -207,9 +203,9 @@ describe('the shipped Loops read for their outlines', () => {
       )
 
     expect(endsOf('ranged')).toEqual(['ReviewBaseUnpinned', 'ReviewTargetMissing', 'ReviewDiffEmpty', 'Ranged'])
-    expect(endsOf('checked')).toEqual(['Checked'])
+    expect(endsOf('checked')).toEqual(['Checked', 'Checked'])
     // A seat ends with what its Agent answers, a SeatOutput, known only at run time.
-    expect(endsOf('seated')).toEqual(['run time'])
+    expect(endsOf('seated')).toEqual(['run time', 'run time'])
     expect(endsOf('judged')).toEqual(['Reviewed'])
     expect(endsOf('followedUp')).toEqual(['Posted', 'Posted', 'Done | Fixed', 'Done | Built', 'Done'])
     // A revision range ends with its review, and a ChangeRequest after its follow-up.
@@ -235,6 +231,7 @@ describe('the shipped Loops read for their outlines', () => {
     expect(own.flatMap(node => (node.kind === 'step' && node.defined === true ? [node.step] : []))).toEqual([
       'deliverable',
       'reproduced',
+      'implemented',
       'implemented',
       'split-filed',
       'rallied',
@@ -278,7 +275,7 @@ describe('the shipped Loops read for their outlines', () => {
 
     expect([
       ...new Set(own.flatMap(node => (node.kind === 'step' && node.defined === true ? [node.step] : [])))
-    ]).toEqual(['deploy', 'gate', 'cut', 'adopt', 'notes', 'approve', 'land', 'publish'])
+    ]).toEqual(['deploy', 'gate', 'cut', 'notes', 'adopt', 'approve', 'land', 'publish'])
 
     const statuses = new Set(own.flatMap(node => (node.kind === 'end' ? (node.statuses ?? []) : [])))
 
@@ -601,7 +598,9 @@ describe("a Run's journal laid over the shipped Loops", () => {
       )
     )
 
-    expect(reviewed.taken).toContain('!reviewedHere && kitmanApproval === undefined && pipeline.approved !== head')
+    expect(reviewed.taken).toContain(
+      '!reviewedHere && kitmanApproval === undefined && latestPipeline.approved !== head'
+    )
     expect(looksOf(reviewed)).toEqual(["repeat for (let cycle = 1; next._tag === 'Again'; cycle++) 1"])
     expect(asked.taken).toEqual([...reviewed.taken, 'else'])
     expect(looksOf(asked)).toEqual(["repeat for (let cycle = 1; next._tag === 'Again'; cycle++) 1"])
@@ -650,6 +649,7 @@ describe("a Run's journal laid over the shipped Loops", () => {
         'caughtUp',
         'runnerStopped',
         'targetChecked',
+        'failureRechecked',
         'waitedOut',
         'answered',
         'forgeRechecked',

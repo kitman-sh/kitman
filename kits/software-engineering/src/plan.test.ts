@@ -3577,12 +3577,14 @@ describe('plan', () => {
         })
       ))
 
-    describe('from a Plan Run whose review did not converge', () => {
+    describe('from an earlier Plan Run', () => {
+      const keptPlanStep = 'keptPlanRead[plan-run-1]/kept-plan'
+
       const lastRevised = { ...reworked, spec: 'Admins sign in with SSO, through the identity gateway.' }
 
       const stillRaised = { ticket: 'api', concern: 'api bundles two domains', earlier: 'c1' }
 
-      /** What a Plan Run that did not converge kept, as Kitman would give it to a later one. */
+      /** The newest plan a failed Plan Run kept, as Kitman would give it to a later one. */
       const keptBy = (outputs: TestLoopScript['outputs'], input?: { readonly reviewRevisions: number }) =>
         Effect.gen(function* () {
           const kept: {
@@ -3602,16 +3604,18 @@ describe('plan', () => {
             }
           })
 
-          expect(failure(run.result)).toMatchObject({ _tag: 'ReviewNotConverging' })
+          expect(Exit.isFailure(run.result)).toBe(true)
           expect(mission.requests).toEqual([])
-          expect(kept.map(({ kind }) => kind)).toEqual(['plan_unsettled'])
+          expect(new Set(kept.map(({ kind }) => kind))).toEqual(new Set(['plan_unsettled']))
 
-          return kept.map(({ title, text, data }) => ({
-            artifactId: 'kept',
-            title,
-            text,
-            ...(data === undefined ? undefined : { data })
-          }))[0]
+          return kept
+            .map(({ title, text, data }) => ({
+              artifactId: 'kept',
+              title,
+              text,
+              ...(data === undefined ? undefined : { data })
+            }))
+            .at(-1)
         })
 
       const unsettled = keptBy({
@@ -3624,7 +3628,7 @@ describe('plan', () => {
       const continued = (artifact: Schema.Json | undefined, outputs: TestLoopScript['outputs']) =>
         fileLoop({
           input: { fromPlanRunId: 'plan-run-1' },
-          hostSteps: { 'unsettled-plan-of': artifact === undefined ? {} : { artifact } },
+          hostSteps: { [keptPlanStep]: artifact === undefined ? {} : { artifact } },
           outputs: outputs ?? {}
         })
 
@@ -3663,7 +3667,7 @@ describe('plan', () => {
 
             expect(failure(run.result)).toMatchObject({ _tag: 'ReviewNotConverging', revisions: 1 })
             expect(mission.requests).toEqual([])
-            expect(run.steps.map(({ name }) => name)).toContain('unsettled-plan')
+            expect(run.steps.map(({ name }) => name)).toContain('reviewRevised[1]/rechecked-plan')
           })
         ))
 
@@ -3673,6 +3677,68 @@ describe('plan', () => {
             const kept = yield* keptBy({ plan: reworked, 'plan-review': concerns('api') }, { reviewRevisions: 0 })
 
             expect(kept?.text).toContain('api is too big')
+          })
+        ))
+
+      it('reviews a kept plan no review ended on before it files it', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const kept = yield* keptBy({ plan: lastRevised, 'plan-review': scriptedFailure('git failed') })
+
+            const { run, mission } = yield* continued(kept, { 'plan-review': noConcerns, 'criteria-check': noneMet })
+
+            expect(run.agentLaunches.map(launch => launch.step)).toEqual(['plan-review', 'criteria-check'])
+            expect(run.agentLaunches[0]?.prompt).toContain(lastRevised.spec)
+            expect(mission.requests).toHaveLength(1)
+          })
+        ))
+
+      it('goes on past plan review when the kept plan had no concerns left', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const kept = yield* keptBy({
+              plan: reworked,
+              'plan-review': concerns('api'),
+              'reviewRevised[1]/plan-review:revise': { ...lastRevised, declined: [] },
+              'reviewRevised[1]/plan-review:recheck': noConcerns,
+              'criteria-check': scriptedFailure('git failed')
+            })
+
+            const { run, mission } = yield* continued(kept, { 'criteria-check': noneMet })
+
+            expect(run.agentLaunches.map(launch => launch.step)).toEqual(['criteria-check'])
+            expect(run.agentLaunches[0]?.prompt).toContain(lastRevised.spec)
+            expect(mission.requests).toHaveLength(1)
+          })
+        ))
+
+      it('goes on from the plan that Run had taken over when it kept none of its own', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const artifact = yield* unsettled
+
+            const { run } = yield* fileLoop({
+              input: { fromPlanRunId: 'plan-run-2' },
+              hostSteps: {
+                'keptPlanRead[plan-run-2]/kept-plan': {},
+                'keptPlanRead[plan-run-2]/kept-plan-run': {
+                  runId: 'plan-run-2',
+                  loop: 'plan',
+                  status: 'failed',
+                  input: { ...fileInput, fromPlanRunId: 'plan-run-1' }
+                },
+                [keptPlanStep]: artifact === undefined ? {} : { artifact }
+              },
+              outputs: {
+                'reviewRevised[1]/plan-review:revise': { ...lastRevised, declined: [] },
+                'reviewRevised[1]/plan-review:recheck': noConcerns,
+                'criteria-check': noneMet
+              }
+            })
+
+            expect(Exit.isSuccess(run.result)).toBe(true)
+            expect(run.agentLaunches[0]?.step).toBe('reviewRevised[1]/plan-review:revise')
+            expect(run.agentLaunches[0]?.prompt).toContain(stillRaised.concern)
           })
         ))
 
@@ -3693,7 +3759,7 @@ describe('plan', () => {
 
             const { run, mission } = yield* fileLoop({
               input: { fromPlanRunId: 'plan-run-1', ...input },
-              hostSteps: { 'unsettled-plan-of': artifact === undefined ? {} : { artifact } },
+              hostSteps: { [keptPlanStep]: artifact === undefined ? {} : { artifact } },
               outputs: {}
             })
 
@@ -3714,7 +3780,7 @@ describe('plan', () => {
           Effect.gen(function* () {
             const { run, mission } = yield* fileLoop({
               input: { fromPlanRunId: 'plan-run-1' },
-              hostSteps: { 'unsettled-plan-of': read },
+              hostSteps: { [keptPlanStep]: read },
               outputs: anew
             })
 

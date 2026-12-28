@@ -14,11 +14,15 @@ const readKey = (name: string) => {
   return `${kind}/${/_more\//u.test(name) ? step.replace(/\/\d+$/u, '') : step}`
 }
 
+/** A Loop names a read `ahead:…` when it looks at Events it deals with only once a later read returns them. */
+const readsAhead = (name: string) => /^next_events[^/]*\/ahead:/u.test(name)
+
 /**
  * The cursor before the last read when that one returned Events, as nothing says they were all dealt with; else the last
  * read's own. For a Loop that deals with each read before the next.
  */
-export const handledCursor = (reads: readonly JournaledRead[]) => {
+export const handledCursor = (journaled: readonly JournaledRead[]) => {
+  const reads = journaled.filter(read => !readsAhead(read.name))
   const last = Math.max(...reads.map(read => read.cursor))
   const atLast = reads.filter(read => read.cursor === last)
 

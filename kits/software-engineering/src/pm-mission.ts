@@ -3,6 +3,7 @@ import {
   type ActionSubjectType,
   capabilitiesOf,
   defineLoop,
+  type EventsRead,
   type CaughtUpFailure,
   type CaughtUpQuestion,
   getMission,
@@ -60,6 +61,7 @@ import {
 import { settledWords, standingOf, taskClosed } from './pm-standing'
 import { type ReportCause, reportHealth, startReporting } from './pm-update'
 import conductor from './conductor'
+import { stuckLandings } from './pm-stuck-landing'
 import {
   conductorLoop,
   pmConductorAgainPurpose,
@@ -213,7 +215,7 @@ const askAboutStalled = (stalled: Stalled, situation: string, asked: Asked, reco
   Effect.gen(function* () {
     const { runId, taskId, changeRequestId, why, at } = stalled
     const subject = stalledSubject(stalled)
-    const reason = `Asked a person: ${situation}: ${why}`
+    const reason = clipped(`Asked a person: ${situation}: ${why}`)
 
     const refused = yield* pmAsk(`ask_${stalled.ended}:${stalled.key}`, {
       kind: 'person_approval',
@@ -223,7 +225,7 @@ const askAboutStalled = (stalled: Stalled, situation: string, asked: Asked, reco
         (taskId === undefined
           ? `Hand it on to diagnosis`
           : `Park it: move its Task to Backlog with a finding${changeRequestId === undefined ? '' : `, leaving ChangeRequest ${changeRequestId} open`}`),
-      reason: `${situation}, so a person decides how its work goes on`,
+      reason: clipped(`${situation}, so a person decides how its work goes on`),
       subject,
       missionId: stalled.missionId
     }).pipe(
@@ -239,8 +241,82 @@ const askAboutStalled = (stalled: Stalled, situation: string, asked: Asked, reco
       `asked_${stalled.ended}:${stalled.key}`,
       refused === undefined
         ? { v: 1, at, kind: 'asked', subject, reason }
-        : { v: 1, at, kind: 'not_asked', subject, reason: `Not asked: Kitman refused its Question: ${refused}: ${why}` }
+        : {
+            v: 1,
+            at,
+            kind: 'not_asked',
+            subject,
+            reason: clipped(`Not asked: Kitman refused its Question: ${refused}: ${situation}: ${why}`)
+          }
     )
+  })
+
+/** The stopped landings of the Mission, whose Questions join `asked`. */
+const landingsAsking = (asked: Asked) =>
+  stuckLandings({
+    isAsked: taskId =>
+      [...asked.stalled.values()].some(stalled => stalled.taskId === taskId) ||
+      [...asked.diagnoses.values()].some(({ stuck }) => stuck.needed.taskId === taskId),
+    ask: (landing, situation) => askAboutStalled(landing, situation, asked)
+  })
+
+/** The PM's hold on the Mission's stopped landings, and the Runs whose landing a later one read with them stands for. */
+type Landings = ReturnType<typeof landingsAsking> & { readonly later: Map<string, string> }
+
+/** Whether the PM decides how the Run's work lands: it landed, or built, a Task. */
+const landsTask = (loop: string | undefined) => loop === buildLoop || landingLoops.has(loop ?? '')
+
+const stoppedKey = (ended: Stalled['ended'], data: RecordedEvent['data']) =>
+  `${ended}:${text(data.runId)}:${integer(data.attempt) ?? 1}`
+
+const stopEventTypes: readonly string[] = ['run.failed', 'run.partial']
+
+/** Notes, of the Runs in `events` that stopped landing one Task, the last not `followed` yet as followed for the others. */
+const noteLaterStops = (events: readonly RecordedEvent[], followed: ReadonlySet<string>, later: Landings['later']) => {
+  const last = new Map<string, { readonly runId: string; readonly stop: string }>()
+
+  later.clear()
+
+  for (const { type, data, sequence } of events.toReversed()) {
+    const ended = type === 'run.partial' ? 'partial' : type === 'run.failed' ? 'failed' : undefined
+    const loop = text(data.loop)
+    const taskId = text(data.taskId)
+    const runId = text(data.runId)
+
+    if (ended === undefined || taskId === undefined || runId === undefined || text(data.parentRunId) !== undefined)
+      continue
+
+    // A failed Build is retried or diagnosed, not landed.
+    if (ended === 'failed' ? !landingLoops.has(loop ?? '') : !landsTask(loop)) continue
+
+    if (hostFailureOf(data, ended, String(sequence)) !== undefined) continue
+
+    if (ended === 'failed' && followed.has(failureKey(data))) continue
+
+    const stop = stoppedKey(ended, data)
+    const latest = last.get(taskId)
+
+    if (latest === undefined) last.set(taskId, { runId, stop })
+    else if (latest.stop !== stop) later.set(stop, latest.runId)
+  }
+}
+
+/** Takes the next move on the Run's stopped landing, or asks as the Loop version before did about a Run that one read. */
+const decideLanding = <A, E, R>(
+  landings: Landings,
+  stalled: Stalled,
+  situation: string | undefined,
+  before: Effect.Effect<A, E, R>
+) =>
+  Effect.gen(function* () {
+    const { taskId, ended, runId, attempt } = stalled
+
+    if (taskId === undefined) return yield* Effect.asVoid(before)
+
+    const why = situation === undefined ? stalled.why : clipped(`${stalled.why}. ${situation}`)
+    const later = landings.later.get(stoppedKey(ended, { runId, attempt }))
+
+    if (!(yield* landings.follow({ ...stalled, taskId, why }, later))) yield* before
   })
 
 /** Whether the Child Run is the take-over Build a PM of the Mission started, which the PM follows itself. */
@@ -264,10 +340,16 @@ const infrastructureAttempts = 3
 /**
  * A failed Run of the Mission, which the PM never leaves unhandled: a Child Run it leaves to its parent; a Release to
  * its `release.finished`; a Build it retries once; a Conductor or Land that failed on its infrastructure it replaces,
- * once, with a new Conductor; any other Run that failed on its infrastructure it retries once; about anything else, it
- * asks a person.
+ * once, with a new Conductor, and takes the next move on its Task's landing itself when it failed otherwise; any other Run
+ * that failed on its infrastructure it retries once; about anything else, it asks a person.
  */
-const followFailedRun = (missionId: string, data: RecordedEvent['data'], at: string, asked: Asked) =>
+const followFailedRun = (
+  missionId: string,
+  data: RecordedEvent['data'],
+  at: string,
+  asked: Asked,
+  landings: Landings
+) =>
   Effect.gen(function* () {
     const runId = text(data.runId)
     const loop = text(data.loop)
@@ -337,6 +419,11 @@ const followFailedRun = (missionId: string, data: RecordedEvent['data'], at: str
     const ask = (situation: string, recommendation?: string) =>
       askAboutStalled(stalled, situation, asked, recommendation)
 
+    const goOn = (situation: string, recommendation?: string) =>
+      landingLoops.has(loop ?? '')
+        ? decideLanding(landings, stalled, situation, ask(situation, recommendation))
+        : ask(situation, recommendation)
+
     if (loop === buildLoop) {
       const stuck = stuckOf(stalled)
 
@@ -348,10 +435,10 @@ const followFailedRun = (missionId: string, data: RecordedEvent['data'], at: str
     }
 
     if (purpose === pmConductorAgainPurpose)
-      return yield* ask('The Conductor the PM started after its infrastructure failed has failed too')
+      return yield* goOn('The Conductor the PM started after its infrastructure failed has failed too')
 
     if (infraClass === undefined)
-      return yield* ask(
+      return yield* goOn(
         pmConductor ? 'The Conductor the PM started for it failed' : `The PM does not retry ${errorClass} on its own`
       )
 
@@ -360,7 +447,7 @@ const followFailedRun = (missionId: string, data: RecordedEvent['data'], at: str
     if (!pmConductor && !landingLoops.has(loop ?? '')) return yield* retryOnce(data, stalled, infraClass, ask)
 
     if (changeRequestId === undefined)
-      return yield* ask(
+      return yield* goOn(
         'It failed on its infrastructure, and left no open ChangeRequest for a new Conductor to land',
         again
       )
@@ -377,7 +464,7 @@ const followFailedRun = (missionId: string, data: RecordedEvent['data'], at: str
     ).pipe(
       Effect.map(started => started.runId),
       Effect.catchTag('StepFailed', refused =>
-        ask(`Kitman refused a new Conductor for it: ${refused.reason}`, again).pipe(Effect.as(undefined))
+        goOn(`Kitman refused a new Conductor for it: ${refused.reason}`, again).pipe(Effect.as(undefined))
       )
     )
 
@@ -996,16 +1083,23 @@ const recoverIdle = (missionId: string, event: RecordedEvent, asked: Asked) =>
 const failureKey = (data: RecordedEvent['data']) => `${text(data.runId) ?? ''}:${integer(data.attempt) ?? 1}`
 
 /** Follows a failed Run of the Mission; one its Runner's host failed is recorded, not retried. */
-const followFailure = (missionId: string, data: RecordedEvent['data'], source: string, at: string, asked: Asked) => {
+const followFailure = (
+  missionId: string,
+  data: RecordedEvent['data'],
+  source: string,
+  at: string,
+  asked: Asked,
+  landings: Landings
+) => {
   const hostFailure = hostFailureOf(data, 'failed', source)
 
   return hostFailure === undefined
-    ? followFailedRun(missionId, data, at, asked)
+    ? followFailedRun(missionId, data, at, asked, landings)
     : recordHostFailure(missionId, hostFailure, at)
 }
 
 /** A failed Run from before the Child Run started, followed as its `run.failed` would be. */
-const catchUpFailure = (missionId: string, failed: CaughtUpFailure, source: string, asked: Asked) =>
+const catchUpFailure = (missionId: string, failed: CaughtUpFailure, source: string, asked: Asked, landings: Landings) =>
   Effect.gen(function* () {
     const { occurredAt, ...data } = failed
 
@@ -1018,7 +1112,7 @@ const catchUpFailure = (missionId: string, failed: CaughtUpFailure, source: stri
         reason: `Caught up on run.failed from before it started: ${failed.errorClass}`
       })
 
-    yield* followFailure(missionId, data, source, occurredAt, asked)
+    yield* followFailure(missionId, data, source, occurredAt, asked, landings)
   })
 
 /** An open Question from before the Child Run started, read as its `run.question_asked` would be. */
@@ -1033,10 +1127,16 @@ const catchUpQuestion = (question: CaughtUpQuestion) =>
 
 /**
  * Follows a partial Run of the Mission, which the PM never leaves unhandled: a Child Run it leaves to its parent; one
- * whose Task is Done or canceled needs nothing; a Build's or Conductor's open ChangeRequest it starts a Conductor on once
- * per Task; about anything else, it asks a person.
+ * whose Task is Done or canceled needs nothing; on the landing of a Task it takes the next move itself; on a Build's or
+ * Conductor's open ChangeRequest without a Task it starts one Conductor; about anything else, it asks a person.
  */
-const followPartialRun = (missionId: string, event: RecordedEvent, actedOn: Set<string>, asked: Asked) =>
+const followPartialRun = (
+  missionId: string,
+  event: RecordedEvent,
+  actedOn: Set<string>,
+  asked: Asked,
+  landings: Landings
+) =>
   Effect.gen(function* () {
     const data = event.data
     const runId = text(data.runId)
@@ -1068,23 +1168,20 @@ const followPartialRun = (missionId: string, event: RecordedEvent, actedOn: Set<
     const subject = taskId === undefined ? { type: 'run' as const, id: runId } : { type: 'task' as const, id: taskId }
     const what = isBuild ? 'Build' : isConductor ? 'Conductor' : `${loop ?? 'unknown'} Run`
 
-    const ask = (situation: string) =>
-      askAboutStalled(
-        {
-          missionId,
-          runId,
-          attempt,
-          key,
-          taskId,
-          changeRequestId,
-          what,
-          ended: 'partial',
-          why: partial,
-          at
-        },
-        situation,
-        asked
-      )
+    const stalled: Stalled = {
+      missionId,
+      runId,
+      attempt,
+      key,
+      taskId,
+      changeRequestId,
+      what,
+      ended: 'partial',
+      why: partial,
+      at
+    }
+
+    const ask = (situation: string) => askAboutStalled(stalled, situation, asked)
 
     if (parentRunId !== undefined && !(yield* ownTakeover(`pm_parent_partial:${key}`, missionId, data)))
       return yield* action(`left_to_parent:${key}`, {
@@ -1112,48 +1209,59 @@ const followPartialRun = (missionId: string, event: RecordedEvent, actedOn: Set<
       reason: clipped(`Nothing to do: ${settledWords(standing)}: ${partial}`)
     })
 
-    if (!isBuild && !isConductor)
-      return yield* taskClosed(standing) ? notNeeded : ask(`The PM starts nothing of its own after a partial ${what}`)
+    const oneConductor = Effect.gen(function* () {
+      if (!isBuild && !isConductor)
+        return yield* taskClosed(standing) || (landsTask(loop) && standing.why === 'superseded')
+          ? notNeeded
+          : ask(`The PM starts nothing of its own after a partial ${what}`)
 
-    const actedBefore =
-      pmConductor ||
-      taskRunPurposes.some(purpose => pmConductorPurposes.has(String(purpose))) ||
-      (taskId !== undefined && actedOn.has(taskId)) ||
-      (retriedBy !== undefined && (yield* pmRunOf(`pm_run_partial:${key}`, retriedBy, missionId)).pm)
+      const actedBefore =
+        pmConductor ||
+        taskRunPurposes.some(purpose => pmConductorPurposes.has(String(purpose))) ||
+        (taskId !== undefined && actedOn.has(taskId)) ||
+        (retriedBy !== undefined && (yield* pmRunOf(`pm_run_partial:${key}`, retriedBy, missionId)).pm)
 
-    if (taskId !== undefined) actedOn.add(taskId)
+      if (taskId !== undefined) actedOn.add(taskId)
 
-    if (!standing.needed) return yield* notNeeded
+      if (!standing.needed) return yield* notNeeded
 
-    if (actedBefore) return yield* ask('It ended partial again after the PM acted on it')
+      if (actedBefore) return yield* ask('It ended partial again after the PM acted on it')
 
-    if (changeRequestId === undefined) return yield* ask('It left no open ChangeRequest for a Conductor to land')
+      if (changeRequestId === undefined) return yield* ask('It left no open ChangeRequest for a Conductor to land')
 
-    const started = yield* startRun(
-      `conductor:${key}`,
-      conductorLoop,
-      { changeRequestId, ...(taskId === undefined ? undefined : { taskId }) },
-      {
-        purpose: pmConductorPurpose,
-        idempotencyKey: `pm-partial:${key}`,
-        ...(taskId === undefined ? { missionId } : { taskId })
-      }
-    ).pipe(
-      Effect.map(run => run.runId),
-      Effect.catchTag('StepFailed', refused =>
-        ask(`Kitman refused its Conductor: ${refused.reason}`).pipe(Effect.as(undefined))
+      const started = yield* startRun(
+        `conductor:${key}`,
+        conductorLoop,
+        { changeRequestId, ...(taskId === undefined ? undefined : { taskId }) },
+        {
+          purpose: pmConductorPurpose,
+          idempotencyKey: `pm-partial:${key}`,
+          ...(taskId === undefined ? { missionId } : { taskId })
+        }
+      ).pipe(
+        Effect.map(run => run.runId),
+        Effect.catchTag('StepFailed', refused =>
+          ask(`Kitman refused its Conductor: ${refused.reason}`).pipe(Effect.as(undefined))
+        )
       )
-    )
 
-    if (started !== undefined)
-      yield* action(`conductor_started:${key}`, {
-        v: 1,
-        at,
-        kind: 'conductor_started',
-        subject,
-        reason: `Started Conductor ${started} on ChangeRequest ${changeRequestId} after the ${what} ended partial: ${partial}`
-      })
+      if (started !== undefined)
+        yield* action(`conductor_started:${key}`, {
+          v: 1,
+          at,
+          kind: 'conductor_started',
+          subject,
+          reason: `Started Conductor ${started} on ChangeRequest ${changeRequestId} after the ${what} ended partial: ${partial}`
+        })
+    })
+
+    return yield* taskId !== undefined && landsTask(loop) && standing.needed
+      ? decideLanding(landings, stalled, undefined, oneConductor)
+      : oneConductor
   })
+
+const earliest = (one: string | undefined, other: string | undefined) =>
+  one === undefined || (other !== undefined && Date.parse(other) < Date.parse(one)) ? other : one
 
 const finished = (mission: MissionWithPermissions) =>
   mission.progress !== undefined && mission.progress.total > 0 && mission.progress.completed === mission.progress.total
@@ -1292,8 +1400,11 @@ const followAnswer = (event: RecordedEvent, asked: Asked) =>
 
     const stalled = settled === undefined ? undefined : asked.stalled.get(settled.questionId)
 
-    if (settled === undefined || stalled === undefined || settled.status === 'canceled') return
+    if (settled === undefined || stalled === undefined) return
+
     asked.stalled.delete(settled.questionId)
+
+    if (settled.status === 'canceled') return
 
     const { questionId, answer } = settled
     const { runId, taskId, changeRequestId, missionId } = stalled
@@ -1649,6 +1760,7 @@ export default defineLoop({
       const actedOnPartial = new Set<string>()
       const read = yield* getMission('mission', missionId)
       const asked: Asked = { stalled: new Map(), diagnoses: new Map(), kitmanBugs: new Map() }
+      const landings: Landings = { ...landingsAsking(asked), later: new Map() }
       const decided: Decided = new Map()
       const refusal: Refusal = {}
 
@@ -1660,7 +1772,7 @@ export default defineLoop({
       const followed = new Set(caughtUp.failedRuns.map(failureKey))
 
       for (const [index, failed] of caughtUp.failedRuns.entries())
-        yield* catchUpFailure(missionId, failed, `catch_up:${index}`, asked)
+        yield* catchUpFailure(missionId, failed, `catch_up:${index}`, asked, landings)
 
       for (const question of caughtUp.openQuestions) yield* catchUpQuestion(question)
 
@@ -1806,7 +1918,13 @@ export default defineLoop({
 
           // Its own Question's answer is journaled by what the PM does on it.
           if (event.type === questionSettledEvent) {
+            const settled = Option.getOrUndefined(Schema.decodeUnknownOption(QuestionSettled)(event.data))
+
             yield* followAnswer(event, asked)
+
+            if (settled !== undefined) yield* landings.answered(settled, event.occurredAt)
+
+            yield* landings.resume()
             yield* followReleaseAnswer(event)
             yield* followDeadlineAnswer(missionId, event, unappliedMove)
 
@@ -1824,13 +1942,13 @@ export default defineLoop({
 
           if (event.type === 'run.failed' && !followed.has(failureKey(event.data))) {
             followed.add(failureKey(event.data))
-            yield* followFailure(missionId, event.data, String(event.sequence), event.occurredAt, asked)
+            yield* followFailure(missionId, event.data, String(event.sequence), event.occurredAt, asked, landings)
           }
 
           if (event.type === 'run.partial') {
             const hostFailure = hostFailureOf(event.data, 'partial', String(event.sequence))
 
-            if (hostFailure === undefined) yield* followPartialRun(missionId, event, actedOnPartial, asked)
+            if (hostFailure === undefined) yield* followPartialRun(missionId, event, actedOnPartial, asked, landings)
             else yield* recordHostFailure(missionId, hostFailure, event.occurredAt)
           }
 
@@ -1841,17 +1959,24 @@ export default defineLoop({
           if (event.type === 'mission.gate_ready' || (event.type === 'mission.lead_changed' && gate === 'refused'))
             gate = yield* startReadyGate(`gate:${event.sequence}`, missionId, event.occurredAt)
 
-          if (event.type === 'task.state_changed')
+          if (event.type === 'task.state_changed') {
+            yield* landings.taskMoved(event)
             branch = yield* landMissionBranch(
               String(event.sequence),
               yield* getMission(`mission:${event.sequence}`, missionId),
               branch._tag === 'Done' ? branch.round : undefined,
               event.occurredAt
             )
+          }
         })
+
+      /** The stops recorded after the last one read, up to its cursor. */
+      let ahead: EventsRead = { events: [], cursor: 0 }
 
       for (let round = 1; ; round++) {
         yield* releaseUnblocked(missionId, round, refusal)
+
+        const until = earliest(reporting.until, landings.due())
 
         const read = yield* nextEvents(`events:${round}`, {
           types: missionEventTypes,
@@ -1859,7 +1984,7 @@ export default defineLoop({
           after,
           // One at a time, so a new Child Run started in place of a failed one reads on from the Event that failed it.
           max: 1,
-          ...(reporting.until === undefined ? undefined : { until: reporting.until }),
+          ...(until === undefined ? undefined : { until }),
           steered: true
         })
 
@@ -1868,8 +1993,29 @@ export default defineLoop({
         // First, so its agent Step is the next one, which a queued steer goes to.
         if (read.steered === true) yield* steeredTurn(round, [missionId], { type: 'mission', id: missionId }, decided)
 
-        if (read.events.length === 0 && read.steered !== true && reporting.until !== undefined)
-          yield* followHealth(`time:${round}:${reporting.until}`, { _tag: 'Time', due: reporting.until })
+        if (read.events.length === 0 && read.steered !== true && until !== undefined) {
+          yield* landings.checkDue(until)
+
+          if (reporting.until !== undefined && Date.parse(reporting.until) <= Date.parse(until))
+            yield* followHealth(`time:${round}:${reporting.until}`, { _tag: 'Time', due: reporting.until })
+        }
+
+        const stop = read.events.findLast(({ type }) => stopEventTypes.includes(type))
+
+        // Without `max`, so stops it reads one at a time are still followed as one.
+        if (stop !== undefined && read.cursor >= ahead.cursor)
+          ahead = yield* nextEvents(`ahead:${round}`, {
+            types: stopEventTypes,
+            correlate: { missionId },
+            after,
+            until: stop.occurredAt
+          })
+
+        noteLaterStops(
+          [...read.events, ...ahead.events.filter(({ sequence }) => sequence > read.cursor)],
+          followed,
+          landings.later
+        )
 
         for (const event of read.events) {
           yield* handleEvent(event)

@@ -159,6 +159,10 @@ const Input = Schema.Struct({
     description:
       'Merges only a head level with its target, read again on its turn, catching up first even where the forge would merge it behind.'
   }),
+  freshMerge: Schema.optional(Schema.Boolean).annotate({
+    description:
+      'Merges its target in once before anything else, also when it is only behind, so no fix starts from a stale head.'
+  }),
   head: Schema.optional(Schema.String).annotate({
     description:
       'The head approved to merge, as a Release approved it: Conductor merges it, or a head its own catch-up pushed from it, and stops for a person at any other.'
@@ -489,6 +493,8 @@ export const Conducting = Schema.Struct({
   notCarried: Schema.optional(Schema.String),
   /** The last merge did not go in as the ChangeRequest is: its target moved on, or it conflicts. */
   behind: Schema.Boolean,
+  /** It was told to merge its target in first, and has not yet. */
+  freshMergeDue: Schema.optionalKey(Schema.Literal(true)),
   /** The head a catch-up merge or a fix pushed, until the forge shows it, how many reads showed another, and who pushed it. */
   pushed: Schema.optional(Schema.Struct({ head: Schema.String, stale: Schema.Int, by: Schema.String })),
   /**
@@ -520,6 +526,8 @@ export const Conducting = Schema.Struct({
   passedOnRerun: Schema.optionalKey(
     Schema.Array(Schema.Struct({ head: Schema.String, jobs: Schema.Array(Schema.String) }))
   ),
+  /** Heads whose failing Runner checks were already rechecked at `head`. */
+  recheckedHeads: Schema.optionalKey(Schema.Array(Schema.String)),
   /**
    * The head whose failure the target branch shares, the target's head then, and whether anything merged into the
    * target since.
@@ -610,12 +618,22 @@ const Standing = Schema.Struct({
   )
 })
 
+/** Exponential backoff starting at 15s (15s -> 30s -> 60s -> 2m), capped at `maxSeconds`. */
+const backoffWait = (attempt: number, maxSeconds: number): '15 seconds' | '30 seconds' | '60 seconds' | '2 minutes' => {
+  const seconds = Math.min(maxSeconds, 15 * 2 ** Math.max(0, attempt - 1))
+
+  return seconds <= 15 ? '15 seconds' : seconds <= 30 ? '30 seconds' : seconds <= 60 ? '60 seconds' : '2 minutes'
+}
+
 /** The pipeline at `pipeline`'s head fails on the branch's own account: a ci-fix round is due. */
 export class CiFixDue extends Schema.TaggedClass<CiFixDue>()('CiFixDue', {
   at: Conducting,
   pipeline: PipelineStatus,
   onTarget: OnTarget,
-  handBack: Standing
+  handBack: Standing,
+  rechecked: Schema.optionalKey(Schema.Boolean),
+  failedAgain: Schema.optionalKey(Schema.Array(FailingCheck)),
+  stoppedAgain: Schema.optionalKey(RunnerStopped)
 }) {}
 
 /** A review found what blocks `head`: a head-fix round fixes it, or the hand-back carries it to Build. */
@@ -1023,7 +1041,7 @@ export const reviewReused = step('reviewReused', {
 
       if (!recorded.approved) return new Onward({ at })
 
-      return new Again({
+      return new Onward({
         at: {
           ...at,
           approvalOf: [...at.approvalOf, { head, approval: recorded.reviewId }],
@@ -1579,10 +1597,20 @@ const recorded = (name: string, changeRequestId: string, text: string) =>
  * there now, so the failure was stale, `NeedsYou` when the Runner stopped every one that failed, or `FailedAgain` with
  * what still fails.
  */
+/** What `failureRechecked` found when it ran failing checks again at the head: `Onward` when stale. */
 export const failureRechecked = step('failureRechecked', {
-  payload: { charge: Charge, at: Conducting, pipeline: PipelineStatus },
-  success: Schema.Union([Onward, FailedAgain, NeedsYou]),
-  run: ({ charge, at, pipeline }) =>
+  payload: {
+    charge: Charge,
+    at: Conducting,
+    pipeline: PipelineStatus,
+    recordStale: Schema.optional(Schema.Boolean)
+  },
+  success: Schema.Union([
+    Schema.TaggedStruct('Onward', { at: Conducting, stale: Schema.optionalKey(Schema.Boolean) }),
+    FailedAgain,
+    NeedsYou
+  ]),
+  run: ({ charge, at, pipeline, recordStale = true }) =>
     Effect.gen(function* () {
       const failing = failingJobs(pipeline)
 
@@ -1606,17 +1634,19 @@ export const failureRechecked = step('failureRechecked', {
           ...(stopped.length === 0 ? undefined : { stopped: { stopped, summary } })
         })
 
-      yield* reportPipeline('failing-again-report', {
-        changeRequestId: charge.changeRequestId,
-        verification: 'failing-again'
-      })
-      yield* recorded(
-        'ci-fix-stale',
-        charge.changeRequestId,
-        `Conductor ran no ci-fix: ${listed(failing)} passed at ${pipeline.head} when Kitman ran them again there, so the failure was stale`
-      )
+      if (recordStale) {
+        yield* reportPipeline('failing-again-report', {
+          changeRequestId: charge.changeRequestId,
+          verification: 'failing-again'
+        })
+        yield* recorded(
+          'ci-fix-stale',
+          charge.changeRequestId,
+          `Conductor ran no ci-fix: ${listed(failing)} passed at ${pipeline.head} when Kitman ran them again there, so the failure was stale`
+        )
+      }
 
-      return new Onward({ at })
+      return { _tag: 'Onward' as const, at, ...(recordStale ? undefined : { stale: true }) }
     })
 })
 
@@ -2383,7 +2413,7 @@ export const pushShown = step('pushShown', {
       yield* waitFor('pushed-again', {
         event: 'change_request.mergeable',
         filter: { changeRequestId: charge.changeRequestId, head: pushed.head },
-        timeout: '1 minute',
+        timeout: backoffWait(stale, 60),
         ...(pipeline.readAt === undefined ? undefined : { since: pipeline.readAt })
       }).pipe(Effect.catchTag('WaitTimedOut', () => Effect.void))
 
@@ -2421,7 +2451,7 @@ export const blockerRechecked = step('blockerRechecked', {
         yield* waitFor('recheck', {
           event: 'change_request.mergeable',
           filter: { changeRequestId: charge.changeRequestId, head },
-          timeout: '2 minutes',
+          timeout: backoffWait(rechecks, 120),
           ...(pipeline.readAt === undefined ? undefined : { since: pipeline.readAt })
         }).pipe(Effect.catchTag('WaitTimedOut', () => Effect.void))
 
@@ -2473,39 +2503,79 @@ const failureWeighed = (charge: Charge, at: Conducting, pipeline: PipelineStatus
 
     if (stoppedBy !== undefined) return new NeedsYou({ at, reason: infrastructureReason(stoppedBy) })
 
-    const onTarget = yield* targetChecked({ charge, pipeline })
+    const alreadyRechecked = at.recheckedHeads ?? []
+    const runRecheck = !alreadyRechecked.includes(head) && failingOnRunner(pipeline)
+
+    const [onTarget, rechecked] = runRecheck
+      ? yield* Effect.all(
+          [targetChecked({ charge, pipeline }), failureRechecked({ charge, at, pipeline, recordStale: false })],
+          { concurrency: 'unbounded' }
+        )
+      : [yield* targetChecked({ charge, pipeline }), undefined]
+
+    const checkedAt = runRecheck ? { ...at, recheckedHeads: withAdded(alreadyRechecked, head) } : at
     const failing = failingJobs(pipeline)
 
     if (failing.length > 0 && failing.every(name => onTarget.failed.includes(name)))
-      return yield* waitedOut({ charge, at, pipeline, why: redTargetWhy(target, failing, onTarget) })
+      return yield* waitedOut({ charge, at: checkedAt, pipeline, why: redTargetWhy(target, failing, onTarget) })
+
+    if (rechecked?._tag === 'NeedsYou')
+      return new NeedsYou({
+        at: checkedAt,
+        reason: rechecked.reason,
+        ...(rechecked.conflicts === undefined ? undefined : { conflicts: rechecked.conflicts })
+      })
+
+    if (rechecked?._tag === 'Onward') {
+      if (rechecked.stale === true) {
+        yield* reportPipeline('failing-again-report', {
+          changeRequestId: charge.changeRequestId,
+          verification: 'looked/failureRechecked/failing-again'
+        })
+        yield* recorded(
+          'ci-fix-stale',
+          charge.changeRequestId,
+          `Conductor ran no ci-fix: ${listed(failing)} passed at ${pipeline.head} when Kitman ran them again there, so the failure was stale`
+        )
+      }
+
+      return new Again({ at: { ...rechecked.at, recheckedHeads: withAdded(alreadyRechecked, head) } })
+    }
 
     // The target passes now what it failed, with nothing merged that this read shows: merge it in.
     if (onTarget.passed.length > 0 && redTarget?.head === head)
-      return yield* caughtUp({ charge, at: { ...at, redTarget: undefined }, head, targetHead })
+      return yield* caughtUp({ charge, at: { ...checkedAt, redTarget: undefined }, head, targetHead })
 
     if (redTarget?.head === head && onTarget.stopped !== undefined)
-      return new NeedsYou({ at, reason: infrastructureReason(onTarget.stopped.summary) })
+      return new NeedsYou({ at: checkedAt, reason: infrastructureReason(onTarget.stopped.summary) })
 
     // Kitman could not check the target, and a ci-fix found its failure the target's: wait on, fixing nothing.
     if (redTarget?.head === head)
-      return yield* waitedOut({ charge, at, pipeline, why: `${target} still fails as ${head} does` })
+      return yield* waitedOut({ charge, at: checkedAt, pipeline, why: `${target} still fails as ${head} does` })
 
-    const stalls = at.stalledAt === head ? at.stalls + 1 : 0
+    const stalls = checkedAt.stalledAt === head ? checkedAt.stalls + 1 : 0
 
     if (stalls >= 2)
       return new NeedsYou({
-        at: { ...at, stalls },
+        at: { ...checkedAt, stalls },
         reason: `Two fixes pushed nothing new; the pipeline at ${head} still fails`
       })
 
     // The fix takes a while, so the next Run waiting merges first.
-    const fixing = yield* passTurn({ ...at, stalls, stalledAt: head })
+    const fixing = yield* passTurn({ ...checkedAt, stalls, stalledAt: head })
 
     return new CiFixDue({
       at: fixing,
       pipeline,
       onTarget,
-      handBack: { reason: `The pipeline at ${head} still fails`, open: failedJobs(pipeline).join('\n\n') }
+      handBack: { reason: `The pipeline at ${head} still fails`, open: failedJobs(pipeline).join('\n\n') },
+      ...(rechecked?._tag === 'FailedAgain'
+        ? {
+            rechecked: true,
+            ...(rechecked.checks.length === 0 ? undefined : { failedAgain: rechecked.checks }),
+            ...(rechecked.stopped === undefined ? undefined : { stoppedAgain: rechecked.stopped })
+          }
+        : undefined)
     })
   })
 
@@ -2515,9 +2585,6 @@ const forgeMergeable = (read: PipelineStatus) => read.conflicts === false && rea
 /** The forge has worked out that the ChangeRequest conflicts or needs its target merged in. */
 const forgeBlocked = (read: PipelineStatus) => read.conflicts === true || read.needsRebase === true
 
-/** How long each wait for the forge's mergeability lasts before it reads the forge again. */
-const forgeDecisionPoll = '2 minutes'
-
 /** The waits, about an hour of them, before an undecided forge fails the wait. */
 const forgeDecisionPolls = 30
 
@@ -2526,11 +2593,11 @@ const forgeDecisionPolls = 30
  * a conflict: the Event that woke it, `undefined` once mergeable, or the read once blocked or at another head. It
  * fails with the time-out while the forge still checks.
  */
-const forgePolled = (charge: Charge, pipeline: PipelineStatus) =>
+const forgePolled = (charge: Charge, pipeline: PipelineStatus, poll = 1) =>
   waitFor('mergeable', {
     event: 'change_request.mergeable',
     filter: { changeRequestId: charge.changeRequestId },
-    timeout: forgeDecisionPoll,
+    timeout: backoffWait(poll, 120),
     or: [commentedSince(charge, pipeline)]
   }).pipe(
     Effect.catchTag('WaitTimedOut', timedOut =>
@@ -2554,10 +2621,10 @@ export class ForgePolled extends Schema.TaggedClass<ForgePolled>()('ForgePolled'
 
 /** Waits for the forge's mergeability once more, after a wait the forge did not decide. */
 export const forgeRechecked = step('forgeRechecked', {
-  payload: { charge: Charge, pipeline: PipelineStatus },
+  payload: { charge: Charge, pipeline: PipelineStatus, poll: Schema.optional(Schema.Int) },
   success: ForgePolled,
-  run: ({ charge, pipeline }) =>
-    Effect.map(forgePolled(charge, pipeline), found =>
+  run: ({ charge, pipeline, poll = 2 }) =>
+    Effect.map(forgePolled(charge, pipeline, poll), found =>
       found === undefined
         ? new ForgePolled({})
         : 'head' in found
@@ -2566,7 +2633,7 @@ export const forgeRechecked = step('forgeRechecked', {
     )
 })
 
-/** Polls the forge every 2 minutes, for about an hour, until it decides whether `pipeline`'s head merges. */
+/** Polls the forge with backoff (15s -> 30s -> 60s -> 2m), up to ~1 hour, until it decides whether `pipeline`'s head merges. */
 const forgeDecided = (charge: Charge, pipeline: PipelineStatus) => {
   const rechecked = (
     poll: number,
@@ -2578,12 +2645,12 @@ const forgeDecided = (charge: Charge, pipeline: PipelineStatus) => {
   > =>
     poll > forgeDecisionPolls
       ? Effect.fail(timedOut)
-      : forgeRechecked({ charge, pipeline }).pipe(
+      : forgeRechecked({ charge, pipeline, poll }).pipe(
           Effect.map(found => found.woke ?? found.read),
           Effect.catchTag('WaitTimedOut', again => rechecked(poll + 1, again))
         )
 
-  return forgePolled(charge, pipeline).pipe(Effect.catchTag('WaitTimedOut', timedOut => rechecked(2, timedOut)))
+  return forgePolled(charge, pipeline, 1).pipe(Effect.catchTag('WaitTimedOut', timedOut => rechecked(2, timedOut)))
 }
 
 /**
@@ -3156,7 +3223,7 @@ export const looked = step('looked', {
           ? undefined
           : pipeline.reviewed
 
-      // Read again, so this head's approval is what the gates below see.
+      // The approval recorded by reviewReused is already known, so the gates below do not need another read.
       const reusing =
         reviewedElsewhere === undefined
           ? seen
@@ -3166,6 +3233,9 @@ export const looked = step('looked', {
 
       if (reusing._tag !== 'Onward') return reusing
 
+      const reusedApproved = reviewedElsewhere !== undefined && approvalAt(reusing.at, head) !== undefined
+      const effectivePipeline = reusedApproved ? { ...pipeline, approved: head } : pipeline
+
       // Behind alone waits for the merge, which catches up while holding the turn: catching up any sooner is undone by
       // every merge that lands before this one's turn. A held Run, which never merges, catches up at once. A failing
       // pipeline catches up first, so a ci-fix never chases what the target already fixed.
@@ -3174,7 +3244,13 @@ export const looked = step('looked', {
         !passedWhenRerun(reusing.at.passedOnRerun, pipeline)
 
       const heldBehind = hold && (pipeline.needsRebase === true || pipeline.behind === true)
-      const blocked = pipeline.conflicts === true || (pipeline.needsRebase === true && pipelineFailed) || heldBehind
+
+      const blocked =
+        reusing.at.freshMergeDue === true ||
+        pipeline.conflicts === true ||
+        (pipeline.needsRebase === true && pipelineFailed) ||
+        heldBehind
+
       const caughtUpHead = head === reusing.at.pipelineFirst
       // The forge runs no pipeline for this repository: its pipeline runs on a Runner and is reported to Kitman.
       const onRunnerDue = pipeline.status === 'none' && pipeline.runnerChecks !== undefined
@@ -3233,8 +3309,8 @@ export const looked = step('looked', {
 
       if (shown._tag !== 'Onward' && shown._tag !== 'Passed' && shown._tag !== 'Left') return shown
 
-      if (shown._tag === 'Passed' && shown.approved && !blocked && pipeline.status === 'success')
-        return new Again({ at: shown.at })
+      const shownApproved = shown._tag === 'Passed' && shown.approved
+      const latestPipeline = shownApproved ? { ...effectivePipeline, approved: head } : effectivePipeline
 
       // Wait for this head's running pipeline before catching up again.
       if (blocked && !(pipeline.status === 'running' && caughtUpHead)) {
@@ -3249,8 +3325,10 @@ export const looked = step('looked', {
         if (syncedAlready)
           return yield* blockerRechecked({ charge, at: shown.at, pipeline, blocker }).pipe(endedOn(charge, shown.at))
 
+        const { freshMergeDue: _, ...takenUp } = shown.at
+
         const syncing = {
-          ...shown.at,
+          ...takenUp,
           syncedFor:
             targetHead === undefined ? shown.at.syncedFor : withAdded(shown.at.syncedFor, syncedKey(head, targetHead)),
           blockerSynced: withAdded(shown.at.blockerSynced, head),
@@ -3265,7 +3343,7 @@ export const looked = step('looked', {
       if (pipeline.status === 'none' || pipeline.status === 'running')
         return yield* lookedOnce(charge, shown.at, pipeline).pipe(endedOn(charge, shown.at))
 
-      if (pipelineFailed) return yield* failureWeighed(charge, shown.at, pipeline).pipe(endedOn(charge, shown.at))
+      if (pipelineFailed) return yield* failureWeighed(charge, shown.at, latestPipeline).pipe(endedOn(charge, shown.at))
 
       const answering = { ...shown.at, redTarget: undefined }
       const replied = yield* answered({ charge, at: answering }).pipe(endedOn(charge, answering))
@@ -3317,8 +3395,9 @@ export const looked = step('looked', {
       // Its own review approved a head only while this read still shows the approval: a request for changes takes it
       // back.
       const approvedBefore =
-        replied.at.reviewedHeads.includes(head) &&
-        (pipeline.approved === head || unranOf(replied.at, head) !== undefined)
+        shownApproved ||
+        (replied.at.reviewedHeads.includes(head) &&
+          (latestPipeline.approved === head || unranOf(replied.at, head) !== undefined))
 
       const files =
         replied.at.unreviewed === undefined
@@ -3366,12 +3445,12 @@ export const looked = step('looked', {
 
       // A head left to a person that Kitman approved since reconciles that approval, so its review stays on record.
       const kitmanApproval =
-        reviewedHere || (files.at.leftToPerson.includes(head) && pipeline.approved !== head)
+        reviewedHere || (files.at.leftToPerson.includes(head) && latestPipeline.approved !== head)
           ? undefined
           : yield* waitFor('approved', {
               ...byKitman(approval),
               or: approval.or.map(byKitman),
-              timeout: '1 minute'
+              timeout: latestPipeline.approved === head ? '1 minute' : '2 seconds'
             }).pipe(
               Effect.map(woke =>
                 woke.type === 'change_request.approval' && woke.payload.source !== 'kitman' ? undefined : woke
@@ -3384,10 +3463,13 @@ export const looked = step('looked', {
 
       // A standing approval of the head covers its diff, even when its approval Event is past the wait's reach.
       const headReview =
-        !reviewedHere && kitmanApproval === undefined && pipeline.approved !== head
-          ? yield* headReviewed({ charge, at: files.at, pipeline, which: 'the head whose pipeline passed' }).pipe(
-              endedOn(charge, files.at)
-            )
+        !reviewedHere && kitmanApproval === undefined && latestPipeline.approved !== head
+          ? yield* headReviewed({
+              charge,
+              at: files.at,
+              pipeline: latestPipeline,
+              which: 'the head whose pipeline passed'
+            }).pipe(endedOn(charge, files.at))
           : new Onward({ at: files.at })
 
       if (headReview._tag !== 'Onward' && headReview._tag !== 'Passed' && headReview._tag !== 'Left') return headReview
@@ -3488,7 +3570,8 @@ const headFixedAt = (wanted: Wanted, changed: boolean): Conducting => {
  * waits out), answers each new review thread on the thread, merges the target branch in when it is behind, and merges
  * once approved, green and mergeable when told to or when a person says so. A branch the forge says conflicts, or is
  * behind with a failing pipeline, merges its target in before any pipeline is run or fixed; one that is only behind
- * goes on to its approval and its merge, and catches up when the forge refuses that merge as behind. One whose merge
+ * goes on to its approval and its merge, and catches up when the forge refuses that merge as behind. With `freshMerge` it
+ * merges its target in before all of this, once. One whose merge
  * Conductor cannot settle goes back to Build. All of that runs beside the other Conductors of its target. It lands only
  * while it holds the target's turn: through the forge's own merge queue where the branch has one, else in a train with
  * the ChangeRequests ready behind it, else alone, so ChangeRequests for one target land one after another, in order. One
@@ -3578,7 +3661,10 @@ export default defineLoop({
       let limits: Rounds = roundLimits
       let ciFixRuns = 0
       const recheckedHeads = new Set<string>()
-      let next: Again | Landed | Ended = new Again({ at: unconducted })
+
+      let next: Again | Landed | Ended = new Again({
+        at: input.freshMerge === true ? { ...unconducted, freshMergeDue: true } : unconducted
+      })
 
       for (let cycle = 1; next._tag === 'Again'; cycle++) {
         const look: Again | Landed | CiFixDue | Wanted | Ended = yield* looked({
@@ -3597,13 +3683,23 @@ export default defineLoop({
         }
 
         // A failure on the Runner is checked once per head before it takes a round, so a stale one spends none.
-        let failedAgain: readonly FailingCheck[] | undefined
-        let stoppedAgain: RunnerStopped | undefined
+        let failedAgain: readonly FailingCheck[] | undefined = look._tag === 'CiFixDue' ? look.failedAgain : undefined
 
-        if (look._tag === 'CiFixDue' && failingOnRunner(look.pipeline) && !recheckedHeads.has(look.pipeline.head)) {
+        let stoppedAgain: RunnerStopped | undefined = look._tag === 'CiFixDue' ? look.stoppedAgain : undefined
+
+        if (look._tag === 'CiFixDue' && look.rechecked === true) recheckedHeads.add(look.pipeline.head)
+        else if (
+          look._tag === 'CiFixDue' &&
+          failingOnRunner(look.pipeline) &&
+          !recheckedHeads.has(look.pipeline.head) &&
+          !(look.at.recheckedHeads ?? []).includes(look.pipeline.head)
+        ) {
           recheckedHeads.add(look.pipeline.head)
 
-          const rechecked: Onward | FailedAgain | Ended = yield* failureRechecked({
+          const rechecked:
+            | { readonly _tag: 'Onward'; readonly at: Conducting; readonly stale?: boolean }
+            | FailedAgain
+            | Ended = yield* failureRechecked({
             charge,
             at: look.at,
             pipeline: look.pipeline
@@ -3788,10 +3884,12 @@ export default defineLoop({
           )
         }
 
-      return {
-        ...(yield* released({ charge, at, fixRounds, revision, review: approval, epic })),
-        ...(yield* backports)
-      }
+      const [rel, bp] = yield* Effect.all(
+        [released({ charge, at, fixRounds, revision, review: approval, epic }), backports],
+        { concurrency: 'unbounded' }
+      )
+
+      return { ...rel, ...bp }
     }).pipe(Effect.map((output): Output => ({ ...output, passes })))
   }
 })
