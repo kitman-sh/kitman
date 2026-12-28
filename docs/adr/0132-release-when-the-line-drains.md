@@ -14,7 +14,7 @@ A fifth release trigger, `drain`: one Release for the merges that wait, once not
 
 **A merge that falls under `drain` is recorded as waiting**, in the transaction that records the merge, whoever merged it. It falls under the landing Run's own `releaseTrigger` when that Run was given one, else its Task's Mission's, its Team's or the Workspace's.
 
-**One reader decides when they go**: the worker, every five seconds, over the repositories with waiting merges. It starts the Release when no active Run that may merge works a ChangeRequest into that branch. Deciding in the transactions instead, as each merge is recorded and each Run settles, lets a merge and the last Run's end miss each other, and the merges would wait out the ceiling for nothing.
+**One reader decides when they go**: the worker, every five seconds, over the repositories with waiting merges. It starts the Release when no active Run is landing work on that branch: a Conductor of a ChangeRequest into it, or a Run holding its merge turn. A Build that works on an open ChangeRequest holds nothing until it calls Conductor to land it. Deciding in the transactions instead, as each merge is recorded and each Run settles, lets a merge and the last Run's end miss each other, and the merges would wait out the ceiling for nothing.
 
 **The wait has a ceiling**, `maxWaitMinutes`, set with the trigger on the same layer and two hours when left out, so a line that never goes quiet still releases. It is fixed for each merge as it lands.
 

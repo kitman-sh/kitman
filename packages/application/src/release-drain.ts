@@ -1,7 +1,8 @@
 import { canonicalSha256, type Event, releaseDueEvent, releasesOn, type ResolvedReleaseTrigger } from '@kitman/core'
+import { mergeTurnResource } from '@kitman/core/resource-claim'
 import { currentDate, toDate } from '@kitman/core/time'
-import { changeRequests, releaseDrainMerges, repoBindings, runs, tasks } from '@kitman/db'
-import { and, arrayContains, asc, desc, eq, inArray, or, sql } from 'drizzle-orm'
+import { changeRequests, releaseDrainMerges, repoBindings, resourceClaims, runs, tasks } from '@kitman/db'
+import { and, arrayContains, asc, desc, eq, exists, inArray, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import { inRepository } from './change-request-ready'
@@ -21,8 +22,11 @@ type Merge = Pick<ChangeRequestRow, 'id' | 'workspaceId' | 'teamId' | 'repoBindi
 
 const activeStatuses = ['pending', 'running', 'blocked'] as const
 
-/** A Run of a Loop that may merge, given the ChangeRequest it works on, as Conductor is. */
-const landing = arrayContains(runs.grantedCapabilities, ['merge_change_request'])
+/** The Loop whose Run lands its ChangeRequest from start to end; a Build calls it to land its own. */
+const conductorLoop = 'conductor'
+
+/** A Run granted merging, for itself or, as a Build is, for a Loop it calls. */
+const mayMerge = arrayContains(runs.grantedCapabilities, ['merge_change_request'])
 
 const callers = alias(runs, 'callers')
 
@@ -45,7 +49,7 @@ const releaseTriggerOfMergeIn = (tx: Transaction, merge: Merge) =>
       .where(
         and(
           eq(runs.workspaceId, merge.workspaceId),
-          landing,
+          mayMerge,
           sql`${runs.inputJson}->>'changeRequestId' = ${merge.id}`,
           sql`${runs.contextJson}->'releaseTrigger'->>'layer' = 'run'`
         )
@@ -117,8 +121,9 @@ export const drainMergeIn = (tx: Transaction, merged: Merge & Pick<ChangeRequest
   })
 
 /**
- * Whether a Run in the repository releases it, and whether one is landing a ChangeRequest on `branch`. A Release holds
- * the repository's release claim, so another started now would only wait behind it.
+ * Whether a Run in the repository releases it, and whether one is landing work on `branch`: a Conductor of a
+ * ChangeRequest into it, or any Run holding its merge turn. A Release holds the repository's release claim, so another
+ * started now would only wait behind it.
  */
 const workIn = (
   tx: Transaction,
@@ -140,10 +145,25 @@ const workIn = (
 
     const releasing = and(eq(runs.role, 'release'), inRepository(repository.id))
 
+    const conducting = and(eq(runs.loopId, conductorLoop), inArray(sql`${runs.inputJson}->>'changeRequestId'`, into))
+
+    const holdsMergeTurn = exists(
+      tx
+        .select({ runId: resourceClaims.runId })
+        .from(resourceClaims)
+        .where(
+          and(
+            eq(resourceClaims.workspaceId, repository.workspaceId),
+            eq(resourceClaims.resource, mergeTurnResource(repository.id, repository.branch)),
+            eq(resourceClaims.runId, runs.id)
+          )
+        )
+    )
+
     const working = yield* tx
       .selectDistinct({ releasing: sql<boolean>`${runs.role} IS NOT DISTINCT FROM 'release'` })
       .from(runs)
-      .where(and(active, or(releasing, and(landing, inArray(sql`${runs.inputJson}->>'changeRequestId'`, into)))))
+      .where(and(active, or(releasing, conducting, holdsMergeTurn)))
 
     return { releasing: working.some(run => run.releasing), landing: working.some(run => !run.releasing) }
   })
