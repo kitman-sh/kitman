@@ -218,6 +218,29 @@ const line = (name: string, trigger: ReleaseTrigger | null = 'drain', maxWaitMin
         }
       })
 
+    /** A Build started on an open ChangeRequest, which may merge as the Conductor it calls may, and still writes code. */
+    const building = (changeRequestId: string) =>
+      run(
+        Effect.flatMap(KitmanDb, db =>
+          db.insert(runs).values({
+            id: createId(),
+            workspaceId,
+            teamId: team.id,
+            repoBindingId,
+            loopId: 'build',
+            inputJson: { changeRequestId },
+            grantedCapabilities: ['agent_work', 'verify', 'change_request', 'call', 'merge_change_request'],
+            // SAFETY: nothing here reads the Run's trigger.
+            triggerJson: {} as never,
+            // SAFETY: nor its state.
+            stateJson: {} as never,
+            status: 'running',
+            resourceVersion: 1,
+            claimable: false
+          })
+        )
+      )
+
     /** A Land Run its PM started for the Mission, which calls a Conductor. */
     const landOf = (missionId: string) =>
       Effect.gen(function* () {
@@ -286,7 +309,7 @@ const line = (name: string, trigger: ReleaseTrigger | null = 'drain', maxWaitMin
       )
     )
 
-    return { workspaceId, repoBindingId, team, opened, merged, working, landOf, due, waiting, started }
+    return { workspaceId, repoBindingId, team, opened, merged, working, building, landOf, due, waiting, started }
   })
 
 contract('Releases under the drain trigger against Postgres', () => {
@@ -341,6 +364,18 @@ contract('Releases under the drain trigger against Postgres', () => {
         expect(yield* due((wait ?? 120) - 1)).toEqual([])
         expect(yield* due((wait ?? 120) + 1)).toMatchObject([{ data: { changeRequestIds: [first] } }])
       }
+    })
+  )
+
+  it.effect('releases while a Build works on an open ChangeRequest it has not begun to land', () =>
+    Effect.gen(function* () {
+      const { opened, merged, building, due } = yield* line('building')
+      const landed = yield* opened('landed')
+
+      yield* building(yield* opened('continued'))
+      yield* merged(landed)
+
+      expect(yield* due()).toMatchObject([{ data: { changeRequestIds: [landed] } }])
     })
   )
 
