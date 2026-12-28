@@ -1,11 +1,12 @@
 import { canonicalJson } from '@kitman/core/loop-version'
 import { digestSha256 } from '@kitman/core/crypto'
-import { encodePrettyJsonString } from '@kitman/core/json'
+import { encodeJsonStringSync, encodePrettyJsonString } from '@kitman/core/json'
 import { kitmanMcpServer, type KitSetup, type SetupArchive, type SetupFile } from '@kitman/core/kit-setup'
 import type { KitManifest } from '@kitman/core/npm-registry'
 import { AgentDeclaration, KitDeclarations, type CarriedKit } from '@kitman/core/kit-declarations'
 import { RunnerRpcProtocolVersion } from '@kitman/live/rpc/runner'
 import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
 import * as Predicate from 'effect/Predicate'
@@ -23,6 +24,7 @@ import {
   fetchNpm,
   readTree,
   run,
+  type GitLocation,
   type SourceFetchFailed
 } from './fetch'
 import { stepDefinedTwice, type StepDefinedTwice } from '../loop/step'
@@ -107,9 +109,10 @@ const provenance = (directory: string) =>
         Effect.orElseSucceed(() => undefined)
       )
 
-    const repository = yield* git('remote', 'get-url', 'origin')
-    const commit = yield* git('rev-parse', 'HEAD')
-    const status = yield* git('status', '--porcelain')
+    const [repository, commit, status] = yield* Effect.all(
+      [git('remote', 'get-url', 'origin'), git('rev-parse', 'HEAD'), git('status', '--porcelain')],
+      { concurrency: 3 }
+    )
 
     return {
       ...(repository ? { repository } : undefined),
@@ -189,6 +192,64 @@ type PluginSource = NonNullable<KitSetup['plugins']>[number]['sources'][number]
 
 /** The checkout of each git URL and ref a build has fetched, so sources sharing a repository fetch it once. */
 type Checkouts = Map<string, string>
+
+type GitPrefetch = {
+  readonly key: string
+  readonly declared: GitLocation
+  readonly what: string
+  paths: Set<string> | undefined
+}
+
+/** Collects every unique git repository and ref across all Kits' skills and plugins with the paths each reads. */
+const collectGitSources = (kits: readonly { readonly name: string; readonly setup: KitSetup }[]) => {
+  const byKey = new Map<string, GitPrefetch>()
+
+  const record = (source: SkillSource | PluginSource, what: string) => {
+    if (source.kind !== 'git') return
+    const key = `${source.url}#${source.ref ?? ''}`
+    const requested = 'path' in source ? source.path : undefined
+    const existing = byKey.get(key)
+
+    if (existing === undefined) {
+      byKey.set(key, {
+        key,
+        declared: { url: source.url, ref: source.ref },
+        what,
+        paths: requested === undefined ? undefined : new Set([requested])
+      })
+
+      return
+    }
+
+    if (requested === undefined) existing.paths = undefined
+    else if (existing.paths !== undefined) existing.paths.add(requested)
+  }
+
+  for (const kit of kits) {
+    for (const skill of kit.setup.skills ?? []) record(skill.source, `Kit ${kit.name} skill ${skill.name}`)
+
+    for (const plugin of kit.setup.plugins ?? []) record(plugin.sources[0], `Kit ${kit.name} plugin ${plugin.name}`)
+  }
+
+  return [...byKey.values()]
+}
+
+/** Fetches all unique git sources concurrently, recording each checkout by URL and ref. */
+const prefetchGitCheckouts = (
+  kits: readonly { readonly name: string; readonly setup: KitSetup }[],
+  checkouts: Checkouts
+) =>
+  Effect.forEach(
+    collectGitSources(kits),
+    entry =>
+      Effect.map(
+        fetchGit(entry.declared, entry.what, entry.paths === undefined ? undefined : [...entry.paths]),
+        checkout => {
+          checkouts.set(entry.key, checkout)
+        }
+      ),
+    { concurrency: 8 }
+  )
 
 /** The files a skill or plugin source holds, wherever it comes from. */
 const sourceTree = (directory: string, source: SkillSource | PluginSource, what: string, checkouts: Checkouts) =>
@@ -525,6 +586,7 @@ export const buildKit = (
     )
 
     if (!installed.ok) return yield* new DependencyInstallFailed({ reason: failure(installed) })
+    const sourceFiber = yield* Effect.forkChild(Effect.exit(readKitsSource(root)))
     const packages = yield* kitModules(root)
 
     // The entry sits in the Kit so the SDK it imports is the Kit's own, and is unique as builds of a Kit can overlap.
@@ -624,6 +686,7 @@ export const buildKit = (
     }))
 
     const checkouts: Checkouts = new Map()
+    yield* prefetchGitCheckouts(kits, checkouts)
     const archives = yield* Effect.forEach(kits, kit => setupArchive(kit.directory, kit.name, kit.setup, checkouts))
 
     const carried: CarriedKit[] = winning.map((kit, index) => ({
@@ -634,7 +697,7 @@ export const buildKit = (
       agents: Object.keys(kit.agents)
     }))
 
-    const { outlines, freeText } = yield* readKitsSource(root)
+    const { outlines, freeText } = yield* Effect.flatten(Fiber.join(sourceFiber))
     const [compared] = freeText
 
     if (compared !== undefined) return yield* new FreeTextCompared(compared)
@@ -725,7 +788,7 @@ export const writeKit = (directory: string, built: KitBuild, out: string) =>
 
     yield* fs.makeDirectory(path.join(out, 'setup'), { recursive: true })
     yield* fs.writeFile(path.join(out, 'bundle.js'), built.bundle)
-    yield* fs.writeFileString(path.join(out, 'declarations.json'), yield* encodePrettyJsonString(built.declarations))
+    yield* fs.writeFileString(path.join(out, 'declarations.json'), encodeJsonStringSync(built.declarations))
 
     for (const { digest, archive } of built.setupArchives) {
       yield* fs.writeFile(path.join(out, 'setup', `${digest}.json`), archive)

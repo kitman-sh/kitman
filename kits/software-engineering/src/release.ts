@@ -624,8 +624,9 @@ const ranAlone = (result: VerifyResult) => {
 
 const serviceTries = 3
 
-/** Long enough for a Runner's Docker to come back, or for another Runner to take the next try. */
-const betweenServiceTries = '5 minutes'
+/** Escalating wait while a Runner's Docker comes back or another Runner takes the next try: 15s, 60s, 5m. */
+const betweenServiceTries = (attempt: number) =>
+  attempt <= 1 ? '15 seconds' : attempt === 2 ? '60 seconds' : '5 minutes'
 
 /**
  * Runs a `verify` again, minutes apart, while the Runner cannot start the services its checks need. After the last try it
@@ -650,7 +651,7 @@ const verifyOnceServicesStart = (name: string, request: Parameters<typeof verify
 
       yield* DurableClock.sleep({
         name: `${name}:services:${attempt}`,
-        duration: betweenServiceTries,
+        duration: betweenServiceTries(attempt),
         inMemoryThreshold: 0
       })
     }
@@ -797,11 +798,29 @@ export const cut = step('cut', {
       const previous = read?.previous
       const later = read?.containedIn
 
+      // The branch landed on is held by a later tag; with nothing to land we know without comparing.
+      if (later !== undefined && on === undefined && input.releaseScope === undefined)
+        return yield* new NothingToRelease({
+          reason: `${later.tag} already holds ${revision}, so releasing it would tag older code after newer`,
+          tag: later.tag,
+          taggedAt: later.revision
+        })
+
+      const [laterCompared, compared, onTarget] = yield* Effect.all(
+        [
+          later !== undefined && on !== undefined
+            ? compare('contained', { base: later.tag, head: revision })
+            : Effect.undefined,
+          previous !== undefined ? compare('contents', { base: previous.tag, head: revision }) : Effect.undefined,
+          previous !== undefined && on !== undefined
+            ? compare('contents:target', { base: previous.tag, head: at })
+            : Effect.undefined
+        ],
+        { concurrency: 'unbounded' }
+      )
+
       // The branch landed on is held by a later tag; what lands on it is too only when that tag holds the revision.
-      const laterHolds =
-        later === undefined
-          ? false
-          : on === undefined || (yield* compare('contained', { base: later.tag, head: revision })).ahead.commits === 0
+      const laterHolds = later !== undefined && (on === undefined || laterCompared?.ahead.commits === 0)
 
       // A Milestone or Mission releases its Tasks even at a revision a tag already holds.
       if (later !== undefined && laterHolds && input.releaseScope === undefined)
@@ -810,14 +829,6 @@ export const cut = step('cut', {
           tag: later.tag,
           taggedAt: later.revision
         })
-
-      const compared =
-        previous === undefined ? undefined : yield* compare('contents', { base: previous.tag, head: revision })
-
-      const onTarget =
-        previous === undefined || on === undefined
-          ? undefined
-          : yield* compare('contents:target', { base: previous.tag, head: at })
 
       const contents = compared?.ahead
       const targetContents = onTarget?.ahead
@@ -1460,17 +1471,42 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
         const lands = source === undefined || target === undefined || source === target ? undefined : { source, target }
 
         const resumed = input.drafted
+        const scope = input.releaseScope === undefined ? undefined : { releaseScope: input.releaseScope }
 
         // The commit the gate proved: never the branch head read again later. A draft's revision is proved again, as
         // anything that starts Release can name one.
         const toProve = resumed?.revision ?? input.revision
+        const speculativeRevision = resumed === undefined ? input.revision : undefined
 
-        const proved = yield* gate(toProve === undefined ? {} : { revision: toProve }).pipe(
+        const runGate = gate(toProve === undefined ? {} : { revision: toProve }).pipe(
           Effect.catchTags({
             GateFailed: failed => Effect.succeed(failed),
             ServicesNotStarted: unstarted => Effect.succeed(unstarted)
           })
         )
+
+        const runSpeculative = (revision: string) =>
+          Effect.gen(function* () {
+            const cutResult = yield* cutting({
+              input,
+              revision,
+              ...(lands === undefined ? undefined : { on: lands.target })
+            })
+
+            if (cutResult._tag !== 'Cut' || input.stopAfter === 'notes')
+              return { first: cutResult, draft: undefined } as const
+
+            const draft = yield* notes({ cut: cutResult, revision, ...scope })
+
+            return { first: cutResult, draft } as const
+          })
+
+        const [proved, spec] =
+          speculativeRevision === undefined
+            ? [yield* runGate, undefined]
+            : yield* Effect.all([runGate, Effect.result(runSpeculative(speculativeRevision))], {
+                concurrency: 'unbounded'
+              })
 
         if (proved._tag === 'GateFailed')
           return { status: 'gate_failed', reason: proved.reason, revision: proved.revision } satisfies Output
@@ -1486,13 +1522,18 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
 
         yield* claim('repository', { resource: releaseResource(input, context), takeOverOwnLoop: true, keep: 'run' })
 
+        const specResult =
+          spec !== undefined && gated === speculativeRevision ? yield* Effect.fromResult(spec) : undefined
+
         const first =
           resumed === undefined
-            ? yield* cutting({
-                input,
-                revision: gated,
-                ...(lands === undefined ? undefined : { on: lands.target })
-              })
+            ? specResult !== undefined
+              ? specResult.first
+              : yield* cutting({
+                  input,
+                  revision: gated,
+                  ...(lands === undefined ? undefined : { on: lands.target })
+                })
             : new Cut({
                 tag: resumed.tag,
                 previousTag: resumed.previousTag,
@@ -1530,8 +1571,6 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
 
         // What an approval still lands: nothing once `land` ran.
         let landing = lands
-
-        const scope = input.releaseScope === undefined ? undefined : { releaseScope: input.releaseScope }
 
         /** Drafts the notes, unless `given`, and asks until they are approved, redrafting each edit; or the rejection. */
         const drafting = (from: Cut, revision: string, intro?: string, given?: Notes) =>
@@ -1605,7 +1644,7 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
               picked,
               gated,
               undefined,
-              resumed === undefined ? undefined : { title: resumed.title, notes: resumed.notes }
+              resumed !== undefined ? { title: resumed.title, notes: resumed.notes } : specResult?.draft
             )
 
         if (firstDraft.outcome === 'rejected') return yield* rejectedAs('release-notes', firstDraft)

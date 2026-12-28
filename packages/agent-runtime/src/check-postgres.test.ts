@@ -265,6 +265,26 @@ const slowDockerRemoval = (seconds: number) =>
   )
 
 describe("A check's Postgres container", () => {
+  const recordingDockerSpawner = Effect.gen(function* () {
+    const real = yield* ChildProcessSpawner.ChildProcessSpawner
+    const ran: (readonly string[])[] = []
+
+    const spawner = ChildProcessSpawner.make(command => {
+      if (Predicate.isTagged(command, 'StandardCommand')) {
+        const args = command.args.map(String)
+        ran.push(args)
+
+        if (args[0] === 'port') return real.spawn(ChildProcess.make('printf', ['127.0.0.1:49153\n']))
+
+        return real.spawn(ChildProcess.make('true', []))
+      }
+
+      return real.spawn(command)
+    })
+
+    return { ran, spawner }
+  })
+
   it.effect("runs in the Runner's slice when given it", () =>
     Effect.gen(function* () {
       const real = yield* ChildProcessSpawner.ChildProcessSpawner
@@ -288,6 +308,44 @@ describe("A check's Postgres container", () => {
         '--cgroup-parent',
         'kitman-runner.slice'
       ])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.effect(
+    'mounts PGDATA on tmpfs, combines kitman and template1 setup into one docker exec, and skips abandoned sweep when opted out',
+    () =>
+      Effect.gen(function* () {
+        const { ran, spawner } = yield* recordingDockerSpawner
+
+        yield* dockerCheckPostgres('runner-1', 'replica-1', { sweepAbandonedOnStart: false })('check-2').pipe(
+          Effect.scoped,
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)
+        )
+
+        expect(ran.some(([verb]) => verb === 'ps')).toBe(false)
+        const runArgs = ran.find(([verb]) => verb === 'run') ?? []
+        expect(runArgs).toContain('--tmpfs')
+        expect(runArgs[runArgs.indexOf('--tmpfs') + 1]).toBe('/var/lib/postgresql/data:rw,noexec,nosuid,size=2g')
+
+        const execs = ran.filter(([verb]) => verb === 'exec')
+        expect(execs).toHaveLength(2)
+        expect(execs[0]?.[2]).toBe('pg_isready')
+        expect(execs[1]?.[2]).toBe('sh')
+        expect(execs[1]?.[4]).toContain('--dbname kitman')
+        expect(execs[1]?.[4]).toContain('--dbname template1')
+      }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.effect('sweeps abandoned containers on start by default', () =>
+    Effect.gen(function* () {
+      const { ran, spawner } = yield* recordingDockerSpawner
+
+      yield* dockerCheckPostgres(
+        'runner-1',
+        'replica-1'
+      )('check-3').pipe(Effect.scoped, Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner))
+
+      expect(ran.some(([verb]) => verb === 'ps')).toBe(true)
     }).pipe(Effect.provide(BunServices.layer))
   )
 })
@@ -410,16 +468,14 @@ describe.skipIf(!dockerReachable)('dockerCheckPostgres', () => {
         ]))
           .trim()
           .split(' ')
+          .filter(Boolean)
 
         yield* Scope.close(scope, Exit.void)
         expect(
           (yield* runCommand('docker', ['ps', '--all', '--quiet', '--filter', `name=${postgres.container}`])).trim()
         ).toBe('')
-        // The image declares a data VOLUME, which `docker rm` keeps unless told otherwise.
-        expect(volumes).toHaveLength(1)
-        expect(
-          (yield* runCommand('docker', ['volume', 'ls', '--quiet', '--filter', `name=${volumes[0]}`])).trim()
-        ).toBe('')
+        // PGDATA is mounted on tmpfs, so no anonymous Docker volume is created.
+        expect(volumes).toEqual([])
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
     // The first start pulls the image.
     600_000
