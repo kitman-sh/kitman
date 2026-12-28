@@ -720,6 +720,37 @@ describe('runOutline', () => {
     ])
   })
 
+  test('a path a `first` kept in an earlier round holds what it can still reach', () => {
+    const asking = branchOf({ blocked: [step('ask', 'unblock:${n}')] })
+    const race = either({ msg: [step('waitFor', 'msg:${n}')], built: [work('build:${n}'), asking] }, 'race:${n}')
+
+    const firstRound = (run: ReturnedRun, built?: number) => {
+      const [repeat] = outlineOf(
+        run,
+        [waiting('msg:1', 0, 1), agent('build:1', 0, built), waiting('msg:2', 2)],
+        [repeatOf('while (true)', [race, asking])],
+        [settledFirst('msg', 1, {}, { built: ['build:1'] }, 'race:1')]
+      )
+
+      return drawn(repeat?.visits?.[0]?.nodes ?? [])
+    }
+
+    const drawnWith = (build: string, ahead: Drawn) => [
+      [
+        'first race:${n}: succeeded',
+        ['msg (taken)', 'waitFor msg:${n}: succeeded'],
+        ['built (taken)', `agentWork build:\${n} as implementer: ${build}`, ahead]
+      ],
+      'branch: not_taken'
+    ]
+
+    const whole: Drawn = ['branch: not_taken', ['blocked', 'ask unblock:${n}: not_taken']]
+
+    expect(firstRound(running)).toEqual(drawnWith('running', whole))
+    expect(firstRound(running, 3)).toEqual(drawnWith('succeeded', whole))
+    expect(firstRound({ status: 'completed', output: null }, 3)).toEqual(drawnWith('succeeded', 'branch: not_taken'))
+  })
+
   test('a defined Step is laid a turn at a time, however much of the journal is in one visit of it', () => {
     const count = 50
     const builds = Array.from({ length: count }, (_, index) => agent(`green/fix:${index}`, index, index + 1))

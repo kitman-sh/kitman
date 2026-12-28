@@ -862,11 +862,17 @@ const overlayScope = function* (
     return drafts
   }
 
-  const pathDrafts = function* (paths: readonly OutlinePath[], held: Held, whole: boolean): Turns<DraftPath[]> {
+  const pathDrafts = function* (
+    paths: readonly OutlinePath[],
+    held: Held,
+    whole: boolean,
+    /** The paths that can run on once what holds them is over. */
+    running: ReadonlySet<string> = new Set()
+  ): Turns<DraftPath[]> {
     const drafts: DraftPath[] = []
 
     for (const { label, nodes } of paths)
-      drafts.push({ label, taken: false, nodes: yield* sequence(nodes, held, whole) })
+      drafts.push({ label, taken: false, nodes: yield* sequence(nodes, held, whole || running.has(label)) })
 
     return drafts
   }
@@ -988,7 +994,12 @@ const overlayScope = function* (
         return {
           ...base,
           ...(settled === undefined ? undefined : { settled }),
-          paths: yield* pathDrafts(node.paths, held, whole)
+          paths: yield* pathDrafts(
+            node.paths,
+            held,
+            whole,
+            new Set(done ? [] : settled?.kept.map(({ entry }) => entry))
+          )
         }
       }
 
