@@ -279,7 +279,7 @@ export type EnvironmentSandbox = {
   /** The Runner's own. Without them every Environment starts from its image. */
   readonly snapshots?: EnvironmentSnapshots
   /** The Runner's own. Without it, an Environment that no claim is for starts whatever memory is free. */
-  readonly room?: Pick<EnvironmentRoom, 'reserve'>
+  readonly room?: Pick<EnvironmentRoom, 'reserve' | 'startsNone'>
   /** How long the Environment's Docker may take to answer; 60 seconds by default. */
   readonly dockerReadyWithin?: Duration.Input
   readonly otherwise: VerificationSandbox | undefined
@@ -294,6 +294,16 @@ const environmentFor = (
   sandbox: VerificationSandbox | EnvironmentSandbox | undefined,
   secrets: readonly string[]
 ): EnvironmentSandbox | undefined => (sandbox?.backend === 'vm' && secrets.length === 0 ? sandbox : undefined)
+
+/** Gives back the memory the claim of `workUnitId` was given when it has no Environment after all. */
+const givingRoomBack = (
+  workUnitId: string,
+  sandbox: VerificationSandbox | EnvironmentSandbox | undefined,
+  inEnvironment: EnvironmentSandbox | undefined
+) =>
+  sandbox?.backend === 'vm' && inEnvironment === undefined
+    ? (sandbox.room?.startsNone(workUnitId) ?? Effect.void)
+    : Effect.void
 
 /** A sandbox checks can run in. Who holds a `VerificationSandbox` with no backend has to refuse, never run on the host. */
 export type RunnableSandbox = Exclude<VerificationSandbox, { readonly backend: undefined }>
@@ -3809,6 +3819,8 @@ export const verificationExecutor =
                       ...Object.keys(work.command.secretValues ?? {})
                     ])
 
+              yield* givingRoomBack(work.id, chosen, inEnvironment)
+
               const checkedOut = yield* checkouts
                 .checkout(
                   { runId: work.runId, id: work.id, baseRevision: declared.revision },
@@ -4061,6 +4073,8 @@ export const verificationExecutor =
               chosen,
               given.flatMap(check => check.secrets ?? [])
             )
+
+            yield* givingRoomBack(work.id, chosen, inEnvironment)
 
             const sandbox = inEnvironment === undefined ? yield* runnableSandbox(outsideEnvironment(chosen)) : undefined
 

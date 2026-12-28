@@ -151,7 +151,8 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
       const fits = yield* Deferred.make<void>()
 
       const room: EnvironmentSandbox['room'] = {
-        reserve: work => Effect.andThen(Deferred.succeed(asked, work), Deferred.await(fits))
+        reserve: work => Effect.andThen(Deferred.succeed(asked, work), Deferred.await(fits)),
+        startsNone: () => Effect.void
       }
 
       yield* verifying(

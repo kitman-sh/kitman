@@ -252,14 +252,16 @@ describe('a Runner with too little memory for the first check in line', () => {
         yield* here.engine.start(id)
 
         const limits: (number | undefined)[] = []
+        const carriedOn: (readonly string[] | undefined)[] = []
 
         const open: (typeof OpenRunnerRpc)['Service'] = () =>
           Effect.map(rpc.open(), client => ({
             ...client,
-            claim: ({ pool, freeMemoryMib }) =>
+            claim: ({ pool, freeMemoryMib, carriesOn }) =>
               Effect.sync(() => {
                 if (pool !== 'compute') return {}
                 limits.push(freeMemoryMib)
+                carriedOn.push(carriesOn)
 
                 return freeMemoryMib === undefined || freeMemoryMib >= 40 * 1024
                   ? {}
@@ -309,6 +311,7 @@ describe('a Runner with too little memory for the first check in line', () => {
 
         const short = yield* later
         const limited = limits.at(-1)
+        const carries = carriedOn.at(-1)
         yield* here.engine.remove(id)
         const over = yield* later
         yield* Fiber.interrupt(runner)
@@ -316,12 +319,15 @@ describe('a Runner with too little memory for the first check in line', () => {
         // 40 GiB available, less the 6.4 kept free of 64, less the 6 the check that runs may still take.
         expect(limited).toBeGreaterThanOrEqual(27.6 * 1024 - 1)
         expect(limited).toBeLessThan(33.6 * 1024)
+        // An earlier process left its Environment, so claiming its check again starts none.
+        expect(carries).toEqual(['unit-1'])
+        expect(carriedOn.at(-1)).toBeUndefined()
         expect(short).toMatchObject([
           {
             message: expect.stringMatching(
               /Step "verify" of Run run-2 .*need 40 GiB of memory, and [\d.]+ GiB is free/u
             ),
-            reading: expect.stringContaining('needs 40 GiB')
+            reading: expect.stringMatching(/^40 GiB needed, [\d.]+ GiB free$/u)
           }
         ])
         expect(limits.at(-1)).toBeUndefined()

@@ -107,7 +107,7 @@ const machine = Effect.gen(function* () {
   /** The limit a claim gives, which `answer` answers. */
   const claimed = (
     answer: WorkUnitClaimResult = {},
-    asker: { readonly idempotencyKey?: string; readonly heldOnly?: boolean } = {}
+    asker: { readonly idempotencyKey?: string; readonly heldOnly?: boolean; readonly sought?: boolean } = {}
   ) =>
     Effect.gen(function* () {
       let gave: number | undefined
@@ -118,7 +118,7 @@ const machine = Effect.gen(function* () {
           Effect.sync(() => {
             gave = freeMemoryMib
 
-            return answer
+            return { answer, sought: asker.sought ?? true }
           })
       )
 
@@ -229,7 +229,7 @@ describe('The memory a claim gives for one more Environment', () => {
 
         const first = yield* Effect.forkChild(
           room.claiming({ pool: 'compute', idempotencyKey: 'first', heldOnly: undefined }, () =>
-            Deferred.await(answered)
+            Effect.map(Deferred.await(answered), answer => ({ answer, sought: true }))
           )
         )
 
@@ -251,7 +251,7 @@ describe('The memory a claim gives for one more Environment', () => {
 })
 
 describe('A claim that Kitman does not answer', () => {
-  it.effect('has the next one go on after 2 seconds, with a limit, as it may still bring work', () =>
+  it.effect('has the next one go on after 2 seconds, with no memory, as it may still bring work for all of it', () =>
     inScope(
       Effect.gen(function* () {
         const { room, claimed } = yield* machine
@@ -265,7 +265,14 @@ describe('A claim that Kitman does not answer', () => {
         const next = yield* Effect.forkChild(claimed())
         yield* settled
         yield* TestClock.adjust('2 seconds')
-        expect(yield* Fiber.join(next)).toBe(Math.floor((20 - 3.2) * 1024))
+        expect(yield* Fiber.join(next)).toBe(0)
+
+        // Kitman may never answer it.
+        yield* TestClock.adjust('8 seconds')
+        const later = yield* Effect.forkChild(claimed())
+        yield* settled
+        yield* TestClock.adjust('2 seconds')
+        expect(yield* Fiber.join(later)).toBe(Math.floor((20 - 3.2) * 1024))
         yield* Fiber.interrupt(lost)
         expect(yield* claimed()).toBeUndefined()
       })
@@ -287,11 +294,29 @@ describe('Work held back for memory', () => {
             message:
               'Step "checks" of Run run-large is first in line and is expected to need 9 GiB of memory, and 4 GiB is free for it; until it fits, the Runner starts no work that needs an Environment.',
             fix: 'Wait for running work to finish, or free memory on the host.',
-            reading: 'Step "checks" of Run run-large needs 9 GiB, 4 GiB free'
+            reading: '9 GiB needed, 4 GiB free'
           }
         ])
 
         yield* claimed()
+        expect(yield* room.problems).toEqual([])
+      })
+    )
+  )
+
+  it.effect('stays held back by an answer that does not say it was looked at', () =>
+    inScope(
+      Effect.gen(function* () {
+        const { room, claimed } = yield* machine
+        yield* claimed({ heldBack: large })
+
+        yield* claimed({}, { sought: false })
+        yield* claimed({ replicaFull: true })
+        yield* claimed({ workUnit: unit('ahead') })
+        yield* claimed({ workUnit: unit('replayed'), expected: sized(1024) })
+        expect(yield* room.problems).toHaveLength(1)
+
+        yield* claimed({ workUnit: { ...unit('next-attempt'), runId: large.runId }, expected: sized(1024) })
         expect(yield* room.problems).toEqual([])
       })
     )
@@ -360,6 +385,10 @@ describe('An Environment that starts without a claim', () => {
         yield* TestClock.adjust('20 seconds')
         yield* settled
 
+        expect(waiting.started()).toBe(false)
+
+        yield* claimed({ workUnit: unit('ahead') })
+        yield* settled
         expect(waiting.started()).toBe(false)
 
         yield* claimed({ workUnit: unit('large'), expected: sized(1024) })
@@ -437,6 +466,24 @@ describe('An Environment that starts without a claim', () => {
 
         for (const { end } of [third, second, first]) yield* end
         expect(yield* claimed()).toBeUndefined()
+      })
+    )
+  )
+
+  it.effect('has the memory of claimed work that turns out to run outside Environments', () =>
+    inScope(
+      Effect.gen(function* () {
+        const { room, claimed, host } = yield* machine
+        yield* claimed({ workUnit: unit('first'), expected: sized(16 * 1024) })
+        const waiting = yield* reserving(room, preparation)
+        expect(waiting.started()).toBe(false)
+
+        yield* room.startsNone('first')
+        yield* settled
+        expect(waiting.started()).toBe(true)
+
+        yield* room.finished('lease-first')
+        expect(host.woken).toBe(0)
       })
     )
   )

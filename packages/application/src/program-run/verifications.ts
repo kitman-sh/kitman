@@ -132,6 +132,7 @@ import {
   type EnvironmentClaim,
   holdUnlessItFits,
   leavesOut,
+  namesSecrets,
   sizeInEnvironment,
   verificationSized
 } from './environment-room'
@@ -522,14 +523,28 @@ const needsNoEnvironment = or(
   isNotNull(runVerifications.trainJson)
 )
 
-/** As `needsNoEnvironment`, of a verification that was read. */
+/** Neither `needsNoEnvironment` nor `namesSecrets`, of a verification that was read. */
 const runsInEnvironment = (verification: Verification) =>
   !isDeployCommandJson(verification) &&
   verification.deployJson === null &&
   verification.resolveJson === null &&
   verification.versionsJson === null &&
   verification.compareJson === null &&
-  verification.trainJson === null
+  verification.trainJson === null &&
+  (verification.commandJson?.secrets ?? []).length === 0 &&
+  verification.checksJson.every(({ secrets = [] }) => secrets.length === 0)
+
+/** A command whose Runner was lost: a claim of it only ends it. */
+const lostCommand = (q: Pick<Transaction, 'select'>) =>
+  and(
+    isNotNull(workUnits.leaseId),
+    exists(
+      q
+        .select({ id: runVerifications.id })
+        .from(runVerifications)
+        .where(and(eq(runVerifications.id, workUnits.id), isNotNull(runVerifications.commandJson)))
+    )
+  )
 
 const deployLost = (now: Date) => lte(workUnits.leaseExpiresAt, deployLostBefore(now))
 
@@ -676,9 +691,15 @@ export const offeredVerification = (
             q
               .select({ id: runVerifications.id })
               .from(runVerifications)
-              .where(and(eq(runVerifications.id, workUnits.id), needsNoEnvironment))
+              .where(
+                and(
+                  eq(runVerifications.id, workUnits.id),
+                  input.withoutChecks === true ? needsNoEnvironment : or(needsNoEnvironment, namesSecrets)
+                )
+              )
           ),
-          inArray(workUnits.id, [...(input.carriesOn ?? [])])
+          inArray(workUnits.id, [...(input.carriesOn ?? [])]),
+          input.withoutChecks === true ? undefined : lostCommand(q)
         )
       : undefined,
     supported,
@@ -1026,26 +1047,6 @@ export const verificationsStore = ({
 
               const { unit } = candidate
               const lost = held === undefined && unit.leaseId !== null
-
-              const expected = runsInEnvironment(candidate.verification)
-                ? yield* sizeInEnvironment(tx, input, 'checks', {
-                    work: verificationSized(candidate.verification),
-                    repoBindingId: candidate.verification.repoBindingId
-                  })
-                : undefined
-
-              const startsNone =
-                held !== undefined ||
-                input.carriesOn?.includes(unit.id) === true ||
-                (lost && candidate.verification.commandJson !== null)
-
-              if (!startsNone)
-                yield* holdUnlessItFits(
-                  input,
-                  { workUnitId: unit.id, runId: unit.runId, step: candidate.verification.step },
-                  expected
-                )
-
               const stopsItsRunners = lost ? yield* recordLostRunner(tx, candidate, now) : undefined
 
               // A command may have changed something before its Runner stopped, so it is never run again by itself.
@@ -1060,6 +1061,20 @@ export const verificationsStore = ({
 
                 return undefined
               }
+
+              const expected = runsInEnvironment(candidate.verification)
+                ? yield* sizeInEnvironment(tx, input, 'checks', {
+                    work: verificationSized(candidate.verification),
+                    repoBindingId: candidate.verification.repoBindingId
+                  })
+                : undefined
+
+              if (held === undefined && input.carriesOn?.includes(unit.id) !== true)
+                yield* holdUnlessItFits(
+                  input,
+                  { workUnitId: unit.id, runId: unit.runId, step: candidate.verification.step },
+                  expected
+                )
 
               const verification =
                 held === undefined ? yield* pinReleased(tx, candidate.verification, now) : candidate.verification

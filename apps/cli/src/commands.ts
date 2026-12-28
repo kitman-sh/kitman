@@ -4140,9 +4140,14 @@ function startCanonicalHerdrRunnerCommand(input: {
     const checksWaitForVms = () =>
       hostNow('checks').backends.includes('vm') && (checksWaitForEgress() || services?.claiming() === false)
 
-    /** The Work Units whose checks run on here, which it claims while an update waits for them to end. */
+    /**
+     * The Work Units whose checks run on here, whose claim starts no Environment. While checks wait for VMs it claims
+     * these only for an update that waits for them to end.
+     */
     const checksToCarryOn = Effect.suspend(() => {
-      const goOn = services?.waitsForWork() === true && (services.replacesUnusable() || !checksWaitForEgress())
+      const goOn =
+        !checksWaitForVms() ||
+        (services?.waitsForWork() === true && (services.replacesUnusable() || !checksWaitForEgress()))
 
       return checkEnvironments === undefined || !goOn
         ? Effect.succeed([])
@@ -5248,46 +5253,48 @@ function startCanonicalHerdrRunnerCommand(input: {
             return {
               claim: (idempotencyKey, options) => {
                 const claim = Effect.fnUntraced(function* (limit: { readonly freeMemoryMib?: number }) {
-                  if (claimHeld(options)) return {}
+                  if (claimHeld(options)) return { answer: {}, sought: false }
 
                   claimsInFlight += 1
 
-                  return yield* checksToCarryOn.pipe(
-                    Effect.flatMap(carriesOn =>
-                      claims.watch(
-                        options,
-                        loggedClaim(
+                  return yield* Effect.gen(function* () {
+                    const carriesOn = yield* checksToCarryOn
+                    const withoutChecks = checksWaitForVms()
+
+                    const answer = yield* claims.watch(
+                      options,
+                      loggedClaim(
+                        capacitySlot,
+                        rpc.claim({
+                          ...options,
+                          ...limit,
+                          ...(withoutChecks ? { withoutChecks: true } : undefined),
+                          ...(carriesOn.length === 0
+                            ? undefined
+                            : { carriesOn: carriesOn.slice(0, MaxCarriedOnWorkUnits) }),
+                          ...(input.teamId === undefined ? undefined : { teamId: input.teamId }),
+                          runnerReplicaId: replica.id,
                           capacitySlot,
-                          rpc.claim({
-                            ...options,
-                            ...limit,
-                            ...(checksWaitForVms() ? { withoutChecks: true } : undefined),
-                            ...(carriesOn.length === 0
-                              ? undefined
-                              : { carriesOn: carriesOn.slice(0, MaxCarriedOnWorkUnits) }),
-                            ...(input.teamId === undefined ? undefined : { teamId: input.teamId }),
-                            runnerReplicaId: replica.id,
-                            capacitySlot,
-                            idempotencyKey: `${replica.id}:${idempotencyKey}`
-                          })
-                        )
+                          idempotencyKey: `${replica.id}:${idempotencyKey}`
+                        })
                       )
-                    ),
-                    Effect.tap(result =>
-                      Effect.sync(() => {
-                        if (result.workUnit !== undefined)
-                          activeWork.set(result.workUnit.lease.leaseId, result.workUnit)
-                      })
-                    ),
-                    Effect.tap(({ workUnit }) => (workUnit === undefined ? Effect.void : siblings.reportNow(held))),
-                    Effect.ensuring(Effect.sync(() => (claimsInFlight -= 1))),
-                    Effect.tapError(onProtocolRefusal)
-                  )
+                    )
+
+                    if (answer.workUnit !== undefined) activeWork.set(answer.workUnit.lease.leaseId, answer.workUnit)
+
+                    // Kitman offers a Runner under host pressure no compute work.
+                    return { answer, sought: !withoutChecks && !pressureMonitor.current().paused }
+                  }).pipe(Effect.ensuring(Effect.sync(() => (claimsInFlight -= 1))))
                 })
 
-                return room !== undefined && worksInEnvironments() && mayStartEnvironment(options)
-                  ? room.claiming({ idempotencyKey, pool: options.pool, heldOnly: options.heldOnly }, claim)
-                  : claim({})
+                return (
+                  room !== undefined && worksInEnvironments() && mayStartEnvironment(options)
+                    ? room.claiming({ idempotencyKey, pool: options.pool, heldOnly: options.heldOnly }, claim)
+                    : Effect.map(claim({}), ({ answer }) => answer)
+                ).pipe(
+                  Effect.tap(({ workUnit }) => (workUnit === undefined ? Effect.void : siblings.reportNow(held))),
+                  Effect.tapError(onProtocolRefusal)
+                )
               },
               finished: (_workUnitId, leaseId) =>
                 Effect.andThen(

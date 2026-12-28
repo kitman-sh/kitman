@@ -447,8 +447,9 @@ const launchableOn = (runner: Pick<StepClaimant, 'harnesses' | 'defaultHarness'>
   return launchable.length === 0 ? sql`false` : inArray(sql`launch.harness`, launchable)
 }
 
-/** A Step of an Agent that requires `docker` runs there whatever the Runner's own sandbox. */
-const needsEnvironment = (launch: ProgramStepLaunch | null) => launch?.sandbox === undefined
+/** A Step of an Agent that requires `docker` runs there whatever the Runner's own sandbox; `applyChange` runs no agent. */
+const needsEnvironment = (launch: ProgramStepLaunch | null) =>
+  launch?.sandbox === undefined && launch?.applyChange === undefined
 
 const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now: Date) => {
   const toolless = sql`${stepAttempts.launchJson}->'untrustedEvidence' IS NOT NULL`
@@ -548,7 +549,9 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
         : inArray(sql`${stepAttempts.launchJson}->>'sandbox'`, [...input.sandboxBackends])
     ),
     // As `needsEnvironment` has it.
-    leavesOut(input, 'agents') ? sql`${stepAttempts.launchJson}->>'sandbox' IS NOT NULL` : undefined,
+    leavesOut(input, 'agents')
+      ? sql`(${stepAttempts.launchJson}->>'sandbox' IS NOT NULL OR ${stepAttempts.launchJson}->'applyChange' IS NOT NULL)`
+      : undefined,
     // A Runner from before applyChange would run it as agent work, and push what the agent left.
     input.appliesChanges === true ? undefined : sql`${stepAttempts.launchJson}->'applyChange' IS NULL`,
     // A Runner from before Repository Profiles would run it without the repository's constraints, hosts and after-merge.
@@ -802,11 +805,7 @@ export const agentStepsStore = ({
                 .for('update', { skipLocked: true })
                 .limit(1)
 
-              if (locked === undefined) continue
-              const { id: workUnitId, runId, stepKey: step } = locked.attempt
-              yield* holdUnlessItFits(input, { workUnitId, runId, step }, yield* sizeOf(locked.attempt))
-
-              return locked
+              if (locked !== undefined) return locked
             }
 
             return undefined
@@ -844,6 +843,11 @@ export const agentStepsStore = ({
 
           // A hold committed after the select above: the attempt waits for its next claim.
           if (choosing && offer === undefined && held === undefined) return undefined
+
+          if (offered !== undefined) {
+            const { id: workUnitId, runId, stepKey: step } = offered.attempt
+            yield* holdUnlessItFits(input, { workUnitId, runId, step }, yield* sizeOf(offered.attempt))
+          }
 
           const timeoutMillis = launchJson?.timeoutMillis
 

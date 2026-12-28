@@ -57,14 +57,20 @@ const noting = (engine: EngineValue) => {
   return { engine: noted, kinds, privateHosts }
 }
 
-const verifying = Effect.fnUntraced(function* (engine: EngineValue | undefined, work: VerificationWorkUnit) {
+const verifying = Effect.fnUntraced(function* (
+  engine: EngineValue | undefined,
+  work: VerificationWorkUnit,
+  room?: NonNullable<EnvironmentSandbox['room']>
+) {
   const fs = yield* FileSystem.FileSystem
   const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-running-' })
 
   return yield* verificationExecutor({
     rootDir,
     known: () => Effect.die('it has no checks'),
-    ...(engine === undefined ? undefined : { sandbox: inVm(engine) }),
+    ...(engine === undefined
+      ? undefined
+      : { sandbox: { ...inVm(engine), ...(room === undefined ? undefined : { room }) } }),
     runsDeployScripts: true
   })(work)
 })
@@ -352,19 +358,29 @@ describe.skipIf(process.platform !== 'linux')('a command Step in an Environment'
       const deployed = yield* verifying(here.engine, { ...work, deploy: { tag: 'v1.0.0', runsScript: true } })
       const deploying = yield* verifying(here.engine, { ...work, command: { run: 'deploy' } })
 
-      const secret = yield* verifying(here.engine, {
-        ...work,
-        command: {
-          run: 'smoke',
-          secrets: ['API_TOKEN'],
-          secretValues: { API_TOKEN: 'value' },
-          secretDestinations: { API_TOKEN: { scope: 'team', hosts: ['api.example.test'], version: 'v1' } }
+      const roomBack: string[] = []
+
+      const secret = yield* verifying(
+        here.engine,
+        {
+          ...work,
+          command: {
+            run: 'smoke',
+            secrets: ['API_TOKEN'],
+            secretValues: { API_TOKEN: 'value' },
+            secretDestinations: { API_TOKEN: { scope: 'team', hosts: ['api.example.test'], version: 'v1' } }
+          }
+        },
+        {
+          reserve: () => Effect.void,
+          startsNone: workUnitId => Effect.sync(() => void roomBack.push(workUnitId))
         }
-      })
+      )
 
       expect(deployed.evidence?.deployed).toMatchObject({ status: 'deployed' })
       expect(deploying.evidence?.commanded).toMatchObject({ outputTail: expect.stringMatching(/^host\n/u) })
       expect(secret.evidence?.commanded).toMatchObject({ outputTail: 'host' })
+      expect(roomBack).toEqual([work.id])
       expect((yield* verifying(here.engine, { ...work, command: { run: 'missing' } })).evidence?.commanded).toEqual({
         status: 'missing'
       })
@@ -518,7 +534,8 @@ echo more >>left.txt; ${changesFiles}; true`,
               Effect.acquireRelease(
                 Effect.sync(() => void seen.push(`room for ${kind}`)),
                 () => Effect.sync(() => void seen.push('room back'))
-              )
+              ),
+            startsNone: () => Effect.void
           }
         }
       )

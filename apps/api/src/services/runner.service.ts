@@ -1932,7 +1932,9 @@ export const RunnerServiceLive = Layer.effect(
     ) =>
       Effect.gen(function* () {
         const opened = runner.problemsJson.filter(
-          problem => !before.some(open => problemKey(open) === problemKey(problem))
+          problem =>
+            // Work that waits for other work to give memory back needs nobody.
+            problem.code !== 'memory_short' && !before.some(open => problemKey(open) === problemKey(problem))
         )
 
         for (const problem of opened) yield* notifyProblem(database, runner, problem)
@@ -5194,7 +5196,7 @@ export const RunnerServiceLive = Layer.effect(
                 claimKind
               )
 
-              if (heldMeanwhile !== undefined) return heldMeanwhile
+              if (heldMeanwhile !== undefined) return { ...heldMeanwhile, ...held }
 
               if (
                 !resolveOnly &&
