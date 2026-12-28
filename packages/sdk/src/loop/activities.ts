@@ -28,7 +28,7 @@ import {
 } from './child-runs'
 import { RunArtifactStep, RunResultStep, StartRunStep } from './started-runs'
 import { OpenConversationStep } from './converse'
-import { OpenQuestionStep, settleScriptedQuestions } from './open-question'
+import { OpenQuestionStep, settleScriptedQuestions, WithdrawQuestionStep } from './open-question'
 
 import { ProposalStep } from './mission-proposal'
 import {
@@ -58,7 +58,7 @@ import {
 
 export { childRuns, pauseChild, resumeChild, startChild, stopChild } from './child-runs'
 
-export { openQuestion } from './open-question'
+export { openQuestion, withdrawQuestion } from './open-question'
 
 export { runArtifact, runResult, startRun } from './started-runs'
 
@@ -2268,6 +2268,7 @@ export const hostSteps = [
   UnparkTasksStep,
   ReleaseBacklogStep,
   OpenQuestionStep,
+  WithdrawQuestionStep,
   StartChildStep,
   StopChildStep,
   PauseChildStep,

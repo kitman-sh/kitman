@@ -1379,6 +1379,12 @@ describe('Runner RPC group', () => {
             answer: { questionId: 'question-1', runId: 'run-1' },
             result: { questionId: 'question-1', runId: 'run-1' }
           },
+          withdrawQuestion: {
+            request: { questionId: 'question-1' },
+            reaches: ['withdrawQuestion', { questionId: 'question-1' }],
+            answer: { questionId: 'question-1', withdrawn: true },
+            result: { questionId: 'question-1', withdrawn: true }
+          },
           startChild: {
             request: {
               loop: 'build',
