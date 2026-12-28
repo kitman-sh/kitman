@@ -26,7 +26,7 @@ import * as HttpClientResponse from 'effect/http/HttpClientResponse'
 import * as Option from 'effect/Option'
 import * as Stream from 'effect/Stream'
 import { tmpdir } from 'node:os'
-import { repositoryClone, type ForgeAccess } from './agent-step-executor'
+import { repositoryClone, runCheckouts, type ForgeAccess } from './agent-step-executor'
 import { settleCheckout } from './checkout-git'
 import { runCommand } from './command'
 import { contendedReference } from './contended-reference.test-support'
@@ -2148,11 +2148,12 @@ describe('running a command', () => {
       readonly runsDeployScripts?: boolean
       readonly forgeAccess?: ForgeAccess
       readonly signOff?: boolean
+      readonly rootDir?: string
     } = {}
   ) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
-      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-command-replica-' })
+      const rootDir = options.rootDir ?? (yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-command-replica-' }))
       const capability = runFileCapability()
       const srt = options.sandbox === undefined ? undefined : yield* recordingSrtStep(rootDir)
 
@@ -2164,6 +2165,7 @@ describe('running a command', () => {
         rootDir,
         known: () => Effect.die('no checks to look up'),
         runFiles: { client: capability.runFiles, storage: capability.storage },
+        commandPushRetryWait: '20 millis',
         ...(options.runsDeployScripts === undefined ? undefined : { runsDeployScripts: options.runsDeployScripts }),
         ...(options.forgeAccess === undefined ? undefined : { forgeAccess: options.forgeAccess }),
         ...(srt === undefined
@@ -2542,6 +2544,63 @@ describe('running a command', () => {
         expect(yield* runCommand('git', ['-C', origin, 'show', `${pushed}:VERSION`])).toBe('1.2.3\n')
         expect(outcome.evidence?.boundary).toMatchObject({ kind: 'change', changedPaths: ['VERSION'] })
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live(
+    'pushes what a command changed without running it again when the fetch of the branch stays contended for a while',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const origin = yield* commandForge
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-contended-push-' })
+        const branch = 'kitman/run-1'
+        const inOrigin = (...args: string[]) => runCommand('git', ['-C', origin, ...args])
+
+        yield* inOrigin('branch', branch, 'main')
+
+        const pushedMeanwhile = (yield* inOrigin(
+          '-c',
+          'user.name=Ada',
+          '-c',
+          'user.email=ada@kitman.test',
+          'commit-tree',
+          'main^{tree}',
+          '-p',
+          'main',
+          '-m',
+          'meanwhile'
+        )).trim()
+
+        const clone = yield* runCheckouts(rootDir).clone(work(origin, 'origin/main').repoBinding)
+        const readsBeforeItRuns = 2
+        const triesOfOneFetch = 5
+
+        const contended = yield* contendedReference(
+          clone,
+          `refs/remotes/origin/${branch}`,
+          readsBeforeItRuns + triesOfOneFetch
+        )
+
+        const { outcome } = yield* commanding(
+          origin,
+          {
+            run: 'bump',
+            command: `echo ran >> ${rootDir}/ran; git -C ${origin} update-ref refs/heads/${branch} ${pushedMeanwhile}; .kitman/bump`,
+            args: ['1.2.3'],
+            branch
+          },
+          { rootDir }
+        )
+
+        const pushed = yield* branchHead(origin, branch)
+
+        expect(outcome).toMatchObject({ status: 'completed', evidence: { pushed } })
+        expect(yield* inOrigin('show', `${pushed}:VERSION`)).toBe('1.2.3\n')
+        expect(yield* inOrigin('merge-base', '--is-ancestor', pushedMeanwhile, branch)).toBe('')
+        expect(yield* fs.readFileString(`${rootDir}/ran`)).toBe('ran\n')
+        expect(yield* contended.reads).toBe(readsBeforeItRuns + triesOfOneFetch + 1)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    90_000
   )
 
   it.live('asks to push only for a command whose change goes to the Run’s branch', () =>

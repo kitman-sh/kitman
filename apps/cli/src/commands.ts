@@ -5336,7 +5336,13 @@ function startCanonicalHerdrRunnerCommand(input: {
                     ...(ranModel === undefined ? undefined : { ranModel })
                   })
                 ),
-              releaseUnstarted: (workUnitId, lease) => rpc.release({ workUnitId, lease, unstarted: true })
+              releaseUnstarted: (workUnitId, lease, crashed) =>
+                rpc.release({
+                  workUnitId,
+                  lease,
+                  unstarted: true,
+                  ...(crashed === undefined ? undefined : { crashed })
+                })
             }
           }
 
@@ -10266,9 +10272,10 @@ export function agentStepRunOutcome(
 const failedToStart = (reason: string | undefined) =>
   reason === 'harness_launch_failed' || reason === 'harness_launch_timeout'
 
-/** Gives back unrun a verification whose repository could not be fetched, so Kitman retries it. */
+/** Gives back a verification whose repository could not be fetched as never started, so Kitman offers it again. */
 export const deferredUnfetchedVerification = (unreachable: { readonly message: string }) => ({
   status: 'deferred' as const,
+  unstarted: true as const,
   crashed: { reason: unreachable.message.slice(0, 500) }
 })
 

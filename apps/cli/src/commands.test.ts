@@ -5044,11 +5044,12 @@ describe('agentStepRunOutcome', () => {
 })
 
 describe('deferredUnfetchedVerification', () => {
-  test("gives the verification back unrun with git's message, bounded", () => {
+  test("gives the verification back as never started with git's message, bounded", () => {
     const message = `git failed: exit code 1: error: cannot lock ref 'refs/remotes/origin/main': ${'x'.repeat(600)}`
 
     expect(deferredUnfetchedVerification({ message })).toEqual({
       status: 'deferred',
+      unstarted: true,
       crashed: { reason: message.slice(0, 500) }
     })
   })

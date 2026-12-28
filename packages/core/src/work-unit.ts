@@ -920,7 +920,10 @@ export const WorkUnitReleaseInput = Schema.Struct({
   lease: WorkUnitLeaseInput,
   /** The Runner gives it back because it could not run it: a program crashed, or an executor failed. */
   crashed: Schema.optionalKey(ProgramCrash),
-  /** The Runner never started it: it is offered again as if never claimed, a command included. */
+  /**
+   * The Runner never started it: it is offered again, a command included. As if never claimed, unless `crashed` says
+   * why, as when its repository could not be fetched: a verification then waits first, and fails once it keeps happening.
+   */
   unstarted: Schema.optionalKey(Schema.Literal(true)),
   /** What a parked agent Step's Harness reported it spent before the Runner gave it back. */
   tokens: Schema.optionalKey(AttemptTokens),

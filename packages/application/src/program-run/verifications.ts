@@ -123,7 +123,7 @@ import {
   lapsedLease,
   type TeamReach
 } from './shared'
-import { baselineBranchIn, runBaseRevisionIn } from './agent-steps'
+import { baselineBranchIn, forgeRestartWait, maxForgeRestarts, runBaseRevisionIn, unfetchedAgain } from './agent-steps'
 import { recordLoss } from './lost-runners'
 import { comparisonOf, mergedAsIn } from './comparison'
 import { manifestOf } from './admission'
@@ -557,6 +557,7 @@ export const offeredVerification = (
   const claimable = and(
     sql`${workUnits.kind} = 'verification'`,
     sql`${workUnits.status} = 'active'`,
+    or(isNull(workUnits.wakeAt), lte(workUnits.wakeAt, now)),
     claimableRun(q, workUnits.runId, input),
     unpausedRun(workUnits.runId)
   )
@@ -1776,6 +1777,39 @@ const giveBackUnrun = (
   })
 
 /**
+ * A verification whose Runner could not fetch its repository, so nothing of it ran: offered again after a wait, a
+ * command too, and failed once its fresh starts are spent. The Runner is not lost, so none is recorded.
+ */
+export const giveBackUnfetched = (
+  tx: Transaction,
+  lease: ProgramLease,
+  unfetched: ProgramCrash,
+  now: Date,
+  storedFailureSummary: StoreContext['storedFailureSummary']
+) =>
+  Effect.gen(function* () {
+    const verification = yield* requireVerificationLease(tx, lease)
+    const { consecutiveCrashes: restarts } = yield* requireLease(tx, lease, 'verification')
+
+    if (restarts >= maxForgeRestarts) {
+      const reason = yield* storedFailureSummary(verification.runId, `${unfetchedAgain(restarts)}${unfetched.reason}`)
+
+      return yield* failUnrun(tx, verification, reason, now, 'ForgeUnreachable')
+    }
+
+    yield* tx
+      .update(workUnits)
+      .set({
+        ...noLease,
+        consecutiveCrashes: restarts + 1,
+        wakeAt: toDate(now.getTime() + forgeRestartWait(restarts)),
+        updatedAt: now
+      })
+      .where(eq(workUnits.id, verification.id))
+    yield* countAttempt(tx, verification, now)
+  })
+
+/**
  * Records what a deploy runs from, read again at each offer as its target may name Runners since. One that may not run
  * fails, and is undefined.
  */
@@ -1913,7 +1947,7 @@ const failUnrun = (
   verification: Verification,
   reason: string,
   now: Date,
-  code?: WorkUnitFailureClass
+  code?: WorkUnitFailureClass | 'ForgeUnreachable'
 ) =>
   Effect.gen(function* () {
     yield* tx

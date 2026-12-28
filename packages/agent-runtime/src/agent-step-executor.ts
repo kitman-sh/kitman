@@ -209,9 +209,10 @@ export const gitFetch = (
 
 const forgeUnreachableOutcome = (unreachable: ForgeUnreachable): WorkUnitOutcome => ({
   status: 'failed',
-  failureSummary: redactCredentials(
-    `The Runner could not fetch the repository from its forge: ${unreachable.message}`
-  ).slice(0, 4_000),
+  failureSummary: redactCredentials(`The Runner could not fetch the repository: ${unreachable.message}`).slice(
+    0,
+    4_000
+  ),
   restart: { reason: 'forge_unreachable' }
 })
 
