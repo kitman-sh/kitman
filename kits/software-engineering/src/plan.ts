@@ -78,7 +78,7 @@ const Input = Schema.Struct({
   }),
   reviewRevisions: Schema.optional(ReviewRevisions).annotate({
     description:
-      'In file mode, how often plan review may have the plan revised: auto (the default) stops once a revision leaves no fewer concerns, or one raised before; a number caps it.'
+      'In file mode, how often plan review may have the plan revised: auto (the default) stops once a revision leaves no fewer concerns, or changes nothing about one still held; a number caps it.'
   }),
   repoBindingId: Schema.optional(Schema.String).annotate({
     description: "The Team's default RepoBinding when left out."
@@ -1648,7 +1648,13 @@ const filedUnattended = (input: typeof Input.Type) =>
       if (spent !== undefined) return yield* spent
 
       const revised = yield* reviewRevised({ plan: reviewed, concerns: held, asked, round })
-      const stopped = notConverging(revisions, round, held, revised.concerns)
+
+      const stopped = notConverging(
+        revisions,
+        round,
+        { text: planText(reviewed), tickets: reviewed.tickets, concerns: held },
+        { text: planText(revised.plan), tickets: revised.plan.tickets, concerns: revised.concerns }
+      )
 
       if (stopped !== undefined) return yield* stopped
 
@@ -1693,7 +1699,7 @@ const filedUnattended = (input: typeof Input.Type) =>
  */
 export default defineLoop({
   id: 'plan',
-  version: '5.8.0',
+  version: '5.8.1',
   intent: {
     goal: 'Plan the goal it was given into reviewed tickets, then build them, file them as Tasks or leave them, as the person chose.',
     doneWhen: [

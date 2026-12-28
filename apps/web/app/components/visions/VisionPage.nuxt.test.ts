@@ -1,5 +1,5 @@
 import { AtomRegistry, registryKey } from '@effect/atom-vue'
-import type { Measure, Vision } from '@kitman-sh/sdk/effect'
+import { KitmanEffectClient, type Measure, type Vision } from '@kitman-sh/sdk/effect'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import VisionsPage from '~/pages/visions/index.vue'
 import VisionRoutePage from '~/pages/visions/[id].vue'
@@ -321,6 +321,21 @@ describe('a Vision page', () => {
       { method: 'POST', path: '/v1/proposals/second/approve', body: { revisionId: 'second-r1' } },
       { method: 'POST', path: '/v1/proposals/second/apply', body: { revisionId: 'second-r1' } }
     ])
+  })
+
+  test("accepts a proposed Mission through the SDK's acceptMissionProposal, as the CLI does", async () => {
+    const accept = vi.spyOn(KitmanEffectClient.prototype, 'acceptMissionProposal')
+
+    try {
+      const wrapper = await mountVision()
+
+      await wrapper.get('button[aria-label="Accept Onboarding"]').trigger('click')
+      await flushPromises()
+
+      expect(accept).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'second' }), 'second-r1')
+    } finally {
+      accept.mockRestore()
+    }
   })
 
   test('applies an approved proposed Mission without approving it again', async () => {

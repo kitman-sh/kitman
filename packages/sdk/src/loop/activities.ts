@@ -70,6 +70,8 @@ export {
   proposalGrounds,
   ProposalGroundsStep,
   ProposalGrounds,
+  VisionRecordKinds,
+  type VisionRecordKind,
   recordProposalRound,
   RecordProposalRoundStep,
   withdrawMissionProposal,

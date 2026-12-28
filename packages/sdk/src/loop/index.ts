@@ -357,6 +357,8 @@ export {
   GroundsMeasure,
   GroundsMission,
   GroundsProposal,
+  VisionRecordKinds,
+  type VisionRecordKind,
   proposalGrounds,
   ProposalGroundsStep,
   ProposalGrounds,
