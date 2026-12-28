@@ -386,6 +386,7 @@ import type {
   DeployTargets,
   DeployTargetsView,
   MissionDelivery as ProjectDelivery,
+  PersonsDecision,
   MissionReleaseRequest as ProjectReleaseRequest,
   MissionReleaseResult as ProjectReleaseResult
 } from '@kitman/core'
@@ -599,7 +600,7 @@ export type VisionCreate = (typeof VisionCreateSchema)['Encoded']
 export type VisionUpdate = (typeof VisionUpdateSchema)['Encoded']
 
 /** Turning a PM on: a retry with the same `idempotencyKey` from the same person returns the Run the first started. */
-export type PmStart = { readonly idempotencyKey?: string }
+export type PmStart = PersonsDecision & { readonly idempotencyKey?: string }
 
 /** A Vision's or Mission's PM Run, as turning the PM on or off leaves it. */
 export type PmRunStarted = { readonly runId: string; readonly status: string }
@@ -679,9 +680,9 @@ export type Measure = (typeof MeasureViewSchema)['Encoded']
 
 export type MeasureList = (typeof MeasureListSchema)['Encoded']
 
-export type MeasureAdd = (typeof MeasureAddSchema)['Encoded']
+export type MeasureAdd = (typeof MeasureAddSchema)['Encoded'] & PersonsDecision
 
-export type MeasureUpdate = (typeof MeasureUpdateSchema)['Encoded']
+export type MeasureUpdate = (typeof MeasureUpdateSchema)['Encoded'] & PersonsDecision
 
 export type MeasureRecord = (typeof MeasureRecordSchema)['Encoded']
 
@@ -882,7 +883,7 @@ export type ProposalDetail = {
 }
 
 /** `revisionId` is the revision reviewed, refused once a newer one exists; a mission Proposal requires it. */
-export type ProposalApproval = { readonly teamId?: string; readonly revisionId?: string }
+export type ProposalApproval = PersonsDecision & { readonly teamId?: string; readonly revisionId?: string }
 
 /** With `revision`, the Proposal with only that revision. */
 export type ProposalGetOptions = { readonly revision?: number }
@@ -891,7 +892,7 @@ export type MissionProposalList = {
   readonly items: readonly { readonly proposal: Proposal; readonly revision: ProposalRevision }[]
 }
 
-export type ProposalApplicationInput = {
+export type ProposalApplicationInput = PersonsDecision & {
   readonly revisionId: string
   readonly targetVersionBefore?: string
   readonly targetVersionAfter?: string
@@ -2275,22 +2276,24 @@ export class KitmanEffectClient {
 
   requestVisionPmProposals(
     workspaceId: string,
-    visionId: string
+    visionId: string,
+    input?: PersonsDecision
   ): Effect.Effect<ProposalsRequested, KitmanClientError> {
     return this.request(
       'requestVisionPmProposals',
       `/workspaces/${segment(workspaceId)}/visions/${segment(visionId)}/pm/shape`,
-      {
-        method: 'POST',
-        headers: this.headers()
-      }
+      { method: 'POST', ...this.decided(input) }
     )
   }
 
-  stopVisionPm(workspaceId: string, visionId: string): Effect.Effect<PmRunStarted, KitmanClientError> {
+  stopVisionPm(
+    workspaceId: string,
+    visionId: string,
+    input?: PersonsDecision
+  ): Effect.Effect<PmRunStarted, KitmanClientError> {
     return this.request('stopVisionPm', `/workspaces/${segment(workspaceId)}/visions/${segment(visionId)}/pm`, {
       method: 'DELETE',
-      headers: this.headers()
+      ...this.decided(input)
     })
   }
 
@@ -2306,10 +2309,14 @@ export class KitmanEffectClient {
     })
   }
 
-  stopMissionPm(workspaceId: string, missionId: string): Effect.Effect<PmRunStarted, KitmanClientError> {
+  stopMissionPm(
+    workspaceId: string,
+    missionId: string,
+    input?: PersonsDecision
+  ): Effect.Effect<PmRunStarted, KitmanClientError> {
     return this.request('stopMissionPm', `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/pm`, {
       method: 'DELETE',
-      headers: this.headers()
+      ...this.decided(input)
     })
   }
 
@@ -2393,12 +2400,13 @@ export class KitmanEffectClient {
   deleteVisionMeasure(
     workspaceId: string,
     visionId: string,
-    measureId: string
+    measureId: string,
+    input?: PersonsDecision
   ): Effect.Effect<MeasureList, KitmanClientError> {
     return this.request(
       'deleteVisionMeasure',
       `/workspaces/${segment(workspaceId)}/visions/${segment(visionId)}/measures/${segment(measureId)}`,
-      { method: 'DELETE', headers: this.headers() }
+      { method: 'DELETE', ...this.decided(input) }
     )
   }
 
@@ -4825,6 +4833,13 @@ export class KitmanEffectClient {
     if (json) headers.set('content-type', 'application/json')
 
     return headers
+  }
+
+  /** The headers and body of a call that carries nothing but the person's words, and no body without them. */
+  private decided(input: PersonsDecision | undefined): Pick<RequestInit, 'headers' | 'body'> {
+    return input === undefined
+      ? { headers: this.headers() }
+      : { headers: this.headers(true), body: JSON.stringify(input) }
   }
 
   private request<T>(

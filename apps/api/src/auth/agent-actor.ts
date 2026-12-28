@@ -1,6 +1,8 @@
+import { agentSessionHeader } from '@kitman/core/persons-decision'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { agentHosts, agents, members, personalAgentIdentityDefaults, runners } from '@kitman/db'
 import { RunnerHeaders } from '@kitman/live/rpc/runner'
+import { StepCredentialHeader } from '../routes/step-attempts'
 import { and, eq, isNotNull, ne, notInArray, or } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -133,6 +135,15 @@ function holdsKitmanApi<AgentType>(agent: AgentType) {
   )
 }
 
+const sessionIdPattern = /^[\w-]{1,120}$/u
+
+/** The session the client names; one that is no plain id is as good as none. */
+const sessionIdOf = (headers: Headers) => {
+  const sessionId = headers.get(agentSessionHeader)
+
+  return sessionId !== null && sessionIdPattern.test(sessionId) ? sessionId : undefined
+}
+
 /**
  * The actor an Agent Auth session acts as. The agent's metadata is display only and never read here. A delegated
  * session acts on the Kitman API only with `kitman_api`; capability execution runs on the plugin's own grants.
@@ -156,11 +167,15 @@ export const agentSessionActor = <AgentSessionType>(
       if (access === 'api' && !holdsKitmanApi(agent))
         return yield* new ForbiddenError('This tool has no Kitman API grant; run `kitman mcp setup` to give it one')
 
+      const sessionId = sessionIdOf(headers)
+
       return {
         actorType: 'delegated_agent',
         actorId: agentId,
         delegatedByUserId: userId,
         toolName: stringProperty(agent, 'name') ?? 'agent',
+        ...(sessionId === undefined ? undefined : { sessionId }),
+        ...(headers.has(StepCredentialHeader) ? { inStep: true as const } : undefined),
         credentialType: 'agent_auth'
       } satisfies ActorContext
     }
