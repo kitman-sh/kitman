@@ -238,7 +238,8 @@ describe('a train', () => {
 
   const infrastructure = {
     _tag: 'TrainOff',
-    reason: `The failing job could not run on the Runner, an infrastructure failure: ${stoppedByRunner.summary}`
+    reason:
+      'The failing job could not run on the Runner, an infrastructure failure: Docker failed to start or keep the job container running'
   }
 
   it('goes on without a train the Runner stopped the checks of, blaming nobody', async () => {

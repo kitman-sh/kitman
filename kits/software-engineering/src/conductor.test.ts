@@ -1492,9 +1492,9 @@ describe('conductor', () => {
             events: {
               ...landed,
               'looked/targetWatched/targetLooked/watch': mergedIntoMain,
-              'looked#3/mergeable': landed['looked/mergeable'],
+              'looked#2/mergeable': landed['looked/mergeable'],
               // The person merges the head the catch-up pushed in GitLab.
-              'looked#3/targetWatched/targetLooked/watch': event('change_request.closed', {
+              'looked#2/targetWatched/targetLooked/watch': event('change_request.closed', {
                 changeRequestId: 'cr-1',
                 merged: true
               })
@@ -1533,7 +1533,7 @@ describe('conductor', () => {
         })
       ])
       // The head the catch-up pushed is asked about again, not merged by Conductor.
-      expect(names).toContain('looked#3/merge')
+      expect(names).toContain('looked#2/merge')
       expect(run.merges).toEqual([])
     })
 
@@ -1686,9 +1686,10 @@ describe('conductor', () => {
 
       expect(output(run.result)).toMatchObject({
         status: 'needs_you',
-        reason: `The failing job could not run on the Runner, an infrastructure failure: ${summary}`
+        reason:
+          'The failing job could not run on the Runner, an infrastructure failure: Docker failed to start or keep the job container running'
       })
-      expect(run.agentLaunches.map(launch => launch.step)).toEqual([`${step}/runnerStopped/runner-stopped`])
+      expect(run.agentLaunches.map(launch => launch.step)).toEqual([])
     })
 
     it('asks a person when the history test fails against the target and the target has nothing new to merge in', async () => {
@@ -1754,7 +1755,7 @@ describe('conductor', () => {
             ],
             events: {
               'looked/approved': kitmanApprovedAt(before),
-              'looked#4/mergeable': landed['looked/mergeable']
+              'looked#3/mergeable': landed['looked/mergeable']
             }
           }
         )
@@ -2224,7 +2225,7 @@ describe('conductor', () => {
           ],
           {
             fullAuto: true,
-            events: { 'looked#2/mergeable': landed['looked/mergeable'] },
+            events: { 'looked/mergeable': landed['looked/mergeable'] },
             children: { 'released/release': released }
           }
         )
@@ -2246,7 +2247,7 @@ describe('conductor', () => {
       expect(run.childLaunches.map(launch => launch.step)).toEqual(['released/release'])
       expect(run.steps.some(step => step.name.endsWith('/approved/unapproved'))).toBe(false)
       expect(run.answers).toContainEqual({
-        step: 'looked#2/merge',
+        step: 'looked/merge',
         value: 'Merge',
         byAuto: true,
         evidence: { review: 'approval-1', head: before }
@@ -2480,7 +2481,7 @@ describe('conductor', () => {
               'looked#2/headReviewed/approved/review': reviewed([]),
               'released/release': { status: 'deployed', reason: 'v1.4.0 deployed', tag: 'v1.4.0' }
             },
-            events: { 'looked/mergeable': unmergeable, 'looked#3/mergeable': landed['looked/mergeable'] }
+            events: { 'looked/mergeable': unmergeable, 'looked#2/mergeable': landed['looked/mergeable'] }
           }
         )
       )
@@ -2705,8 +2706,8 @@ describe('conductor', () => {
 
     expect(output(run.result)).toMatchObject({ status: 'merged', revision: 'merged-1' })
     expect(mergeableWaits.map(wait => [wait.step, wait.timeoutMillis])).toEqual([
-      ['looked#2/mergeable', 120_000],
-      ['looked#2/forgeRechecked/mergeable', 120_000]
+      ['looked#2/mergeable', 15_000],
+      ['looked#2/forgeRechecked/mergeable', 30_000]
     ])
     expect(run.steps.map(step => step.name)).toContain('looked#2/forgeRechecked/mergeable-read')
     expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: 'h1' }])
@@ -2752,7 +2753,7 @@ describe('conductor', () => {
       conductorOn([failed, { ...green('h1'), source: 'reported', runnerChecks: ['platform-quality'] }], {
         input: { merge: true },
         outputs: { 'ciFixed/ci-fix': { verdict: 'flaky', summary: 'Passed here' } },
-        verifications: { 'failureRechecked/failing-again': failsAgainAt('h1') },
+        verifications: { 'looked/failureRechecked/failing-again': failsAgainAt('h1') },
         events: { 'looked#2/mergeable': landed['looked/mergeable'], 'looked#2/approved': kitmanApprovedAt('h1') }
       })
     )
@@ -2783,7 +2784,7 @@ describe('conductor', () => {
           'ciFixed#2/ci-fix': { verdict: 'flaky', summary: 'Passed here again' }
         },
         verifications: {
-          'failureRechecked/failing-again': failsAgainAt('h1')
+          'looked/failureRechecked/failing-again': failsAgainAt('h1')
         }
       })
     )
@@ -2988,7 +2989,7 @@ describe('conductor', () => {
           'ciFixed#2/ci-fix': { verdict: 'fixed', summary: 'Tried again' }
         },
         verifications: {
-          'failureRechecked/failing-again': failsAgainAt('h1'),
+          'looked/failureRechecked/failing-again': failsAgainAt('h1'),
           'looked#2/pushSeen/pipeline-fix': { revision: 'h1', tree: 'h1', passed: false, checks: [] },
           'looked#3/pushSeen/pipeline-fix': { revision: 'h1', tree: 'h1', passed: false, checks: [] }
         }
@@ -3852,7 +3853,7 @@ describe('conductor', () => {
           input: { merge: true, branch: 'main' },
           outputs: { 'looked/caughtUp/level/sync': caughtUp({ conflicted: ['src/a.ts'], changed: ['src/a.ts'] }) },
           children: { 'looked#2/filesReviewed/approved/review': reviewed([]) },
-          events: { 'looked/mergeable': unmergeable, 'looked#3/mergeable': landed['looked/mergeable'] }
+          events: { 'looked/mergeable': unmergeable, 'looked#2/mergeable': landed['looked/mergeable'] }
         })
       )
 
@@ -3933,7 +3934,7 @@ describe('conductor', () => {
           input: { merge: true, branch: 'main' },
           outputs: { 'looked/caughtUp/level/sync': caughtUp({ conflicted: ['src/a.ts'], changed: ['src/a.ts'] }) },
           children: { 'looked#2/filesReviewed/approved/review': reviewed([]) },
-          events: { 'looked#3/mergeable': landed['looked/mergeable'] }
+          events: { 'looked#2/mergeable': landed['looked/mergeable'] }
         })
       )
 
@@ -3942,8 +3943,8 @@ describe('conductor', () => {
       expect(output(run.result)).toMatchObject({ status: 'merged' })
       expect(run.childLaunches.map(launch => launch.step)).toEqual(['looked#2/filesReviewed/approved/review'])
       // No wait on mergeability comes between the push and its review.
-      expect(names.filter(name => name.endsWith('/mergeable'))).toEqual(['looked#3/mergeable'])
-      expect(names.indexOf('looked#2/filesReviewed/approved/review')).toBeLessThan(names.indexOf('looked#3/mergeable'))
+      expect(names.filter(name => name.endsWith('/mergeable'))).toEqual(['looked#2/mergeable'])
+      expect(names.indexOf('looked#2/filesReviewed/approved/review')).toBeLessThan(names.indexOf('looked#2/mergeable'))
       expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: after }])
     })
 
@@ -3962,7 +3963,7 @@ describe('conductor', () => {
             })
           },
           children: { 'looked#2/filesReviewed/approved/review': reviewed([]) },
-          events: { 'looked/mergeable': unmergeable, 'looked#3/mergeable': landed['looked/mergeable'] }
+          events: { 'looked/mergeable': unmergeable, 'looked#2/mergeable': landed['looked/mergeable'] }
         })
       )
 
@@ -3993,14 +3994,13 @@ describe('conductor', () => {
 
     it('reviews the files each catch-up settled at the head it pushed, before the next catch-up', async () => {
       const later = 'd'.repeat(40)
-      const approvedAt = (head: string): PipelineStatus => ({ ...green(head), approved: head })
 
       const run = await Effect.runPromise(
-        conductorOn([green(before), green(after), approvedAt(after), green(later), approvedAt(later)], {
+        conductorOn([green(before), green(after), green(later)], {
           input: { merge: true, branch: 'main' },
           outputs: {
             'looked/caughtUp/level/sync': caughtUp({ conflicted: ['src/a.ts'], changed: ['src/a.ts'] }),
-            'looked#3/caughtUp/level/sync': caughtUp({
+            'looked#2/caughtUp/level/sync': caughtUp({
               from: after,
               head: later,
               conflicted: ['src/b.ts'],
@@ -4009,12 +4009,12 @@ describe('conductor', () => {
           },
           children: {
             'looked#2/filesReviewed/approved/review': reviewed([]),
-            'looked#4/filesReviewed/approved/review': reviewed([])
+            'looked#3/filesReviewed/approved/review': reviewed([])
           },
           events: {
             'looked/mergeable': unmergeable,
-            'looked#3/mergeable': unmergeable,
-            'looked#5/mergeable': landed['looked/mergeable']
+            'looked#2/mergeable': unmergeable,
+            'looked#3/mergeable': landed['looked/mergeable']
           }
         })
       )
@@ -4032,8 +4032,8 @@ describe('conductor', () => {
         }),
         expect.objectContaining({
           head: later,
-          review: 'looked#4/filesReviewed/approved/review',
-          carries: 'looked#3/caughtUp/level/sync'
+          review: 'looked#3/filesReviewed/approved/review',
+          carries: 'looked#2/caughtUp/level/sync'
         })
       ])
       expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: later }])
@@ -4323,7 +4323,7 @@ describe('conductor', () => {
           answers: { 'released/ship': 'Not now' },
           outputs: { 'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Removed the unused imports' } },
           verifications: {
-            'failureRechecked/failing-again': failsAgainAt(before),
+            'looked/failureRechecked/failing-again': failsAgainAt(before),
             'looked#2/pushSeen/pipeline-fix': { revision: fixed, tree: fixed, passed: true, checks: [] }
           },
           events: {
@@ -4523,7 +4523,7 @@ describe('conductor', () => {
           fullAuto: true,
           outputs: { 'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Tried' } },
           verifications: {
-            'failureRechecked/failing-again': failsAgainAt(before),
+            'looked/failureRechecked/failing-again': failsAgainAt(before),
             'looked#2/pushSeen/pipeline-fix': { revision: before, tree: before, passed: false, checks: [] }
           }
         })
@@ -4854,6 +4854,7 @@ describe('conductor', () => {
       expect(run.waits.find(wait => wait.step === 'looked/waitedOut/target-moved')?.timeoutMillis).toBe(10 * 60_000)
       expect(run.verifyLaunches.map(launch => launch.step)).toEqual([
         'looked/targetChecked/target-check',
+        'looked/failureRechecked/failing-again',
         'looked/waitedOut/redTargetRaised/redTargetTraced/belowChecked/below',
         'looked/waitedOut/targetReread/targetChecked/target-check',
         'looked/waitedOut/targetReread#2/targetChecked/target-check',
@@ -4869,7 +4870,7 @@ describe('conductor', () => {
           input: { merge: true, branch: 'main' },
           verifications: {
             'looked/targetChecked/target-check': atTarget('passed'),
-            'failureRechecked/failing-again': failsAgainAt(before)
+            'looked/failureRechecked/failing-again': failsAgainAt(before)
           },
           outputs: { 'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Fixed it' } },
           events: { 'looked#2/mergeable': landed['looked/mergeable'], 'looked#2/approved': kitmanApprovedAt(fixed) }
@@ -4887,7 +4888,9 @@ describe('conductor', () => {
       const steps = run.steps.map(step => step.name)
 
       expect(run.notes).toContain(`Conductor's ci-fix at ${before} fixes platform-quality (a.test.ts > parses)`)
-      expect(steps.indexOf('ciFixAimed/ci-fix-target')).toBeGreaterThan(steps.indexOf('failureRechecked/failing-again'))
+      expect(steps.indexOf('ciFixAimed/ci-fix-target')).toBeGreaterThan(
+        steps.indexOf('looked/failureRechecked/failing-again')
+      )
       expect(steps.indexOf('ciFixAimed/ci-fix-target')).toBeLessThan(steps.indexOf('ciFixed/ci-fix'))
     })
 
@@ -4991,7 +4994,7 @@ describe('conductor', () => {
           input: { merge: true, branch: 'main' },
           verifications: {
             'looked/targetChecked/target-check': atTarget('passed'),
-            'failureRechecked/failing-again': failsAgainAt(before)
+            'looked/failureRechecked/failing-again': failsAgainAt(before)
           },
           outputs: {
             'looked/runnerStopped/runner-stopped': { stopped: [], summary: 'Type check failed' },
@@ -5022,7 +5025,7 @@ describe('conductor', () => {
             input: { merge: true, branch: 'main' },
             verifications: {
               'looked/targetChecked/target-check': atTarget('passed'),
-              'failureRechecked/failing-again': failsAgainAt(before, 'test')
+              'looked/failureRechecked/failing-again': failsAgainAt(before, 'test')
             },
             outputs: { 'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Fixed it' } },
             events: { 'looked#2/mergeable': landed['looked/mergeable'], 'looked#2/approved': kitmanApprovedAt(fixed) }
@@ -5049,7 +5052,7 @@ describe('conductor', () => {
           input: { merge: true, branch: 'main' },
           verifications: {
             'looked/targetChecked/target-check': stoppedOnRunner(atTarget('failed')),
-            'failureRechecked/failing-again': failsAgainAt(before)
+            'looked/failureRechecked/failing-again': failsAgainAt(before)
           },
           outputs: {
             'looked/targetChecked/runnerStopped/runner-stopped': stoppedByRunner,
@@ -5077,11 +5080,11 @@ describe('conductor', () => {
           input: { merge: true, branch: 'main' },
           verifications: {
             'looked/targetChecked/target-check': stoppedOnRunner(atTarget('failed')),
-            'failureRechecked/failing-again': stoppedOnRunner(failsAgainAt(before))
+            'looked/failureRechecked/failing-again': stoppedOnRunner(failsAgainAt(before))
           },
           outputs: {
             'looked/targetChecked/runnerStopped/runner-stopped': stoppedByRunner,
-            'failureRechecked/runnerStopped/runner-stopped': stoppedByRunner
+            'looked/failureRechecked/runnerStopped/runner-stopped': stoppedByRunner
           }
         })
       )
@@ -5096,11 +5099,11 @@ describe('conductor', () => {
           input: { merge: true, branch: 'main' },
           verifications: {
             'looked#2/targetChecked/target-check': atTarget('passed'),
-            'failureRechecked/failing-again': stoppedOnRunner(failsAgainAt(fixed))
+            'looked#2/failureRechecked/failing-again': stoppedOnRunner(failsAgainAt(fixed))
           },
           outputs: {
             'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Fixed it' },
-            'failureRechecked/runnerStopped/runner-stopped': stoppedByRunner
+            'looked#2/failureRechecked/runnerStopped/runner-stopped': stoppedByRunner
           }
         })
       )
@@ -5129,7 +5132,7 @@ describe('conductor', () => {
             input: { merge: true, branch: 'main' },
             verifications: {
               'looked/targetChecked/target-check': atTarget('passed'),
-              'failureRechecked/failing-again': {
+              'looked/failureRechecked/failing-again': {
                 ...again,
                 checks: again.checks.map(check =>
                   check.name === 'test' ? check : { ...check, failedTests: [], outputTail: removedLog }
@@ -5137,7 +5140,7 @@ describe('conductor', () => {
               }
             },
             outputs: {
-              'failureRechecked/runnerStopped/runner-stopped': stoppedByRunner,
+              'looked/failureRechecked/runnerStopped/runner-stopped': stoppedByRunner,
               'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Fixed it' }
             },
             events: { 'looked#2/mergeable': landed['looked/mergeable'], 'looked#2/approved': kitmanApprovedAt(fixed) }
@@ -5345,6 +5348,7 @@ describe('conductor', () => {
         ['looked#2/green/runner:1', synced],
         ['looked#4/green/runner:1', fixed],
         ['looked#5/targetChecked/target-check', 'origin/main'],
+        ['looked#5/failureRechecked/failing-again', fixed],
         [
           'looked#5/waitedOut/redTargetRaised/redTargetTraced/belowChecked/below',
           expect.stringMatching(/^[0-9a-f]{40}$/u)
@@ -5443,6 +5447,7 @@ describe('conductor', () => {
       // rather than reusing the failure its tree already has.
       expect(run.verifyLaunches.map(launch => [launch.step, launch.rerunFailed])).toEqual([
         ['looked/targetChecked/target-check', true],
+        ['looked/failureRechecked/failing-again', true],
         // It traces the red target once, not again on the next look at the same heads.
         ['looked/waitedOut/redTargetRaised/redTargetTraced/belowChecked/below', undefined],
         ['looked/waitedOut/targetReread/targetChecked/target-check', true],
@@ -5473,9 +5478,10 @@ describe('conductor', () => {
           input: { merge: true, branch: 'main' },
           verifications: {
             'looked/targetChecked/target-check': atTarget('failed'),
+            'looked/failureRechecked/failing-again': failsAgainAt(before),
             'looked/waitedOut/targetReread/targetChecked/target-check': atTarget('passed'),
             'looked#2/targetChecked/target-check': atTarget('passed'),
-            'failureRechecked/failing-again': failsAgainAt(before)
+            'looked#2/failureRechecked/failing-again': failsAgainAt(before)
           },
           outputs: { 'ciFixed/ci-fix': { verdict: 'flaky', summary: 'Passed when run again' } }
         })
@@ -5562,6 +5568,7 @@ describe('conductor', () => {
       // Pinned to the head it resolved, it confirms the failure there, then runs it one commit further down until it passes.
       expect(run.verifyLaunches.map(launch => [launch.step, launch.revision, launch.checks])).toEqual([
         ['looked/targetChecked/target-check', 'origin/main', ['platform-quality']],
+        ['looked/failureRechecked/failing-again', before, ['platform-quality']],
         [`${traced}/belowChecked/below`, targetHead, ['platform-quality']],
         [`${traced}/belowChecked#2/below`, `${targetHead}~1`, ['platform-quality']],
         [`${traced}/belowChecked#3/below`, `${targetHead}~2`, ['platform-quality']]
@@ -5660,7 +5667,7 @@ describe('conductor', () => {
           input: { merge: true, branch: 'main' },
           verifications: {
             'looked/targetChecked/target-check': lintPassed,
-            'failureRechecked/failing-again': failsAgainAt(before, 'platform-quality', 'lint')
+            'looked/failureRechecked/failing-again': failsAgainAt(before, 'platform-quality', 'lint')
           },
           outputs: { 'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Fixed lint' } }
         })
@@ -5779,7 +5786,7 @@ describe('conductor', () => {
           mergeResults: mergesOnceLevel,
           outputs: { 'looked#2/caughtUp/level/sync': caughtUp({ conflicted: ['src/a.ts'], changed: ['src/a.ts'] }) },
           children: { 'looked#3/filesReviewed/approved/review': reviewed([]) },
-          events: { ...landed, 'looked#4/mergeable': landed['looked/mergeable'] }
+          events: { ...landed, 'looked#3/mergeable': landed['looked/mergeable'] }
         })
       )
 
@@ -5789,8 +5796,8 @@ describe('conductor', () => {
       expect(names.indexOf('looked#3/filesReviewed/pass-turn')).toBeLessThan(
         names.indexOf('looked#3/filesReviewed/approved/review')
       )
-      expect(names.indexOf('looked#4/mergedOnTurn/turn')).toBeLessThan(
-        names.indexOf('looked#4/mergedOnTurn/landed/merge')
+      expect(names.indexOf('looked#3/mergedOnTurn/turn')).toBeLessThan(
+        names.indexOf('looked#3/mergedOnTurn/landed/merge')
       )
     })
 
@@ -6476,14 +6483,17 @@ describe('conductor', () => {
       )
 
       expect(run.agentLaunches.filter(launch => launch.step.endsWith('/ci-fix'))).toEqual([])
-      expect(run.verifyLaunches.some(launch => launch.step.startsWith('failureRechecked'))).toBe(true)
+      expect(run.verifyLaunches.some(launch => launch.step.endsWith('failureRechecked/failing-again'))).toBe(true)
       expect(run.verifyLaunches).toContainEqual({
-        step: 'failureRechecked/failing-again',
+        step: 'looked/failureRechecked/failing-again',
         revision: 'h1',
         checks: ['platform-quality'],
         rerunFailed: true
       })
-      expect(run.reports).toContainEqual({ changeRequestId: 'cr-1', verification: 'failureRechecked/failing-again' })
+      expect(run.reports).toContainEqual({
+        changeRequestId: 'cr-1',
+        verification: 'looked/failureRechecked/failing-again'
+      })
       expect(run.notes).toEqual([
         'Conductor ran no ci-fix: platform-quality passed at h1 when Kitman ran them again there, so the failure was stale'
       ])
@@ -6510,7 +6520,7 @@ describe('conductor', () => {
           {
             input: { merge: true },
             outputs: { 'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Fixed a.test.ts' } },
-            verifications: { 'failureRechecked/failing-again': failsAgainAt(before) },
+            verifications: { 'looked/failureRechecked/failing-again': failsAgainAt(before) },
             events: Object.fromEntries(
               ['looked#2', 'looked#3', 'looked#4'].flatMap(look => [
                 [`${look}/mergeable`, landed['looked/mergeable']],
@@ -6528,13 +6538,16 @@ describe('conductor', () => {
       expect(run.agentLaunches.filter(launch => launch.step.endsWith('/ci-fix')).map(launch => launch.step)).toEqual([
         'ciFixed/ci-fix'
       ])
-      expect(run.reports).toContainEqual({ changeRequestId: 'cr-1', verification: 'failureRechecked#2/failing-again' })
+      expect(run.reports).toContainEqual({
+        changeRequestId: 'cr-1',
+        verification: 'looked/failureRechecked/failing-again'
+      })
     })
 
     it('records what it tried and what still fails when a ci-fix of a failure the Runner confirmed runs past its budget', async () => {
       const run = await Effect.runPromise(
         conductorOn([failingOnRunnerAt('h1')], {
-          verifications: { 'failureRechecked/failing-again': failsAgainAt('h1') },
+          verifications: { 'looked/failureRechecked/failing-again': failsAgainAt('h1') },
           outputs: { 'ciFixed/ci-fix': scriptedFailure('The Step ran past its time budget') }
         })
       )
@@ -6555,7 +6568,7 @@ describe('conductor', () => {
     it("keeps the flake check in the ci-fix's prompt when the Runner's rerun fails none of the pipeline's failing checks", async () => {
       const run = await Effect.runPromise(
         conductorOn([failingOnRunnerAt('h1')], {
-          verifications: { 'failureRechecked/failing-again': failsAgainAt('h1', 'lint') },
+          verifications: { 'looked/failureRechecked/failing-again': failsAgainAt('h1', 'lint') },
           outputs: { 'ciFixed/ci-fix': scriptedFailure('The Step ran past its time budget') }
         })
       )
