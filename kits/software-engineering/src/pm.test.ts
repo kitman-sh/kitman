@@ -1570,6 +1570,39 @@ describe('pm planning an accepted Mission', () => {
     }
   )
 
+  it("plans again without a Question when the Plan Run's Runner stopped", async () => {
+    const ran = await run({
+      input: { visionId },
+      attended: true,
+      hostSteps: {
+        ...listed(),
+        ...onAcceptance,
+        'proposal:m-1#1': revision,
+        ...withGate(planRunId, null),
+        'proposal:m-1#2': revision,
+        ...endingAt(3)
+      },
+      childSettlements: {
+        'plan:m-1#1': { status: 'failed', failure: { summary: 'Its Runner stopped', code: 'RunnerStopped' } }
+      },
+      recordedEvents: [acceptance]
+    })
+
+    const fromProposal = {
+      mode: 'file',
+      missionId: 'm-1',
+      goal: 'A buyer can save a cart.',
+      scope: { in: ['saved carts'], out: ['wishlists'] },
+      teamId: 'team-1'
+    }
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect({ questions: asks(ran), planned: planInputs(ran) }).toEqual({
+      questions: [],
+      planned: [fromProposal, fromProposal]
+    })
+  })
+
   it('recommends what helps after a stopped Runner, a refused Input and a review that did not converge', async () => {
     const advised = async (code: string) =>
       (await replannedAfter(code)).openedQuestions.map(question => question.request.pm)
