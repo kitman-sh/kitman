@@ -88,6 +88,11 @@ export const suites: readonly Suite[] = [
   },
   { run: 'bun run test:benchmark-runner', reads: [], scriptTest: './scripts/benchmark-runner.test.ts' },
   {
+    run: 'bun run test:benchmark-environments',
+    reads: ['docker/environment/kitman-checks.Dockerfile', 'apps/*/Dockerfile', '.github/actions/platform/action.yml'],
+    scriptTest: './scripts/benchmark-environments.test.ts'
+  },
+  {
     run: 'bun run test:test-environments',
     reads: [
       'scripts/test-environments.ts',
