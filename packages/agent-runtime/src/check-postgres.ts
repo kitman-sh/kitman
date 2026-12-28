@@ -138,10 +138,15 @@ export const checkPostgresSocketUrl = (postgres: CheckPostgres, dir: string) =>
 
 /**
  * The docker CLI's Postgres, published on 127.0.0.1 only, as CI configures its service, run in `cgroupParent`. Each
- * start also removes what killed processes left.
+ * start also removes what killed processes left unless `sweepAbandonedOnStart` is `false` (for daemons that already
+ * sweep at startup and periodically).
  */
 export const dockerCheckPostgres =
-  (runnerId: string, replicaId: string, options: { readonly cgroupParent?: CgroupParent } = {}): StartCheckPostgres =>
+  (
+    runnerId: string,
+    replicaId: string,
+    options: { readonly cgroupParent?: CgroupParent; readonly sweepAbandonedOnStart?: boolean } = {}
+  ): StartCheckPostgres =>
   id =>
     Effect.gen(function* () {
       const cgroupParent = options.cgroupParent === undefined ? undefined : yield* options.cgroupParent
@@ -152,7 +157,7 @@ export const dockerCheckPostgres =
           Effect.mapError(error => new CheckPostgresUnavailable({ reason: error.message }))
         )
 
-      yield* removeAbandonedCheckPostgres
+      if (options.sweepAbandonedOnStart !== false) yield* removeAbandonedCheckPostgres
 
       return yield* checkPostgresContainer({
         docker,
