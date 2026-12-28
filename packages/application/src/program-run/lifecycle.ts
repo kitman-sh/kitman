@@ -81,7 +81,7 @@ import { readJournal } from './journal'
 import { cancelOpenQuestionsIn } from './questions'
 import { queuedWork } from './queue'
 import { lockExpiredAgentSteps, releaseUnstartedStep, retryIfAbandoned } from './agent-steps'
-import { expireVerificationLease, lockExpiredVerifications } from './verifications'
+import { expireVerificationLease, giveBackUnfetched, lockExpiredVerifications } from './verifications'
 
 /** A claimed orchestration Work Unit; `kitLoop` names the Run's Loop, whose bundle the Runner spawns. */
 export type ClaimedOrchestration = Omit<OrchestrationWorkUnit, 'program' | 'blockedHosts'> & {
@@ -146,8 +146,16 @@ export interface LifecycleStore {
     lease: ProgramLease,
     crashed?: ProgramCrash
   ) => Effect.Effect<{ readonly exhausted: boolean; readonly failureSummary?: string }, Error>
-  /** Gives back work of any kind that never started under the lease: it is offered again as if never claimed. */
-  readonly releaseUnstarted: (lease: ProgramLease, kind: WorkUnitKind) => Effect.Effect<void, Error>
+  /**
+   * Gives back work of any kind that never started under the lease: it is offered again as if never claimed. A
+   * verification whose repository its Runner could not fetch, as `unfetched` says, waits longer each time first, and
+   * fails once its fresh starts are spent.
+   */
+  readonly releaseUnstarted: (
+    lease: ProgramLease,
+    kind: WorkUnitKind,
+    unfetched?: ProgramCrash
+  ) => Effect.Effect<void, Error>
   /**
    * Offers again the work whose Runner stopped renewing its lease: an agent Step is retried as a new attempt, a
    * verification's attempt is counted, and an orchestration lease is cleared. Each write wakes the replicas.
@@ -223,7 +231,13 @@ const shownCrashOutputChars = 1000
 /** Drops what is left of a word, such as a credential, that a cut made at the start of `text` split. */
 const withoutCutWord = (text: string) => text.replace(/^\S*/u, '')
 
-export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: StoreContext): LifecycleStore => {
+export const lifecycleStore = ({
+  db,
+  noticed,
+  redactorFor,
+  cutRedactorFor,
+  storedFailureSummary
+}: StoreContext): LifecycleStore => {
   /** A crashed program's Run's failure summary: why, and the end of what it wrote, with no Secret or credential in part. */
   const crashSummary = (runId: string, crash: ProgramCrash) => {
     const lead = `Its program crashed ${maxProgramCrashes} times in a row: ${crash.reason}`
@@ -565,8 +579,15 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
 
         return { exhausted: true, failureSummary: yield* crashSummary(released.runId, crashed) }
       }),
-    releaseUnstarted: (lease, kind) =>
+    releaseUnstarted: (lease, kind, unfetched) =>
       Effect.gen(function* () {
+        if (kind === 'verification' && unfetched !== undefined)
+          return yield* db
+            .transaction(tx =>
+              Effect.flatMap(currentDate, now => giveBackUnfetched(tx, lease, unfetched, now, storedFailureSummary))
+            )
+            .pipe(noticed)
+
         const { runId } = yield* db.transaction(tx =>
           kind === 'agent_step' ? releaseUnstartedStep(tx, lease) : releaseUnstartedLease(tx, lease, kind)
         )

@@ -14,7 +14,7 @@ import { gitAt } from './checkout-git'
 import { runProcess, shellOutputTailChars } from './command'
 import type { runCheckouts } from './agent-step-executor'
 import { approvedCommand, requireMerged } from './command-repositories'
-import { refusedToStart, releasedDeployCommand, setupFailed, type NotStarted } from './released-deploy'
+import { failedSetup, refusedToStart, releasedDeployCommand, type NotStarted } from './released-deploy'
 import { profileRepositories, readRepositoryProfile, repositoryCommand } from './repository-profile'
 
 const deployCommandRan = 'The deploy command'
@@ -165,7 +165,7 @@ export const deployTag = <E extends { readonly message: string }, R>(
             yield* requireMerged(approved, checkout, tags)
 
             return { command: approved.line, reached: yield* reach(approved.listed) }
-          }).pipe(Effect.catch(error => Effect.succeed(setupFailed('deploy did not start', error, released))))
+          }).pipe(Effect.catch(failedSetup('deploy did not start', released)))
 
     if ('failed' in prepared) return prepared
 

@@ -10,7 +10,7 @@ export const StepFailedCheck = Schema.Struct({
   command: Schema.String,
   /** It also fails on the baseline, so the change did not cause it. */
   preExisting: Schema.Boolean,
-  /** Its recorded result at the baseline tree; left out when none is recorded. */
+  /** Its result at the baseline tree, or its failed tests' when only they ran there; left out when neither is known. */
   baseline: Schema.optionalKey(Schema.Literals(['passed', 'failed'])),
   tree: Schema.String,
   revision: Schema.String,

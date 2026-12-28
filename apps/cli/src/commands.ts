@@ -331,6 +331,7 @@ import * as Console from 'effect/Console'
 import { ChildProcessSpawner } from 'effect/process'
 import * as Config from 'effect/Config'
 import * as Option from 'effect/Option'
+import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import * as Deferred from 'effect/Deferred'
 import * as Cause from 'effect/Cause'
@@ -5462,7 +5463,13 @@ function startCanonicalHerdrRunnerCommand(input: {
                     ...(ranModel === undefined ? undefined : { ranModel })
                   })
                 ),
-              releaseUnstarted: (workUnitId, lease) => rpc.release({ workUnitId, lease, unstarted: true })
+              releaseUnstarted: (workUnitId, lease, crashed) =>
+                rpc.release({
+                  workUnitId,
+                  lease,
+                  unstarted: true,
+                  ...(crashed === undefined ? undefined : { crashed })
+                })
             }
           }
 
@@ -5522,7 +5529,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               case 'verification':
                 return runVerification(work).pipe(
                   Effect.provideContext(platform),
-                  // Both are the Runner's failure: given back, the verification is offered again.
+                  // Each is the Runner's failure: given back, the verification is offered again.
                   Effect.catchTags({
                     CheckStalled: stalled =>
                       Effect.andThen(
@@ -5531,6 +5538,12 @@ function startCanonicalHerdrRunnerCommand(input: {
                       ),
                     CheckEnvironmentLost: givenBackWithoutEnvironment
                   }),
+                  Effect.catchIf(Predicate.isTagged('ForgeUnreachable'), unreachable =>
+                    Effect.as(
+                      Effect.logError('runner_verification_unfetched', unreachable.message),
+                      deferredUnfetchedVerification(unreachable)
+                    )
+                  ),
                   failedWhenUnrun('verification'),
                   onHost
                 )
@@ -10385,6 +10398,13 @@ export function agentStepRunOutcome(
 
 const failedToStart = (reason: string | undefined) =>
   reason === 'harness_launch_failed' || reason === 'harness_launch_timeout'
+
+/** Gives back a verification whose repository could not be fetched as never started, so Kitman offers it again. */
+export const deferredUnfetchedVerification = (unreachable: { readonly message: string }) => ({
+  status: 'deferred' as const,
+  unstarted: true as const,
+  crashed: { reason: unreachable.message.slice(0, 500) }
+})
 
 /** Gives a stalled verification back unrun with its error class, so Kitman retries it and names it if retries run out. */
 export const deferredStalledVerification = (stalled: { readonly message: string }) => ({

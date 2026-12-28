@@ -1911,10 +1911,14 @@ const maxLoginRestarts = 3
 
 const maxSetupPromptRestarts = 2
 
-const maxForgeRestarts = 5
+export const maxForgeRestarts = 5
 
-/** The wait before the first fresh start after a forge outage; each one after waits twice as long. */
-const forgeRestartWaitMillis = 60_000
+/** The wait before the fresh start that follows `restarts` others after a fetch that failed: twice as long each time. */
+export const forgeRestartWait = (restarts: number) => 60_000 * 2 ** restarts
+
+/** How a failure reads once `restarts` fresh starts did not get past a fetch that failed. */
+export const unfetchedAgain = (restarts: number) =>
+  `The Runner could not fetch the repository again after ${restarts} fresh starts: `
 
 /**
  * How Kitman starts a Step again for `restart`, and how its failure reads once those fresh starts are used up. What
@@ -1992,13 +1996,13 @@ const restartPlan = (restart: StepRestart, launch: ProgramStepLaunch | null): Re
           ? undefined
           : {
               again: {
-                prefix: 'The Runner could not reach the forge, so Kitman started the Step again: ',
+                prefix: 'The Runner could not fetch the repository, so Kitman started the Step again: ',
                 launch: { forgeRestarts: restarts + 1 },
-                waitMillis: forgeRestartWaitMillis * 2 ** restarts
+                waitMillis: forgeRestartWait(restarts)
               }
             }),
         exhausted: {
-          prefix: `The Runner could not reach the forge again after ${restarts} fresh starts: `,
+          prefix: unfetchedAgain(restarts),
           hold: undefined,
           code: 'ForgeUnreachable'
         }

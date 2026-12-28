@@ -5518,7 +5518,8 @@ export const RunnerServiceLive = Layer.effect(
               )
             )
 
-          if (input.unstarted === true) return yield* programs.releaseUnstarted(lease, unit.kind).pipe(staleIgnored)
+          if (input.unstarted === true)
+            return yield* programs.releaseUnstarted(lease, unit.kind, input.crashed).pipe(staleIgnored)
 
           if (unit.kind === 'orchestration') {
             if (unit.status !== 'active') return
