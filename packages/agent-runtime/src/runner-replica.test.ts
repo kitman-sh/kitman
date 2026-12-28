@@ -154,6 +154,27 @@ describe('runReplica', () => {
     })
   )
 
+  it.effect('gives back work that never started as such, with the reason', () =>
+    Effect.gen(function* () {
+      const crashed = { reason: 'cannot lock ref' }
+      const unstarted: unknown[] = []
+
+      const control: RunnerReplicaControl = {
+        heartbeatReplica: () => Effect.void,
+        claim: () => Effect.succeed({ workUnit: work }),
+        heartbeatWork: () => Effect.void,
+        complete: () => Effect.die('must not complete work that never started'),
+        releaseUnstarted: (_id, _lease, reason) => Effect.sync(() => void unstarted.push(reason)),
+        release: () => Effect.die('must not end a command that never started')
+      }
+
+      const deferred = { status: 'deferred' as const, unstarted: true as const, crashed }
+
+      expect(yield* runReplica(control, { execute: () => Effect.succeed(deferred) })).toEqual({ status: 'deferred' })
+      expect(unstarted).toEqual([crashed])
+    })
+  )
+
   it.effect.each([
     { reason: 'an error', execution: Effect.fail(new TestFailure({ message: 'git clone failed' })) },
     { reason: 'a defect', execution: Effect.die(new TestFailure({ message: 'git clone failed' })) }
