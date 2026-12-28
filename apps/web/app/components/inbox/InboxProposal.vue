@@ -20,7 +20,13 @@ const checks = computed(() =>
   (value.value?.checks ?? []).filter(check => check.revisionId === undefined || check.revisionId === latest.value?.id)
 )
 
-const decidable = computed(() => ['proposed', 'in_review'].includes(value.value?.proposal.status ?? ''))
+const undecided = computed(() => ['proposed', 'in_review'].includes(value.value?.proposal.status ?? ''))
+
+const awaitsMission = computed(
+  () => value.value?.proposal.target.type === 'mission' && value.value.proposal.status === 'approved'
+)
+
+const decidable = computed(() => undecided.value || awaitsMission.value)
 
 const approveVariant = useMainActionVariant(decidable)
 
@@ -61,16 +67,17 @@ const failure = ref('')
 const toast = useToast()
 
 const send = async (decision: 'approve' | 'reject') => {
+  const proposal = value.value?.proposal
   const revision = latest.value
 
-  if (revision === undefined || pending.value !== undefined) return
+  if (proposal === undefined || revision === undefined || pending.value !== undefined) return
 
   pending.value = decision
   failure.value = ''
 
   const exit = await decide({
     userId: props.userId,
-    proposalId: props.proposalId,
+    proposal,
     revisionId: revision.id,
     decision,
     ...(filesTask.value && chosenTeam.value !== undefined ? { teamId: chosenTeam.value } : undefined)
@@ -79,10 +86,10 @@ const send = async (decision: 'approve' | 'reject') => {
   pending.value = undefined
 
   if (Exit.isFailure(exit)) failure.value = failureMessage(exit.cause)
-  else {
-    toast.add({ title: decision === 'approve' ? 'Approved' : 'Rejected', color: 'success', icon: 'i-lucide-check' })
-    reload()
-  }
+  else toast.add({ title: decision === 'approve' ? 'Approved' : 'Rejected', color: 'success', icon: 'i-lucide-check' })
+
+  // A mission Proposal can be approved and still fail to be applied.
+  reload()
 }
 
 const checkColor = { passed: 'success', failed: 'error', warning: 'warning', pending: 'neutral', skipped: 'neutral' } as const
@@ -123,6 +130,7 @@ const checkColor = { passed: 'success', failed: 'error', warning: 'warning', pen
           @click="send('approve')"
         />
         <UButton
+          v-if="undecided"
           icon="i-lucide-x"
           label="Reject"
           color="error"
@@ -138,7 +146,7 @@ const checkColor = { passed: 'success', failed: 'error', warning: 'warning', pen
         v-if="failure"
         color="error"
         variant="soft"
-        title="The decision was not recorded"
+        :title="awaitsMission ? 'Approved, but it has no Mission yet' : 'The decision was not recorded'"
         :description="failure"
         role="alert"
       />

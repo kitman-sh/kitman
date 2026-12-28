@@ -76,6 +76,7 @@ import {
   RunnerMachineSizeReader,
   type RunnerMachineValue,
   RunnerStepContainers,
+  RunnerSupervision,
   RunningKitmanVersion,
   runEffect,
   SandboxHostProbe
@@ -97,8 +98,11 @@ import {
   type HostProbe,
   idleRunnerRpc,
   personalRunner,
+  prependToPath,
+  setPath,
   srtHost,
   storeRunnerCredential,
+  stubCommands,
   withSettings
 } from './runner-start.test-support'
 import {
@@ -1215,36 +1219,6 @@ const fakeRunnerRpc = (
     return { open: () => Effect.succeed(rpc), claimed: Deferred.await(claimed), completed: Deferred.await(completed) }
   })
 
-/** `herdr`, which logs each call to `herdr.log`, and a `kitman` whose MCP server hands out the brief. */
-const stubCommands = (home: string) =>
-  Effect.gen(function* () {
-    yield* makeDir(`${home}/bin`)
-    yield* writeText(`${home}/bin/herdr`, `#!/bin/sh\necho "herdr $*" >> "${home}/herdr.log"\n`, { mode: 0o755 })
-    yield* writeText(
-      `${home}/bin/kitman`,
-      `#!/bin/sh\nprintf '%s\\n' '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"brief"}]}}'\n`,
-      { mode: 0o755 }
-    )
-
-    yield* Effect.acquireRelease(
-      Effect.sync(() => prependToPath(`${home}/bin`)),
-      previous => Effect.sync(() => setPath(previous))
-    )
-  })
-
-function prependToPath(directory: string) {
-  // oxlint-disable-next-line effecttsgo/process-env -- the Runner's children find commands on this process's PATH
-  const previous = process.env.PATH ?? ''
-  setPath(`${directory}:${previous}`)
-
-  return previous
-}
-
-function setPath(path: string) {
-  // oxlint-disable-next-line effecttsgo/process-env -- as above
-  process.env.PATH = path
-}
-
 const sandboxSettings = [
   { setting: 'no sandbox setting', settings: undefined, env: {}, inSrt: true },
   {
@@ -1261,6 +1235,83 @@ const sandboxSettings = [
     inSrt: false
   }
 ] as const
+
+describe('the process kitman runner start runs its Runner in', () => {
+  /** `runner start` as a person runs it; the programs it starts, none of which runs. */
+  const started = (args: readonly string[], markers: readonly string[]) =>
+    Effect.gen(function* () {
+      const kitman = fakeKitman()
+      const programs: (readonly string[])[] = []
+      yield* storeRunnerCredential
+
+      const failure = yield* failureMessage(
+        runEffect(['runner', 'start', ...args]).pipe(
+          withFetch(kitman.fetch),
+          Effect.provideService(RunnerSupervision, 'worker'),
+          Effect.provideService(ContainerMarkers, markers),
+          Effect.provideService(OpenRunnerRpc, () => Effect.fail(new CliError({ message: 'no RPC' }))),
+          Effect.provideService(SandboxHostProbe, Effect.succeed(srtHost)),
+          Effect.updateService(ChildProcessSpawner.ChildProcessSpawner, spawner =>
+            ChildProcessSpawner.make(command => {
+              if (!ChildProcess.isStandardCommand(command) || command.command !== process.execPath)
+                return spawner.spawn(command)
+
+              programs.push(command.args.map(String))
+
+              return spawner.spawn(ChildProcess.make('false', []))
+            })
+          )
+        )
+      )
+
+      return { failure, programs, routes: kitman.calls.map(({ route }) => route) }
+    })
+
+  it.live('is a worker of its own on a machine, started with the same arguments', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const args = ['runner-1', '--api-url', apiUrl]
+        const { failure, programs, routes } = yield* started(args, [])
+
+        expect(programs).toHaveLength(1)
+        expect(programs[0]?.slice(-5)).toEqual(['runner', 'start', ...args])
+        expect(routes).toEqual([])
+        expect(failure).toContain('exited with code 1')
+      })
+    )
+  )
+
+  it.live('is itself in a container', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* writeText(`${home}/.dockerenv`, '')
+        const { programs, routes } = yield* started(['runner-1', '--api-url', apiUrl], [`${home}/.dockerenv`])
+
+        expect(programs).toEqual([])
+        expect(routes).toContain('POST /v1/runners/runner-1/replicas')
+      })
+    )
+  )
+
+  it.live('is itself with a credential file', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        const file = `${home}/runner.json`
+        const keyPair = yield* generateAgentKeyPair
+
+        yield* writeText(
+          file,
+          encodeJsonStringSync({ apiUrl, runnerId: 'runner-1', agentId: 'agent-1', hostId: 'host-1', ...keyPair })
+        )
+
+        const { programs, routes } = yield* started(['--credential-file', file], [])
+
+        expect(programs).toEqual([])
+        expect(routes).toContain('POST /v1/runners/runner-1/replicas')
+      })
+    )
+  )
+})
 
 describe('kitman runner start on herdr-core', () => {
   for (const { setting, settings, env, inSrt } of sandboxSettings)
@@ -2990,7 +3041,8 @@ describe('a Runner whose checks run in vm', () => {
 
           const now = yield* DateTime.now
           const checks = [{ name: 'waits', command: 'true' }]
-          const unit = checkedWork(origin, checks)
+          // The Runner stops every process on this machine that is marked with the id.
+          const unit = { ...checkedWork(origin, checks), id: `verification-${process.pid}` }
 
           const queued = [
             {

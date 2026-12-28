@@ -62,6 +62,7 @@ import { implementer } from './agents'
 import backport from './backport'
 import { BackportInput, BackportOutput } from './backport-schemas'
 import { approved } from './approved'
+import { landingTier } from './change-request-body'
 import { DeliveryFields, epicOf, ownDeliveryTarget } from './delivery'
 import landEpic, { LandEpicInput, LandEpicOutput } from './land-epic'
 import { OutOfScopeFinding } from './out-of-scope'
@@ -1999,9 +2000,13 @@ export const targetVerified = step('targetVerified', {
     Effect.gen(function* () {
       const checks = pipeline.targetChecks ?? []
 
-      const checked = yield* verify('target-verify', { revision: pipeline.head, checks }).pipe(
-        Effect.catchTag('StepFailed', error => Effect.succeed({ failed: error.reason }))
-      )
+      const tier = yield* landingTier('target-forge-checks', charge.changeRequestId)
+
+      const checked = yield* verify('target-verify', {
+        revision: pipeline.head,
+        checks,
+        ...(tier === undefined ? undefined : { tier })
+      }).pipe(Effect.catchTag('StepFailed', error => Effect.succeed({ failed: error.reason })))
 
       if ('failed' in checked)
         return new NeedsYou({
@@ -2868,7 +2873,15 @@ export const landedInLine = step('landedInLine', {
 
       if (ready.length === 0) return new Onward({ at: cleared })
 
-      const tested = yield* trainTested({ target, cars: [own, ...ready].slice(0, trainCap), gate })
+      // Only on a forge that runs the train's CI do the Runner's checks leave the whole suite to it.
+      const tier =
+        gate.forge && gate.checks.length > 0 ? yield* landingTier('train-forge-checks', changeRequestId) : undefined
+
+      const tested = yield* trainTested({
+        target,
+        cars: [own, ...ready].slice(0, trainCap),
+        gate: { ...gate, ...(tier === undefined ? undefined : { tier }) }
+      })
 
       if (tested._tag === 'TrainOff')
         return new Onward({
@@ -3497,7 +3510,7 @@ const headFixedAt = (wanted: Wanted, changed: boolean): Conducting => {
  */
 export default defineLoop({
   id: 'conductor',
-  version: '3.1.0',
+  version: '3.2.0',
   intent: {
     goal: 'See its ChangeRequest through to merge, or stop and say what a person must do.',
     doneWhen: [

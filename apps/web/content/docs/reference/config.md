@@ -47,14 +47,14 @@ kitman validate
 
 A string is enough. An object can say more:
 
-| Field       | What it does                                                          |
-| ----------- | --------------------------------------------------------------------- |
-| `command`   | What to run                                                           |
-| `directory` | Where to run it                                                       |
-| `affected`  | A shorter run for each round of a Build: only what the change touches |
-| `tier`      | `inner` runs in every round, `gate` once before it lands              |
-| `pipeline`  | This is the repository's pipeline, for a forge that runs none         |
-| `secrets`   | The Secrets it gets as environment variables                          |
+| Field       | What it does                                                                                                                        |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `command`   | What to run                                                                                                                         |
+| `directory` | Where to run it                                                                                                                     |
+| `affected`  | A shorter run: only what the change touches. Used in each round of a Build, and to land it where your forge requires its own checks |
+| `tier`      | `inner` runs in every round, `gate` once before it lands                                                                            |
+| `pipeline`  | This is the repository's pipeline, for a forge that runs none                                                                       |
+| `secrets`   | The Secrets it gets as environment variables                                                                                        |
 
 ## A database for tests
 

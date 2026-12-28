@@ -1957,6 +1957,10 @@
           "behind": {
             "type": "boolean",
             "enum": [true]
+          },
+          "forgeChecksRequired": {
+            "type": "boolean",
+            "enum": [true]
           }
         },
         "required": ["changeRequestId"],
@@ -2067,6 +2071,9 @@
             "type": "boolean"
           },
           "behind": {
+            "type": "boolean"
+          },
+          "forgeChecksRequired": {
             "type": "boolean"
           },
           "target": {
@@ -4045,6 +4052,52 @@
       "definitions": {}
     }
   },
+  "runArtifact": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          }
+        },
+        "required": ["runId", "kind"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "artifact": {
+            "type": "object",
+            "properties": {
+              "artifactId": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "data": {}
+            },
+            "required": ["artifactId", "title", "text"],
+            "additionalProperties": true
+          }
+        },
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
   "openConversation": {
     "request": {
       "dialect": "draft-2020-12",
@@ -4294,6 +4347,10 @@
                         "required": ["value", "at"],
                         "additionalProperties": true
                       }
+                    },
+                    "noValue": {
+                      "type": "string",
+                      "enum": ["unrecorded", "no_change", "awaiting_schedule", "overdue", "hidden"]
                     }
                   },
                   "required": ["id", "name", "unit", "direction", "target", "values"],
@@ -5172,6 +5229,16 @@
               },
               "status": {
                 "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "descriptionCut": {
+                "type": "boolean",
+                "enum": [true]
+              },
+              "activeSince": {
+                "type": "string"
               }
             },
             "required": ["id", "name", "status"],
@@ -5216,6 +5283,10 @@
                     "required": ["value", "at"],
                     "additionalProperties": true
                   }
+                },
+                "noValue": {
+                  "type": "string",
+                  "enum": ["unrecorded", "no_change", "awaiting_schedule", "overdue", "hidden"]
                 }
               },
               "required": ["id", "name", "unit", "direction", "target", "values"],
@@ -5356,6 +5427,100 @@
               "required": ["id", "name"],
               "additionalProperties": true
             }
+          },
+          "record": {
+            "type": "object",
+            "properties": {
+              "runs": {
+                "type": "object",
+                "properties": {
+                  "outcomes": {
+                    "type": "object",
+                    "properties": {
+                      "running": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "succeeded": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "partial": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "failed": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "stopped": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": ["running", "succeeded", "partial", "failed", "stopped"],
+                    "additionalProperties": true
+                  },
+                  "spend": {
+                    "type": "object",
+                    "properties": {
+                      "tokens": {
+                        "type": "object",
+                        "properties": {
+                          "input": {
+                            "type": "string"
+                          },
+                          "output": {
+                            "type": "string"
+                          },
+                          "cached": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["input", "output", "cached"],
+                        "additionalProperties": true
+                      },
+                      "unreportedAttempts": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": ["tokens", "unreportedAttempts"],
+                    "additionalProperties": true
+                  }
+                },
+                "required": ["outcomes", "spend"],
+                "additionalProperties": true
+              },
+              "bugTasks": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "firewatchRuns": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "releases": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "unplannedTasks": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": ["runs", "bugTasks", "firewatchRuns", "releases", "unplannedTasks"],
+            "additionalProperties": true
           },
           "since": {
             "type": "string"
@@ -5977,6 +6142,10 @@
               "loop": {
                 "type": "string"
               },
+              "rollback": {
+                "type": "boolean",
+                "enum": [true]
+              },
               "steps": {
                 "type": "array",
                 "items": {
@@ -6069,6 +6238,53 @@
             },
             "required": ["id", "name"],
             "additionalProperties": true
+          },
+          "deliverySettings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "delivery": {
+                  "type": "string",
+                  "enum": ["gated", "auto"]
+                },
+                "releaseTrigger": {
+                  "type": "object",
+                  "properties": {
+                    "trigger": {
+                      "type": "string",
+                      "enum": ["merge", "milestone", "mission", "drain", "manual"]
+                    },
+                    "layer": {
+                      "type": "string",
+                      "enum": ["run", "mission", "team", "workspace"]
+                    },
+                    "fallback": {
+                      "type": "object",
+                      "properties": {
+                        "trigger": {
+                          "type": "string",
+                          "enum": ["merge"]
+                        },
+                        "reason": {
+                          "type": "string",
+                          "enum": ["no_mission"]
+                        }
+                      },
+                      "required": ["trigger", "reason"],
+                      "additionalProperties": true
+                    }
+                  },
+                  "required": ["trigger", "layer"],
+                  "additionalProperties": true
+                },
+                "repository": {
+                  "type": "string"
+                }
+              },
+              "required": ["releaseTrigger"],
+              "additionalProperties": true
+            }
           }
         },
         "required": ["question", "run", "mission"],

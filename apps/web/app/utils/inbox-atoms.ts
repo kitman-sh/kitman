@@ -1,5 +1,5 @@
 import { Atom } from '@effect/atom-vue'
-import type { ChangeRequestList, InboxFilter, InboxItem, RunActionSummary, RunnerList } from '@kitman/core'
+import type { ChangeRequestList, InboxFilter, InboxItem, Proposal, RunActionSummary, RunnerList } from '@kitman/core'
 import * as Arr from 'effect/Array'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
@@ -207,24 +207,25 @@ export const takeRunActionAtom = kitmanRuntime.fn(
     }).pipe(actedOn({ userId: input.userId, keys: [runKey(input.runId)] }))
 )
 
-/** Approves or rejects a Proposal's latest revision, as the approval queue does. */
+/** Approves or rejects a Proposal's latest revision, as the approval queue does; approving a mission Proposal accepts it. */
 export const decideProposalAtom = kitmanRuntime.fn(
   (input: {
     readonly userId: string
-    readonly proposalId: string
+    readonly proposal: Pick<Proposal, 'id' | 'status' | 'target'>
     readonly revisionId: string
     readonly decision: 'approve' | 'reject'
     /** The Team an approved Task Proposal's Task goes to. */
     readonly teamId?: string
   }) =>
-    withApi(api =>
-      input.decision === 'approve'
-        ? Effect.asVoid(
-            api.approveProposal(input.proposalId, {
-              revisionId: input.revisionId,
-              ...(input.teamId === undefined ? undefined : { teamId: input.teamId })
-            })
-          )
-        : Effect.asVoid(api.rejectProposal(input.proposalId, { revisionId: input.revisionId }))
-    ).pipe(actedOn({ userId: input.userId, keys: [`proposal:${input.proposalId}`] }))
+    withApi(api => {
+      const { proposal, revisionId, teamId } = input
+
+      if (input.decision === 'reject') return Effect.asVoid(api.rejectProposal(proposal.id, { revisionId }))
+
+      if (proposal.target.type === 'mission') return Effect.asVoid(api.acceptMissionProposal(proposal, revisionId))
+
+      return Effect.asVoid(
+        api.approveProposal(proposal.id, { revisionId, ...(teamId === undefined ? undefined : { teamId }) })
+      )
+    }).pipe(actedOn({ userId: input.userId, keys: [`proposal:${input.proposal.id}`] }))
 )

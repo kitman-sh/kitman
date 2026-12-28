@@ -1358,6 +1358,13 @@ export const PmQuestion = Schema.Struct({
   mine: Schema.optionalKey(Schema.Boolean)
 })
 
+/** The PM's own Run whose agent asked the Question from its Step. */
+export const AskedByPm = Schema.Struct({
+  runId: Id,
+  /** The rating of the person who answered it: whether it was theirs to decide. */
+  mine: Schema.optionalKey(Schema.Boolean)
+})
+
 /** The PM Run that answered a work Run's Question, and why. */
 export const PmAnswer = Schema.Struct({ answeredByRunId: Id, reason: QuestionText })
 
@@ -1410,6 +1417,8 @@ export const Question = Schema.Struct({
   responderPolicy: QuestionResponderPolicy,
   /** A PM asked it, of this kind, recommending this for this reason. */
   pm: Schema.optionalKey(PmQuestion),
+  /** A PM's agent asked it from a Step of the PM's own Run. */
+  askedByPm: Schema.optionalKey(AskedByPm),
   /** `open` while its Mission's PM has the first turn on it, and nobody has been told; `ended` once that turn ended. */
   pmTurn: Schema.optionalKey(Schema.Literals(['open', 'ended'])),
   pmAnswer: Schema.optionalKey(PmAnswer),
@@ -2073,7 +2082,7 @@ export const RunAnswer = Schema.Struct({
 
 export type RunAnswer = (typeof RunAnswer)['Type']
 
-/** Whether an answered PM interruption was its addressee's to decide. */
+/** Whether an answered PM interruption was its rater's to decide. */
 export const QuestionRating = Schema.Struct({ mine: Schema.Boolean })
 
 export type QuestionRating = (typeof QuestionRating)['Type']

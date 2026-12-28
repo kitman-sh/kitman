@@ -63,7 +63,8 @@ drop-ins (`<unit>.d/*.conf`) with it. It does not look inside a script file, and
 leaves a service with a credential file alone. `kitman pair` and
 `kitman runner remove` say when they leave such a file as it is, and
 `kitman runner doctor` shows it as `not a Kitman Runner service`. One exception:
-a Runner that systemd runs from such a unit restarts it to update itself.
+a Runner that systemd runs from such a unit restarts it when Kitman refuses its
+client protocol as it starts, to update itself.
 
 `kitman pair` and `kitman runner status` also leave a service as it is when it
 sets `KITMAN_API_URL` and gives no `--api-url`: Kitman does not read which
@@ -881,37 +882,46 @@ A Runner reports its `kitman` version (`kitman --version`) and whether it runs i
 When its control plane serves a stable release (`MAJOR.MINOR.PATCH`) newer than that version, with or without a
 protocol change, Kitman sends the replica an `UpdateAvailable` signal when it connects. A release candidate or dev
 build is never offered, and neither is an older release, as an API task mid-deploy can serve. A Runner on a release
-candidate counts as older than its release, and one on a dev build (`X.Y.Z-N-gSHA`) as newer than X.Y.Z. The Runner then downloads
-that `kitman` and checks its sha256, checks that it starts, and keeps claiming queued work until a moment when it runs
-no agent Step or Verification and has no claim awaiting a reply. Then it stops claiming, waits up to a minute for its
-programs, which replay from their journal elsewhere, points `~/.local/bin/kitman` at the new version and exits
-non-zero, so its service restarts on it. It looks for that moment before each claim too, so with one Step at a time it
-switches between two Steps even while Runs are queued. With more, its slots seldom free up together while Runs are queued,
-and it waits for as long as that lasts: an update never stops its claims or cuts a Step by itself. It reports no drain while
-it waits, so Kitman offers it work as usual, and `UpdateAvailable` with `now` switches it at once. While automatic
-updates are off, or its Workspace's channel no longer offers the release it has ready, it does not switch by itself; for the
-channel it looks every 2 minutes for a release that channel offers. If Kitman starts refusing its client protocol, or a
-person requests the update, it drains instead: it stops claiming, lets its work in flight finish for up to 5
-minutes (and waits past that for any running Verification, its checks, command or deploy, unless told to switch now, so an update never makes checks start over), then switches and exits the same way. At 5
-minutes it releases any agent Step still running, even one `exclusive` work waits behind, so a Runner takes it and
-an agent Step resumes from its last checkpoint; a Step without one starts again. Its systemd unit sets `TimeoutStopSec=infinity`, so a stop never kills it while it hands back its
+candidate counts as older than its release, and one on a dev build (`X.Y.Z-N-gSHA`) as newer than X.Y.Z.
+
+On a machine, `kitman runner start` is a small supervisor, and the Runner is a worker process it starts
+([ADR-0138](../adr/0138-hand-off-runner-updates-side-by-side-under-a-local-supervisor.md)). An update runs the new version
+beside the old one, so it cuts no Step and stops no claims, however full the Runner's slots are:
+
+1. The Runner downloads that `kitman`, checks its sha256 and that it starts, and goes on claiming.
+2. Its supervisor starts the new version beside it. Once that one has registered its replica and opened its Runner RPC,
+   the supervisor points `~/.local/bin/kitman` at it.
+3. The old worker stops claiming and waits for the claims it has open. The new one then claims each slot as it frees up.
+   Together they never hold more than the Runner's `io` and `compute` slots, and a check that an old agent Step asks for
+   counts against the same limit. Deploys take no slot, so the new one claims them at once, whatever the old one still runs.
+4. The old worker exits after its last Step, however long that takes, once its programs have ended or a minute has passed.
+   Until then its replica reports `draining` with no capacity, and the Runner shows the new version.
+
+The service's main process stays the same through an update, so systemd counts no restart. Its log names each version
+the supervisor starts. Its systemd unit sets `TimeoutStopSec=infinity`, so a stop never kills it while it hands back its
 checks and removes their containers; a Runner started as a unit Kitman wrote without it adds it and reloads, without a
 restart, whatever slice it runs in, and leaves a unit that sets its own; `kitman init` run again over such a running
-unit does the same. A release offered while an update waits or drains joins that update: the Runner downloads and checks it
-meanwhile, and switches once, to the newest. While it drains, its heartbeat reports the release it will switch to, when it
-started draining and the time its agent Steps hand over (`updateDrain`), when it switches at the latest unless a Verification still runs; `kitman runner show` gives the same. The Runner's view shows that drain with the Runs whose work it holds,
-and work queued only for Runners that drain says so, naming those Runs, instead of its place in the queue. "Switch now" on
-a Runner that drains, or on one with automatic updates that waits, sends `UpdateAvailable` with `now`, which switches it at once. If any step before the switch fails, the Runner keeps
-running and claiming on its current version and reports an `update_failed` Runner Problem naming the version and the
-step. It does not try that version again by itself until it restarts; `kitman runner restart <runner-id>`, "Switch now" and "Update now" try again. If the
-release it downloads is not newer than its own, as mid-deploy, it keeps claiming and checks again every 2 minutes.
+unit does the same.
+
+If the new version does not start, is not ready within 10 minutes, or `~/.local/bin/kitman` cannot be pointed at it, the
+old one goes on as before and reports an `update_failed` Runner Problem naming the version and the step. It does not try that version again by itself until it
+restarts; `kitman runner restart <runner-id>`, "Switch now" and "Update now" try again. If the release it downloads is not
+newer than its own, as mid-deploy, it keeps claiming and checks again every 2 minutes. A release offered while an old
+worker still finishes updates the Runner again, with a third worker beside the two.
+
+If a worker crashes while another runs, the service goes on. The worker that claims stops what a crashed older one left;
+when the one that claims crashes, the supervisor starts another after 5 seconds, and twice as long after each further
+crash, up to a minute. A worker that crashes alone ends the service with its exit code, so the service manager restarts it.
+
+A Runner from before the supervisor updates onto it in its own way: it waits for a moment when it holds no Step and no
+claim, then exits so that its service restarts. With several busy slots that moment may not come, so press "Switch now" or run
+`kitman runner restart <runner-id>` once.
 
 Automatic updates are on by default. A personal Runner's owner, or a Workspace admin, can turn them off on the Runner's
 panel. The panel then shows the update and an "Update now" button that signals the Runner once, with `UpdateAvailable`
-and `requested`. The Runner drains for a requested update at once, as above, and reports the drain, so "Switch now"
-switches it at once.
-`UpdateAvailable` with `now` that arrives before the release is ready, while it downloads it or waits for Kitman to serve
-it, still switches it as soon as it is ready.
+and `requested`. It then updates as above. While automatic updates are off, or its Workspace's channel no longer offers the
+release it has ready, it does not switch by itself; for the channel it looks every 2 minutes for a release that channel
+offers. `UpdateAvailable` with `now` starts the new version as soon as the release is ready.
 
 A Runner in a container, or one started from a credential file, never updates itself. Offered a newer release, it
 reports an `update_required` Runner Problem naming the release to run its image with, and keeps claiming on its
@@ -924,17 +934,16 @@ raises it may list the old protocol in `HeldWorkProtocolVersions` (`packages/liv
 has checked that it still reads that protocol's replica-group calls and the bodies of its HTTP runner heartbeat
 (`POST /v1/runners/:id/heartbeat`), replica heartbeat and replica stop. A Runner on a listed protocol may finish the work
 it holds: Kitman takes its runner and replica heartbeats, its replica's stop, and every Runner RPC call but `Claim`,
-which it refuses with 426. Those heartbeats keep `update_required` open. Refused a claim, the Runner stops claiming,
-lets its work in flight finish for up to 5 minutes (and until any running Verification finishes), then installs the release `/v1/runner-release` names and exits
-onto it. Its exit releases any Step still running, so another Runner takes it. A Runner on an unlisted protocol is
+which it refuses with 426. Those heartbeats keep `update_required` open. Refused a claim, the Runner installs the release `/v1/runner-release` names and
+starts it beside itself as above, and finishes the work it holds. A Runner on an unlisted protocol is
 refused every call, so it installs that release at once. Its Steps stop at their next lease renewal and go back to
 Kitman when their leases expire. The list is empty while protocol 5 is current, because protocol 5 changed the work
 heartbeat's `secrets`. A failed attempt, or a release older than the one the Runner runs (which an API mid-deploy can
 serve), keeps it on its current version, and it tries again after 10 minutes. So does a served release its Workspace's
 release channel does not offer: on `stable` a release candidate, and on either channel a dev build. A Runner refused as
 it starts follows the channel its last heartbeat named, kept under `runner-release-channels/` in its kitman config
-directory, or `stable` when it has none. A Runner in a container waits for its
-work the same way, then stops on `update_required`. The Problem closes on the first heartbeat on the current protocol.
+directory, or `stable` when it has none. A Runner in a container lets its
+work in flight finish for up to 5 minutes (and until any running Verification finishes), then stops on `update_required`. The Problem closes on the first heartbeat on the current protocol.
 
 ## Control channel
 
@@ -993,7 +1002,7 @@ selects (claude, codex, pi or opencode) in a herdr-core terminal with auto permi
 `KITMAN_STEP_CREDENTIAL` environment variable. The agent reads its brief with the `step_brief` tool and submits
 its Output with `submit_output`; the Runner never reads a result from terminal output. Where that variable is set,
 `kitman mcp run` serves the StepAttempt tools alone (`step_brief`, `submit_output`, `session_update`, `ask`,
-`skills`, `search_run_files`, `test_failures`, `check_output`, `run_file`, `attach_file`) and never reads the auth store, so a Step reaches Kitman only with its own credential and has no Code
+`skills`, `search_run_files`, `test_failures`, `vision_record`, `check_output`, `run_file`, `attach_file`) and never reads the auth store, so a Step reaches Kitman only with its own credential and has no Code
 Mode of Kitman's.
 
 OpenCode offers these tools through its own Code Mode, so its session records one `execute` call and nothing of what
@@ -1423,9 +1432,10 @@ herdr-core runs its core and each terminal as their own user services where a us
 the Runner's service leaves the terminals running. When the core restarts under a running StepAttempt, the Runner
 reconnects within 30 seconds and carries on; one that cannot reconnect in time fails the attempt.
 
-Every Runner start first runs `herdr-core update` in the Runner's session, which moves herdr-core to its latest
-release within the same protocol generation and keeps terminals running. Because a Kitman update restarts the
-Runner, herdr-core follows Kitman. If the update fails or takes longer than 60 seconds, the Runner keeps claiming on
+Every start of a Runner's service first runs `herdr-core update` in the Runner's session, which moves herdr-core to its latest
+release within the same protocol generation and keeps terminals running. A `kitman` that an update starts beside a
+worker does so only when the herdr-core that runs cannot serve it, so herdr-core otherwise follows Kitman when the
+service next starts. If the update fails or takes longer than 60 seconds, the Runner keeps claiming on
 the installed herdr-core and reports an `update_failed` Runner Problem naming herdr-core, the version it stays on and
 herdr-core's reason. For a herdr-core a package manager installed (Homebrew, Nix, mise or a system package
 manager), update it through that package manager; otherwise check that the machine reaches

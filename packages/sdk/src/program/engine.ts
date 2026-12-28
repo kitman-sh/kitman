@@ -18,6 +18,7 @@ import {
 import { Compression, CompressionError, makeCompression } from '@kitman/core/compression'
 import { sha256Hasher } from '@kitman/core/crypto'
 import { needsDecisionCode } from '@kitman/core/needs-decision'
+import { programFailureSummary } from '@kitman/core/program-failure'
 import type { ResourceClass } from '@kitman/core/resource-class'
 import type { VerifyTier } from '@kitman/core/work-unit'
 import { type QuestionAdvice, questionAdvice } from '@kitman/core/question-recommendation'
@@ -902,7 +903,7 @@ const describeFailure = (cause: Cause.Cause<unknown>) => {
   const summary =
     error instanceof Error
       ? '_tag' in error
-        ? `${String(error._tag)}: ${error.message}`
+        ? programFailureSummary(String(error._tag), error.message)
         : error.message
       : String(error)
 

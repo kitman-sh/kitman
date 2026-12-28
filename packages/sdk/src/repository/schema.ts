@@ -88,8 +88,9 @@ export const RepositoryCheck = Schema.Union([
      */
     tier: Schema.optionalKey(Schema.Literals(['inner', 'gate'])),
     /**
-     * What an `inner` verify runs in place of `command`: only what the change affects since the commit
-     * `KITMAN_BASE_REVISION` names. It must run everything when it cannot tell. The baseline runs `command`.
+     * What an `inner` verify, and a landing whose forge requires its own checks, runs in place of `command`: only what the change affects since the commit
+     * `KITMAN_BASE_REVISION` names. It must run everything when it cannot tell. The baseline runs
+     * `command` once this failed, and this for the files of the tests it skipped.
      */
     affected: Schema.optionalKey(NonEmptyString),
     /** The names of the Secrets it gets as environment variables. */

@@ -69,16 +69,16 @@ describe('the shipped Loops read for their outlines', () => {
       hindsight: 8,
       land: 7,
       'land-epic': 4,
-      plan: 63,
+      plan: 65,
       'mission-update': 6,
       pm: 50,
       'pm-mission': 104,
-      release: 35,
+      release: 34,
       'release-set': 6,
       research: 8,
       review: 18,
       revert: 10,
-      conductor: 171,
+      conductor: 172,
       sweep: 26,
       'talk-to-pm': 2,
       tidy: 18
@@ -174,7 +174,7 @@ describe('the shipped Loops read for their outlines', () => {
       node => node.kind === 'step' && node.step === 'level'
     )
 
-    expect(level).toMatchObject({ kind: 'step', defined: true, at: 'src/conductor.ts:1054' })
+    expect(level).toMatchObject({ kind: 'step', defined: true, at: 'src/conductor.ts:1055' })
     expect(
       nodesIn(level?.kind === 'step' ? (level.outline ?? []) : []).flatMap(node =>
         node.kind === 'step' ? [node.step] : []
@@ -286,6 +286,7 @@ describe('the shipped Loops read for their outlines', () => {
       new Set([
         'not_due',
         'gate_failed',
+        'services_not_started',
         'version_taken',
         'nothing_to_release',
         'drafted',
@@ -426,9 +427,11 @@ describe('the shipped Loops read for their outlines', () => {
           )
         : undefined
     ).toEqual([1, 0, 0, 1])
-    // File mode's refused Inputs, its NeedsDecision, its ReviewNotConverging, file mode's fields outside it and words
-    // missing; then implemented, finished and out of rounds, and failing once the held Tasks are left for pickup.
+    // File mode's refused Inputs, its NeedsDecision, a Run it cannot go on from, its ReviewNotConverging, file mode's
+    // fields outside it and words missing; then implemented, finished and out of rounds, and failing once the held Tasks
+    // are left for pickup.
     expect(nodes.filter(node => node.kind === 'end').map(node => node.fails === true)).toEqual([
+      false,
       false,
       false,
       true,
