@@ -100,6 +100,7 @@ const normalizeSparsePaths = (paths: readonly string[] | undefined): readonly st
 
   for (const raw of paths) {
     if (raw.includes('\0') || raw.startsWith('/')) return undefined
+
     const segments = raw
       .replaceAll('\\', '/')
       .split('/')

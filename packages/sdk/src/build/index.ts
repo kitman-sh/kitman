@@ -227,6 +227,7 @@ const collectGitSources = (kits: readonly { readonly name: string; readonly setu
 
   for (const kit of kits) {
     for (const skill of kit.setup.skills ?? []) record(skill.source, `Kit ${kit.name} skill ${skill.name}`)
+
     for (const plugin of kit.setup.plugins ?? []) record(plugin.sources[0], `Kit ${kit.name} plugin ${plugin.name}`)
   }
 
@@ -696,7 +697,7 @@ export const buildKit = (
       agents: Object.keys(kit.agents)
     }))
 
-    const { outlines, freeText } = yield* Effect.flatMap(Fiber.join(sourceFiber), exit => exit)
+    const { outlines, freeText } = yield* Effect.flatten(Fiber.join(sourceFiber))
     const [compared] = freeText
 
     if (compared !== undefined) return yield* new FreeTextCompared(compared)

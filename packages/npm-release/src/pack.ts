@@ -505,6 +505,7 @@ export const packPublicPackages = (input: { readonly root: string; readonly vers
     )
 
     for (const [name, file] of publicResults) tarballs.set(name, file)
+
     for (const [name, file] of kitResults) tarballs.set(name, file)
 
     return tarballs
