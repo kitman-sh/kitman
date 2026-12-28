@@ -1550,7 +1550,12 @@ const runChecks = <E, R>(
     const postgresDueCount =
       postgres === undefined ? 0 : due.filter(check => services.postgresChecks?.includes(check.name) === true).length
 
-    const checkConcurrency = due.length > 1 && postgresDueCount <= 1 ? Math.max(1, concurrency) : 1
+    const usesPipelineDocker = due.some(check => check.pipeline === true)
+
+    const checkConcurrency =
+      due.length > 1 && postgresDueCount <= 1 && !usesPipelineDocker && services.environment === undefined
+        ? Math.max(1, concurrency)
+        : 1
 
     const keptGates =
       checkConcurrency > 1 && keeper !== undefined ? due.map(() => Deferred.makeUnsafe<void>()) : undefined
@@ -3965,8 +3970,8 @@ export const verificationExecutor =
                   )
 
             const isolated = work.resourceClass === 'exclusive'
-            const checkConcurrency = isolated ? 1 : 2
             const environment = opened?.environment
+            const checkConcurrency = isolated || environment !== undefined ? 1 : 2
             const runChecksIn = hostedRunner(atBase.network ?? noRepositoryNetwork, opened ?? sandbox)
 
             const runParallelChecksIn = hostedRunner(
