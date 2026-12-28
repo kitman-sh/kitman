@@ -156,7 +156,7 @@ version was recorded for the separate builder alone: 0.35.2.
 
 ## The repeatable test
 
-`bun run test:environments` has two cases in [`environments.test.ts`](../../../apps/cli/src/environments.test.ts). Each boots
+`bun run test:environments` has two cases in [`environments-docker-builds.test.ts`](../../../apps/cli/src/environments-docker-builds.test.ts). Each boots
 Kitman's image, installs the plugin in the home directory, and reaches an HTTPS server on the machine by name, behind a
 certificate of a test CA. The base image is made of the Environment's own files, so the builds need no registry.
 

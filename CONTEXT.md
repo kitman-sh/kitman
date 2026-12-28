@@ -876,7 +876,7 @@ _Avoid_: hypervisor, smolvm, except where the program itself is meant
 
 ## Egress
 
-The program beside a Runner that decides every connection out of an Environment and swaps Secret references for their values. It refuses what is not listed: Kitman's default list, the address of the Agent's model, and what the Run, its repository, its Team and its Workspace allow. It is a service of its own; while it is down, nothing gets out.
+The program beside a Runner that decides every connection out of an Environment and swaps Secret references for their values. It refuses what is not listed: Kitman's default list, the address of the Agent's model, and what the Run, its repository, its Team and its Workspace allow. It is a service of its own; while it is down, nothing gets out. Environments trust certificates of their Runner's own certificate authority, whose key never leaves the Runner's machine; the one a [Snapshot](#snapshot) is built in does not.
 
 _Avoid_: proxy, firewall
 
@@ -1002,7 +1002,8 @@ or leaving ends its leases there ([ADR-0095](docs/adr/0095-let-owners-attach-the
 Kitman keeps a Runner's settings: its IO concurrency, compute concurrency (how
 much work of each [Resource Class](#resource-class) runs at once), sandbox, a sandbox for checks alone, Docker image, check
 hosts, check images, the Harnesses its Environments get at their previous pinned
-version (`previousHarnesses`), and optional Harness or model opt-outs (`disabledHarnesses`,
+version (`previousHarnesses`), the disk its Environments may keep
+(`environmentDiskGib`), and optional Harness or model opt-outs (`disabledHarnesses`,
 `disabledModels`). Its owner or a Workspace admin changes them, each change
 recorded, and the Runner applies them as it runs. Running agents on the host also
 takes its machine's own consent, `KITMAN_RUNNER_ALLOW_FULL_ACCESS=1`, which

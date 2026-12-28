@@ -15,6 +15,7 @@ import { defaultEnvironmentImage } from '@kitman/agent-runtime/environment/envir
 import { measuredEngine } from '@kitman/agent-runtime/environment/measured-engine'
 import { reportedSize } from '@kitman/agent-runtime/environment/reported-size'
 import { runnerSliceName } from '@kitman/agent-runtime/runner-slice'
+import { runnerAuthorityDirectory } from '@kitman/agent-runtime/runner-authority'
 import { ensureRunnerDataDir, resolveRunnerDataDir, runnerDataLayout } from '@kitman/agent-runtime/runner-storage'
 import * as Console from 'effect/Console'
 import * as Context from 'effect/Context'
@@ -171,6 +172,17 @@ export const runnerEnvironments = (runnerId: string) =>
     )
 
     return { files, imageMissing }
+  })
+
+/**
+ * The version of Runner `runnerId`'s Engine that its service runs, for as long as that is all it may run: undefined
+ * without a service, and after a switch that was cut off, which goes back to another version.
+ */
+export const engineVersionInUse = (runnerId: string) =>
+  Effect.gen(function* () {
+    const { definition, files } = yield* engineOf(runnerId)
+
+    return (yield* cutOffSwitch(files.directory)) === undefined ? unitSays(definition).version : undefined
   })
 
 /** Runner `runnerId`'s Engine on this machine, or undefined when none is installed; tests substitute one. */
@@ -452,6 +464,7 @@ const remove = (engine: Engine) =>
     }
 
     yield* fs.remove(engine.files.directory, { recursive: true, force: true })
+    yield* fs.remove(runnerAuthorityDirectory(engine.dataDir, engine.runnerId), { recursive: true, force: true })
     yield* removeEgress(engine.runnerId)
     yield* Console.log(
       `Runner ${engine.runnerId}: removed its Engine, with every version and Environment of it, and its Egress`

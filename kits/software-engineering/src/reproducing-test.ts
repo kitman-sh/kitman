@@ -280,13 +280,14 @@ export const rebindPrompt = (reproducing: Check) =>
 export const rebound = (reproducing: Check, given: Rebinding): Check => ({
   name: reproducing.name,
   command: given.command,
-  ...(repositoryRoot.has(given.workingDirectory) ? undefined : { workingDirectory: given.workingDirectory })
+  ...(repositoryRoot.has(given.workingDirectory) ? undefined : { workingDirectory: given.workingDirectory }),
+  ...(reproducing.partOf === undefined ? undefined : { partOf: reproducing.partOf })
 })
 
 const sameRun = (one: Check, other: Check) =>
-  one.command === other.command && one.workingDirectory === other.workingDirectory
+  one.command === other.command && one.workingDirectory === other.workingDirectory && one.partOf === other.partOf
 
-/** The re-bound check, when it runs another command or directory than the reproducing check did. */
+/** The re-bound check, when it runs another command or directory, or is part of another check, than the reproducing check did. */
 export const changedCheck = (reproducing: Check | undefined, now: Check | undefined) =>
   reproducing === undefined || now === undefined || sameRun(reproducing, now) ? undefined : now
 
