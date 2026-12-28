@@ -7,8 +7,10 @@ import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Stream from 'effect/Stream'
 import { describe, expect, it } from '@effect/vitest'
+import { testLoop } from '@kitman-sh/sdk/loop'
 import { makeCompression } from '@kitman/core/compression'
 import { sha256Hasher } from '@kitman/core/crypto'
+import pm from '../../../kits/software-engineering/src/pm'
 import { McpPlatformLive } from './platform'
 import { createStepMcpServer } from './server'
 import { registerStepTools } from './step-tools'
@@ -16,7 +18,12 @@ import { jsonText } from './test-support'
 
 const credential = mintStepCredential('secret', { stepAttemptId: 'attempt-1', leaseId: 'lease-1', fencingToken: '1' })
 
-type ToolOptions = { readonly outputSchema?: unknown; readonly description?: string }
+type ToolOptions = {
+  readonly inputSchema?: unknown
+  readonly outputSchema?: unknown
+  readonly description?: string
+  readonly annotations?: { readonly readOnlyHint?: boolean }
+}
 
 function tools(
   respond: (request: Request) => Response,
@@ -1348,5 +1355,96 @@ describe('skills', () => {
       expect(text(yield* call('skills')).match(/scope-tasks/gu)).toHaveLength(1)
       expect(text(yield* call('skills', { name: 'scope-tasks' }))).toContain('Our own rules.')
     }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
+  )
+})
+
+describe("a PM's shape Step", () => {
+  const visionId = 'vision-1'
+
+  const grounds = {
+    vision: { id: visionId, name: 'Calm delivery', status: 'active' },
+    measures: [{ id: 'measure-1', name: 'Build finish rate', unit: '%', direction: 'up', target: 95, values: [] }],
+    missions: [],
+    proposals: [],
+    teams: [{ id: 'team-1', name: 'Kitman' }],
+    at: '2026-12-11T09:00:00.000Z'
+  }
+
+  const visionCanceled = {
+    sequence: 501,
+    id: 'canceled',
+    type: 'vision.status_changed',
+    occurredAt: '2026-12-11T10:00:00.000Z',
+    correlation: { visionId },
+    data: { visionId, from: 'active', to: 'canceled' }
+  }
+
+  /** Each kind of data a PM ranks Missions by, as its prompt names it and as a tool that reads it would. */
+  const rankingData = [
+    { kind: 'Runs and Builds with their spend', prompted: /Runs and Builds/u, served: /spend|spent|cost/iu },
+    { kind: 'open Bug Tasks', prompted: /Bug Tasks/u, served: /bug/iu },
+    { kind: 'Firewatch Runs', prompted: /Firewatch Runs/u, served: /firewatch/iu },
+    { kind: 'Releases', prompted: /Releases/u, served: /release/iu },
+    { kind: 'Tasks in no Mission', prompted: /Tasks in no Mission/u, served: /mission/iu },
+    { kind: "the owner's Inbox", prompted: /Inbox/u, served: /inbox/iu }
+  ]
+
+  it.effect('is served a read-only tool for each kind of data its prompt says to read with the Kitman MCP', () =>
+    Effect.gen(function* () {
+      const ran = yield* testLoop(pm, {
+        input: { visionId },
+        recordedEvents: [visionCanceled],
+        hostSteps: { missions: { missions: [], cursor: 100 }, 'shape_context:start': grounds },
+        outputs: { 'shape:start': { entries: [] } }
+      })
+
+      const prompt = ran.agentLaunches.find(launch => launch.step === 'shape:start')?.prompt ?? ''
+
+      const readers = [...tools(() => Response.json({})).options].flatMap(
+        ([name, { description, inputSchema, annotations }]) =>
+          annotations?.readOnlyHint === true ? [JSON.stringify({ name, description, inputSchema })] : []
+      )
+
+      const unprompted = rankingData.filter(({ prompted }) => !prompted.test(prompt))
+      const unreadable = rankingData.filter(({ served }) => !readers.some(reader => served.test(reader)))
+
+      expect(unprompted.map(({ kind }) => kind)).toEqual([])
+      expect(unreadable.map(({ kind }) => kind)).toEqual([])
+    })
+  )
+
+  it.effect('names no read its tool does not serve, and only ever asks Kitman for one', () =>
+    Effect.gen(function* () {
+      const ran = yield* testLoop(pm, {
+        input: { visionId },
+        recordedEvents: [visionCanceled],
+        hostSteps: { missions: { missions: [], cursor: 100 }, 'shape_context:start': grounds },
+        outputs: { 'shape:start': { entries: [] } }
+      })
+
+      const prompt = ran.agentLaunches.find(launch => launch.step === 'shape:start')?.prompt ?? ''
+      const listed = prompt.split('## Read')[1]?.split('## Answer')[0] ?? ''
+      const named = [...listed.matchAll(/^- (\w+): /gmu)].map(([, read]) => read ?? '')
+      const page = { read: 'runs', total: 0, items: [] }
+      const { options, call, requests } = tools(() => Response.json(page))
+      const schema = jsonText(options.get('vision_record')?.inputSchema)
+
+      expect(named.length).toBeGreaterThan(0)
+
+      for (const read of named) {
+        expect(schema).toContain(`"${read}"`)
+
+        const result = yield* call('vision_record', { read, limit: 5, cursor: 'next page' })
+
+        expect(result.isError).not.toBe(true)
+        expect(result.structuredContent).toEqual(page)
+        expect(result.content).toEqual([{ type: 'text', text: jsonText(page) }])
+      }
+
+      expect(requests.map(({ method, url }) => [method, new URL(url).pathname.split('/').at(-1)])).toEqual(
+        named.map(() => ['GET', 'vision-record'])
+      )
+      expect(new URL(requests[0]?.url ?? '').searchParams.get('cursor')).toBe('next page')
+    }).pipe(Effect.provide(McpPlatformLive))
   )
 })

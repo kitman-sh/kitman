@@ -130,6 +130,8 @@ import {
   type StepBrief,
   type StepCheckOutput,
   type StepRunFile,
+  type VisionRecordPage,
+  type VisionRecordQuery,
   type StepFailedCheck,
   type StepOutputSubmissionResult,
   mintProgramCredential,
@@ -915,6 +917,12 @@ export interface RunnerServiceValue {
     credential: string,
     fileId: string
   ) => Effect.Effect<StepRunFile, Error>
+  /** What a Vision's PM ranks Missions by; refused to the agent of any other Run. */
+  readonly stepVisionRecord?: (
+    stepAttemptId: string,
+    credential: string,
+    query: VisionRecordQuery
+  ) => Effect.Effect<VisionRecordPage, Error>
   readonly recordStepSessionUpdate?: (
     stepAttemptId: string,
     credential: string,
@@ -6061,6 +6069,19 @@ export const RunnerServiceLive = Layer.effect(
           })
 
           return { store: runFileStore, scope, step, ...(teamId === undefined ? undefined : { teamId }) }
+        }),
+      stepVisionRecord: (stepAttemptId, credential, query) =>
+        Effect.gen(function* () {
+          if (runs.stepVisionRecord === undefined || proposing === undefined)
+            return yield* new InternalError({ message: "A Vision's record is not available" })
+
+          return yield* runs.stepVisionRecord({
+            attemptId: stepAttemptId,
+            credential,
+            secret: yield* stepCredentialSecret,
+            query,
+            readableAs: proposing.readableAs
+          })
         }),
       stepFailedChecks: (stepAttemptId, credential) =>
         Effect.gen(function* () {

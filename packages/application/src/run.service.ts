@@ -32,7 +32,9 @@ import {
   type SkippedChoice,
   safeFailureSummary,
   storableNeedsDecision,
-  shownAnswerSchema
+  shownAnswerSchema,
+  type VisionRecordPage,
+  type VisionRecordQuery
 } from '@kitman/core'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -73,6 +75,8 @@ import { uncheckedFailureSummary } from './program-run/shared'
 import { leaseHolderServes } from './runner-eligibility'
 import { SecretStore } from './secret.store'
 import { stepFailedCheck, stepFailedChecks, type StepFailedCheckOutput } from './step-checks'
+import { readVisionRecord } from './vision-record'
+import type { ReadableAs } from './vision-record-pages'
 import { Notifications } from '@kitman/tasks/application'
 import { withoutStrayDoneWhen } from '@kitman/oversight'
 
@@ -141,6 +145,10 @@ export interface RunServiceValue {
   readonly stepFailedCheck?: (
     input: StepCredentialInput & { readonly evidenceId: string }
   ) => Effect.Effect<StepFailedCheckOutput & { readonly workspaceId: string }, Error>
+  /** What a Vision's PM ranks Missions by, for the agent of the Vision's current PM Run. */
+  readonly stepVisionRecord?: (
+    input: StepCredentialInput & { readonly query: VisionRecordQuery; readonly readableAs: ReadableAs }
+  ) => Effect.Effect<VisionRecordPage, Error>
   /** A Question the StepAttempt asked, with its answer once there is one. */
   readonly stepQuestion?: (
     input: StepCredentialInput & { readonly questionId: string }
@@ -927,6 +935,10 @@ export const RunServiceLive = Layer.effect(
 
           return { ...(yield* stepFailedCheck(db, row, input.evidenceId)), workspaceId: row.workspaceId }
         }),
+      stepVisionRecord: input =>
+        Effect.flatMap(runningAttempt(input), row =>
+          readVisionRecord(db, row.runId, input.query, input.readableAs)
+        ).pipe(noticed),
       askFromStep: input =>
         Effect.gen(function* () {
           const row = yield* runningAttempt(input)
