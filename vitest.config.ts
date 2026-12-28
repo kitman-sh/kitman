@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { defineConfig } from 'vitest/config'
 import { threadBudget } from './scripts/thread-budget.ts'
+import { WeightedShardSequencer } from './scripts/vitest-shard-sequencer.ts'
 
 // `vitest` alone starts under `node`, which is Bun in the CI image and real Node on a Runner, so a test could pass one and fail the other.
 // Bun workers also load a root `.env`, whose POSTGRES_URL is a dev database, not the disposable one the tests may drop tables in.
@@ -30,7 +31,22 @@ export default defineConfig({
     fsModuleCache: true,
     fsModuleCachePath,
     maxWorkers: threadBudget(process.env.VITEST_MAX_WORKERS) ?? 8,
-    projects: ['apps/*', 'packages/*', '!packages/npm-release', '!packages/loop-docs'],
+    sequence: {
+      sequencer: WeightedShardSequencer
+    },
+    projects: [
+      'apps/*',
+      'packages/*',
+      '!packages/npm-release',
+      '!packages/loop-docs',
+      {
+        extends: false,
+        test: {
+          name: 'scripts',
+          include: ['scripts/vitest-shard-sequencer.test.ts']
+        }
+      }
+    ],
     ...(runFiles === undefined || runFiles === ''
       ? undefined
       : { reporters: ['default', 'junit'], outputFile: { junit: `${runFiles}/vitest-junit.xml` } })
