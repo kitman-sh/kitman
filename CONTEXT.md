@@ -956,7 +956,7 @@ Autonomous credentials cannot grant Mission access, approve their own grants, or
 
 A human-scoped credential for a local tool such as OpenCode acting as the delegating human across every Workspace and Mission the human can access, while preserving tool attribution in audit and Session records.
 
-Used outside any Run it is the person's own agent, and may carry out some decisions the person made in its conversation: accepting or rejecting a Mission Proposal, turning a PM on or off, asking it to shape, and changing a Vision's measures. It sends what the person said, which Kitman keeps and shows as "<person>, through <agent>" ([ADR-0138](docs/adr/0138-let-a-persons-own-agent-carry-out-what-they-decided.md)). Every other agent is refused.
+Used outside any Run it is the person's own agent, and may carry out some decisions the person made in its conversation: accepting or rejecting a Mission Proposal, turning a PM on or off, asking it to shape, and changing a Vision's measures. It sends what the person said, which Kitman keeps and shows as "<person>, through <agent>" ([ADR-0139](docs/adr/0139-let-a-persons-own-agent-carry-out-what-they-decided.md)). Every other agent is refused.
 
 Agent capabilities can be standard or admin_capable. Standard grants cannot perform admin actions. Admin-capable delegated grants can perform admin actions only while the delegating human is still a Workspace owner/admin. Autonomous credentials receive only the bounded authority required by the selected Runner and Loop policy.
 

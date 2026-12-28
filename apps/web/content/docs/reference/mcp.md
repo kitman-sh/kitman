@@ -64,4 +64,4 @@ await kitman.proposals.approve({
 
 Without your words Kitman refuses the call and says what to send. It also refuses what you couldn't decide yourself, and every other agent: one in a Run's Step, a PM, a Loop or an autonomous one.
 
-Kitman can't check that you said it. It takes the word of an agent you signed in. So each of these is kept with your words, the agent and its session, and shown as "Ada, through Claude Code" under **Settings → Audit log**. You see your own there. A Workspace admin sees everyone's, except about a private Vision or Mission they aren't a member of.
+Kitman can't check that you said it. It takes the word of an agent you signed in. So each of these is kept with your words, the agent and its session, and shown as "Ada, through Claude Code" under **Settings → Audit log**. You see your own there. A Workspace admin sees everyone's, except about a private Vision or Mission they aren't a member of, or one that has been deleted.

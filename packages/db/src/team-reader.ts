@@ -36,6 +36,14 @@ export const readableMission = privateTo(missions, missionMembers, 'mission_id')
 
 export const readableVision = privateTo(visions, visionMembers, 'vision_id')
 
+/** Holds unless `id` names a row of `table` that is gone, whose readers nobody knows any more. */
+const existsIn = (table: PgTable) => (id: AnyPgColumn | SQL) =>
+  sql`((${id})::text IS NULL OR EXISTS (SELECT 1 FROM ${table} AS existing WHERE existing.id = ${id}))`
+
+export const missionExists = existsIn(missions)
+
+export const visionExists = existsIn(visions)
+
 type RunColumns = { readonly [Column in 'id' | 'teamId' | 'taskId' | 'contextJson' | 'triggerJson']: AnyPgColumn | SQL }
 
 const readableRunWith = (run: RunColumns, reader: TeamReaderValue | undefined): SQL | undefined => {

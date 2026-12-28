@@ -52,8 +52,8 @@ function soleStarterMayDecide(input: ProposalActionAuthorityInput, userId: strin
 export const missionDecidedByPerson = 'Only a person decides or applies a mission Proposal.'
 
 /**
- * Only a person decides a mission Proposal, whatever its approval policy: the Vision's owner or a Workspace admin. When
- * their own agent passes the decision on, the caller asks for that person, as `personDeciding` names them.
+ * Only a person decides a mission Proposal, whatever its approval policy: the Vision's owner or a Workspace admin. For
+ * their own agent, pass that person as the actor.
  */
 function missionAuthority(input: ProposalActionAuthorityInput): ProposalActionAuthority {
   if (input.action === 'revert') return { available: false, reason: 'An applied mission Proposal cannot be reverted.' }

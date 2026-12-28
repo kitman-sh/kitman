@@ -14,8 +14,10 @@ import {
   members,
   missions,
   questions,
+  missionMembers,
   repoBindings,
   runConversations,
+  runners,
   runs,
   taskTeams,
   teamMembers,
@@ -25,11 +27,13 @@ import {
   visions
 } from '@kitman/db'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
+import { RunnerHeaders, RunnerRpcProtocolVersion } from '@kitman/live/rpc/runner'
 import { and, eq, ne } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { agentCredential } from './agent-credential.test-support'
 import { StepCredentialHeader } from './routes/step-attempts'
+import { ProposalService } from './services/proposal.service'
 import { stepCredentialSecret } from './services/runner.service'
 import { jsonOf, signedInApp } from './signed-in.test-support'
 
@@ -250,6 +254,42 @@ const run = ({ workspaceId, teamId, owner }: Seeded, loopId: string) =>
     )
 
     return id
+  })
+
+/** What a Loop's own calls hold: the credential of the Runner its person keeps. */
+const personalRunner = ({ owner, workspaceId }: Seeded) =>
+  Effect.gen(function* () {
+    const runner = yield* agentCredential(app.db, { userId: owner.id, name: 'Runner', workspaceId })
+    const now = yield* currentDate
+
+    yield* app.db(db =>
+      db.insert(runners).values({
+        id: createId(),
+        workspaceId,
+        agentIdentityId: runner.agentId,
+        scopeKind: 'personal',
+        ownerUserId: owner.id,
+        teamAccessMode: 'all',
+        name: 'Laptop',
+        capabilitiesJson: {
+          harnesses: [],
+          configWriters: [],
+          sandboxBackends: ['host'],
+          deliveryTools: [],
+          bun: { available: true },
+          secretProviderTypes: [],
+          resourceLimits: { ioConcurrency: 1, computeConcurrency: 1, maxRunSeconds: 3_600 }
+        },
+        credentialProvisionedAt: now
+      })
+    )
+
+    return {
+      caller: Effect.map(runner.bearer, (bearer): Caller => ({
+        bearer,
+        headers: { [RunnerHeaders.protocolVersion]: String(RunnerRpcProtocolVersion) }
+      }))
+    }
   })
 
 const stepCredentialOf = (stepAttemptId: string) =>
@@ -474,6 +514,46 @@ contract('Every other agent is refused, with the words', () => {
   )
 
   it.live(
+    "a Loop, on its person's own Runner or in Kitman",
+    () =>
+      Effect.gen(function* () {
+        const seeded = yield* seed()
+        const runner = yield* personalRunner(seeded)
+
+        for (const decision of yield* everyDecision(seeded)) {
+          const refused = yield* decide(decision, yield* runner.caller, personsWords)
+
+          expect([400, 403]).toContain(refused.status)
+          expect(refused.text).not.toContain('persons_words_missing')
+        }
+
+        const { proposalId, revisionId } = yield* proposed(seeded)
+
+        const loop = {
+          actorType: 'delegated_agent',
+          actorId: `run:${createId()}`,
+          delegatedByUserId: seeded.owner.id,
+          toolName: 'loop'
+        } as const
+
+        for (const action of ['approve', 'apply', 'reject'] as const) {
+          const refused = yield* app.inApp(
+            Effect.flatMap(ProposalService, proposals =>
+              Effect.flip(
+                Effect.asVoid<unknown, Error, never>(proposals[action](loop, proposalId, { revisionId, personsWords }))
+              )
+            )
+          )
+
+          expect(refused.message).toBe('Only a person decides or applies a mission Proposal.')
+        }
+
+        expect(yield* auditOf(seeded.workspaceId)).toEqual([])
+      }),
+    60_000
+  )
+
+  it.live(
     "a talk-to-pm conversation, but for asking its own Vision's PM to shape, which its Step grants",
     () =>
       Effect.gen(function* () {
@@ -609,6 +689,67 @@ contract('A decision made through an agent is recorded and shown as that', () =>
         const admins = yield* jsonOf(Listed, yield* listed(seeded.workspaceId, seeded.member.cookie, ''))
 
         expect(admins.items.filter(event => event.action === 'vision.pm_turned_on')).toEqual([])
+      }),
+    60_000
+  )
+})
+
+contract('What a person decided through their agent stays theirs to list', () => {
+  it.live(
+    'once the private Vision or Mission is deleted, and no longer an admin who could not see it',
+    () =>
+      Effect.gen(function* () {
+        const seeded = yield* seed('private')
+        const { workspaceId, visionId, missionId, owner, member } = seeded
+
+        yield* app.db(db => db.update(missions).set({ visibility: 'private' }).where(eq(missions.id, missionId)))
+        yield* app.db(db => db.insert(missionMembers).values({ missionId, userId: owner.id }))
+        yield* app.db(db => db.update(members).set({ role: 'admin' }).where(eq(members.userId, member.id)))
+
+        const [, , reject] = proposalDecisions(yield* proposed(seeded))
+
+        if (reject === undefined) return yield* Effect.die('No decision')
+
+        const decisions = [reject, ...pmDecisions(seeded), ...measureDecisions(seeded)]
+
+        for (const decision of decisions) yield* made(decision, yield* ownAgent(seeded), personsWords)
+
+        const withWords = (cookie: string) =>
+          Effect.gen(function* () {
+            const { items } = yield* jsonOf(Listed, yield* listed(workspaceId, cookie, ''))
+
+            return items.filter(event => 'personsWords' in event.metadata)
+          })
+
+        expect(yield* withWords(member.cookie)).toEqual([])
+
+        yield* app.db(db => db.delete(visions).where(eq(visions.id, visionId)))
+        yield* app.db(db => db.delete(missions).where(eq(missions.id, missionId)))
+
+        expect(yield* withWords(member.cookie)).toEqual([])
+        expect(yield* withWords(owner.cookie)).toHaveLength(decisions.length)
+      }),
+    60_000
+  )
+
+  it.live(
+    'and not to an autonomous agent on their own Runner, a Step or a conversation',
+    () =>
+      Effect.gen(function* () {
+        const seeded = yield* seed()
+        const path = `/v1/workspaces/${seeded.workspaceId}/audit-events?mine=true`
+        const runner = yield* personalRunner(seeded)
+        const step = yield* stepCredentialOf(`${yield* run(seeded, 'build')}-step`)
+
+        const others: readonly Caller[] = [
+          yield* runner.caller,
+          { bearer: yield* seeded.own.bearer, headers: step },
+          yield* talkToPm(seeded)
+        ]
+
+        for (const caller of others) expect((yield* app.call('GET', path, caller)).status).toBe(403)
+
+        expect((yield* app.call('GET', path, yield* ownAgent(seeded))).status).toBe(200)
       }),
     60_000
   )

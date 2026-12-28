@@ -18,7 +18,7 @@ Kitman already tells agents apart by their credential. A delegated Agent Auth se
 - **The person decides, not the agent.** Kitman checks what that person may do, so an agent of someone who could not decide it is refused as they are. The person leads the Mission they accept and owns the PM Run they turn on.
 - **Kitman takes the agent's word.** It cannot check that the person said it. So each such decision is an audit event with the person, the agent, its session and the words, shown as "<person>, through <agent>". A PM Run's page names the agent too.
 - **The person sees these where their other decisions are**, in the audit log under Settings. That was for admins only; anyone in the Workspace may now list what they did and what their agents did for them (`mine`).
-- **An event about a private Vision or Mission shows only to those who can see it**, admins included, as its words and title may tell what it is about.
+- **An event about a private Vision or Mission shows only to those who can see it**, admins included, as its words and title may tell what it is about. Once the Vision or Mission is deleted, Kitman no longer knows who could see it, so its events show only to the person who decided.
 - **Every other agent is refused, with or without the words.** One exception was there before and stays: a talk-to-pm conversation may ask its own Vision's PM to shape, which its Step grants. The person is in that conversation, and shaping only proposes.
 - **The session is what the agent's client says it is.** The local MCP server names one id for as long as it runs, which is one harness session. A client that names none has none recorded.
 

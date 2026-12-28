@@ -4,8 +4,8 @@ import * as RuntimeType from '@kitman/core/runtime-type'
 import {
   auditActionFilterOptions,
   auditEventCountLabel,
+  auditReach,
   auditWindowState,
-  canExportAudit,
   filterAuditEvents,
   presentAuditEvent,
   type AuditSearchFilters
@@ -37,10 +37,6 @@ const date = ref<AuditSearchFilters['date']>('all')
 
 const auditAnyFilterValue = '__all__'
 
-const optionEntityType = ref('')
-
-const optionEntityId = ref('')
-
 const optionAction = ref('')
 
 const optionActorType = ref('')
@@ -53,7 +49,17 @@ const auditDates = ['all', '24h', '7d', '30d'] as const
 
 const me = useAuthSessionQuery(selectedWorkspaceId)
 
-const onlyMine = computed(() => me.data.value === undefined ? undefined : !canExportAudit(me.data.value).allowed)
+const reach = computed(() =>
+  me.data.value === undefined && !me.isError.value
+    ? undefined
+    : auditReach(me.data.value, { type: entityType.value, id: entityId.value })
+)
+
+const onlyMine = computed(() => reach.value === undefined ? undefined : reach.value === 'mine')
+
+const optionEntityType = computed(() => reach.value === 'task' ? entityType.value : '')
+
+const optionEntityId = computed(() => reach.value === 'task' ? entityId.value : '')
 
 const audit = useAuditSearchQuery({
   workspaceId: selectedWorkspaceId,

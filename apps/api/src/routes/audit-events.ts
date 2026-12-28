@@ -6,6 +6,7 @@ import { AuditEventList, AuditEventListQuery } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import { Elysia } from 'elysia'
 import { teamReaderOf, type ActorContext } from '../auth/actor-context'
+import { personCalling } from '../auth/person-deciding'
 import { BadRequestError, ForbiddenError, NotFoundError } from '../http-error'
 import type { RunEffect } from '../plugins/effect'
 import { AuditService } from '../services/audit.service'
@@ -50,10 +51,10 @@ export const AuditEventRoutes = new Elysia({ prefix: '/workspaces/:workspaceId/a
         }
 
         const reader = teamReaderOf(actor)
-        const doneFor = query.mine === undefined ? undefined : reader?.person
+        const doneFor = query.mine === undefined ? undefined : personCalling(actor)
 
         if (query.mine !== undefined && doneFor === undefined)
-          return yield* new ForbiddenError('An agent acting for nobody has no audit events of its own person')
+          return yield* new ForbiddenError('Only a person, or their own agent outside any Run, lists what they did')
 
         if (query.entityType === 'task' && query.entityId !== undefined) {
           const taskService = yield* TaskService

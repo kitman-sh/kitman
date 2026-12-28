@@ -4,6 +4,7 @@ import {
   auditActionFilterOptions,
   auditActorPresentation,
   auditEventCountLabel,
+  auditReach,
   auditSafeSummary,
   auditWindowState,
   auditTargetLink,
@@ -33,6 +34,20 @@ describe('audit search presentation', () => {
     expect(auditWindowState(0, true)).toBe('incomplete-empty')
     expect(auditWindowState(0, false)).toBe('exact-empty')
     expect(auditWindowState(1, true)).toBe('results')
+  })
+
+  test('lets a member list a whole Task history, and otherwise only what they did', () => {
+    const everything = { type: '', id: '' }
+    const task = { type: 'task', id: 'task-1' }
+    const person = { actorType: 'human', actorId: 'user-1', userId: 'user-1', credentialType: 'human_session' } as const
+
+    expect(auditReach({ ...person, workspaceRole: 'member' }, task)).toBe('task')
+    expect(auditReach({ ...person, workspaceRole: 'member' }, everything)).toBe('mine')
+    expect(auditReach({ ...person, workspaceRole: 'member' }, { type: 'proposal', id: 'proposal-1' })).toBe('mine')
+    expect(auditReach({ ...person, workspaceRole: 'member' }, { type: 'task', id: '' })).toBe('mine')
+    expect(auditReach({ ...person, workspaceRole: 'admin' }, task)).toBe('everyone')
+    expect(auditReach({ ...person, workspaceRole: 'owner' }, everything)).toBe('everyone')
+    expect(auditReach(undefined, everything)).toBe('mine')
   })
 
   test('encodes server-controlled audit target ids at the canonical route boundary', () => {

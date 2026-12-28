@@ -15,6 +15,13 @@ type DelegatedAgent = Extract<ActorContext, { readonly actorType: 'delegated_age
 export const isPersonsOwnAgent = (actor: ActorContext): actor is DelegatedAgent =>
   actor.actorType === 'delegated_agent' && actor.credentialType === 'agent_auth' && actor.inStep !== true
 
+/** The person calling, themselves or through their own agent; none for a Step, a conversation or an autonomous agent. */
+export const personCalling = (actor: ActorContext): string | undefined => {
+  if (actor.actorType === 'human') return actor.converse === undefined ? actor.userId : undefined
+
+  return isPersonsOwnAgent(actor) ? actor.delegatedByUserId : undefined
+}
+
 export const personsWordsMissing =
   'This is for the person to decide, and the call does not say that they did. If they decided it in this conversation, call again with `personsWords`: what they said, in their own words, such as "accept it for me". If they have not, ask them first.'
 

@@ -6,7 +6,13 @@ import { assertDurableSurfaceClean, createId, type AuditEventList as AuditEventL
 import { auditEvents } from '@kitman/db'
 import { cursorInstantOf, isCursorInstant } from '@kitman/db/cursor-instant'
 import { goneMemorySubjectForAdmin, readableMemorySubject } from '@kitman/db/memory-reviewer'
-import { readableMission, readableVision, type TeamReaderValue } from '@kitman/db/team-reader'
+import {
+  missionExists,
+  readableMission,
+  readableVision,
+  visionExists,
+  type TeamReaderValue
+} from '@kitman/db/team-reader'
 import { and, desc, eq, getTableColumns, gte, isNull, ne, or, sql, type SQLWrapper } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -341,7 +347,11 @@ export function listAuditEvents(database: Pick<DbValue, 'select'>, input: AuditL
             isNull(metadataText('personsWords')),
             and(
               readableVision(metadataText('visionId'), input.reader),
-              readableMission(metadataText('missionId'), input.reader)
+              readableMission(metadataText('missionId'), input.reader),
+              or(
+                and(visionExists(metadataText('visionId')), missionExists(metadataText('missionId'))),
+                eq(auditEvents.delegatedByUserId, input.reader.person ?? '')
+              )
             )
           ),
       input.doneFor === undefined

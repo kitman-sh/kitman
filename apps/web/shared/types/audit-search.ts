@@ -372,6 +372,15 @@ export function canExportAudit(me?: Me) {
   return { allowed: false, reason: 'Export requires a workspace admin role.' }
 }
 
+export type AuditReach = 'everyone' | 'task' | 'mine'
+
+/** Whose events the person may list: an admin everyone's, anyone else a Task's whole history or only their own. */
+export function auditReach(me: Me | undefined, entity: { readonly type: string; readonly id: string }): AuditReach {
+  if (canExportAudit(me).allowed) return 'everyone'
+
+  return entity.type === 'task' && entity.id !== '' ? 'task' : 'mine'
+}
+
 export function presentAuditEvent(event: AuditEvent, me?: Me, lookup?: AuditPresentationLookup): AuditPresentation {
   const actor = auditActorPresentation(event, me, lookup)
   const risk = auditRiskPresentation(event)

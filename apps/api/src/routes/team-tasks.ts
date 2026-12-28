@@ -288,16 +288,14 @@ const personOf = (actor: ActorContext, refusal = 'My tasks belong to a person') 
   return person === undefined ? Effect.fail(new ForbiddenError(refusal)) : Effect.succeed(person)
 }
 
-/** The person's words, or no body at all: a person signed in as themselves sends none. */
+/** A person signed in as themselves sends no body. */
 const DecisionBody = Schema.UndefinedOr(PersonsDecision)
 
 type DecisionBody = typeof DecisionBody.Type
 
-/** Turning a PM on or off is a person's decision, made themselves or through their own agent. */
 const pmPersonOf = (actor: ActorContext, decision: DecisionBody) =>
   personDeciding(actor, decision?.personsWords, new ForbiddenError('Only a person turns a PM on or off'))
 
-/** Changing a Vision's measures is a person's decision too; as whom Task management checks and records the change. */
 const measureChangerOf = (actor: ActorContext, decision: DecisionBody) =>
   personDeciding(
     actor,
@@ -340,7 +338,6 @@ const startPm = (actor: ActorContext, workspaceId: string, subject: PmSubject, s
 
 const ProposalsRequested = Schema.Struct({ eventId: Schema.String })
 
-/** Asking a Vision's PM to shape is a person's decision, made themselves or through their own agent. */
 const requestProposals = (actor: ActorContext, workspaceId: string, visionId: string, decision: DecisionBody) =>
   Effect.gen(function* () {
     const { personId, through } = yield* personDeciding(
