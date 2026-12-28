@@ -69,10 +69,12 @@ ENV BUN_CONFIG_NO_UPDATE_NOTIFIER=1 BUN_INSTALL_CACHE_DIR=/tmp/bun-cache CI=1
 COPY --from=manifests /app ./
 # Every platform's optional packages, so each binary below embeds its own secure-exec sidecar.
 RUN --mount=type=cache,target=/tmp/bun-cache bun install --frozen-lockfile --ignore-scripts --os='*' --cpu='*'
+
+FROM build-deps AS build-source
 COPY --from=source /app ./
 COPY scripts/compile-kitman.ts scripts/
 
-FROM build-deps AS runner-build
+FROM build-source AS runner-build
 COPY --from=runner-source /app ./
 ARG KITMAN_VERSION=0.0.0-dev
 # The release's Environment image, by the digest scripts/platform-images.sh pushed it with.
@@ -96,7 +98,10 @@ RUN printf 'export const kitmanVersion: string | undefined = "%s"\n' "$KITMAN_VE
   && [ "$status" -eq 0 ] \
   && cd /out/runner && sha256sum kitman-* > SHA256SUMS && echo "$KITMAN_VERSION" > VERSION
 
-FROM build-deps AS build
+FROM scratch AS runner-out
+COPY --from=runner-build /out/runner /out/runner
+
+FROM build-source AS build
 ARG TARGETARCH
 RUN case "${TARGETARCH}" in amd64) target=bun-linux-x64 ;; arm64) target=bun-linux-arm64 ;; *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; esac \
   && ln -s /app/node_modules /tmp/node_modules && cd /tmp \
@@ -123,12 +128,14 @@ WORKDIR /app
 ENV BUN_CONFIG_NO_UPDATE_NOTIFIER=1 BUN_INSTALL_CACHE_DIR=/tmp/bun-cache CI=1
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY --from=manifests /app ./
+COPY kits/go-to-market/package.json kits/go-to-market/package.json
+COPY kits/software-engineering/package.json kits/software-engineering/package.json
+RUN --mount=type=cache,target=/tmp/bun-cache bun install --frozen-lockfile --ignore-scripts --filter @kitman/api --filter './kits/*'
 COPY --from=source /app ./
-ARG KITMAN_VERSION=0.0.0-dev
 COPY packages/skill packages/skill
 COPY kits kits
-RUN --mount=type=cache,target=/tmp/bun-cache bun install --frozen-lockfile --ignore-scripts --filter @kitman/api --filter './kits/*' \
-  && KITMAN_VERSION="$KITMAN_VERSION" bun apps/api/scripts/build-kits.ts \
+ARG KITMAN_VERSION=0.0.0-dev
+RUN KITMAN_VERSION="$KITMAN_VERSION" bun apps/api/scripts/build-kits.ts \
   && for entry in packages/db/src/migrate.main.ts apps/api/scripts/store-kits.ts packages/application/src/rewrap-secrets.main.ts packages/application/src/redact-failure-summaries.main.ts; do \
     bun build --target=bun --format=esm "$entry" --outfile="/out/${entry%.ts}.js" || exit 1; \
   done \
