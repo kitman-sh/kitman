@@ -1734,6 +1734,46 @@ describe('build', () => {
       })
     ))
 
+  it('has a reproducing check name the approved check whose services it needs, and runs it with them on every head (KIT-1613)', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const onPostgres = { ...regression, partOf: 'test' }
+
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: { ...words, outcome: 'bug' },
+          outputs: {
+            ...synced,
+            'reproduced/reproduce': { check: regression, summary: 'Added a failing test' },
+            'reproduced/rename': { renamed: {}, commands: { '1': { command: regression.command, partOf: 'test' } } },
+            'implemented/implement': implemented
+          },
+          verifications: {
+            'reproduced/verify': verified('r0', [
+              check('test', 'failed'),
+              { ...check('regression', 'passed'), command: regression.command, notStarted: true, suggested: true }
+            ]),
+            'reproduced/verify-renamed': verified('r0', [check('test', 'failed'), check('regression', 'failed')]),
+            'rallied/reviewed/verify': verified('r1', [check('test', 'passed'), check('regression', 'passed')])
+          },
+          children: { 'rallied/reviewed/review': review([]) }
+        })
+
+        const promptOf = (step: string) => run.agentLaunches.find(launch => launch.step === step)?.prompt
+
+        expect(promptOf('reproduced/reproduce')).toContain("set `partOf` in `check` to that check's name")
+        expect(promptOf('reproduced/rename')).toContain('give the same command with `partOf`')
+        expect(run.verifyLaunches.map(launch => [launch.step, launch.extra])).toEqual([
+          ['reproduced/verify', [regression]],
+          ['reproduced/verify-renamed', [onPostgres]],
+          ['implemented/reproducing', [onPostgres]],
+          ['implemented/declared', undefined],
+          ['rallied/reviewed/verify', [onPostgres]]
+        ])
+        expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [] })
+      })
+    ))
+
   it('refuses a renamed reproducing check that runs no single test before verify runs it (KIT-970)', () =>
     Effect.runPromise(
       Effect.gen(function* () {

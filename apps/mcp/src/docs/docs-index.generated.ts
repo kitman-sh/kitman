@@ -1498,7 +1498,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "reference/config#a-database-for-tests",
     "level": 2,
     "link": "https://kitman.sh/docs/reference/config#a-database-for-tests",
-    "text": "## A database for tests\n\nEach checkout gets a fresh Postgres, and the check finds it in `POSTGRES_URL`:\n\n```ts\nexport default defineRepository({\n  checks: { test: 'bun run test' },\n  sandbox: { services: [{ kind: 'postgres', checks: ['test'] }] }\n})\n```"
+    "text": "## A database for tests\n\nEach checkout gets a fresh Postgres, and the check finds it in `POSTGRES_URL`:\n\n```ts\nexport default defineRepository({\n  checks: { test: 'bun run test' },\n  sandbox: { services: [{ kind: 'postgres', checks: ['test'] }] }\n})\n```\n\nThe test an agent writes to reproduce a bug gets one too, when it names the check it is part of, such as `test`. It gets none of that check's Secrets. The database starts empty, so a script that runs one test has to migrate it first."
   },
   {
     "title": "kitman.config.ts › A host on your private network",

@@ -182,6 +182,7 @@ import {
   approvedNetwork,
   checksSource,
   configProfile,
+  getsPostgres,
   headRef,
   isConventions,
   noRepositoryNetwork,
@@ -1154,10 +1155,10 @@ const directoriesOf = (commands: readonly { readonly workingDirectory?: string }
   commands.map(({ workingDirectory = '.' }) => workingDirectory)
 
 const dockerNeedsOf = (checks: VerificationWorkUnit['checks'], postgresChecks: readonly string[] | undefined) =>
-  checks.map(({ name, command, pipeline }): DockerNeed => ({
-    name,
-    command,
-    givenDocker: pipeline === true || postgresChecks?.includes(name) === true
+  checks.map((check): DockerNeed => ({
+    name: check.name,
+    command: check.command,
+    givenDocker: check.pipeline === true || getsPostgres(check, postgresChecks)
   }))
 
 /**
@@ -1279,12 +1280,10 @@ const startedCheckPostgres = <E, R>(
   worktree: string,
   services: CheckServices,
   run: (call: CheckCall) => Effect.Effect<ProcessResult, E, R>,
-  checks: readonly { readonly name: string }[]
+  checks: VerificationWorkUnit['checks']
 ) =>
   Effect.gen(function* () {
-    const { postgresChecks } = services
-
-    if (postgresChecks === undefined || !checks.some(check => postgresChecks.includes(check.name))) return undefined
+    if (!checks.some(check => getsPostgres(check, services.postgresChecks))) return undefined
 
     const started = yield* preparing(checkoutPostgres(services))
 
@@ -1318,8 +1317,7 @@ const runCheck = <E, R>(
 
     const held = yield* heldSecrets(check, services.secrets)
 
-    const given = services.postgresChecks?.includes(check.name) === true
-    const database = given ? postgres : undefined
+    const database = getsPostgres(check, services.postgresChecks) ? postgres : undefined
     const history = services.history
     const historic = { repository: history?.repository ?? '', name: check.name, command: check.command }
     const stallAfter = history === undefined ? undefined : yield* history.of.stallBound(historic)
@@ -1678,7 +1676,7 @@ export const runLocalChecks = (input: {
 
       if (postgres === undefined || !('unavailable' in postgres)) return undefined
 
-      return input.postgresChecks?.includes(check.name) === true ? postgres.unavailable : undefined
+      return getsPostgres(check, input.postgresChecks) ? postgres.unavailable : undefined
     }
 
     return yield* Effect.forEach(input.checks, check =>
@@ -3909,8 +3907,6 @@ export const verificationExecutor =
               ...(atBase.postgresChecks === undefined ? undefined : { postgresChecks: atBase.postgresChecks })
             })
 
-            const onServices = atBase.postgresChecks ?? []
-
             const sameCheck = (a: { readonly name: string; readonly command: string }) => (b: typeof a) =>
               a.name === b.name && a.command === b.command
 
@@ -3919,7 +3915,7 @@ export const verificationExecutor =
                 entry =>
                   (sameCheck(entry)(check) || sameCheck(wholeCheck(entry))(check)) &&
                   entry.pipeline !== true &&
-                  onServices.includes(entry.name)
+                  getsPostgres(entry, atBase.postgresChecks)
               )
 
             const comparable = headTree !== baselineTree

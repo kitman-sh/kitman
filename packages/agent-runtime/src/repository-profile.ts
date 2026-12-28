@@ -426,6 +426,12 @@ export const postgresChecks = (profile: RepositoryProfile) => [
   ...new Set((profile.sandbox?.services ?? []).flatMap(service => (service.kind === 'postgres' ? service.checks : [])))
 ]
 
+/** Whether a check gets a Postgres: `postgresChecks` name it, or the approved check it is part of. */
+export const getsPostgres = (
+  check: { readonly name: string; readonly partOf?: string },
+  postgresChecks: readonly string[] | undefined
+) => postgresChecks?.includes(check.partOf ?? check.name) === true
+
 /** A Profile's command of this name as a `command` Step runs it, in its directory from the checkout's root. */
 export const profileCommand = (read: ReadRepository, name: string) =>
   Effect.gen(function* () {
