@@ -3,7 +3,8 @@ import { Engine } from '@kitman/agent-runtime/environment/engine'
 import { SizeReports } from '@kitman/agent-runtime/environment/environment-sizes'
 import { measuredEngine } from '@kitman/agent-runtime/environment/measured-engine'
 import { reportedSize } from '@kitman/agent-runtime/environment/reported-size'
-import type { ReportedSize } from '@kitman/core'
+import { verificationBudget } from '@kitman/agent-runtime/resource-budget'
+import { autoComputeConcurrency, type ReportedSize } from '@kitman/core'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
@@ -44,6 +45,14 @@ export const verifications = Effect.gen(function* () {
   })
 
   return { verify, sync, sizes, left: engine.list({ runnerId }), engine, runnerId }
+})
+
+const machineOf32Gib = { cores: 24, totalMemoryBytes: 32 * 1024 ** 3 }
+
+/** What one Verification may use on such a machine with every setting on `auto`, for which a VM gets 5 GiB. */
+export const defaultBudget = verificationBudget({
+  ...machineOf32Gib,
+  computeConcurrency: autoComputeConcurrency(machineOf32Gib.cores, machineOf32Gib.totalMemoryBytes)
 })
 
 /** Its base branch gives the check `database` a Postgres; its setup keeps what images Docker had before that. */

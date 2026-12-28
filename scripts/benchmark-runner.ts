@@ -23,33 +23,42 @@ import { WorkAvailable } from '@kitman/live/rpc/runner-group'
 import * as Clock from 'effect/Clock'
 import * as Config from 'effect/Config'
 import * as Console from 'effect/Console'
-import * as DateTime from 'effect/DateTime'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
-import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
 import * as Schema from 'effect/Schema'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
+import {
+  cgroupOf,
+  cgroupRoot,
+  lease,
+  loadNow,
+  machineNow,
+  monotonicSeconds,
+  onlineCpus,
+  processesNow,
+  readKernel,
+  repoBinding,
+  requireScopes,
+  runInScope,
+  spawnerIn,
+  usageOf
+} from './benchmark-machine'
 import { encodeMetrics } from './benchmark-support'
 import {
   allowedCpus,
-  cgroupUsageSeconds,
   consumersByCommand,
   cpuIds,
   cpuList,
   failureLines,
   layerLines,
-  loadAverage,
   liveThroughout,
   loadLines,
-  machineBusySeconds,
   missingScripts,
   printable,
-  processKey,
-  processSeconds,
   runnerFlags,
   sampleProblems,
   takeNext,
@@ -62,49 +71,15 @@ import { runCommand, runScript, ScriptError } from './script'
 /** Set on the run inside the systemd scope, to the CPUs it asked for, so it measures instead of starting another scope. */
 const inScope = 'KITMAN_BENCHMARK_RUNNER_SCOPE'
 
-const cgroupRoot = '/sys/fs/cgroup'
-
 const decodePackageJson = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Struct({ scripts: Schema.Record(Schema.String, Schema.String) }))
 )
-
-/** Leaves the Kitman Step this may run in, and a database a check could take for its own. */
-const runnerEnvironment = () =>
-  Object.fromEntries(
-    Object.entries(process.env).filter(([name]) => !name.startsWith('KITMAN_') && name !== 'POSTGRES_URL')
-  )
 
 const flagsOrFail = Effect.suspend(() => {
   const flags = runnerFlags(process.argv.slice(2))
 
   return 'error' in flags ? Effect.fail(new ScriptError({ message: flags.error })) : Effect.succeed(flags)
 })
-
-const readKernel = <A>(path: string, parse: (text: string) => A | undefined) =>
-  Effect.flatMap(FileSystem.FileSystem, fs =>
-    fs.readFileString(path).pipe(
-      Effect.mapError(error => new ScriptError({ message: `Cannot read ${path}: ${error.message}` })),
-      Effect.flatMap(text => {
-        const read = parse(text)
-
-        return read === undefined
-          ? Effect.fail(new ScriptError({ message: `${path} does not hold what the benchmark reads` }))
-          : Effect.succeed(read)
-      })
-    )
-  )
-
-const usageOf = (cgroup: string) => readKernel(`${cgroupRoot}${cgroup}/cpu.stat`, cgroupUsageSeconds)
-
-const machineNow = readKernel('/proc/stat', machineBusySeconds)
-
-const loadNow = readKernel('/proc/loadavg', loadAverage)
-
-const onlineCpus = readKernel('/sys/devices/system/cpu/online', cpuIds)
-
-const cgroupOf = (pid: number | 'self') => readKernel(`/proc/${pid}/cgroup`, text => /^0::(\/\S*)$/m.exec(text)?.[1])
-
-const monotonicSeconds = Effect.sync(() => performance.now() / 1000)
 
 /** Starts this script again in a systemd scope of its own, whose cgroup it splits by layer, limited to `--cpus`. */
 const inSystemdScope = Effect.gen(function* () {
@@ -118,8 +93,7 @@ const inSystemdScope = Effect.gen(function* () {
       message: `--cpus ${flags.cpus} is not a count or list of this machine's online CPUs, ${cpuList(online)}`
     })
 
-  if (Bun.which('systemd-run') === null || !(yield* fs.exists(`${cgroupRoot}/cgroup.controllers`)))
-    return yield* new ScriptError({ message: 'The benchmark runs on Linux with systemd and cgroup v2 only' })
+  yield* requireScopes
 
   // The user manager delegates cpuset on some hosts only; elsewhere the scope's processes are pinned instead.
   const userControllers = yield* fs
@@ -129,106 +103,19 @@ const inSystemdScope = Effect.gen(function* () {
     .pipe(Effect.orElseSucceed(() => ''))
 
   const cpuset = cpus !== undefined && userControllers.split(/\s+/).includes('cpuset')
-  const unit = `kitman-benchmark-runner-${process.pid}`
 
-  const command = [
-    'systemd-run',
-    '--user',
-    '--scope',
-    '--quiet',
-    '--collect',
-    `--unit=${unit}`,
-    '--property=Delegate=yes',
-    ...(cpus !== undefined && cpuset ? [`--property=AllowedCPUs=${cpuList(cpus)}`] : []),
-    '--',
-    ...(cpus !== undefined && !cpuset ? ['taskset', '--cpu-list', cpuList(cpus)] : []),
-    process.execPath,
-    // The checkout's .env would put back the KITMAN_ variables the environment below leaves out.
-    '--no-env-file',
-    import.meta.path,
-    ...process.argv.slice(2)
-  ]
-
-  const status = yield* Effect.acquireUseRelease(
-    Effect.sync(() =>
-      Bun.spawn(command, {
-        stdio: ['inherit', 'inherit', 'inherit'],
-        env: {
-          ...runnerEnvironment(),
-          [inScope]: cpus === undefined ? 'all' : `${cpuList(cpus)} ${cpuset ? 'AllowedCPUs' : 'taskset'}`
-        }
-      })
-    ),
-    child => Effect.promise(() => child.exited),
-    (child, exit) =>
-      Exit.isSuccess(exit)
-        ? Effect.void
-        : Effect.gen(function* () {
-            // The benchmark cleans up after itself on SIGTERM; stopping the scope ends whatever it left.
-            child.kill('SIGTERM')
-            yield* Effect.promise(() => child.exited).pipe(Effect.timeout('2 minutes'), Effect.ignore)
-            yield* Effect.promise(
-              () =>
-                Bun.spawn(['systemctl', '--user', 'stop', `${unit}.scope`], { stdout: 'ignore', stderr: 'ignore' })
-                  .exited
-            )
-          })
-  )
+  const status = yield* runInScope({
+    unit: `kitman-benchmark-runner-${process.pid}`,
+    script: import.meta.path,
+    marker: [inScope, cpus === undefined ? 'all' : `${cpuList(cpus)} ${cpuset ? 'AllowedCPUs' : 'taskset'}`],
+    ...(cpus === undefined
+      ? undefined
+      : cpuset
+        ? { properties: [`AllowedCPUs=${cpuList(cpus)}`] }
+        : { prefix: ['taskset', '--cpu-list', cpuList(cpus)] })
+  })
 
   if (status !== 0) return yield* new ScriptError({ message: `The benchmark exited with ${status}` })
-})
-
-/** Every process's `comm` and CPU seconds, by pid and start time; one that ends while it reads is left out. */
-const processesNow = Effect.gen(function* () {
-  const fs = yield* FileSystem.FileSystem
-  const pids = (yield* fs.readDirectory('/proc')).filter(entry => /^\d+$/.test(entry))
-  const read = new Map<string, { pid: number; command: string; seconds: number }>()
-
-  yield* Effect.forEach(
-    pids,
-    pid =>
-      fs.readFileString(`/proc/${pid}/stat`).pipe(
-        Effect.tap(stat =>
-          Effect.sync(() => {
-            const { command, seconds, started } = processSeconds(stat)
-
-            read.set(processKey(Number(pid), started), { pid: Number(pid), command, seconds })
-          })
-        ),
-        Effect.ignore
-      ),
-    { concurrency: 32, discard: true }
-  )
-
-  return read
-})
-
-/** Spawns each command in `cgroup`: the shell moves itself there before it execs the command, so its children follow. */
-const spawnerIn = (base: ChildProcessSpawner.ChildProcessSpawner['Service'], cgroup: string) =>
-  ChildProcessSpawner.make(command =>
-    base.spawn(ChildProcess.prefix('/bin/sh', ['-c', `echo 0 > '${cgroup}/cgroup.procs' && exec "$@"`, 'sh'])(command))
-  )
-
-const lease = (index: number, now: number) => ({
-  leaseOwnerId: 'benchmark-runner',
-  runnerReplicaId: 'benchmark-replica',
-  leaseId: `benchmark-lease-${index}`,
-  attempt: 1,
-  fencingToken: '1',
-  capacitySlot: `slot-${index + 1}`,
-  // A Runner renews its lease at half its length, as against Kitman's 60 s leases.
-  leaseExpiresAt: DateTime.formatIso(DateTime.makeUnsafe(now + 60_000)),
-  lastHeartbeatAt: DateTime.formatIso(DateTime.makeUnsafe(now))
-})
-
-const repoBinding = (origin: string) => ({
-  id: 'benchmark-repository',
-  provider: 'gitlab' as const,
-  host: 'gitlab.invalid',
-  owner: 'kitman',
-  name: 'platform',
-  repositoryUrl: origin,
-  defaultTargetBranch: 'master'
 })
 
 const measure = (scope: string) =>

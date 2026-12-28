@@ -69,6 +69,31 @@ describe('an Engine that pauses', () => {
     })
   )
 
+  it.effect('holds back one that starts from a snapshot until the work is done', () =>
+    Effect.gen(function* () {
+      const { engine, whilePaused } = yield* opened
+      const { id } = yield* engine.create(spec)
+      yield* engine.start(id)
+      yield* engine.save(id, '/snapshot')
+      yield* engine.remove(id)
+      const finish = yield* Deferred.make<void>()
+
+      const working = yield* Effect.forkChild(whilePaused(Deferred.await(finish)), { startImmediately: true })
+
+      const restoring = yield* Effect.forkChild(
+        engine.restore('/snapshot', { runnerId: spec.runnerId, work: spec.work }),
+        { startImmediately: true }
+      )
+
+      yield* Effect.yieldNow
+      expect(yield* engine.list({})).toEqual([])
+
+      yield* Deferred.succeed(finish, undefined)
+      yield* Fiber.join(working)
+      expect(yield* Fiber.join(restoring)).toMatchObject({ state: 'created' })
+    })
+  )
+
   it.effect('does no work while an Environment is being made that the Engine does not list yet', () =>
     Effect.gen(function* () {
       const memory = makeInMemoryEngine()

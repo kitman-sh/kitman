@@ -104,6 +104,7 @@ export const realEngine = Layer.unwrap(
       Layer.succeed(EngineFilesUnderTest, files),
       Layer.succeed(EngineUnderTest, {
         image: images.alpine,
+        snapshots: files.snapshots,
         restart: Effect.asVoid(systemctl('restart', unit)).pipe(Effect.orDie, Effect.provide(services)),
         kill: environment =>
           machines.inspect(environment).pipe(

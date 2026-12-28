@@ -120,11 +120,36 @@ A batch is a valid sample when every Verification ran each requested check, whet
 
 It leaves out what it does not run: Kitman's API, so the RPC calls the Runner makes are answered in memory and their serialization and network cost is missing; herdr-core, the real Harness and its `kitman mcp` processes; srt and docker sandboxes, since it runs checks on the host as a personal Runner does; uploads of logs and checkpoints; and baseline checks, since each Verification's baseline is its head.
 
+## Environments benchmark
+
+[`scripts/benchmark-environments.ts`](../../scripts/benchmark-environments.ts) says whether checks in Environments give the results they give in the Runner's sandbox today, in at most 1.3 times the time, which [ADR-0125](../adr/0125-run-every-run-in-a-microvm-of-its-own.md) asks for before `vm` becomes the default. Run it from the repository root on an x86_64 Linux machine with KVM, with the Bun of `.github/actions/platform` first on `PATH`:
+
+```sh
+bun scripts/benchmark-environments.ts
+```
+
+It needs what [`bun run test:environments`](#verification) needs to start a VM, what `srt` needs, a systemd user manager that delegates memory, and Docker, which builds the VMs' image and runs the sandbox's Postgres. It takes from one to several hours, starts an Engine and an Egress of its own as systemd user services, and removes both and their files when it ends or is stopped. [The record](../research/environments/checks.md) holds no valid run yet, only what trials showed. Run it again when a new version of smolvm or a change to how checks run may change the result.
+
+It drives the Runner's own `superviseReplica` and `verificationExecutor` against an in-memory control plane. Each check of the `kitman.config.ts` at the pinned commit runs at least three times in `srt` and three times in `vm`, in turn, and the setup that goes first changes each round. Each run is a Verification of its own, sized as one of a Runner's `--compute-concurrency`. Pipeline checks and checks with Secrets are left out, as they do not run in both.
+
+- `--rounds 3`: samples of each check in each setup, at least 3.
+- `--checks lint,test`: only these checks. A verdict is then about them alone.
+- `--compute-concurrency auto`: how many Verifications the Runner would run at once, which sets each one's workers and its VM's processors and memory.
+- `--quiet-within 30`: the minutes each sample waits for other work on the machine to end.
+- `--retakes 3`: how often a sample that was not valid is taken again.
+- `--repositories <file.json>`: other repositories, in place of Kitman's own. The file is an array of `{ "name", "source", "commit", "branch", "dockerfile" }`: `source` is an https URL or a directory, `commit` a full id, `branch` the default branch, and paths are relative to the file. The optional `dockerfile` builds the VMs' image `FROM` the build argument `ENVIRONMENT_IMAGE`, which is [the default image](#the-environment-image); the directory it is in is the build's context, so it can `COPY` only what is beside or below it.
+
+Kitman's own checks run in [`kitman-checks.Dockerfile`](../../docker/environment/kitman-checks.Dockerfile), which adds Bun, jq, make and herdr-core to the default image. CI pins herdr-core for x86_64 alone, so it builds nowhere else. A test holds its versions to those CI installs, so raise them together. The script stops when `bun --version` differs between the two setups.
+
+The report gives each check's results, median time, ratio, highest memory and setup time in both. Only the check's own time counts for the ratio. Setup, which is the rest of its Verification, is given apart: the checkout, the VM's start, the install and the check's Postgres. Memory is not measured alike: in `srt` it is what the check's processes and its Postgres hold, without the file cache, and in `vm` what the Engine reports of the whole VM.
+
+The verdict is `pass` when the total of the medians in `vm` is at most 1.3 times that in `srt` and every sample of a check has the same status, exit code and tests: those that failed, those that ran and those that were skipped. Otherwise it is `fail`, and each check that differs is named with the tests that differ and the first lines of its whole output that only one setup printed. A sample is not valid when other work kept more than a tenth of the machine's processors busy while it was taken, or its Verification ended before the check ran. When a sample still is not valid after `--retakes`, the run stops with the verdict `invalid`. It also stops so when a repository cannot be compared, such as when its image does not build; the report still has what was compared before. The last line is the metrics as JSON, and only `pass` exits with 0.
+
 ## The Environment image
 
 [`docker/environment`](../../docker/environment/Dockerfile) is the image of a project that names none. [`scripts/platform-images.sh`](../../scripts/platform-images.sh) builds it:
 
-- `scripts/platform-images.sh archive <file.tar>` builds it for this machine as an archive. A Runner from a checkout boots the one at the path `kitman runner engine status` shows, and `bun run test:environments` builds its own.
+- `scripts/platform-images.sh archive <file.tar>` builds it for this machine as a gzipped archive, which a start from a snapshot reads several times. A Runner from a checkout boots the one at the path `kitman runner engine status` shows, and `bun run test:environments` builds its own.
 - `scripts/platform-images.sh publish <repository> <directory>` builds it for amd64 and arm64 and pushes it by digest. [The Images workflow](../../.github/workflows/images.yml) runs it first for a release tag, and gives the digest to the API image's build, which compiles it into the Runner binaries through `released-environment-image.ts`. It also writes the `environment` artifacts, for both architectures, that `scripts/platform-release.ts` needs in its build metadata, as it does those of the other components.
 
 An image that has `kitman-environment-ready` on its `PATH` is started only once that program exits with 0; the Engine runs it before any work.

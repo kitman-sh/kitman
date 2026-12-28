@@ -60,6 +60,7 @@ const slowToStop = Layer.unwrap(
       Layer.succeed(EngineUnderTest, {
         image: EnvironmentImage.make(`registry.test/image@sha256:${'0'.repeat(64)}`),
         kill: fake.kill,
+        snapshots: '/snapshots',
         restart: Effect.gen(function* () {
           yield* fake.stopService
           yield* Effect.forkDetach(Effect.delay(fake.startService, 20))

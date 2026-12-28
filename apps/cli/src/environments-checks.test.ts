@@ -4,15 +4,14 @@ import { runCommand } from '@kitman/agent-runtime/command'
 import { checkedOrigin, declaringCommands, syncWork } from '@kitman/agent-runtime/checked-origin.test-support'
 import { decodeJsonStringSync } from '@kitman/core/json'
 import { resolvesKit, unlinkedWorkspace, unlinkOnce } from '@kitman/agent-runtime/unlinked-workspace.test-support'
-import { verificationBudget } from '@kitman/agent-runtime/resource-budget'
-import { autoComputeConcurrency, type WorkUnitOutcome } from '@kitman/core'
+import type { WorkUnitOutcome } from '@kitman/core'
 import * as Config from 'effect/Config'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
-import { checkedWork, verifications } from './environment-checks.test-support'
+import { checkedWork, defaultBudget, verifications } from './environment-checks.test-support'
 import { EgressUnderTest, dockerObstacle, realEngineTests, required } from './environments.test-support'
 
 const ResearchedProject = Schema.fromJsonString(
@@ -45,14 +44,6 @@ const untimed = ({ evidence }: Pick<WorkUnitOutcome, 'evidence'>) =>
     ...tree,
     checks: tree?.checks.map(({ durationMs, ...check }) => ({ ...check, timed: durationMs > 0 }))
   }))
-
-const machineOf32Gib = { cores: 24, totalMemoryBytes: 32 * 1024 ** 3 }
-
-/** What one Verification may use on such a machine with every setting on `auto`, for which a VM gets 5 GiB. */
-const defaultBudget = verificationBudget({
-  ...machineOf32Gib,
-  computeConcurrency: autoComputeConcurrency(machineOf32Gib.cores, machineOf32Gib.totalMemoryBytes)
-})
 
 /** An origin with this checkout's last commit as `main`, and a `feature` that adds a file oxlint refuses. */
 const kitmanOrigin = Effect.gen(function* () {

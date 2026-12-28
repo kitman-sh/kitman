@@ -88,7 +88,8 @@ const durationOf = (shown: RunShow, now: Date) => {
 const startedByOf = ({ startedBy }: RunShow['header']) => {
   if (startedBy === undefined) return undefined
 
-  if (startedBy.kind === 'person') return `Started by ${startedBy.name}`
+  if (startedBy.kind === 'person')
+    return `Started by ${startedBy.name}${startedBy.through === undefined ? '' : `, through ${startedBy.through}`}`
 
   return startedBy.event === 'manual.requested' ? 'Started by hand' : `Started by ${startedBy.event}`
 }

@@ -119,7 +119,9 @@ realEngineTests(it => {
         const killed = yield* startRunner
         const environment = yield* countingIn('runner-1')
         yield* killed.kill({ killSignal: 'SIGKILL' })
-        expect(yield* engine.list({ runnerId: 'runner-1' })).toMatchObject([{ id: environment, state: 'running' }])
+        expect(yield* engine.list({ runnerId: 'runner-1', kind: 'check' })).toMatchObject([
+          { id: environment, state: 'running' }
+        ])
 
         yield* startRunner
 
