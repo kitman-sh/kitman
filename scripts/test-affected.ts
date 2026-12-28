@@ -65,6 +65,7 @@ export const suites: readonly Suite[] = [
   {
     run: 'bun run test:platform-images',
     reads: [
+      '.github/workflows/images.yml',
       'scripts/platform-images.sh',
       'scripts/platform-release.ts',
       'packages/core/src/{platform-release,runner-trust}.ts'

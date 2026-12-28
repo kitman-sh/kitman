@@ -246,8 +246,12 @@ jobs:
           retention-days: 1
 
   # Compiles all four Runner binaries once and hands them to image-api, so amd64 and arm64 do not each build them.
+  #
+  # From here on each condition names the results it needs: a reused Environment image skips environment-build, and GitHub
+  # skips every later job whose own condition calls no status function.
   runner-binaries:
     needs: environment-manifest
+    if: ${{ !cancelled() && needs.environment-manifest.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -286,6 +290,7 @@ jobs:
   # Needs runner-binaries, which compiles the Runner binaries with the Environment image digest.
   image-api:
     needs: [released-from-master, runner-binaries]
+    if: ${{ !cancelled() && needs.released-from-master.result == 'success' && needs.runner-binaries.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -351,6 +356,7 @@ jobs:
 
   image-manifest:
     needs: [image-base, image-api]
+    if: ${{ !cancelled() && needs.image-base.result == 'success' && needs.image-api.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -390,6 +396,7 @@ jobs:
 
   smoke:
     needs: [environment-manifest, image-manifest]
+    if: ${{ !cancelled() && needs.environment-manifest.result == 'success' && needs.image-manifest.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -422,6 +429,7 @@ jobs:
 
   publish:
     needs: smoke
+    if: ${{ !cancelled() && needs.smoke.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
