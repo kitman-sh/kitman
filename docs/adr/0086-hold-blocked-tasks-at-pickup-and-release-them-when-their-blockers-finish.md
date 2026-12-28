@@ -18,7 +18,7 @@
 - **Owner.** A release has no human mover, so its Run belongs to the Task's assignee, else its human creator. With neither, the Task stays held and its Team gets a Start Notification, or the Workspace's admins if the Team has no members.
 - **Override.** A manual start may ask to override: `runs.start`, `runs.action`, `teamTasks.assignLoop`, `teamTasks.createForLoop`, requested changes, the CLI's `--override-blockers` and "Start anyway" in the web app. It applies to that one start. The edge stays and nothing is waived. The Run's trigger and the audit trail (`run.blockers_overridden`) record who overrode and which blockers were open.
 - **Who can override.** A person and their delegated agent. Autonomous agents are refused even when no blocker is open; system actors and Runner and Step credentials have no route that takes it. Automatic starts never ask: pickup, release, When Clauses and Schedules. A When Clause or Schedule that hits a blocked Task records why it started nothing.
-- **Child Runs are never held.** Plan builds its tickets in waves on an integration branch, so a ticket's blockers can be merged there while their Tasks are not done.
+- **Child Runs are never held.** Plan builds each ticket once its blockers are merged into an integration branch, so a ticket's blockers can be merged there while their Tasks are not done.
 - **Blockers a reader cannot see.** A refusal, a preview and the Task's "Waiting on" name a blocker in a private Team only as a count. The audit trail keeps its key.
 - **Performance Task Type.** Every Workspace gets one, with the performance Outcome and Hillclimb as its default Loop, so pickup can start Hillclimb. Build refuses performance work.
 

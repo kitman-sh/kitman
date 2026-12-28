@@ -34,6 +34,7 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Schema from 'effect/Schema'
 import { Failed, Merged, steps } from '@kitman-sh/software-engineering'
+import { durableRun } from './durable-run.test-support'
 import { missionWithPromise } from './mission-gate.test-support'
 import plan from './plan'
 
@@ -1642,6 +1643,252 @@ describe('plan', () => {
       ))
   })
 
+  describe('starting each ticket once its own blockers are merged', () => {
+    const buildStep = (key: string) => `ticketBuilt[${key}]/buildTried/build`
+
+    const settledBuilds = (...keys: readonly string[]) =>
+      Object.fromEntries(keys.map(key => [buildStep(key), buildOutput(key)]))
+
+    const branchCheck = (visit = '', repo = 'repo-a') => `branchVerified[${repo}]${visit}/branchChecked/verify`
+
+    const passing = (revision: string) => ({ revision, tree: revision, passed: true, checks: [] })
+
+    /** A Plan Run on the Runner's engine that implements these tickets, with every Build still open. */
+    const implementing = (tickets: readonly ReturnType<typeof ticket>[]) =>
+      Effect.gen(function* () {
+        const merged: string[] = []
+
+        const run = durableRun(plan, {
+          input: { words: 'add SSO' },
+          granted: plan.capabilities,
+          hostStep: ({ hostStep, request }) => {
+            const asked = RuntimeType.isJsonObject(request) ? request : {}
+            const repoBindingId = RuntimeType.isString(asked.repoBindingId) ? asked.repoBindingId : 'repo-a'
+
+            switch (hostStep) {
+              case 'createTasks':
+                return { tasks: tickets.map(({ key }) => ({ key, taskId: `task-${key}` })) }
+              case 'integrationBranch':
+                return { repoBindingId, branch: 'integration', revision: ['base', ...merged].join('+'), created: false }
+              case 'mergeChangeRequest':
+                if (RuntimeType.isString(asked.changeRequestId)) merged.push(asked.changeRequestId.slice('cr-'.length))
+
+                return { status: 'merged', revision: 'merged' }
+              case 'changeRequestBetween':
+                return { status: 'open', ...built('final'), opened: true }
+              case 'childRuns':
+                return { children: [] }
+              default:
+                return { artifactId: 'artifact' }
+            }
+          }
+        })
+
+        yield* run.settle({
+          'drafted/plan': drafted(tickets),
+          'drafted/plan-review': noConcerns,
+          'drafted/criteria-check': noneMet,
+          'planReviewed[1]/review': { answer: approved, by: 'person' },
+          'chosen/next': 'Implement now'
+        })
+
+        return {
+          ...run,
+          merged,
+          /** Each ticket whose Build started, with the integration head it started from. */
+          started: () =>
+            run.children.map(({ step, input }) => [
+              step.slice('ticketBuilt['.length, step.indexOf(']')),
+              RuntimeType.isJsonObject(input) && RuntimeType.isString(input.revision) ? input.revision : undefined
+            ]),
+          statuses: () => {
+            const output = run.output()
+
+            return RuntimeType.isJsonObject(output) && Array.isArray(output.tickets)
+              ? output.tickets.map(entry => (RuntimeType.isJsonObject(entry) ? [entry.key, entry.status] : entry))
+              : run.failure()
+          }
+        }
+      })
+
+    it('builds a ticket on its merged blocker while an unrelated ticket is still building', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* implementing([ticket('slow'), ticket('api'), ticket('web', ['api'])])
+
+          expect(run.failure()).toBeUndefined()
+          expect(run.started()).toEqual([
+            ['slow', 'base'],
+            ['api', 'base']
+          ])
+          expect(yield* run.settle(settledBuilds('api'))).toBe('suspended')
+          expect(run.started().slice(2)).toEqual([['web', 'base+api']])
+          expect(yield* run.settle(settledBuilds('web'))).toBe('suspended')
+          expect(run.merged).toEqual(['api', 'web'])
+          expect(yield* run.settle(settledBuilds('slow'))).toBe('suspended')
+          // It landed on what merged while it was building, so the merged result is verified before it is delivered.
+          expect(run.verifications).toEqual([{ step: branchCheck(), revision: 'base+api+web+slow' }])
+          expect(yield* run.settle({ [branchCheck()]: passing('base+api+web+slow') })).toBe('completed')
+          expect(run.statuses()).toEqual([
+            ['slow', 'merged'],
+            ['api', 'merged'],
+            ['web', 'merged']
+          ])
+        })
+      ))
+
+    it('builds a ticket only once every one of its blockers is merged, from a head with all of them', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* implementing([ticket('api'), ticket('cli', [], 'repo-b'), ticket('web', ['api', 'cli'])])
+
+          yield* run.settle(settledBuilds('api'))
+          expect(run.started().map(([key]) => key)).toEqual(['api', 'cli'])
+          yield* run.settle(settledBuilds('cli'))
+          expect(run.started().slice(2)).toEqual([['web', 'base+api+cli']])
+          expect(run.verifications).toEqual([])
+        })
+      ))
+
+    it('holds a ticket while the merge of its blocker is verified with others, and builds on the verified head', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* implementing([
+            ticket('slow'),
+            ticket('api'),
+            ticket('cli'),
+            ticket('web', ['api']),
+            ticket('e2e', ['slow'])
+          ])
+
+          yield* run.settle(settledBuilds('api', 'cli'))
+          expect(run.verifications).toEqual([{ step: branchCheck(), revision: 'base+api+cli' }])
+          expect(run.started()).toHaveLength(3)
+
+          // Its merge is not in the head being verified, so what it blocks waits for the next.
+          yield* run.settle(settledBuilds('slow'))
+          expect(run.started()).toHaveLength(3)
+
+          yield* run.settle({ [branchCheck()]: passing('base+api+cli') })
+          expect(run.started().slice(3)).toEqual([['web', 'base+api+cli']])
+          expect(run.verifications.slice(1)).toEqual([{ step: branchCheck('#2'), revision: 'base+api+cli+slow' }])
+
+          yield* run.settle({ [branchCheck('#2')]: passing('base+api+cli+slow') })
+          expect(run.started().slice(4)).toEqual([['e2e', 'base+api+cli+slow']])
+        })
+      ))
+
+    it('skips only the dependents of a failed ticket, while its Question is open and other tickets go on', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* implementing([
+            ticket('api'),
+            ticket('cli'),
+            ticket('web', ['api']),
+            ticket('e2e', ['web']),
+            ticket('docs', ['cli'])
+          ])
+
+          yield* run.fail({ [buildStep('api')]: 'the tests never passed' })
+          yield* run.settle(settledBuilds('cli'))
+          expect(run.started().slice(2)).toEqual([['docs', 'base+cli']])
+
+          yield* run.settle(settledBuilds('docs'))
+          expect(yield* run.settle({ 'retried[api]/failureAnswered/failed': 'Skip it and its dependents' })).toBe(
+            'completed'
+          )
+          expect(run.statuses()).toEqual([
+            ['api', 'failed'],
+            ['cli', 'merged'],
+            ['web', 'skipped'],
+            ['e2e', 'skipped'],
+            ['docs', 'merged']
+          ])
+        })
+      ))
+
+    it('asks about a failed ticket only once what merged beside it is verified, as a retry builds on it', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* implementing([ticket('api'), ticket('cli'), ticket('docs')])
+          const asked = 'retried[api]/failureAnswered/failed'
+
+          yield* run.fail({ [buildStep('api')]: 'the tests never passed' })
+          expect(run.questions).toContain(asked)
+
+          const beside = yield* implementing([ticket('cli'), ticket('docs'), ticket('api')])
+
+          yield* beside.settle(settledBuilds('cli', 'docs'))
+          yield* beside.fail({ [buildStep('api')]: 'the tests never passed' })
+          expect(beside.questions).not.toContain(asked)
+          yield* beside.settle({ [branchCheck()]: passing('base+cli+docs') })
+          expect(beside.questions).toContain(asked)
+        })
+      ))
+
+    it('starts nothing more once told to stop, asks about no other failed ticket, and lands what is building', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* implementing([
+            ticket('api'),
+            ticket('cli'),
+            ticket('slow'),
+            ticket('web', ['api']),
+            ticket('e2e', ['slow'])
+          ])
+
+          yield* run.fail({ [buildStep('api')]: 'the tests never passed', [buildStep('cli')]: 'no flag parser' })
+          expect(run.questions).toContain('retried[api]/failureAnswered/failed')
+          expect(yield* run.settle({ 'retried[api]/failureAnswered/failed': 'Stop here' })).toBe('suspended')
+          expect(yield* run.settle(settledBuilds('slow'))).toBe('completed')
+          expect(run.started()).toHaveLength(3)
+          expect(run.questions).not.toContain('retried[cli]/failureAnswered/failed')
+          expect(run.statuses()).toEqual([
+            ['api', 'failed'],
+            ['cli', 'failed'],
+            ['slow', 'merged'],
+            ['web', 'skipped'],
+            ['e2e', 'skipped']
+          ])
+        })
+      ))
+
+    it('starts each Build once, whichever order the Builds settle in and however often the Run is resumed', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const tickets = [
+            ticket('a'),
+            ticket('b'),
+            ticket('c'),
+            ticket('d', ['c']),
+            ticket('e', ['b', 'd']),
+            ticket('f', ['a'])
+          ]
+
+          const run = yield* implementing(tickets)
+          let checks = 0
+
+          for (const key of ['c', 'd', 'b', 'e', 'a', 'f']) {
+            yield* run.settle(settledBuilds(key))
+
+            for (; checks < run.verifications.length; checks++) {
+              const { step, revision = '' } = run.verifications[checks] ?? { step: '' }
+
+              yield* run.settle({ [step]: passing(revision) })
+            }
+          }
+
+          expect(run.failure()).toBeUndefined()
+          expect(run.statuses()).toEqual(tickets.map(({ key }) => [key, 'merged']))
+          expect(run.started().map(([key]) => key)).toEqual(['a', 'b', 'c', 'd', 'e', 'f'])
+
+          for (const [key, revision] of run.started())
+            for (const blocker of tickets.find(entry => entry.key === key)?.blockedBy ?? [])
+              expect(revision?.split('+')).toContain(blocker)
+        })
+      ))
+  })
+
   it('stops building when told to after a failed ticket, and says so for the rest', () =>
     Effect.runPromise(
       Effect.gen(function* () {
@@ -2978,9 +3225,9 @@ describe('plan', () => {
           ['integrated[default]', 'succeeded'],
           ['ticketBuilt[api]', 'Merged'],
           ['ticketBuilt[cli]', 'Failed'],
-          ['retried[cli]', 'Skipped'],
           ['integrated[default]#2', 'succeeded'],
           ['ticketBuilt[web]', 'Merged'],
+          ['retried[cli]', 'Skipped'],
           ['delivered', 'Delivered']
         ])
 
@@ -3140,8 +3387,8 @@ describe('plan', () => {
         ).toEqual([
           ['ticketBuilt[api]/spike', 'Build api\n\nWhat api needs\n\napi works'],
           ['ticketBuilt[cli]/spike', 'Build cli\n\nWhat cli needs\n\ncli works'],
-          ['retried[cli]/ticketBuilt[cli]/spike', 'Build cli\n\nWhat cli needs\n\ncli works\n\nUse the v2 endpoint'],
-          ['ticketBuilt[web]/spike', 'Build web\n\nWhat web needs\n\nweb works']
+          ['ticketBuilt[web]/spike', 'Build web\n\nWhat web needs\n\nweb works'],
+          ['retried[cli]/ticketBuilt[cli]/spike', 'Build cli\n\nWhat cli needs\n\ncli works\n\nUse the v2 endpoint']
         ])
         expect(Exit.isSuccess(run.result) && run.result.value.tickets.map(entry => [entry.key, entry.status])).toEqual([
           ['api', 'merged'],

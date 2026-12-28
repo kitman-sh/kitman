@@ -252,6 +252,16 @@
       "exported": "steps.ticketCaughtUp"
     },
     {
+      "name": "retried",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.retried"
+    },
+    {
+      "name": "failureAnswered",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.failureAnswered"
+    },
+    {
       "name": "branchVerified",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.branchVerified"
@@ -265,16 +275,6 @@
       "name": "branchRepaired",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.branchRepaired"
-    },
-    {
-      "name": "retried",
-      "from": "@kitman-sh/software-engineering",
-      "exported": "steps.retried"
-    },
-    {
-      "name": "failureAnswered",
-      "from": "@kitman-sh/software-engineering",
-      "exported": "steps.failureAnswered"
     },
     {
       "name": "delivered",
