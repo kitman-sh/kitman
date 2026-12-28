@@ -53,7 +53,8 @@ export const defaultSettings: Omit<RunnerSettings, 'failedWorkspaceRetentionHour
   checkRegistryImage: null,
   memoryGib: 'auto',
   cpuCores: 'auto',
-  previousHarnesses: []
+  previousHarnesses: [],
+  environmentDiskGib: 'auto'
 }
 
 /** Kitman answering the Runner's heartbeat with these settings. */

@@ -26,8 +26,13 @@ const ReproducingTest = Schema.Struct({
   revision: Schema.optional(Schema.String)
 })
 
-const reproducingCheckGuidance =
-  "Give in `check` the command that runs only that test with the runner its package's test script uses, naming the test's file and filtering on its exact title, with a `name` of letters, digits, `.`, `_`, `:` and `-` that no check of the repository has, unless it is exactly that check. Kitman runs it before the fix, where it must fail, and on every head after, where it must pass."
+const servicesGuidance =
+  "If the test needs a service that a check of the repository gets, such as a Postgres under `sandbox.services` in its `kitman.config.ts`, set `partOf` in `check` to that check's name, such as `test`: Kitman then gives yours the same service, and nothing else. Without it your check gets no service, and a test that skips for want of one proves nothing. Such a database starts empty, so if the test needs its tables, the command must run a script that migrates it first."
+
+const reproducingCheckGuidance = [
+  "Give in `check` the command that runs only that test with the runner its package's test script uses, naming the test's file and filtering on its exact title, with a `name` of letters, digits, `.`, `_`, `:` and `-` that no check of the repository has, unless it is exactly that check. Kitman runs it before the fix, where it must fail, and on every head after, where it must pass.",
+  servicesGuidance
+].join('\n\n')
 
 const reproducePrompt = (task: string) =>
   [
@@ -85,6 +90,7 @@ const renameReproducingPrompt = (reason: string, check: typeof SuggestedCheck.Ty
   [
     renamePrompt(reason, [check]),
     "A command you give must still run only the test reproducing the bug, naming the test's file and filtering on its exact title.",
+    "If its test skipped for want of a service, such as a Postgres, give the same command with `partOf`, the name of the repository's check that gets that service.",
     'If the command is right and only the checkout lacks the program it runs, such as packages that are not installed, give no command: Kitman then asks a person to set the checkout up.'
   ].join('\n\n')
 

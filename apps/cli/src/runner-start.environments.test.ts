@@ -16,14 +16,16 @@ import type { KvmAccess } from '@kitman/agent-runtime/kvm-host'
 import { makeFakeHerdrCore } from '@kitman/agent-runtime/herdr-core-connection.test-support'
 import { verificationExecutor } from '@kitman/agent-runtime/verification-executor'
 import { type ReportedEnvironmentEnd, type RunnerProblemReport, type WorkUnit } from '@kitman/core'
+import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { type RunnerRpcClient } from '@kitman/live/rpc/runner-client'
 import * as DateTime from 'effect/DateTime'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
+import * as FileSystem from 'effect/FileSystem'
 import * as Schema from 'effect/Schema'
 import * as TestClock from 'effect/testing/TestClock'
-import { type OpenRunnerRpc, RunnerHostPressureReader, RunnerKvmDevice } from './commands'
+import { type OpenRunnerRpc, RunnerDiskSpaceMeter, RunnerHostPressureReader, RunnerKvmDevice } from './commands'
 import { NetworkHostsChanged, RunnerRpcError } from '@kitman/live/rpc/runner'
 import { RunnerEgressProblem } from './runner-egress'
 import { OpenRunnerEngine } from './runner-engine'
@@ -31,6 +33,7 @@ import { CliError } from './errors'
 import { ServiceManager } from './init'
 import {
   apiUrl,
+  defaultSettings,
   fakeKitman,
   idleRunnerRpc,
   storeRunnerCredential,
@@ -40,7 +43,8 @@ import {
   verification,
   fakeRunnerRpc,
   heartbeatProblems,
-  idleHost
+  idleHost,
+  personalRunner
 } from './runner-start.test-support'
 import { cliTest, fakeServiceManager, makeDir, writeText } from './test-support'
 
@@ -332,6 +336,179 @@ describe('a Runner with too little memory for the first check in line', () => {
         ])
         expect(limits.at(-1)).toBeUndefined()
         expect(over).toEqual([])
+      })
+    )
+  )
+})
+
+describe('a Runner whose disk Environments fill', () => {
+  const gib = 1024 ** 3
+
+  const onDisk = (
+    kitman: ReturnType<typeof fakeKitman>,
+    disk: { availableGib: number },
+    open: (typeof OpenRunnerRpc)['Service'],
+    engine: EngineValue
+  ) =>
+    start(kitman.fetch, open).pipe(
+      onCore(makeFakeHerdrCore()),
+      Effect.provideService(RunnerHostPressureReader, idleHost),
+      Effect.provideService(OpenRunnerEngine, () => Effect.succeed(engine)),
+      Effect.provideService(RunnerEgressProblem, () => Effect.undefined),
+      Effect.provideService(EnvironmentImageRelease, environmentImage),
+      Effect.provideService(RunnerKvmDevice, Effect.succeed({ open: Effect.succeed<KvmAccess>({ kind: 'open' }) })),
+      Effect.provideService(
+        RunnerDiskSpaceMeter,
+        // Only the Engine's own directory is on this disk.
+        Effect.succeed(paths =>
+          Effect.sync(() =>
+            paths.some(path => path.endsWith('/engines/runner-1'))
+              ? [{ paths, size: 100 * gib, available: disk.availableGib * gib }]
+              : []
+          )
+        )
+      )
+    )
+
+  const lastBeat = (kitman: ReturnType<typeof fakeKitman>) =>
+    kitman.calls.findLast(({ route }) => route === 'POST /v1/runners/runner-1/heartbeat')?.body
+
+  const pass = (seconds: number) =>
+    Effect.gen(function* () {
+      for (let passed = 0; passed < seconds; passed += 1) {
+        yield* settle
+        yield* TestClock.adjust('1 second')
+      }
+    })
+
+  it.effect('claims nothing for an Environment and reports disk_nearly_full until room returns', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const snapshots = `${home}/.kitman/runner/data/engines/runner-1/snapshots/workspace-1`
+        yield* makeDir(`${snapshots}/repo-1/snapshot-1`, { recursive: true })
+        yield* writeText(`${snapshots}/repo-1/snapshot-1/about.json`, '{}')
+        yield* fs.utimes(`${snapshots}/repo-1/snapshot-1`, 0, 0)
+        yield* TestClock.setTime(60 * 60 * 1000)
+
+        const kitman = fakeKitman(withSettings(() => ({ checkSandbox: 'vm' })))
+        yield* storeRunnerCredential
+        const rpc = yield* fakeRunnerRpc(undefined)
+        const here = yield* engineRunningHere()
+        const disk = { availableGib: 12 }
+        const claims: { readonly checks: boolean }[] = []
+
+        const open: (typeof OpenRunnerRpc)['Service'] = () =>
+          Effect.map(rpc.open(), client => ({
+            ...client,
+            claim: ({ withoutChecks }) =>
+              Effect.as(
+                Effect.sync(() => void claims.push({ checks: withoutChecks !== true })),
+                {}
+              )
+          }))
+
+        const runner = yield* Effect.forkChild(onDisk(kitman, disk, open, here.engine))
+
+        /** What its last heartbeat reported of the disk, and whether it claimed checks in the last minute. */
+        const later = Effect.gen(function* () {
+          yield* pass(60)
+          claims.length = 0
+          yield* pass(60)
+
+          return {
+            problems: (heartbeatProblems(kitman.calls).at(-1) ?? []).filter(
+              Schema.is(Schema.Struct({ code: Schema.Literal('disk_nearly_full'), message: Schema.String }))
+            ),
+            claims: claims.length,
+            claimsChecks: claims.some(({ checks }) => checks)
+          }
+        })
+
+        yield* pass(60)
+        // Not even before its first look at the disk.
+        expect(claims.filter(({ checks }) => checks)).toEqual([])
+
+        const full = yield* later
+        const deleted = !(yield* fs.exists(`${snapshots}/repo-1/snapshot-1`))
+        disk.availableGib = 60
+        const roomy = yield* later
+        disk.availableGib = 12
+        const fullAgain = yield* later
+        yield* Fiber.interrupt(runner)
+
+        expect(deleted).toBe(true)
+        expect(full.problems).toEqual([
+          expect.objectContaining({ message: expect.stringContaining('It deleted 1 snapshot.') })
+        ])
+        expect(full.claims).toBeGreaterThan(0)
+        expect(full.claimsChecks).toBe(false)
+        expect(roomy).toMatchObject({ problems: [], claimsChecks: true })
+        expect(fullAgain).toMatchObject({
+          problems: [expect.objectContaining({ message: expect.stringContaining('12.0 GiB free of 100.0 GiB') })],
+          claimsChecks: false
+        })
+      })
+    )
+  )
+
+  it.effect('reports its budget, and another in the heartbeat after environmentDiskGib is set', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        let settings: Partial<typeof defaultSettings> = {}
+        const kitman = fakeKitman((route, nth) => withSettings(() => settings)(route, nth))
+        yield* storeRunnerCredential
+        const rpc = yield* fakeRunnerRpc(undefined)
+        const here = yield* engineRunningHere()
+        const runner = yield* Effect.forkChild(onDisk(kitman, { availableGib: 60 }, rpc.open, here.engine))
+
+        /** The heartbeat after `count` more. */
+        const beatAfter = (count: number) =>
+          Effect.gen(function* () {
+            const seen = heartbeatProblems(kitman.calls).length
+
+            while (heartbeatProblems(kitman.calls).length < seen + count) yield* pass(1)
+            yield* settle
+
+            return lastBeat(kitman)
+          })
+
+        yield* beatAfter(3)
+        expect(lastBeat(kitman)).toMatchObject({ appliedSettings: { environmentDiskGib: 33.33 } })
+
+        settings = { environmentDiskGib: 50 }
+        // The first hears of it, and the next applies it.
+        expect(yield* beatAfter(2)).toMatchObject({ appliedSettings: { environmentDiskGib: 50 } })
+
+        settings = { environmentDiskGib: 4000 }
+        expect(yield* beatAfter(2)).toMatchObject({ appliedSettings: { environmentDiskGib: 100 } })
+        yield* Fiber.interrupt(runner)
+      })
+    )
+  )
+
+  it.effect('reports no budget to a control plane from before the setting, which would refuse it', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const { environmentDiskGib: _, ...before } = defaultSettings
+
+        const kitman = fakeKitman(route =>
+          route === 'POST /v1/runners/runner-1/heartbeat'
+            ? Response.json({ ...personalRunner, settings: before })
+            : undefined
+        )
+
+        yield* storeRunnerCredential
+        const rpc = yield* fakeRunnerRpc(undefined)
+        const here = yield* engineRunningHere()
+        const runner = yield* Effect.forkChild(onDisk(kitman, { availableGib: 60 }, rpc.open, here.engine))
+        yield* pass(60)
+        yield* Fiber.interrupt(runner)
+
+        expect(heartbeatProblems(kitman.calls).length).toBeGreaterThan(2)
+        expect(kitman.calls.map(({ body }) => encodeUnknownJsonStringSync(body ?? {})).join('')).not.toContain(
+          'environmentDiskGib'
+        )
       })
     )
   )

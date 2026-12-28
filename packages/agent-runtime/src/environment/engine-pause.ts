@@ -1,6 +1,7 @@
 import * as Effect from 'effect/Effect'
 import * as Latch from 'effect/Latch'
-import type { EngineError, EngineValue, Environment } from './engine'
+import * as Semaphore from 'effect/Semaphore'
+import type { EngineError, EngineValue, Environment, EnvironmentWork } from './engine'
 
 /** Whether an Environment has a VM, or is about to: one paused between two Steps runs too. */
 export const environmentRuns = ({ state }: Environment) => state !== 'stopped'
@@ -16,17 +17,20 @@ export type WhileNoneRuns<A> =
  */
 export const pausableEngine = (engine: EngineValue) => {
   const open = Latch.makeUnsafe(true)
-  let launching = 0
+  const pausing = Semaphore.makeUnsafe(1)
+  /** What each Environment that is being made, started or resumed is for, where the call says it. */
+  const launching = new Set<{ readonly work: EnvironmentWork | undefined }>()
   let pausedWhenListed = false
 
-  const launch = <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, E> =>
+  const launch = <A, E>(effect: Effect.Effect<A, E>, work?: EnvironmentWork): Effect.Effect<A, E> =>
     Effect.suspend(() => {
-      if (!Latch.isOpen(open)) return Effect.andThen(Latch.await(open), launch(effect))
-      launching += 1
+      if (!Latch.isOpen(open)) return Effect.andThen(Latch.await(open), launch(effect, work))
+      const launched = { work }
+      launching.add(launched)
 
       return Effect.ensuring(
         effect,
-        Effect.sync(() => (launching -= 1))
+        Effect.sync(() => launching.delete(launched))
       )
     })
 
@@ -36,17 +40,19 @@ export const pausableEngine = (engine: EngineValue) => {
       Latch.close(open),
       () => work,
       () => Latch.open(open)
-    )
+    ).pipe(pausing.withPermits(1))
 
   return {
     engine: {
       ...engine,
-      create: spec => launch(engine.create(spec)),
-      restore: (file, spec) => launch(engine.restore(file, spec)),
+      create: spec => launch(engine.create(spec), spec.work),
+      restore: (file, spec) => launch(engine.restore(file, spec), spec.work),
       start: environment => launch(engine.start(environment)),
       resume: environment => launch(engine.resume(environment))
     } satisfies EngineValue,
     whilePaused,
+    /** What each Environment that is on its way is for: the Engine may not list it yet. */
+    launching: (): readonly (EnvironmentWork | undefined)[] => [...launching].map(({ work }) => work),
     /**
      * Does `work` if no Environment runs, nor starts, now. `vmsRun` says whether VMs run without asking the Engine, for
      * one that does not list its Environments: this fails when some do, or when one was paused, which has no VM.
@@ -58,7 +64,7 @@ export const pausableEngine = (engine: EngineValue) => {
       whilePaused(
         Effect.gen(function* () {
           // The list may be from before one that is being launched now.
-          const launches = launching > 0
+          const launches = launching.size > 0
 
           const found = yield* engine.list({}).pipe(
             Effect.map(environments => {
@@ -73,7 +79,7 @@ export const pausableEngine = (engine: EngineValue) => {
 
                 if (unknown) return yield* error
 
-                return { running: [], launches: launching > 0 }
+                return { running: [], launches: launching.size > 0 }
               })
             )
           )

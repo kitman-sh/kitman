@@ -34,7 +34,7 @@ import {
   RunnerUpdate as RunnerUpdateSchema,
   RunnerSettingsUpdate as RunnerSettingsUpdateSchema,
   defaultRunnerSettings,
-  runnerBeforePreviousHarnesses,
+  runnerBeforeSetting,
   runnerBeforeRoom,
   runnerBeforeVm,
   runnerSettingChanges,
@@ -529,7 +529,7 @@ export interface RunnerServiceValue {
   /**
    * `protocolOutdated` keeps `update_required` open: the Runner heartbeats on a protocol Kitman refuses new work.
    * `beforeVm`: the Runner cannot read `vm`, so its answer leaves it out; `beforeRoom`: nor `memoryGib` and `cpuCores`;
-   * `beforePreviousHarnesses`: nor `previousHarnesses`.
+   * `beforePreviousHarnesses`: nor `previousHarnesses`; `beforeEnvironmentDisk`: nor `environmentDiskGib`.
    */
   readonly heartbeat: (
     actor: ActorContext,
@@ -540,6 +540,7 @@ export interface RunnerServiceValue {
       readonly beforeVm?: boolean
       readonly beforeRoom?: boolean
       readonly beforePreviousHarnesses?: boolean
+      readonly beforeEnvironmentDisk?: boolean
     }
   ) => Effect.Effect<Runner, Error>
   readonly updateCapabilities: (
@@ -4712,8 +4713,13 @@ export const RunnerServiceLive = Layer.effect(
                 yield* teamGrantIdsForRunner(updated.id, updated.workspaceId)
               )
 
+              const withDisk =
+                options?.beforeEnvironmentDisk === true ? runnerBeforeSetting(current, 'environmentDiskGib') : current
+
               const withHarnesses =
-                options?.beforePreviousHarnesses === true ? runnerBeforePreviousHarnesses(current) : current
+                options?.beforePreviousHarnesses === true
+                  ? runnerBeforeSetting(withDisk, 'previousHarnesses')
+                  : withDisk
 
               const withRoom = options?.beforeRoom === true ? runnerBeforeRoom(withHarnesses) : withHarnesses
               const view = options?.beforeVm === true ? runnerBeforeVm(withRoom) : withRoom

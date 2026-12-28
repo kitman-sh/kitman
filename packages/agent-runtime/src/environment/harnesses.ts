@@ -11,7 +11,12 @@ import { runCommand } from '../command'
 import { compiled } from '../srt-sandbox'
 import { compareVersions } from '../tag-versions'
 import { Engine, type EnvironmentMount, type EnvironmentPath } from './engine'
-import { type HarnessRelease, HarnessReleases, type HarnessVersion } from './harness-releases'
+import {
+  type HarnessRelease,
+  HarnessReleases,
+  type HarnessReleasesValue,
+  type HarnessVersion
+} from './harness-releases'
 import { downloadPinnedArchive } from './pinned-archive'
 
 /** What a Step waits as while its Harness cannot be fetched. */
@@ -97,6 +102,114 @@ const versionEntry = (harness: PinnedHarnessId, { version, archives }: HarnessVe
   return archive === undefined ? undefined : `${harness}/${version}-${shortHash(archive.sha256)}`
 }
 
+const settingsEntry = (harness: PinnedHarnessId, content: string) =>
+  `${harness}-settings/${shortHash(digestSha256(content, 'hex'))}`
+
+const pinnedEntriesOf = (releases: HarnessReleasesValue) =>
+  PinnedHarnessIds.flatMap(harness => {
+    const { current, previous } = releases[harness]
+
+    return [versionEntry(harness, current), versionEntry(harness, previous)].filter(entry => entry !== undefined)
+  })
+
+const settingsEntriesOf = (releases: HarnessReleasesValue) =>
+  PinnedHarnessIds.flatMap(harness => {
+    const { updatesOff } = releases[harness]
+
+    return 'env' in updatesOff ? [] : [settingsEntry(harness, updatesOff.content)]
+  })
+
+const namesIn = (directory: string) =>
+  Effect.gen(function* () {
+    return yield* (yield* FileSystem.FileSystem).readDirectory(directory)
+  }).pipe(Effect.catchReason('PlatformError', 'NotFound', () => Effect.succeed<string[]>([])))
+
+/** An entry of a Runner's Harnesses that nothing uses, and when it was last used. */
+export type UnusedHarness = { readonly entry: string; readonly usedAt: number }
+
+/**
+ * What of the Harnesses in `root` nothing uses: neither a `kitman` that pins `releases`, whose program is `own` or
+ * else the newest, nor an Environment with one of `mounted`. A Harness with no pinned version here keeps its others, for
+ * while its maker is down.
+ */
+export const unusedHarnesses = (options: {
+  readonly root: string
+  readonly releases: HarnessReleasesValue
+  readonly mounted: ReadonlySet<string>
+  readonly own?: string
+}) =>
+  Effect.gen(function* () {
+    const { root, releases, mounted } = options
+    const fs = yield* FileSystem.FileSystem
+    const now = yield* Clock.currentTimeMillis
+
+    /** Undefined for one another process of this Runner removed. */
+    const usedAt = (entry: string) =>
+      fs.stat(`${root}/${entry}`).pipe(
+        Effect.map(({ mtime }) => Option.match(mtime, { onNone: () => now, onSome: at => at.getTime() })),
+        Effect.catchReason('PlatformError', 'NotFound', () => Effect.undefined)
+      )
+
+    const entriesIn = (group: string) =>
+      Effect.map(namesIn(`${root}/${group}`), names => names.map(name => `${group}/${name}`))
+
+    const programs = yield* entriesIn('kitman')
+    const programsUsedAt = yield* Effect.forEach(programs, usedAt)
+    const newest = programs[programsUsedAt.indexOf(Math.max(...programsUsedAt.map(at => at ?? 0)))]
+
+    const used = new Set([
+      ...pinnedEntriesOf(releases),
+      ...settingsEntriesOf(releases),
+      ...[options.own ?? newest].filter(entry => entry !== undefined)
+    ])
+
+    const allSets = yield* entriesIn(sets)
+    const isWholeInUse = (set: string) => setEntries(set.slice(sets.length + 1)).every(entry => used.has(entry))
+    const inUse = new Set([...used, ...allSets.filter(isWholeInUse)])
+
+    const candidates = [...programs, ...allSets]
+
+    for (const harness of PinnedHarnessIds) {
+      const versions = yield* entriesIn(harness)
+
+      if (versions.some(entry => used.has(entry))) candidates.push(...versions)
+      candidates.push(...(yield* entriesIn(`${harness}-settings`)))
+    }
+
+    candidates.push(...(yield* namesIn(root)).filter(name => name.startsWith(stagingPrefix)))
+    const unused: UnusedHarness[] = []
+
+    for (const entry of candidates) {
+      if (inUse.has(entry) || mounted.has(`${root}/${entry}`)) continue
+      const at = yield* usedAt(entry)
+
+      if (at !== undefined && now - at > idleAfterMillis) unused.push({ entry, usedAt: at })
+    }
+
+    return unused
+  })
+
+/**
+ * Removes `entry` of the Harnesses in `root` if it is still idle, and says whether it did. It is moved away first, so
+ * one half deleted never passes for whole.
+ */
+export const removeIdleHarness = (root: string, entry: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const { mtime } = yield* fs.stat(`${root}/${entry}`)
+    const now = yield* Clock.currentTimeMillis
+
+    if (!Option.exists(mtime, at => now - at.getTime() > idleAfterMillis)) return false
+    const removed = yield* fs.makeTempDirectoryScoped({ directory: root, prefix: stagingPrefix })
+    yield* fs.rename(`${root}/${entry}`, `${removed}/removed`)
+
+    return true
+  }).pipe(
+    Effect.scoped,
+    // Another process of this Runner may have been first.
+    Effect.catchReason('PlatformError', 'NotFound', () => Effect.succeed(false))
+  )
+
 const entryVersion = (name: string) => name.slice(0, name.lastIndexOf('-'))
 
 /**
@@ -121,20 +234,7 @@ export const makeHarnesses = (options: {
     const root = yield* fs.realPath(options.directory)
     const absolute = (entry: string) => `${root}/${entry}`
 
-    const pinnedEntries = PinnedHarnessIds.flatMap(harness => {
-      const { current, previous } = releases[harness]
-
-      return [versionEntry(harness, current), versionEntry(harness, previous)].filter(entry => entry !== undefined)
-    })
-
-    const settingsEntry = (harness: PinnedHarnessId, content: string) =>
-      `${harness}-settings/${shortHash(digestSha256(content, 'hex'))}`
-
-    const settingsEntries = PinnedHarnessIds.flatMap(harness => {
-      const { updatesOff } = releases[harness]
-
-      return 'env' in updatesOff ? [] : [settingsEntry(harness, updatesOff.content)]
-    })
+    const pinnedEntries = pinnedEntriesOf(releases)
 
     /** Marks `entry` as in use now; false when it is not there. */
     const touched = (entry: string) =>
@@ -145,58 +245,15 @@ export const makeHarnesses = (options: {
         return true
       }).pipe(Effect.catchReason('PlatformError', 'NotFound', () => Effect.succeed(false)))
 
-    const namesIn = (group: string) =>
-      fs
-        .readDirectory(absolute(group))
-        .pipe(Effect.catchReason('PlatformError', 'NotFound', () => Effect.succeed<string[]>([])))
-
-    /** Removes `entry` if it is idle. It is moved away first, so one half deleted never passes for whole. */
-    const removeIdle = (entry: string) =>
-      Effect.gen(function* () {
-        const { mtime } = yield* fs.stat(absolute(entry))
-        const now = yield* Clock.currentTimeMillis
-
-        if (!Option.exists(mtime, at => now - at.getTime() > idleAfterMillis)) return
-        const removed = yield* fs.makeTempDirectoryScoped({ directory: root, prefix: stagingPrefix })
-        yield* fs.rename(absolute(entry), `${removed}/removed`)
-      }).pipe(
-        Effect.scoped,
-        // Another process of this Runner may have been first.
-        Effect.catchReason('PlatformError', 'NotFound', () => Effect.void)
-      )
-
-    /**
-     * Removes what nothing uses: neither this `kitman`, whose program is `own`, nor an Environment. A Harness with no
-     * pinned version here keeps its others, for while its maker is down.
-     */
+    /** Removes what nothing uses: neither this `kitman`, whose program is `own`, nor an Environment. */
     const removeUnused = (own: string) =>
       Effect.gen(function* () {
         const mounted = new Set(
           (yield* engine.list({})).flatMap(({ mounts = [] }) => mounts.map(({ source }) => source))
         )
 
-        const used = new Set([...pinnedEntries, ...settingsEntries, own])
-
-        const removeFrom = (group: string, names: readonly string[], inUse: (name: string) => boolean) =>
-          Effect.forEach(
-            names.filter(name => !inUse(name) && !mounted.has(absolute(`${group}/${name}`))),
-            name => removeIdle(`${group}/${name}`),
-            { discard: true }
-          )
-
-        for (const harness of PinnedHarnessIds) {
-          const names = yield* namesIn(harness)
-          const isPinned = (name: string) => used.has(`${harness}/${name}`)
-
-          if (names.some(isPinned)) yield* removeFrom(harness, names, isPinned)
-        }
-
-        for (const group of ['kitman', ...PinnedHarnessIds.map(harness => `${harness}-settings`)])
-          yield* removeFrom(group, yield* namesIn(group), name => used.has(`${group}/${name}`))
-
-        yield* removeFrom(sets, yield* namesIn(sets), name => setEntries(name).every(entry => used.has(entry)))
-
-        for (const name of yield* fs.readDirectory(root)) if (name.startsWith(stagingPrefix)) yield* removeIdle(name)
+        for (const { entry } of yield* unusedHarnesses({ root, releases, mounted, own }))
+          yield* removeIdleHarness(root, entry)
       }).pipe(
         Effect.catch(error => Effect.logWarning('harness_versions_not_removed', { reason: error.message })),
         cleaning.withPermits(1)
@@ -281,7 +338,7 @@ export const makeHarnesses = (options: {
       Effect.gen(function* () {
         const { current, previous }: HarnessRelease = releases[harness]
 
-        const older = (yield* namesIn(harness))
+        const older = (yield* namesIn(absolute(harness)))
           .map(name => ({ entry: `${harness}/${name}`, version: entryVersion(name) }))
           .filter(
             ({ entry, version }) =>

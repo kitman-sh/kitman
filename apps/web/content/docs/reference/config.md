@@ -67,6 +67,8 @@ export default defineRepository({
 })
 ```
 
+The test an agent writes to reproduce a bug gets one too, when it names the check it is part of, such as `test`. It gets none of that check's Secrets. The database starts empty, so a script that runs one test has to migrate it first.
+
 ## A host on your private network
 
 Kitman's virtual machines refuse every private address. List the one they need:

@@ -138,7 +138,14 @@ export const ApprovedCheck = Schema.Struct({
   command: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000)),
   workingDirectory: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))),
   /** An agent suggested it, to run besides or in place of the repository's checks; only a Run sets it. */
-  suggested: Schema.optionalKey(Schema.Boolean)
+  suggested: Schema.optionalKey(Schema.Boolean),
+  /** The approved check an agent's check runs a part of: it gets that check's services, never its Secrets. */
+  partOf: Schema.optionalKey(
+    CheckName.annotate({
+      description:
+        "The name of the repository's check this one runs a part of, such as one of its tests. It gets the services that check gets, such as a Postgres, and none of its Secrets."
+    })
+  )
 })
 
 /** The Repository Command a Deploy runs with the tag and previous tag as its arguments. */
