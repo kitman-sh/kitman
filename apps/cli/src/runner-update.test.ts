@@ -349,7 +349,7 @@ describe('the Runner updater', () => {
         yield* updater.update('v1.3.0', { now: true })
 
         release = runnerRelease(apiUrl, 'v1.3.0')
-        yield* TestClock.adjust('2 minutes')
+        yield* TestClock.adjust('5 seconds')
 
         for (let tries = 0; updating.pollUnsafe() === undefined && tries < 250; tries += 1) yield* settle
 
@@ -437,7 +437,7 @@ describe('the Runner updater', () => {
         yield* updater.updateRequired.pipe(withFetch(machine.fetch))
 
         release = runnerRelease(apiUrl, 'v1.3.0')
-        yield* TestClock.adjust('2 minutes')
+        yield* TestClock.adjust('5 seconds')
 
         for (let tries = 0; updater.updateDrain() === undefined && tries < 250; tries += 1) yield* settle
 
@@ -1077,7 +1077,7 @@ describe('the Runner updater', () => {
   )
 
   it.effect.each(['v1.1.0', 'v1.2.0'])(
-    'keeps its kitman when the control plane serves %s by the time it downloads, as mid-deploy, and tries again after 2 minutes',
+    'keeps its kitman when the control plane serves %s by the time it downloads, as mid-deploy, and tries again after 5 seconds',
     served =>
       cliTest(home =>
         Effect.gen(function* () {
@@ -1102,7 +1102,7 @@ describe('the Runner updater', () => {
           expect(updating.pollUnsafe()).toBeUndefined()
 
           release = runnerRelease(apiUrl, 'v1.3.0')
-          yield* TestClock.adjust('2 minutes')
+          yield* TestClock.adjust('5 seconds')
 
           for (let tries = 0; updating.pollUnsafe() === undefined && tries < 250; tries += 1) yield* settle
 
