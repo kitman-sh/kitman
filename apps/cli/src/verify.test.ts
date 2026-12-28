@@ -4,6 +4,7 @@ import {
   verifyQueueTokenVariable,
   verifyQueueUrlVariable
 } from '@kitman/agent-runtime/local-verification-queue'
+import { runCommand } from '@kitman/agent-runtime/command'
 import { stepAttemptVariable } from '@kitman/agent-runtime/step-processes'
 import { computePermits } from '@kitman/agent-runtime/runner-replica'
 import { GitSourceLocation } from '@kitman-sh/sdk/build'
@@ -108,9 +109,12 @@ const field = container => (_, expression) => {
   if (label !== null) return container.labels[label[1]] ?? ''
   if (expression === '.ID') return container.id
   if (expression === '.Names') return container.name
+  if (expression === '.CreatedAt') return container.createdAt
   if (expression === '.Labels') return Object.entries(container.labels).map(label => label.join('=')).join(',')
   return unsupported('format')
 }
+
+const createdNow = () => new Date().toISOString().slice(0, 19).replace('T', ' ') + ' +0000 UTC'
 
 mkdirSync(containers, { recursive: true })
 
@@ -118,9 +122,10 @@ if (verb === 'run') {
   const [name] = valuesOf('--name')
   const id = crypto.randomUUID().replaceAll('-', '').slice(0, 12)
   const labels = Object.fromEntries(valuesOf('--label').map(label => [label.split('=')[0], label.split('=').slice(1).join('=')]))
-  writeFileSync(containers + '/' + name, JSON.stringify({ id, name, labels }))
+  writeFileSync(containers + '/' + name, JSON.stringify({ id, name, labels, createdAt: createdNow() }))
   console.log(id)
 } else if (verb === 'port') console.log('127.0.0.1:5432')
+else if (verb === 'context' && args[0] === 'inspect') console.log('unix:///var/run/docker.sock')
 else if (verb === 'ps') {
   const found = all().filter(container => valuesOf('--filter', '-f').every(matches(container)))
   const [format = '{{.ID}}'] = valuesOf('--format')
@@ -689,6 +694,17 @@ describe('the Postgres container of a kitman verify run', () => {
           const going = yield* heldRun('going')
           const killed = yield* heldRun('killed')
 
+          // As an earlier version's run, still going, labelled it.
+          yield* runCommand(`${bin}/docker`, [
+            'run',
+            '--name',
+            'earlier',
+            '--label',
+            'kitman.check-postgres=kitman-verify-run',
+            '--label',
+            'kitman.check-postgres-replica=earlier'
+          ])
+
           yield* killed.run.kill({ killSignal: 'SIGKILL' })
           yield* fs.remove(`${killed.repo}/hold`)
 
@@ -702,7 +718,7 @@ describe('the Postgres container of a kitman verify run', () => {
 
           expect(yield* exists(`${bin}/unsupported`)).toBe(false)
           expect(yield* going.run.isRunning).toBe(true)
-          expect(yield* containers).toEqual(going.started)
+          expect((yield* containers).toSorted()).toEqual([...going.started, 'earlier'].toSorted())
         })
       ),
     120_000

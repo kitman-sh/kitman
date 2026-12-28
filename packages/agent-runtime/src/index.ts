@@ -86,6 +86,8 @@ export * from './check-postgres'
 
 export * from './check-postgres-container'
 
+export * from './machine-processes'
+
 export * from './process-identity'
 
 export * from './herdr-capabilities'

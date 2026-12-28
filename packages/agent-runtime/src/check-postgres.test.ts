@@ -1,9 +1,11 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
+import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Predicate from 'effect/Predicate'
 import * as Scope from 'effect/Scope'
+import * as TestClock from 'effect/testing/TestClock'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import * as net from 'node:net'
 import {
@@ -17,6 +19,7 @@ import {
 } from './check-postgres'
 import { checkPostgresUrl, publishedPort } from './check-postgres-container'
 import { runCommand, runProcess } from './command'
+import { type MachineProcess, MachineProcesses } from './machine-processes'
 import { processIdentity } from './process-identity'
 import { unixSocketsAllowed } from './unix-sockets.test-support'
 
@@ -409,6 +412,115 @@ describe('the check Postgres containers left behind', () => {
         'unlabelled'
       ])
     }).pipe(Effect.provide(BunServices.layer))
+  )
+})
+
+describe('the check Postgres containers an earlier Kitman left without naming their process', () => {
+  const hour = 3_600_000
+
+  const now = Date.parse('2026-12-23T12:00:00Z')
+
+  const verifyRun = (ageMillis: number, command = 'kitman verify run --changed'): MachineProcess => ({
+    pid: 4_000_001,
+    ageMillis,
+    command
+  })
+
+  /** The ids the sweep removes from a docker with `containers`, on a machine that runs `processes`. */
+  const swept = (
+    containers: readonly { readonly id: string; readonly created: string; readonly process?: string }[],
+    processes: readonly MachineProcess[] | undefined,
+    dockerHost = 'unix:///var/run/docker.sock'
+  ) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(now)
+      const real = yield* ChildProcessSpawner.ChildProcessSpawner
+      const removed: string[] = []
+
+      const docker = (args: readonly string[]) => {
+        if (args[0] === 'rm') removed.push(...args.slice(1).filter(arg => !arg.startsWith('--')))
+
+        return args[0] === 'ps' && args.includes('label=kitman.check-postgres=kitman-verify-run')
+          ? containers.map(({ id, created, process = '' }) => `${id}\t${created}\t${process}\n`).join('')
+          : ''
+      }
+
+      const spawner = ChildProcessSpawner.make(command =>
+        real.spawn(
+          Predicate.isTagged(command, 'StandardCommand') && command.command === 'docker'
+            ? ChildProcess.make('printf', ['%s', docker(command.args.map(String))])
+            : command
+        )
+      )
+
+      yield* removeAbandonedCheckPostgres.pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.provideService(MachineProcesses, Effect.succeed(processes)),
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnv({ env: { DOCKER_HOST: dockerHost } })
+        )
+      )
+
+      return removed
+    }).pipe(Effect.provide(BunServices.layer))
+
+  /** Created 40 hours before `now`. */
+  const left = { id: 'left', created: '2026-12-21 21:00:00 +0100 CET' }
+
+  it.effect('go when no process that could have started them runs', () =>
+    Effect.gen(function* () {
+      expect(yield* swept([left], [])).toEqual(['left'])
+      expect(yield* swept([left], [verifyRun(hour)])).toEqual(['left'])
+      expect(
+        yield* swept(
+          [left],
+          [
+            verifyRun(50 * hour, 'kitman mcp run'),
+            verifyRun(50 * hour, 'kitman verify wait vq-1'),
+            verifyRun(50 * hour, 'node /home/dev/kitman-runner/start.js')
+          ]
+        )
+      ).toEqual(['left'])
+    })
+  )
+
+  it.effect.each([
+    'kitman verify run',
+    'bun /work/apps/cli/src/index.ts verify --json run test',
+    '/usr/bin/kitman runner start --runner runner-1'
+  ])('stay while an older `%s` runs', command =>
+    Effect.gen(function* () {
+      const recent = { id: 'recent', created: '2026-12-23 12:00:00 +0100 CET' }
+
+      expect(yield* swept([left, recent], [verifyRun(2 * hour, command)])).toEqual(['left'])
+    })
+  )
+
+  it.effect('stay when their run seems to have started just after them, as a corrected clock shows it', () =>
+    Effect.gen(function* () {
+      expect(yield* swept([left], [verifyRun(40 * hour - 60_000)])).toEqual([])
+    })
+  )
+
+  it.effect('go though this very process is older, since it names itself on what it starts', () =>
+    Effect.gen(function* () {
+      expect(yield* swept([left], [{ ...verifyRun(50 * hour), pid: process.pid }])).toEqual(['left'])
+    })
+  )
+
+  it.effect('stay when their run could be out of sight, or their age cannot be read', () =>
+    Effect.gen(function* () {
+      expect(yield* swept([left], undefined)).toEqual([])
+      expect(yield* swept([left], [], 'ssh://build-box')).toEqual([])
+      expect(yield* swept([{ id: 'undated', created: 'yesterday' }], [])).toEqual([])
+    })
+  )
+
+  it.effect('are told from those that name their process', () =>
+    Effect.gen(function* () {
+      expect(yield* swept([{ ...left, process: 'elsewhere/1/1' }], [])).toEqual([])
+    })
   )
 })
 

@@ -1,5 +1,5 @@
 import { changedFilesWithGit, selectChangedChecks } from '@kitman/agent-runtime/changed-checks'
-import { dockerCheckPostgres } from '@kitman/agent-runtime/check-postgres'
+import { dockerCheckPostgres, verifyRunOwner } from '@kitman/agent-runtime/check-postgres'
 import type { RunnerStatePaths } from '@kitman/agent-runtime/herdr-executor'
 import {
   defaultVerifyWaitTimeoutMs,
@@ -484,7 +484,7 @@ export const verifyRunCommand = <
       network: resolved.network,
       secrets,
       repositoryHost: remoteHost(origin),
-      postgres: dockerCheckPostgres('kitman-verify-run', SecureRandom.uuidV4Unsafe()),
+      postgres: dockerCheckPostgres(verifyRunOwner, SecureRandom.uuidV4Unsafe()),
       ...(verificationSandbox === undefined ? undefined : { sandbox: verificationSandbox }),
       ...(given.json
         ? undefined
