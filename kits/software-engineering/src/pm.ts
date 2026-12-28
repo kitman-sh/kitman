@@ -128,7 +128,7 @@ const planFailures: ReadonlyMap<string, KnownPlanFailure> = new Map<string, Know
       repeated: {
         recommendation: planItYourself,
         reason:
-          'Another Plan Run went on from the last revised plan and settled no more of the concerns, so a new one would likely end the same.'
+          'Plan review did not converge again, and no plan the PM could read left fewer concerns open, so a new Plan Run would likely end the same.'
       }
     }
   ],
@@ -368,6 +368,9 @@ export default defineLoop({
       /** How many times this PM Run planned each Mission, which names the Steps of the next. */
       const plans = new Map<string, number>()
 
+      /** The Plan Runs an earlier PM started; what its lead decided about them this PM Run cannot tell. */
+      const inherited = new Set<string>()
+
       const asked = new Map<string, Replan>()
 
       const progress = new Map<string, ReturnType<typeof planProgress>>()
@@ -421,7 +424,9 @@ export default defineLoop({
 
           const gained = retryable === undefined || (yield* gainedBy(missionId, attempt, retryable))
 
-          if (retryable !== undefined && gained) {
+          const mayBeDecided = runId !== undefined && inherited.has(runId)
+
+          if (retryable !== undefined && gained && !mayBeDecided) {
             const standing = yield* standingOf(`plan_standing:${attempt}`, {
               runId: retryable.runId,
               failedAt: at,
@@ -437,10 +442,15 @@ export default defineLoop({
           }
 
           const advice = gained ? failed.advice : retryable.repeated
+          const noCloser = gained ? '' : ', and nothing shows it came closer than the Plan before it that failed so'
+
+          const earlier = mayBeDecided
+            ? ' An earlier PM started that Plan Run, so you may have decided this before.'
+            : ''
 
           const opened = yield* pmAsk(`plan_again:${attempt}`, {
             kind: 'mission_scope',
-            prompt: `Planning Mission ${missionId} failed${gained ? '' : ' again'}: ${failure}${gained ? '' : ', and it came no closer than the Plan before it that failed so'}. It stays planned. Plan it again, or will you plan it?`,
+            prompt: `Planning Mission ${missionId} failed${gained ? '' : ' again'}: ${failure}${noCloser}. It stays planned.${earlier} Plan it again, or will you plan it?`,
             options: [planAgain, planItYourself],
             recommendation: advice.recommendation,
             reason: advice.reason,
@@ -599,12 +609,15 @@ export default defineLoop({
               fromPlanRunId
             })
 
+          // A start replayed from the version before went on from no plan but the failed Run's own.
+          const goesOn = fromPlanRunId !== undefined && fromPlanRunId === replan?.failure.runId
+
           if (replan !== undefined)
             yield* journal(
               `planned_again:${name}`,
               'planned_again',
               { type: 'mission', id: accepted.missionId },
-              `Started Plan Run ${started.runId}${fromPlanRunId === undefined ? '' : `, which goes on from the plan of Run ${fromPlanRunId},`} after ${replan.failure.summary}`,
+              `Started Plan Run ${started.runId}${goesOn ? ', which goes on from its last revised plan,' : ''} after ${replan.failure.summary}`,
               at,
               replan.failure
             )
@@ -623,6 +636,7 @@ export default defineLoop({
         if (planRunId === undefined) return startPlan(accepted, `plan:${accepted.missionId}`)
 
         plans.set(accepted.missionId, 1)
+        inherited.add(planRunId)
 
         return follow(accepted, planRunId)
       }

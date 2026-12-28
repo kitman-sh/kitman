@@ -1645,8 +1645,12 @@ describe('pm planning an accepted Mission', () => {
     expect(planInputs(ran)).toHaveLength(2)
     expect(asks(ran)).toEqual([askedToPlanAgain('I will plan it')])
     expect(prompted(ran)).toEqual([
-      'Planning Mission m-1 failed again: its Plan Run plan-run-2 failed: its plan review did not converge, so the reviewer still held concerns about the last revised plan, and it came no closer than the Plan before it that failed so. It stays planned. Plan it again, or will you plan it?'
+      'Planning Mission m-1 failed again: its Plan Run plan-run-2 failed: its plan review did not converge, so the reviewer still held concerns about the last revised plan, and nothing shows it came closer than the Plan before it that failed so. It stays planned. Plan it again, or will you plan it?'
     ])
+
+    expect(ran.openedQuestions[0]?.request.pm?.reason).toBe(
+      'Plan review did not converge again, and no plan the PM could read left fewer concerns open, so a new Plan Run would likely end the same.'
+    )
 
     const shown = JSON.stringify([
       ran.openedQuestions.map(question => question.request),
@@ -1686,24 +1690,28 @@ describe('pm planning an accepted Mission', () => {
   })
 
   it('goes on from the revised plan a stopped Plan Run was itself going on from', async () => {
+    const question = 'plan_again:m-1:plan-run-1'
+
     const ran = await run({
       input: { visionId },
       attended: true,
       hostSteps: {
-        ...listed(plannedFromProposal({ planRunId: 'plan-run-1' })),
+        missions: { missions: [plannedFromProposal({ planRunId: 'plan-run-1' })], cursor: 0 },
         'plan_run:plan-run-1': {
           ...planResult('failed'),
           input: { mode: 'file', fromPlanRunId: 'plan-run-0' },
           failure: { code: 'RunnerStopped' }
         },
         ...withGate('plan-run-1'),
+        [`replan:test-question/${question}`]: read('m-1'),
         'proposal:m-1#2': revision,
-        ...endingAt(1)
-      }
+        ...endingAt(3)
+      },
+      answers: { [question]: 'Plan again' }
     })
 
-    expect(asks(ran)).toEqual([])
     expect(plannedFrom(ran)).toEqual(['plan-run-0'])
+    expect(plannedAgain(ran).map(({ reason }) => reason)).toEqual([expect.not.stringContaining('goes on from')])
   })
 
   it.each(['PlanInputRefused', 'InputInvalid'])(
@@ -1757,7 +1765,7 @@ describe('pm planning an accepted Mission', () => {
     expect(plannedAgain(ran)).toEqual([
       {
         ...about,
-        reason: `Started Plan Run plan-run-2, which goes on from the plan of Run plan-run-1, after ${stalled}`,
+        reason: `Started Plan Run plan-run-2, which goes on from its last revised plan, after ${stalled}`,
         failure: { runId: 'plan-run-1', summary: stalled }
       },
       {
@@ -2010,6 +2018,68 @@ describe('pm planning an accepted Mission', () => {
     expect(Exit.isSuccess(ran.result)).toBe(true)
     expect(starts(ran)).toEqual([])
     expect(asks(ran)).toEqual([askedToPlanAgain('Plan again')])
+  })
+
+  describe.each([
+    ['RunnerStopped', 'at start', []],
+    ['ReviewNotConverging', 'at start', []],
+    ['RunnerStopped', 'while it follows it', [planSettles('failed')]],
+    ['ReviewNotConverging', 'while it follows it', [planSettles('failed')]]
+  ])("an earlier PM's Plan Run that failed with %s %s", (code, _, settlements) => {
+    const failedPlan = { ...planResult('failed'), failure: { code } }
+    const question = 'plan_again:m-1:plan-run-1'
+
+    /** A PM turned on again, which cannot tell what the lead told the earlier one. */
+    const turnedOnAgain = (script: Partial<Parameters<typeof testLoop>[1]> = {}, endsAt = 3) =>
+      run({
+        input: { visionId },
+        attended: true,
+        recordedEvents: settlements,
+        ...script,
+        hostSteps: {
+          missions: { missions: [plannedFromProposal({ planRunId: 'plan-run-1' })], cursor: 0 },
+          'plan_run:plan-run-1': settlements.length === 0 ? failedPlan : planResult('running'),
+          ...Object.fromEntries(settlements.map(settled => [`plan_result:plan-run-1:${settled.sequence}`, failedPlan])),
+          ...withGate('plan-run-1', null),
+          'plan_unsettled:m-1:plan-run-1': unsettledWith(2),
+          ...endingAt(endsAt),
+          ...script.hostSteps
+        }
+      })
+
+    it.each([undefined, 'I will plan it'])(
+      'is asked about and not planned again when the lead answers %s',
+      async answer => {
+        const ran = await turnedOnAgain(answer === undefined ? {} : { answers: { [question]: answer } })
+
+        expect(Exit.isSuccess(ran.result)).toBe(true)
+        expect(starts(ran)).toEqual([])
+        expect(asks(ran)).toEqual([askedToPlanAgain('Plan again')])
+        expect(prompted(ran)).toEqual([expect.stringContaining('An earlier PM started that Plan Run')])
+      }
+    )
+
+    it('counts, so the Plan the lead then has it start is asked about when it fails so and comes no closer', async () => {
+      const ran = await turnedOnAgain(
+        {
+          answers: { [question]: 'Plan again' },
+          hostSteps: {
+            [`replan:test-question/${question}`]: read('m-1'),
+            'proposal:m-1#2': revision,
+            'plan:m-1#2': { runId: 'plan-run-2', status: 'running' },
+            ...withGate('plan-run-2', null),
+            'plan_unsettled:m-1:plan-run-2': unsettledWith(2)
+          },
+          childSettlements: { 'plan:m-1#2': { status: 'failed', failure: { summary: code, code } } }
+        },
+        settlements.length + 3
+      )
+
+      expect(starts(ran)).toHaveLength(1)
+      expect(ran.openedQuestions.map(({ step }) => step)).toEqual([question, 'plan_again:m-1:plan-run-2'])
+      expect(prompted(ran)[1]).toContain('failed again')
+      expect(prompted(ran)[1]).not.toContain('An earlier PM')
+    })
   })
 
   it.each(['running', 'completed'])(
