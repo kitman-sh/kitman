@@ -35,4 +35,31 @@ describe.skipIf(process.platform !== 'linux')('a command in an Environment', () 
       expect(yield* execute(readCommand(id, 0))).toContain('ran')
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
+
+  it.live('keeps the length of its output through a signal to its group while that is counted', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const bin = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-programs-' })
+      const signalled = `${bin}/signalled`
+
+      // Signals the group as a process the command left behind may, but always while the length is counted.
+      yield* fs.writeFileString(
+        `${bin}/wc`,
+        `#!/bin/sh\nmkdir "${signalled}" 2>/dev/null && kill -TERM 0\nexec /usr/bin/wc "$@"\n`
+      )
+      yield* fs.chmod(`${bin}/wc`, 0o755)
+
+      const id = SecureRandom.uuidV4Unsafe()
+      yield* Effect.addFinalizer(() => Effect.ignore(fs.remove(`/var/tmp/kitman-${id}`, { recursive: true })))
+
+      const [, ...args] = startCommand(id, { command: ['sh', '-c', 'echo ran; exit 3'] }).command
+      yield* runCommand('sh', args, { env: { PATH: `${bin}:/usr/bin:/bin` } })
+
+      const exit = yield* fs
+        .readFileString(`/var/tmp/kitman-${id}/exit`)
+        .pipe(Effect.retry({ schedule: Schedule.spaced('20 millis'), times: 250 }))
+
+      expect(exit.trim()).toBe('3 4')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
 })
