@@ -1033,6 +1033,8 @@ export interface RouteModelChoicesInput {
   readonly domainContext?: InferWorkDomainInput | undefined
   /** Auto routing ranks only Harnesses that meet them; pinned and overridden choices are the caller's to check. */
   readonly needs?: StepNeeds | undefined
+  /** Prefer low effort and fast-tier models for mechanical steps (e.g. releaser, runnerStopped, deliverable). */
+  readonly mechanical?: boolean | undefined
 }
 
 export const LeftOutChoice = Schema.Struct({
@@ -1060,7 +1062,9 @@ export const routeModelChoices = (input: RouteModelChoicesInput): RouteModelChoi
   const posture = policy.posture ?? defaultWorkspaceModelRoutingPolicy.posture
   const crossVendorReview = policy.crossVendorReview ?? defaultWorkspaceModelRoutingPolicy.crossVendorReview
   const role = resolveRoutingRole(input.agentId, input.role ?? input.kitAgent?.role)
-  const effort = input.effort ?? input.kitAgent?.effort ?? defaultEffortByRole[role]
+
+  const effort =
+    input.effort ?? input.kitAgent?.effort ?? (input.mechanical === true ? 'low' : defaultEffortByRole[role])
 
   const resolvedDomain: InferredWorkDomain =
     input.domain !== undefined
@@ -1187,7 +1191,15 @@ export const routeModelChoices = (input: RouteModelChoicesInput): RouteModelChoi
       ? familyBehindOtherFlagships(ranked, input.avoidFamily)
       : (crossVendor ?? ranked)
 
-  const choices: AgentChoice[] = ordered.map(entry => ({
+  const tiered =
+    input.mechanical === true
+      ? ordered
+          .map((entry, index) => ({ entry, index }))
+          .toSorted((a, b) => ModelTiers.indexOf(b.entry.tier) - ModelTiers.indexOf(a.entry.tier) || a.index - b.index)
+          .map(item => item.entry)
+      : ordered
+
+  const choices: AgentChoice[] = tiered.map(entry => ({
     harness: entry.harness,
     model: entry.model,
     ...(effort !== undefined && entry.supportsEffort ? { effort } : undefined)

@@ -60,20 +60,27 @@ export const opened = step('opened', {
               ...(report === undefined ? undefined : { summary: report })
             }).pipe(Effect.as({ id: continues.changeRequestId, number: continues.number, url: continues.url }))
 
-      if (continues === undefined && writesBack)
-        yield* writeBack('write-back', { milestone: 'change_request_opened', changeRequestUrl: delivered.url })
+      const runWriteBack =
+        continues === undefined && writesBack
+          ? writeBack('write-back', { milestone: 'change_request_opened', changeRequestUrl: delivered.url })
+          : Effect.void
 
-      if (settled === undefined) return new Opened({ changeRequest: delivered })
+      const runApprove =
+        settled === undefined
+          ? Effect.undefined
+          : approveChangeRequest('approve', {
+              changeRequestId: delivered.id,
+              head: settled.head,
+              summary: settled.summary,
+              ...(settled.review === undefined ? undefined : { review: settled.review })
+            }).pipe(
+              Effect.catchTag('StepFailed', error => Effect.succeed({ approved: false as const, reason: error.reason }))
+            )
 
-      const approval = yield* approveChangeRequest('approve', {
-        changeRequestId: delivered.id,
-        head: settled.head,
-        summary: settled.summary,
-        ...(settled.review === undefined ? undefined : { review: settled.review })
-      }).pipe(
-        Effect.catchTag('StepFailed', error => Effect.succeed({ approved: false as const, reason: error.reason }))
-      )
+      const [, approval] = yield* Effect.all([runWriteBack, runApprove], { concurrency: 'unbounded' })
 
-      return new Opened({ changeRequest: delivered, approval })
+      return approval === undefined
+        ? new Opened({ changeRequest: delivered })
+        : new Opened({ changeRequest: delivered, approval })
     })
 })

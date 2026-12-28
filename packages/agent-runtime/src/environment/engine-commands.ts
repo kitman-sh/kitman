@@ -48,14 +48,14 @@ $session sh -c "$wrapper" kitman "$@" </dev/null >/dev/null 2>&1 &
 i=0
 until [ -e "$d/id" ]; do
   i=$((i + 1))
-  [ "$i" -le 100 ] || { echo 'the command did not start within 10 seconds' >&2; exit 1; }
-  sleep 0.1
+  [ "$i" -le 500 ] || { echo 'the command did not start within 10 seconds' >&2; exit 1; }
+  sleep 0.02
 done`
 
 const blockBytes = 64 * 1024
 
 /** One read is at most this many blocks: the Engine refuses an answer over 11 MiB, and holds its output twice. */
-const blocksPerRead = 16
+const blocksPerRead = 64
 
 /**
  * Prints whether the command of directory $1 has ended and how long its output is. A command that has not is looked for

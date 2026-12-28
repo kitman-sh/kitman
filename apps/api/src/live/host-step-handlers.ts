@@ -502,6 +502,8 @@ export const hostStepHandlersFor = ({
       Effect.flatMap(checked(NarrowTaskStep.request, request), narrow =>
         journal(options.clientId, lease, store => store.narrowTask(lease, narrow))
       ),
+    landingGrounds: (request, { lease, options }) =>
+      withHostEffects(options, lease, effects => effects.landingGrounds(lease, request)),
     stopIdleRun: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.stopIdleRun(lease, request)),
     proposeLesson: (request, { lease, step, options }) =>

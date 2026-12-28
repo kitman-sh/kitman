@@ -1429,10 +1429,8 @@ describe('build', () => {
 
         expect(run.verifyLaunches.map(launch => [launch.step, launch.extra])).toEqual([
           ['reproduced/verify', [regression]],
-          ['implemented/reproducing', [regression]],
           ['implemented/declared', undefined],
           ['rallied/reviewed/verify', [regression]],
-          ['rallied/fixed/reproducing', [regression]],
           ['rallied/reviewed#2/verify', [regression]]
         ])
         expect(run.visits[0]).toMatchObject({ name: 'reproduced', outcome: 'Reproduced' })
@@ -1649,7 +1647,6 @@ describe('build', () => {
         )
         expect(run.verifyLaunches.map(launch => [launch.step, launch.suggested, launch.extra])).toEqual([
           ['reproduced/verify', undefined, [regression]],
-          ['implemented/reproducing', undefined, [regression]],
           ['rallied/reviewed/verify', [{ ...suggested, name: 'unit-tests' }], [regression]]
         ])
       })
@@ -1684,7 +1681,6 @@ describe('build', () => {
         expect(run.verifyLaunches.map(launch => [launch.step, launch.extra])).toEqual([
           ['reproduced/verify', [narrower]],
           ['reproduced/verify-renamed', [regression]],
-          ['implemented/reproducing', [regression]],
           ['implemented/declared', undefined],
           ['rallied/reviewed/verify', [regression]]
         ])
@@ -1726,7 +1722,6 @@ describe('build', () => {
         expect(run.verifyLaunches.map(launch => [launch.step, launch.extra])).toEqual([
           ['reproduced/verify', [missing]],
           ['reproduced/verify-renamed', [regression]],
-          ['implemented/reproducing', [regression]],
           ['implemented/declared', undefined],
           ['rallied/reviewed/verify', [regression]]
         ])
@@ -1788,7 +1783,7 @@ describe('build', () => {
             'reproduced/reproduce': { check: bound, summary: 'Added a failing test' },
             'implemented/implement': implemented,
             'rallied/fixed/fix': { summary: 'Renamed the test to the criterion', claims: [], rebuttals: [] },
-            'rallied/fixed/relocate': { command: renamed.command, workingDirectory: '.' }
+            'rallied/reviewed#2/relocate': { command: renamed.command, workingDirectory: '.' }
           },
           verifications: {
             'reproduced/verify': verified('r0', [
@@ -1799,10 +1794,11 @@ describe('build', () => {
               check('test', 'passed'),
               { ...check(bound.name, 'passed'), ...bound }
             ]),
-            'rallied/fixed/reproducing': verified('r2', [
+            'rallied/reviewed#2/verify': verified('r2', [
+              check('test', 'passed'),
               { ...check(bound.name, 'passed'), ...bound, suggested: true, notStarted: true }
             ]),
-            'rallied/reviewed#2/verify': verified('r2', [
+            'rallied/reviewed#2/verify-rebound': verified('r2', [
               check('test', 'passed'),
               { ...check(bound.name, 'passed'), ...renamed }
             ])
@@ -1815,17 +1811,15 @@ describe('build', () => {
           }
         })
 
-        expect(run.agentLaunches.find(launch => launch.step === 'rallied/fixed/relocate')?.prompt).toContain(
-          `The reproducing check ${bound.name} (\`${bound.command}\`) ran no test on the workspace`
+        expect(run.agentLaunches.find(launch => launch.step === 'rallied/reviewed#2/relocate')?.prompt).toContain(
+          `The reproducing check ${bound.name} (\`${bound.command}\`) ran no test on the head tree tree-r2`
         )
         expect(run.verifyLaunches.map(launch => [launch.step, launch.checks, launch.extra])).toEqual([
           ['reproduced/verify', undefined, [bound]],
-          ['implemented/reproducing', [], [bound]],
           ['implemented/declared', [], undefined],
           ['rallied/reviewed/verify', undefined, [bound]],
-          ['rallied/fixed/reproducing', [], [bound]],
-          ['rallied/fixed/reproducing-rebound', [], [renamed]],
-          ['rallied/reviewed#2/verify', undefined, [renamed]]
+          ['rallied/reviewed#2/verify', undefined, [bound]],
+          ['rallied/reviewed#2/verify-rebound', [], [renamed]]
         ])
         expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [] })
       })
@@ -1842,15 +1836,15 @@ describe('build', () => {
             'reproduced/reproduce': { check: regression, summary: 'Added a failing test' },
             'implemented/implement': implemented,
             'rallied/fixed/fix': fixed(),
-            'rallied/fixed/relocate': { command: regression.command, workingDirectory: '.' }
+            'rallied/reviewed#2/relocate': { command: regression.command, workingDirectory: '.' }
           },
           verifications: {
             'reproduced/verify': verified('r0', [check('test', 'failed'), check('regression', 'failed')]),
             'rallied/reviewed/verify': verified('r1', [check('test', 'passed'), check('regression', 'passed')]),
-            'rallied/fixed/reproducing': verified('r2', [
+            'rallied/reviewed#2/verify': verified('r2', [
               { ...check('regression', 'passed'), ...regression, notStarted: true }
             ]),
-            'rallied/fixed/reproducing-rebound': verified('r2', [
+            'rallied/reviewed#2/verify-rebound': verified('r2', [
               { ...check('regression', 'passed'), ...regression, notStarted: true }
             ])
           },
@@ -1859,7 +1853,7 @@ describe('build', () => {
 
         expect(run.childLaunches.map(launch => launch.step)).not.toContain('rallied/reviewed#2/review')
         expect(Exit.isFailure(run.result) && Cause.squash(run.result.cause)).toMatchObject({
-          step: 'fixed',
+          step: 'reviewed',
           code: 'step_refused',
           reason: expect.stringContaining('the test moved or is gone')
         })
@@ -1908,7 +1902,6 @@ describe('build', () => {
         )
         expect(run.verifyLaunches.map(launch => [launch.step, launch.extra])).toEqual([
           ['reproduced/verify', [bound]],
-          ['implemented/reproducing', [bound]],
           ['implemented/declared', undefined],
           ['rallied/reviewed/verify', [bound]],
           ['rallied/fixed/reproducing', [renamed]],
@@ -1951,7 +1944,6 @@ describe('build', () => {
         )
         expect(run.verifyLaunches.map(launch => [launch.step, launch.revision, launch.checks, launch.extra])).toEqual([
           ['reproduced/verify', undefined, undefined, [bound]],
-          ['implemented/reproducing', undefined, [], [bound]],
           ['implemented/declared', undefined, [], undefined],
           ['rallied/reviewed/verify', undefined, undefined, [bound]],
           ['rallied/reviewed/verify-rebound', 'r1', [], [moved]]
@@ -2062,7 +2054,6 @@ describe('build', () => {
         )
         expect(run.verifyLaunches.map(launch => [launch.step, launch.extra])).toEqual([
           ['reproduced/verify', [regression]],
-          ['implemented/reproducing', [regression]],
           ['implemented/declared', undefined],
           ['rallied/reviewed/verify', [regression]]
         ])
@@ -2096,7 +2087,7 @@ describe('build', () => {
         )
         expect(run.verifyLaunches.slice(0, 2).map(launch => [launch.step, launch.extra])).toEqual([
           ['reproduced/verify', [root]],
-          ['implemented/reproducing', [root]]
+          ['implemented/declared', undefined]
         ])
       })
     ))
@@ -2173,27 +2164,26 @@ describe('build', () => {
             ...synced,
             'reproduced/reproduce': { check: regression, summary: 'Added a failing test' },
             'implemented/implement': implemented,
-            'implemented/relocate': { command: moved.command, workingDirectory: '.' }
+            'rallied/reviewed/relocate': { command: moved.command, workingDirectory: '.' }
           },
           verifications: {
             'reproduced/verify': verified('r0', [check('test', 'failed'), check('regression', 'failed')]),
-            'implemented/reproducing': verified('r1', [
+            'rallied/reviewed/verify': verified('r1', [
               { ...check('regression', 'passed'), ...regression, notStarted: true }
             ]),
-            'rallied/reviewed/verify': verified('r1', [check('test', 'passed'), check('regression', 'passed')])
+            'rallied/reviewed/verify-rebound': verified('r1', [check('test', 'passed'), check('regression', 'passed')])
           },
           children: { 'rallied/reviewed/review': review([]) }
         })
 
-        expect(run.agentLaunches.find(launch => launch.step === 'implemented/relocate')?.prompt).toContain(
-          'by you or by an earlier Run on this branch'
+        expect(run.agentLaunches.find(launch => launch.step === 'rallied/reviewed/relocate')?.prompt).toContain(
+          'ran no test on the head tree tree-r1'
         )
         expect(run.verifyLaunches.map(launch => [launch.step, launch.extra])).toEqual([
           ['reproduced/verify', [regression]],
-          ['implemented/reproducing', [regression]],
-          ['implemented/reproducing-rebound', [moved]],
           ['implemented/declared', undefined],
-          ['rallied/reviewed/verify', [moved]]
+          ['rallied/reviewed/verify', [regression]],
+          ['rallied/reviewed/verify-rebound', [moved]]
         ])
         expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [] })
       })
@@ -2211,20 +2201,20 @@ describe('build', () => {
             ...synced,
             'reproduced/reproduce': { check: regression, summary: 'Added a failing test' },
             'implemented/implement': implemented,
-            'implemented/relocate': { command: regression.command, workingDirectory: '.' }
+            'rallied/reviewed/relocate': { command: regression.command, workingDirectory: '.' }
           },
           verifications: {
             'reproduced/verify': verified('r0', [check('test', 'failed'), check('regression', 'failed')]),
-            'implemented/reproducing': ranNone,
-            'implemented/reproducing-rebound': ranNone
+            'rallied/reviewed/verify': ranNone,
+            'rallied/reviewed/verify-rebound': ranNone
           }
         })
 
-        expect(run.verifyLaunches.map(launch => launch.step)).not.toContain('rallied/reviewed/verify')
+        expect(run.childLaunches.map(launch => launch.step)).not.toContain('rallied/reviewed/review')
         expect(Exit.isFailure(run.result) && Cause.squash(run.result.cause)).toMatchObject({
-          step: 'implemented',
+          step: 'reviewed',
           code: 'step_refused',
-          reason: expect.stringContaining('ran no test on the workspace, nor did it re-bound')
+          reason: expect.stringContaining('ran no test on the head tree tree-r1, nor did it re-bound')
         })
       })
     ))
@@ -2250,12 +2240,12 @@ describe('build', () => {
             ...synced,
             'reproduced/reproduce': { check: regression, summary: 'Added a failing test' },
             'implemented/implement': implemented,
-            'implemented/relocate': { command: regression.command, workingDirectory: '.' }
+            'rallied/reviewed/relocate': { command: regression.command, workingDirectory: '.' }
           },
           verifications: {
             'reproduced/verify': verified('r0', [check('test', 'failed'), check('regression', 'failed')]),
-            'implemented/reproducing': missingRunner,
-            'implemented/reproducing-rebound': missingRunner
+            'rallied/reviewed/verify': missingRunner,
+            'rallied/reviewed/verify-rebound': missingRunner
           }
         })
 
@@ -2265,8 +2255,12 @@ describe('build', () => {
         expect(told).not.toContain('the test moved or is gone')
         expect(told).toContain('vitest: command not found')
         expect(told).toContain('kitman.config.ts')
-        expect(run.agentLaunches.map(launch => launch.step)).not.toContain('implemented/relocate')
-        expect(run.verifyLaunches.map(launch => launch.step)).toEqual(['reproduced/verify', 'implemented/reproducing'])
+        expect(run.agentLaunches.map(launch => launch.step)).not.toContain('rallied/reviewed/relocate')
+        expect(run.verifyLaunches.map(launch => launch.step)).toEqual([
+          'reproduced/verify',
+          'implemented/declared',
+          'rallied/reviewed/verify'
+        ])
       })
     ))
 
@@ -2281,10 +2275,10 @@ describe('build', () => {
             'reproduced/reproduce': { check: regression, summary: 'Added a failing test' },
             'implemented/implement': implemented
           },
-          answers: { 'implemented/setUp/ask': 'Run it again' },
+          answers: { 'rallied/reviewed/setUp/ask': 'Run it again' },
           verifications: {
             'reproduced/verify': verified('r0', [check('test', 'failed'), check('regression', 'failed')]),
-            'implemented/reproducing': verified('r1', [
+            'rallied/reviewed/verify': verified('r1', [
               {
                 ...check('regression', 'failed'),
                 ...regression,
@@ -2294,15 +2288,16 @@ describe('build', () => {
                 couldNotStart: true
               }
             ]),
-            'implemented/setUp/verify': verified('r1', [{ ...check('regression', 'passed'), ...regression }])
-          }
+            'rallied/reviewed/setUp/verify': verified('r1', [{ ...check('regression', 'passed'), ...regression }])
+          },
+          children: { 'rallied/reviewed/review': review([]) }
         })
 
         expect(run.questions.map(question => question.prompt).join('\n')).toContain('kitman.config.ts')
         expect(run.agentLaunches.filter(launch => launch.step === 'implemented/implement')).toHaveLength(1)
-        expect(run.agentLaunches.map(launch => launch.step)).not.toContain('implemented/relocate')
-        expect(run.verifyLaunches.map(launch => launch.step)).toContain('implemented/setUp/verify')
-        expect(run.verifyLaunches.map(launch => launch.step)).not.toContain('implemented/reproducing-rebound')
+        expect(run.agentLaunches.map(launch => launch.step)).not.toContain('rallied/reviewed/relocate')
+        expect(run.verifyLaunches.map(launch => launch.step)).toContain('rallied/reviewed/setUp/verify')
+        expect(run.verifyLaunches.map(launch => launch.step)).not.toContain('rallied/reviewed/verify-rebound')
       })
     ))
 
@@ -2319,20 +2314,19 @@ describe('build', () => {
             'reproduced/reproduce': { check: regression, summary: 'Added a failing test' },
             'implemented/implement': implemented
           },
-          answers: { 'implemented/setUp/ask': 'Run it again', 'implemented/setUp#2/ask': 'Run it again' },
+          answers: { 'rallied/reviewed/setUp/ask': 'Run it again', 'rallied/reviewed/setUp#2/ask': 'Run it again' },
           verifications: {
             'reproduced/verify': verified('r0', [check('regression', 'failed')]),
-            'implemented/reproducing': lackingRunner(regression.command),
-            'implemented/setUp/verify': scriptedFailure(setupFailed),
-            'implemented/setUp#2/verify': verified('r1', [check('regression', 'passed')]),
-            'rallied/reviewed/verify': verified('r1', [check('regression', 'passed')])
+            'rallied/reviewed/verify': lackingRunner(regression.command),
+            'rallied/reviewed/setUp/verify': scriptedFailure(setupFailed),
+            'rallied/reviewed/setUp#2/verify': verified('r1', [check('regression', 'passed')])
           },
           children: { 'rallied/reviewed/review': review([]) }
         })
 
         expect(run.questions.map(question => question.step)).toEqual([
-          'implemented/setUp/ask',
-          'implemented/setUp#2/ask'
+          'rallied/reviewed/setUp/ask',
+          'rallied/reviewed/setUp#2/ask'
         ])
         expect(run.questions[1]?.prompt).toContain(setupFailed)
         expect(run.agentLaunches.filter(launch => launch.step === 'implemented/implement')).toHaveLength(1)
@@ -2353,11 +2347,11 @@ describe('build', () => {
           },
           verifications: {
             'reproduced/verify': verified('r0', [check('regression', 'failed')]),
-            'implemented/reproducing': lackingRunner(regression.command)
+            'rallied/reviewed/verify': lackingRunner(regression.command)
           }
         })
 
-        expect(run.questions.map(question => question.step)).toEqual(['implemented/setUp/ask'])
+        expect(run.questions.map(question => question.step)).toEqual(['rallied/reviewed/setUp/ask'])
         expect(run.questions[0]).not.toHaveProperty('default')
         expect(run.questions[0]).toMatchObject({ humanOnly: true })
         expect(run.answers).toEqual([])
@@ -2389,7 +2383,6 @@ describe('build', () => {
         expect(run.verifyLaunches.map(launch => launch.step)).toEqual([
           'reproduced/verify',
           'reproduced/setUp/verify',
-          'implemented/reproducing',
           'implemented/declared',
           'rallied/reviewed/verify'
         ])
@@ -2496,7 +2489,6 @@ describe('build', () => {
 
         expect(run.verifyLaunches.map(launch => [launch.step, launch.extra])).toEqual([
           ['reproduced/verify', [bound]],
-          ['implemented/reproducing', [bound]],
           ['implemented/declared', undefined],
           ['rallied/reviewed/verify', [bound]],
           ['rallied/fixed/reproducing', [renamed]],

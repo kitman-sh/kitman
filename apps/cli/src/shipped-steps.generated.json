@@ -339,14 +339,14 @@
       "exported": "steps.cut"
     },
     {
-      "name": "adopt",
-      "from": "@kitman-sh/software-engineering",
-      "exported": "steps.adopt"
-    },
-    {
       "name": "notes",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.notes"
+    },
+    {
+      "name": "adopt",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.adopt"
     },
     {
       "name": "approve",
@@ -512,6 +512,11 @@
       "exported": "steps.targetChecked"
     },
     {
+      "name": "failureRechecked",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.failureRechecked"
+    },
+    {
       "name": "waitedOut",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.waitedOut"
@@ -632,11 +637,6 @@
       "name": "landed",
       "from": "@kitman-sh/sdk/loop",
       "exported": "landed"
-    },
-    {
-      "name": "failureRechecked",
-      "from": "@kitman-sh/software-engineering",
-      "exported": "steps.failureRechecked"
     },
     {
       "name": "roundAllowed",
