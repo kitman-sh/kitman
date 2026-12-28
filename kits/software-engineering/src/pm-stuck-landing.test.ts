@@ -772,7 +772,7 @@ describe('pm-mission and a stopped landing', () => {
       })
 
     it.each([
-      ['a merge it may not make', askToMerge, 'irreversible', undefined, 'Merge it'],
+      ['a merge it may not make', askToMerge, 'irreversible', true, 'Merge it'],
       ["a change of the Task's scope", askToDrop, 'mission_scope', true, 'Drop the criteria'],
       ['spend beyond what it may', askToSpend, 'person_approval', undefined, 'Go ahead']
     ] as const)('when the next move is %s', async (_what, move, kind, humanOnly, recommended) => {

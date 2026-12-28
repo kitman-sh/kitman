@@ -1542,6 +1542,7 @@ describe('Runner RPC group', () => {
     { hostStep: 'narrowTask', code: 'narrow_criteria_mismatch', status: 400 },
     { hostStep: 'narrowTask', code: 'narrow_takes_all', status: 400 },
     { hostStep: 'narrowTask', code: 'narrow_not_approved', status: 400 },
+    { hostStep: 'narrowTask', code: 'narrowed_before', status: 400 },
     { hostStep: 'stopIdleRun', code: 'not_the_pm', status: 403 },
     { hostStep: 'fileKitmanBug', code: 'not_the_pm', status: 403 },
     { hostStep: 'sendKitmanBug', code: 'step_refused', status: 400 },

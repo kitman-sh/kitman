@@ -748,7 +748,7 @@ export const stuckLandings = (person: Person) => {
         reason,
         subject,
         missionId,
-        ...(kind === 'mission_scope' ? { humanOnly: true as const } : undefined)
+        ...(kind === 'mission_scope' || agreed._tag === 'Merge' ? { humanOnly: true as const } : undefined)
       }).pipe(
         Effect.tap(({ questionId }) => Effect.sync(() => agreements.set(questionId, { landing, cause, move, agreed }))),
         Effect.as<string | undefined>(undefined),
