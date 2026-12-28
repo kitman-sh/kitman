@@ -6,6 +6,7 @@ import {
   step,
   trainBranchPrefix,
   verify,
+  VerifyTier,
   waitFor
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
@@ -64,9 +65,14 @@ export const canRide = (car: Car) => commit.test(car.head)
 /**
  * What checks a train: the forge's own pipeline on its branch, watched and never run again on a Runner, or the
  * repository's Runner checks. `checks` run on a Runner: all of them where the forge runs none, and otherwise only those
- * that read the target, less any the forge turns out to run under the same name.
+ * that read the target, less any the forge turns out to run under the same name. `tier` is the one they run in, each
+ * whole when left out.
  */
-export const TrainGate = Schema.Struct({ forge: Schema.Boolean, checks: Schema.Array(Schema.String) })
+export const TrainGate = Schema.Struct({
+  forge: Schema.Boolean,
+  checks: Schema.Array(Schema.String),
+  tier: Schema.optionalKey(VerifyTier)
+})
 
 export type TrainGate = typeof TrainGate.Type
 
@@ -120,6 +126,9 @@ const pipelineStart = '5 minutes'
 
 const pipelinePoll = '10 minutes'
 
+/** Shorter grace once required forge checks already report success, before confirming no second workflow starts. */
+const pipelineSettle = '60 seconds'
+
 /** The reads of a train's pipeline, about six hours of them, before it lands without the train. */
 const pipelineLooks = 36
 
@@ -157,10 +166,16 @@ export const trainWatched = step('trainWatched', {
         const nothingRuns = read.status === 'none' || (read.status === 'success' && passed.length === 0)
         const since = look === 1 && rerun !== true ? everSince : read.readAt
 
+        const timeout = nothingRuns
+          ? pipelineStart
+          : read.status === 'success' && passed.length > 0
+            ? pipelineSettle
+            : pipelinePoll
+
         const woke = yield* waitFor(`ended:${look}`, {
           event: 'branch.pipeline',
           filter: { branch, head: revision },
-          timeout: nothingRuns ? pipelineStart : pipelinePoll,
+          timeout,
           ...(since === undefined ? undefined : { since })
         }).pipe(Effect.catchTag('WaitTimedOut', () => Effect.undefined))
 
@@ -175,13 +190,19 @@ export const trainWatched = step('trainWatched', {
 
 /** Runs `checks` on a Runner at `revision`; `TrainOff` when the Runner stopped any, as that one judged nothing. */
 export const trainVerified = step('trainVerified', {
-  payload: { revision: Schema.String, checks: Schema.Array(Schema.String), again: Schema.optional(Schema.Boolean) },
+  payload: {
+    revision: Schema.String,
+    checks: Schema.Array(Schema.String),
+    tier: Schema.optional(VerifyTier),
+    again: Schema.optional(Schema.Boolean)
+  },
   success: Schema.Union([TrainGreen, TrainFailing, TrainOff]),
-  run: ({ revision, checks, again }) =>
+  run: ({ revision, checks, tier, again }) =>
     Effect.gen(function* () {
       const result = yield* verify('verify', {
         revision,
         checks,
+        ...(tier === undefined ? undefined : { tier }),
         ...(again === true ? { rerunFailed: true } : undefined)
       })
 
@@ -214,14 +235,16 @@ export const trainChecked = step('trainChecked', {
   success: Schema.Union([TrainGreen, TrainFailing, TrainOff]),
   run: ({ branch, revision, gate, rerun }) =>
     Effect.gen(function* () {
-      if (!gate.forge) return yield* trainVerified({ revision, checks: gate.checks, again: rerun })
+      if (!gate.forge) return yield* trainVerified({ revision, checks: gate.checks, tier: gate.tier, again: rerun })
 
       const watched = yield* trainWatched({ branch, revision, rerun })
 
       if (watched._tag !== 'TrainGreen') return watched
       const left = gate.checks.filter(name => !watched.ran.includes(name))
 
-      return left.length === 0 ? watched : yield* trainVerified({ revision, checks: left, again: rerun })
+      return left.length === 0
+        ? watched
+        : yield* trainVerified({ revision, checks: left, tier: gate.tier, again: rerun })
     })
 })
 
@@ -237,7 +260,7 @@ export const trainRechecked = step('trainRechecked', {
 
       // Only the checks that failed run again: the rest passed at this revision.
       if (!gate.forge || names.every(name => gate.checks.includes(name)))
-        return yield* trainVerified({ revision, checks: names, again: true })
+        return yield* trainVerified({ revision, checks: names, tier: gate.tier, again: true })
 
       const reran = yield* rerunPipeline('rerun', { ref: branch })
 
@@ -265,6 +288,7 @@ export const trainTargetChecked = step('trainTargetChecked', {
 
       const checks = failing.filter(name => gate.checks.includes(name))
 
+      // Whole whatever the gate's tier: nothing is affected at the target's own head.
       const onRunner =
         checks.length === 0 ? undefined : yield* trainVerified({ revision: targetHead, checks, again: true })
 
@@ -294,7 +318,8 @@ export const prefixChecked = step('prefixChecked', {
   success: Schema.Union([TrainGreen, TrainFailing, TrainOff]),
   run: ({ branch, target, targetHead, heads, revision, gate, failing }) =>
     Effect.gen(function* () {
-      if (failing.every(name => gate.checks.includes(name))) return yield* trainVerified({ revision, checks: failing })
+      if (failing.every(name => gate.checks.includes(name)))
+        return yield* trainVerified({ revision, checks: failing, tier: gate.tier })
 
       const built = yield* buildTrain('build', { branch, target, heads }).pipe(
         Effect.catchTag('StepFailed', error => Effect.succeed({ failed: error.reason }))

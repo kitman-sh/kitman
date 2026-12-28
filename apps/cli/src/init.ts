@@ -964,10 +964,10 @@ export const foreignRunnerServiceNote = (file: string, runnerId: string) =>
   `${file} is not a service Kitman recognises as starting Runner ${runnerId}, so it is left as it is`
 
 /**
- * Restarts Runner `runnerId`'s systemd service from this process, the Runner; not one of its name that Kitman does not
- * recognise, unless systemd runs this process as it.
+ * Restarts Runner `runnerId`'s systemd service from inside it; not one of its name that Kitman does not recognise, unless
+ * systemd runs `servicePid`, this Runner's first process, as it.
  */
-export const restartOwnRunnerService = (runnerId: string) =>
+export const restartOwnRunnerService = (runnerId: string, servicePid: number) =>
   Effect.gen(function* () {
     const name = runnerServiceName(runnerId)
 
@@ -975,7 +975,7 @@ export const restartOwnRunnerService = (runnerId: string) =>
 
     const foreign = (yield* foreignInstalledFile(runnerId)) ?? (yield* foreignLoadedFile(runnerId, loaded))
 
-    if (foreign !== undefined && loaded.mainPid !== String(process.pid)) return
+    if (foreign !== undefined && loaded.mainPid !== String(servicePid)) return
 
     yield* restartRunnerService(name)
   })

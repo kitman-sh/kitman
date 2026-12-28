@@ -6,7 +6,16 @@ import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
 import * as Schema from 'effect/Schema'
 import { runCommand } from './script'
-import { affectedCommands, changedFiles, mergeBase, suites } from './test-affected'
+import { restCommands } from './test-rest'
+import {
+  affectedCommands,
+  changedFiles,
+  commandArgv,
+  isDocOnlyChange,
+  mergeBase,
+  needsDbMigrate,
+  suites
+} from './test-affected'
 
 // Each fixture starts Vitest, which is slow on a busy machine.
 setDefaultTimeout(60_000)
@@ -30,20 +39,135 @@ describe('affectedCommands', () => {
       const commandsOf = (script: string) =>
         [...(scripts[script] ?? '').matchAll(/'([^']+)'/gu)].flatMap(([, run = '']) => run.split(' && '))
 
-      const commands = commandsOf('test:suites').flatMap(run =>
-        run === 'bun run test:rest' ? commandsOf('test:rest') : [run]
-      )
+      const commands = commandsOf('test:suites').flatMap(run => (run === 'bun run test:rest' ? restCommands : [run]))
 
       expect(suites.map(suite => suite.run).toSorted()).toEqual(commands.toSorted())
     }).pipe(Effect.provide(BunServices.layer), Effect.runPromise))
 
-  test('narrows each runner to the imports of what changed, and runs a suite whole for a file it only reads', () => {
+  test('narrows each runner to the imports of what changed, batches script tests, and runs a suite whole for a file it only reads', () => {
     const commands = affectedCommands('abc', ['kits/software-engineering/agents/reviewer.md'])
+
+    if (commands === 'all') throw new Error('A Kit agent runs every test')
 
     expect(commands).toContain('bun run test:vitest --changed=abc')
     expect(commands).toContain('bun run --filter @kitman-sh/software-engineering test')
-    expect(commands).toContain('bun run test:token-report --changed=abc')
     expect(commands).not.toContain('bun packages/agent-runtime/scripts/generate-kitman-skill.ts --check')
+
+    const batched = commands.filter(command => command.startsWith('bun test --timeout=60000 '))
+
+    expect(batched).toHaveLength(1)
+    expect(batched[0]).toContain('--changed=abc')
+    expect(batched[0]).toContain('./scripts/token-report.test.ts')
+    expect(batched[0]).toContain('./scripts/test-affected.test.ts')
+    expect(commands.filter(command => command.startsWith('bun run test:token-report'))).toEqual([])
+  })
+
+  test('batches script tests matched by reads separately from --changed script tests', () => {
+    const commands = affectedCommands('abc', ['scripts/lint-code.ts'])
+
+    if (commands === 'all') throw new Error('A script change runs every test')
+
+    const batched = commands.filter(command => command.startsWith('bun test --timeout=60000 '))
+
+    expect(batched).toHaveLength(2)
+    expect(batched[0]).toBe('bun test --timeout=60000 ./scripts/lint-code.test.ts')
+    expect(batched[1]).toContain('--changed=abc')
+    expect(batched[1]).not.toContain('./scripts/lint-code.test.ts')
+    expect(batched[1]).toContain('./scripts/token-report.test.ts')
+  })
+
+  test('adds JUnit output flags to batched bun test commands when KITMAN_RUN_FILES_DIR is set', () => {
+    expect(
+      commandArgv(
+        'bun test --timeout=60000 --changed=abc ./scripts/token-report.test.ts',
+        Option.some('/tmp/run files')
+      )
+    ).toEqual([
+      'bun',
+      'test',
+      '--timeout=60000',
+      '--reporter=junit',
+      '--reporter-outfile=/tmp/run files/scripts-junit.xml',
+      '--changed=abc',
+      './scripts/token-report.test.ts'
+    ])
+
+    expect(commandArgv('bun test --timeout=60000 ./scripts/lint-code.test.ts', Option.some('/tmp/run'))).toEqual([
+      'bun',
+      'test',
+      '--timeout=60000',
+      '--reporter=junit',
+      '--reporter-outfile=/tmp/run/scripts-reads-junit.xml',
+      './scripts/lint-code.test.ts'
+    ])
+
+    expect(commandArgv('bun test --timeout=60000 ./scripts/lint-code.test.ts', Option.none())).toEqual([
+      'bun',
+      'test',
+      '--timeout=60000',
+      './scripts/lint-code.test.ts'
+    ])
+  })
+
+  test('adds --max-concurrency to batched bun test commands when a budget is given', () => {
+    expect(commandArgv('bun test --timeout=60000 ./scripts/lint-code.test.ts', Option.none(), 2)).toEqual([
+      'bun',
+      'test',
+      '--timeout=60000',
+      '--max-concurrency=2',
+      './scripts/lint-code.test.ts'
+    ])
+
+    expect(
+      commandArgv('bun test --timeout=60000 --changed=abc ./scripts/token-report.test.ts', Option.some('/tmp/run'), 2)
+    ).toEqual([
+      'bun',
+      'test',
+      '--timeout=60000',
+      '--max-concurrency=2',
+      '--reporter=junit',
+      '--reporter-outfile=/tmp/run/scripts-junit.xml',
+      '--changed=abc',
+      './scripts/token-report.test.ts'
+    ])
+
+    expect(commandArgv('bun run test:vitest --changed=abc', Option.none(), 2)).toEqual([
+      'bun',
+      'run',
+      'test:vitest',
+      '--changed=abc'
+    ])
+  })
+
+  test('skips all suites for unreferenced docs, while keeping docs that tests or generators read', () => {
+    expect(isDocOnlyChange(['docs/adr/0001-a.md', 'docs/adr/0002-b.md'])).toBe(true)
+    expect(isDocOnlyChange(['docs/agents/development.md'])).toBe(true)
+    expect(affectedCommands('abc', ['docs/adr/0001-a.md', 'docs/adr/0002-b.md'])).toEqual([])
+
+    expect(isDocOnlyChange(['docs/loops/authoring.md'])).toBe(false)
+    expect(isDocOnlyChange(['docs/operations/deploy.md'])).toBe(false)
+    expect(isDocOnlyChange(['docs/research/environments/project-types.md'])).toBe(false)
+    expect(isDocOnlyChange(['README.md'])).toBe(false)
+    expect(isDocOnlyChange(['kits/software-engineering/agents/reviewer.md'])).toBe(false)
+  })
+
+  test('skips db:migrate when every changed file is in non-DB paths or markdown', () => {
+    expect(
+      needsDbMigrate([
+        'docs/adr/0001-a.md',
+        '.github/workflows/ci.yml',
+        'apps/site/app/pages/index.vue',
+        'apps/desktop/src/main.ts',
+        'kits/software-engineering/src/build.ts',
+        'scripts/lint-code.ts',
+        'README.md'
+      ])
+    ).toBe(false)
+
+    expect(needsDbMigrate([])).toBe(false)
+    expect(needsDbMigrate(['docs/a.md', 'packages/db/src/schema/tasks.ts'])).toBe(true)
+    expect(needsDbMigrate(['apps/api/src/routes/tasks.ts'])).toBe(true)
+    expect(needsDbMigrate(['apps/web/app/pages/index.vue'])).toBe(true)
   })
 
   test('runs every test for a change to the workspaces or the test setup, and none for no change', () => {

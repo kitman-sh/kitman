@@ -50,38 +50,89 @@ smoke_env=(
   -e BETTER_AUTH_URL=http://localhost:3000
   -e KITMAN_ASSET_LOCAL_DIR=/tmp/kitman-assets
 )
-postgres="$(scripts/pull-postgres.sh)" || fail "no Postgres image"
-docker run -d --name "${network}-postgres" --network "$network" \
-  -e POSTGRES_USER=kitman -e POSTGRES_PASSWORD=kitman -e POSTGRES_DB=kitman \
-  "$postgres" >/dev/null
-# Over TCP: the server the image runs while it initialises listens only on its socket.
-wait_for postgres docker exec "${network}-postgres" pg_isready -h 127.0.0.1 -U kitman -d kitman
-docker run --rm "${smoke_env[@]}" "$migrate" || fail "migrate failed"
 
-docker run -d --name "${network}-api" "${smoke_env[@]}" "$api" >/dev/null
-wait_for "api --healthcheck" docker exec "${network}-api" /app/kitman-api --healthcheck
-wait_for "api --code-mode-check" docker exec "${network}-api" /app/kitman-api --code-mode-check
-docker cp "${network}-api:/app/runner/kitman-linux-${arch}" "$work/kitman"
-bun scripts/code-mode-smoke.ts "$work/kitman" || fail "Code Mode failed in kitman-linux-${arch}"
+check_site() {
+  docker run -d --name "${network}-site" --network "$network" "$site" >/dev/null
+  wait_for "site GET /, a guide, its Markdown and its share image" docker exec "${network}-site" bun -e '
+    for (const path of ["/", "/docs/loops/build", "/docs/loops/build.md", "/og/docs/loops/build.png"])
+      if ((await fetch(`http://127.0.0.1:3000${path}`)).status !== 200) process.exit(1)'
+  docker exec "${network}-site" bun -e 'await Bun.write(Bun.stdout, await fetch("http://127.0.0.1:3000/compose.yml"))' \
+    | cmp - docker/self-host/compose.yml || fail "the site serves another compose.yml than the repository's"
+  echo "image-smoke: site compose.yml passed"
+}
 
-docker run -d --name "${network}-worker" "${smoke_env[@]}" "$worker" >/dev/null
-wait_for "worker --readiness" docker exec "${network}-worker" /app/kitman-worker --readiness
+check_environment() {
+  # A container, not the microVM it is for, which not every CI machine can start.
+  docker run -d --init --privileged --name "${network}-environment" -v /var/lib/docker "$environment" >/dev/null
+  wait_for "environment kitman-environment-ready" docker exec "${network}-environment" kitman-environment-ready
+  local alpine=mirror.gcr.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+  docker exec "${network}-environment" sh -ec 'docker run --rm "$1" true; git lfs version; mise --version' sh "$alpine" \
+    || fail "docker, git lfs or mise failed in the environment image"
+  echo "image-smoke: environment tools passed"
+}
 
-docker run -d --name "${network}-web" --network "$network" -e "NUXT_KITMAN_API_SERVER_URL=http://${network}-api:3000" "$web" >/dev/null
-wait_for "web GET /login" docker exec "${network}-web" \
-  bun -e 'process.exit((await fetch("http://127.0.0.1:3000/login")).status === 200 ? 0 : 1)'
+check_api() {
+  wait_for "api --healthcheck" docker exec "${network}-api" /app/kitman-api --healthcheck
+  wait_for "api --code-mode-check" docker exec "${network}-api" /app/kitman-api --code-mode-check
+  docker cp "${network}-api:/app/runner/kitman-linux-${arch}" "$work/kitman"
+  bun scripts/code-mode-smoke.ts "$work/kitman" || fail "Code Mode failed in kitman-linux-${arch}"
+  echo "image-smoke: api code-mode-smoke passed"
+}
 
-docker run -d --name "${network}-site" --network "$network" "$site" >/dev/null
-wait_for "site GET /, a guide, its Markdown and its share image" docker exec "${network}-site" bun -e '
-  for (const path of ["/", "/docs/loops/build", "/docs/loops/build.md", "/og/docs/loops/build.png"])
-    if ((await fetch(`http://127.0.0.1:3000${path}`)).status !== 200) process.exit(1)'
-docker exec "${network}-site" bun -e 'await Bun.write(Bun.stdout, await fetch("http://127.0.0.1:3000/compose.yml"))' \
-  | cmp - docker/self-host/compose.yml || fail "the site serves another compose.yml than the repository's"
+check_worker() {
+  wait_for "worker --readiness" docker exec "${network}-worker" /app/kitman-worker --readiness
+}
 
-# A container, not the microVM it is for, which not every CI machine can start.
-docker run -d --init --privileged --name "${network}-environment" -v /var/lib/docker "$environment" >/dev/null
-wait_for "environment kitman-environment-ready" docker exec "${network}-environment" kitman-environment-ready
-alpine=mirror.gcr.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
-docker exec "${network}-environment" sh -ec 'docker run --rm "$1" true; git lfs version; mise --version' sh "$alpine" \
-  || fail "docker, git lfs or mise failed in the environment image"
+check_web() {
+  wait_for "web GET /login" docker exec "${network}-web" \
+    bun -e 'process.exit((await fetch("http://127.0.0.1:3000/login")).status === 200 ? 0 : 1)'
+}
+
+check_app_stack() {
+  local postgres pids=() names=() i status=0
+  postgres="$(scripts/pull-postgres.sh)" || fail "no Postgres image"
+  docker run -d --name "${network}-postgres" --network "$network" \
+    -e POSTGRES_USER=kitman -e POSTGRES_PASSWORD=kitman -e POSTGRES_DB=kitman \
+    "$postgres" >/dev/null
+  # Over TCP: the server the image runs while it initialises listens only on its socket.
+  wait_for postgres docker exec "${network}-postgres" pg_isready -h 127.0.0.1 -U kitman -d kitman
+  docker run --rm "${smoke_env[@]}" "$migrate" || fail "migrate failed"
+
+  docker run -d --name "${network}-api" "${smoke_env[@]}" "$api" >/dev/null
+  docker run -d --name "${network}-worker" "${smoke_env[@]}" "$worker" >/dev/null
+  docker run -d --name "${network}-web" --network "$network" -e "NUXT_KITMAN_API_SERVER_URL=http://${network}-api:3000" "$web" >/dev/null
+
+  ( set -euo pipefail; check_api ) &
+  pids+=("$!") names+=("api")
+  ( set -euo pipefail; check_worker ) &
+  pids+=("$!") names+=("worker")
+  ( set -euo pipefail; check_web ) &
+  pids+=("$!") names+=("web")
+
+  for i in "${!pids[@]}"; do
+    if ! wait "${pids[$i]}"; then
+      echo "image-smoke: ${names[$i]} check failed" >&2
+      status=1
+    fi
+  done
+  [ "$status" -eq 0 ]
+}
+
+pids=()
+names=()
+( set -euo pipefail; check_app_stack ) &
+pids+=("$!") names+=("app-stack")
+( set -euo pipefail; check_site ) &
+pids+=("$!") names+=("site")
+( set -euo pipefail; check_environment ) &
+pids+=("$!") names+=("environment")
+
+status=0
+for i in "${!pids[@]}"; do
+  if ! wait "${pids[$i]}"; then
+    echo "image-smoke: ${names[$i]} failed" >&2
+    status=1
+  fi
+done
+[ "$status" -eq 0 ] || exit 1
 echo "image-smoke: ${arch} passed"

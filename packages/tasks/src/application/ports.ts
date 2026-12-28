@@ -529,6 +529,9 @@ export type CatalogScope =
   | { readonly kind: 'team'; readonly teamId: string; readonly before: CatalogAudience }
   | { readonly kind: 'taskType'; readonly typeId: string }
 
+/** `overdue`: a change it counts has happened, so it should have a value. */
+export type CatalogAwait = 'no_change' | 'awaiting_schedule' | 'overdue'
+
 /**
  * Recomputes the catalog measures a trigger names that Kitman records when their data or population changes. It reads
  * the Visions the scopes reach when called, so call it before a change that removes what it reads, and records each
@@ -545,6 +548,8 @@ export class CatalogMeasures extends Context.Service<
       readonly fireKey: string
       readonly at: Date
     }) => Effect.Effect<void>
+    /** Why each catalog measure of the Vision that never had a value has none, by its id. */
+    readonly awaited: (visionId: string) => Effect.Effect<ReadonlyMap<string, CatalogAwait>>
   }
 >()('@kitman/tasks/CatalogMeasures') {}
 

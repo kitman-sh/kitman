@@ -148,6 +148,8 @@ interface ForgeBehaviour {
   racedOpen: boolean
   /** The commit whose checks the forge fails to answer for. */
   unreadRevision: string | undefined
+  /** The branch rules read fails, as when the forge does not answer. */
+  unreadRules: boolean
 }
 
 /** A forge that keeps the comments posted to it, and can lose the answer to a post. */
@@ -185,7 +187,8 @@ const forge = () => {
     unreadableMerge: false,
     repositoryId: forgeRepositoryId,
     racedOpen: false,
-    unreadRevision: undefined
+    unreadRevision: undefined,
+    unreadRules: false
   }
 
   const unreachable = () => new ForgeProviderError('PROVIDER_UNAVAILABLE', 'GitLab provider is unavailable')
@@ -311,6 +314,9 @@ const forge = () => {
     string,
     { head: string; jobs: PipelineJob[]; conflicts?: boolean; needsRebase?: boolean; behind?: boolean }
   >()
+
+  /** Whether each branch requires the forge's checks, for one whose rules the forge gives. */
+  const requiresChecks = new Map<string, boolean>()
 
   /** The forge's checks on a commit, by its SHA. */
   const commitChecks = new Map<string, CommitCheck[]>()
@@ -522,6 +528,12 @@ const forge = () => {
               }))
             }
       }),
+    checksRequired: input =>
+      Effect.suspend(() =>
+        behaviour.unreadRules
+          ? Effect.fail(new TestFailure({ message: 'GitHub did not answer the branch rules read' }))
+          : Effect.succeed(requiresChecks.get(input.branch))
+      ),
     checksAt: input =>
       Effect.suspend(() =>
         input.revision === behaviour.unreadRevision
@@ -613,6 +625,7 @@ const forge = () => {
     reran,
     enqueued,
     pipelines,
+    requiresChecks,
     commitChecks,
     reviews,
     byAuthor,
@@ -4328,6 +4341,116 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         )
 
         expect(refused instanceof ApplicationError && refused.code).toBe('capability_denied')
+      })
+  )
+
+  it.effect(
+    "reads what a stopped landing waits on as its Mission's PM, leaving out what it may not or cannot read",
+    () =>
+      Effect.gen(function* () {
+        const missionId = `${id}-landing-mission`
+        const landedTaskId = `${id}-landing-task`
+        const blockerId = `${id}-landing-blocker`
+        const blockerNumber = taskNumber--
+        const { runId, lease } = yield* run(orchestrate(conductor))
+        const stranger = yield* run(orchestrate(conductor))
+
+        yield* run(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+            const now = toDate(wallClockMillis())
+            const key = 'ENG'
+
+            yield* db.insert(projects).values({
+              id: missionId,
+              workspaceId,
+              name: 'Landing',
+              status: 'active',
+              pmRunId: runId
+            })
+            yield* seedTask(db, { id: landedTaskId, workspaceId, teamId, key, number: taskNumber--, title: 'Lands' })
+            yield* seedTask(db, { id: blockerId, workspaceId, teamId, key, number: blockerNumber, title: 'Fixes main' })
+            yield* db.update(tasks).set({ missionId }).where(eq(tasks.id, landedTaskId))
+            yield* db.update(runners).set({ reportedVersion: '0.186.0' }).where(eq(runners.id, runnerId))
+            yield* db
+              .update(runnerReplicas)
+              .set({ lastHeartbeatAt: now, healthStatus: 'healthy' })
+              .where(eq(runnerReplicas.id, replica))
+          })
+        )
+
+        host.branches.set('fix/cache-key', 'c0ffee1')
+        host.pipelines.set('123', { head: 'c0ffee1', jobs: [], behind: true })
+
+        const read = (of: { readonly changeRequestId?: string; readonly blocker?: string }, as = lease) =>
+          Effect.flatMap(HostEffects, effects => effects.landingGrounds(as, { missionId, taskId: landedTaskId, ...of }))
+
+        expect(yield* run(read({ changeRequestId, blocker: `ENG-${blockerNumber}` }))).toEqual({
+          readAt: expect.any(String),
+          head: 'c0ffee1',
+          baseHead: host.branches.get('main'),
+          behind: true,
+          runnerVersions: { oldest: '0.186.0', newest: '0.186.0' },
+          blocker: { taskId: blockerId, done: false, closed: false, parked: false }
+        })
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .update(tasks)
+              .set({ stateId: seededStateId(teamId, 'Done'), stateCategory: 'completed' })
+              .where(eq(tasks.id, blockerId))
+          )
+        )
+        host.branches.delete('fix/cache-key')
+
+        const later = yield* run(read({ changeRequestId, blocker: blockerId }))
+
+        expect(later.blocker).toEqual({ taskId: blockerId, done: true, closed: true, parked: false })
+        expect(later).not.toHaveProperty('head')
+
+        const nowhere = yield* run(read({ changeRequestId: 'another', blocker: 'ENG-0' }))
+
+        expect(nowhere).toEqual({
+          readAt: expect.any(String),
+          runnerVersions: { oldest: '0.186.0', newest: '0.186.0' }
+        })
+
+        const refused = yield* run(Effect.flip(read({ changeRequestId }, stranger.lease)))
+
+        expect(refused instanceof ApplicationError && refused.code).toBe('not_the_pm')
+      })
+  )
+
+  it.effect(
+    'says whether the forge must pass its checks before a merge into the target, when asked and it can tell',
+    () =>
+      Effect.gen(function* () {
+        const { lease } = yield* run(orchestrate(conductor))
+
+        const read = run(
+          Effect.flatMap(HostEffects, effects =>
+            effects.pipelineStatus(lease, { changeRequestId, forgeChecksRequired: true })
+          )
+        )
+
+        const unasked = run(Effect.flatMap(HostEffects, effects => effects.pipelineStatus(lease, { changeRequestId })))
+
+        host.pipelines.set('123', { head: 'aaa0003', jobs: [] })
+        host.requiresChecks.set('release/next', true)
+        expect(yield* read).not.toHaveProperty('forgeChecksRequired')
+
+        host.requiresChecks.set('main', true)
+        expect(yield* read).toMatchObject({ forgeChecksRequired: true })
+        expect(yield* unasked).not.toHaveProperty('forgeChecksRequired')
+
+        host.behaviour.unreadRules = true
+        expect(yield* read).not.toHaveProperty('forgeChecksRequired')
+        host.behaviour.unreadRules = false
+
+        host.requiresChecks.set('main', false)
+        expect(yield* read).toMatchObject({ forgeChecksRequired: false })
+        host.requiresChecks.clear()
       })
   )
 

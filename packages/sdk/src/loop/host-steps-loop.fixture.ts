@@ -57,12 +57,14 @@ import {
   confirmKitmanBug,
   blockOnFeedback,
   unparkTasks,
+  landingGrounds,
   stopIdleRun,
   proposeLesson,
   releaseBacklog,
   openQuestion,
   releaseMissionPm,
   recoverRun,
+  runArtifact,
   runResult,
   startRun,
   note,
@@ -237,6 +239,12 @@ export const hostStepsLoop = defineLoop({
           runId: 'idle',
           reason: 'Nothing moves it'
         }),
+        landing: yield* landingGrounds('landing', {
+          missionId: 'mission',
+          taskId: 'task',
+          changeRequestId: 'change-request',
+          blocker: 'blocker'
+        }),
         lesson: yield* proposeLesson('lesson', {
           missionId: 'mission',
           about: 'mission',
@@ -287,7 +295,11 @@ export const hostStepsLoop = defineLoop({
         started: yield* Effect.gen(function* () {
           const started = yield* startRun('start-run', { id: 'plan' }, {})
 
-          return { started, result: yield* runResult('run-result', started.runId) }
+          return {
+            started,
+            result: yield* runResult('run-result', started.runId),
+            artifact: yield* runArtifact('run-artifact', { runId: started.runId, kind: 'plan' })
+          }
         })
       }
     })

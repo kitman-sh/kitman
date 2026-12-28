@@ -567,6 +567,25 @@
           "outcome": "stopped"
         }
       },
+      "landing_grounds/landing/1": {
+        "_tag": "Success",
+        "value": {
+          "readAt": "2026-01-01T00:00:00.000Z",
+          "head": "head-of-change-request",
+          "baseHead": "base-of-change-request",
+          "behind": false,
+          "runnerVersions": {
+            "oldest": "0.1.0",
+            "newest": "0.1.0"
+          },
+          "blocker": {
+            "taskId": "blocker",
+            "done": false,
+            "closed": false,
+            "parked": false
+          }
+        }
+      },
       "propose_lesson/lesson/1": {
         "_tag": "Success",
         "value": {
@@ -661,6 +680,10 @@
           "status": "running",
           "startedByRunId": "test-run"
         }
+      },
+      "run_artifact/run-artifact/1": {
+        "_tag": "Success",
+        "value": {}
       },
       "file_kitman_bug/bug-filed/1": {
         "_tag": "Success",
@@ -1046,6 +1069,22 @@
     "idleStopped": {
       "outcome": "stopped"
     },
+    "landing": {
+      "readAt": "2026-01-01T00:00:00.000Z",
+      "head": "head-of-change-request",
+      "baseHead": "base-of-change-request",
+      "behind": false,
+      "runnerVersions": {
+        "oldest": "0.1.0",
+        "newest": "0.1.0"
+      },
+      "blocker": {
+        "taskId": "blocker",
+        "done": false,
+        "closed": false,
+        "parked": false
+      }
+    },
     "lesson": {
       "status": "proposed",
       "memoryId": "memory-lesson-1"
@@ -1106,7 +1145,8 @@
         "loop": "plan",
         "status": "running",
         "startedByRunId": "test-run"
-      }
+      },
+      "artifact": {}
     },
     "bugFiled": {
       "blockerTaskId": "kitman-bug:mission",
@@ -1836,6 +1876,27 @@
       }
     },
     {
+      "name": "landing",
+      "kind": "landing_grounds",
+      "status": "succeeded",
+      "result": {
+        "readAt": "2026-01-01T00:00:00.000Z",
+        "head": "head-of-change-request",
+        "baseHead": "base-of-change-request",
+        "behind": false,
+        "runnerVersions": {
+          "oldest": "0.1.0",
+          "newest": "0.1.0"
+        },
+        "blocker": {
+          "taskId": "blocker",
+          "done": false,
+          "closed": false,
+          "parked": false
+        }
+      }
+    },
+    {
       "name": "lesson",
       "kind": "propose_lesson",
       "status": "succeeded",
@@ -1999,6 +2060,12 @@
         "status": "running",
         "startedByRunId": "test-run"
       }
+    },
+    {
+      "name": "run-artifact",
+      "kind": "run_artifact",
+      "status": "succeeded",
+      "result": {}
     }
   ]
 }

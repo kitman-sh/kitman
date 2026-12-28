@@ -103,7 +103,10 @@ export const servicesUpdater = (input: {
   readonly vmsRun: Effect.Effect<boolean, Error, FileSystem.FileSystem>
   /** Where it keeps since when it waits. */
   readonly waitFile: string
+  /** False while another process of the Runner may start Environments, whose services stay as they are; true when left out. */
+  readonly maySwitch?: () => boolean
 }) => {
+  const maySwitch = input.maySwitch ?? (() => true)
   const wait = waitKeptIn(input.waitFile)
   let claiming = true
   let switching = false
@@ -185,6 +188,11 @@ export const servicesUpdater = (input: {
       report = waitingFor(ready, since, running)
       claiming = (yield* Clock.currentTimeMillis) < Date.parse(report.claimsUntil)
 
+      if (!maySwitch()) {
+        yield* Effect.sleep(looksEvery)
+        continue
+      }
+
       const looked = yield* input.engine
         .whileNoneRuns(
           Effect.suspend(() => take(ready)),
@@ -257,6 +265,11 @@ export const servicesUpdater = (input: {
           }
 
           const cutOff = ready.filter(update => update.cutOff)
+
+          if (cutOff.length > 0 && !maySwitch()) {
+            yield* Effect.sleep(looksEvery)
+            continue
+          }
 
           if (cutOff.length > 0) yield* input.engine.whilePaused(take(cutOff))
 

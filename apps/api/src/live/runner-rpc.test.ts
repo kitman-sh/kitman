@@ -1245,6 +1245,25 @@ describe('Runner RPC group', () => {
             answer: { outcome: 'stopped' },
             result: { outcome: 'stopped' }
           },
+          landingGrounds: {
+            request: { missionId: 'mission-1', taskId: 'task-1', changeRequestId: 'cr-1', blocker: 'KIT-2' },
+            reaches: [
+              'landingGrounds',
+              { missionId: 'mission-1', taskId: 'task-1', changeRequestId: 'cr-1', blocker: 'KIT-2' }
+            ],
+            answer: {
+              readAt: '2026-12-24T16:40:00.000Z',
+              head: 'abc',
+              baseHead: 'def',
+              runnerVersions: { oldest: '0.186.0', newest: '0.187.0' }
+            },
+            result: {
+              readAt: '2026-12-24T16:40:00.000Z',
+              head: 'abc',
+              baseHead: 'def',
+              runnerVersions: { oldest: '0.186.0', newest: '0.187.0' }
+            }
+          },
           proposeLesson: {
             request: { missionId: 'mission-1', about: 'vision', text: 'Build one export at a time.' },
             reaches: [
@@ -1434,6 +1453,12 @@ describe('Runner RPC group', () => {
             answer: { runId: 'run-2', loop: 'plan', status: 'completed', output: { planned: true } },
             result: { runId: 'run-2', loop: 'plan', status: 'completed', output: { planned: true } }
           },
+          runArtifact: {
+            request: { runId: 'run-2', kind: 'plan' },
+            reaches: ['runArtifact', { runId: 'run-2', kind: 'plan' }],
+            answer: { artifact: { artifactId: 'artifact-1', title: 'Plan', text: 'Ship it', data: { tickets: [] } } },
+            result: { artifact: { artifactId: 'artifact-1', title: 'Plan', text: 'Ship it', data: { tickets: [] } } }
+          },
           openConversation: {
             request: { role: 'pm', agent: 'agent-pm', prompt: 'Shape it', output: { type: 'object' } },
             reaches: [
@@ -1523,6 +1548,7 @@ describe('Runner RPC group', () => {
     { hostStep: 'narrowTask', code: 'narrow_criteria_mismatch', status: 400 },
     { hostStep: 'narrowTask', code: 'narrow_takes_all', status: 400 },
     { hostStep: 'narrowTask', code: 'narrow_not_approved', status: 400 },
+    { hostStep: 'narrowTask', code: 'narrowed_before', status: 400 },
     { hostStep: 'stopIdleRun', code: 'not_the_pm', status: 403 },
     { hostStep: 'fileKitmanBug', code: 'not_the_pm', status: 403 },
     { hostStep: 'sendKitmanBug', code: 'step_refused', status: 400 },
@@ -1780,7 +1806,7 @@ describe('Runner RPC group', () => {
       }).pipe(Effect.scoped)
   )
 
-  it.effect('reads a pipeline with `behind` only when the program asks for it', () =>
+  it.effect('reads a pipeline with `behind` and `forgeChecksRequired` only when the program asks for each', () =>
     Effect.gen(function* () {
       const requests: unknown[] = []
       const read = { head: 'h1', status: 'success' as const, source: 'forge' as const, jobs: [], behind: true }
@@ -1805,14 +1831,24 @@ describe('Runner RPC group', () => {
         RpcClient.withHeaders(
           Effect.all([
             client.PipelineStatus({ lease: workLease, step: 'held', changeRequestId: 'cr-1', behind: true }),
+            client.PipelineStatus({
+              lease: workLease,
+              step: 'forge-checks',
+              changeRequestId: 'cr-1',
+              forgeChecksRequired: true
+            }),
             client.PipelineStatus({ lease: workLease, step: 'pipeline', changeRequestId: 'cr-1' })
           ]),
           programHeaders
         )
       )
 
-      expect(answers).toMatchObject([{ behind: true }, { behind: true }])
-      expect(requests).toEqual([{ changeRequestId: 'cr-1', behind: true }, { changeRequestId: 'cr-1' }])
+      expect(answers).toMatchObject([{ behind: true }, { behind: true }, { behind: true }])
+      expect(requests).toEqual([
+        { changeRequestId: 'cr-1', behind: true },
+        { changeRequestId: 'cr-1', forgeChecksRequired: true },
+        { changeRequestId: 'cr-1' }
+      ])
     }).pipe(Effect.scoped)
   )
 

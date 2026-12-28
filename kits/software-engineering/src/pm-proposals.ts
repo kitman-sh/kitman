@@ -6,6 +6,7 @@ import {
   proposalGrounds,
   type ProposalGrounds,
   recordProposalRound,
+  type VisionRecordKind,
   withdrawMissionProposal
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
@@ -45,44 +46,180 @@ export const RankedMissions = Schema.Struct({
 
 export type RankedMissions = typeof RankedMissions.Type
 
-const json = (proposals: ProposalGrounds['proposals']) =>
-  ['```json', JSON.stringify(proposals, null, 2), '```'].join('\n')
+/**
+ * The most characters each part that grows with the Vision takes. With the fixed text they stay under 60,000: a tenth of
+ * a 200,000-token context, at 3 characters a token.
+ */
+const shares = {
+  description: 8_000,
+  measures: 10_000,
+  missions: 12_000,
+  proposals: 12_000,
+  teams: 4_000
+} as const satisfies Partial<Record<VisionRecordKind, number>>
 
-/** The shape Step's prompt: the Vision's measures and Proposals, and what else to read of Kitman's own data. */
-export const proposalPrompt = (grounds: ProposalGrounds, reason: string) =>
-  [
-    `Shape the Vision ${grounds.vision.name} (${grounds.vision.id}): propose, ranked, the Missions you judge serve its measures. You shape now because ${reason}.`,
+/** The most characters that name the Proposals its share leaves out. */
+const unshownProposals = 4_000
+
+const lineCharacters = 2_000
+
+/** What the PM's Step reads with `vision_record`, by its `read`. */
+const readable: Record<VisionRecordKind, (since: string) => string> = {
+  runs: since => `its Runs and Builds ${since}, with their failures and spend`,
+  bug_tasks: () => 'open Bug Tasks',
+  firewatch_runs: since => `Firewatch Runs ${since}`,
+  releases: since => `Releases ${since}`,
+  unplanned_tasks: () => 'open Tasks in no Mission',
+  inbox: () => "your Delivery Owner's open Inbox items",
+  description: () => "the Vision's whole description",
+  measures: () => 'its measures',
+  missions: () => 'its Missions',
+  proposals: () => 'its open mission Proposals',
+  teams: () => 'the Teams you can name'
+}
+
+/** The text within `characters`, a cut one ending in `note` and never in half a character, which Postgres refuses in JSON. */
+const clip = (text: string, characters: number, note = '…') =>
+  text.length <= characters ? text : `${text.slice(0, characters - note.length).replace(/[\uD800-\uDBFF]$/, '')}${note}`
+
+const more = (left: number, read: keyof typeof shares) => `${left} more: read them with vision_record, read ${read}.`
+
+type Listed = { readonly id: string; readonly text: string }
+
+const listOf = (read: keyof typeof shares, items: readonly Listed[], share: number = shares[read]) => {
+  const lines = items.map(({ id, text }) =>
+    clip(`- ${text}`, lineCharacters, `… [cut: read it whole with vision_record, read ${read}, id ${id}]`)
+  )
+
+  let characters = 0
+
+  const past = lines.findIndex(line => {
+    characters += line.length + 1
+
+    return characters > share
+  })
+
+  const fit = past === -1 ? lines.length : past
+
+  return [...lines.slice(0, fit), ...(fit === lines.length ? [] : [more(lines.length - fit, read)])].join('\n')
+}
+
+const jsonOf = (proposals: ProposalGrounds['proposals']) => {
+  // Its own first: those it must revise rather than propose again.
+  const ordered = proposals.toSorted((a, b) => Number(b.ours) - Number(a.ours))
+  const shown: string[] = []
+  const unshown: Listed[] = []
+  let characters = 0
+
+  for (const proposal of ordered) {
+    const entry = JSON.stringify(proposal, null, 2)
+
+    if (characters + entry.length + 2 > shares.proposals) {
+      const { proposalId: id, ours, mission } = proposal
+
+      unshown.push({ id, text: `${mission.name} (${id}), ${ours ? 'ours' : 'not ours'}` })
+      continue
+    }
+
+    characters += entry.length + 2
+    shown.push(entry)
+  }
+
+  return [
+    ...(shown.length === 0 ? [] : ['```json', `[${shown.join(',\n')}]`, '```']),
+    ...(unshown.length === 0
+      ? []
+      : [
+          'Not shown here: read one whole with vision_record, read proposals, by its id.',
+          listOf('proposals', unshown, unshownProposals)
+        ])
+  ].join('\n')
+}
+
+type Measure = ProposalGrounds['measures'][number]
+
+const noValue: Record<NonNullable<Measure['noValue']>, string> = {
+  unrecorded: 'none, as people record this measure and nobody has yet',
+  no_change: 'none yet, as no change it counts has happened; it is not broken',
+  awaiting_schedule: 'none yet, as its recording Schedule has not fired; it is not broken',
+  overdue: 'none, though a change it counts has happened, so Kitman should have recorded one',
+  hidden: 'none you may see, as they come from work not every reader of the Vision may see'
+}
+
+const valuesOf = (measure: Measure) => {
+  if (measure.values.length > 0) return measure.values.map(value => `${value.value} at ${value.at}`).join(', ')
+
+  return measure.noValue === undefined ? 'none' : noValue[measure.noValue]
+}
+
+const measureLine = (measure: Measure) => ({
+  id: measure.id,
+  text: `${measure.name} (${measure.id}): target ${measure.target} ${measure.unit}, ${measure.direction === 'up' ? 'higher' : 'lower'} is better${measure.baseline === undefined ? '' : `, baseline ${measure.baseline}`}; newest values ${valuesOf(measure)}`
+})
+
+const descriptionOf = ({ description, descriptionCut }: ProposalGrounds['vision']) => {
+  if (description === undefined) return 'It has no description.'
+
+  const shown = clip(description, shares.description)
+
+  return shown === description && descriptionCut === undefined
+    ? description
+    : `${shown}\n\nThis is only its start: read the whole with vision_record, read description.`
+}
+
+const totalsOf = (record: NonNullable<ProposalGrounds['record']>, since: string) => {
+  const { outcomes, spend } = record.runs
+
+  return [
+    `Runs and Builds ${since}: ${outcomes.succeeded} succeeded, ${outcomes.partial} partial, ${outcomes.failed} failed, ${outcomes.stopped} stopped, ${outcomes.running} running.`,
+    `They spent ${spend.unreportedAttempts === 0 ? '' : 'at least '}${spend.tokens.input} input, ${spend.tokens.cached} cached and ${spend.tokens.output} output tokens.`,
+    `Firewatch Runs ${since}: ${record.firewatchRuns}. Releases ${since}: ${record.releases}.`,
+    `Open now: ${record.bugTasks} Bug Tasks, ${record.unplannedTasks} Tasks in no Mission.`
+  ].join('\n')
+}
+
+/**
+ * The shape Step's prompt: the Vision, its measures and Proposals, and what else to read of Kitman's own data. However
+ * much the Vision holds, each part keeps to its share and says how to read what it leaves out.
+ */
+export const proposalPrompt = (grounds: ProposalGrounds, reason: string) => {
+  const { vision } = grounds
+  const since = grounds.since === undefined ? 'so far' : `since ${grounds.since}`
+
+  return [
+    `Shape the Vision ${vision.name} (${vision.id}): propose, ranked, the Missions you judge serve its measures. You shape now because ${reason}.`,
+    ...(vision.activeSince === undefined
+      ? []
+      : [`The Vision became active at ${vision.activeSince}. What is below was read at ${grounds.at}.`]),
+    '## Description',
+    descriptionOf(vision),
     '## Measures',
-    grounds.measures.length === 0
-      ? 'It has no measures.'
-      : grounds.measures
-          .map(
-            measure =>
-              `- ${measure.name} (${measure.id}): target ${measure.target} ${measure.unit}, ${measure.direction === 'up' ? 'higher' : 'lower'} is better${measure.baseline === undefined ? '' : `, baseline ${measure.baseline}`}; newest values ${measure.values.length === 0 ? 'none' : measure.values.map(value => `${value.value} at ${value.at}`).join(', ')}`
-          )
-          .join('\n'),
+    grounds.measures.length === 0 ? 'It has no measures.' : listOf('measures', grounds.measures.map(measureLine)),
     '## Missions',
     grounds.missions.length === 0
       ? 'It has no Missions.'
-      : grounds.missions
-          .map(
-            mission =>
-              `- ${mission.name} (${mission.id}), ${mission.status}${mission.promise === undefined ? '' : `: ${mission.promise}`}`
-          )
-          .join('\n'),
+      : listOf(
+          'missions',
+          grounds.missions.map(({ id, name, status, promise }) => ({
+            id,
+            text: `${name} (${id}), ${status}${promise === undefined ? '' : `: ${promise}`}`
+          }))
+        ),
     '## Open mission Proposals',
-    grounds.proposals.length === 0 ? 'None.' : json(grounds.proposals),
+    grounds.proposals.length === 0 ? 'None.' : jsonOf(grounds.proposals),
     '## Teams',
     grounds.teams.length === 0
       ? 'No Team you can name.'
-      : ['Name one of these as teamId:', ...grounds.teams.map(team => `- ${team.name} (${team.id})`)].join('\n'),
+      : `Name one of these as teamId:\n${listOf(
+          'teams',
+          grounds.teams.map(({ id, name }) => ({ id, text: `${name} (${id})` }))
+        )}`,
+    ...(grounds.record === undefined ? [] : ['## Record', totalsOf(grounds.record, since)]),
     '## Read',
     [
-      "Read the rest from Kitman's own data with the Kitman MCP:",
-      `- its Runs and Builds ${grounds.since === undefined ? 'so far' : `since ${grounds.since}`}, with their failures and spend;`,
-      '- open Bug Tasks and Firewatch Runs, and Releases;',
-      '- Tasks in no Mission;',
-      "- the Vision owner's open Inbox items."
+      "Read the rest from Kitman's own data with the Kitman MCP's vision_record tool, which only reads. Its `read` is one of:",
+      ...Object.entries(readable).map(([read, what]) => `- ${read}: ${what(since)}`),
+      'It answers a page at a time, newest first: pass its next as cursor for more, an id for one item whole, and since, outcome or loop for fewer Runs.'
     ].join('\n'),
     '## Answer',
     [
@@ -92,6 +229,7 @@ export const proposalPrompt = (grounds: ProposalGrounds, reason: string) =>
       'Revise an open Proposal that is ours, by its proposalId, rather than proposing it again; Withdraw one of ours you no longer rank, with why. Leave every Proposal that is not ours alone.'
     ].join('\n')
   ].join('\n\n')
+}
 
 /** Why a PM does not shape a Vision without measures: it ranks Missions by them. */
 const unmeasuredReason = 'Its Vision has no measures to rank Missions by: add measures, then ask it to shape'
@@ -115,19 +253,29 @@ const missionOf = (entry: typeof NewMission.Type | typeof ReviseMission.Type) =>
  */
 export const proposeMissions = (visionId: string, key: string, reason: string, at?: string) =>
   Effect.gen(function* () {
-    const read = yield* proposalGrounds(`shape_context:${key}`, visionId)
-
-    if (read.vision.status !== 'active') return read
-
     const journal = (name: string, kind: string, subject: { type: ActionSubjectType; id: string }, why: string) =>
       action(name, { v: 1, kind, subject, reason: why, ...(at === undefined ? undefined : { at }) })
 
     const vision = { type: 'vision', id: visionId } as const
 
+    const journalFailure = (why: string) =>
+      Effect.as(journal(`shape_failed:${key}`, 'shape_failed', vision, why), Option.none())
+
+    const grounds = yield* proposalGrounds(`shape_context:${key}`, visionId).pipe(
+      Effect.asSome,
+      Effect.catchTag('StepFailed', failed => journalFailure(failed.reason))
+    )
+
+    if (Option.isNone(grounds)) return
+
+    const read = grounds.value
+
+    if (read.vision.status !== 'active') return
+
     if (read.measures.length === 0) {
       yield* journal(`shape_skipped:${key}`, 'shape_skipped', vision, unmeasuredReason)
 
-      return read
+      return
     }
 
     const proposal = (id: string) => ({ type: 'proposal', id }) as const
@@ -135,14 +283,12 @@ export const proposeMissions = (visionId: string, key: string, reason: string, a
     const ranked = yield* pm(`shape:${key}`, { prompt: proposalPrompt(read, reason), output: RankedMissions }).pipe(
       Effect.asSome,
       Effect.catchTags({
-        StepFailed: failed =>
-          Effect.as(journal(`shape_failed:${key}`, 'shape_failed', vision, failed.reason), Option.none()),
-        OutputInvalid: invalid =>
-          Effect.as(journal(`shape_failed:${key}`, 'shape_failed', vision, invalid.message), Option.none())
+        StepFailed: failed => journalFailure(failed.reason),
+        OutputInvalid: invalid => journalFailure(invalid.message)
       })
     )
 
-    if (Option.isNone(ranked)) return read
+    if (Option.isNone(ranked)) return
 
     if (ranked.value.entries.length === 0)
       yield* journal(
@@ -222,6 +368,4 @@ export const proposeMissions = (visionId: string, key: string, reason: string, a
     yield* recordProposalRound(`shaped:${key}`, visionId, read.at).pipe(
       Effect.catchTag('StepFailed', failed => refused(`shaped:${key}`, vision, failed))
     )
-
-    return read
   })

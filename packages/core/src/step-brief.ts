@@ -126,6 +126,8 @@ export type EarlierAnswer = {
   readonly prompt: string
   readonly options?: readonly string[]
   readonly answer: string
+  /** The person answered in words instead of picking an option, so it declines none by itself. */
+  readonly inWords?: true
   /** Nobody answered: the Run took the Question's default, or full auto took its answer. */
   readonly byDefault?: true
 }
@@ -137,7 +139,9 @@ export const BriefAnswerPromptCap = 4_000
 const BriefAnswerPromptHead = 1_000
 
 const answerLine = (item: EarlierAnswer) => {
-  const declined = (item.options ?? []).filter(option => option !== item.answer)
+  const options = item.options ?? []
+  const offered = item.inWords === true ? options : []
+  const declined = item.inWords === true ? [] : options.filter(option => option !== item.answer)
 
   const prompt =
     item.prompt.length <= BriefAnswerPromptCap
@@ -146,7 +150,8 @@ const answerLine = (item: EarlierAnswer) => {
 
   return [
     `- ${prompt}`,
-    `  Answer: ${item.answer}${item.byDefault === true ? ' (taken by default)' : ''}`,
+    ...(offered.length === 0 ? [] : [`  Offered: ${offered.join('; ')}`]),
+    `  ${item.inWords === true ? 'Answer, in words' : 'Answer'}: ${item.answer}${item.byDefault === true ? ' (taken by default)' : ''}`,
     ...(declined.length === 0 ? [] : [`  Declined: ${declined.join('; ')}`])
   ].join('\n')
 }

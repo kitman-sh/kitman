@@ -20,8 +20,56 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Everything but the Vitest suite, which is most of the work and runs beside this in shards.
-  checks:
+  # Decide whether the Rust desktop crate needs to be built and tested.
+  changes:
+    if: github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      desktop: ${{ steps.filter.outputs.desktop }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - id: filter
+        name: Detect desktop changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          MERGE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MERGE_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          desktop=true
+          if [ "$EVENT_NAME" = "merge_group" ]; then
+            base="$MERGE_BASE_SHA"
+            head="$MERGE_HEAD_SHA"
+          elif [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_REF" ]; then
+            base="origin/${BASE_REF}"
+            head="HEAD"
+          else
+            base=""
+            head=""
+          fi
+          if [ -n "$base" ] && [ -n "$head" ]; then
+            if changed="$(git diff --name-only "${base}...${head}")"; then
+              if grep -qE '^apps/desktop/' <<<"$changed"; then
+                desktop=true
+              else
+                desktop=false
+              fi
+            else
+              echo "Diff against ${base}...${head} failed; defaulting desktop=true."
+            fi
+          else
+            echo "Missing diff refs; defaulting desktop=true."
+          fi
+          echo "desktop=${desktop}" | tee -a "$GITHUB_OUTPUT"
+
+  # Static checks, builds, and non-Vitest suites run beside the Vitest shards.
+  lint:
     if: github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -38,12 +86,75 @@ jobs:
           filter: blob:none
           persist-credentials: false
       - uses: ./.github/actions/platform
+        with:
+          postgres: 'false'
+          save-cache: 'true'
       - run: bun scripts/verify-container-closure.ts
       - run: bun run lint
+
+  typecheck:
+    if: github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env: *platform-env
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: ./.github/actions/platform
+        with:
+          postgres: 'false'
       - run: bun run typecheck
+
+  web-build:
+    if: github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env: *platform-env
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: ./.github/actions/platform
+        with:
+          postgres: 'false'
       - run: bun --filter @kitman/web build
-      - run: bun --filter @kitman/site build
       - run: bun run check:web-bundle-size
+
+  site-build:
+    if: github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env: *platform-env
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: ./.github/actions/platform
+        with:
+          postgres: 'false'
+      - run: bun --filter @kitman/site build
+
+  test-rest:
+    if: github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env: *platform-env
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: ./.github/actions/platform
+        with:
+          postgres: 'true'
       - run: bun run test:rest
       - run: bun scripts/code-mode-smoke.ts
 
@@ -55,7 +166,7 @@ jobs:
       # A failing shard leaves the others running, so one round shows every failing test.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     env: *platform-env
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -70,19 +181,24 @@ jobs:
   # GitHub skips a job whose `needs` failed.
   platform:
     if: always() && (github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository)
-    needs: [checks, tests]
+    needs: [lint, typecheck, web-build, site-build, test-rest, tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Every part passed
-        run: test "$CHECKS $TESTS" = 'success success'
+        run: test "$LINT $TYPECHECK $WEB_BUILD $SITE_BUILD $TEST_REST $TESTS" = 'success success success success success success'
         env:
-          CHECKS: ${{ needs.checks.result }}
+          LINT: ${{ needs.lint.result }}
+          TYPECHECK: ${{ needs.typecheck.result }}
+          WEB_BUILD: ${{ needs.web-build.result }}
+          SITE_BUILD: ${{ needs.site-build.result }}
+          TEST_REST: ${{ needs.test-rest.result }}
           TESTS: ${{ needs.tests.result }}
 
   # The desktop app is a Rust crate, outside the Bun workspace that the jobs above check.
-  desktop:
-    if: github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
+  desktop-build:
+    needs: [changes]
+    if: needs.changes.outputs.desktop == 'true' && (github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -92,12 +208,36 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Cache Cargo dependencies and target
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            apps/desktop/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('apps/desktop/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgtk-3-dev libayatana-appindicator3-dev libxkbcommon-dev libwayland-dev
       # The Rust toolchain the desktop app builds with.
       - run: rustup toolchain install 1.99 --profile minimal --component rustfmt,clippy && rustup default 1.99
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+
+  # The one name the merge rules wait for on desktop; runs always so a skipped desktop-build only passes when unchanged.
+  desktop:
+    if: always() && (github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository)
+    needs: [changes, desktop-build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Desktop passed or was unchanged
+        run: test "$CHANGES" = 'success' && { test "$DESKTOP_CHANGED" != 'true' || test "$DESKTOP_BUILD" = 'success'; }
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          DESKTOP_CHANGED: ${{ needs.changes.outputs.desktop }}
+          DESKTOP_BUILD: ${{ needs.desktop-build.result }}
 
   # A pushed branch is public before this runs, so it stops a private term from reaching master, not from being seen.
   private-terms:

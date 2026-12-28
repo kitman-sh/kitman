@@ -279,9 +279,13 @@ export const hostStepHandlersFor = ({
       ),
     recordRelease: (request, { lease, step, options }) =>
       withHostEffects(options, lease, effects => effects.recordRelease(lease, { step, ...request })),
-    pipelineStatus: ({ changeRequestId, behind }, { lease, options }) =>
+    pipelineStatus: ({ changeRequestId, behind, forgeChecksRequired }, { lease, options }) =>
       withHostEffects(options, lease, effects =>
-        effects.pipelineStatus(lease, { changeRequestId, ...(behind === true ? { behind } : undefined) })
+        effects.pipelineStatus(lease, {
+          changeRequestId,
+          ...(behind === true ? { behind } : undefined),
+          ...(forgeChecksRequired === true ? { forgeChecksRequired } : undefined)
+        })
       ),
     reviewThreads: ({ changeRequestId }, { lease, options }) =>
       withHostEffects(options, lease, effects => effects.reviewThreads(lease, { changeRequestId })),
@@ -498,6 +502,8 @@ export const hostStepHandlersFor = ({
       Effect.flatMap(checked(NarrowTaskStep.request, request), narrow =>
         journal(options.clientId, lease, store => store.narrowTask(lease, narrow))
       ),
+    landingGrounds: (request, { lease, options }) =>
+      withHostEffects(options, lease, effects => effects.landingGrounds(lease, request)),
     stopIdleRun: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.stopIdleRun(lease, request)),
     proposeLesson: (request, { lease, step, options }) =>
@@ -578,6 +584,8 @@ export const hostStepHandlersFor = ({
       ),
     runResult: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.runResult(lease, request)),
+    runArtifact: (request, { lease, options }) =>
+      journal(options.clientId, lease, store => store.runArtifact(lease, request)),
     openConversation: (request, { lease, step, options }) =>
       journal(options.clientId, lease, store =>
         store.openConversation(lease, { step, deferredName: conversationDeferred(step).name, ...request })

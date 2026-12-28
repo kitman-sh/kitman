@@ -94,6 +94,7 @@ import { harnessErrorDiagnosis, harnessLogErrors } from './harness-error-diagnos
 import type { SecretRefusal } from './secret-proxy'
 import { RepoMaterializationError, repositoryUrl } from './repo-materializer'
 import type { NetworkHostWatch } from './network-host-watch'
+import { withProcessLock } from './process-lock'
 import { controlFailureKind, type HarnessSpend, type ReplicaSignals } from './runner-replica'
 import { tempDirectoryScoped } from './temp-directory'
 import {
@@ -290,7 +291,13 @@ export const gitRemote = (repoBinding: RepoBinding, credential: GitCredential | 
 
 const clonePermits = new Map<string, Semaphore.Semaphore>()
 
-/** One at a time in a clone: a replica runs several Steps, and git cannot clone or fetch into one repository twice. */
+/** `<root>/locks/<repoBindingId>` for the clone `<root>/repos/<repoBindingId>`. */
+const cloneLock = (directory: string) => directory.replace(/\/repos\/([^/]+)$/u, '/locks/$1')
+
+/**
+ * One at a time in a clone: a replica runs several Steps, git cannot clone or fetch into one repository twice, and while
+ * a Runner updates two of its processes use the clone.
+ */
 const inClone =
   (directory: string) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>) => {
@@ -298,7 +305,7 @@ const inClone =
 
     clonePermits.set(directory, permit)
 
-    return permit.withPermits(1)(effect)
+    return permit.withPermits(1)(withProcessLock(cloneLock(directory))(effect))
   }
 
 /** Attempts whose worktrees are in use, by Run directory, shared by every `runCheckouts` of the process. */
@@ -522,7 +529,7 @@ export const runCheckouts = (
     work: CheckoutWork,
     repoBinding: RepoBinding,
     checkpoint?: { readonly ref: string; readonly revision: string },
-    checkoutOptions?: { readonly seed?: boolean; readonly removeOnClose?: boolean }
+    checkoutOptions?: { readonly seed?: boolean; readonly removeOnClose?: boolean; readonly fetch?: boolean }
   ) =>
     Effect.gen(function* () {
       yield* inUse(work)
@@ -536,10 +543,18 @@ export const runCheckouts = (
       if (checkoutOptions?.removeOnClose === true)
         yield* Effect.addFinalizer(() => Effect.ignore(removeWorktree(work, repoBinding)))
 
-      // A checkpoint fetches its own ref below. Otherwise origin is fetched every time: the agent cannot reach the
-      // forge itself, so the target branch a Step merges or compares against is as fresh as this fetch. A base commit
-      // already here still starts the Step when the forge cannot be reached.
-      if (checkpoint === undefined) {
+      // A checkpoint fetches its own ref below. Otherwise origin is fetched every time unless the caller opted out
+      // (`fetch: false`, e.g. after already fetching for this verification or for a held immutable commit id). An
+      // immutable commit id that is not yet held is still fetched. A base commit already here still starts the Step
+      // when the forge cannot be reached.
+      const isImmutableRevision =
+        work.baseRevision !== undefined && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(work.baseRevision)
+
+      const shouldFetch =
+        checkpoint === undefined &&
+        (checkoutOptions?.fetch !== false || (isImmutableRevision && !(yield* holds(repository, work.baseRevision))))
+
+      if (shouldFetch) {
         const fetched = yield* Effect.exit(fetch(repository, env))
 
         if (Exit.isFailure(fetched)) {
@@ -648,6 +663,8 @@ export const runCheckouts = (
     tagCommit,
     transferEnv,
     reaches,
+    holds: (repoBinding: RepoBinding, revision: string | undefined) =>
+      inCloneOf(repoBinding)(Effect.flatMap(cloned(repoBinding), ({ directory }) => holds(directory, revision))),
     checkout,
     removeWorktree,
     scratch,

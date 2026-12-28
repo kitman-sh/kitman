@@ -88,6 +88,10 @@ export {
 } from './open-question'
 
 export {
+  runArtifact,
+  RunArtifactRead,
+  RunArtifactRequest,
+  RunArtifactStep,
   RunResult,
   RunResultStep,
   runResult,
@@ -357,6 +361,8 @@ export {
   GroundsMeasure,
   GroundsMission,
   GroundsProposal,
+  VisionRecordKinds,
+  type VisionRecordKind,
   proposalGrounds,
   ProposalGroundsStep,
   ProposalGrounds,
@@ -396,6 +402,10 @@ export {
   stopIdleRun,
   StopIdleRunStep,
   IdleRunStop,
+  landingGrounds,
+  LandingGrounds,
+  LandingGroundsRequest,
+  LandingGroundsStep,
   Lesson,
   LessonProposed,
   proposeLesson,

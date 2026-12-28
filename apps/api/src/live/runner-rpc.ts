@@ -979,11 +979,8 @@ export const runnerRpcLayer = Effect.gen(function* () {
         step,
         options: askedBy(client.id, waitsWhenUnconfirmed === true)
       }),
-    PipelineStatus: ({ lease, step, changeRequestId, behind }, { client }) =>
-      hostStepHandlers.pipelineStatus(
-        { changeRequestId, ...(behind === true ? { behind } : undefined) },
-        { lease, step, options: askedBy(client.id) }
-      ),
+    PipelineStatus: ({ lease, step, ...request }, { client }) =>
+      hostStepHandlers.pipelineStatus(request, { lease, step, options: askedBy(client.id) }),
     ReportPipeline: ({ lease, step, ...request }, { client }) =>
       hostStepHandlers.reportPipeline(request, { lease, step, options: askedBy(client.id) }),
     ReviewThreads: ({ lease, step, changeRequestId }, { client }) =>
