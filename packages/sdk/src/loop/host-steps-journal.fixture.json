@@ -567,6 +567,25 @@
           "outcome": "stopped"
         }
       },
+      "landing_grounds/landing/1": {
+        "_tag": "Success",
+        "value": {
+          "readAt": "2026-01-01T00:00:00.000Z",
+          "head": "head-of-change-request",
+          "baseHead": "base-of-change-request",
+          "behind": false,
+          "runnerVersions": {
+            "oldest": "0.1.0",
+            "newest": "0.1.0"
+          },
+          "blocker": {
+            "taskId": "blocker",
+            "done": false,
+            "closed": false,
+            "parked": false
+          }
+        }
+      },
       "propose_lesson/lesson/1": {
         "_tag": "Success",
         "value": {
@@ -1049,6 +1068,22 @@
     },
     "idleStopped": {
       "outcome": "stopped"
+    },
+    "landing": {
+      "readAt": "2026-01-01T00:00:00.000Z",
+      "head": "head-of-change-request",
+      "baseHead": "base-of-change-request",
+      "behind": false,
+      "runnerVersions": {
+        "oldest": "0.1.0",
+        "newest": "0.1.0"
+      },
+      "blocker": {
+        "taskId": "blocker",
+        "done": false,
+        "closed": false,
+        "parked": false
+      }
     },
     "lesson": {
       "status": "proposed",
@@ -1838,6 +1873,27 @@
       "status": "succeeded",
       "result": {
         "outcome": "stopped"
+      }
+    },
+    {
+      "name": "landing",
+      "kind": "landing_grounds",
+      "status": "succeeded",
+      "result": {
+        "readAt": "2026-01-01T00:00:00.000Z",
+        "head": "head-of-change-request",
+        "baseHead": "base-of-change-request",
+        "behind": false,
+        "runnerVersions": {
+          "oldest": "0.1.0",
+          "newest": "0.1.0"
+        },
+        "blocker": {
+          "taskId": "blocker",
+          "done": false,
+          "closed": false,
+          "parked": false
+        }
       }
     },
     {

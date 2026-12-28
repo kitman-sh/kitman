@@ -138,6 +138,7 @@ const conductorOn = (
       readonly merge?: boolean
       readonly hold?: boolean
       readonly level?: boolean
+      readonly freshMerge?: boolean
       readonly head?: string
       readonly maxCycles?: number
       readonly notRun?: readonly string[]
@@ -3213,6 +3214,27 @@ describe('conductor', () => {
       expect(run.agentLaunches.map(launch => launch.step)).toEqual(['looked/caughtUp/level/sync'])
       expect(run.steps.map(step => step.name).slice(0, 2)).toEqual(['looked/pipeline', 'looked/caughtUp/level/sync'])
     })
+
+    it.each([
+      ['fails', red(before)],
+      ['passed', green(before)]
+    ])(
+      'told to merge its target in first, does so though the branch only lacks commits and its pipeline %s',
+      async (_what, first) => {
+        const run = await Effect.runPromise(
+          conductorOn([first, green(after)], {
+            input: { merge: true, branch: 'main', freshMerge: true },
+            outputs: { 'looked/caughtUp/level/sync': caughtUp({}) },
+            events: { 'looked#2/mergeable': landed['looked/mergeable'], 'looked#2/approved': kitmanApprovedAt(after) }
+          })
+        )
+
+        expect(output(run.result)).toMatchObject({ status: 'merged', fixRounds: 0 })
+        expect(run.agentLaunches.map(launch => launch.step)).toEqual(['looked/caughtUp/level/sync'])
+        expect(run.steps.map(step => step.name).slice(0, 2)).toEqual(['looked/pipeline', 'looked/caughtUp/level/sync'])
+        expect(run.merges.map(merge => merge.head)).toEqual([after])
+      }
+    )
 
     it('waits out the pipeline of a branch that is only behind, then catches up at once and merges on the turn it holds', async () => {
       const behind = (pipeline: PipelineStatus): PipelineStatus => ({ ...pipeline, needsRebase: true })

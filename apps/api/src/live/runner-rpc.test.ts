@@ -1245,6 +1245,25 @@ describe('Runner RPC group', () => {
             answer: { outcome: 'stopped' },
             result: { outcome: 'stopped' }
           },
+          landingGrounds: {
+            request: { missionId: 'mission-1', taskId: 'task-1', changeRequestId: 'cr-1', blocker: 'KIT-2' },
+            reaches: [
+              'landingGrounds',
+              { missionId: 'mission-1', taskId: 'task-1', changeRequestId: 'cr-1', blocker: 'KIT-2' }
+            ],
+            answer: {
+              readAt: '2026-12-24T16:40:00.000Z',
+              head: 'abc',
+              baseHead: 'def',
+              runnerVersions: { oldest: '0.186.0', newest: '0.187.0' }
+            },
+            result: {
+              readAt: '2026-12-24T16:40:00.000Z',
+              head: 'abc',
+              baseHead: 'def',
+              runnerVersions: { oldest: '0.186.0', newest: '0.187.0' }
+            }
+          },
           proposeLesson: {
             request: { missionId: 'mission-1', about: 'vision', text: 'Build one export at a time.' },
             reaches: [
@@ -1529,6 +1548,7 @@ describe('Runner RPC group', () => {
     { hostStep: 'narrowTask', code: 'narrow_criteria_mismatch', status: 400 },
     { hostStep: 'narrowTask', code: 'narrow_takes_all', status: 400 },
     { hostStep: 'narrowTask', code: 'narrow_not_approved', status: 400 },
+    { hostStep: 'narrowTask', code: 'narrowed_before', status: 400 },
     { hostStep: 'stopIdleRun', code: 'not_the_pm', status: 403 },
     { hostStep: 'fileKitmanBug', code: 'not_the_pm', status: 403 },
     { hostStep: 'sendKitmanBug', code: 'step_refused', status: 400 },
