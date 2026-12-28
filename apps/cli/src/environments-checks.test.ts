@@ -172,7 +172,7 @@ realEngineTests(it => {
             { name: 'tools', command: 'jq --version && node --version' },
             { name: 'clean', command: 'git status --porcelain && git rev-parse HEAD' },
             { name: 'home', command: `cat ${home}/secret` },
-            { name: 'network', command: 'curl -sS --max-time 10 https://unlisted.example.com' }
+            { name: 'network', command: 'curl -sS --fail --max-time 10 https://unlisted.example.com' }
           ])
         )
 

@@ -1,23 +1,24 @@
-import type { BlockedNetworkHost } from '@kitman/core'
+import { NetworkHostRefusal, type RefusedNetworkHost } from '@kitman/core'
+import * as Schema from 'effect/Schema'
 import type { VmId } from './policy'
 
 export type RefusalReason =
+  | NetworkHostRefusal
   /** It did not come from smolvm, by its first bytes. */
   | 'not_the_engine'
   | 'wrong_token'
   | 'unknown_vm'
   /** Neither a ClientHello nor an HTTP request named one host in time, and the policy does not list its address. */
   | 'no_name'
-  | `blocked_by_${BlockedNetworkHost['level']}`
-  | 'not_allowed'
   /** The name could not be looked up, or has no address. */
   | 'not_found'
-  /**
-   * The host has only addresses that are loopback, link-local, cloud metadata or the machine's own, or private ones the
-   * policy does not list it for.
-   */
-  | 'private_address'
   | 'unreachable'
+
+/** Whether a policy refused the host, and not a failure to reach it, which a program may well try again. */
+export const isHostRefusal = Schema.is(NetworkHostRefusal)
+
+/** A host a VM was refused, and when it last was, in milliseconds since the epoch. */
+export type RefusedHost = RefusedNetworkHost & { readonly at: number }
 
 /** A connection Egress refused. It never holds what the connection carried. */
 export type Refusal = {

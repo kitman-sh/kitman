@@ -532,6 +532,43 @@ setsid sleep 300 >/dev/null 2>&1 & echo $! >/tmp/${repository.feature}`
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
+  it.live('name each host they were refused once, in the output of the check that was refused it', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin(none)
+      let refuse: (host: string) => Effect.Effect<void> = () => Effect.void
+
+      const here = yield* engineRunningHere({
+        before: ({ name }) =>
+          name === 'first' || name === 'second'
+            ? Effect.suspend(() =>
+                Effect.forEach(['same.example', 'same.example', `${name}.example`], host => refuse(host), {
+                  discard: true
+                })
+              )
+            : Effect.void
+      })
+
+      refuse = host => here.memory.refuseHost('environment-1', { host, reason: 'not_allowed' })
+
+      const checks = [
+        { name: 'first', command: 'echo one' },
+        { name: 'quiet', command: 'echo nothing' },
+        { name: 'second', command: 'echo two; exit 1' }
+      ]
+
+      const outcome = yield* verifying({ sandbox: inVm(here.engine) }, checkedWork(repository, checks))
+
+      const refused = (host: string) =>
+        `network_host_refused: Kitman refused the connection to ${host}: it is not on the list of hosts and ports this work may reach. A person can allow it in the Workspace's or the Team's settings.\n`
+
+      expect(outcome.evidence?.head.checks).toMatchObject([
+        { name: 'first', status: 'passed', outputTail: `one\n${refused('same.example')}${refused('first.example')}` },
+        { name: 'quiet', status: 'passed', outputTail: 'nothing\n' },
+        { name: 'second', status: 'failed', outputTail: `two\n${refused('same.example')}${refused('second.example')}` }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('keep the results of checks that pass while Egress is down', () =>
     Effect.gen(function* () {
       const repository = yield* checkedOrigin(none)

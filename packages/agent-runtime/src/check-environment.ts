@@ -1,4 +1,4 @@
-import { environmentNetworkHosts, missingDirectoryOutput, sha256Hex } from '@kitman/core'
+import { environmentNetworkHosts, missingDirectoryOutput, refusedNetworkHostText, sha256Hex } from '@kitman/core'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { networkHostsOverlap } from '@kitman/core/network-host'
 import * as Clock from 'effect/Clock'
@@ -253,6 +253,8 @@ const StepNote = Schema.Struct({
   checkout: Schema.Int,
   processesId: Schema.optionalKey(Schema.String),
   reaped: Schema.optionalKey(Schema.Boolean),
+  /** When a script began, in milliseconds since the epoch. */
+  startedAt: Schema.optionalKey(Schema.Finite),
   /** The run of Egress a script began under; none when no Egress answered. */
   egressStart: Schema.optionalKey(Schema.String),
   /** What the Environment's Docker held as a script that uses it began. */
@@ -614,11 +616,17 @@ const networkRetries = Schedule.min([Schedule.exponential('200 millis'), Schedul
 /** Go's words for a connection that Egress closed, by the host it was for. */
 const refusedConnection = /"https?:\/\/([^/"\s:]+)[^"\s]*": (?:read tcp \S+: read: connection reset by peer|EOF)/gu
 
+/** Docker's words around the answer Egress gave it in a registry's place. */
+const answeredRefusal =
+  /(?:denied: |403 response body.*)Kitman refused the connection to ([^\s:]+): |request to https?:\/\/([^/"\s:]+)\S*: 403 Forbidden/gu
+
 /** Names the registries Docker could not pull from because they are not among `hosts`; `undefined` without any. */
 export const refusedPull = (output: string, hosts: readonly string[]) => {
-  const refused = [...new Set([...output.matchAll(refusedConnection)].flatMap(([, host]) => host ?? []))].filter(
-    host => !hosts.some(listed => networkHostsOverlap(listed, host))
+  const named = [...output.matchAll(refusedConnection), ...output.matchAll(answeredRefusal)].flatMap(
+    ([, host, requested]) => host ?? requested ?? []
   )
+
+  const refused = [...new Set(named)].filter(host => !hosts.some(listed => networkHostsOverlap(listed, host)))
 
   return refused.length === 0
     ? undefined
@@ -884,6 +892,19 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
 
     const refusedPullNow = (output: string) =>
       Effect.map(network, ({ allowed, privateHosts = [] }) => refusedPull(output, [...allowed, ...privateHosts]))
+
+    /** A line for each host the Environment was refused since `startedAt`. */
+    const refusedHostsSince = (environment: string, startedAt: number) =>
+      engine.refusedHosts(environment).pipe(
+        Effect.map(refused =>
+          refused.flatMap(({ at, ...host }) =>
+            at >= startedAt ? [`network_host_refused: ${refusedNetworkHostText(host)}`] : []
+          )
+        ),
+        Effect.catch(({ message }) =>
+          Effect.as(Effect.logWarning('refused_hosts_unread', { environment, reason: message }), [])
+        )
+      )
 
     /** Holds the Environment, which has `applied`, to each new list, trying the newest again until it is taken. */
     const followNetwork = (environment: string, applied: EnvironmentNetwork) => {
@@ -1478,7 +1499,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
               Object.entries(call.inputs).toSorted(([a], [b]) => a.localeCompare(b))
             ),
             Effect.gen(function* () {
-              const noted = yield* prepared
+              const noted = { ...(yield* prepared), startedAt: yield* Clock.currentTimeMillis }
               const start = yield* egressStart
 
               return start === undefined ? noted : { ...noted, egressStart: start }
@@ -1560,10 +1581,18 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
               ? undefined
               : { ranMillis: ranMillis + (started.ended ? 0 : (yield* Clock.currentTimeMillis) - takenUpAt) }
 
-          const refused = ended.exitCode === 0 ? undefined : yield* refusedPullNow(ended.output)
-          const ran = refused === undefined ? ended : { ...ended, output: `${ended.output.trimEnd()}\n${refused}\n` }
+          const refusedPulls = ended.exitCode === 0 ? undefined : yield* refusedPullNow(ended.output)
 
-          if (refused !== undefined) yield* call.onOutput?.(new TextEncoder().encode(`\n${refused}\n`)) ?? Effect.void
+          // What a measure or command that ended well prints is its result.
+          const refusedHosts =
+            started.startedAt === undefined || (spec.work.kind !== 'check' && ended.exitCode === 0)
+              ? []
+              : yield* refusedHostsSince(environment, started.startedAt)
+
+          const refused = [...(refusedPulls === undefined ? [] : [refusedPulls]), ...refusedHosts].join('\n')
+          const ran = refused === '' ? ended : { ...ended, output: `${ended.output.trimEnd()}\n${refused}\n` }
+
+          if (refused !== '') yield* call.onOutput?.(new TextEncoder().encode(`\n${refused}\n`)) ?? Effect.void
 
           if (call.reaped) {
             yield* own(environment, reap, processesId)

@@ -297,6 +297,13 @@ What it decides:
   even where it is also allowed. Egress looks an
   allowed name up on this machine and connects to what it finds, at the port the
   program dialled. The address the program dialled is ignored where there is a name.
+- **A refused program is told why.** Where it named a host over TLS or HTTP that is not
+  listed, is blocked or has a private address, Egress answers its request with a 403 and
+  sends nothing on. The text names the host, says whether it is not listed or which level
+  blocks it, and where a person can allow it; the header `Kitman-Blocked-Host` has the
+  host. Over TLS, Egress presents a certificate for that host from the Runner's
+  authority, the one the Environment was given to trust. A program with a trust store of
+  its own sees a certificate error instead. Every other refusal closes the connection.
 - **It decides once for each connection**, by the first name in it. A later request
   on the same connection, or a `Host` inside TLS, is not seen.
 - **A changed policy decides the connections after it.** An open connection goes on
@@ -338,7 +345,10 @@ only the Runner's user can open:
   and whose work is in it. A VM without a policy reaches nothing. It names its own version at `/version`,
   so a Runner and an Egress of neighbouring releases work together; one that names none is
   version 1. A Runner that does not know the version leaves that Egress to the Environments that
-  run, starts no new one and reports `egress_down` until it has switched it.
+  run, starts no new one and reports `egress_down` until it has switched it. At
+  `/refused/<vm>` it gives the hosts it refused a VM, each once with its reason and when it
+  last refused it, never with a path or query. It holds the newest 100 in memory, so a
+  restart of Egress forgets them.
 - `policies/<vm>.json`: those policies, which a restart reads again. One it cannot
   read is logged as `egress_policy_unreadable`, and its VM reaches nothing. The Runner
   removes those of Environments deleted while Egress was down when it starts, and when
@@ -349,6 +359,11 @@ only the Runner's user can open:
   Running VMs hold the token and the port, so both stay over a restart. When install has to give Egress another
   port, because another program took its own, it makes a new token too.
 - `versions/<version>/kitman`: the program it runs.
+
+A check's output ends with a `network_host_refused:` line for each host its Environment was
+refused while it ran. A measure or command gets them only when it fails, since what it
+prints is its result. A Transcript has the same as a `network_host_refused` entry, beside
+`secret_refused`.
 
 Each refusal is one line of JSON, with no content of the connection:
 
@@ -462,7 +477,7 @@ and new value: `kitman runner settings history <runner>`, `runners.settingsHisto
 | `checkRegistryImage`    | The `registry:3` image a pipeline check pulls Docker Hub through, pinned by digest; does nothing in `vm`                                                                                      | When the Runner starts                                                         |
 | `memoryGib`, `cpuCores` | How much of its machine the Runner may use: `auto` (default) or a number from 1; see [Memory and processor](#memory-and-processor)                                                            | Nothing starts by them yet; it reports what they come to in each heartbeat     |
 | `previousHarnesses`     | The Harnesses an Environment gets at their previous pinned version (default none); see [Harnesses in Environments](#harnesses-in-environments)                                                | For the next Environment; one that exists keeps its own                        |
-| `environmentDiskGib` | The GiB of disk its Environments may keep: `auto` (default), a third of the disk, or a number from 20; see [Disk for Environments](#disk-for-environments) | At once when it hears of it; the next heartbeat reports what it comes to |
+| `environmentDiskGib`    | The GiB of disk its Environments may keep: `auto` (default), a third of the disk, or a number from 20; see [Disk for Environments](#disk-for-environments)                                    | At once when it hears of it; the next heartbeat reports what it comes to       |
 
 ### Disk for Environments
 

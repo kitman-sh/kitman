@@ -125,6 +125,7 @@ import {
   loopInputFields,
   noWebSearchLine,
   privateHostsIgnoredLine,
+  refusedNetworkHostText,
   type PolicyBlockSummary,
   policyLevelNames,
   PolicyName,
@@ -7257,6 +7258,8 @@ const transcriptEventLine = (event: AgentEvent) => {
       return `${event.kind}: ${event.text}`
     case 'secret_refused':
       return `refused ${event.reference ?? 'a tunnel'} for ${event.host}: ${event.reason}`
+    case 'network_host_refused':
+      return refusedNetworkHostText(event)
     case 'no_web_search':
       return noWebSearchLine(event)
     case 'private_hosts_ignored':

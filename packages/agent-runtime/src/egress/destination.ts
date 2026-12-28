@@ -60,9 +60,12 @@ const httpHost = (bytes: Buffer): NameReading => {
   return bytes.length <= maxHeadBytes && /^[a-z-]{1,32}(?: |$)/iu.test(text) ? 'more' : 'none'
 }
 
+/** Whether a connection that starts with `bytes` speaks TLS. */
+export const isTls = (bytes: Buffer) => bytes[0] === tls.handshake
+
 /** The host a connection is for, by the server name of its ClientHello or the Host of its first HTTP request. */
 export const nameIn = (bytes: Buffer): NameReading => {
   if (bytes.length === 0) return 'more'
 
-  return bytes[0] === tls.handshake ? serverName(bytes) : httpHost(bytes)
+  return isTls(bytes) ? serverName(bytes) : httpHost(bytes)
 }
