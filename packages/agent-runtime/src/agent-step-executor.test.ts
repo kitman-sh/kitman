@@ -988,6 +988,59 @@ describe('agentStepExecutor', () => {
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 
+  it.live('goes on with a Step whose fetch lost a race for a branch reference to another git process', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const scripts = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-race-' })
+
+      const execute = agentStepExecutor({
+        rootDir,
+        heartbeat: () => Effect.succeed(submitted),
+        runAgent: () => Effect.succeed({ status: 'finished' as const })
+      })
+
+      yield* committed(origin, 'feature/other', { 'OTHER.md': 'one\n' })
+      expect(yield* execute(work(origin))).toMatchObject({ status: 'completed' })
+
+      const clone = repositoryClone(rootDir, 'repo-1')
+      const tracking = 'refs/remotes/origin/feature/other'
+      const before = yield* runCommand('git', ['-C', clone, 'rev-parse', tracking])
+
+      yield* committed(origin, 'feature/other-next', { 'OTHER.md': 'two\n' })
+      yield* runCommand('git', ['-C', origin, 'branch', '--force', 'feature/other', 'feature/other-next'])
+
+      // Origin packs objects only once the fetch has read the clone's references, and before it writes them.
+      yield* fs.writeFileString(
+        `${scripts}/pack-objects`,
+        `#!/bin/sh
+if mkdir '${scripts}/raced' 2>/dev/null; then
+  env -u GIT_DIR git -C '${clone}' fetch --quiet '${origin}' '+refs/heads/feature/other:${tracking}' >&2 || exit 1
+fi
+exec "$@"
+`
+      )
+      yield* fs.writeFileString(
+        `${scripts}/upload-pack`,
+        `#!/bin/sh
+echo fetch >> '${scripts}/fetches'
+exec git -c uploadpack.packObjectsHook='${scripts}/pack-objects' upload-pack "$@"
+`
+      )
+      yield* fs.chmod(`${scripts}/pack-objects`, 0o755)
+      yield* fs.chmod(`${scripts}/upload-pack`, 0o755)
+      yield* runCommand('git', ['-C', clone, 'config', 'remote.origin.uploadpack', `${scripts}/upload-pack`])
+
+      const outcome = yield* execute(work(origin, { id: 'attempt-2', stepKey: 'review', checkout: 'read' }))
+
+      expect(yield* fs.exists(`${scripts}/raced`)).toBe(true)
+      expect(yield* runCommand('git', ['-C', clone, 'rev-parse', tracking])).not.toBe(before)
+      expect(outcome).toMatchObject({ status: 'completed' })
+      expect((yield* fs.readFileString(`${scripts}/fetches`)).trim().split('\n').length).toBeGreaterThan(1)
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
   describe('a merge Step', () => {
     /** A Run branch that changed README.md, and a `main` at the forge that has changed it since, as `target`. */
     const movedOn = (target: string, files: Readonly<Record<string, string>> = {}) =>
