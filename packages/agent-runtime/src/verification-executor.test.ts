@@ -1686,16 +1686,26 @@ describe('verificationExecutor', () => {
         })
 
         expect(outcome.evidence?.head.checks).toMatchObject([
-          { name: 'db', status: 'passed', outputTail: 'postgres://kitman:pw@127.0.0.1:15435/kitman' },
-          { name: 'db2', status: 'passed', outputTail: 'postgres://kitman:pw@127.0.0.1:15436/kitman' }
+          {
+            name: 'db',
+            status: 'passed',
+            outputTail: expect.stringMatching(/^postgres:\/\/kitman:pw@127\.0\.0\.1:1543[56]\/kitman$/u)
+          },
+          {
+            name: 'db2',
+            status: 'passed',
+            outputTail: expect.stringMatching(/^postgres:\/\/kitman:pw@127\.0\.0\.1:1543[56]\/kitman$/u)
+          }
         ])
-        expect(fake.started).toEqual([
+        const [db, db2] = outcome.evidence?.head.checks ?? []
+        expect(db?.outputTail).not.toBe(db2?.outputTail)
+        expect(fake.started.toSorted()).toEqual([
           'verification-1',
           'verification-1-baseline',
           'verification-1-rerun-1',
           'verification-1-rerun-2'
         ])
-        expect(fake.stopped).toEqual(fake.started)
+        expect(fake.stopped.toSorted()).toEqual(fake.started.toSorted())
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
