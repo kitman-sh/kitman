@@ -667,6 +667,10 @@ describe('Conductor in line for its target', () => {
   })
 })
 
+/** Scripts each Step by what `answer` says of its name when it runs. */
+const scriptedBy = <Answer>(answer: (step: string) => Answer | undefined) =>
+  new Proxy<{ readonly [step: string]: Answer }>({}, { get: (_, step) => answer(String(step)) })
+
 describe("Conductor where the target lands through the forge's merge queue", () => {
   const own = car('1')
   const queue = 'looked/mergedOnTurn/queue'
@@ -739,5 +743,66 @@ describe("Conductor where the target lands through the forge's merge queue", () 
       status: 'needs_you',
       reason: 'Someone took it out of the merge queue of main'
     })
+  })
+
+  it('lands a head the queue refused once and then took out for a conflict, asking nobody', async () => {
+    const level = sha('b')
+    const forge = { head: own.head, conflicts: false, queued: false, refusals: 0 }
+
+    const enqueued = () => {
+      if (forge.conflicts) return { status: 'refused', reason: 'The pull request has conflicts' }
+
+      if (forge.refusals === 0) {
+        forge.refusals++
+
+        return { status: 'refused', reason: 'GitHub rejected the delivery operation (200)' }
+      }
+
+      // Another ChangeRequest merges first, and the queue takes this head out at once without saying why.
+      if (forge.head === own.head) forge.conflicts = true
+      else forge.queued = true
+
+      return { status: 'queued' }
+    }
+
+    const synced = () => {
+      if (forge.head === own.head && !forge.conflicts) return { status: 'up_to_date', settled: [] }
+
+      Object.assign(forge, { head: level, conflicts: false })
+
+      return {
+        status: 'merged',
+        settled: [],
+        catchUp: { from: own.head, head: level, conflicted: [], rewritten: [], changed: [], truncated: false }
+      }
+    }
+
+    const run = await Effect.runPromise(
+      testLoop(conductor, {
+        input: { changeRequestId: own.changeRequestId, branch: 'main', merge: true, offersBackports: false },
+        context: { continuing: undefined, team: undefined, releaseTrigger: { trigger: 'manual', layer: 'workspace' } },
+        hostSteps: scriptedBy(step => {
+          if (/\/enqueue[^/]*$/.test(step)) return enqueued()
+
+          return /\/queue[^/]*$/.test(step) ? { ...available, queued: forge.queued } : undefined
+        }),
+        outputs: scriptedBy(step => (step.endsWith('/sync') ? synced() : undefined)),
+        events: scriptedBy(step => (forge.queued && step.includes('/queueLooked') ? closed : undefined)),
+        activities: {
+          changeRequestRead: {
+            pipeline: () => Effect.sync(() => ({ ...readyAt(forge.head), conflicts: forge.conflicts })),
+            reviewThreads: () => Effect.succeed({ threads: [] })
+          }
+        }
+      })
+    )
+
+    if (!Exit.isSuccess(run.result)) throw new Error(String(run.result.cause))
+
+    const heads = run.hostRequests.flatMap(({ kind, request }) => (kind === 'enqueue_change_request' ? [request] : []))
+
+    expect(run.result.value).toMatchObject({ status: 'merged', revision: sha('9') })
+    expect(heads).toEqual([own.head, own.head, level].map(head => ({ changeRequestId: 'cr-1', head })))
+    expect(run.questions).toEqual([])
   })
 })
