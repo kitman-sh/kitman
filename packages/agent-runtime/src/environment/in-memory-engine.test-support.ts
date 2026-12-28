@@ -69,6 +69,7 @@ export const makeInMemoryEngine = (
   /** What was saved, by the file it was saved to. */
   const snapshots = new Map<string, Pick<Held, 'spec' | 'files'>>()
   const ran: InMemoryCommand[] = []
+  const trusted = new Map<string, string>()
   const answers = Latch.makeUnsafe(true)
   let made = 0
   let egressRuns = true
@@ -201,6 +202,7 @@ export const makeInMemoryEngine = (
 
         move(found, 'running')
       }),
+    trust: (id, certificate) => Effect.map(running(id, 'trust a certificate'), () => void trusted.set(id, certificate)),
     pause: id =>
       Effect.gen(function* () {
         const found = yield* live(id)
@@ -335,6 +337,8 @@ export const makeInMemoryEngine = (
     layer: Layer.succeed(Engine, engine),
     /** Every command run so far. */
     ran,
+    /** The certificate each Environment was last given to trust, whether or not it was removed since. */
+    trusted,
     /** What each Environment not yet removed was created with, and the network it has now. */
     spec: (environment: string) => environments.get(environment)?.spec,
     /** Stops the Engine's service: operations wait for `startService`, then fail with `EngineUnavailable`. */

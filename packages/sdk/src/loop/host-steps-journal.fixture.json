@@ -606,6 +606,13 @@
           "runId": "test-run"
         }
       },
+      "withdraw_question/question-withdrawn/1": {
+        "_tag": "Success",
+        "value": {
+          "questionId": "test-question/asked",
+          "withdrawn": true
+        }
+      },
       "record_measure/measured/1": {
         "_tag": "Success",
         "value": {
@@ -1095,6 +1102,10 @@
     "asked": {
       "questionId": "test-question/asked",
       "runId": "test-run"
+    },
+    "questionWithdrawn": {
+      "questionId": "test-question/asked",
+      "withdrawn": true
     },
     "measured": {
       "at": "1970-01-01T00:00:00.000Z",
@@ -1968,6 +1979,15 @@
       "result": {
         "questionId": "test-question/asked",
         "runId": "test-run"
+      }
+    },
+    {
+      "name": "question-withdrawn",
+      "kind": "withdraw_question",
+      "status": "succeeded",
+      "result": {
+        "questionId": "test-question/asked",
+        "withdrawn": true
       }
     },
     {

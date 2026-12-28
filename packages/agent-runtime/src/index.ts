@@ -48,6 +48,8 @@ export * from './step-containers'
 
 export * from './workspace-retention'
 
+export * from './runner-authority'
+
 export * from './runner-storage'
 
 export * from './warm-bases'

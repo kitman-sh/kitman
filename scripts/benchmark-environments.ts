@@ -13,6 +13,7 @@ import { environmentObstacle } from '@kitman/agent-runtime/environment/environme
 import { type EnvironmentSize, SizeReports } from '@kitman/agent-runtime/environment/environment-sizes'
 import { measuredEngine } from '@kitman/agent-runtime/environment/measured-engine'
 import { verificationBudget } from '@kitman/agent-runtime/resource-budget'
+import { runnerAuthority } from '@kitman/agent-runtime/runner-authority'
 import { computeThreadBudget, effectiveCores } from '@kitman/agent-runtime/thread-budget'
 import { type EnvironmentSandbox, verificationExecutor } from '@kitman/agent-runtime/verification-executor'
 import { poolConcurrency, type ProfileChecks } from '@kitman/core'
@@ -525,6 +526,7 @@ const measure = Effect.gen(function* () {
         image,
         runnerId: batch,
         environments,
+        certificate: Effect.map(runnerAuthority(path.join(work, 'authority')), ({ certificate }) => certificate),
         otherwise: srt
       }
 

@@ -32,6 +32,7 @@ const inVm = (engine: EngineValue): EnvironmentSandbox => ({
   runnerId: 'runner-1',
   image,
   environments: makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' }),
+  certificate: Effect.succeed('certificate'),
   otherwise: undefined
 })
 

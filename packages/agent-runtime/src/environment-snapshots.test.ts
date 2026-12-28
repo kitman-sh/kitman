@@ -479,6 +479,34 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live("hold no certificate of the Runner's, which each Environment that starts from one is given", () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin({ main: installing, feature: {} })
+      const { here, snapshots, verify, built } = yield* runner
+      const work = checkedWork(repository, [{ name: 'trusts', command: 'printf %s "$GIT_SSL_CAINFO"' }])
+      yield* verify(work)
+      yield* built(1)
+      const { trusted, ran } = here.memory
+      const [first] = trusted.keys()
+
+      const preparing = ran.filter(({ environment }) => environment !== first)
+      expect(preparing).not.toEqual([])
+      expect(preparing.filter(({ env }) => env?.['GIT_SSL_CAINFO'] !== undefined)).toEqual([])
+      expect([...trusted]).toEqual([[first, 'certificate of runner-1']])
+
+      const outcome = yield* verifying(
+        {
+          sandbox: inVm(here.engine, undefined, { snapshots, certificate: Effect.succeed('renewed') }),
+          resolveChecks: ({ checks }) => Effect.succeed({ checks })
+        },
+        work
+      )
+
+      expect(outcome.evidence?.head.checks).toMatchObject([{ outputTail: '/etc/kitman/trust.pem' }])
+      expect([...trusted].slice(1)).toEqual([[here.restored.at(-1), 'renewed']])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('are kept when only bringing the repository fails, and no end of theirs is reported', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem

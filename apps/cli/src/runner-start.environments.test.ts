@@ -784,6 +784,7 @@ describe('a Runner whose checks run in vm', () => {
               files: engineFiles(home, 'runner-2'),
               runnerId: 'runner-2',
               environments: makeCheckEnvironments({ engine: here.engine, runnerId: 'runner-2', noteKey: 'note-key' }),
+              certificate: Effect.succeed('certificate'),
               image: environmentImage,
               otherwise: undefined
             }
