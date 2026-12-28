@@ -2,10 +2,17 @@ import { shardPlan, threadEnv, withThreads } from './thread-budget'
 
 const shared = ['--report-unused-disable-directives', '--format=agent']
 
-const separate = ['apps/api', 'packages/application', 'packages/tasks', 'apps/cli', 'apps/worker']
+const separate = [
+  'apps/api',
+  'packages/agent-runtime',
+  'packages/application',
+  'packages/tasks',
+  'apps/cli',
+  'apps/worker'
+]
 
 const defaultShards = [
-  ['apps/api'],
+  ['apps/api', 'packages/agent-runtime'],
   ['packages/application', 'packages/tasks', 'apps/cli', 'apps/worker'],
   ['apps', 'kits', 'packages', 'scripts', 'vitest.config.ts', ...separate.map(dir => `--ignore-pattern=${dir}`)]
 ]

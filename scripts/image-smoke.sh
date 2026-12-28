@@ -36,7 +36,7 @@ wait_for() {
   local what="$1" deadline=$((SECONDS + 120)); shift
   until "$@" >/dev/null 2>&1; do
     [ "$SECONDS" -lt "$deadline" ] || fail "${what} did not pass"
-    sleep 2
+    sleep 0.5
   done
   echo "image-smoke: ${what} passed"
 }
@@ -89,14 +89,28 @@ check_web() {
 }
 
 check_app_stack() {
-  local postgres pids=() names=() i status=0
+  local postgres pids=() names=() pull_pids=() pull_names=() name_image i status=0 pull_status=0
+  # Overlap pulling the app images with Postgres startup and migrate.
+  for name_image in "api:${api}" "worker:${worker}" "web:${web}"; do
+    docker pull --quiet "${name_image#*:}" >/dev/null &
+    pull_pids+=("$!") pull_names+=("${name_image%%:*}")
+  done
+
   postgres="$(scripts/pull-postgres.sh)" || fail "no Postgres image"
   docker run -d --name "${network}-postgres" --network "$network" \
     -e POSTGRES_USER=kitman -e POSTGRES_PASSWORD=kitman -e POSTGRES_DB=kitman \
-    "$postgres" >/dev/null
+    "$postgres" -c fsync=off -c full_page_writes=off >/dev/null
   # Over TCP: the server the image runs while it initialises listens only on its socket.
   wait_for postgres docker exec "${network}-postgres" pg_isready -h 127.0.0.1 -U kitman -d kitman
   docker run --rm "${smoke_env[@]}" "$migrate" || fail "migrate failed"
+
+  for i in "${!pull_pids[@]}"; do
+    if ! wait "${pull_pids[$i]}"; then
+      echo "image-smoke: ${pull_names[$i]} pull failed" >&2
+      pull_status=1
+    fi
+  done
+  [ "$pull_status" -eq 0 ] || return 1
 
   docker run -d --name "${network}-api" "${smoke_env[@]}" "$api" >/dev/null
   docker run -d --name "${network}-worker" "${smoke_env[@]}" "$worker" >/dev/null

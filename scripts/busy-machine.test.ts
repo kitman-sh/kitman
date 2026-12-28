@@ -101,7 +101,12 @@ test("the agent-backend renewal tests pass when the renewal's processes start la
 }, 120_000)
 
 const runnerStart = vitest(
-  ['apps/cli/src/runner-start.startup.test.ts', 'apps/cli/src/runner-start.herdr-core.test.ts'],
+  [
+    'apps/cli/src/runner-start.startup.test.ts',
+    'apps/cli/src/runner-start.updates.test.ts',
+    'apps/cli/src/runner-start.herdr-core.test.ts',
+    'apps/cli/src/runner-start.herdr-core-systemd.test.ts'
+  ],
   'gives up on a Runner RPC that never opens within its bound|when the Runner RPC refuses it with 403 as it opens|from a heartbeat at once|signs in with its own credential|reports the version it runs on every heartbeat|starts again 10 minutes later'
 )
 
