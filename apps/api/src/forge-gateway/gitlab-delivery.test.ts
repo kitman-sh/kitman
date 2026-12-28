@@ -948,6 +948,55 @@ describe('DeliveryForge on GitLab', () => {
       })
     )
 
+    // KIT-1221
+    it.live('merges a ticket whose built head merged its target in, once a rebase dropped only that merge', () =>
+      Effect.gen(function* () {
+        const rebasedHead = 'c1'.padEnd(40, '0')
+        const rebased = behind({ ...unmarked, rebased: true, checks: 2 })
+
+        const work = {
+          id: 'f'.repeat(40),
+          parent_ids: [A],
+          message: 'Task change',
+          author_name: 'Kitman',
+          author_email: 'kitman@example.test',
+          authored_date: '2026-11-14T10:00:00Z'
+        }
+
+        const baseSync = {
+          ...work,
+          id: B,
+          parent_ids: [work.id, C],
+          message: "Merge remote-tracking branch 'origin/main'",
+          authored_date: '2026-11-14T11:00:00Z'
+        }
+
+        const { forge, sent } = gitlab(request => {
+          if (at(request, '/merge_requests/7/versions'))
+            return [
+              { id: 2, head_commit_sha: rebasedHead, base_commit_sha: D, patch_id_sha: 'same-patch' },
+              { id: 1, head_commit_sha: B, base_commit_sha: C, patch_id_sha: 'same-patch' }
+            ]
+
+          const answer = rebased(request)
+
+          return at(request, '/repository/compare') &&
+            request.url.searchParams.get('to') === B &&
+            !(answer instanceof Response) &&
+            isJsonObject(answer)
+            ? { ...answer, commits: [work, baseSync] }
+            : answer
+        })
+
+        expect(yield* mergeOn(forge, '7', B, true, { pause: 0 })).toEqual({
+          status: 'merged',
+          revision: E,
+          rebasedTo: rebasedHead
+        })
+        expect(puts(sent).at(-1)).toBe('/merge_requests/7/merge')
+      })
+    )
+
     it.live('hands a ticket someone changed after it was built back as moved, even where GitLab rebases', () =>
       Effect.gen(function* () {
         expect(
