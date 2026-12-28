@@ -1,3 +1,8 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- git http-backend is a CGI program a plain HTTP server runs
+import { spawn } from 'node:child_process'
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- as above
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { type AgentStepWorkUnit, type WorkUnitHeartbeatResult } from '@kitman/core'
 import { Compression } from '@kitman/core/compression'
@@ -148,3 +153,84 @@ export const kitman = Effect.gen(function* () {
 
   return { checkpoints, saved, sessionUpdate }
 })
+
+/**
+ * Serves a bare repository over smart HTTP through `git http-backend`, as a forge does, answering with a 502 as a
+ * forge's proxy does in an outage: its first upload-pack request, or each request `down` picks by the ref
+ * advertisements asked for so far.
+ */
+export const flakyHttpForge = (origin: string, down?: (advertisements: number) => boolean) =>
+  Effect.acquireRelease(
+    Effect.callback<{ readonly url: string; readonly close: () => void; readonly failed: () => number }>(resume => {
+      let failures = 0
+      let advertisements = 0
+      const root = origin.slice(0, origin.lastIndexOf('/'))
+      const name = origin.slice(origin.lastIndexOf('/') + 1)
+
+      const server = createServer((request, response) => {
+        const [path = '', query = ''] = (request.url ?? '').split('?')
+
+        if (path.endsWith('/info/refs')) advertisements += 1
+
+        const failing =
+          down === undefined
+            ? request.method === 'POST' && path.endsWith('/git-upload-pack') && failures === 0
+            : down(advertisements)
+
+        if (failing) {
+          failures += 1
+          request.resume()
+          response.writeHead(502, { 'content-type': 'text/html' }).end('<html>502 Bad Gateway</html>')
+
+          return
+        }
+
+        const backend = spawn('git', ['http-backend'], {
+          env: {
+            ...process.env,
+            GIT_PROJECT_ROOT: root,
+            GIT_HTTP_EXPORT_ALL: '1',
+            PATH_INFO: path,
+            QUERY_STRING: query,
+            REQUEST_METHOD: request.method ?? 'GET',
+            CONTENT_TYPE: request.headers['content-type'] ?? '',
+            HTTP_CONTENT_ENCODING: request.headers['content-encoding'] ?? '',
+            GIT_PROTOCOL: String(request.headers['git-protocol'] ?? ''),
+            REMOTE_ADDR: '127.0.0.1'
+          }
+        })
+
+        const chunks: Buffer[] = []
+
+        request.pipe(backend.stdin)
+        backend.stdout.on('data', (chunk: Buffer) => chunks.push(chunk))
+        backend.on('close', () => {
+          const output = Buffer.concat(chunks)
+          const split = output.indexOf('\r\n\r\n')
+          const headers = output.subarray(0, split).toString().split('\r\n')
+          let status = 200
+
+          for (const header of headers) {
+            const [key = '', ...value] = header.split(':')
+
+            if (key.toLowerCase() === 'status') status = Number.parseInt(value.join(':').trim(), 10)
+            else response.setHeader(key, value.join(':').trim())
+          }
+
+          response.writeHead(status).end(output.subarray(split + 4))
+        })
+      })
+
+      // SAFETY: a server listening on a TCP port has an AddressInfo address.
+      server.listen(0, '127.0.0.1', () =>
+        resume(
+          Effect.succeed({
+            url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/${name}`,
+            close: () => server.close(),
+            failed: () => failures
+          })
+        )
+      )
+    }),
+    ({ close }) => Effect.sync(close)
+  )

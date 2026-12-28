@@ -1914,6 +1914,20 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 | --- | --- | --- |
 | `Delivered` | result | `deliveries`, `undelivered` |
 
+### `keptPlanRead`
+
+Not exported: another Step of [`kits/software-engineering/src/plan.ts`](../../kits/software-engineering/src/plan.ts) calls it. Called by Plan, PM.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `runId` | `string` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `PlanFound` | result | `runId`, `kept` |
+| `PlanUnread` | result | `runId` |
+| `NoPlanKept` | result | `fromPlanRunId?` |
+
 ### `reviewRevised`
 
 Not exported: another Step of [`kits/software-engineering/src/plan.ts`](../../kits/software-engineering/src/plan.ts) calls it. Called by Plan.
@@ -1924,6 +1938,7 @@ Not exported: another Step of [`kits/software-engineering/src/plan.ts`](../../ki
 | `concerns` | `({ ticket?, concern, criterion?, id, earlier? })[]` | yes |  |
 | `asked` | `string` | yes | The settled goal and scope. |
 | `round` | `number` | yes |  |
+| `missionId` | `string` | no | The Mission it plans; given it, the Step keeps the revision for a later Run to go on from. |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |

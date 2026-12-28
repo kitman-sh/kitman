@@ -1,14 +1,12 @@
-import * as BunServices from '@effect/platform-bun/BunServices'
-import { readOutlines } from '@kitman-sh/sdk/build'
 import { defineLoop, type PmQuestionGrounds, type RecordedEvent, scriptedFailure, testLoop } from '@kitman-sh/sdk/loop'
 import type { LoopOutline } from '@kitman/core/loop-outline'
 import { describe, expect, it, setDefaultTimeout } from 'bun:test'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
-import * as Path from 'effect/Path'
 import * as Schema from 'effect/Schema'
 import { released } from './conductor'
 import deploy from './deploy'
+import { readKitOutlines } from './outlines.test-support'
 import pmMission from './pm-mission'
 import { releaseDecisionOf, releaseQuestionOf } from './pm-reserved'
 import { workActionsOf, workLaunchesOf } from './pm-update.test-support'
@@ -580,13 +578,7 @@ const questionsIn = (outline: LoopOutline, within = ''): string[] =>
   })
 
 describe('every Question of a Loop that tags or deploys', () => {
-  const outlines = Effect.runPromise(
-    Effect.gen(function* () {
-      const path = yield* Path.Path
-
-      return yield* readOutlines(path.resolve(import.meta.dir, '..'))
-    }).pipe(Effect.provide(BunServices.layer))
-  )
+  const outlines = readKitOutlines()
 
   it.each(['release', 'release-set', 'deploy'])('is classified by the rule, in %s', async loop => {
     const asked = [...new Set(questionsIn((await outlines).get(loop) ?? []))]
