@@ -19,7 +19,9 @@ import {
   StepRunFileRequest,
   StepSessionUpdate,
   Timestamp,
-  UploadedRunFilePart
+  UploadedRunFilePart,
+  VisionRecordPage,
+  VisionRecordQuery
 } from '@kitman/core'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
@@ -71,7 +73,8 @@ const service = Effect.gen(function* () {
     runner.stepRunFiles === undefined ||
     runner.stepFailedChecks === undefined ||
     runner.stepCheckOutput === undefined ||
-    runner.stepRunFile === undefined
+    runner.stepRunFile === undefined ||
+    runner.stepVisionRecord === undefined
   )
     return yield* new InternalError({ message: 'StepAttempt tools are not available' })
 
@@ -84,7 +87,8 @@ const service = Effect.gen(function* () {
     stepRunFiles: runner.stepRunFiles,
     stepFailedChecks: runner.stepFailedChecks,
     stepCheckOutput: runner.stepCheckOutput,
-    stepRunFile: runner.stepRunFile
+    stepRunFile: runner.stepRunFile,
+    stepVisionRecord: runner.stepVisionRecord
   }
 })
 
@@ -487,5 +491,24 @@ export const StepAttemptRoutes = new Elysia({ prefix: '/step-attempts/:stepAttem
         })
       ),
       response: { 200: standardResponse(CheckTestFailuresResult) }
+    }
+  )
+  .get(
+    '/vision-record',
+    ({ params, query, request, ...context }) => {
+      const { run } = parseStepAttemptRouteContext(routeContextCandidates(context).run)
+
+      return run(
+        Effect.gen(function* () {
+          const credential = yield* requiredCredential(request.headers)
+
+          return yield* (yield* service).stepVisionRecord(params.stepAttemptId, credential, query)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ stepAttemptId: Schema.String })),
+      query: standard(VisionRecordQuery),
+      response: { 200: standardResponse(VisionRecordPage) }
     }
   )

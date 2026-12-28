@@ -18,7 +18,11 @@ import {
   type StepFailedCheck,
   type StepFailedChecks,
   type StepOutputSubmissionResult,
-  type StepRunFile
+  type StepRunFile,
+  VisionRecordKinds,
+  type VisionRecordPage,
+  visionRecordPageLimit,
+  VisionRunOutcomes
 } from '@kitman/core'
 import { makeCompression, sniffCompression } from '@kitman/core/compression'
 import { sha256Hasher } from '@kitman/core/crypto'
@@ -375,6 +379,33 @@ const TestFailuresArguments: JsonObject = {
     until: { type: 'string', description: 'Only include failures at or before this ISO timestamp.' },
     limit: { type: 'integer', minimum: 1, description: 'Maximum failing test summaries to return.' }
   },
+  additionalProperties: false
+}
+
+const VisionRecordArguments: JsonObject = {
+  type: 'object',
+  properties: {
+    read: {
+      type: 'string',
+      enum: [...VisionRecordKinds],
+      description:
+        "What to read. runs: the Vision's Runs and Builds with their failures and spend. bug_tasks: open Bug Tasks. firewatch_runs: Firewatch Runs. releases: Releases. unplanned_tasks: open Tasks in no Mission. inbox: your Delivery Owner's open Inbox items. description, measures, missions and proposals: the Vision's own. teams: the Teams you can name."
+    },
+    id: {
+      type: 'string',
+      description: 'One item by its id, with its texts whole; a Task also by its key and a Release by its tag.'
+    },
+    since: {
+      type: 'string',
+      description:
+        'Only Runs running or ended, Releases published, Tasks created and Inbox items changed at or after this ISO timestamp.'
+    },
+    outcome: { type: 'string', enum: [...VisionRunOutcomes], description: 'Only Runs with this outcome.' },
+    loop: { type: 'string', description: 'Only Runs of this Loop id, such as build.' },
+    limit: { type: 'integer', minimum: 1, maximum: visionRecordPageLimit, description: 'Most items to return.' },
+    cursor: { type: 'string', description: "The page's `next`, to read the page after it." }
+  },
+  required: ['read'],
   additionalProperties: false
 }
 
@@ -750,6 +781,35 @@ export function registerStepTools(
             content: [{ type: 'text', text: summary }],
             structuredContent: result
           }
+        })
+      )
+  )
+
+  server.registerTool(
+    'vision_record',
+    {
+      description:
+        "Read what a Vision's PM ranks Missions by, newest first, a page at a time: its Runs and Builds with their failures and spend, open Bug Tasks, Firewatch Runs, Releases, Tasks in no Mission and your Delivery Owner's Inbox. A list cuts long texts and counts the failed Steps it leaves out as moreFailedSteps; an id gives one item whole. Only the agent of a Vision's PM may; it shows what its Delivery Owner may see and changes nothing.",
+      inputSchema: adapt(VisionRecordArguments),
+      outputSchema: adapt(AnyResult),
+      annotations: { readOnlyHint: true, idempotentHint: true }
+    },
+    args =>
+      run(
+        Effect.gen(function* () {
+          const params = new URLSearchParams()
+
+          for (const key of ['read', 'id', 'since', 'outcome', 'loop', 'cursor']) {
+            const value = args[key]
+
+            if (RuntimeType.isString(value) && value.length > 0) params.set(key, value)
+          }
+
+          if (RuntimeType.isNumber(args.limit)) params.set('limit', String(args.limit))
+
+          const page = yield* request<VisionRecordPage>(`/vision-record?${params.toString()}`)
+
+          return { content: [{ type: 'text', text: encodeJsonStringSync(page) }], structuredContent: page }
         })
       )
   )
