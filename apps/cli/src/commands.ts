@@ -3610,6 +3610,8 @@ function startCanonicalHerdrRunnerCommand(input: {
       checkEnvironmentsSweepInterval,
       makeCheckEnvironments,
       makeEnvironmentSnapshots,
+      runnerAuthority,
+      runnerAuthorityDirectory,
       pausableEngine,
       vmSupport,
       withVm,
@@ -4836,6 +4838,10 @@ function startCanonicalHerdrRunnerCommand(input: {
                   files: environments.files,
                   runnerId: input.runnerId,
                   environments: checkEnvironments,
+                  certificate: Effect.map(
+                    runnerAuthority(runnerAuthorityDirectory(runnerDataDir, input.runnerId)),
+                    ({ certificate }) => certificate
+                  ),
                   ...(snapshots === undefined ? undefined : { snapshots }),
                   otherwise
                 }

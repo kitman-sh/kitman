@@ -189,6 +189,7 @@ export default defineRepository({ network: ['${options.network.join("', '")}'] }
         files: engineFiles('/nowhere', 'runner-1'),
         runnerId: 'runner-1',
         environments: makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' }),
+        certificate: Effect.succeed('certificate'),
         image: EnvironmentImage.make(`registry.test/environment@sha256:${'0'.repeat(64)}`),
         otherwise: undefined
       }

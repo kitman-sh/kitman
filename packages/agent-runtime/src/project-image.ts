@@ -10,6 +10,7 @@ import * as Path from 'effect/Path'
 import type * as Scope from 'effect/Scope'
 import * as Semaphore from 'effect/Semaphore'
 import type { ChildProcessSpawner } from 'effect/process'
+import { systemBundles } from './certificate-trust'
 import { needsDocker } from './docker-command'
 import type { CheckEnvironments } from './check-environments'
 import {
@@ -132,7 +133,7 @@ for loader in /lib/ld-musl-*; do
 done
 has git || echo 'missing git'
 store=
-for bundle in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/ca-bundle.pem /etc/ssl/cert.pem; do
+for bundle in ${systemBundles.join(' ')}; do
   if [ -s "$bundle" ]; then store=found; fi
 done
 [ -n "$store" ] || echo 'missing ca'

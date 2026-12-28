@@ -226,6 +226,8 @@ Where a Runner runs checks in `vm`, a Verification's virtual machine starts from
 - The image needs no Docker. A check whose command runs `docker` itself then fails by name before any check starts, unless the command looks for it first, as with `command -v docker`. So does a pipeline check, or one that `sandbox.services` gives a Postgres. One that runs it from a script fails when it gets there.
 - Programs in the image reach the hosts a check may reach by name, but not those that only a wildcard such as `*.example.com` allows.
 - Version files install their tools only where the image has `mise`.
+- Before any work starts, Kitman adds the certificate of the Runner's own certificate authority to the image's CA store, and to its Java's. It also sets the variables that Node, Python, Ruby, Go, Rust, curl and git read, such as `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and `GIT_SSL_CAINFO`. The default image gets the same, and the Docker of either trusts it for pulls and pushes. A check that sets one of these variables itself has to name that certificate too, which is in `/etc/kitman/trust.pem` with all the others.
+- The authority's key stays on the Runner's machine, in its data directory. `kitman runner engine remove` deletes it, and the Runner renews it by itself.
 - The Runner keeps a built image and uses it again until the base branch's files change. Checks then run again in the new image.
 
 A repository's first virtual machine starts from that image. Meanwhile the Runner prepares a snapshot of the default branch in the background: it checks the branch out, runs `setup`, starts the Postgres of `sandbox.services` and saves the running virtual machine. The next ones start from it, with the tools, packages and Postgres there already.

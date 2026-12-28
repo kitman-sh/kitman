@@ -113,7 +113,8 @@ import {
   type CheckRevisions,
   type EnvironmentLike,
   type EnvironmentResult,
-  type OfferedSnapshots
+  type OfferedSnapshots,
+  type RunnerCertificate
 } from './check-environment'
 import type { CheckEnvironments } from './check-environments'
 import { isKeepableCheckFile } from './check-files'
@@ -275,6 +276,8 @@ export type EnvironmentSandbox = {
   readonly image?: EnvironmentImage
   /** The Runner's own, for its checks to outlive its process. */
   readonly environments: CheckEnvironments
+  /** The certificate of the Runner's authority, in PEM. */
+  readonly certificate: RunnerCertificate
   /** The Runner's own. Without them every Environment starts from its image. */
   readonly snapshots?: EnvironmentSnapshots
   /** How long the Environment's Docker may take to answer; 60 seconds by default. */
