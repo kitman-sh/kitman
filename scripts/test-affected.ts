@@ -15,6 +15,8 @@ type Suite = {
   readonly reads: readonly string[]
   /** Not a test runner's command, so it runs whole or not at all. */
   readonly whole?: true
+  /** Script test file run via `bun-test.sh`, batched into a single `bun test` invocation. */
+  readonly scriptTest?: string
 }
 
 export const suites: readonly Suite[] = [
@@ -46,20 +48,29 @@ export const suites: readonly Suite[] = [
     ]
   },
   { run: 'bun run --filter @kitman/api test:bun', reads: [] },
-  { run: 'bun run test:lint-code', reads: ['scripts/lint-*.ts', 'scripts/*thread*.ts', '.oxlintrc.json'] },
-  { run: 'bun run test:token-report', reads: [] },
-  { run: 'bun run test:test-affected', reads: [] },
-  { run: 'bun run test:kitman-deploy', reads: ['.kitman/deploy'] },
+  {
+    run: 'bun run test:lint-code',
+    reads: ['scripts/lint-*.ts', 'scripts/*thread*.ts', '.oxlintrc.json'],
+    scriptTest: './scripts/lint-code.test.ts'
+  },
+  { run: 'bun run test:token-report', reads: [], scriptTest: './scripts/token-report.test.ts' },
+  { run: 'bun run test:test-affected', reads: [], scriptTest: './scripts/test-affected.test.ts' },
+  { run: 'bun run test:kitman-deploy', reads: ['.kitman/deploy'], scriptTest: './scripts/kitman-deploy.test.ts' },
   {
     run: 'bun run test:platform-images',
     reads: [
       'scripts/platform-images.sh',
       'scripts/platform-release.ts',
       'packages/core/src/{platform-release,runner-trust}.ts'
-    ]
+    ],
+    scriptTest: './scripts/platform-images.test.ts'
   },
-  { run: 'bun run test:repository-config-evaluator', reads: [] },
-  { run: 'bun run test:benchmark-runner', reads: [] },
+  {
+    run: 'bun run test:repository-config-evaluator',
+    reads: [],
+    scriptTest: './scripts/repository-config-evaluator.test.ts'
+  },
+  { run: 'bun run test:benchmark-runner', reads: [], scriptTest: './scripts/benchmark-runner.test.ts' },
   {
     run: 'bun run test:test-environments',
     reads: [
@@ -67,14 +78,29 @@ export const suites: readonly Suite[] = [
       'scripts/script.ts',
       'scripts/environment-suite-fixture.test.ts',
       'packages/agent-runtime/src/environment/*'
-    ]
+    ],
+    scriptTest: './scripts/test-environments.test.ts'
   },
-  { run: 'bun run test:measure-large-repository', reads: [] },
-  { run: 'bun run test:project-type-hosts', reads: ['docs/research/environments/project-types{.md,/*.json}'] }
+  {
+    run: 'bun run test:measure-large-repository',
+    reads: [],
+    scriptTest: './scripts/measure-large-repository.test.ts'
+  },
+  {
+    run: 'bun run test:project-type-hosts',
+    reads: ['docs/research/environments/project-types{.md,/*.json}'],
+    scriptTest: './scripts/project-type-hosts.test.ts'
+  }
 ]
 
 /** Files that change how every test runs, which no test imports. */
 const everyTestReads = ['bun.lock', '**/package.json', 'tsconfig.base.json', 'vitest.config.ts']
+
+/** Prefixes that cannot affect database schema or migrations. */
+const nonDbPrefixes = ['docs/', '.github/', 'apps/site/', 'apps/desktop/', 'kits/', 'scripts/']
+
+/** Doc paths read directly by tests without importing them, beyond the globs already listed in `suites`. */
+const extraDocTestInputs = ['docs/operations/**', 'docs/runbooks/enterprise-forges.md', 'README.md']
 
 const anyMatches = (files: readonly string[], globs: readonly string[]) =>
   globs.some(glob => {
@@ -83,17 +109,49 @@ const anyMatches = (files: readonly string[], globs: readonly string[]) =>
     return files.some(file => pattern.match(file))
   })
 
-/** The commands that run the tests `changed` affects, or `all` when any test may be. */
-export const affectedCommands = (base: string, changed: readonly string[]): readonly string[] | 'all' =>
-  anyMatches(changed, everyTestReads)
-    ? 'all'
-    : changed.length === 0
-      ? []
-      : suites.flatMap(({ run, reads, whole }) => {
-          if (anyMatches(changed, reads)) return [run]
+const docTestInputs = [...suites.flatMap(suite => suite.reads), ...extraDocTestInputs]
 
-          return whole === true ? [] : [`${run} --changed=${base}`]
-        })
+/** Whether every changed file is documentation that no test or generated-file check reads. */
+export const isDocOnlyChange = (changed: readonly string[]) =>
+  changed.length > 0 &&
+  changed.every(file => (file.startsWith('docs/') || file.endsWith('.md')) && !anyMatches([file], docTestInputs))
+
+/** Whether `changed` may affect database schema or migrations and therefore needs `db:migrate`. */
+export const needsDbMigrate = (changed: readonly string[]) =>
+  changed.some(file => !file.endsWith('.md') && !nonDbPrefixes.some(prefix => file.startsWith(prefix)))
+
+const bunTestPrefix = 'bun test --timeout=60000 '
+
+/** The commands that run the tests `changed` affects, or `all` when any test may be. */
+export const affectedCommands = (base: string, changed: readonly string[]): readonly string[] | 'all' => {
+  if (anyMatches(changed, everyTestReads)) return 'all'
+
+  if (changed.length === 0 || isDocOnlyChange(changed)) return []
+
+  const commands: string[] = []
+  const wholeScriptTests: string[] = []
+  const changedScriptTests: string[] = []
+
+  for (const { run, reads, whole, scriptTest } of suites) {
+    const matchesReads = anyMatches(changed, reads)
+
+    if (scriptTest !== undefined) {
+      if (matchesReads) wholeScriptTests.push(scriptTest)
+      else changedScriptTests.push(scriptTest)
+
+      continue
+    }
+
+    if (matchesReads) commands.push(run)
+    else if (whole !== true) commands.push(`${run} --changed=${base}`)
+  }
+
+  if (wholeScriptTests.length > 0) commands.push(`${bunTestPrefix}${wholeScriptTests.join(' ')}`)
+
+  if (changedScriptTests.length > 0) commands.push(`${bunTestPrefix}--changed=${base} ${changedScriptTests.join(' ')}`)
+
+  return commands
+}
 
 const git = (cwd: string, ...args: readonly string[]) => runCommand('git', ['-C', cwd, ...args])
 
@@ -132,6 +190,26 @@ const exitAs = (command: string, args: readonly string[]) =>
     return exitCode
   }).pipe(Effect.scoped)
 
+/** Splits a command string into executable and arguments, adding JUnit output for batched `bun test` runs. */
+export const commandArgv = (command: string, runFiles: Option.Option<string>): readonly string[] => {
+  const [executable = '', ...args] = command.split(' ')
+
+  if (command.startsWith(bunTestPrefix) && Option.isSome(runFiles) && runFiles.value !== '') {
+    const name = args.some(arg => arg.startsWith('--changed=')) ? 'scripts' : 'scripts-reads'
+
+    return [
+      executable,
+      args[0] ?? '',
+      args[1] ?? '',
+      '--reporter=junit',
+      `--reporter-outfile=${runFiles.value}/${name}-junit.xml`,
+      ...args.slice(2)
+    ]
+  }
+
+  return [executable, ...args]
+}
+
 const main = Effect.gen(function* () {
   const root = yield* git('.', 'rev-parse', '--show-toplevel')
   const base = yield* mergeBase(root, yield* Config.option(Config.String('KITMAN_BASE_REVISION')))
@@ -151,16 +229,31 @@ const main = Effect.gen(function* () {
     return yield* exitAs('bun', ['run', 'test'])
   }
 
-  if (commands.length === 0) return yield* Console.log(`Nothing changed since ${base.value}, so no test runs.`)
+  if (commands.length === 0)
+    return yield* Console.log(
+      changed.length === 0
+        ? `Nothing changed since ${base.value}, so no test runs.`
+        : `Only unreferenced docs changed since ${base.value}, so no test runs.`
+    )
 
   yield* Console.log(`Running the tests ${changed.length} changed files affect since ${base.value}.`)
 
   const postgres = yield* Config.option(Config.String('POSTGRES_URL'))
 
-  if (Option.isSome(postgres) && (yield* exitAs('bun', ['run', 'db:migrate'])) !== 0)
+  if (Option.isSome(postgres) && needsDbMigrate(changed) && (yield* exitAs('bun', ['run', 'db:migrate'])) !== 0)
     return yield* new ScriptError({ message: 'The test database could not be migrated' })
 
-  yield* exitAs('bun', ['run', '--parallel', '--no-exit-on-error', ...commands])
+  const runFiles = yield* Config.option(Config.String('KITMAN_RUN_FILES_DIR'))
+
+  yield* Effect.forEach(
+    commands,
+    command => {
+      const [executable = '', ...args] = commandArgv(command, runFiles)
+
+      return exitAs(executable, args)
+    },
+    { concurrency: 'unbounded' }
+  )
 
   if (Option.isNone(postgres))
     yield* Console.log('Not run: POSTGRES_URL is not set, so the real-Postgres tests skipped.')

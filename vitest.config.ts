@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { defineConfig } from 'vitest/config'
 import { threadBudget } from './scripts/thread-budget.ts'
 
@@ -9,11 +12,23 @@ if (!('Bun' in globalThis) || !process.env.BUN_OPTIONS?.includes('--no-env-file'
 // Under a Kitman check, a JUnit report tells Kitman which tests ran, so a skipped new test is not read as passing.
 const runFiles = process.env.KITMAN_RUN_FILES_DIR
 
+// Keep the transform cache outside the shared node_modules so concurrent worktrees never clear each other's cache.
+const fsModuleCachePath = join(
+  tmpdir(),
+  'kitman-vitest-cache',
+  createHash('sha256')
+    .update(import.meta.dirname)
+    .digest('hex')
+    .slice(0, 12)
+)
+
 // One run over every workspace shares one worker pool, rather than each workspace waiting on its dependencies' tests.
 // Workers are capped: one per core (23 on the 24-core operator machine) takes ~15 GB beside its kind clusters and
 // starves the test Postgres into refused connections and timeouts.
 export default defineConfig({
   test: {
+    fsModuleCache: true,
+    fsModuleCachePath,
     maxWorkers: threadBudget(process.env.VITEST_MAX_WORKERS) ?? 8,
     projects: ['apps/*', 'packages/*', '!packages/npm-release', '!packages/loop-docs'],
     ...(runFiles === undefined || runFiles === ''
