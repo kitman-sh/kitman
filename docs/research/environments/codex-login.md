@@ -133,7 +133,7 @@ given then stops working, is not known.
 
 ## The repeatable test
 
-`bun run test:environments` has three cases in [`environments.test.ts`](../../../apps/cli/src/environments.test.ts). In each, two
+`bun run test:environments` has three cases in [`environments-harnesses.test.ts`](../../../apps/cli/src/environments-harnesses.test.ts). In each, two
 Environments of Kitman's image run Codex on one login, and its access token is refused so that Codex renews it:
 
 - "renews one Codex login from two Environments that share its file and take turns, against a fake sign-in server": three

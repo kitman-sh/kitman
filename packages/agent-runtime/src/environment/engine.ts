@@ -228,6 +228,12 @@ export type EngineValue = {
   ) => Effect.Effect<Environment, EngineUnavailable | EngineRefused | EgressUnavailable>
   /** Boots an Environment and returns once it is ready for work: for Kitman's own image, once its Docker answers. */
   readonly start: (environment: string) => Effect.Effect<void, EngineError>
+  /**
+   * Has the programs of a running Environment, and its Docker's registry client, accept what the authority with
+   * `certificate`, in PEM, signed. A program needs `certificateVariables` too when it does not read the system store.
+   * For before any work starts: Docker starts again in one made by `restore`, and its containers run on.
+   */
+  readonly trust: (environment: string, certificate: string) => Effect.Effect<void, EngineError>
   /** Saves everything running in an Environment and gives its memory and processors back. */
   readonly pause: (environment: string) => Effect.Effect<void, EngineError>
   /** Carries on a paused Environment where it was. */

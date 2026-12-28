@@ -1,5 +1,5 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
-import type { ResourcePool } from '@kitman/core'
+import type { ApprovedCheck, ResourcePool } from '@kitman/core'
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import {
   checkTests,
@@ -2318,7 +2318,7 @@ contract('Evidence against Postgres', () => {
 
         const extraAt = (
           step: string,
-          extra: { readonly name: string; readonly command: string; readonly workingDirectory?: string },
+          extra: ApprovedCheck,
           result: TreeEvidence['checks'][number],
           baseline?: TreeEvidence['checks'][number],
           setup?: string
@@ -2453,6 +2453,17 @@ contract('Evidence against Postgres', () => {
         expect(matchedNone.result).toMatchObject({
           checks: [{ name: 'no-match', status: 'passed', suggested: true, notStarted: true }]
         })
+
+        // Its test skipped for want of a service, so it runs again once it names the check that gets that service (KIT-1613).
+        const matchedSome = yield* extraAt(
+          'no-match-part-of',
+          { ...noMatch, partOf: repositoryTest.name },
+          { ...passed(noMatch.name, noMatch.command), outputTail: 'ok  \texample.com/pm\t0.002s' }
+        )
+
+        expect(matchedSome.known).toEqual([])
+        expect(matchedSome.result).toMatchObject({ checks: [{ name: 'no-match', status: 'passed' }] })
+        expect(matchedSome.result).not.toMatchObject({ checks: [{ notStarted: true }] })
 
         const missing = { name: 'missing', command: 'kitman-missing' }
 

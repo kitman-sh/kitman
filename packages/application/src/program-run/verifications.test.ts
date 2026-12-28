@@ -110,6 +110,17 @@ describe('the checks a verify that names none runs (KIT-942)', () => {
   })
 })
 
+describe('an extra check that runs a part of an approved check (KIT-1613)', () => {
+  it("keeps the approved check's name and takes none of its Secrets or settings", () => {
+    const test: RepositoryCheck = { name: 'test', command: 'bun run test', secrets: ['API_TOKEN'], readsTarget: true }
+    const reproducer = { name: 'regression', command: 'bun run test:vitest a.test.ts -t totals', partOf: 'test' }
+
+    expect(selectChecks([test], { checks: [], extra: [reproducer] }, 'kitman.config.ts')).toEqual({
+      checks: [{ ...reproducer, suggested: true }]
+    })
+  })
+})
+
 describe('a verify where the base branch has no checks (KIT-1486)', () => {
   it('is refused as NoChecks, whether it has no file or one that declares none', () => {
     for (const request of [{}, { tier: 'inner' as const }, { tier: 'inner' as const, checks: [] }])

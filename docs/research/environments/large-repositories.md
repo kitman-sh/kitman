@@ -181,7 +181,7 @@ small files without the size series, which took 5 minutes. The peak memory it gi
 less than its own, which was about 55 MB in the first trial and 137 MB in the second.
 
 `bun run test:environments` has the case "brings a checkout into an Environment as its `.git` and a checkout inside, whole
-and with a clean `git status`" in [`environments.test.ts`](../../../apps/cli/src/environments.test.ts). It uses a generated
+and with a clean `git status`" in [`environments-image.test.ts`](../../../apps/cli/src/environments-image.test.ts). It uses a generated
 repository of 2,003 files and the same commands as the script, and compares each file's content and kind, and which files are
 programs, with the original. It measures no time. It needs KVM and Docker, and is skipped without them. Only
 `bun run test:environments` records that it passed, not a Task's checks.

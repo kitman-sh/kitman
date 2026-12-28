@@ -18,6 +18,51 @@ import { freePort } from './user-unit'
 export const systemctl = (...args: readonly string[]) => runCommand('systemctl', ['--user', ...args])
 
 /**
+ * Runs `definition` as the user unit `unit` until the scope closes or this process ends, however it ends. An owner unit
+ * waits for this process, so systemd itself then stops `unit`, kills what its `KillMode` spares and removes it.
+ */
+const unitOfThisProcess = Effect.fnUntraced(function* (unit: string, definition: string) {
+  const fs = yield* FileSystem.FileSystem
+  // Units here are gone after a reboot.
+  const units = `${yield* Config.String('XDG_RUNTIME_DIR')}/systemd/user`
+  const unitFile = `${units}/${unit}`
+  const owner = unit.replace(/\.service$/u, '-owner.service')
+
+  const cleanup = [
+    ['/usr/bin/systemctl', '--user', 'stop', unit],
+    // With nothing left in the unit, systemd refuses this.
+    ['/usr/bin/systemctl', '--user', 'kill', '--signal=SIGKILL', unit],
+    ['/usr/bin/rm', '--force', unitFile]
+  ].map(command => `--property=ExecStopPost=-${command.join(' ')}`)
+
+  yield* fs.makeDirectory(units, { recursive: true })
+  yield* Effect.acquireRelease(
+    runCommand('systemd-run', [
+      '--user',
+      '--quiet',
+      '--collect',
+      `--unit=${owner}`,
+      // A machine may set a shorter default, after which systemd skips the rest of the cleanup.
+      '--property=TimeoutStopSec=30',
+      ...cleanup,
+      '--',
+      '/usr/bin/tail',
+      `--pid=${process.pid}`,
+      '--follow',
+      '/dev/null'
+    ]),
+    () => Effect.ignore(systemctl('stop', owner))
+  )
+
+  yield* fs.writeFileString(
+    unitFile,
+    [definition, '[Unit]', `BindsTo=${owner}`, `After=${owner}`, '[Service]', 'TimeoutStopSec=20', ''].join('\n')
+  )
+  yield* systemctl('daemon-reload')
+  yield* systemctl('start', unit)
+})
+
+/**
  * The pinned Engine run as the service `kitman runner engine install` writes, for these tests alone. With `startedBy`,
  * the command it gives for the service's directory starts the Engine. With `cpus`, the Engine and its VMs run on those
  * alone. Its files are in the temporary directory, or in `within`.
@@ -33,8 +78,6 @@ export const engineService = Effect.fnUntraced(function* ({
 } = {}) {
   const fs = yield* FileSystem.FileSystem
 
-  const runtime = yield* Config.String('XDG_RUNTIME_DIR')
-
   const directory = yield* fs.makeTempDirectoryScoped({
     prefix: 'kenv-',
     ...(within === undefined ? undefined : { directory: within })
@@ -45,38 +88,20 @@ export const engineService = Effect.fnUntraced(function* ({
   const runnerId = `test-${SecureRandom.uuidV4Unsafe().slice(0, 8)}`
 
   const unit = `kitman-engine-${runnerId}.service`
-  // Units here are gone after a reboot, should the tests be killed before they remove it.
-  const units = `${runtime}/systemd/user`
 
   yield* installEngineVersion(files)
   yield* fs.makeDirectory(files.images)
   yield* fs.makeDirectory(files.snapshots)
-  yield* fs.makeDirectory(units, { recursive: true })
 
   const starter = startedBy === undefined ? [] : yield* startedBy(directory)
 
-  yield* Effect.acquireRelease(
-    Effect.gen(function* () {
-      const port = yield* freePort(runnerId)
-      yield* fs.writeFileString(
-        `${units}/${unit}`,
-        engineUnit({ runnerId, files, version: pinnedEngine.version, port }).replace('ExecStart=', prefix =>
-          [...(cpus === undefined ? [] : [`CPUAffinity=${cpus}\n`]), prefix, ...starter.map(word => `${word} `)].join(
-            ''
-          )
-        )
-      )
-      yield* systemctl('daemon-reload')
-      yield* systemctl('start', unit)
-    }),
-    () =>
-      Effect.gen(function* () {
-        yield* Effect.ignore(systemctl('stop', unit))
-        // Its Environments outlive it; with none left, systemd refuses this.
-        yield* Effect.ignore(systemctl('kill', '--signal=SIGKILL', unit))
-        yield* Effect.ignore(fs.remove(`${units}/${unit}`, { force: true }))
-        yield* Effect.ignore(systemctl('daemon-reload'))
-      })
+  const port = yield* freePort(runnerId)
+
+  yield* unitOfThisProcess(
+    unit,
+    engineUnit({ runnerId, files, version: pinnedEngine.version, port }).replace('ExecStart=', prefix =>
+      [...(cpus === undefined ? [] : [`CPUAffinity=${cpus}\n`]), prefix, ...starter.map(word => `${word} `)].join('')
+    )
   )
 
   if (!(yield* engineAnswers(files.socket, pinnedEngine.version, '30 seconds')))
@@ -98,7 +123,6 @@ export const egressService = Effect.fnUntraced(function* (
   }: { readonly program?: readonly string[]; readonly within?: string } = {}
 ) {
   const fs = yield* FileSystem.FileSystem
-  const units = `${yield* Config.String('XDG_RUNTIME_DIR')}/systemd/user`
 
   const files = egressFilesIn(
     yield* fs.makeTempDirectoryScoped({
@@ -112,21 +136,9 @@ export const egressService = Effect.fnUntraced(function* (
 
   const answers = control.binding.pipe(Effect.retry(Schedule.spaced('100 millis')), Effect.timeout('30 seconds'))
 
-  yield* Effect.acquireRelease(
-    Effect.gen(function* () {
-      const port = yield* freePort(`egress-${runnerId}`)
-      yield* fs.writeFileString(`${units}/${unit}`, egressUnit({ runnerId, files, program, port }))
-      yield* systemctl('daemon-reload')
-      yield* systemctl('start', unit)
-    }),
-    () =>
-      Effect.gen(function* () {
-        yield* Effect.ignore(systemctl('stop', unit))
-        yield* Effect.ignore(fs.remove(`${units}/${unit}`, { force: true }))
-        yield* Effect.ignore(systemctl('daemon-reload'))
-      })
-  )
+  const port = yield* freePort(`egress-${runnerId}`)
 
+  yield* unitOfThisProcess(unit, egressUnit({ runnerId, files, program, port }))
   yield* answers
 
   return {

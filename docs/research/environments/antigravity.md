@@ -99,7 +99,7 @@ An enterprise's Google Cloud has further hosts there.
 ## The repeatable test
 
 `bun run test:environments` has the case "starts Antigravity … in an Environment without a login", in
-[`environments.test.ts`](../../../apps/cli/src/environments.test.ts). In a VM without a network it checks the version, that
+[`environments-harnesses.test.ts`](../../../apps/cli/src/environments-harnesses.test.ts). In a VM without a network it checks the version, that
 `agy` is not signed in, that it refuses broken JSON and an unknown value given with `--settings`, and that with a valid file
 it goes on to ask for the sign-in. It reads and needs no login.
 

@@ -3,12 +3,14 @@ import { describe, expect, it } from '@effect/vitest'
 import type { VerificationWorkUnit } from '@kitman/core'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import type { RepositoryProfile } from '@kitman-sh/sdk/repository'
+import * as Clock from 'effect/Clock'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Logger from 'effect/Logger'
+import * as Option from 'effect/Option'
 import * as Schedule from 'effect/Schedule'
 import * as TestClock from 'effect/testing/TestClock'
 import { engineRunningHere, inVm, verifying } from './check-engine.test-support'
@@ -444,6 +446,34 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live("hold no certificate of the Runner's, which each Environment that starts from one is given", () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin({ main: installing, feature: {} })
+      const { here, snapshots, verify, built } = yield* runner
+      const work = checkedWork(repository, [{ name: 'trusts', command: 'printf %s "$GIT_SSL_CAINFO"' }])
+      yield* verify(work)
+      yield* built(1)
+      const { trusted, ran } = here.memory
+      const [first] = trusted.keys()
+
+      const preparing = ran.filter(({ environment }) => environment !== first)
+      expect(preparing).not.toEqual([])
+      expect(preparing.filter(({ env }) => env?.['GIT_SSL_CAINFO'] !== undefined)).toEqual([])
+      expect([...trusted]).toEqual([[first, 'certificate of runner-1']])
+
+      const outcome = yield* verifying(
+        {
+          sandbox: inVm(here.engine, undefined, { snapshots, certificate: Effect.succeed('renewed') }),
+          resolveChecks: ({ checks }) => Effect.succeed({ checks })
+        },
+        work
+      )
+
+      expect(outcome.evidence?.head.checks).toMatchObject([{ outputTail: '/etc/kitman/trust.pem' }])
+      expect([...trusted].slice(1)).toEqual([[here.restored.at(-1), 'renewed']])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('are kept when only bringing the repository fails, and no end of theirs is reported', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
@@ -842,6 +872,50 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
       yield* building(newer, 'newer', Effect.void)
       expect(yield* found('newer')).toBeDefined()
       expect(yield* newer.find(owner, 'older')).toBeUndefined()
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('are built only while the disk has room, and show when one was last started from', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-snapshots-' })
+      const owner = { workspaceId: 'workspace-1', repoBindingId: 'repo-1' }
+      let hasRoom = false
+      let builds = 0
+      const snapshots = yield* makeEnvironmentSnapshots({ directory, hasRoom: () => hasRoom })
+
+      const build = snapshots.build(owner, 'key', 'revision', file =>
+        Effect.gen(function* () {
+          builds += 1
+          yield* fs.writeFileString(file, 'saved')
+
+          return { revision: 'revision', lfsObjects: [] }
+        }).pipe(Effect.orDie)
+      )
+
+      yield* build
+      expect(yield* fs.readDirectory(directory)).toEqual([])
+
+      hasRoom = true
+      yield* build
+
+      const { directory: built = '' } =
+        (yield* snapshots
+          .find(owner, 'key')
+          .pipe(
+            Effect.repeat({ until: snapshot => snapshot !== undefined, schedule: Schedule.spaced('20 millis') }),
+            Effect.timeout('20 seconds')
+          )) ?? {}
+
+      expect(builds).toBe(1)
+      yield* fs.utimes(built, 1000, 1000)
+      yield* snapshots.find(owner, 'another key')
+      const usedAt = Effect.map(fs.stat(built), ({ mtime }) => Option.getOrUndefined(mtime)?.getTime() ?? 0)
+      expect(yield* usedAt).toBe(1_000_000)
+
+      const before = yield* Clock.currentTimeMillis
+      yield* snapshots.find(owner, 'key')
+      expect(yield* usedAt).toBeGreaterThanOrEqual(before - 1)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

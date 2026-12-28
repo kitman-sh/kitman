@@ -719,7 +719,7 @@ export type DiskSpace = { readonly paths: readonly string[]; readonly available:
 
 const gib = 1024 ** 3
 
-const shown = (bytes: number) => `${(bytes / gib).toFixed(1)} GiB`
+export const shownGib = (bytes: number) => `${(bytes / gib).toFixed(1)} GiB`
 
 export type DiskSpaceTier = 'ok' | 'disk_nearly_full' | 'disk_low'
 
@@ -742,15 +742,15 @@ export const diskSpaceThresholds = (disk: Pick<DiskSpace, 'size'>, concurrency =
   }
 }
 
-const describeDisks = (disks: readonly DiskSpace[]) =>
+export const describeDisks = (disks: readonly DiskSpace[]) =>
   disks
     .map(
       disk =>
-        `${shown(disk.available)} free of ${shown(disk.size)} where ${disk.paths.join(', ')} ${disk.paths.length === 1 ? 'is' : 'are'}`
+        `${shownGib(disk.available)} free of ${shownGib(disk.size)} where ${disk.paths.join(', ')} ${disk.paths.length === 1 ? 'is' : 'are'}`
     )
     .join('; ')
 
-const clampDiskMessage = (message: string) => (message.length <= 500 ? message : `${message.slice(0, 499)}…`)
+export const clampDiskMessage = (message: string) => (message.length <= 500 ? message : `${message.slice(0, 499)}…`)
 
 const diskSpaceFix =
   "Free space on the Runner's host, such as with `docker container prune`, `docker volume prune` and `docker image prune` for what nothing uses, or give it a larger disk."
