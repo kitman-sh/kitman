@@ -16,6 +16,7 @@ import * as Stream from 'effect/Stream'
 import * as SubscriptionRef from 'effect/SubscriptionRef'
 import type { ChildProcessSpawner } from 'effect/process'
 import { isKeepableCheckFile } from './check-files'
+import { certificateVariables } from './certificate-trust'
 import type { CheckEnvironments } from './check-environments'
 import {
   type CheckPostgres,
@@ -50,6 +51,7 @@ import {
 } from './environment/engine'
 import type { EngineFiles } from './environment/engine-files'
 import { defaultEnvironmentImage } from './environment/environment-image'
+import { environmentBundle } from './environment/environment-trust'
 import { RunningPostgres, type Snapshot, type SnapshotContent } from './environment-snapshots'
 import { type HelperScript, helperScriptPath } from './helper-scripts'
 import type { ListedHosts } from './network-host-watch'
@@ -139,6 +141,9 @@ export type OfferedSnapshots = {
 
 export type EnvironmentLike = Pick<EnvironmentSpec, 'image' | 'cpus' | 'memory'>
 
+/** Read as each Environment is made, for it may have been renewed since. */
+export type RunnerCertificate = Effect.Effect<string, Error, FileSystem.FileSystem>
+
 /** Where one Work Unit's checks or commands are made an Environment, and what it may use. */
 export type CheckEnvironmentSpec = {
   readonly engine: EngineValue
@@ -151,6 +156,8 @@ export type CheckEnvironmentSpec = {
   readonly image?: EnvironmentImage | undefined
   readonly files: EngineFiles
   readonly work: CheckEnvironmentWork
+  /** The certificate of the Runner's authority, in PEM, which every Environment but one for `preparation` trusts. */
+  readonly certificate: RunnerCertificate
   /** What they may connect to whatever Kitman lists, and may not once it blocks it. */
   readonly network: Omit<Parameters<typeof environmentNetworkHosts>[0], 'blocked' | 'providerHosts'> & {
     /** Those that may have a private address. */
@@ -336,6 +343,8 @@ const makingOf = (
         spec.project === undefined ? yield* defaultImage : projectImageName(spec.project),
         size.cpus,
         size.memory,
+        // The commands' variables name it, so none may carry on in an Environment without it.
+        environmentBundle,
         allowed.toSorted(),
         privateHosts.toSorted(),
         blocked.map(({ host, level }) => `${host} ${level}`).toSorted()
@@ -845,6 +854,8 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
     } = shell
 
     const network = networkNow(spec)
+    // What is prepared holds no Secret, and a snapshot would keep the certificate past its renewal.
+    const isTrusting = spec.work.kind !== 'preparation'
     const dockerReadyWithin = spec.dockerReadyWithin ?? '60 seconds'
     let left = spec.left?.steps ?? []
     let made = Math.max(0, ...left.map(({ number }) => number))
@@ -990,6 +1001,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         const work = environmentWork(spec.work)
         const lfsObjects = yield* lfsObjectsHeld(spec.repository)
         lfsObjectNames = lfsObjects.map(({ name }) => name)
+        const certificate = isTrusting ? yield* lost(spec.certificate) : undefined
 
         const { image, check } =
           project === undefined || spec.work.id === undefined
@@ -1020,6 +1032,8 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         const readied = (environment: string, from?: Snapshot) =>
           Effect.gen(function* () {
             yield* check(environment)
+
+            if (certificate !== undefined) yield* lost(engine.trust(environment, certificate))
             yield* bringLinkProbe(environment)
             yield* bringRepository(environment, lfsObjects, from)
 
@@ -1482,6 +1496,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
               ],
               ...(call.name === undefined ? undefined : { name: call.name }),
               env: {
+                ...(isTrusting ? certificateVariables(environmentBundle) : undefined),
                 ...call.env,
                 KITMAN_RUN_FILES_DIR: `${scratchPath(place.number)}/files`,
                 TMPDIR: `${scratchPath(place.number)}/tmp`
