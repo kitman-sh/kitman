@@ -1665,6 +1665,54 @@ describe('verificationExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
+    it.live('runs only the files of failed tests at the baseline, though the whole check is stored there', () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const baselineRuns = `${yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-runs-' })}/runs`
+        const reads = 'pkg/reads.test.ts'
+        const id = `${reads} > reads`
+        const report = '"$KITMAN_RUN_FILES_DIR/junit.xml"'
+        const passing = `<testcase classname="${reads}" name="reads"></testcase>`
+        const failing = `<testcase classname="${reads}" name="reads"><failure/></testcase>`
+
+        const check = {
+          name: 'db',
+          command: [
+            `if test -f feature.txt; then printf '%s' '${failing}' > ${report}; exit 1; fi`,
+            `printf '%s' '${passing}' > ${report}; git diff --name-only "$KITMAN_BASE_REVISION" HEAD >> '${baselineRuns}'`
+          ].join('\n'),
+          fullCommand: `printf '%s' '${passing}' > ${report}; echo whole >> '${baselineRuns}'`
+        }
+
+        const manifest = { ...onServices, [reads]: 'reads', 'pkg/other.test.ts': 'other' }
+        const unstored = yield* verifyWith(check, { manifest })
+
+        const stored = yield* verifyWith(check, {
+          manifest,
+          known: ({ baselineTree }) => [
+            {
+              tree: baselineTree,
+              name: check.name,
+              command: check.fullCommand,
+              passed: true,
+              skippedTests: [],
+              ranDigests: [testDigest(id)]
+            }
+          ]
+        })
+
+        for (const { outcome, fake } of [unstored, stored]) {
+          expect(outcome.failureSummary).toBeUndefined()
+          expect(outcome.evidence?.head.checks).toMatchObject([
+            { status: 'failed', tests: { failedTests: [id], environmentJudged: true } }
+          ])
+          expect(fake.started).toEqual(['verification-1', 'verification-1-baseline', 'verification-1-rerun-1'])
+        }
+
+        expect((yield* fs.readFileString(baselineRuns)).trim().split('\n')).toEqual([reads, reads])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
     it.live('gives no Postgres to a check the declaration does not name', () =>
       Effect.gen(function* () {
         const { outcome, fake } = yield* verifyWith(failingOn([head], 'typecheck'), {
