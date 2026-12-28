@@ -45,6 +45,7 @@ export const runnerSettingLabels: Record<RunnerSettingName, string> = {
   memoryGib: 'Memory in GiB',
   cpuCores: 'Processor cores',
   previousHarnesses: 'Harnesses at their previous version',
+  environmentDiskGib: 'Disk for Environments in GiB',
   disabledHarnesses: 'Disabled harnesses',
   disabledModels: 'Disabled models'
 }
@@ -55,9 +56,11 @@ const settingInSentence = (setting: RunnerSettingName) =>
     ? runnerSettingLabels[setting]
     : setting === 'memoryGib'
       ? 'memory in GiB'
-      : setting === 'checkSandbox'
-        ? 'where checks run'
-        : runnerSettingLabels[setting].toLowerCase()
+      : setting === 'environmentDiskGib'
+        ? 'disk for Environments in GiB'
+        : setting === 'checkSandbox'
+          ? 'where checks run'
+          : runnerSettingLabels[setting].toLowerCase()
 
 /** A setting's value inside a sentence, a sandbox by the name its choice has. */
 const valueInSentence = (setting: RunnerSettingName, value: RunnerSettingValue) => {
@@ -174,7 +177,8 @@ export function runnerSettingsUpdate(settings: RunnerSettings, form: RunnerSetti
       nonNegativeWholeNumberFromText(form.failedWorkspaceRetentionHours) ?? settings.failedWorkspaceRetentionHours,
     memoryGib: settings.memoryGib,
     cpuCores: settings.cpuCores,
-    previousHarnesses: settings.previousHarnesses
+    previousHarnesses: settings.previousHarnesses,
+    environmentDiskGib: settings.environmentDiskGib
   }
 
   const update: RunnerSettingsDraft = {}
@@ -268,8 +272,8 @@ export function runnerSettingsNotApplied(
     if (setting === 'priority' && appliedValue === undefined && settings.priority === 'background')
       return [`Priority: not applied, because ${applied.priorityNotApplied ?? priorityBeforeItsKitman}.`]
 
-    // The page shows neither: at `auto` or above what the machine has, what the Runner may use differs by design.
-    if (setting === 'memoryGib' || setting === 'cpuCores') return []
+    // The page shows none of them: at `auto` or above what the machine has, what the Runner may use differs by design.
+    if (setting === 'memoryGib' || setting === 'cpuCores' || setting === 'environmentDiskGib') return []
 
     // A Runner from before a setting reports none for it; at auto, the number it applies shows beside the setting.
     if (

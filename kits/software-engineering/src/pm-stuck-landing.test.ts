@@ -413,7 +413,7 @@ describe('pm-mission and a stopped landing', () => {
     it('reads Events until the next check, an hour on', async () => {
       const ran = await run(waiting({ [wait(1)]: facts(), [wait(2)]: facts() }))
 
-      expect(requestsOf(ran, 'next_events')[1]).toMatchObject({ until: '2026-12-24T17:40:00.000Z' })
+      expect(requestsOf(ran, 'next_events')[2]).toMatchObject({ until: '2026-12-24T17:40:00.000Z' })
       expect(conductors(ran)).toEqual([])
     })
 

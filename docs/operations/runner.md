@@ -445,7 +445,7 @@ a Runner that stopped on a Problem.
 
 Kitman keeps how a Runner behaves, and the Runner reads it at start and in each heartbeat, every 10 seconds. A
 personal Runner's owner or a Workspace admin reads and changes it on the Runner's page, with
-`kitman runner settings <runner> [--io-concurrency …] [--compute-concurrency …] [--priority …] [--sandbox …] [--check-sandbox …] [--memory …] [--cpu …]`, or through the
+`kitman runner settings <runner> [--io-concurrency …] [--compute-concurrency …] [--priority …] [--sandbox …] [--check-sandbox …] [--memory …] [--cpu …] [--environment-disk …]`, or through the
 API, SDK and MCP (`runners.updateSettings`; `runners.get` reads it). Each change is recorded with who made it, when, and the old
 and new value: `kitman runner settings history <runner>`, `runners.settingsHistory`, or the History on its page.
 
@@ -462,6 +462,34 @@ and new value: `kitman runner settings history <runner>`, `runners.settingsHisto
 | `checkRegistryImage`    | The `registry:3` image a pipeline check pulls Docker Hub through, pinned by digest; does nothing in `vm`                                                                                      | When the Runner starts                                                         |
 | `memoryGib`, `cpuCores` | How much of its machine the Runner may use: `auto` (default) or a number from 1; see [Memory and processor](#memory-and-processor)                                                            | Nothing starts by them yet; it reports what they come to in each heartbeat     |
 | `previousHarnesses`     | The Harnesses an Environment gets at their previous pinned version (default none); see [Harnesses in Environments](#harnesses-in-environments)                                                | For the next Environment; one that exists keeps its own                        |
+| `environmentDiskGib` | The GiB of disk its Environments may keep: `auto` (default), a third of the disk, or a number from 20; see [Disk for Environments](#disk-for-environments) | At once when it hears of it; the next heartbeat reports what it comes to |
+
+### Disk for Environments
+
+`environmentDiskGib` is one budget for everything in the [Engine's directory](#the-engine): snapshots, images, Harnesses,
+Engine versions, and the machines and caches of the Engine itself. `auto` is a third of the filesystem that directory is
+on, and at least 20 GiB; no budget is above the size of that filesystem. The Runner reports what it comes to as
+`appliedSettings.environmentDiskGib`. A Runner without an Engine reports none, and one whose kitman is older than the
+setting is not sent it.
+
+At each heartbeat, when what is kept is over the budget, or the disk has as little free as makes it nearly full (15 GiB,
+or 5 GiB for each `compute` slot if that is more, but no more than 15% of the disk), the Runner deletes what no
+Environment uses until neither is so. It deletes what was used longest ago first, and one kind after another:
+
+1. Snapshots, and the copies the Engine unpacked of them.
+2. Images built for a repository, and the copies the Engine keeps of images it booted while there is no Environment.
+3. Harness versions and Engine versions this `kitman` no longer pins.
+
+It never deletes what belongs to a repository that has an Environment, also a paused or stopped one, what an Environment
+mounts, what was used in the last 5 minutes, or `images/environment.tar`. It deletes nothing while the Engine does not
+say which Environments there are, or while another process of the Runner works beside it, as during an update. What it
+deleted is made or downloaded again when work next needs it. Each deletion is logged as
+`unused_environment_files_deleted`.
+
+While the disk is still nearly full, a Runner whose checks run in `vm` claims none, nor measures, `command` Steps or
+`after-merge`, and builds no snapshot. Agent Steps and deploys go on. It reports `disk_nearly_full` with what it deleted
+and what still takes room, and claims again by itself once there is room. A budget that is exceeded only by what
+Environments use stops no work.
 
 ### Memory and processor
 
@@ -1083,6 +1111,7 @@ heartbeat.
 
 On each heartbeat the Runner measures the filesystems holding its work root, its temp directory and Docker's root
 directory, and reports `disk_nearly_full` while one has less free than 10 GiB, or a tenth of its size if that is less.
+The disk of its Environments has [a budget and a check of its own](#disk-for-environments).
 
 A slot runs one Work Unit, so a replica's capacity counts the slots its live leases fill, however many leases name one,
 and a slot asking for work fills none of them with the leases it held before. A claim Kitman has not answered for
@@ -1496,7 +1525,8 @@ did, the evidence passes and keeps the first run's exit code, output end and tho
 with any test that failed only the second time after passing the first as `retryFailedTests`; otherwise the tests that
 did not pass again, and any that failed the second time having never run the first, fail it as before. A fresh Postgres
 that will not start fails the verification. A failure stored before a fresh Postgres judged it runs again at the head,
-and the baseline runs again for the outcome of each test. A failed check, with or without services, whose JUnit report
+and the baseline runs again for the outcome of each test: only the files that hold the failed and skipped tests, for a
+check that ran its `affected` command. A failed check, with or without services, whose JUnit report
 shows a suite failed with its tests skipped, as vitest reports a suite whose setup hook failed or timed out, also runs
 once more in such a checkout, unless the baseline ran showed that suite failing too or skipped all its tests, so a
 suite new at the head runs again. That run judges only those suites: one with a test passing there and none failing is

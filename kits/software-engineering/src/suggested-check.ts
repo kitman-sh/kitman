@@ -5,7 +5,8 @@ import * as Schema from 'effect/Schema'
 export const SuggestedCheck = Schema.Struct({
   name: ApprovedCheck.fields.name,
   command: ApprovedCheck.fields.command,
-  workingDirectory: ApprovedCheck.fields.workingDirectory
+  workingDirectory: ApprovedCheck.fields.workingDirectory,
+  partOf: ApprovedCheck.fields.partOf
 })
 
 type SuggestedCheck = typeof SuggestedCheck.Type
@@ -73,7 +74,8 @@ export const Renamed = Schema.Struct({
       Schema.String,
       Schema.Struct({
         command: SuggestedCheck.fields.command,
-        workingDirectory: SuggestedCheck.fields.workingDirectory
+        workingDirectory: SuggestedCheck.fields.workingDirectory,
+        partOf: SuggestedCheck.fields.partOf
       })
     )
   )
@@ -99,10 +101,12 @@ export const renamedChecks = (named: readonly SuggestedCheck[], renamed: typeof 
   named.map((check, index) => {
     const key = String(index + 1)
     const run = renamed.commands?.[key] ?? check
+    const partOf = run.partOf ?? check.partOf
 
     return {
       name: renamed.renamed[key] ?? check.name,
       command: run.command,
-      ...(run.workingDirectory === undefined ? undefined : { workingDirectory: run.workingDirectory })
+      ...(run.workingDirectory === undefined ? undefined : { workingDirectory: run.workingDirectory }),
+      ...(partOf === undefined ? undefined : { partOf })
     }
   })

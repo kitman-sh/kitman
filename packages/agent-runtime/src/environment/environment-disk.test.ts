@@ -1,0 +1,392 @@
+import * as BunServices from '@effect/platform-bun/BunServices'
+import { describe, expect, it } from '@effect/vitest'
+import type { RunnerSettings } from '@kitman/core'
+import * as Context from 'effect/Context'
+import * as Deferred from 'effect/Deferred'
+import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
+import * as FileSystem from 'effect/FileSystem'
+import * as Layer from 'effect/Layer'
+import * as TestClock from 'effect/testing/TestClock'
+import { makeMemoryFiles } from '../memory-files.test-support'
+import { Engine, EnvironmentImage, type EnvironmentWork, GiB } from './engine'
+import { engineFiles } from './engine-files'
+import { pausableEngine } from './engine-pause'
+import { environmentDiskBudget, environmentDiskHost, makeEnvironmentDisk } from './environment-disk'
+import { pinnedHarnesses } from './harness-releases'
+import { makeInMemoryEngine } from './in-memory-engine.test-support'
+
+const gib = 1024 ** 3
+
+const hour = 60 * 60 * 1000
+
+/** When every test begins, so that what was used at an hour before it is idle. */
+const start = 100 * hour
+
+const files = engineFiles('/data', 'runner-1')
+
+const hash = (digit: string) => digit.repeat(64)
+
+const image = EnvironmentImage.make(`registry.test/environment@sha256:${hash('0')}`)
+
+const checkOf = (repoBindingId: string): EnvironmentWork => ({
+  kind: 'check',
+  runId: 'run-1',
+  workUnitId: 'unit-1',
+  repoBindingId
+})
+
+const seeds = `${files.state}/.cache/smolvm/image-seeds`
+
+const unpacked = `${files.state}/.cache/smolvm/vms/_shared`
+
+const snapshotOf = (repo: string) => `${files.snapshots}/workspace-1/${repo}/snapshot-1`
+
+const imageOf = (repo: string, digit = '1') => `${files.images}/projects/${repo}/${hash(digit)}.tar`
+
+type DiskState = {
+  others: number
+  setting: RunnerSettings['environmentDiskGib']
+  mayDelete: boolean
+  isMeasured: boolean
+  versionInUse: string | undefined
+  /** The unpacked snapshots a machine holds. */
+  readonly leased: Set<string>
+  /** What an Environment waits for before it is made. */
+  creating: Effect.Effect<void>
+}
+
+/** A Runner's Engine directory on a disk in memory of `size` GiB, on which other files take `others`. */
+const onDisk = ({ size, others = 0 }: { readonly size: number; readonly others?: number }) =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(start)
+    const memory = makeMemoryFiles()
+    const fake = makeInMemoryEngine()
+    const inMemory = Context.get(yield* Layer.build(fake.layer), Engine)
+
+    const state: DiskState = {
+      others,
+      setting: 'auto',
+      mayDelete: true,
+      isMeasured: true,
+      versionInUse: '1.45.0',
+      leased: new Set(),
+      creating: Effect.void
+    }
+
+    const engine = pausableEngine({
+      ...inMemory,
+      create: spec =>
+        Effect.andThen(
+          Effect.suspend(() => state.creating),
+          inMemory.create(spec)
+        )
+    })
+
+    const disk = yield* makeEnvironmentDisk({
+      files,
+      engine,
+      settings: () => ({ environmentDiskGib: state.setting, concurrency: 1 }),
+      mayDelete: () => state.mayDelete,
+      versionInUse: Effect.sync(() => state.versionInUse),
+      host: {
+        space: Effect.sync(() => ({
+          paths: [files.directory],
+          size: size * gib,
+          available: (size - state.others) * gib - memory.bytesIn(files.directory)
+        })),
+        use: Effect.sync(() =>
+          state.isMeasured
+            ? {
+                snapshots: memory.bytesIn(files.snapshots),
+                images: memory.bytesIn(files.images),
+                harnesses: memory.bytesIn(files.harnesses),
+                versions: memory.bytesIn(files.versions),
+                state: memory.bytesIn(files.state)
+              }
+            : undefined
+        ),
+        flush: Effect.void,
+        pruneUnpacked: checksum =>
+          Effect.sync(() => {
+            if (!state.leased.has(checksum)) memory.forget(`${unpacked}/${checksum}`)
+          })
+      }
+    }).pipe(Effect.provideService(FileSystem.FileSystem, memory.fs))
+
+    const put = (path: string, sizeGib: number, hoursAgo: number, usedBy?: string) =>
+      memory.put(path, sizeGib * gib, start - hoursAgo * hour, usedBy)
+
+    return {
+      state,
+      memory,
+      engine,
+      fake,
+      disk,
+      /** What it reports once it has looked, and made room. */
+      looked: Effect.map(disk.check, () => disk.report()),
+      put,
+      putSnapshot: (repo: string, sizeGib: number, hoursAgo: number) => {
+        put(`${snapshotOf(repo)}/snapshot`, sizeGib, hoursAgo, snapshotOf(repo))
+        put(`${snapshotOf(repo)}/about.json`, 0, hoursAgo, snapshotOf(repo))
+      },
+      environmentFor: (repo: string) =>
+        engine.engine.create({ runnerId: 'runner-1', work: checkOf(repo), image, cpus: 1, memory: GiB.make(1) })
+    }
+  })
+
+describe("a Runner's machine", () => {
+  it.live('measures each part of the Engine, a file with two names once, and has its smolvm delete copies', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const here = engineFiles(yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-disk-' }), 'runner-1')
+      const smolvm = `${here.versions}/1.44.0/smolvm`
+
+      for (const directory of [here.harnesses, here.images, `${here.versions}/1.44.0`])
+        yield* fs.makeDirectory(directory, { recursive: true })
+      yield* fs.writeFile(`${here.harnesses}/codex`, new Uint8Array(4 * 1024 ** 2).fill(1))
+      yield* fs.link(`${here.harnesses}/codex`, `${here.harnesses}/codex-in-a-set`)
+      yield* fs.writeFile(`${here.images}/environment.tar`, new Uint8Array(1024 ** 2).fill(1))
+      yield* fs.writeFileString(smolvm, `#!/bin/sh\necho "$*" >"${here.directory}/asked"\n`, { mode: 0o755 })
+
+      const host = yield* environmentDiskHost({
+        files: here,
+        version: Effect.succeed('1.44.0'),
+        space: Effect.undefined
+      })
+
+      const { harnesses = 0, images = 0, snapshots } = (yield* host.use) ?? {}
+      expect(harnesses / 1024 ** 2).toBeCloseTo(4, 0)
+      expect(images / 1024 ** 2).toBeCloseTo(1, 0)
+      expect(snapshots).toBe(0)
+
+      yield* host.flush
+      yield* host.pruneUnpacked('0badcafe')
+      expect(yield* fs.readFileString(`${here.directory}/asked`)).toBe(
+        `--state-dir ${here.state} pack prune --artifact 0badcafe\n`
+      )
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('measures nothing before there is an Engine', () =>
+    Effect.gen(function* () {
+      const host = yield* environmentDiskHost({
+        files: engineFiles('/nowhere', 'runner-1'),
+        version: Effect.undefined,
+        space: Effect.undefined
+      })
+
+      expect(yield* host.use).toBeUndefined()
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+})
+
+describe('the disk budget of Environments', () => {
+  it('is a third of the disk on auto, never under 20 GiB nor above the disk, and a number as set', () => {
+    expect(environmentDiskBudget('auto', 900 * gib)).toBe(300 * gib)
+    expect(environmentDiskBudget('auto', 45 * gib)).toBe(20 * gib)
+    expect(environmentDiskBudget('auto', 15 * gib)).toBe(15 * gib)
+    expect(environmentDiskBudget(50, 900 * gib)).toBe(50 * gib)
+    expect(environmentDiskBudget(500, 100 * gib)).toBe(100 * gib)
+  })
+
+  it.effect('deletes snapshots by last use before any image, and no more than it must', () =>
+    Effect.gen(function* () {
+      const { disk, looked, memory, put, putSnapshot, state } = yield* onDisk({ size: 900 })
+      state.setting = 20
+      putSnapshot('repo-1', 5, 3)
+      putSnapshot('repo-2', 5, 9)
+      putSnapshot('repo-3', 5, 5)
+      put(imageOf('repo-1'), 10, 50)
+      put(imageOf('repo-2'), 10, 40)
+
+      yield* looked
+      expect(memory.removed).toEqual([snapshotOf('repo-2'), snapshotOf('repo-3'), snapshotOf('repo-1')])
+      expect(memory.bytesIn(files.directory)).toBe(20 * gib)
+
+      put(imageOf('repo-3'), 10, 45)
+      // How much is used is measured anew every minute.
+      yield* TestClock.adjust('1 minute')
+      expect(yield* looked).toMatchObject({ hasRoom: true, problem: undefined })
+      expect(memory.removed.slice(3)).toEqual([imageOf('repo-1')])
+      expect(disk.budgetGib(20)).toBe(20)
+    })
+  )
+
+  it.effect('deletes images by last use, then what is no longer pinned, and never what is', () =>
+    Effect.gen(function* () {
+      const { looked, memory, put, state } = yield* onDisk({ size: 900 })
+      const { current, previous } = pinnedHarnesses.codex
+
+      const entryOf = ({ version, archives }: typeof current) =>
+        `${files.harnesses}/codex/${version}-${archives[process.arch]?.sha256.slice(0, 12)}`
+
+      const pinned = [entryOf(current), entryOf(previous), `${files.versions}/1.45.0`]
+      const old = `${files.harnesses}/codex/0.1.0-aaaaaaaaaaaa`
+      const oldEngine = `${files.versions}/1.40.0`
+      const programs = ['1', '2'].map(digit => `${files.harnesses}/kitman/${digit.repeat(12)}`)
+      const defaultImage = `${files.images}/environment.tar`
+      state.setting = 20
+
+      for (const path of pinned) put(`${path}/program`, 10, 90, path)
+      put(defaultImage, 10, 90)
+      put(`${old}/program`, 1, 80, old)
+      put(`${oldEngine}/smolvm`, 1, 70, oldEngine)
+      put(`${programs[0]}/kitman`, 1, 60, programs[0])
+      put(`${programs[1]}/kitman`, 1, 50, programs[1])
+      put(imageOf('repo-1'), 1, 2)
+      put(imageOf('repo-2'), 1, 3)
+      put(`${seeds}/${hash('a')}/storage.raw`, 1, 4)
+
+      expect(yield* looked).toEqual({ hasRoom: false, problem: undefined })
+      expect(memory.removed.filter(path => !path.includes('.evicting-'))).toEqual([
+        `${seeds}/${hash('a')}`,
+        imageOf('repo-2'),
+        imageOf('repo-1'),
+        old,
+        oldEngine,
+        programs[0]
+      ])
+
+      for (const path of [...pinned, defaultImage, programs[1] ?? '']) expect(memory.has(path)).toBe(true)
+    })
+  )
+
+  it.effect('deletes nothing a live Environment uses, listed or on its way, nor what was used just now', () =>
+    Effect.gen(function* () {
+      const { engine, environmentFor, looked, memory, put, putSnapshot, state } = yield* onDisk({
+        size: 100,
+        others: 80
+      })
+
+      const old = `${files.harnesses}/sets/codex@0.1.0-aaaaaaaaaaaa`
+      const oldEngine = `${files.versions}/1.40.0`
+      const seed = `${seeds}/${hash('a')}`
+
+      for (const repo of ['listed', 'paused', 'coming']) {
+        putSnapshot(repo, 2, 20)
+        put(imageOf(repo), 1, 20)
+      }
+
+      putSnapshot('recent', 1, 0.05)
+      put(`${old}/codex/codex`, 1, 20, old)
+      put(`${oldEngine}/smolvm`, 1, 20, oldEngine)
+      put(`${seed}/storage.raw`, 1, 20)
+      put(`${unpacked}/0badcafe/disk`, 1, 20)
+      put(`${unpacked}/deadbeef/disk`, 1, 20)
+      state.leased.add('0badcafe')
+
+      yield* environmentFor('listed')
+      const paused = yield* environmentFor('paused')
+      yield* engine.engine.start(paused.id)
+      yield* engine.engine.pause(paused.id)
+      yield* engine.engine.create({
+        runnerId: 'runner-1',
+        work: { kind: 'other' },
+        image,
+        cpus: 1,
+        memory: GiB.make(1),
+        mounts: [{ source: old, target: '/opt/kitman' }]
+      })
+
+      // It is made only once the disk was looked at.
+      state.creating = Deferred.await(yield* Deferred.make<void>())
+      yield* Effect.forkChild(environmentFor('coming'), { startImmediately: true })
+      expect(engine.launching()).toMatchObject([{ repoBindingId: 'coming' }])
+
+      const report = yield* looked
+      expect(memory.removed).toEqual([])
+      expect(memory.has(`${unpacked}/deadbeef`)).toBe(false)
+      expect(memory.has(`${unpacked}/0badcafe`)).toBe(true)
+
+      for (const repo of ['listed', 'paused', 'coming']) {
+        expect(memory.has(snapshotOf(repo))).toBe(true)
+        expect(memory.has(imageOf(repo))).toBe(true)
+      }
+
+      for (const path of [snapshotOf('recent'), old, oldEngine, seed]) expect(memory.has(path)).toBe(true)
+      expect(report.problem?.message).toContain('It deleted 1 snapshot copy.')
+    })
+  )
+
+  it.effect('deletes nothing while the Engine does not say what is in use, or another process may use it', () =>
+    Effect.gen(function* () {
+      const { disk, fake, memory, putSnapshot, state } = yield* onDisk({ size: 100, others: 90 })
+      putSnapshot('repo-1', 5, 20)
+      yield* fake.stopService
+
+      const looking = yield* Effect.forkChild(disk.check)
+      yield* TestClock.adjust('6 seconds')
+      yield* Fiber.join(looking)
+      expect(disk.report().problem?.message).toContain('it cannot tell now what is in use')
+
+      yield* fake.startService
+      state.mayDelete = false
+      yield* disk.check
+      expect(memory.removed).toEqual([])
+      expect(disk.report().hasRoom).toBe(false)
+
+      state.mayDelete = true
+      yield* disk.check
+      expect(memory.removed).toEqual([snapshotOf('repo-1')])
+    })
+  )
+
+  it.effect('removes a build that a crash cut off once it is old, and not one under way', () =>
+    Effect.gen(function* () {
+      const { looked, memory, put } = yield* onDisk({ size: 100, others: 90 })
+      put(`${snapshotOf('old')}/snapshot`, 1, 2, snapshotOf('old'))
+      put(`${snapshotOf('new')}/snapshot`, 1, 0.5, snapshotOf('new'))
+      const staging = (repo: string) => `${files.images}/projects/${repo}/.build-1`
+      put(`${staging('old')}/image.tar`, 1, 2, staging('old'))
+      put(`${staging('new')}/image.tar`, 1, 0.5, staging('new'))
+
+      yield* looked
+      expect(memory.removed).toEqual([snapshotOf('old'), staging('old')])
+    })
+  )
+
+  it.effect(
+    'reports what it deleted and what takes room while that is not enough, and nothing once there is room',
+    () =>
+      Effect.gen(function* () {
+        const { disk, environmentFor, looked, put, putSnapshot, state } = yield* onDisk({ size: 100, others: 80 })
+        putSnapshot('repo-1', 2, 20)
+        putSnapshot('repo-2', 2, 21)
+        put(imageOf('repo-1'), 1, 20)
+        putSnapshot('live', 3, 20)
+        put(`${files.state}/.cache/smolvm/vms/machine/overlay`, 9, 1)
+        yield* environmentFor('live')
+
+        const { hasRoom, problem } = yield* looked
+        expect(hasRoom).toBe(false)
+        expect(problem).toMatchObject({
+          code: 'disk_nearly_full',
+          message: `The disk is nearly full, so this Runner starts no new work in VMs until there is room: 8.0 GiB free of 100.0 GiB where ${files.directory} is. It deleted 2 snapshots and 1 image. What still takes room: other files on that disk 80.0 GiB, Environments and caches 9.0 GiB and snapshots 3.0 GiB.`
+        })
+        // It says so for as long as the disk is nearly full.
+        expect((yield* looked).problem).toEqual(problem)
+
+        state.others = 40
+        expect(yield* looked).toEqual({ hasRoom: true, problem: undefined })
+
+        state.others = 86
+        expect((yield* looked).problem?.message).toContain('It found nothing unused to delete.')
+        expect(disk.budgetGib('auto')).toBe(33.33)
+      })
+  )
+
+  it.effect('goes by the free space alone when it cannot measure what is used', () =>
+    Effect.gen(function* () {
+      const { looked, memory, putSnapshot, state } = yield* onDisk({ size: 900 })
+      state.setting = 20
+      state.isMeasured = false
+      putSnapshot('repo-1', 50, 20)
+      expect(yield* looked).toEqual({ hasRoom: true, problem: undefined })
+
+      state.others = 840
+      yield* looked
+      expect(memory.removed).toEqual([snapshotOf('repo-1')])
+    })
+  )
+})

@@ -453,6 +453,8 @@ describe.skipIf(!unixSocketsAllowed)('kitman runner engine remove', () => {
         const { services, kitman } = yield* setup(home)
         yield* kitman(['runner', 'engine', 'install'])
         yield* makeDir(`${engineDirectory(home)}/versions/1.44.3`, { recursive: true })
+        const authorities = engineDirectory(home).replace('/engines/', '/authorities/')
+        yield* makeDir(authorities, { recursive: true })
         const runner = services.pid(runnerUnit)
 
         yield* kitman(['runner', 'engine', 'remove'])
@@ -461,6 +463,7 @@ describe.skipIf(!unixSocketsAllowed)('kitman runner engine remove', () => {
         expect(yield* exists(socketPath(home))).toBe(false)
         expect(yield* exists(`${engineDirectory(home)}/versions`)).toBe(false)
         expect(yield* exists(engineDirectory(home))).toBe(false)
+        expect(yield* exists(authorities)).toBe(false)
         expect(services.pid(engineUnit)).toBeUndefined()
         expect(services.enabled.has(engineUnit)).toBe(false)
         // Environments the stopped Engine left behind.

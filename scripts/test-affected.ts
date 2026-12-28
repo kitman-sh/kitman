@@ -65,12 +65,21 @@ export const suites: readonly Suite[] = [
   {
     run: 'bun run test:platform-images',
     reads: [
-      '.github/workflows/images.yml',
       'scripts/platform-images.sh',
       'scripts/platform-release.ts',
       'packages/core/src/{platform-release,runner-trust}.ts'
     ],
     scriptTest: './scripts/platform-images.test.ts'
+  },
+  {
+    run: 'bun run test:images-workflow',
+    reads: [
+      '.github/**',
+      'apps/{api,worker,web,site}/Dockerfile',
+      'scripts/{affects-images,image-smoke}.sh',
+      'scripts/code-mode-smoke.ts'
+    ],
+    scriptTest: './scripts/images-workflow.test.ts'
   },
   {
     run: 'bun run test:repository-config-evaluator',

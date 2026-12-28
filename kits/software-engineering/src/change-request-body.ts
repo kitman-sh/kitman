@@ -87,7 +87,7 @@ const baseLine = (check: VerifyResult['checks'][number]) =>
   check.baseline === 'passed'
     ? `\`${check.command}\` fails on the head and passed on the base.`
     : check.baseline === undefined
-      ? `\`${check.command}\` fails on the head, and no result on the base is recorded, so Kitman cannot say the change broke it.`
+      ? `\`${check.command}\` fails on the head, and no result on the base shows it passed there, so Kitman cannot say the change broke it.`
       : `\`${check.command}\` fails on the head and did not start on the base, so Kitman cannot say the change broke it.`
 
 /** Each check that fails on the head and is not known to fail on the base, as a blocker only the check passing closes. */

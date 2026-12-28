@@ -1,5 +1,5 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
-import type { ResourcePool } from '@kitman/core'
+import type { ApprovedCheck, ResourcePool } from '@kitman/core'
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import {
   checkTests,
@@ -12,7 +12,7 @@ import {
   journalSuccess,
   redactSecretValues,
   gateProofHours,
-  skippedFilesCheck,
+  testFilesCheck,
   type ProfileChecks,
   missingDirectoryOutput,
   storableTestId,
@@ -2318,7 +2318,7 @@ contract('Evidence against Postgres', () => {
 
         const extraAt = (
           step: string,
-          extra: { readonly name: string; readonly command: string; readonly workingDirectory?: string },
+          extra: ApprovedCheck,
           result: TreeEvidence['checks'][number],
           baseline?: TreeEvidence['checks'][number],
           setup?: string
@@ -2453,6 +2453,17 @@ contract('Evidence against Postgres', () => {
         expect(matchedNone.result).toMatchObject({
           checks: [{ name: 'no-match', status: 'passed', suggested: true, notStarted: true }]
         })
+
+        // Its test skipped for want of a service, so it runs again once it names the check that gets that service (KIT-1613).
+        const matchedSome = yield* extraAt(
+          'no-match-part-of',
+          { ...noMatch, partOf: repositoryTest.name },
+          { ...passed(noMatch.name, noMatch.command), outputTail: 'ok  \texample.com/pm\t0.002s' }
+        )
+
+        expect(matchedSome.known).toEqual([])
+        expect(matchedSome.result).toMatchObject({ checks: [{ name: 'no-match', status: 'passed' }] })
+        expect(matchedSome.result).not.toMatchObject({ checks: [{ notStarted: true }] })
 
         const missing = { name: 'missing', command: 'kitman-missing' }
 
@@ -3108,7 +3119,7 @@ contract('Evidence against Postgres', () => {
         tier: 'inner' as const
       }
 
-      const ofFiles = skippedFilesCheck(
+      const ofFiles = testFilesCheck(
         { name: affected.name, command: affected.affected, fullCommand: affected.command },
         'digest'
       ).command
@@ -4629,6 +4640,105 @@ contract('Evidence against Postgres', () => {
       const shown = yield* run(Effect.flatMap(RunOperations, operations => operations.show(admitted.id)))
 
       expect(shown.evidence.map(entry => [entry.name, entry.fileIds])).toEqual([['test', [kept.file.id]]])
+    })
+  )
+
+  it.live("records how a failure's tests compare with a new baseline over what it holds, with that run's log", () =>
+    Effect.gen(function* () {
+      const [headTree, older, newer] = [tree('compared'), tree('compared-older'), tree('compared-newer')]
+
+      const verifyAt = (baselineTree: string, check: (log: string) => TreeEvidence['checks'][number]) =>
+        Effect.gen(function* () {
+          const { run: admitted, lease } = yield* run(orchestrate())
+
+          const store = <A>(use: (store: ProgramRunStore['Service']) => Effect.Effect<A, Error>) =>
+            run(Effect.flatMap(ProgramRunStore, use))
+
+          yield* store(programs =>
+            programs.startVerification(lease, {
+              step: 'verify',
+              deferredName: 'verify/verify',
+              revision: 'compared',
+              checks: ['test']
+            })
+          )
+          yield* store(programs => programs.suspend(lease))
+
+          let claimed = yield* run(claimVerification)
+
+          while (claimed !== undefined && claimed.verification.runId !== admitted.id) {
+            const leftover = verificationLease(claimed)
+            yield* store(programs => programs.releaseVerification(leftover))
+            claimed = yield* run(claimVerification)
+          }
+
+          if (claimed === undefined) return yield* Effect.die('no verification claimed')
+          const verifying = verificationLease(claimed)
+          yield* resolvedFromProfile(verifying)
+
+          const log = yield* run(
+            Effect.flatMap(RunFileStore, files =>
+              files.slot(
+                { workspaceId, runId: admitted.id, verification: verifying },
+                {
+                  step: 'verify',
+                  madeBy: 'program',
+                  name: 'test.log',
+                  contentType: 'text/x-log',
+                  byteSize: 2,
+                  sha256: digestSha256('ok', 'hex')
+                }
+              )
+            )
+          )
+
+          yield* store(programs =>
+            programs.completeVerification(verifying, {
+              status: 'completed',
+              evidence: {
+                head: evidence('compared', headTree, [check(log.file.id)]),
+                baseline: evidence('compared-main', baselineTree, [])
+              }
+            })
+          )
+
+          const [stored] = yield* run(
+            Effect.flatMap(KitmanDb, db =>
+              db.select().from(verificationEvidence).where(eq(verificationEvidence.treeFingerprint, headTree))
+            )
+          )
+
+          const preExisting = run(
+            Effect.map(
+              Effect.flatMap(RunOperations, operations => operations.show(admitted.id)),
+              shown => shown.evidence.map(entry => entry.preExisting)
+            )
+          )
+
+          return { stored, log: log.file.id, verificationId: verifying.workUnitId, preExisting }
+        })
+
+      const compared = (baselineTree: string, atBaseline: 'passed' | 'failed') => ({
+        ...failed('test'),
+        tests: {
+          ...checkTests(['<testcase classname="s.test.ts" name="reads"><failure/></testcase>']),
+          failuresSince: { baselineTree, atBaseline }
+        }
+      })
+
+      const first = yield* verifyAt(older, log => ({ ...compared(older, 'failed'), fileIds: [log] }))
+      expect(yield* first.preExisting).toEqual([true])
+
+      const again = yield* verifyAt(newer, () => ({ ...compared(newer, 'passed'), rechecked: true }))
+      expect(yield* again.preExisting).toEqual([false])
+      expect(yield* first.preExisting).toEqual([true])
+      expect(again.stored).toMatchObject({ fileIds: [first.log], verificationId: first.verificationId })
+
+      // One that ran again, which no fresh service judged, still has its comparison and its own log recorded.
+      const ran = yield* verifyAt(older, log => ({ ...compared(older, 'failed'), fileIds: [log] }))
+      expect(yield* ran.preExisting).toEqual([true])
+      expect(yield* again.preExisting).toEqual([false])
+      expect(ran.stored).toMatchObject({ fileIds: [ran.log], verificationId: ran.verificationId })
     })
   )
 

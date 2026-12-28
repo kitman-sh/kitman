@@ -27,7 +27,8 @@ const settings = {
   failedWorkspaceRetentionHours: 0,
   memoryGib: 8,
   cpuCores: 4,
-  previousHarnesses: ['codex']
+  previousHarnesses: ['codex'],
+  environmentDiskGib: 100
 } satisfies RunnerSettings
 
 const personal = { shared: false, problems: [] }

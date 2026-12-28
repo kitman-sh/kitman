@@ -40,9 +40,13 @@ export * from './environment-snapshots'
 
 export * from './environment/engine-pause'
 
+export * from './environment/environment-disk'
+
 export * from './step-containers'
 
 export * from './workspace-retention'
+
+export * from './runner-authority'
 
 export * from './runner-storage'
 

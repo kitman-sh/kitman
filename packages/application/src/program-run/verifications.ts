@@ -10,7 +10,7 @@ import {
   type ProjectPlatform,
   projectPlatformsOf,
   windowsRunRefusal,
-  isSkippedFilesCommand,
+  isTestFilesCommand,
   tierOf,
   wholeCheck,
   type ProfileChecks,
@@ -20,6 +20,7 @@ import {
   type MeasureSpec,
   type ResolveSpec,
   type DeploySpec,
+  type FailuresSince,
   type VersionsSpec,
   type CompareSpec,
   type TrainSpec,
@@ -74,9 +75,12 @@ import {
   notExists,
   or,
   sql,
-  type SQL
+  type SQL,
+  type SQLWrapper
 } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import * as Option from 'effect/Option'
+import * as Schema from 'effect/Schema'
 import * as Struct from 'effect/Struct'
 import type { KitmanDbValue } from '../db'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
@@ -1242,7 +1246,8 @@ export const verificationsStore = ({
 
         // A pipeline can fail on its network or services, so its failure is run again rather than reused.
         // Evidence of a check of this name and command from another directory is not this check's.
-        // A check that could not start may start once the checkout is set up, so it runs again.
+        // A check that could not start may start once the checkout is set up, so it runs again, as one an agent named
+        // does at the head when it ran no test: its `partOf` may give it the service that test skipped for.
         const held = known.flatMap(({ environmentJudged, ...stored }) => {
           const entry = { tree: stored.tree, name: stored.name, command: stored.command }
 
@@ -1250,6 +1255,7 @@ export const verificationsStore = ({
             !proves({ ...stored, environmentJudged }) ||
             (stored.status === 'failed' && reruns(verification, entry)) ||
             couldNotStart(stored) ||
+            (stored.tree === headTree && suggestedRanNone(verification, stored)) ||
             stored.workingDirectory !== directoryOf(verification, entry)
             ? []
             : [
@@ -1997,12 +2003,12 @@ const requireCheckFiles = (tx: Transaction, verification: Verification, evidence
     if (kept.length !== fileIds.length) return yield* new ApplicationNotFoundError('Run File not found')
   })
 
-/** Whether the evidence is of this check, run whole, for what the change affects, or on the files of skipped tests. */
+/** Whether the evidence is of this check, run whole, for what the change affects, or on the files of some tests. */
 const isOfCheck = (evidence: { readonly name: string; readonly command: string }) => (check: SelectedCheck) =>
   check.name === evidence.name &&
   (check.command === evidence.command ||
     check.fullCommand === evidence.command ||
-    isSkippedFilesCommand(check, evidence.command))
+    isTestFilesCommand(check, evidence.command))
 
 const isPipelineCheck = (
   verification: Pick<Verification, 'checksJson'>,
@@ -2014,6 +2020,13 @@ const directoryOf = (
   verification: Pick<Verification, 'checksJson'>,
   evidence: { readonly name: string; readonly command: string }
 ) => verification.checksJson.find(isOfCheck(evidence))?.workingDirectory ?? ''
+
+/** Whether the evidence is of a check an agent named that ran no test, which it may once given what it needs. */
+const suggestedRanNone = (
+  verification: Pick<Verification, 'checksJson'>,
+  evidence: RanCheck & { readonly name: string; readonly command: string }
+) =>
+  notStarted(evidence) && verification.checksJson.some(check => check.suggested === true && isOfCheck(evidence)(check))
 
 /** Whether this check reads the target branch, so its evidence belongs to the verification that ran it. */
 const readsTarget = (
@@ -2144,6 +2157,8 @@ const recordEvidence = (tx: Transaction, verification: Verification, evidence: T
     const stored = yield* tx
       .select({
         id: verificationEvidence.id,
+        name: verificationEvidence.name,
+        command: verificationEvidence.command,
         status: verificationEvidence.status,
         exitCode: verificationEvidence.exitCode,
         outputTail: verificationEvidence.outputTail,
@@ -2174,6 +2189,7 @@ const recordEvidence = (tx: Transaction, verification: Verification, evidence: T
         .filter(
           row =>
             couldNotStart(row) ||
+            suggestedRanNone(verification, row) ||
             (row.status === 'passed' && row.createdAt <= since) ||
             (row.setupDigest !== null && evidence.setup !== undefined && row.setupDigest !== evidence.setup)
         )
@@ -2186,7 +2202,10 @@ const recordEvidence = (tx: Transaction, verification: Verification, evidence: T
 
     // A check runs over its stored failure only when that is to be rerun or no fresh service judged it.
     const replaces = (row: (typeof rows)[number]) =>
-      reruns(verification, row) || row.status === 'passed' || row.testsJson?.environmentJudged === true
+      reruns(verification, row) ||
+      row.status === 'passed' ||
+      row.testsJson?.environmentJudged === true ||
+      row.testsJson?.failuresSince !== undefined
 
     const ofTree = rows.filter(row => !readsTarget(verification, row))
     const reheld = ofTree.filter(row => rechecked.has(checkKey(row)))
@@ -2196,7 +2215,7 @@ const recordEvidence = (tx: Transaction, verification: Verification, evidence: T
     const recordOver = (
       recorded: typeof rows,
       storedWhere: SQL | undefined,
-      createdAt: SQL = sql`excluded.created_at`
+      kept?: { readonly createdAt: SQL; readonly verificationId: SQL; readonly fileIds: SQL }
     ) =>
       tx
         .insert(verificationEvidence)
@@ -2220,14 +2239,24 @@ const recordEvidence = (tx: Transaction, verification: Verification, evidence: T
             fileIds: sql`excluded.file_ids`,
             testsJson: sql`excluded.tests_json`,
             setupDigest: sql`excluded.setup_digest`,
-            createdAt
+            createdAt: sql`excluded.created_at`,
+            ...kept
           },
           ...(storedWhere === undefined ? undefined : { setWhere: storedWhere })
         })
 
     if (others.length > 0) yield* recordOver(others, outdated)
 
-    if (reheld.length > 0) yield* recordOver(reheld, undefined, sql`${verificationEvidence.createdAt}`)
+    // One compared again without a run has no files of its own, so it keeps its first run's, which that run's id finds.
+    const unlessRan = (stored: SQLWrapper, recorded: SQL) =>
+      sql`CASE WHEN cardinality(excluded.file_ids) = 0 THEN ${stored} ELSE ${recorded} END`
+
+    if (reheld.length > 0)
+      yield* recordOver(reheld, undefined, {
+        createdAt: sql`${verificationEvidence.createdAt}`,
+        verificationId: unlessRan(verificationEvidence.verificationId, sql`excluded.verification_id`),
+        fileIds: unlessRan(verificationEvidence.fileIds, sql`excluded.file_ids`)
+      })
 
     if (rerun.length > 0) yield* recordOver(rerun, sql`(${eq(verificationEvidence.status, 'failed')} OR ${outdated})`)
 
@@ -2259,8 +2288,29 @@ export type VerificationChecksOptions = {
 
 type CheckedVerification = Pick<
   typeof runVerifications.$inferSelect,
-  'id' | 'repoBindingId' | 'checksJson' | 'targetHead'
+  'id' | 'repoBindingId' | 'checksJson' | 'targetHead' | 'resultJson'
 >
+
+const SettledChecks = Schema.Struct({
+  checks: Schema.Array(
+    Schema.Struct({
+      evidenceId: Schema.String,
+      status: Schema.Literals(['passed', 'failed']),
+      preExisting: Schema.Boolean,
+      baseline: Schema.optionalKey(Schema.Literals(['passed', 'failed']))
+    })
+  )
+})
+
+const decodeSettledChecks = Schema.decodeUnknownOption(SettledChecks)
+
+/** What a settled verification found of each check's failure, which a later one of its head tree does not change. */
+const settledFailures = ({ resultJson }: CheckedVerification) =>
+  new Map(
+    Option.match(decodeSettledChecks(resultJson), { onNone: () => [], onSome: result => result.checks })
+      .filter(check => check.status === 'failed')
+      .map(check => [check.evidenceId, check] as const)
+  )
 
 type VerificationCheckBatchEntry = CheckedVerification & {
   readonly headTree: string
@@ -2274,7 +2324,7 @@ const testsJsonSelection = (includeTests: NonNullable<VerificationChecksOptions[
     case 'failedOnly':
       return sql<
         (typeof verificationEvidence.$inferSelect)['testsJson']
-      >`CASE WHEN ${verificationEvidence.status} = 'failed' AND ${verificationEvidence.testsJson} IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object('failedTests', ${verificationEvidence.testsJson}->'failedTests', 'environmentFailure', ${verificationEvidence.testsJson}->'environmentFailure')) ELSE NULL END`
+      >`CASE WHEN ${verificationEvidence.status} = 'failed' AND ${verificationEvidence.testsJson} IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object('failedTests', ${verificationEvidence.testsJson}->'failedTests', 'environmentFailure', ${verificationEvidence.testsJson}->'environmentFailure', 'failuresSince', ${verificationEvidence.testsJson}->'failuresSince')) ELSE NULL END`
     case 'none':
       return sql<(typeof verificationEvidence.$inferSelect)['testsJson']>`NULL`
   }
@@ -2308,6 +2358,30 @@ const verificationEvidenceSelection = (options?: VerificationChecksOptions) => {
   }
 }
 
+type EvidenceRow = typeof verificationEvidence.$inferSelect
+
+/** How a check that failed at the head came out at the baseline, as far as evidence there shows. */
+const failureAtBaseline = (compared: FailuresSince | undefined, whole: EvidenceRow | undefined) => {
+  const ofWhole =
+    whole === undefined
+      ? undefined
+      : { baseline: whole.status, preExisting: whole.status === 'failed' && !exitedUnstarted(whole) }
+
+  // What the Runner found of the failed tests themselves says more than whether the whole check failed there.
+  switch (compared?.atBaseline) {
+    case undefined:
+      return ofWhole
+    case 'failed':
+      return { baseline: 'failed' as const, preExisting: true }
+    case 'passed':
+      return { baseline: 'passed' as const, preExisting: false }
+    case 'notAllRan':
+      return ofWhole?.baseline === 'passed' ? ofWhole : undefined
+    case 'someFailed':
+      return undefined
+  }
+}
+
 const matchVerificationChecks = (
   verification: CheckedVerification,
   headTree: string,
@@ -2337,18 +2411,28 @@ const matchVerificationChecks = (
 
   // What the whole check showed of a tree covers what the change affects there.
   const heads = verification.checksJson.map(check => at(headTree, check) ?? at(headTree, wholeCheck(check)))
+  const settled = settledFailures(verification)
   // A test one check skipped ran at the head when another check ran it.
   const ranAtHead = new Set(heads.flatMap(head => head?.testsJson?.ranDigests ?? []))
 
   return verification.checksJson.map((check, index) => {
     const head = heads[index]
     const baseline = baselineTree === undefined ? undefined : at(baselineTree, wholeCheck(check))
+    const compared = head?.testsJson?.failuresSince
+
+    const found =
+      head?.status === 'failed'
+        ? (settled.get(head.id) ??
+          failureAtBaseline(compared?.baselineTree === baselineTree ? compared : undefined, baseline))
+        : baseline === undefined
+          ? undefined
+          : { baseline: baseline.status, preExisting: false }
 
     return {
       check,
       head,
-      preExisting: head?.status === 'failed' && baseline?.status === 'failed' && !exitedUnstarted(baseline),
-      ...(baseline === undefined ? undefined : { baseline: baseline.status }),
+      preExisting: found?.preExisting === true,
+      ...(found?.baseline === undefined ? undefined : { baseline: found.baseline }),
       notRun:
         testsNotRun(head?.testsJson ?? undefined, baseline?.testsJson ?? undefined, ranAtHead) ??
         (baselineTree === undefined

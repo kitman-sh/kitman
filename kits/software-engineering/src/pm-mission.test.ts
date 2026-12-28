@@ -1285,6 +1285,45 @@ describe("pm-mission and a work Run's Question", () => {
     expect(replayed.activities).toEqual([])
   })
 
+  it('decides once a Question it had no turn on at first, when Kitman gives it the turn', async () => {
+    const first = questionAsked()
+    const reopened = questionAsked({ reopened: true })
+    const again = questionAsked({ reopened: true })
+    const key = `question-1:${reopened.sequence}`
+
+    const ran = await run({
+      recordedEvents: [first, reopened, again, completed()],
+      hostSteps: {
+        'grounds:question-1': scriptedFailure('no_turn: The PM has no turn on it', 'no_turn'),
+        'pass:question-1': scriptedFailure('no_turn: The PM has no turn on it', 'no_turn'),
+        [`grounds:${key}`]: grounds('question-1'),
+        [`grounds:question-1:${again.sequence}`]: scriptedFailure('It is answered', 'question_not_open')
+      },
+      outputs: { [`answer:${key}`]: answered('Keep', 'Its Task needs saved carts to survive a restart') }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(kinds(ran, 'pm_answer')).toEqual([`decide:${key}`])
+    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['skipped', 'answered'])
+  })
+
+  it('takes up again a Question whose turn ended while it decided it, once it gets the turn again', async () => {
+    const first = questionAsked()
+    const reopened = questionAsked({ reopened: true })
+    const key = `question-1:${reopened.sequence}`
+
+    const ran = await run({
+      recordedEvents: [first, reopened, completed()],
+      hostSteps: { 'grounds:question-1': grounds('question-1'), [`grounds:${key}`]: grounds('question-1') },
+      outputs: {
+        'answer:question-1': answered('Drop', 'Nobody uses saved carts'),
+        [`answer:${key}`]: answered('Keep', 'Its Task needs saved carts to survive a restart')
+      }
+    })
+
+    expect(kinds(ran, 'pm_answer')).toEqual(['decide:question-1', `decide:${key}`])
+  })
+
   it('hands on through handOn a Question its answer Step classifies as irreversible, with kind, recommendation and reason', async () => {
     const ran = await run({
       recordedEvents: [questionAsked(), completed()],
