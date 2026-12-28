@@ -1713,6 +1713,245 @@ describe('verificationExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
+    describe('for a failed check that runs only what the change affects', () => {
+      const reads = 'pkg/reads.test.ts'
+      const writes = 'pkg/writes.test.ts'
+      const manifest = { ...onServices, [reads]: 'reads', [writes]: 'writes' }
+
+      type Outcomes = Readonly<Record<string, Outcome>>
+
+      /** Leaves a report of `tests`, by `file > name`, and exits as a runner does. */
+      const reporting = (tests: Outcomes) => {
+        const cases = Object.entries(tests).map(([id, outcome]) => {
+          const [file, name] = id.split(' > ')
+
+          return `<testcase classname="${file}" name="${name}">${{ passed: '', skipped: '<skipped/>', failed: '<failure/>' }[outcome]}</testcase>`
+        })
+
+        return `printf '%s' '${cases.join('')}' > "$KITMAN_RUN_FILES_DIR/junit.xml"; exit ${Object.values(tests).includes('failed') ? 1 : 0}`
+      }
+
+      /** Prints, at the baseline, the files it was asked of, or `whole` when the whole check runs there. */
+      const affected = (runs: {
+        readonly head: Outcomes
+        readonly rerun?: Outcomes
+        readonly files?: Outcomes
+        readonly whole?: Outcomes
+      }) => ({
+        name: 'db',
+        command: [
+          `if test -f feature.txt; then case "$POSTGRES_URL" in *:${head}/*) ${reporting(runs.head)};; esac; ${reporting(runs.rerun ?? runs.head)}; fi`,
+          'git diff --name-only "$KITMAN_BASE_REVISION" HEAD',
+          runs.files === undefined ? 'exit 0' : reporting(runs.files)
+        ].join('\n'),
+        fullCommand: `echo whole; ${reporting(runs.whole ?? {})}`
+      })
+
+      it.live('marks a failure the baseline shares, and runs it on no fresh one', () =>
+        Effect.gen(function* () {
+          const { outcome, fake } = yield* verifyWith(
+            affected({ head: { [`${reads} > a`]: 'failed' }, files: { [`${reads} > a`]: 'failed' } }),
+            { manifest }
+          )
+
+          expect(outcome.evidence?.baseline?.checks).toMatchObject([{ status: 'failed', outputTail: `${reads}\n` }])
+          expect(outcome.evidence?.head.checks).toMatchObject([
+            {
+              status: 'failed',
+              tests: { failuresSince: { baselineTree: outcome.evidence?.baseline?.tree, shared: true } }
+            }
+          ])
+          expect(fake.started).toEqual(['verification-1', 'verification-1-baseline'])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.live('shares no failure with the baseline when only some of its tests fail there', () =>
+        Effect.gen(function* () {
+          const { outcome } = yield* verifyWith(
+            affected({
+              head: { [`${reads} > a`]: 'failed', [`${writes} > b`]: 'failed' },
+              files: { [`${reads} > a`]: 'failed', [`${writes} > b`]: 'passed' }
+            }),
+            { manifest }
+          )
+
+          expect(outcome.evidence?.baseline?.checks).toMatchObject([{ outputTail: `${reads}\n${writes}\n` }])
+          expect(outcome.evidence?.head.checks).toMatchObject([{ tests: { failuresSince: { shared: false } } }])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.live('runs one whose tests pass at the baseline again on a fresh one', () =>
+        Effect.gen(function* () {
+          const { outcome, fake } = yield* verifyWith(
+            affected({
+              head: { [`${reads} > a`]: 'failed' },
+              rerun: { [`${reads} > a`]: 'passed' },
+              files: { [`${reads} > a`]: 'passed' }
+            }),
+            { manifest }
+          )
+
+          expect(outcome.evidence?.baseline?.checks).toMatchObject([{ outputTail: `${reads}\n` }])
+          expect(outcome.evidence?.head.checks).toMatchObject([
+            { status: 'passed', tests: { environmentFailure: { failedTests: [`${reads} > a`] } } }
+          ])
+          expect(fake.started).toEqual(['verification-1', 'verification-1-baseline', 'verification-1-rerun-1'])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.live('judges a test new at the head without the whole check at the baseline', () =>
+        Effect.gen(function* () {
+          const inNewFile = yield* verifyWith(affected({ head: { 'feature.txt > fresh': 'failed' } }), { manifest })
+
+          expect(inNewFile.outcome.evidence?.baseline?.checks).toEqual([])
+          expect(inNewFile.outcome.evidence?.head.checks).toMatchObject([
+            { status: 'failed', tests: { failuresSince: { shared: false } } }
+          ])
+          expect(inNewFile.fake.started).toEqual(['verification-1'])
+
+          const inOldFile = yield* verifyWith(
+            affected({ head: { [`${reads} > fresh`]: 'failed' }, files: { [`${reads} > a`]: 'passed' } }),
+            { manifest }
+          )
+
+          expect(inOldFile.outcome.evidence?.baseline?.checks).toMatchObject([{ outputTail: `${reads}\n` }])
+          expect(inOldFile.outcome.evidence?.head.checks).toMatchObject([
+            { status: 'failed', tests: { failuresSince: { shared: false } } }
+          ])
+          expect(inOldFile.fake.started).toEqual(['verification-1', 'verification-1-baseline'])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.live('has the whole check run at the baseline when its failure cannot be tied to files that tell of it', () =>
+        Effect.gen(function* () {
+          const failsOn = (tests: Outcomes) => affected({ head: tests })
+
+          const untied = [
+            // Names no test, with a report and without one.
+            { ...failsOn({}), command: `${reporting({ [`${reads} > a`]: 'passed' }).replace('exit 0', 'exit 1')}` },
+            { ...failsOn({}), command: 'exit 1' },
+            // Names a test with no file, alone and beside one with a file.
+            failsOn({ 'db > a': 'failed' }),
+            failsOn({ 'db > a': 'failed', [`${reads} > a`]: 'failed' }),
+            // Those files report nothing at the baseline.
+            failsOn({ [`${reads} > a`]: 'failed' })
+          ]
+
+          for (const check of untied) {
+            const { outcome } = yield* verifyWith(check, { manifest })
+
+            expect(outcome.evidence?.baseline?.checks).toMatchObject([
+              { command: check.fullCommand, outputTail: 'whole\n' }
+            ])
+            expect(outcome.evidence?.head.checks).toMatchObject([{ status: 'failed' }])
+            expect(outcome.evidence?.head.checks[0]?.tests).not.toHaveProperty('failuresSince')
+          }
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.live('compares a test only its run again fails with the whole check at the baseline', () =>
+        Effect.gen(function* () {
+          const check = affected({
+            head: { [`${reads} > a`]: 'failed' },
+            rerun: { [`${reads} > a`]: 'passed', [`${writes} > b`]: 'failed' },
+            files: { [`${reads} > a`]: 'passed' }
+          })
+
+          const { outcome } = yield* verifyWith(check, { manifest })
+
+          expect(outcome.evidence?.head.checks).toMatchObject([
+            { status: 'failed', tests: { failedTests: [`${writes} > b`] } }
+          ])
+          expect(outcome.evidence?.head.checks[0]?.tests).not.toHaveProperty('failuresSince')
+          expect(outcome.evidence?.baseline?.checks).toMatchObject([{ command: check.fullCommand }])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.live('excuses no test a run again newly fails with what Kitman holds of the failure', () =>
+        Effect.gen(function* () {
+          const check = affected({ head: { [`${reads} > a`]: 'failed', [`${writes} > b`]: 'failed' } })
+
+          const { outcome } = yield* verifyWith(check, {
+            manifest,
+            known: ({ tree, baselineTree }) => [
+              {
+                tree,
+                name: check.name,
+                command: check.command,
+                evidence: {
+                  name: check.name,
+                  command: check.command,
+                  status: 'failed',
+                  exitCode: 1,
+                  durationMs: 1,
+                  outputTail: 'held',
+                  tests: {
+                    ...checkTests([
+                      `<testcase classname="${reads}" name="a"><failure/></testcase><testcase classname="${writes}" name="b"><skipped/></testcase>`
+                    ]),
+                    skipsSince: { baselineTree, skippedSinceBaseline: [`${writes} > b`], newNotRun: [] },
+                    failuresSince: { baselineTree, shared: true }
+                  }
+                }
+              }
+            ]
+          })
+
+          expect(outcome.evidence?.head.checks).toMatchObject([
+            { status: 'failed', tests: { failedTests: [`${reads} > a`, `${writes} > b`] } }
+          ])
+          expect(outcome.evidence?.head.checks[0]?.tests).not.toHaveProperty('failuresSince')
+          expect(outcome.evidence?.baseline?.checks).toMatchObject([{ command: check.fullCommand }])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.live('asks a baseline of a failure Kitman holds once, and another one of its files', () =>
+        Effect.gen(function* () {
+          const check = affected({
+            head: { [`${reads} > a`]: 'failed' },
+            files: { [`${reads} > a`]: 'failed' }
+          })
+
+          const heldAgainst = (baselineTreeOf: (host: { readonly baselineTree: string }) => string) =>
+            verifyWith(check, {
+              manifest,
+              known: host => [
+                {
+                  tree: host.tree,
+                  name: check.name,
+                  command: check.command,
+                  evidence: {
+                    name: check.name,
+                    command: check.command,
+                    status: 'failed',
+                    exitCode: 1,
+                    durationMs: 1,
+                    outputTail: 'held',
+                    tests: {
+                      ...checkTests([`<testcase classname="${reads}" name="a"><failure/></testcase>`]),
+                      failuresSince: { baselineTree: baselineTreeOf(host), shared: false }
+                    }
+                  }
+                }
+              ]
+            })
+
+          const same = yield* heldAgainst(host => host.baselineTree)
+          expect(same.outcome.evidence).toMatchObject({ head: { checks: [] }, baseline: { checks: [] } })
+
+          const moved = yield* heldAgainst(() => 'an older baseline')
+          expect(moved.outcome.evidence?.baseline?.checks).toMatchObject([{ outputTail: `${reads}\n` }])
+          expect(moved.outcome.evidence?.head.checks).toMatchObject([
+            {
+              rechecked: true,
+              outputTail: 'held',
+              tests: { failuresSince: { baselineTree: moved.outcome.evidence?.baseline?.tree, shared: true } }
+            }
+          ])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+    })
+
     it.live('gives no Postgres to a check the declaration does not name', () =>
       Effect.gen(function* () {
         const { outcome, fake } = yield* verifyWith(failingOn([head], 'typecheck'), {
@@ -3030,7 +3269,7 @@ describe('verificationExecutor', () => {
         }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
       )
 
-      it.effect('has the whole check run at the baseline when it fails', () =>
+      it.effect('asks the baseline of the files of its failed tests too when it fails', () =>
         Effect.gen(function* () {
           const check = skipping(
             testcase(reads, 'reads', 'skipped') + testcase(other, 'passes', 'failed'),
@@ -3040,9 +3279,14 @@ describe('verificationExecutor', () => {
 
           const { evidence } = yield* verifySkipping(check)
 
-          expect(evidence?.head.checks).toMatchObject([{ status: 'failed' }])
+          expect(evidence?.head.checks).toMatchObject([
+            {
+              status: 'failed',
+              tests: { failuresSince: { shared: false }, skipsSince: { skippedSinceBaseline: [`${reads} > reads`] } }
+            }
+          ])
           expect(evidence?.baseline?.checks).toMatchObject([
-            { command: check.fullCommand, outputTail: 'whole\n', tests: { passed: 2 } }
+            { outputTail: `${other}\n${reads}\n`, tests: { passed: 2 } }
           ])
         }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
       )

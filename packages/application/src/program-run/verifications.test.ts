@@ -273,6 +273,27 @@ describe('the tier a verify runs', () => {
     })
   )
 
+  it.effect('takes a failure as its Runner compared its tests with that baseline, over the whole check there', () =>
+    Effect.gen(function* () {
+      const compared = (shared: boolean, baselineTree = 'base') => ({
+        ...affectedRow,
+        testsJson: {
+          ...checkTests(['<testcase classname="s.test.ts" name="reads"><failure/></testcase>']),
+          failuresSince: { baselineTree, shared }
+        }
+      })
+
+      const [shared] = yield* evidenceOf(ranAffected, [compared(true)])
+      const [broken] = yield* evidenceOf(ranAffected, [compared(false), row('base', 'failed')])
+      const [older] = yield* evidenceOf(ranAffected, [compared(true, 'older')])
+
+      expect(shared).toMatchObject({ baseline: 'failed', preExisting: true })
+      expect(broken).toMatchObject({ baseline: 'passed', preExisting: false })
+      expect(older).toMatchObject({ preExisting: false })
+      expect(older).not.toHaveProperty('baseline')
+    })
+  )
+
   it.effect('takes what the whole check showed of the head, but never a part for the whole', () =>
     Effect.gen(function* () {
       const [covered] = yield* evidenceOf(ranAffected, [row('head', 'passed')])

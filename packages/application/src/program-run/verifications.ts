@@ -74,7 +74,8 @@ import {
   notExists,
   or,
   sql,
-  type SQL
+  type SQL,
+  type SQLWrapper
 } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Struct from 'effect/Struct'
@@ -1997,7 +1998,7 @@ const requireCheckFiles = (tx: Transaction, verification: Verification, evidence
     if (kept.length !== fileIds.length) return yield* new ApplicationNotFoundError('Run File not found')
   })
 
-/** Whether the evidence is of this check, run whole, for what the change affects, or on the files of skipped tests. */
+/** Whether the evidence is of this check, run whole, for what the change affects, or on the files of some tests. */
 const isOfCheck = (evidence: { readonly name: string; readonly command: string }) => (check: SelectedCheck) =>
   check.name === evidence.name &&
   (check.command === evidence.command ||
@@ -2186,7 +2187,10 @@ const recordEvidence = (tx: Transaction, verification: Verification, evidence: T
 
     // A check runs over its stored failure only when that is to be rerun or no fresh service judged it.
     const replaces = (row: (typeof rows)[number]) =>
-      reruns(verification, row) || row.status === 'passed' || row.testsJson?.environmentJudged === true
+      reruns(verification, row) ||
+      row.status === 'passed' ||
+      row.testsJson?.environmentJudged === true ||
+      row.testsJson?.failuresSince !== undefined
 
     const ofTree = rows.filter(row => !readsTarget(verification, row))
     const reheld = ofTree.filter(row => rechecked.has(checkKey(row)))
@@ -2196,7 +2200,7 @@ const recordEvidence = (tx: Transaction, verification: Verification, evidence: T
     const recordOver = (
       recorded: typeof rows,
       storedWhere: SQL | undefined,
-      createdAt: SQL = sql`excluded.created_at`
+      kept?: { readonly createdAt: SQL; readonly verificationId: SQL; readonly fileIds: SQL }
     ) =>
       tx
         .insert(verificationEvidence)
@@ -2220,14 +2224,24 @@ const recordEvidence = (tx: Transaction, verification: Verification, evidence: T
             fileIds: sql`excluded.file_ids`,
             testsJson: sql`excluded.tests_json`,
             setupDigest: sql`excluded.setup_digest`,
-            createdAt
+            createdAt: sql`excluded.created_at`,
+            ...kept
           },
           ...(storedWhere === undefined ? undefined : { setWhere: storedWhere })
         })
 
     if (others.length > 0) yield* recordOver(others, outdated)
 
-    if (reheld.length > 0) yield* recordOver(reheld, undefined, sql`${verificationEvidence.createdAt}`)
+    // One compared again without a run has no files of its own, so it keeps its first run's, which that run's id finds.
+    const unlessRan = (stored: SQLWrapper, recorded: SQL) =>
+      sql`CASE WHEN cardinality(excluded.file_ids) = 0 THEN ${stored} ELSE ${recorded} END`
+
+    if (reheld.length > 0)
+      yield* recordOver(reheld, undefined, {
+        createdAt: sql`${verificationEvidence.createdAt}`,
+        verificationId: unlessRan(verificationEvidence.verificationId, sql`excluded.verification_id`),
+        fileIds: unlessRan(verificationEvidence.fileIds, sql`excluded.file_ids`)
+      })
 
     if (rerun.length > 0) yield* recordOver(rerun, sql`(${eq(verificationEvidence.status, 'failed')} OR ${outdated})`)
 
@@ -2274,7 +2288,7 @@ const testsJsonSelection = (includeTests: NonNullable<VerificationChecksOptions[
     case 'failedOnly':
       return sql<
         (typeof verificationEvidence.$inferSelect)['testsJson']
-      >`CASE WHEN ${verificationEvidence.status} = 'failed' AND ${verificationEvidence.testsJson} IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object('failedTests', ${verificationEvidence.testsJson}->'failedTests', 'environmentFailure', ${verificationEvidence.testsJson}->'environmentFailure')) ELSE NULL END`
+      >`CASE WHEN ${verificationEvidence.status} = 'failed' AND ${verificationEvidence.testsJson} IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object('failedTests', ${verificationEvidence.testsJson}->'failedTests', 'environmentFailure', ${verificationEvidence.testsJson}->'environmentFailure', 'failuresSince', ${verificationEvidence.testsJson}->'failuresSince')) ELSE NULL END`
     case 'none':
       return sql<(typeof verificationEvidence.$inferSelect)['testsJson']>`NULL`
   }
@@ -2343,12 +2357,21 @@ const matchVerificationChecks = (
   return verification.checksJson.map((check, index) => {
     const head = heads[index]
     const baseline = baselineTree === undefined ? undefined : at(baselineTree, wholeCheck(check))
+    const compared = head?.status === 'failed' ? head.testsJson?.failuresSince : undefined
+
+    // What the Runner found of the failed tests themselves says more than whether the whole check failed there.
+    const atBaseline =
+      compared !== undefined && compared.baselineTree === baselineTree
+        ? { status: compared.shared ? ('failed' as const) : ('passed' as const), started: true }
+        : baseline === undefined
+          ? undefined
+          : { status: baseline.status, started: !exitedUnstarted(baseline) }
 
     return {
       check,
       head,
-      preExisting: head?.status === 'failed' && baseline?.status === 'failed' && !exitedUnstarted(baseline),
-      ...(baseline === undefined ? undefined : { baseline: baseline.status }),
+      preExisting: head?.status === 'failed' && atBaseline?.status === 'failed' && atBaseline.started,
+      ...(atBaseline === undefined ? undefined : { baseline: atBaseline.status }),
       notRun:
         testsNotRun(head?.testsJson ?? undefined, baseline?.testsJson ?? undefined, ranAtHead) ??
         (baselineTree === undefined

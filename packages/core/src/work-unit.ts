@@ -287,8 +287,8 @@ export const tierOf = (check: Pick<RepositoryCheck, 'tier' | 'pipeline' | 'reads
 export const SelectedCheck = Schema.Struct({
   ...Struct.omit(RepositoryCheck.fields, ['tier', 'affected']),
   /**
-   * The whole check, when `command` runs only what the change affects. The baseline runs this one once `command`
-   * failed: nothing is affected there, so `command` would pass without showing a failure the baseline already has.
+   * The whole check, when `command` runs only what the change affects. The baseline runs this one when `command` failed
+   * on no test whose file is known: nothing is affected there, so `command` would pass without showing that failure.
    */
   fullCommand: Schema.optionalKey(RepositoryCheck.fields.command)
 })
@@ -300,8 +300,8 @@ export const wholeCheck = ({ fullCommand, ...check }: SelectedCheck): SelectedCh
 const onSkippedFiles = ({ command }: SelectedCheck) => `${command.slice(0, 1_900)} # on the files of skipped tests, `
 
 /**
- * The check as its evidence names it when the baseline ran `command` on only the files of tests the head skipped, which
- * `digest` tells from others. That evidence never answers for the check itself.
+ * The check as its evidence names it when the baseline ran `command` on only the files of tests the head skipped or
+ * failed, which `digest` tells from others. That evidence never answers for the check itself.
  */
 export const skippedFilesCheck = (check: SelectedCheck, digest: string): SelectedCheck => ({
   ...wholeCheck(check),
