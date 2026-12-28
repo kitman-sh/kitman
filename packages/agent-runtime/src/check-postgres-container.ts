@@ -79,6 +79,8 @@ export const checkPostgresContainer = <E extends { readonly _tag: string }, R>({
           container,
           '--publish',
           `127.0.0.1::${checkPostgresSandboxPort}`,
+          '--tmpfs',
+          '/var/lib/postgresql/data:rw,noexec,nosuid,size=2g',
           '--env',
           `POSTGRES_USER=${superuser}`,
           '--env',
@@ -116,36 +118,31 @@ export const checkPostgresContainer = <E extends { readonly _tag: string }, R>({
     yield* docker(
       ['exec', container, 'pg_isready', '--quiet', '--host', '127.0.0.1', '--username', superuser],
       '10 seconds'
-    ).pipe(Effect.retry({ schedule: Schedule.spaced('250 millis'), times: 240, while: whileUnavailable }))
-
-    const asSuperuser = (database: string, command: string) =>
-      docker(
-        [
-          'exec',
-          container,
-          'psql',
-          '--quiet',
-          '--no-psqlrc',
-          '--set',
-          'ON_ERROR_STOP=1',
-          '--username',
-          superuser,
-          '--dbname',
-          database,
-          '--command',
-          command
-        ],
-        '10 seconds'
-      )
+    ).pipe(
+      Effect.retry({
+        schedule: Schedule.min([Schedule.exponential('50 millis', 2), Schedule.spaced('250 millis')]),
+        times: 243,
+        while: whileUnavailable
+      })
+    )
 
     // A superuser could run programs or open connections from the container, past the check's network allowlist, so
     // the checks get only what CI's suite uses of one: scratch databases (made from template1, so
     // `vector`, which only a superuser can make, is there already) and `session_replication_role`.
-    yield* asSuperuser(
-      'kitman',
-      `CREATE EXTENSION vector; CREATE ROLE ${user} LOGIN NOSUPERUSER CREATEDB NOCREATEROLE PASSWORD '${password}'; ALTER DATABASE kitman OWNER TO ${user}; GRANT SET ON PARAMETER session_replication_role TO ${user};`
+    yield* docker(
+      [
+        'exec',
+        container,
+        'sh',
+        '-ec',
+        'psql --quiet --no-psqlrc --set ON_ERROR_STOP=1 --username "$1" --dbname kitman --command "$2" && psql --quiet --no-psqlrc --set ON_ERROR_STOP=1 --username "$1" --dbname template1 --command "$3"',
+        'sh',
+        superuser,
+        `CREATE EXTENSION vector; CREATE ROLE ${user} LOGIN NOSUPERUSER CREATEDB NOCREATEROLE PASSWORD '${password}'; ALTER DATABASE kitman OWNER TO ${user}; GRANT SET ON PARAMETER session_replication_role TO ${user};`,
+        'CREATE EXTENSION vector;'
+      ],
+      '10 seconds'
     )
-    yield* asSuperuser('template1', 'CREATE EXTENSION vector;')
 
     return { container, hostPort, user, password } satisfies CheckPostgres
   })

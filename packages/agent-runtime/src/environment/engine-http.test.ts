@@ -150,7 +150,7 @@ const stubEngine = (directory: string) => {
     const { status, stdout, stderr } = spawnSync(
       'sh',
       ['-c', 'PATH="$0:$PATH" exec "$@"', `${directory}/bin`, ...command],
-      { env: { ...process.env, ...machine.env, ...given.env }, maxBuffer: 4 * 1024 * 1024 }
+      { env: { ...process.env, ...machine.env, ...given.env }, maxBuffer: 8 * 1024 * 1024 }
     )
 
     for (const name of new Bun.Glob('*/id').scanSync({ cwd: machine.directory }))

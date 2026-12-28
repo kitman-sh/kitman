@@ -1351,3 +1351,36 @@ describe('providers that need acceptance', () => {
     expect(cellOf({ ...accepted, overrides })).not.toHaveProperty('leftOut')
   })
 })
+
+describe('mechanical routing preference', () => {
+  test('defaults effort to low and ranks fast -> standard -> flagship for mechanical steps', () => {
+    const releaser = routeModelChoices({ role: 'releaser', domain: 'devops', mechanical: true })
+
+    expect(releaser.provenance.effort).toBe('low')
+    expect(releaser.choices.slice(0, 3)).toEqual([
+      { harness: 'opencode', model: 'deepseek-v4.1-flash' },
+      { harness: 'claude', model: 'haiku', effort: 'low' },
+      { harness: 'claude', model: 'sonnet', effort: 'low' }
+    ])
+
+    const runnerStopped = routeModelChoices({ role: 'reviewer', mechanical: true })
+
+    expect(runnerStopped.provenance.effort).toBe('low')
+    expect(runnerStopped.choices.slice(0, 3)).toEqual([
+      { harness: 'opencode', model: 'deepseek-v4.1-flash' },
+      { harness: 'claude', model: 'haiku', effort: 'low' },
+      { harness: 'claude', model: 'sonnet', effort: 'low' }
+    ])
+    expect(runnerStopped.choices.map(choice => providerOfChoice(choice))).not.toContain('google')
+
+    const deliverable = routeModelChoices({ role: 'implementer', effort: 'medium', mechanical: true })
+
+    expect(deliverable.provenance.effort).toBe('medium')
+    expect(deliverable.choices[0]).toEqual({ harness: 'opencode', model: 'deepseek-v4.1-flash' })
+  })
+
+  test('does not change default ordering when mechanical is omitted or false', () => {
+    expect(orderOf({ role: 'releaser', domain: 'devops' })).toBe(orders.releaser)
+    expect(orderOf({ role: 'releaser', domain: 'devops', mechanical: false })).toBe(orders.releaser)
+  })
+})

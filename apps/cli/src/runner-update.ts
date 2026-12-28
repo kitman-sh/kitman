@@ -58,8 +58,22 @@ const handedOver: HandedOver = { status: 'deferred' }
 /** How long a Runner that Kitman refuses for its client protocol waits after a failed update before trying again. */
 export const RequiredRetryAfter = Duration.minutes(10)
 
-/** How long a Runner offered a release waits to check again when the control plane serves none newer, as mid-deploy. */
-const OfferedRetryAfter = Duration.minutes(2)
+/** Exponential backoff delays while a Runner offered a release waits for the control plane to serve a newer one. */
+export const OfferedRetryDelays: readonly Duration.Duration[] = [
+  Duration.seconds(5),
+  Duration.seconds(15),
+  Duration.seconds(30),
+  Duration.minutes(2)
+]
+
+const offeredRetryDelay = (attempt: number) =>
+  OfferedRetryDelays[Math.min(attempt, OfferedRetryDelays.length - 1)] ?? Duration.minutes(2)
+
+const formatRetryDelay = (delay: Duration.Duration) => {
+  const seconds = Math.round(Duration.toMillis(delay) / 1000)
+
+  return seconds >= 60 && seconds % 60 === 0 ? `${seconds / 60} minutes` : `${seconds} seconds`
+}
 
 /** How long an update under way waits to check again for a newer release offered that the control plane does not serve yet. */
 const NewestRetryAfter = Duration.seconds(15)
@@ -292,11 +306,12 @@ export const runnerUpdater = (input: {
       let ready = yield* prepare(input.version)
       const failedOffers = new Set<string>()
       let notServedUntil = 0
+      let offChannelRetryAttempt = 0
 
       /**
        * Gets a newer release offered while the update waits or drains, which a drain then reports; one not served yet,
        * as mid-deploy, is checked again after NewestRetryAfter, and one that fails keeps the release it has. Once the
-       * release it has is off its channel, it looks for one to switch to instead every OfferedRetryAfter.
+       * release it has is off its channel, it looks for one to switch to instead with OfferedRetryDelays backoff.
        */
       const getNewest = Effect.gen(function* () {
         const offered = newestOffered
@@ -310,25 +325,33 @@ export const runnerUpdater = (input: {
 
         if (now < notServedUntil || !(offChannel || newerOffered)) return
 
-        const retryAfter = offChannel ? OfferedRetryAfter : NewestRetryAfter
+        const retryAfter = offChannel ? offeredRetryDelay(offChannelRetryAttempt) : NewestRetryAfter
 
         yield* prepare(offChannel ? input.version : current.version).pipe(
           Effect.flatMap(newer =>
             Effect.sync(() => {
               ready = newer
+              offChannelRetryAttempt = 0
 
               if (draining !== undefined)
                 draining = { ...draining, report: { ...draining.report, version: newer.version } }
             })
           ),
           Effect.catchTags({
-            NothingNewer: () => Effect.sync(() => (notServedUntil = now + Duration.toMillis(retryAfter))),
+            NothingNewer: () =>
+              Effect.sync(() => {
+                if (offChannel) offChannelRetryAttempt += 1
+                notServedUntil = now + Duration.toMillis(retryAfter)
+              }),
             UpdateStepFailed: error =>
               Effect.andThen(
                 Effect.sync(() => {
                   if (offered !== undefined) failedOffers.add(offered)
 
-                  if (offChannel) notServedUntil = now + Duration.toMillis(retryAfter)
+                  if (offChannel) {
+                    offChannelRetryAttempt += 1
+                    notServedUntil = now + Duration.toMillis(retryAfter)
+                  }
                 }),
                 Console.error(
                   `Not switching to ${offered === undefined ? 'a release on its channel' : `kitman ${offered}`}: ${error.reason}. Keeping ${current.version} ready.`
@@ -356,7 +379,7 @@ export const runnerUpdater = (input: {
       yield* linkManagedKitman(ready.kitman).pipe(step('switch'))
 
       return yield* new RunnerUpdated({ version: ready.version })
-    }).pipe(Effect.ensuring(Effect.sync(() => (newestOffered = undefined))))
+    })
 
   /** Hands over to `release`, then waits for this worker's own work, for its programs only up to ProgramGrace. */
   const handOverTo = (handOff: NonNullable<typeof input.handOff>, release: PreparedRelease) =>
@@ -383,6 +406,7 @@ export const runnerUpdater = (input: {
     updating = false
     mustDrain = false
     mustSwitchNow = false
+    newestOffered = undefined
   })
 
   /**
@@ -417,20 +441,37 @@ export const runnerUpdater = (input: {
       mustSwitchNow = now
       const how = options?.requested === true ? 'requested' : 'offered'
 
-      // No later signal comes while this replica stays connected, so it checks again itself.
+      // No later signal comes while this replica stays connected, so it checks again itself with exponential backoff.
       const untilNewer = Effect.gen(function* () {
+        let retryAttempt = 0
+        let retryVersion = newestOffered ?? version
+
         for (;;) {
           const reason = yield* attempt(how).pipe(
             Effect.as(undefined),
             Effect.catchTag('NothingNewer', ({ reason }) => Effect.succeed(reason))
           )
 
-          if (reason === undefined) return
+          if (reason === undefined) {
+            retryAttempt = 0
+
+            return
+          }
+
+          const targetVersion = newestOffered ?? version
+
+          if (targetVersion !== retryVersion) {
+            retryVersion = targetVersion
+            retryAttempt = 0
+          }
+
+          const delay = offeredRetryDelay(retryAttempt)
+          retryAttempt += 1
 
           yield* Console.error(
-            `Not updating kitman to ${version} yet: ${reason}. Checking again in ${Duration.toMinutes(OfferedRetryAfter)} minutes.`
+            `Not updating kitman to ${targetVersion} yet: ${reason}. Checking again in ${formatRetryDelay(delay)}.`
           )
-          yield* Effect.sleep(OfferedRetryAfter)
+          yield* Effect.sleep(delay)
         }
       })
 
