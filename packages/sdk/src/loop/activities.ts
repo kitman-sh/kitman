@@ -1,7 +1,7 @@
-import { WorkDomain } from '@kitman/core'
+import { DeliveryMode, WorkDomain } from '@kitman/core'
 import { DeployRef, DeployStatus, DeployTargetName, DeployTargetRunning, runsDeployedTag } from '@kitman/core/deploy'
 import { encodeJsonStringSync } from '@kitman/core/json'
-import { ReleaseTrigger } from '@kitman/core/release-trigger'
+import { ReleaseTrigger, ResolvedReleaseTrigger } from '@kitman/core/release-trigger'
 import { ClaimOffer, ResourceName } from '@kitman/core/resource-claim'
 import { MergedChangeRequest, RecordedRevert } from '@kitman/core/revert'
 import * as DateTime from 'effect/DateTime'
@@ -1904,6 +1904,17 @@ export const PassTurnStep = defineStep({
   double: request => Effect.succeed({ questionId: request.questionId })
 })
 
+/** The settings that hold for the work of one Team a Run delivers. */
+export const DeliverySettings = Schema.Struct({
+  /** Left out when Kitman could not tell which Team the work is of. */
+  delivery: Schema.optionalKey(DeliveryMode),
+  releaseTrigger: ResolvedReleaseTrigger,
+  /** The repository of a Release Set the work ships in. */
+  repository: Schema.optionalKey(Schema.String)
+})
+
+export type DeliverySettings = typeof DeliverySettings.Type
+
 /** What the Mission's PM decides a work Run's Question from. */
 export const PmQuestionGrounds = Schema.Struct({
   question: Schema.Struct({
@@ -1919,6 +1930,8 @@ export const PmQuestionGrounds = Schema.Struct({
   run: Schema.Struct({
     id: Schema.String,
     loop: Schema.String,
+    /** It deploys an earlier tag on purpose, as its Input's `rollback` says. */
+    rollback: Schema.optionalKey(Schema.Literal(true)),
     /** Its Steps so far, oldest first, each by its latest attempt. */
     steps: Schema.Array(
       Schema.Struct({ name: Schema.String, status: Schema.String, failure: Schema.optionalKey(Schema.String) })
@@ -1950,7 +1963,9 @@ export const PmQuestionGrounds = Schema.Struct({
     releaseTrigger: Schema.optionalKey(ReleaseTrigger),
     /** The integration branch its Tasks merge into; left out when they merge into the default branch. */
     targetBranch: Schema.optionalKey(Schema.String)
-  })
+  }),
+  /** One entry for each Team whose work the Run delivers, as set now; a Control Plane before this field leaves it out. */
+  deliverySettings: Schema.optionalKey(Schema.Array(DeliverySettings))
 })
 
 export type PmQuestionGrounds = typeof PmQuestionGrounds.Type

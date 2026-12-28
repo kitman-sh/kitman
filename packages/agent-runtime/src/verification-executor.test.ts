@@ -1527,7 +1527,8 @@ describe('verificationExecutor', () => {
 
         expect(outcome).toEqual({
           status: 'failed',
-          failureSummary: 'kitman.config.ts gives checks a Postgres, and this Runner cannot start one.'
+          failureSummary: 'kitman.config.ts gives checks a Postgres, and this Runner cannot start one.',
+          failureClass: 'ServicesUnavailable'
         })
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
@@ -1705,6 +1706,7 @@ describe('verificationExecutor', () => {
         expect(outcome).toEqual({
           status: 'failed',
           failureSummary: 'The checks need a Postgres, which this Runner could not start: docker is not running',
+          failureClass: 'ServicesUnavailable',
           hostCause: 'docker'
         })
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
@@ -5506,7 +5508,8 @@ describe("the base branch's Repository Profile", () => {
 
       expect(outcome).toEqual({
         status: 'failed',
-        failureSummary: 'kitman.config.ts gives checks a Postgres, and this Runner cannot start one.'
+        failureSummary: 'kitman.config.ts gives checks a Postgres, and this Runner cannot start one.',
+        failureClass: 'ServicesUnavailable'
       })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )

@@ -4426,6 +4426,8 @@ export const verificationExecutor =
           Effect.succeed<WorkUnitOutcome>({
             status: 'failed',
             failureSummary: error.message,
+            // A sandbox the Runner lacks is none of the services a check needs.
+            ...(error.hostCause === 'sandbox' ? undefined : { failureClass: 'ServicesUnavailable' }),
             ...(error.hostCause === undefined ? undefined : { hostCause: error.hostCause })
           })
       }),

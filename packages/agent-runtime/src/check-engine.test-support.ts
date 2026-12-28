@@ -18,6 +18,7 @@ import {
 import { engineFiles } from './environment/engine-files'
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- a test double, built once for each test
 import { type InMemoryCommand, makeInMemoryEngine } from './environment/in-memory-engine.test-support'
+import { workUnitVariable } from './step-processes'
 import { type EnvironmentSandbox, verificationExecutor, type VerificationSandbox } from './verification-executor'
 
 export const kitmanTestImage = EnvironmentImage.make(`registry.test/environment@sha256:${'0'.repeat(64)}`)
@@ -196,8 +197,13 @@ esac
     const ofProject = (environment: string) =>
       options.projectImage !== undefined && memory.spec(environment)?.image !== kitmanTestImage
 
+    /** An Environment sees only its own processes, so no other test that stops a Work Unit of the same id finds these. */
+    const ownWorkUnitVariable = `${workUnitVariable}_${directory.replaceAll(/\W/gu, '_')}`
+
     const here = (environment: string, text: string) => {
-      const placed = text.replaceAll(inEnvironment, () => `${directory}/${environment}`)
+      const placed = text
+        .replaceAll(inEnvironment, () => `${directory}/${environment}`)
+        .replaceAll(workUnitVariable, () => ownWorkUnitVariable)
 
       return ofProject(environment)
         ? placed.replaceAll(/(?<=^|[\s<])\/(?=(?:lib|lib64|etc)\/)/gmu, () => `${imageRoot}/`)
@@ -218,7 +224,10 @@ esac
                 PATH: ofProject(command.environment) ? `${imageRoot}/bin` : `${directory}/bin:/usr/bin:/bin`,
                 HOME: directory,
                 ...Object.fromEntries(
-                  Object.entries(command.env ?? {}).map(([name, value]) => [name, here(command.environment, value)])
+                  Object.entries(command.env ?? {}).map(([name, value]) => [
+                    name === workUnitVariable ? ownWorkUnitVariable : name,
+                    here(command.environment, value)
+                  ])
                 )
               },
               forceKillAfter: '1 second'

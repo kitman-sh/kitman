@@ -309,14 +309,25 @@ const stopTerminal = (call: Call, address: string, teardownDelayMs: number) =>
     yield* Effect.ignore(call(connection => connection.rm(address)))
   })
 
-/** Stops and removes every terminal labelled for `runnerId`: what a crash, or a connection that never came back, left. */
-export const removeRunnerTerminals = (connection: HerdrCoreConnection, runnerId: string, teardownDelayMs = 250) =>
-  Effect.flatMap(connection.list({ labels: { 'kitman.runner': runnerId }, all: true }), leftovers =>
+const removeLabelledTerminals = (
+  connection: HerdrCoreConnection,
+  labels: Readonly<Record<string, string>>,
+  teardownDelayMs: number
+) =>
+  Effect.flatMap(connection.list({ labels, all: true }), leftovers =>
     Effect.forEach(leftovers, ({ address }) => stopTerminal(request => request(connection), address, teardownDelayMs), {
       concurrency: 'unbounded',
       discard: true
     })
   )
+
+/** Stops and removes every terminal labelled for `runnerId`: what a crash, or a connection that never came back, left. */
+export const removeRunnerTerminals = (connection: HerdrCoreConnection, runnerId: string, teardownDelayMs = 250) =>
+  removeLabelledTerminals(connection, { 'kitman.runner': runnerId }, teardownDelayMs)
+
+/** Stops and removes the terminals of one attempt, which the process that ran it left as it crashed. */
+export const removeAttemptTerminals = (connection: HerdrCoreConnection, attemptId: string, teardownDelayMs = 250) =>
+  removeLabelledTerminals(connection, { 'kitman.attempt': attemptId }, teardownDelayMs)
 
 const until = (seen: SubscriptionRef.SubscriptionRef<Seen>, done: (seen: Seen) => boolean) =>
   SubscriptionRef.changes(seen).pipe(

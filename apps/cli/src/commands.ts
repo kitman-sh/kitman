@@ -102,6 +102,7 @@ import {
   poolConcurrency,
   defaultRunnerSettings,
   vmWorkOf,
+  type ResourceClass,
   resourcePool,
   type ResourcePool,
   MaxCarriedOnWorkUnits,
@@ -199,6 +200,7 @@ import {
 } from './herdr-runner-credential'
 import { kitmanVersion } from './kitman-version'
 import {
+  ClientProtocolOutdated,
   credentialMissing,
   herdrCoreMissing,
   herdrCoreSession,
@@ -235,6 +237,15 @@ import {
   settingVariables
 } from './runner-settings'
 import { RunningKitmanVersion } from './running-kitman-version'
+import {
+  HandoffFailed,
+  noSiblings,
+  type PreparedRelease,
+  type RunnerSiblings,
+  supervisedSiblings
+} from './runner-siblings'
+import { runRunnerSupervisor } from './runner-supervisor'
+import { takeWorkerEnvironment, type WorkerHeld } from './runner-supervisor-ipc'
 import { holdsUpdateDrain, RequiredRetryAfter, type RunnerUpdated, runnerUpdater } from './runner-update'
 
 import {
@@ -2782,14 +2793,33 @@ function runnerCommand(args: readonly string[]) {
       if (credentialFile !== undefined)
         return yield* startCanonicalHerdrRunnerCommand({
           ...(yield* readRunnerCredentialFile(credentialFile)),
-          ...teamId
+          ...teamId,
+          siblings: noSiblings
         })
 
-      return yield* startCanonicalHerdrRunnerCommand({
+      const runner = {
         apiUrl: yield* resolveApiUrl(command.flags.apiUrl),
         runnerId: command.flags.runnerId ?? requiredArg(command, 'Runner'),
         ...teamId
-      })
+      }
+
+      if (yield* runsInContainer(false))
+        return yield* startCanonicalHerdrRunnerCommand({ ...runner, siblings: noSiblings })
+
+      const worker = yield* takeWorkerEnvironment
+
+      if (worker !== undefined)
+        return yield* Effect.scoped(
+          Effect.flatMap(supervisedSiblings(worker), siblings =>
+            startCanonicalHerdrRunnerCommand({ ...runner, siblings })
+          )
+        )
+
+      const supervise = yield* RunnerSupervision
+
+      return supervise === 'none'
+        ? yield* startCanonicalHerdrRunnerCommand({ ...runner, siblings: noSiblings })
+        : yield* runRunnerSupervisor(args)
     }
 
     const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
@@ -3404,6 +3434,11 @@ export const RunnerStepContainers = Context.Reference<
     Effect.flatMap(agentRuntime, runtime => runtime.dockerStepContainers(placement, options))
 })
 
+/** Whether `kitman runner start` runs the Runner in a worker it supervises; a test may run it in its own process. */
+export const RunnerSupervision = Context.Reference<'worker' | 'none'>('kitman/cli/RunnerSupervision', {
+  defaultValue: () => 'worker'
+})
+
 /** The files whose presence marks a container; tests substitute their own. */
 export const ContainerMarkers = Context.Reference<readonly string[]>('kitman/cli/ContainerMarkers', {
   defaultValue: () => ['/.dockerenv', '/run/.containerenv']
@@ -3426,12 +3461,12 @@ const runsInContainer = (credentialGiven: boolean) =>
  * Under systemd the service restarts itself onto the new kitman: an automatic restart after the exit would count
  * towards RestartSteps, so every update would lengthen the delay before the next crash restart.
  */
-const restartOntoUpdate = (runnerId: string) =>
+const restartOntoUpdate = (runnerId: string, servicePid: number) =>
   Effect.gen(function* () {
     const invocation = yield* Config.option(Config.String('INVOCATION_ID'))
 
     if ((yield* ServiceManager).platform === 'linux' && Option.isSome(invocation))
-      yield* Effect.ignore(restartOwnRunnerService(runnerId))
+      yield* Effect.ignore(restartOwnRunnerService(runnerId, servicePid))
   })
 
 /** The channel the Runner's Workspace followed at its last heartbeat: one refused as it starts gets none of its own. */
@@ -3460,6 +3495,7 @@ const updateRefusedRunner = (input: {
   readonly apiUrl: string
   readonly runnerId: string
   readonly container: boolean
+  readonly servicePid: number
 }) =>
   Effect.gen(function* () {
     const version = yield* RunningKitmanVersion
@@ -3477,7 +3513,7 @@ const updateRefusedRunner = (input: {
     if (input.container) yield* updater.stopWhenDrained(new RunnerStopped({ problem: updateRequired }))
     else {
       yield* Console.error("Kitman refuses this Runner's client protocol: updating kitman to the release it serves")
-      yield* updater.updateRequired.pipe(Effect.tapError(() => restartOntoUpdate(input.runnerId)))
+      yield* updater.updateRequired.pipe(Effect.tapError(() => restartOntoUpdate(input.runnerId, input.servicePid)))
     }
 
     yield* Effect.sleep(RequiredRetryAfter)
@@ -3518,7 +3554,10 @@ function startCanonicalHerdrRunnerCommand(input: {
   readonly runnerId: string
   readonly teamId?: string
   readonly credential?: StoredAgentCredential
+  readonly siblings: RunnerSiblings
 }) {
+  const { siblings } = input
+
   const startOnce = Effect.gen(function* () {
     const {
       AgentBackend,
@@ -3585,6 +3624,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       checksRunningOf,
       probeSandboxHost,
       programProcessExecutor,
+      removeAttemptTerminals,
       removeRunnerTerminals,
       makeStepProcesses,
       stepHerdrCores,
@@ -3613,6 +3653,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       runnerStepAttemptFromAgentStep,
       runningKindOf,
       isNamedDeploy,
+      isDeployBesideSlots,
       deployRefusal,
       renewedLeaseSeconds,
       runClaimedVerification,
@@ -3732,11 +3773,16 @@ function startCanonicalHerdrRunnerCommand(input: {
     const placement = runnerSlicePlacement(readBytes(yield* RunnerProcCgroupFile), input.runnerId)
 
     // Without a cgroup v2 placement only systemd can say whether this process is the Runner's service.
-    if (placement !== 'outside_service')
-      yield* giveRunnerServiceStopTimeout(input.runnerId, placement === undefined ? process.pid : undefined)
+    if (placement !== 'outside_service' && !siblings.beside)
+      yield* giveRunnerServiceStopTimeout(input.runnerId, placement === undefined ? siblings.servicePid : undefined)
 
+    // Moving the service restarts it, which would cut the work of a worker beside this one.
     const outsideSlice =
-      placement === 'service_outside_slice' ? yield* moveRunnerServiceIntoSlice(input.runnerId) : undefined
+      placement !== 'service_outside_slice'
+        ? undefined
+        : siblings.beside
+          ? runnerServiceOutsideSlice(input.runnerId)
+          : yield* moveRunnerServiceIntoSlice(input.runnerId)
 
     const host = yield* startupStep(
       'check the sandbox',
@@ -3760,6 +3806,11 @@ function startCanonicalHerdrRunnerCommand(input: {
     const pausable = installedEngine === undefined ? undefined : pausableEngine(installedEngine)
     const runnerEngine = pausable?.engine
 
+    let handingOff = false
+
+    /** Whether no other worker runs or starts, so whatever of this Runner is on this machine is this one's. */
+    const aloneHere = () => siblings.alone() && !handingOff
+
     const services =
       pausable === undefined
         ? undefined
@@ -3767,6 +3818,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             runnerId: input.runnerId,
             engine: pausable,
             vmsRun: engineVmsRun(input.runnerId),
+            maySwitch: aloneHere,
             waitFile: yield* servicesWaitFile(input.runnerId)
           })
 
@@ -3828,20 +3880,23 @@ function startCanonicalHerdrRunnerCommand(input: {
     const sandbox = deploysOnly ? 'host' : chosen.sandbox
 
     const stopOn = (problem: RunnerProblemReport) =>
-      startupStep(
-        'report the Runner Problem',
-        '30 seconds',
-        stopOnRefusal(
-          controlPlane.client.heartbeatRunner(input.runnerId, {
-            ...reported,
-            problems: [
-              problem,
-              ...(vmProblemAtStart === undefined ? [] : [vmProblemAtStart]),
-              ...(outsideSlice === undefined ? [] : [outsideSlice])
-            ]
-          })
-        )
-      ).pipe(Effect.andThen(Effect.fail(new RunnerStopped({ problem }))))
+      !siblings.speaksForRunner
+        ? // The worker beside it goes on, and reports why the update failed.
+          Effect.fail(new RunnerStopped({ problem }))
+        : startupStep(
+            'report the Runner Problem',
+            '30 seconds',
+            stopOnRefusal(
+              controlPlane.client.heartbeatRunner(input.runnerId, {
+                ...reported,
+                problems: [
+                  problem,
+                  ...(vmProblemAtStart === undefined ? [] : [vmProblemAtStart]),
+                  ...(outsideSlice === undefined ? [] : [outsideSlice])
+                ]
+              })
+            )
+          ).pipe(Effect.andThen(Effect.fail(new RunnerStopped({ problem }))))
 
     // Only a machine with no sandbox it can run, where a personal Runner can run nothing.
     if (personal && chosen.problem !== undefined && sandbox !== 'host' && !agentHost.backends.includes(sandbox))
@@ -3849,8 +3904,23 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     const session = herdrCoreSession(input.runnerId, personal)
 
+    const core = yield* (yield* OpenHerdrCore)(session === undefined ? {} : { session })
+
+    // An update restarts the core under the work of a worker beside this one, so it waits for a release that needs it.
+    const updatesCore =
+      !deploysOnly &&
+      (!siblings.beside ||
+        (yield* core.connect.pipe(
+          Effect.scoped,
+          Effect.as(false),
+          Effect.timeout('30 seconds'),
+          Effect.catchTag('HerdrCoreIncompatible', () => Effect.succeed(true)),
+          // The connection below reports what else is wrong.
+          Effect.orElseSucceed(() => false)
+        )))
+
     // A missing herdr-core is reported by the connection below.
-    const coreProblems: readonly RunnerProblemReport[] = deploysOnly
+    const coreProblems: readonly RunnerProblemReport[] = !updatesCore
       ? []
       : yield* (yield* UpdateHerdrCore)({
           ...(session === undefined ? undefined : { session }),
@@ -3863,11 +3933,13 @@ function startCanonicalHerdrRunnerCommand(input: {
           })
         )
 
-    const core = yield* (yield* OpenHerdrCore)(session === undefined ? {} : { session })
-
     // herdr-core runs a session's core as a user service, which would outlive the Runner; connecting starts it.
     if (!personal && !deploysOnly)
-      yield* Effect.addFinalizer(() => core.stopServer.pipe(Effect.timeout('10 seconds'), Effect.ignore))
+      yield* Effect.addFinalizer(() =>
+        Effect.flatMap(siblings.leavesNobody, leaves =>
+          leaves ? core.stopServer.pipe(Effect.timeout('10 seconds'), Effect.ignore) : Effect.void
+        )
+      )
 
     const machine = yield* yield* RunnerMachine
     const { scopes } = machine
@@ -3935,20 +4007,21 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     const slicePlacement = stepProcesses.scoped ? placement : undefined
 
+    /** Stops what a crashed Runner left, unless a worker beside this one runs it. */
+    const reapLeftWork = siblings.beside ? Effect.void : stepProcesses.reapRunner(input.runnerId)
+
     const unready = deploysOnly
-      ? yield* startupStep(
-          'stop what a crashed Runner left',
-          '30 seconds',
-          Effect.as(stepProcesses.reapRunner(input.runnerId), undefined)
-        )
+      ? yield* startupStep('stop what a crashed Runner left', '30 seconds', Effect.as(reapLeftWork, undefined))
       : yield* startupStep(
           'connect to herdr-core',
           '30 seconds',
           core.connect.pipe(
-            Effect.flatMap(connection => removeRunnerTerminals(connection, input.runnerId)),
+            Effect.flatMap(connection =>
+              siblings.beside ? Effect.void : removeRunnerTerminals(connection, input.runnerId)
+            ),
             Effect.scoped,
             // What a crashed Runner's agents started outlives their terminals.
-            Effect.andThen(stepProcesses.reapRunner(input.runnerId)),
+            Effect.andThen(reapLeftWork),
             Effect.as(undefined),
             Effect.catchTags({
               HerdrCoreMissing: error => Effect.succeed(herdrCoreMissing(error)),
@@ -3968,14 +4041,21 @@ function startCanonicalHerdrRunnerCommand(input: {
             noteKey: runnerNoteKey(credential)
           })
 
-    /** Removes the policies of Environments that were deleted while Egress did not answer. */
-    const forgetLeftPolicies =
-      runnerEngine === undefined
-        ? Effect.void
-        : runnerEngine.forgetLeftPolicies.pipe(
-            Effect.timeout('10 seconds'),
-            Effect.catch(({ message }) => Effect.logWarning('egress_policies_left', message))
-          )
+    let policiesMayBeLeft = true
+
+    /**
+     * Removes the policies of Environments that were deleted while Egress did not answer. Another worker's policy may be
+     * of an Environment it still makes, so beside one this waits.
+     */
+    const forgetLeftPolicies = Effect.suspend(() => {
+      if (runnerEngine === undefined || !policiesMayBeLeft || !aloneHere()) return Effect.void
+      policiesMayBeLeft = false
+
+      return runnerEngine.forgetLeftPolicies.pipe(
+        Effect.timeout('10 seconds'),
+        Effect.catch(({ message }) => Effect.logWarning('egress_policies_left', message))
+      )
+    })
 
     yield* forgetLeftPolicies
 
@@ -4296,6 +4376,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     /** By lease: a late answer may lease again a Work Unit that already runs under a newer one. */
     const activeWork = new Map<string, WorkUnit>()
     let claimsInFlight = 0
+    let handOff: ((release: PreparedRelease) => Effect.Effect<void, HandoffFailed>) | undefined
     let releaseChannel = runner.releaseChannel
     let automaticUpdates = runner.automaticUpdates
 
@@ -4311,7 +4392,13 @@ function startCanonicalHerdrRunnerCommand(input: {
       checksInFlight: Effect.sync(() => [...activeWork.values()].some(holdsUpdateDrain)),
       ...(version === undefined ? undefined : { version }),
       releaseChannel: () => releaseChannel,
-      automaticUpdates: () => automaticUpdates
+      automaticUpdates: () => automaticUpdates,
+      ...(siblings.handOff === undefined
+        ? undefined
+        : {
+            handOff: release =>
+              Effect.suspend(() => handOff?.(release) ?? Effect.fail(new HandoffFailed({ reason: 'it is starting' })))
+          })
     })
 
     /** Keeps the update settings each heartbeat names, and remembers the channel for a start Kitman refuses. */
@@ -4389,9 +4476,11 @@ function startCanonicalHerdrRunnerCommand(input: {
                     Effect.catchCause(cause => Effect.logWarning('environment_ends_not_taken', cause))
                   )
 
+          // Only this process's own Environments are known to be in use here.
           if (checkEnvironments !== undefined)
-            yield* checkEnvironments.sweep(rpc.workUnitHolds).pipe(
+            yield* Effect.suspend(() => (aloneHere() ? checkEnvironments.sweep(rpc.workUnitHolds) : Effect.void)).pipe(
               Effect.catchCause(cause => Effect.logWarning('check_environments_not_swept', cause)),
+              Effect.andThen(forgetLeftPolicies),
               Effect.andThen(reportEnvironments),
               Effect.andThen(Effect.sleep(checkEnvironmentsSweepInterval)),
               Effect.forever,
@@ -4408,9 +4497,39 @@ function startCanonicalHerdrRunnerCommand(input: {
             Effect.sync(() => currentPools().compute),
             {
               paused: Effect.sync(() => throttle().holdsWork),
-              throttle: Effect.sync(() => throttle().computeConcurrency)
+              throttle: Effect.sync(() => throttle().computeConcurrency),
+              older: siblings.older
             }
           )
+
+          const held = Effect.map(permits.held, (compute): WorkerHeld => {
+            const ofClass = (accepts: (resourceClass: ResourceClass) => boolean) =>
+              activeInSlots().filter(work => accepts(resourceClassOf(work))).length
+
+            return {
+              io: ofClass(resourceClass => resourcePool(resourceClass) === 'io'),
+              compute,
+              exclusive: ofClass(resourceClass => resourceClass === 'exclusive'),
+              activeRunIds: [...new Set([...activeWork.values()].map(work => work.runId))].toSorted(),
+              activeAttemptIds: [...activeWork.values()].map(work => work.id).toSorted()
+            }
+          })
+
+          if (siblings.handOff !== undefined) {
+            const startBeside = siblings.handOff
+
+            handOff = release =>
+              Effect.gen(function* () {
+                handingOff = true
+
+                while (services?.switching() === true) yield* Effect.sleep('1 second')
+                yield* startBeside(release)
+
+                // An open claim can still bring work, which the new worker must count before it claims.
+                while (claimsInFlight > 0) yield* Effect.sleep('100 millis')
+                yield* siblings.settled(permits, held)
+              }).pipe(Effect.onError(() => Effect.sync(() => (handingOff = false))))
+          }
 
           yield* Effect.sleep('5 seconds').pipe(
             Effect.andThen(pressureMonitor.refresh),
@@ -4432,19 +4551,29 @@ function startCanonicalHerdrRunnerCommand(input: {
             cacheDir: bundleCache
           })
 
-          const checkouts = runCheckouts(layout.root, rpcRunnerCredentials(rpc))
-          yield* checkouts.clearScratch
-          yield* Effect.ignore(checkouts.warmBases.pruneStale())
-          yield* Effect.ignore(pruneLoopBundles({ cacheDir: bundleCache }))
-          yield* Effect.ignore(
-            prunePackageCache({ cacheDir: layout.cache, maxBytes: cacheMaxBytes, isIdle: () => true })
-          )
-          yield* Effect.ignore(
-            pruneUnusedDockerImages({
-              keepImages: [settings.dockerImage, settings.checkDockerImage, settings.checkRegistryImage],
-              isIdle: () => true
-            })
-          )
+          const ownCheckouts = runCheckouts(layout.root, rpcRunnerCredentials(rpc))
+
+          // One worker at a time removes what settled Runs left: the one that claims, which knows of its siblings' Runs.
+          const checkouts: typeof ownCheckouts = {
+            ...ownCheckouts,
+            held: Effect.suspend(() => (siblings.claims() ? ownCheckouts.held : Effect.succeed([]))),
+            drop: runId => Effect.suspend(() => (siblings.claims() ? ownCheckouts.drop(runId) : Effect.void))
+          }
+
+          if (!siblings.beside) {
+            yield* checkouts.clearScratch
+            yield* Effect.ignore(checkouts.warmBases.pruneStale())
+            yield* Effect.ignore(pruneLoopBundles({ cacheDir: bundleCache }))
+            yield* Effect.ignore(
+              prunePackageCache({ cacheDir: layout.cache, maxBytes: cacheMaxBytes, isIdle: () => true })
+            )
+            yield* Effect.ignore(
+              pruneUnusedDockerImages({
+                keepImages: [settings.dockerImage, settings.checkDockerImage, settings.checkRegistryImage],
+                isIdle: () => true
+              })
+            )
+          }
 
           // Kitman refuses a Run in a repository no Runner it could go to reaches; heartbeats carry what this one does.
           yield* controlPlane.client.listRepoBindings(runner.workspaceId).pipe(
@@ -4529,7 +4658,9 @@ function startCanonicalHerdrRunnerCommand(input: {
             >
           ) =>
             update.pipe(
-              Effect.catch(error => Effect.andThen(restartOntoUpdate(input.runnerId), Deferred.fail(updated, error))),
+              Effect.catch(error =>
+                Effect.andThen(restartOntoUpdate(input.runnerId, siblings.servicePid), Deferred.fail(updated, error))
+              ),
               Effect.provideContext(platform),
               Effect.forkIn(scope),
               Effect.asVoid
@@ -4548,8 +4679,8 @@ function startCanonicalHerdrRunnerCommand(input: {
             refusedForClientProtocol(error) ? refusedForProtocol : Effect.void
 
           const activeRunCounts = new Map<string, number>()
-          const activeRunIds = () => new Set(activeRunCounts.keys())
-          const isRunnerIdle = () => runningWork.size === 0
+          const activeRunIds = () => new Set([...activeRunCounts.keys(), ...siblings.drainingRunIds()])
+          const isRunnerIdle = () => runningWork.size === 0 && siblings.alone()
 
           const configuredDockerImages = () => [
             live.settings.dockerImage,
@@ -4772,7 +4903,10 @@ function startCanonicalHerdrRunnerCommand(input: {
 
               if (changed) yield* applySettings(live.settings)
 
-              if (egressReturned) yield* Effect.forkIn(forgetLeftPolicies, scope)
+              if (egressReturned) {
+                policiesMayBeLeft = true
+                yield* Effect.forkIn(forgetLeftPolicies, scope)
+              }
 
               if (waited && !checksWaitForVms()) yield* signals.push(WorkAvailable.make({}))
             })
@@ -5055,12 +5189,27 @@ function startCanonicalHerdrRunnerCommand(input: {
           const claimHeld = (options?: Parameters<RunnerReplicaControl['claim']>[1]) =>
             holdsClaim(
               {
-                claiming: updater.claiming(),
+                claiming: updater.claiming() && !siblings.draining(),
                 diskLow,
                 memorySaturated: pressureMonitor.current().memorySaturated
               },
               options
             )
+
+          const activeInSlots = () =>
+            [...activeWork.values()].filter(work => runningKindOf(work) !== 'resolve' && !isDeployBesideSlots(work))
+
+          const telemetryNow = () =>
+            replicaTelemetry(activeWork.values(), verifyQueue?.queue.stepsHoldingPermits() ?? [])
+
+          const drainingHeartbeat = Effect.suspend(() =>
+            controlPlane.client.heartbeatRunnerReplica(input.runnerId, replica.id, {
+              healthStatus: 'healthy',
+              drainState: 'draining',
+              capacity: {},
+              telemetry: telemetryNow()
+            })
+          ).pipe(Effect.asVoid)
 
           const control = (capacitySlot: string): RunnerReplicaControl => {
             return {
@@ -5096,73 +5245,77 @@ function startCanonicalHerdrRunnerCommand(input: {
                           activeWork.set(result.workUnit.lease.leaseId, result.workUnit)
                       })
                     ),
+                    Effect.tap(({ workUnit }) => (workUnit === undefined ? Effect.void : siblings.reportNow(held))),
                     Effect.ensuring(Effect.sync(() => (claimsInFlight -= 1))),
                     Effect.tapError(onProtocolRefusal)
                   )
                 }),
               finished: (_workUnitId, leaseId) => Effect.sync(() => void activeWork.delete(leaseId)),
               heartbeatReplica: () =>
-                Effect.flatMap(
-                  Effect.all([
-                    stepProcesses.problems,
-                    diskProblems,
-                    claims.problems,
-                    refreshVmProblem,
-                    measureOthers,
-                    readAcceptedDeploys
-                  ]),
-                  ([unreaped, disk, stalled]) =>
-                    reportingServicesUpdate(services?.report(), servicesUpdate =>
-                      controlPlane.client.heartbeatRunner(input.runnerId, {
-                        ...reported,
-                        runnerReplicaId: replica.id,
-                        problems: joinedUpdateFailures([
-                          ...problemsNow(),
-                          ...updater.problems(),
-                          ...(services?.problems() ?? []),
-                          ...unreaped,
-                          ...disk,
-                          ...stalled.map(problem => ({ ...problem, runnerReplicaId: replica.id })),
-                          ...hostPressureProblems(pressureMonitor.current(), currentPools().compute)
-                        ]),
-                        capabilities: capabilitiesNow(),
-                        labels: runner.labels,
-                        ...appliedSettingsReport(),
-                        ...updateDrainReport(updater.updateDrain()),
-                        ...servicesUpdate
-                      })
-                    )
-                ).pipe(
-                  Effect.tap(followUpdateSettings),
-                  Effect.tap(heartbeat => Effect.sync(() => (teamReach = heartbeat))),
-                  Effect.tap(heartbeat => Effect.sync(() => (reportsRoom = keepsRoom(heartbeat)))),
-                  Effect.flatMap(heartbeat => applySettings(heartbeat.settings)),
-                  Effect.flatMap(() => {
-                    const capacity = poolsOf(live.settings)
-                    // Kitman offers a degraded replica no compute work, so an overloaded CPU alone leaves it healthy.
-                    const degraded = pressureMonitor.current().memorySaturated
-
-                    return controlPlane.client
-                      .heartbeatRunnerReplica(input.runnerId, replica.id, {
-                        healthStatus: degraded ? 'degraded' : 'healthy',
-                        drainState: claimHeld() ? 'draining' : 'accepting',
-                        capacity: reportedCapacity(capacity),
-                        telemetry: replicaTelemetry(activeWork.values(), verifyQueue?.queue.stepsHoldingPermits() ?? [])
-                      })
-                      .pipe(
-                        Effect.andThen(
-                          Effect.suspend(() => {
-                            const raised = capacity.compute > replicaCapacity.compute
-                            replicaCapacity = capacity
-
-                            return raised ? permits.notify : Effect.void
+                // The Runner is on its next release now, so only the worker of that one speaks for it.
+                siblings.draining()
+                  ? drainingHeartbeat
+                  : Effect.flatMap(
+                      Effect.all([
+                        stepProcesses.problems,
+                        diskProblems,
+                        claims.problems,
+                        refreshVmProblem,
+                        measureOthers,
+                        readAcceptedDeploys
+                      ]),
+                      ([unreaped, disk, stalled]) =>
+                        reportingServicesUpdate(services?.report(), servicesUpdate =>
+                          controlPlane.client.heartbeatRunner(input.runnerId, {
+                            ...reported,
+                            runnerReplicaId: replica.id,
+                            problems: joinedUpdateFailures([
+                              ...problemsNow(),
+                              ...updater.problems(),
+                              ...(services?.problems() ?? []),
+                              ...unreaped,
+                              ...disk,
+                              ...stalled.map(problem => ({ ...problem, runnerReplicaId: replica.id })),
+                              ...hostPressureProblems(pressureMonitor.current(), currentPools().compute)
+                            ]),
+                            capabilities: capabilitiesNow(),
+                            labels: runner.labels,
+                            ...appliedSettingsReport(),
+                            ...updateDrainReport(updater.updateDrain()),
+                            ...servicesUpdate
                           })
                         )
-                      )
-                  }),
-                  // Kitman refuses this only for a protocol that may not finish held work, and sends no update signal then.
-                  Effect.tapError(onProtocolRefusal)
-                ),
+                    ).pipe(
+                      Effect.tap(followUpdateSettings),
+                      Effect.tap(heartbeat => Effect.sync(() => (teamReach = heartbeat))),
+                      Effect.tap(heartbeat => Effect.sync(() => (reportsRoom = keepsRoom(heartbeat)))),
+                      Effect.flatMap(heartbeat => applySettings(heartbeat.settings)),
+                      Effect.flatMap(() => {
+                        const capacity = poolsOf(live.settings)
+                        // Kitman offers a degraded replica no compute work, so an overloaded CPU alone leaves it healthy.
+                        const degraded = pressureMonitor.current().memorySaturated
+
+                        return controlPlane.client
+                          .heartbeatRunnerReplica(input.runnerId, replica.id, {
+                            healthStatus: degraded ? 'degraded' : 'healthy',
+                            drainState: claimHeld() ? 'draining' : 'accepting',
+                            capacity: reportedCapacity(capacity),
+                            telemetry: telemetryNow()
+                          })
+                          .pipe(
+                            Effect.andThen(
+                              Effect.suspend(() => {
+                                const raised = capacity.compute > replicaCapacity.compute
+                                replicaCapacity = capacity
+
+                                return raised ? permits.notify : Effect.void
+                              })
+                            )
+                          )
+                      }),
+                      // Kitman refuses this only for a protocol that may not finish held work, and sends no update signal then.
+                      Effect.tapError(onProtocolRefusal)
+                    ),
               heartbeatWork: (workUnitId, lease, leaseDurationSeconds) =>
                 heartbeat({ workUnitId, lease, ...leaseDuration(leaseDurationSeconds) }),
               // First, so that Kitman knows of a loss before it offers the work again.
@@ -5253,12 +5406,39 @@ function startCanonicalHerdrRunnerCommand(input: {
             }
           }
 
+          yield* Effect.forkScoped(siblings.report(held))
+
+          yield* siblings.activate({
+            permits,
+            reap: attemptId =>
+              Effect.gen(function* () {
+                // Claimed again meanwhile, its processes are this worker's.
+                if (runningWork.has(attemptId)) return
+
+                if (!deploysOnly)
+                  yield* core.connect.pipe(
+                    Effect.flatMap(connection => removeAttemptTerminals(connection, attemptId)),
+                    Effect.scoped,
+                    Effect.timeout('30 seconds'),
+                    Effect.catch(error => Effect.logWarning('runner_attempt_terminals_left', error.message))
+                  )
+                yield* stepProcesses.reapAttempt(input.runnerId, attemptId)
+              })
+          })
+
           const supervised = superviseReplica({
-            concurrency: deploysOnly ? Effect.succeed({ io: 0, compute: 0 }) : Effect.sync(currentPools),
+            concurrency: deploysOnly
+              ? Effect.succeed({ io: 0, compute: 0 })
+              : Effect.sync(() => siblings.remaining(currentPools())),
             permits,
             resolvesBesideSlots: !deploysOnly,
             deploysBesideSlots: true,
-            unnamedDeploysBesideSlots: !deploysOnly,
+            ...(deploysOnly
+              ? undefined
+              : {
+                  // Not less what older workers hold: a deploy never waits behind their checks.
+                  unnamedDeploysBesideSlots: Effect.sync(() => currentPools().compute)
+                }),
             control,
             executor: {
               execute: work =>
@@ -5306,7 +5486,12 @@ function startCanonicalHerdrRunnerCommand(input: {
             signals
           })
 
-          return yield* Effect.raceFirst(stopWhenRefused(supervised), Deferred.await(updated))
+          return yield* Effect.raceAllFirst([
+            stopWhenRefused(supervised),
+            Deferred.await(updated),
+            updater.finished,
+            siblings.lost
+          ])
         })
       )
     }).pipe(
@@ -5321,9 +5506,19 @@ function startCanonicalHerdrRunnerCommand(input: {
       const started = yield* startOnce.pipe(
         Effect.asSome,
         Effect.catchTag('ClientProtocolOutdated', () =>
-          Effect.flatMap(runsInContainer(input.credential !== undefined), container =>
-            Effect.as(updateRefusedRunner({ apiUrl: input.apiUrl, runnerId: input.runnerId, container }), Option.none())
-          )
+          Effect.gen(function* () {
+            // Switching restarts the service, which would cut the work beside it; its supervisor or sibling tries again.
+            if (siblings.beside) return yield* new ClientProtocolOutdated()
+            const container = yield* runsInContainer(input.credential !== undefined)
+            yield* updateRefusedRunner({
+              apiUrl: input.apiUrl,
+              runnerId: input.runnerId,
+              container,
+              servicePid: siblings.servicePid
+            })
+
+            return Option.none()
+          })
         )
       )
 
@@ -5331,7 +5526,10 @@ function startCanonicalHerdrRunnerCommand(input: {
     }
   }).pipe(
     Effect.catchTag('RunnerStopped', ({ problem }) =>
-      Console.error(`Runner stopped (${problem.code}): ${problem.message}\nFix: ${problem.fix}`)
+      Effect.andThen(
+        siblings.stopped(`${problem.code}: ${problem.message}`),
+        Console.error(`Runner stopped (${problem.code}): ${problem.message}\nFix: ${problem.fix}`)
+      )
     )
   )
 }

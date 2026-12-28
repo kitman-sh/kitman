@@ -492,8 +492,14 @@ describe('an update of the services that waits', () => {
         update,
         setDownloads: (next: typeof downloads) => void (downloads = next),
         endVms: () => void (vmsRun = false),
-        updater: () =>
-          servicesUpdater({ runnerId, engine, vmsRun: Effect.sync(() => vmsRun), waitFile: `${home}/waits` })
+        updater: (maySwitch?: () => boolean) =>
+          servicesUpdater({
+            runnerId,
+            engine,
+            vmsRun: Effect.sync(() => vmsRun),
+            waitFile: `${home}/waits`,
+            ...(maySwitch === undefined ? undefined : { maySwitch })
+          })
       }
     })
 
@@ -553,6 +559,25 @@ describe('an update of the services that waits', () => {
           expect(claimingWhenSwitched).toBe(true)
         })
       )
+  )
+
+  it.effect.each([false, true])('waits for another worker of its Runner to finish, cut off: %s', cutOff =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        const { taken, update, updater: open } = yield* waiting(home)
+        let alone = false
+        const updating = yield* Effect.forkChild(open(() => alone).update([{ ...update, cutOff }], Effect.void))
+        yield* pass('1 minute')
+
+        expect(taken).toEqual([])
+
+        alone = true
+        yield* pass('1 minute')
+        yield* Fiber.join(updating)
+
+        expect(taken).toEqual(['Engine'])
+      })
+    )
   )
 
   it.effect('is made without an answer of the Engine once no VM runs', () =>
