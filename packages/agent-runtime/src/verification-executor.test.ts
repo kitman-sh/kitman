@@ -5485,6 +5485,40 @@ describe("the base branch's Repository Profile", () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live('gives a suggested check the Postgres of the approved check it is part of, and no other', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const printsUrl = 'printf %s "$POSTGRES_URL"'
+
+      const host = yield* configured({
+        main: {
+          'kitman.config.ts': config(
+            "{ checks: { test: 'true' }, sandbox: { services: [{ kind: 'postgres', checks: ['test'] }] } }"
+          )
+        },
+        feature: {}
+      })
+
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+      const reproducer = { name: 'reproducer', command: printsUrl, suggested: true, partOf: 'test' }
+      const unrelated = { name: 'unrelated', command: printsUrl, suggested: true }
+
+      const outcome = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.succeed([]),
+        postgres: id => Effect.succeed({ container: `pg-${id}`, hostPort: 15_433, user: 'kitman', password: 'pw' }),
+        resolveChecks: (_work, profile) =>
+          Effect.succeed({ checks: [...(profile?.checks ?? []), reproducer, unrelated] })
+      })(work(host.origin, host.revision))
+
+      expect(outcome.evidence?.head.checks).toMatchObject([
+        { name: 'test', status: 'passed' },
+        { name: 'reproducer', outputTail: 'postgres://kitman:pw@127.0.0.1:15433/kitman' },
+        { name: 'unrelated', outputTail: '' }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('fails when the base branch gives its checks a Postgres and this Runner cannot start one', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
