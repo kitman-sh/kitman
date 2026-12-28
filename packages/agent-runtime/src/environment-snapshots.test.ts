@@ -9,6 +9,7 @@ import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Logger from 'effect/Logger'
+import * as Path from 'effect/Path'
 import * as Schedule from 'effect/Schedule'
 import * as TestClock from 'effect/testing/TestClock'
 import { engineRunningHere, inVm, verifying } from './check-engine.test-support'
@@ -85,6 +86,7 @@ const notBuiltSaid = (said: string[]) =>
 /** A Runner that keeps snapshots, and verifies one Work Unit after another. */
 const runner = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
   const here = yield* engineRunningHere()
   const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-snapshots-' })
   const snapshots = yield* makeEnvironmentSnapshots({ directory })
@@ -101,7 +103,15 @@ const runner = Effect.gen(function* () {
     kept,
     /** Waits until the Runner has built `count` in all, and the last can be started from. */
     built: (count: number) =>
-      Effect.map(kept, names => here.saved.length === count && names.length > 0).pipe(
+      Effect.map(kept, names => {
+        const last = here.saved.at(-1)
+
+        return (
+          here.saved.length === count &&
+          last !== undefined &&
+          names.some(name => path.join(directory, path.dirname(name)) === path.dirname(last))
+        )
+      }).pipe(
         Effect.repeat({ until: ready => ready, schedule: Schedule.spaced('20 millis') }),
         Effect.timeout('20 seconds')
       ),

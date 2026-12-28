@@ -4,6 +4,7 @@ import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Schedule from 'effect/Schedule'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
+import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { runCommand } from '../command'
 import { readCommand, startCommand } from './engine-commands'
 
@@ -22,8 +23,18 @@ describe.skipIf(process.platform !== 'linux')('a command in an Environment', () 
       const id = SecureRandom.uuidV4Unsafe()
       yield* Effect.addFinalizer(() => Effect.ignore(fs.remove(`/var/tmp/kitman-${id}`, { recursive: true })))
 
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+
+      // Not detached: the spawner signals a detached one's group as it exits, where a command without `setsid` still runs.
       const execute = ({ command: [, ...args] }: { readonly command: readonly string[] }) =>
-        runCommand(`${bin}/sh`, args, { env: { PATH: bin } })
+        spawner.string(
+          ChildProcess.make(`${bin}/sh`, args, {
+            stdin: 'ignore',
+            extendEnv: true,
+            env: { PATH: bin },
+            detached: false
+          })
+        )
 
       yield* execute(startCommand(id, { command: ['sh', '-c', 'echo ran; exit 3'] }))
 
