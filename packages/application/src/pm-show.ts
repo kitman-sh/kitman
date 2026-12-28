@@ -108,6 +108,14 @@ const lapsedTurnLimit = 50
 
 const zero: TokenTotal = { input: '0', output: '0', cached: '0' }
 
+/** What the StepAttempts selected spent; as text, as a sum can pass what a JS number holds exactly. */
+export const attemptSpend = {
+  input: sql<string>`coalesce(sum(${stepAttempts.inputTokens}) FILTER (WHERE ${stepAttempts.tokensReported}), 0)::text`,
+  output: sql<string>`coalesce(sum(${stepAttempts.outputTokens}) FILTER (WHERE ${stepAttempts.tokensReported}), 0)::text`,
+  cached: sql<string>`coalesce(sum(${stepAttempts.cachedTokens}) FILTER (WHERE ${stepAttempts.tokensReported}), 0)::text`,
+  unreported: sql<number>`(count(*) FILTER (WHERE ${stepAttempts.tokensReported} IS NOT TRUE AND (${stepAttempts.status} IN ('completed', 'failed') OR (${stepAttempts.status} = 'canceled' AND ${stepAttempts.startedAt} IS NOT NULL))))::int`
+}
+
 const invalidCursor = () => new ApplicationError('invalid_cursor', 'The cursor is invalid')
 
 const ActionCursor = Schema.Tuple([Schema.String, Schema.String, Schema.String, Schema.Finite])
@@ -312,13 +320,7 @@ export const showPmIn = (tx: Transaction, request: PmShowRequest) =>
       counted.length === 0
         ? []
         : yield* tx
-            .select({
-              // As text: a sum can pass what a JS number holds exactly.
-              input: sql<string>`coalesce(sum(${stepAttempts.inputTokens}) FILTER (WHERE ${stepAttempts.tokensReported}), 0)::text`,
-              output: sql<string>`coalesce(sum(${stepAttempts.outputTokens}) FILTER (WHERE ${stepAttempts.tokensReported}), 0)::text`,
-              cached: sql<string>`coalesce(sum(${stepAttempts.cachedTokens}) FILTER (WHERE ${stepAttempts.tokensReported}), 0)::text`,
-              unreported: sql<number>`(count(*) FILTER (WHERE ${stepAttempts.tokensReported} IS NOT TRUE AND (${stepAttempts.status} IN ('completed', 'failed') OR (${stepAttempts.status} = 'canceled' AND ${stepAttempts.startedAt} IS NOT NULL))))::int`
-            })
+            .select(attemptSpend)
             .from(stepAttempts)
             .where(and(inArray(stepAttempts.runId, counted), isNotNull(stepAttempts.deferredName)))
 

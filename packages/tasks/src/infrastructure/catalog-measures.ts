@@ -13,7 +13,7 @@ import {
 import { gatherBeforeCommit, type Gathering } from '@kitman/db/pg'
 import { missingPartsWhere } from '@kitman/db/runs-below'
 import { TeamReader } from '@kitman/db/team-reader'
-import { and, desc, eq, gt, inArray, isNull, ne, sql } from 'drizzle-orm'
+import { and, desc, eq, gt, inArray, isNull, ne, sql, type SQL } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -22,14 +22,17 @@ import {
   CatalogMeasures,
   VisionEventAdmission,
   type CatalogAudience,
+  type CatalogAwait,
   type CatalogScope,
   type CatalogTrigger
 } from '../application'
 import { currentDate } from '../application/clock'
 import { keepValue } from '../application/measures'
 import {
+  allCatalogMeasures,
   buildLoopId,
   catalogValue,
+  catalogValueDue,
   MeasureId,
   taskAt,
   VisionId,
@@ -606,7 +609,58 @@ export const makeCatalogMeasures = Effect.gen(function* () {
       yield* recordLocked(visionId, locked, trigger)
     })
 
+  const awaited = (visionId: string) =>
+    Effect.gen(function* () {
+      const vision = yield* visionOf(visionId)
+
+      const handled = (key: SQL) =>
+        sql<boolean>`EXISTS (SELECT 1 FROM vision_measure_triggers AS handled WHERE handled.measure_id = ${visionMeasures.id} AND ${key})`
+
+      const rows = yield* db
+        .select({
+          id: visionMeasures.id,
+          source: visionMeasures.source,
+          windowSeconds: visionMeasures.windowSeconds,
+          recordScheduleId: visionMeasures.recordScheduleId,
+          addedAt: sql<number>`extract(epoch FROM ${visionMeasures.createdAt})::float8`,
+          fired: handled(sql`starts_with(handled.trigger_key, 'schedule-')`),
+          recomputed: handled(sql`NOT starts_with(handled.trigger_key, 'unreadable-')`)
+        })
+        .from(visionMeasures)
+        .where(and(eq(visionMeasures.visionId, visionId), eq(visionMeasures.valueCount, 0)))
+
+      const valueless = rows.flatMap(({ source, ...row }) => {
+        const key = allCatalogMeasures.find(catalogKey => catalogKey === source)
+
+        return key === undefined ? [] : [{ ...row, key }]
+      })
+
+      if (vision === undefined || valueless.length === 0) return new Map<string, CatalogAwait>()
+
+      const at = yield* currentDate
+      const read = yield* populationOf(vision, new Set(valueless.map(({ key }) => key)), at)
+
+      const reasonOf = (measure: (typeof valueless)[number]): CatalogAwait => {
+        if (measure.recordScheduleId !== null && !measure.fired) return 'awaiting_schedule'
+
+        const due =
+          read !== undefined &&
+          catalogValueDue(measure.key, read.population, {
+            window: measure.windowSeconds === null ? 'auto' : { seconds: measure.windowSeconds },
+            lastActivatedAt: vision.lastActivatedAt ?? undefined,
+            addedAt: epoch(measure.addedAt),
+            at,
+            recomputed: measure.recomputed
+          })
+
+        return due ? 'overdue' : 'no_change'
+      }
+
+      return new Map(valueless.map(measure => [measure.id, reasonOf(measure)]))
+    }).pipe(Effect.orDie)
+
   return CatalogMeasures.of({
+    awaited,
     recompute: (scopes, trigger) =>
       Effect.gen(function* () {
         const reached = new Map<string, Set<CatalogMeasureKey>>()

@@ -79,7 +79,7 @@ const Input = Schema.Struct({
   }),
   reviewRevisions: Schema.optional(ReviewRevisions).annotate({
     description:
-      'In file mode, how often plan review may have the plan revised: auto (the default) stops once a revision leaves no fewer concerns, or one raised before; a number caps it.'
+      'In file mode, how often plan review may have the plan revised: auto (the default) stops once a revision leaves no fewer concerns, or changes nothing about one still held; a number caps it.'
   }),
   fromPlanRunId: Schema.optional(Schema.String).annotate({
     description:
@@ -1702,7 +1702,13 @@ const filedUnattended = (input: typeof Input.Type) =>
       }
 
       const revised = yield* reviewRevised({ plan: reviewed, concerns: held, asked, round })
-      const stopped = notConverging(revisions, round, held, revised.concerns)
+
+      const stopped = notConverging(
+        revisions,
+        round,
+        { text: planText(reviewed), tickets: reviewed.tickets, concerns: held },
+        { text: planText(revised.plan), tickets: revised.plan.tickets, concerns: revised.concerns }
+      )
 
       if (stopped !== undefined) {
         yield* keepUnsettled({ missionId, asked, plan: revised.plan, concerns: revised.concerns })

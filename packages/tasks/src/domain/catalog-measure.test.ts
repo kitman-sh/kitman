@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import * as Schema from 'effect/Schema'
-import { catalogValue, MeasureWindow, taskAt, type CatalogPopulation, type TaskMove } from './catalog-measure'
+import {
+  catalogValue,
+  catalogValueDue,
+  MeasureWindow,
+  taskAt,
+  type CatalogPopulation,
+  type TaskMove
+} from './catalog-measure'
 
 const day = (n: number, hour = 0) => new Date(Date.UTC(2026, 10, n, hour))
 
@@ -171,5 +178,40 @@ describe('settings', () => {
     expect(fits({ seconds: 2_147_483_647 })).toBe(true)
     expect(fits({ seconds: 2_147_483_648 })).toBe(false)
     expect(fits({ seconds: 0 })).toBe(false)
+  })
+})
+
+describe('a measure without a value', () => {
+  const due = (
+    key: Parameters<typeof catalogValueDue>[0],
+    population: Partial<CatalogPopulation>,
+    input: { readonly addedAt?: Date; readonly recomputed?: boolean } = {}
+  ) =>
+    catalogValueDue(
+      key,
+      { ...empty, ...population },
+      {
+        window: 'auto',
+        lastActivatedAt,
+        addedAt: input.addedAt ?? day(1),
+        at,
+        recomputed: input.recomputed ?? false
+      }
+    )
+
+  const ended = (n: number) => ({ builds: [{ outcome: 'succeeded' as const, endedAt: day(n) }] })
+
+  it('is due once a change it counts happened since its Vision became active and it was added', () => {
+    expect(due('build_finish_rate', ended(12))).toBe(true)
+    expect(due('build_finish_rate', ended(9))).toBe(false)
+    expect(due('build_finish_rate', ended(12), { addedAt: day(13) })).toBe(false)
+    expect(due('build_finish_rate', {})).toBe(false)
+  })
+
+  it('is due for a count, which may be of nothing, only once Kitman recomputed it', () => {
+    expect(due('open_bugs', {})).toBe(false)
+    expect(due('open_bugs', {}, { recomputed: true })).toBe(true)
+    expect(due('released_tasks', {})).toBe(false)
+    expect(due('released_tasks', {}, { recomputed: true })).toBe(true)
   })
 })

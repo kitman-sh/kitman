@@ -62,7 +62,8 @@ const ask = (
           stepRunFiles: notUsed,
           stepFailedChecks: notUsed,
           stepCheckOutput: notUsed,
-          stepRunFile: notUsed
+          stepRunFile: notUsed,
+          stepVisionRecord: notUsed
         } as never)
       ),
       Context.add(
