@@ -16,7 +16,7 @@ Shepherd is replaced by Conductor, with no alias. `conductor_rename` moves setti
 
 **Health is off the turn.** Fixing a pipeline, settling a conflict and answering review threads happen beside whichever Run is landing. A branch that is only behind is not caught up early, as the next merge would undo that.
 
-**The forge's queue goes first.** Where the target has a GitHub merge queue, or its GitLab project merge trains, Conductor enqueues the head, gives the turn on and watches. It builds no train and runs no check there. It takes the turn to enqueue so that a person's hold on the branch keeps holding.
+**The forge's queue goes first.** Where the target has a GitHub merge queue, or its GitLab project merge trains, Conductor enqueues the head, gives the turn on and watches. It builds no train and runs no check there. It takes the turn to enqueue so that a person's hold on the branch keeps holding. A head the queue refuses was not thrown out: Conductor tries it again after a wait, and stops for a person at the fifth refusal. A head taken out for a conflict was not either: Conductor merges the target in and enqueues again.
 
 **Otherwise a train.** A Run waiting for the claim offers its approved, green head. The holder:
 

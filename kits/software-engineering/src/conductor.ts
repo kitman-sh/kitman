@@ -131,6 +131,12 @@ const queueLooks = 336
 /** Times a train or the forge's merge queue may throw a ChangeRequest out, at whatever heads, before a person looks. */
 const evictionLimit = 3
 
+/** Times the forge's merge queue may take one head out for a conflict that merging the target in does not show. */
+const queueConflictLimit = 3
+
+/** The longest it waits after each time the forge would not queue a head, as while its checks run, before a person looks. */
+const refusalWaits = ['1 minute', '2 minutes', '5 minutes', '10 minutes'] as const
+
 /** Rounds of each kind a Run takes before it asks whether to hand the ChangeRequest back to Build. */
 const roundLimits = { 'ci-fix': 1, 'head-fix': 2 } as const
 
@@ -520,6 +526,10 @@ export const Conducting = Schema.Struct({
   baton: Schema.optional(Baton),
   /** Each head a train or the forge's merge queue threw out, newest last. */
   evictions: Schema.optionalKey(Schema.Array(Schema.Struct({ head: Schema.String, why: Schema.String }))),
+  /** Each head the forge's merge queue took out for a conflict, which is no eviction, newest last. */
+  queueConflicts: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** The head the forge last would not put in its merge queue, and how often. */
+  queueRefused: Schema.optionalKey(Schema.Struct({ head: Schema.String, times: Schema.Int })),
   /** Heads a catch-up pushed from the Charge's `head` or from another of these, each of which merges in its place. */
   caughtUpFrom: Schema.optionalKey(Schema.Array(Schema.String)),
   /** Jobs of a reported pipeline that failed at `head` and passed when a ci-fix ran them again there, changing nothing. */
@@ -2726,15 +2736,82 @@ const evictedOut = (charge: Charge, at: Conducting, head: string, why: string) =
   return new Again({ at: { ...evicted, behind: true } })
 }
 
+/** The forge would not queue `head`, which throws nothing out: it tries again once the pipeline passes, or a while later. */
+const queueRefused = (
+  charge: Charge,
+  before: Conducting,
+  { head, readAt, reason }: { readonly head: string; readonly readAt: string | undefined; readonly reason: string }
+) =>
+  Effect.gen(function* () {
+    const times = (before.queueRefused?.head === head ? before.queueRefused.times : 0) + 1
+    const at = { ...before, queueRefused: { head, times } }
+    const timeout = refusalWaits[times - 1]
+
+    if (timeout === undefined)
+      return new NeedsYou({
+        at,
+        reason: `The forge would not put ${head} in the merge queue of ${charge.target}, asked ${times} times: ${reason}`
+      })
+
+    yield* waitFor('refused', {
+      event: 'change_request.pipeline',
+      filter: { changeRequestId: charge.changeRequestId, status: 'success' },
+      timeout,
+      ...(readAt === undefined ? undefined : { since: readAt })
+    }).pipe(Effect.catchTag('WaitTimedOut', () => Effect.void))
+
+    return new Again({ at })
+  })
+
+/**
+ * The forge's merge queue took `head` out for a conflict, which merging the target in settles. When it conflicts with
+ * a ChangeRequest ahead of it in the queue instead, the target shows that only once the other merged.
+ */
+const queueConflicted = (
+  charge: Charge,
+  before: Conducting,
+  {
+    head,
+    readAt,
+    withTarget
+  }: { readonly head: string; readonly readAt: string | undefined; readonly withTarget: boolean }
+) =>
+  Effect.gen(function* () {
+    const { target } = charge
+    const queueConflicts = [...(before.queueConflicts ?? []), head]
+    const at = { ...before, queueConflicts }
+    const times = queueConflicts.filter(conflicted => conflicted === head).length
+
+    if (times >= queueConflictLimit)
+      return new NeedsYou({
+        at,
+        reason: `The merge queue of ${target} took ${head} out for a conflict ${times} times, though merging ${target} in shows none`
+      })
+
+    const woke = withTarget
+      ? undefined
+      : yield* waitFor('target-moved', {
+          ...mergedInto(charge, before.repository, readAt),
+          timeout: pipelineRun
+        }).pipe(Effect.catchTag('WaitTimedOut', () => Effect.undefined))
+
+    return closedBy(charge, at, woke, "The forge's merge queue") ?? new Again({ at: { ...at, behind: true } })
+  })
+
 /** GitHub's reasons for an entry that left its merge queue because it merged. */
 const mergedReasons = ['MERGE', 'ALREADY_MERGED']
+
+/** GitHub's reason for an entry that conflicts, which its timeline gives in lower case. */
+const isConflictReason = (reason: string | undefined) => reason?.toUpperCase() === 'MERGE_CONFLICT'
 
 const dequeuedFor = ({ payload }: LoopEvent) =>
   Schema.is(Schema.String)(payload.reason) ? payload.reason : 'no reason given'
 
 /** What a look at the forge's merge queue found. */
 export class QueueLooked extends Schema.TaggedClass<QueueLooked>()('QueueLooked', {
-  status: Schema.Literals(['queued', 'merged', 'closed', 'evicted', 'removed']),
+  status: Schema.Literals(['queued', 'merged', 'closed', 'evicted', 'conflicted', 'removed']),
+  /** Conflicted, whether the forge shows the conflict with the target itself. */
+  withTarget: Schema.optionalKey(Schema.Boolean),
   revision: Schema.optional(Schema.String),
   why: Schema.optional(Schema.String),
   readAt: Schema.optional(Schema.String)
@@ -2785,6 +2862,13 @@ export const queueLooked = step('queueLooked', {
         if (closed !== undefined) return closedFrom(closed)
       }
 
+      if (reason === undefined || isConflictReason(reason)) {
+        const { conflicts } = yield* pipelineStatus('taken-out', { changeRequestId })
+
+        if (conflicts === true || isConflictReason(reason))
+          return new QueueLooked({ status: 'conflicted', withTarget: conflicts === true })
+      }
+
       return new QueueLooked({
         status: 'evicted',
         why: `The forge's merge queue took it out${reason === undefined ? ', and did not say why' : `: ${reason}`}`
@@ -2803,11 +2887,13 @@ export const queueLanded = step('queueLanded', {
     at: Conducting,
     head: Schema.String,
     queued: Schema.Boolean,
+    /** The forge says the head needs its target merged in, and no sync took it in yet. */
+    needsTarget: Schema.optionalKey(Schema.Boolean),
     readAt: Schema.optional(Schema.String),
     review: Schema.optional(Schema.String)
   },
   success: Schema.Union([Again, NeedsYou, MergedElsewhere, Landed]),
-  run: ({ charge, at: before, head, queued, readAt, review }) =>
+  run: ({ charge, at: before, head, queued, needsTarget, readAt, review }) =>
     Effect.gen(function* () {
       const { changeRequestId, target } = charge
 
@@ -2820,7 +2906,9 @@ export const queueLanded = step('queueLanded', {
       if (entered.status === 'moved') return new Again({ at })
 
       if (entered.status === 'refused')
-        return evictedOut(charge, at, head, `The forge would not put it in its merge queue: ${entered.reason}`)
+        return needsTarget === true
+          ? new Again({ at: { ...at, behind: true } })
+          : yield* queueRefused(charge, at, { head, readAt, reason: entered.reason })
 
       let since = readAt
 
@@ -2842,6 +2930,9 @@ export const queueLanded = step('queueLanded', {
 
           case 'removed':
             return new NeedsYou({ at, reason: `Someone took it out of the merge queue of ${target}` })
+
+          case 'conflicted':
+            return yield* queueConflicted(charge, at, { head, readAt, withTarget: found.withTarget === true })
 
           case 'evicted':
             return evictedOut(charge, at, head, found.why ?? "The forge's merge queue took it out")
@@ -3074,6 +3165,7 @@ export const mergedOnTurn = step('mergedOnTurn', {
           at: turn.at,
           head,
           queued: queue.queued,
+          needsTarget: pipeline.needsRebase === true && !tookTargetIn(turn.at, pipeline),
           ...(queue.readAt === undefined ? undefined : { readAt: queue.readAt }),
           review
         })
