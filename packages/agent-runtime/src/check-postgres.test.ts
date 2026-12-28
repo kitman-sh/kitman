@@ -3,6 +3,7 @@ import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Predicate from 'effect/Predicate'
+import * as Schedule from 'effect/Schedule'
 import * as Scope from 'effect/Scope'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import * as net from 'node:net'
@@ -12,6 +13,7 @@ import {
   orphanedCheckPostgres,
   postgresSocketForwarder,
   removeAbandonedCheckPostgres,
+  removeAbandonedCheckPostgresEvery,
   removeCheckPostgres,
   srtPostgresTunnel
 } from './check-postgres'
@@ -408,6 +410,97 @@ describe('the check Postgres containers left behind', () => {
         'elsewhere',
         'unlabelled'
       ])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  /** A docker that keeps the containers it is told to run, and removes none while `refusesRemoval`. */
+  const dockerKeepingContainers = Effect.gen(function* () {
+    const real = yield* ChildProcessSpawner.ChildProcessSpawner
+    const state = { refusesRemoval: false }
+    let kept: { readonly id: string; readonly name: string; readonly labels: ReadonlyMap<string, string> }[] = []
+
+    const valuesOf = (args: readonly string[], flag: string) =>
+      args.flatMap((arg, index) => (args[index - 1] === flag ? [arg] : []))
+
+    const labelOf = (label: string) => {
+      const [key = '', ...value] = label.split('=')
+
+      return [key, value.join('=')] as const
+    }
+
+    const listed = (args: readonly string[]) =>
+      kept
+        .filter(({ labels }) =>
+          valuesOf(args, '--filter').every(filter => {
+            const [key, value] = labelOf(filter.replace(/^label=/, ''))
+
+            return labels.has(key) && (value === '' || labels.get(key) === value)
+          })
+        )
+        .map(({ id, name, labels }) =>
+          (valuesOf(args, '--format')[0] ?? '{{.ID}}')
+            .replaceAll('{{.ID}}', id)
+            .replaceAll('{{.Names}}', name)
+            .replaceAll(/\{\{\.Label "([^"]+)"\}\}/g, (_, key: string) => labels.get(key) ?? '')
+        )
+        .join('\n')
+
+    const answer = (args: readonly string[]) => {
+      if (args[0] === 'run') {
+        const id = `container-${kept.length + 1}`
+
+        kept.push({
+          id,
+          name: valuesOf(args, '--name')[0] ?? '',
+          labels: new Map(valuesOf(args, '--label').map(labelOf))
+        })
+
+        return id
+      }
+
+      if (args[0] === 'rm') kept = kept.filter(({ id, name }) => !args.includes(id) && !args.includes(name))
+
+      if (args[0] === 'port') return '127.0.0.1:49153'
+
+      return args[0] === 'ps' ? listed(args) : ''
+    }
+
+    const spawner = ChildProcessSpawner.make(command => {
+      if (!Predicate.isTagged(command, 'StandardCommand') || command.command !== 'docker') return real.spawn(command)
+      const args = command.args.map(String)
+
+      return real.spawn(
+        args[0] === 'rm' && state.refusesRemoval
+          ? ChildProcess.make('false', [])
+          : ChildProcess.make('printf', ['%s', answer(args)])
+      )
+    })
+
+    return { state, spawner, names: () => kept.map(({ name }) => name) }
+  })
+
+  it.live('go once their check has ended, though docker refused to remove them then and their process still runs', () =>
+    Effect.gen(function* () {
+      const docker = yield* dockerKeepingContainers
+
+      yield* Effect.gen(function* () {
+        const start = dockerCheckPostgres('runner-1', 'replica-1', { sweepAbandonedOnStart: false })
+        const going = yield* start('going')
+        const endedCheck = yield* Scope.make()
+        const ended = yield* start('ended').pipe(Scope.provide(endedCheck))
+
+        docker.state.refusesRemoval = true
+        yield* Scope.close(endedCheck, Exit.void)
+        expect(docker.names()).toEqual([going.container, ended.container])
+        docker.state.refusesRemoval = false
+
+        yield* Effect.forkScoped(removeAbandonedCheckPostgresEvery('100 millis'))
+        yield* Effect.sync(() => docker.names().includes(ended.container)).pipe(
+          Effect.repeat({ schedule: Schedule.spaced('100 millis'), times: 50, until: left => !left })
+        )
+
+        expect(docker.names()).toEqual([going.container])
+      }).pipe(Effect.scoped, Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, docker.spawner))
     }).pipe(Effect.provide(BunServices.layer))
   )
 })
