@@ -208,7 +208,7 @@ export const snapshotKey = (made: {
   })
 
 /** Written last, so a directory without one is of a build that did not end. */
-const aboutFile = 'about.json'
+export const snapshotAboutFile = 'about.json'
 
 export type EnvironmentSnapshots = Effect.Success<ReturnType<typeof makeEnvironmentSnapshots>>
 
@@ -218,11 +218,14 @@ export type EnvironmentSnapshots = Effect.Success<ReturnType<typeof makeEnvironm
  */
 export const makeEnvironmentSnapshots = ({
   directory,
-  isAlone = () => true
+  isAlone = () => true,
+  hasRoom = () => true
 }: {
   readonly directory: string
   /** Whether no other process of the Runner uses `directory`: a build deletes what another may still be saving there. */
   readonly isAlone?: () => boolean
+  /** Whether the disk takes another: with none, an Environment starts from its image. */
+  readonly hasRoom?: () => boolean
 }) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
@@ -262,15 +265,20 @@ export const makeEnvironmentSnapshots = ({
             const found = path.join(at, name)
 
             const about = yield* fs
-              .readFileString(path.join(found, aboutFile))
+              .readFileString(path.join(found, snapshotAboutFile))
               .pipe(Effect.flatMap(Schema.decodeEffect(About)), Effect.option)
 
-            if (Option.isSome(about) && about.value.key === key)
+            if (Option.isSome(about) && about.value.key === key) {
+              const nowSeconds = (yield* Clock.currentTimeMillis) / 1000
+              // Those used last are the last to be deleted for room.
+              yield* Effect.ignore(fs.utimes(found, nowSeconds, nowSeconds))
+
               return {
                 ...about.value.content,
                 file: path.join(found, 'snapshot'),
                 directory: found
               } satisfies Snapshot
+            }
           }
 
           return undefined
@@ -294,8 +302,8 @@ export const makeEnvironmentSnapshots = ({
         }),
       /**
        * Deletes what `owner` has and has `build` save another to the file it is given, in the background. Does nothing
-       * beside another process of the Runner, while one is being built for `owner`, or once a build of the same came to
-       * nothing: for good after a `SnapshotNotMade`, and for `snapshotRetryTime` after any other failure.
+       * beside another process of the Runner, without room, while one is being built for `owner`, or once a build of the
+       * same came to nothing: for good after a `SnapshotNotMade`, and for `snapshotRetryTime` after any other failure.
        */
       build: (
         owner: SnapshotOwner,
@@ -309,7 +317,7 @@ export const makeEnvironmentSnapshots = ({
           const failed = futile.get(at)
           const now = yield* Clock.currentTimeMillis
 
-          if (!isAlone() || building.has(at) || (failed?.of === of && now < failed.until)) return
+          if (!isAlone() || !hasRoom() || building.has(at) || (failed?.of === of && now < failed.until)) return
           building.add(at)
 
           const holdOff = (error?: Error) =>
@@ -331,7 +339,10 @@ export const makeEnvironmentSnapshots = ({
 
             yield* Effect.gen(function* () {
               const content = yield* build(path.join(made, 'snapshot'))
-              yield* fs.writeFileString(path.join(made, aboutFile), yield* Schema.encodeEffect(About)({ key, content }))
+              yield* fs.writeFileString(
+                path.join(made, snapshotAboutFile),
+                yield* Schema.encodeEffect(About)({ key, content })
+              )
             }).pipe(Effect.onError(() => remove(made)))
 
             yield* Effect.logInfo('environment_snapshot_built', { ...owner, revision })
