@@ -1,7 +1,7 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
 import type { VerificationWorkUnit } from '@kitman/core'
-import { encodeUnknownJsonStringSync } from '@kitman/core/json'
+import { decodeJsonStringOption, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import type { RepositoryProfile } from '@kitman-sh/sdk/repository'
 import * as Clock from 'effect/Clock'
 import * as Deferred from 'effect/Deferred'
@@ -19,7 +19,13 @@ import { makeCheckEnvironments } from './check-environments'
 import { checkedOrigin, checkedWork } from './checked-origin.test-support'
 import { EngineRefused, type EngineValue, EnvironmentImage } from './environment/engine'
 import { CheckPostgresUnavailable } from './check-postgres-container'
-import { makeEnvironmentSnapshots, snapshotKey, SnapshotNotMade, snapshotRetryTime } from './environment-snapshots'
+import {
+  makeEnvironmentSnapshots,
+  snapshotAboutFile,
+  snapshotKey,
+  SnapshotNotMade,
+  snapshotRetryTime
+} from './environment-snapshots'
 
 const declaring = (profile: RepositoryProfile) => ({
   'kitman.config.ts': `import { defineRepository } from '@kitman-sh/sdk/repository'
@@ -105,14 +111,17 @@ const runner = Effect.gen(function* () {
     kept,
     /** Waits until the Runner has built `count` in all, and the last can be started from. */
     built: (count: number) =>
-      Effect.map(kept, names => {
+      Effect.gen(function* () {
         const last = here.saved.at(-1)
 
-        return (
-          here.saved.length === count &&
-          last !== undefined &&
-          names.some(name => path.join(directory, path.dirname(name)) === path.dirname(last))
-        )
+        if (here.saved.length !== count || last === undefined) return false
+
+        const about = yield* fs
+          .readFileString(path.join(path.dirname(last), snapshotAboutFile))
+          .pipe(Effect.orElseSucceed(() => ''))
+
+        // A file still being written does not decode.
+        return Option.isSome(decodeJsonStringOption(about))
       }).pipe(
         Effect.repeat({ until: ready => ready, schedule: Schedule.spaced('20 millis') }),
         Effect.timeout('20 seconds')

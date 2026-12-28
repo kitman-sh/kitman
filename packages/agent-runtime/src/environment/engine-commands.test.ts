@@ -3,9 +3,10 @@ import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Schedule from 'effect/Schedule'
+import * as Stream from 'effect/Stream'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
-import { runCommand } from '../command'
+import { CommandFailed, runCommand } from '../command'
 import { readCommand, startCommand } from './engine-commands'
 
 const programs = ['cat', 'cut', 'dd', 'mkdir', 'mv', 'sh', 'sleep', 'tail', 'wc']
@@ -27,14 +28,30 @@ describe.skipIf(process.platform !== 'linux')('a command in an Environment', () 
 
       // Not detached: the spawner signals a detached one's group as it exits, where a command without `setsid` still runs.
       const execute = ({ command: [, ...args] }: { readonly command: readonly string[] }) =>
-        spawner.string(
-          ChildProcess.make(`${bin}/sh`, args, {
-            stdin: 'ignore',
-            extendEnv: true,
-            env: { PATH: bin },
-            detached: false
-          })
-        )
+        Effect.gen(function* () {
+          const handle = yield* spawner.spawn(
+            ChildProcess.make(`${bin}/sh`, args, {
+              stdin: 'ignore',
+              extendEnv: true,
+              env: { PATH: bin },
+              detached: false
+            })
+          )
+
+          const [stdout, stderr, exitCode] = yield* Effect.all(
+            [
+              Stream.mkString(Stream.decodeText(handle.stdout)),
+              Stream.mkString(Stream.decodeText(handle.stderr)),
+              handle.exitCode
+            ],
+            { concurrency: 'unbounded' }
+          )
+
+          if (exitCode !== 0)
+            return yield* new CommandFailed({ command: 'sh', reason: `exit code ${exitCode}: ${stderr}` })
+
+          return stdout
+        }).pipe(Effect.scoped)
 
       yield* execute(startCommand(id, { command: ['sh', '-c', 'echo ran; exit 3'] }))
 
