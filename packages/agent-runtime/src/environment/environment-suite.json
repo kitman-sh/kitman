@@ -22,6 +22,8 @@
     "fails with EnvironmentLost once the VM is gone",
     "says that a command the VM took down with it was killed, once the Environment starts again",
     "says why an Environment's VM ended",
+    "starts Environments of their own from one it saved, which runs on",
+    "refuses to start from a file it did not save",
     "passes the check of a machine for VMs",
     "says that the machine's kernel ended a VM for memory",
     "boots Kitman's own image, built here, with Docker, Git LFS and mise ready for a normal user",
@@ -77,6 +79,7 @@
     "pushes what a command Step changed in an Environment, and nothing when it fails",
     "measures two revisions in one Environment, with the metrics srt gives",
     "gives a Verification's checks a Postgres from Docker Hub in their Environment, empty again for the baseline, makes nothing in this machine's Docker, and refuses a registry that is not listed",
+    "starts a repository's second Environment from a snapshot of its base branch, with its tools and packages, whose Postgres answers in under 5 seconds of its start, not counting the Engine's restore before that",
     "builds and starts a pipeline check's container in its Environment, leaves none for the baseline's, and makes nothing in this machine's Docker",
     "ends a check in an Environment that makes no progress, however busy its Postgres is",
     "answers from a VM started from saved state in under 5 s"

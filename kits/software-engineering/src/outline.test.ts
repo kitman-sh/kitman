@@ -1,12 +1,10 @@
-import * as BunServices from '@effect/platform-bun/BunServices'
-import { readOutlines, sdkSteps } from '@kitman-sh/sdk/build'
+import { sdkSteps } from '@kitman-sh/sdk/build'
 import { loopManifest } from '@kitman-sh/sdk/loop'
 import type { RunGraphNode } from '@kitman/core'
 import type { LoopOutline, OutlineNode } from '@kitman/core/loop-outline'
 import { runOutline, type ReturnedRun, type RunOutlineNode } from '@kitman/core/run-outline'
 import { describe, expect, it, setDefaultTimeout } from 'bun:test'
 import * as Effect from 'effect/Effect'
-import * as Path from 'effect/Path'
 import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import path from 'node:path'
@@ -15,6 +13,7 @@ import deploy from './deploy'
 import errand from './errand'
 import firewatch from './firewatch'
 import hillclimb from './hillclimb'
+import { readKitOutlines } from './outlines.test-support'
 import release from './release'
 import sweep from './sweep'
 import tidy from './tidy'
@@ -42,13 +41,7 @@ const nodesIn = (outline: LoopOutline, { intoSteps = true } = {}): OutlineNode[]
     }
   })
 
-const outlines = Effect.runPromise(
-  Effect.gen(function* () {
-    const path = yield* Path.Path
-
-    return yield* readOutlines(path.resolve(import.meta.dir, '..'))
-  }).pipe(Effect.provide(BunServices.layer))
-)
+const outlines = readKitOutlines()
 
 /** Where each Step and Child Run its `run` can ask for is written, once each. */
 const stepsOf = (outline: LoopOutline) =>
@@ -69,9 +62,9 @@ describe('the shipped Loops read for their outlines', () => {
       hindsight: 8,
       land: 7,
       'land-epic': 4,
-      plan: 65,
+      plan: 67,
       'mission-update': 6,
-      pm: 50,
+      pm: 53,
       'pm-mission': 111,
       release: 35,
       'release-set': 6,

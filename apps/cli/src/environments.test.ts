@@ -16,7 +16,7 @@ import { startEgress } from '@kitman/agent-runtime/egress/egress'
 import { egressFilesIn } from '@kitman/agent-runtime/egress/egress-files'
 import { VmId } from '@kitman/agent-runtime/egress/policy'
 import type { Refusal } from '@kitman/agent-runtime/egress/refusal'
-import { Engine, EnvironmentImage, GiB } from '@kitman/agent-runtime/environment/engine'
+import { Engine, type EngineValue, EnvironmentImage, GiB } from '@kitman/agent-runtime/environment/engine'
 import { type EngineFiles, engineProgram } from '@kitman/agent-runtime/environment/engine-files'
 import { closedNetwork, engineLayer } from '@kitman/agent-runtime/environment/engine-http'
 import { pinnedEngine } from '@kitman/agent-runtime/environment/engine-release'
@@ -24,6 +24,7 @@ import { defaultEnvironmentImage, environmentImageArchive } from '@kitman/agent-
 import { type EnvironmentSize, SizeReports } from '@kitman/agent-runtime/environment/environment-sizes'
 import { measuredEngine } from '@kitman/agent-runtime/environment/measured-engine'
 import { reportedSize } from '@kitman/agent-runtime/environment/reported-size'
+import { makeEnvironmentSnapshots } from '@kitman/agent-runtime/environment-snapshots'
 import {
   EngineUnderTest,
   engineSuite,
@@ -185,6 +186,7 @@ const realEngine = Layer.unwrap(
       Layer.succeed(EngineFilesUnderTest, files),
       Layer.succeed(EngineUnderTest, {
         image: images.alpine,
+        snapshots: files.snapshots,
         restart: Effect.asVoid(systemctl('restart', unit)).pipe(Effect.orDie, Effect.provide(services)),
         kill: environment =>
           machines.inspect(environment).pipe(
@@ -2236,7 +2238,9 @@ echo "runs $(wc -l </var/tmp/runs)"`
           const killed = yield* startRunner
           const environment = yield* countingIn('runner-1')
           yield* killed.kill({ killSignal: 'SIGKILL' })
-          expect(yield* engine.list({ runnerId: 'runner-1' })).toMatchObject([{ id: environment, state: 'running' }])
+          expect(yield* engine.list({ runnerId: 'runner-1', kind: 'check' })).toMatchObject([
+            { id: environment, state: 'running' }
+          ])
 
           yield* startRunner
 
@@ -2634,6 +2638,130 @@ export default defineRepository({
           expect(yield* left).toEqual([])
         }).pipe(Effect.provide(BunServices.layer)),
       { timeout: 600_000 }
+    )
+
+    it.effect(
+      "starts a repository's second Environment from a snapshot of its base branch, with its tools and packages, whose Postgres answers in under 5 seconds of its restore's start",
+      ({ skip }) =>
+        Effect.gen(function* () {
+          skip(dockerObstacle !== undefined, dockerObstacle)
+          const { engine, runnerId, left } = yield* verifications
+          const files = yield* EngineFilesUnderTest
+          const answeredAfter: number[] = []
+          let saves = 0
+
+          /** What asks, as soon as a restored Environment for checks started, until its Postgres answers. */
+          const asked = `until docker exec $(docker ps --quiet) psql --host 127.0.0.1 --username postgres --command 'select 1'; do sleep 0.05; done`
+          /** When the restore of each Environment for checks began. */
+          const restored = new Map<string, number>()
+
+          const watched: EngineValue = {
+            ...engine,
+            save: (environment, file) =>
+              Effect.tap(engine.save(environment, file), () => Effect.sync(() => void (saves += 1))),
+            restore: (file, spec) =>
+              Effect.gen(function* () {
+                const startedAt = performance.now()
+                const environment = yield* engine.restore(file, spec)
+
+                if (environment.work.kind === 'check') restored.set(environment.id, startedAt)
+
+                return environment
+              }),
+            start: environment =>
+              Effect.gen(function* () {
+                yield* engine.start(environment)
+                const startedAt = restored.get(environment)
+
+                if (startedAt === undefined) return
+                yield* engine.run(environment, { command: ['sh', '-c', asked] }).pipe(
+                  Effect.flatMap(command => Effect.provideService(readCommandOutput(command), Engine, engine)),
+                  Effect.orDie
+                )
+                answeredAfter.push(performance.now() - startedAt)
+              })
+          }
+
+          const snapshots = yield* makeEnvironmentSnapshots({ directory: files.snapshots })
+          const { verify } = yield* verifyingOn(watched, { files, image: yield* kitmanImage, runnerId, snapshots })
+
+          /** Notes how much of an earlier one's it meets in Docker, and leaves some there itself. */
+          const setup = [
+            'mkdir -p node_modules',
+            'until docker info >/dev/null 2>&1; do sleep 0.1; done',
+            'echo installed beside $({ docker ps --all --quiet --filter label=helper; docker network ls --quiet --filter label=helper; docker volume ls --quiet --filter label=helper; } | wc -l) >>node_modules/log',
+            'docker network create --label helper helpers-$$',
+            'docker volume create --label helper helper-$$',
+            `docker run --detach --label helper --network helpers-$$ --volume helper-$$:/data ${CheckPostgresImage} sleep 600`
+          ].join(' && ')
+
+          const origin = yield* checkedOrigin({
+            main: {
+              'kitman.config.ts': `import { defineRepository } from '@kitman-sh/sdk/repository'
+
+export default defineRepository({
+  commands: { setup: '${setup}' },
+  checks: { database: 'true' },
+  sandbox: { services: [{ kind: 'postgres', checks: ['database'] }] }
+})
+`,
+              '.gitignore': 'node_modules\n',
+              '.tool-versions': 'jq 1.8.2\n'
+            },
+            feature: {}
+          })
+
+          const verified = (id: string) =>
+            verify(
+              { ...checkedWork(origin, []), id },
+              {
+                budget: defaultBudget,
+                resolveChecks: () =>
+                  Effect.succeed({
+                    checks: [
+                      {
+                        name: 'database',
+                        command: `docker run --rm --network host ${CheckPostgresImage} psql "$POSTGRES_URL" --tuples-only --no-align --command 'select 1'`
+                      },
+                      { name: 'tools', command: 'jq --version' },
+                      { name: 'packages', command: 'cat node_modules/log' },
+                      { name: 'clean', command: 'git status --porcelain && git rev-parse HEAD' }
+                    ]
+                  })
+              }
+            )
+
+          const expected = (packages: string) => [
+            { name: 'database', status: 'passed', outputTail: '1\n' },
+            { name: 'tools', status: 'passed', outputTail: 'jq-1.8.2\n' },
+            { name: 'packages', status: 'passed', outputTail: packages },
+            { name: 'clean', status: 'passed', outputTail: `${origin.feature}\n` }
+          ]
+
+          expect((yield* verified('first')).evidence?.head.checks).toMatchObject(expected('installed beside 0\n'))
+          expect(answeredAfter).toEqual([])
+
+          const fs = yield* FileSystem.FileSystem
+
+          yield* Effect.map(fs.readDirectory(files.snapshots, { recursive: true }), names =>
+            names.some(name => name.endsWith('/about.json'))
+          ).pipe(
+            Effect.repeat({ until: built => built, schedule: Schedule.spaced('1 second') }),
+            Effect.timeout('5 minutes')
+          )
+
+          expect((yield* verified('second')).evidence?.head.checks).toMatchObject(
+            expected('installed beside 0\ninstalled beside 0\n')
+          )
+          expect(answeredAfter).toHaveLength(1)
+
+          // As below, only `test:environments` measures it.
+          if (required) expect(answeredAfter[0]).toBeLessThan(5000)
+
+          expect(saves).toBe(1)
+          expect(yield* left).toEqual([])
+        }).pipe(Effect.provide(BunServices.layer)),
+      { timeout: 900_000 }
     )
 
     it.effect(
