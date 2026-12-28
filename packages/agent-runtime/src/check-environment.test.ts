@@ -360,7 +360,12 @@ export default defineRepository({ network: ${encodeUnknownJsonStringSync(['plain
             command: `echo '${report}' >"$KITMAN_RUN_FILES_DIR/junit.xml"; ln -s /etc/passwd "$KITMAN_RUN_FILES_DIR/a.txt"
 setsid sleep 300 >/dev/null 2>&1 & echo $! >/tmp/${repository.feature}`
           },
-          { name: 'after', command: `p=$(cat /tmp/${repository.feature}); rm /tmp/${repository.feature}; ! kill -0 $p` }
+          {
+            name: 'after',
+            // A stopped process stays a zombie until its parent reaps it, which a busy machine delays.
+            command: `p=$(cat /tmp/${repository.feature}); rm /tmp/${repository.feature}
+case $(sed 's/^.*) //' "/proc/$p/stat" 2>/dev/null) in '' | [ZX]*) ;; *) exit 1 ;; esac`
+          }
         ])
       )
 
