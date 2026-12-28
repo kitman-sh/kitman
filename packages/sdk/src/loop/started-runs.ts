@@ -163,6 +163,31 @@ export const RunResultStep = defineStep({
     })
 })
 
+export const RunArtifactRequest = Schema.Struct({ runId: Schema.String, kind: Schema.String })
+
+/** The newest artifact of a kind another Run kept; none when it kept none of it. */
+export const RunArtifactRead = Schema.Struct({
+  artifact: Schema.optionalKey(
+    Schema.Struct({
+      artifactId: Schema.String,
+      title: Schema.String,
+      text: Schema.String,
+      data: Schema.optionalKey(Schema.Json)
+    })
+  )
+})
+
+export type RunArtifactRead = typeof RunArtifactRead.Type
+
+export const RunArtifactStep = defineStep({
+  id: 'runArtifact',
+  kind: 'run_artifact',
+  capability: undefined,
+  request: RunArtifactRequest,
+  result: RunArtifactRead,
+  double: () => Effect.succeed({})
+})
+
 export type StartRunOptions = {
   /** Why the Run is started, such as `pm:retry`. */
   readonly purpose?: string
@@ -230,3 +255,9 @@ export function startRun<In, Out>(
 
 /** A Run this Run's Delivery Owner may read: its status, and its Output or failure once it settled. */
 export const runResult = (name: string, runId: string) => RunResultStep.step(name, { runId })
+
+/**
+ * The newest artifact of `kind` that a Run kept, for a Run that goes on from its work. The Delivery Owner, and
+ * everyone who may read this Run, must be able to read that Run.
+ */
+export const runArtifact = (name: string, of: typeof RunArtifactRequest.Type) => RunArtifactStep.step(name, of)

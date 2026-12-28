@@ -26,7 +26,7 @@ import {
   StopChildStep,
   testRunEvents
 } from './child-runs'
-import { RunResultStep, StartRunStep } from './started-runs'
+import { RunArtifactStep, RunResultStep, StartRunStep } from './started-runs'
 import { OpenConversationStep } from './converse'
 import { OpenQuestionStep, settleScriptedQuestions } from './open-question'
 
@@ -60,7 +60,7 @@ export { childRuns, pauseChild, resumeChild, startChild, stopChild } from './chi
 
 export { openQuestion } from './open-question'
 
-export { runResult, startRun } from './started-runs'
+export { runArtifact, runResult, startRun } from './started-runs'
 
 export { MissionProposalRead, proposal, ProposalStep } from './mission-proposal'
 
@@ -76,6 +76,8 @@ export {
   proposalGrounds,
   ProposalGroundsStep,
   ProposalGrounds,
+  VisionRecordKinds,
+  type VisionRecordKind,
   recordProposalRound,
   RecordProposalRoundStep,
   withdrawMissionProposal,
@@ -626,7 +628,9 @@ export const ChangeRequestReadRequest = Schema.Struct({ changeRequestId: Schema.
 export const PipelineStatusRequest = Schema.Struct({
   changeRequestId: Schema.String,
   /** Reads `behind` too, at the cost of more forge calls. */
-  behind: Schema.optionalKey(Schema.Literal(true))
+  behind: Schema.optionalKey(Schema.Literal(true)),
+  /** Reads `forgeChecksRequired` too, at the cost of more forge calls. */
+  forgeChecksRequired: Schema.optionalKey(Schema.Literal(true))
 })
 
 export const PipelineJob = Schema.Struct({
@@ -682,6 +686,11 @@ export const PipelineStatus = Schema.Struct({
    * left out where that could not be read.
    */
   behind: Schema.optionalKey(Schema.Boolean),
+  /**
+   * With the request's `forgeChecksRequired`: whether the forge merges into the target only once its own checks pass
+   * there, so a landing leaves the whole suite to them; left out where Kitman cannot tell.
+   */
+  forgeChecksRequired: Schema.optionalKey(Schema.Boolean),
   /**
    * While the pipeline fails, the branch is behind, or the forge says the ChangeRequest conflicts or needs rebase: the
    * head of its target branch and the forge's checks on it, none where the forge runs no pipeline. Left out when the forge could not say.
@@ -2266,6 +2275,7 @@ export const hostSteps = [
   ChildRunsStep,
   StartRunStep,
   RunResultStep,
+  RunArtifactStep,
   OpenConversationStep
 ] as const
 

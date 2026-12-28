@@ -1659,6 +1659,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     child_runs: ['childRuns'],
     start_run: ['startRun'],
     run_result: ['runResult'],
+    run_artifact: ['runArtifact'],
     merged_change_request: ['mergedChangeRequest'],
     record_revert: ['recordRevert'],
     transcripts: ['transcripts'],

@@ -148,6 +148,8 @@ interface ForgeBehaviour {
   racedOpen: boolean
   /** The commit whose checks the forge fails to answer for. */
   unreadRevision: string | undefined
+  /** The branch rules read fails, as when the forge does not answer. */
+  unreadRules: boolean
 }
 
 /** A forge that keeps the comments posted to it, and can lose the answer to a post. */
@@ -185,7 +187,8 @@ const forge = () => {
     unreadableMerge: false,
     repositoryId: forgeRepositoryId,
     racedOpen: false,
-    unreadRevision: undefined
+    unreadRevision: undefined,
+    unreadRules: false
   }
 
   const unreachable = () => new ForgeProviderError('PROVIDER_UNAVAILABLE', 'GitLab provider is unavailable')
@@ -311,6 +314,9 @@ const forge = () => {
     string,
     { head: string; jobs: PipelineJob[]; conflicts?: boolean; needsRebase?: boolean; behind?: boolean }
   >()
+
+  /** Whether each branch requires the forge's checks, for one whose rules the forge gives. */
+  const requiresChecks = new Map<string, boolean>()
 
   /** The forge's checks on a commit, by its SHA. */
   const commitChecks = new Map<string, CommitCheck[]>()
@@ -522,6 +528,12 @@ const forge = () => {
               }))
             }
       }),
+    checksRequired: input =>
+      Effect.suspend(() =>
+        behaviour.unreadRules
+          ? Effect.fail(new TestFailure({ message: 'GitHub did not answer the branch rules read' }))
+          : Effect.succeed(requiresChecks.get(input.branch))
+      ),
     checksAt: input =>
       Effect.suspend(() =>
         input.revision === behaviour.unreadRevision
@@ -613,6 +625,7 @@ const forge = () => {
     reran,
     enqueued,
     pipelines,
+    requiresChecks,
     commitChecks,
     reviews,
     byAuthor,
@@ -4406,6 +4419,38 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         const refused = yield* run(Effect.flip(read({ changeRequestId }, stranger.lease)))
 
         expect(refused instanceof ApplicationError && refused.code).toBe('not_the_pm')
+      })
+  )
+
+  it.effect(
+    'says whether the forge must pass its checks before a merge into the target, when asked and it can tell',
+    () =>
+      Effect.gen(function* () {
+        const { lease } = yield* run(orchestrate(conductor))
+
+        const read = run(
+          Effect.flatMap(HostEffects, effects =>
+            effects.pipelineStatus(lease, { changeRequestId, forgeChecksRequired: true })
+          )
+        )
+
+        const unasked = run(Effect.flatMap(HostEffects, effects => effects.pipelineStatus(lease, { changeRequestId })))
+
+        host.pipelines.set('123', { head: 'aaa0003', jobs: [] })
+        host.requiresChecks.set('release/next', true)
+        expect(yield* read).not.toHaveProperty('forgeChecksRequired')
+
+        host.requiresChecks.set('main', true)
+        expect(yield* read).toMatchObject({ forgeChecksRequired: true })
+        expect(yield* unasked).not.toHaveProperty('forgeChecksRequired')
+
+        host.behaviour.unreadRules = true
+        expect(yield* read).not.toHaveProperty('forgeChecksRequired')
+        host.behaviour.unreadRules = false
+
+        host.requiresChecks.set('main', false)
+        expect(yield* read).toMatchObject({ forgeChecksRequired: false })
+        host.requiresChecks.clear()
       })
   )
 

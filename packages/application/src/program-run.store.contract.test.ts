@@ -168,7 +168,8 @@ import { offerResume } from './program-journal'
 import { pauseIn } from './run-pause'
 import { failedRunner, lossesLimit, recordLoss } from './program-run/lost-runners'
 import { pmTurnLimitMillis } from './program-run/pm-turn'
-import { RunService, RunServiceLive } from './run.service'
+import { RunService, RunServiceLive, type StepQuestion } from './run.service'
+import { proposalPrompt } from '../../../kits/software-engineering/src/pm-proposals'
 import { makeLocalObjectStorage, ObjectStorage } from './object-storage'
 import { RunFileStore, runFileStoreLayer } from './run-file.store'
 import {
@@ -15589,6 +15590,254 @@ contract('ProgramRunStore journal against Postgres', () => {
         })
       )
 
+      describe('one that failed, as a PM reads it', () => {
+        const failedWith = (failureSummary: string) =>
+          Effect.gen(function* () {
+            const starter = yield* run(admit())
+            const lease = leaseOf(yield* run(claimRun(starter.id)))
+            const { runId } = yield* run(startRun(lease, `fails-${createId()}`))
+            const startedLease = leaseOf(yield* run(claimRun(runId)))
+
+            yield* run(withStore(store => store.finish(startedLease, { status: 'failed', failureSummary })))
+
+            return (yield* run(withStore(store => store.runResult(lease, { runId })))).failure
+          })
+
+        it.live('names the error its Loop failed with as its code, and none outside the catalog', () =>
+          Effect.gen(function* () {
+            const summary = 'ReviewNotConverging: Plan review did not converge after 1 revision'
+
+            expect(yield* failedWith(summary)).toEqual({ summary, code: 'ReviewNotConverging' })
+            expect(yield* failedWith('PaymentLeaked: 4242')).toMatchObject({ code: 'unknown' })
+          })
+        )
+
+        it.live('names a stopped Runner when the Step that failed it kept losing its own', () =>
+          Effect.gen(function* () {
+            const starter = yield* run(admit())
+            const starterLease = leaseOf(yield* run(claimRun(starter.id)))
+            const { runId } = yield* run(startRun(starterLease, 'loses-its-runner'))
+            const lease = leaseOf(yield* run(claimRun(runId)))
+
+            yield* run(launchStep(lease, 'build'))
+            yield* run(withStore(store => store.suspend(lease)))
+
+            for (let lost = 0; lost < lossesLimit; lost++) yield* loseStepOn(runId, runnerId)
+
+            const resumed = leaseOf(yield* run(claimRun(runId)))
+
+            yield* run(
+              withStore(store =>
+                store.finish(resumed, {
+                  status: 'failed',
+                  failureSummary: `StepFailed: Step "build" failed: ${failedRunner}`
+                })
+              )
+            )
+
+            expect((yield* run(withStore(store => store.runResult(starterLease, { runId })))).failure).toMatchObject({
+              code: 'RunnerStopped'
+            })
+          })
+        )
+
+        it.live("leaves its summary and its plan's concerns out for a lead who cannot see the Plan's Team", () =>
+          Effect.gen(function* () {
+            const privateTeam = `${id}-unsettled-private-${createId()}`
+            const concern = 'api bundles two domains'
+            const failureSummary = `ReviewNotConverging: Still raised: ${concern}`
+
+            yield* run(
+              withDb(db =>
+                Effect.gen(function* () {
+                  yield* seedTeam(db, { workspaceId, teamId: privateTeam, key: 'UPT' })
+                  yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, privateTeam))
+                  yield* db.insert(teamMembers).values({ id: createId(), teamId: privateTeam, userId: 'user-1' })
+                })
+              )
+            )
+
+            const pm = yield* run(admit())
+            const pmLease = leaseOf(yield* run(claimRun(pm.id)))
+
+            const startPlan = (step: string) =>
+              run(
+                withStore(store =>
+                  store.startRun(pmLease, { step, loop: loopSlug, input: { name: step }, teamId: privateTeam })
+                )
+              )
+
+            const { runId } = yield* startPlan('plan')
+
+            const claimPlan = Effect.gen(function* () {
+              const claimed = yield* run(
+                withStore(store =>
+                  store.claimOrchestration({
+                    workspaceId,
+                    teamIds: [privateTeam],
+                    runnerId,
+                    runnerReplicaId: replicaA,
+                    capacitySlot: 'slot-1',
+                    idempotencyKey: createId(),
+                    leaseDurationSeconds: 60
+                  })
+                )
+              )
+
+              return claimed === undefined
+                ? yield* new TestFailure({ message: 'the private Team has no Plan Run to claim' })
+                : leaseOf(claimed)
+            })
+
+            const planLease = yield* claimPlan
+
+            yield* run(
+              withStore(store =>
+                Effect.gen(function* () {
+                  yield* store.storeArtifact(planLease, {
+                    step: 'unsettled-plan',
+                    kind: 'plan_unsettled',
+                    title: 'Not settled: SSO',
+                    text: concern,
+                    data: { concerns: [{ id: 'c1', concern }] }
+                  })
+                  yield* store.finish(planLease, { status: 'failed', failureSummary })
+                })
+              )
+            )
+
+            yield* startPlan('plan-again')
+
+            const againLease = yield* claimPlan
+
+            const readAs = (lease: ProgramLease, kind: string) =>
+              withStore(store => store.runArtifact(lease, { runId, kind }))
+
+            // The next Plan Run is in the same Team, so it reads what the last one kept.
+            expect(yield* run(readAs(againLease, 'plan_unsettled'))).toEqual({
+              artifact: {
+                artifactId: expect.any(String),
+                title: 'Not settled: SSO',
+                text: concern,
+                data: { concerns: [{ id: 'c1', concern }] }
+              }
+            })
+            expect(yield* run(readAs(againLease, 'plan_spec'))).toEqual({})
+            expect(yield* run(Effect.flip(readAs(againLease, 'transcripts')))).toMatchObject({ code: 'step_refused' })
+
+            // Everyone in the Workspace reads the PM's Run, so it is given the code and none of the concerns.
+            expect((yield* run(Effect.flip(readAs(pmLease, 'plan_unsettled')))).message).toBe(`Run ${runId} not found`)
+
+            const { failure } = yield* run(withStore(store => store.runResult(pmLease, { runId })))
+
+            expect(failure?.code).toBe('ReviewNotConverging')
+
+            const shownTo = (person: string) =>
+              run(
+                Effect.gen(function* () {
+                  const plans = yield* withDb(db =>
+                    db
+                      .select({ summary: runs.failureSummary })
+                      .from(runs)
+                      .where(and(eq(runs.id, runId), readableRun({ person })))
+                  )
+
+                  const artifacts = yield* withStore(store => store.lineageArtifacts(runId, { person }))
+
+                  return { plans, artifacts: artifacts.map(({ text }) => text) }
+                })
+              )
+
+            expect(yield* shownTo('user-2')).toEqual({ plans: [], artifacts: [] })
+            expect(yield* shownTo('user-1')).toEqual({
+              plans: [{ summary: failureSummary }],
+              artifacts: [concern]
+            })
+          })
+        )
+
+        it.live.each(['Mission', 'Vision'] as const)(
+          'hands what it kept for a private %s only to a Run that no one outside it reads',
+          kind =>
+            Effect.gen(function* () {
+              const scopeId = `${id}-kept-${createId()}`
+
+              yield* run(
+                withDb(db =>
+                  Effect.gen(function* () {
+                    const secret = {
+                      id: scopeId,
+                      workspaceId,
+                      name: 'Secret',
+                      status: 'active' as const,
+                      visibility: 'private' as const
+                    }
+
+                    if (kind === 'Mission') {
+                      yield* db.insert(missions).values(secret)
+                      yield* db.insert(missionMembers).values({ missionId: scopeId, userId: 'user-1' })
+                    } else {
+                      yield* db.insert(visions).values(secret)
+                      yield* db.insert(visionMembers).values({ visionId: scopeId, userId: 'user-1' })
+                    }
+                  })
+                )
+              )
+
+              const starter = yield* run(admit())
+              const starterLease = leaseOf(yield* run(claimRun(starter.id)))
+
+              const startInside = (step: string) =>
+                Effect.gen(function* () {
+                  const { runId } = yield* run(
+                    withStore(store =>
+                      store.startRun(starterLease, {
+                        step,
+                        loop: loopSlug,
+                        input: { name: step },
+                        ...(kind === 'Mission' ? { missionId: scopeId } : { visionId: scopeId })
+                      })
+                    )
+                  )
+
+                  return { runId, lease: leaseOf(yield* run(claimRun(runId))) }
+                })
+
+              const source = yield* startInside('plan')
+
+              yield* run(
+                withStore(store =>
+                  store.storeArtifact(source.lease, { step: 'kept', kind: 'plan', title: 'Plan', text: 'secret plan' })
+                )
+              )
+
+              const readAs = (lease: ProgramLease) =>
+                withStore(store => store.runArtifact(lease, { runId: source.runId, kind: 'plan' }))
+
+              const inside = yield* startInside('plan-again')
+              const kept = { artifact: { text: 'secret plan' } }
+
+              expect((yield* run(Effect.flip(readAs(starterLease)))).message).toBe(`Run ${source.runId} not found`)
+              expect(yield* run(readAs(inside.lease))).toMatchObject(kept)
+
+              // Everyone who may read its parent is handed what a Child Run reads.
+              yield* run(
+                withDb(db => db.update(runs).set({ parentRunId: starter.id }).where(eq(runs.id, inside.runId)))
+              )
+              expect((yield* run(Effect.flip(readAs(inside.lease)))).message).toBe(`Run ${source.runId} not found`)
+
+              yield* run(
+                withDb(db =>
+                  kind === 'Mission'
+                    ? db.update(missions).set({ visibility: 'workspace' }).where(eq(missions.id, scopeId))
+                    : db.update(visions).set({ visibility: 'workspace' }).where(eq(visions.id, scopeId))
+                )
+              )
+              expect(yield* run(readAs(starterLease))).toMatchObject(kept)
+            })
+        )
+      })
+
       it.live('refuses a Loop that needs a capability the starting Run was not granted', () =>
         Effect.gen(function* () {
           const starter = yield* run(admit())
@@ -16847,6 +17096,124 @@ contract('ProgramRunStore journal against Postgres', () => {
               ([row]) => row
             )
           )
+
+        it.live(
+          'grounds a shape in the description, when the Vision became active and why a measure has no value, counting its record rather than holding it',
+          () =>
+            Effect.gen(function* () {
+              const visionId = yield* run(visionOf('Grounded'))
+              const measureId = yield* measureOf(visionId)
+              const activeSince = toDate(Date.UTC(2026, 11, 1))
+              const missionId = `${visionId}-mission`
+              const taskId = `${visionId}-task`
+              const secretTeamId = `${visionId}-secret`
+              const many = 2_000
+              const pm = yield* pmOfVision(visionId)
+
+              yield* run(
+                withDb(db =>
+                  Effect.gen(function* () {
+                    yield* db
+                      .update(visions)
+                      .set({ description: `${'d'.repeat(7_999)}😀 and more`, lastActivatedAt: activeSince })
+                      .where(eq(visions.id, visionId))
+                    yield* db
+                      .insert(missions)
+                      .values({ id: missionId, workspaceId, name: 'Held', status: 'active', visionId })
+                    yield* db.insert(teams).values({
+                      id: secretTeamId,
+                      organizationId: workspaceId,
+                      name: 'Secret',
+                      visibility: 'private',
+                      createdAt: activeSince
+                    })
+                    yield* seedTask(db, { id: taskId, workspaceId, teamId, key: 'GRT', number: 9_741 })
+                    yield* db.update(tasks).set({ missionId }).where(eq(tasks.id, taskId))
+
+                    const [copied] = yield* db.select().from(runs).where(eq(runs.id, pm.runId))
+
+                    if (copied === undefined) return yield* Effect.die('no Run to copy')
+
+                    const buildRow = (index: number) => ({
+                      id: `${visionId}-build-${index}`,
+                      workspaceId,
+                      teamId: index === 0 ? secretTeamId : teamId,
+                      taskId,
+                      loopId: 'build',
+                      claimable: false,
+                      resourceVersion: 1,
+                      status: 'failed' as const,
+                      triggerJson: copied.triggerJson,
+                      stateJson: copied.stateJson,
+                      failureSummary: 'The checks failed',
+                      completedAt: activeSince
+                    })
+
+                    for (const part of [0, 1, 2, 3])
+                      yield* db
+                        .insert(runs)
+                        .values(Array.from({ length: many / 4 }, (_, index) => buildRow((part * many) / 4 + index)))
+                  })
+                )
+              )
+
+              const grounds = yield* run(withStore(store => store.proposalGrounds(pm.lease, { visionId })))
+
+              expect(grounds.vision).toMatchObject({
+                description: 'd'.repeat(7_999),
+                descriptionCut: true,
+                activeSince: activeSince.toISOString()
+              })
+              expect(grounds.measures).toEqual([expect.objectContaining({ id: measureId, noValue: 'unrecorded' })])
+              expect(grounds.teams.map(team => team.id)).not.toContain(secretTeamId)
+              // The Build in a Team its Delivery Owner is not in is not counted.
+              expect(grounds.record.runs.outcomes.failed).toBe(many - 1)
+              expect(proposalPrompt(grounds, 'asked').length).toBeLessThan(60_000)
+            })
+        )
+
+        it.live('refuses grounds to a PM Run whose Delivery Owner cannot see the Vision or left the Workspace', () =>
+          Effect.gen(function* () {
+            const visionId = yield* run(visionOf('Withheld'))
+            const pm = yield* pmOfVision(visionId)
+            const owner = yield* memberOf('member')
+            const read = withStore(store => store.proposalGrounds(pm.lease, { visionId }))
+
+            yield* run(
+              withDb(db =>
+                Effect.gen(function* () {
+                  const [held] = yield* db.select().from(runs).where(eq(runs.id, pm.runId))
+
+                  if (held === undefined) return yield* Effect.die('no PM Run')
+
+                  yield* db
+                    .update(runs)
+                    .set({
+                      triggerJson: {
+                        ...held.triggerJson,
+                        metadata: { ...held.triggerJson.metadata, requestedByUserId: owner }
+                      }
+                    })
+                    .where(eq(runs.id, pm.runId))
+                })
+              )
+            )
+
+            expect((yield* run(read)).vision.id).toBe(visionId)
+
+            yield* run(withDb(db => db.update(visions).set({ visibility: 'private' }).where(eq(visions.id, visionId))))
+            expect(yield* failure(read)).toBe('not_the_pm')
+
+            yield* run(withDb(db => db.insert(visionMembers).values({ visionId, userId: owner })))
+            expect((yield* run(read)).vision.id).toBe(visionId)
+
+            yield* run(
+              withDb(db => db.update(visions).set({ visibility: 'workspace' }).where(eq(visions.id, visionId)))
+            )
+            yield* run(withDb(db => db.delete(members).where(eq(members.userId, owner))))
+            expect(yield* failure(read)).toBe('not_the_pm')
+          })
+        )
 
         it.live(
           'lets a new PM Run of the Vision revise and withdraw a Proposal its predecessor filed, and refuses one a person filed with NotYourProposal',
@@ -23435,6 +23802,260 @@ contract('ProgramRunStore journal against Postgres', () => {
 
                 expect(humanOnly.pmTurn).toBeUndefined()
                 expect(yield* waiting(work.id)).toEqual([['user-1', 'question_waiting', false]])
+              })
+          )
+
+          /** Has the Run's agent running a Step, from which it asks Questions and submits its Output. */
+          const askingStep = (runId: string, lease: ProgramLease) =>
+            Effect.gen(function* () {
+              const secret = `${id}-pm-own-step-secret`
+
+              yield* run(launchStep(lease, 'shape'))
+              yield* run(withStore(store => store.suspend(lease)))
+              const claimed = yield* run(claimStepOf(runId))
+
+              const step = {
+                attemptId: claimed.attempt.id,
+                credential: mintStepCredential(secret, {
+                  stepAttemptId: claimed.attempt.id,
+                  leaseId: claimed.unit.leaseId ?? '',
+                  fencingToken: claimed.unit.fencingToken ?? ''
+                }),
+                secret
+              }
+
+              const ask = (question: StepQuestion) =>
+                run(
+                  RunService.use(
+                    service =>
+                      service.askFromStep?.({ ...step, ...question }) ?? Effect.die('askFromStep is not available')
+                  )
+                )
+
+              const submitInvalid = run(
+                RunService.use(
+                  service =>
+                    service.submitStepOutput?.({ ...step, output: {} }) ??
+                    Effect.die('submitStepOutput is not available')
+                )
+              )
+
+              return {
+                ask: ask({
+                  prompt: 'Which failures matter most?',
+                  options: ['The failing deploys', 'The flaky checks'],
+                  freeText: true,
+                  recommended: 'The failing deploys',
+                  recommendationReason: 'They hold back every release.'
+                }),
+                askForInformation: ask({
+                  prompt: 'What is the deploy secret called?',
+                  informationOnly: true,
+                  recommendationReason: 'Only a person knows its name.'
+                }),
+                /** Submits invalid Outputs until Kitman puts its own Question about them. */
+                refuseOutputs: Effect.gen(function* () {
+                  yield* run(
+                    RunService.use(
+                      service =>
+                        service.recordStepBrief?.({
+                          attemptId: step.attemptId,
+                          brief: {
+                            stepAttemptId: step.attemptId,
+                            harness: 'pi',
+                            prompt: 'Shape',
+                            outputSchema: {
+                              type: 'object',
+                              required: ['summary'],
+                              properties: { summary: { type: 'string' } }
+                            }
+                          }
+                        }) ?? Effect.die('recordStepBrief is not available')
+                    )
+                  )
+                  expect(yield* submitInvalid).toMatchObject({ status: 'rejected' })
+                  expect(yield* submitInvalid).toMatchObject({ status: 'parked' })
+                }),
+                read: (questionId: string) =>
+                  run(
+                    RunService.use(
+                      service =>
+                        service.stepQuestion?.({ ...step, questionId }) ?? Effect.die('stepQuestion is not available')
+                    )
+                  )
+              }
+            })
+
+          /** Has a Schedule, not a person, start the Run. */
+          const unattend = (runId: string) =>
+            withDb(db =>
+              db
+                .update(runs)
+                .set({ triggerJson: sql`jsonb_set(${runs.triggerJson}, '{event}', '"schedule.due"')` })
+                .where(eq(runs.id, runId))
+            )
+
+          const interruptionsOf = (visionId: string) =>
+            run(
+              withStore(store => store.showPm({ workspaceId, subject: { kind: 'vision', id: visionId } })).pipe(
+                Effect.map(shown => shown.interruptions)
+              )
+            )
+
+          it.live(
+            'counts a Question a PM Run or its Child Run asks from its own Step as a PM interruption the person who answered it rates, but not one the PM answered for a work Run',
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission(undefined, { leasePm: true }))
+                const pmRunLease = driven.pmRunLease
+
+                if (pmRunLease === undefined) return yield* Effect.die('the PM Run was not leased')
+
+                const words = 'Fix the failing deploys first, then the flaky checks.'
+                const interruptions = interruptionsOf(driven.visionId)
+
+                const answeredFromStep = (runId: string, lease: ProgramLease) =>
+                  Effect.gen(function* () {
+                    const step = yield* askingStep(runId, lease)
+                    const asked = yield* step.ask
+
+                    yield* run(
+                      withStore(store =>
+                        store.answerQuestion({
+                          questionId: asked.id,
+                          value: words,
+                          answeredByUserId: lead,
+                          idempotencyKey: createId()
+                        })
+                      )
+                    )
+
+                    expect((yield* step.read(asked.id)).answer).toMatchObject({ value: words, answeredByUserId: lead })
+                    expect((yield* noticesOf(runId)).filter(([, kind]) => kind === 'question_rating')).toEqual([
+                      [lead, 'question_rating', false]
+                    ])
+
+                    return asked.id
+                  })
+
+                const work = yield* run(workQuestion(driven.missionId))
+
+                yield* run(
+                  withStore(store =>
+                    store.pmAnswer(driven.childLease, {
+                      questionId: work.question.id,
+                      value: 'Narrow',
+                      reason: 'Saved carts can wait.'
+                    })
+                  )
+                )
+                expect(yield* interruptions).toEqual({ asked: 0, rated: 0, mine: 0 })
+
+                const fromPmRun = yield* answeredFromStep(driven.pm.id, pmRunLease)
+                const fromChildRun = yield* answeredFromStep(driven.child.id, driven.childLease)
+
+                expect(yield* interruptions).toEqual({ asked: 2, rated: 0, mine: 0 })
+
+                expect(
+                  yield* failure(
+                    withStore(store => store.rateQuestion({ questionId: fromPmRun, userId: 'user-1', mine: true }))
+                  )
+                ).toBe('question_rating_not_addressee')
+
+                yield* run(withStore(store => store.rateQuestion({ questionId: fromPmRun, userId: lead, mine: true })))
+                yield* run(
+                  withStore(store => store.rateQuestion({ questionId: fromChildRun, userId: lead, mine: false }))
+                )
+                expect(yield* interruptions).toEqual({ asked: 2, rated: 2, mine: 1 })
+              })
+          )
+
+          it.live(
+            'counts a Question a PM asks again from its Step once, and none whose default is taken with nobody asked',
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission(undefined, { leasePm: true }))
+                const pmRunLease = driven.pmRunLease
+
+                if (pmRunLease === undefined) return yield* Effect.die('the PM Run was not leased')
+
+                const attended = yield* askingStep(driven.child.id, driven.childLease)
+                const replaced = yield* attended.ask
+
+                yield* attended.ask
+                expect((yield* attended.read(replaced.id)).status).toBe('cancelled')
+                expect(yield* interruptionsOf(driven.visionId)).toEqual({ asked: 1, rated: 0, mine: 0 })
+
+                yield* run(unattend(driven.pm.id))
+                const unattended = yield* askingStep(driven.pm.id, pmRunLease)
+
+                expect((yield* unattended.ask).answer).toMatchObject({ value: 'The failing deploys', byDefault: true })
+                expect(yield* interruptionsOf(driven.visionId)).toEqual({ asked: 1, rated: 0, mine: 0 })
+              })
+          )
+
+          it.live('keeps a Question that reached a person counted when one that counts for nothing replaces it', () =>
+            Effect.gen(function* () {
+              yield* run(seedSubjects)
+              yield* run(seedPeople)
+              const driven = yield* run(drivenMission(undefined, { leasePm: true }))
+              const pmRunLease = driven.pmRunLease
+
+              if (pmRunLease === undefined) return yield* Effect.die('the PM Run was not leased')
+
+              const refused = yield* askingStep(driven.child.id, driven.childLease)
+              const askedBeforeRefusal = yield* refused.ask
+
+              yield* refused.refuseOutputs
+              expect((yield* refused.read(askedBeforeRefusal.id)).status).toBe('cancelled')
+              expect(yield* interruptionsOf(driven.visionId)).toEqual({ asked: 1, rated: 0, mine: 0 })
+
+              yield* run(unattend(driven.pm.id))
+              const unattended = yield* askingStep(driven.pm.id, pmRunLease)
+              const waited = yield* unattended.askForInformation
+
+              expect(waited.status).toBe('open')
+              expect((yield* unattended.ask).answer).toMatchObject({ byDefault: true })
+              expect((yield* unattended.read(waited.id)).status).toBe('cancelled')
+              expect(yield* interruptionsOf(driven.visionId)).toEqual({ asked: 2, rated: 0, mine: 0 })
+            })
+          )
+
+          it.live(
+            "counts neither Kitman's own Question about a PM Step's refused Outputs nor a work Run's agent's",
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+
+                yield* (yield* askingStep(driven.child.id, driven.childLease)).refuseOutputs
+                expect(yield* interruptionsOf(driven.visionId)).toEqual({ asked: 0, rated: 0, mine: 0 })
+
+                const work = yield* run(admitWith({ missionId: driven.missionId }))
+                const asked = yield* (yield* askingStep(work.id, leaseOf(yield* run(claimRun(work.id))))).ask
+
+                yield* run(
+                  withStore(store =>
+                    store.answerQuestion({
+                      questionId: asked.id,
+                      value: 'The flaky checks',
+                      answeredByUserId: lead,
+                      idempotencyKey: createId()
+                    })
+                  )
+                )
+                expect(asked.askedByPm).toBeUndefined()
+                expect(
+                  yield* failure(
+                    withStore(store => store.rateQuestion({ questionId: asked.id, userId: lead, mine: true }))
+                  )
+                ).toBe('question_not_pm_interruption')
+                expect(yield* interruptionsOf(driven.visionId)).toEqual({ asked: 0, rated: 0, mine: 0 })
               })
           )
 

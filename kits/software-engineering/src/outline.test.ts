@@ -69,7 +69,7 @@ describe('the shipped Loops read for their outlines', () => {
       hindsight: 8,
       land: 7,
       'land-epic': 4,
-      plan: 63,
+      plan: 65,
       'mission-update': 6,
       pm: 50,
       'pm-mission': 111,
@@ -78,7 +78,7 @@ describe('the shipped Loops read for their outlines', () => {
       research: 8,
       review: 18,
       revert: 10,
-      conductor: 171,
+      conductor: 172,
       sweep: 26,
       'talk-to-pm': 2,
       tidy: 18
@@ -174,7 +174,7 @@ describe('the shipped Loops read for their outlines', () => {
       node => node.kind === 'step' && node.step === 'level'
     )
 
-    expect(level).toMatchObject({ kind: 'step', defined: true, at: 'src/conductor.ts:1060' })
+    expect(level).toMatchObject({ kind: 'step', defined: true, at: 'src/conductor.ts:1061' })
     expect(
       nodesIn(level?.kind === 'step' ? (level.outline ?? []) : []).flatMap(node =>
         node.kind === 'step' ? [node.step] : []
@@ -427,9 +427,11 @@ describe('the shipped Loops read for their outlines', () => {
           )
         : undefined
     ).toEqual([1, 0, 0, 1])
-    // File mode's refused Inputs, its NeedsDecision, its ReviewNotConverging, file mode's fields outside it and words
-    // missing; then implemented, finished and out of rounds, and failing once the held Tasks are left for pickup.
+    // File mode's refused Inputs, its NeedsDecision, a Run it cannot go on from, its ReviewNotConverging, file mode's
+    // fields outside it and words missing; then implemented, finished and out of rounds, and failing once the held Tasks
+    // are left for pickup.
     expect(nodes.filter(node => node.kind === 'end').map(node => node.fails === true)).toEqual([
+      false,
       false,
       false,
       true,
