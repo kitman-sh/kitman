@@ -8,6 +8,8 @@ export * from './provider-safe-text'
 
 export * from './me'
 
+export * from './persons-decision'
+
 export * from './workspace'
 
 export * from './kitman-feedback'

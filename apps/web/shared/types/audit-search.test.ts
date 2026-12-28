@@ -61,6 +61,32 @@ describe('audit search presentation', () => {
     })
   })
 
+  test("keeps the person's words and the agent's session with a decision made through their own agent", () => {
+    const decided = auditEvent({
+      actorType: 'delegated_agent',
+      actorId: 'agent-1',
+      delegatedByUserId: 'user-1',
+      action: 'vision.pm_turned_on',
+      entityType: 'vision',
+      entityId: 'vision-1',
+      metadata: {
+        title: 'Growth',
+        agentName: 'Claude Code',
+        agentSession: 'session-1',
+        personsWords: 'Turn the PM on for me'
+      }
+    })
+
+    const presented = presentAuditEvent(decided, undefined, { people: [{ id: 'user-1', name: 'Ana' }] })
+
+    expect(presented).toMatchObject({
+      actorLabel: 'Ana, through Claude Code',
+      safeSummary: 'Growth',
+      throughAgent: { agentName: 'Claude Code', agentSession: 'session-1', personsWords: 'Turn the PM on for me' }
+    })
+    expect(filterAuditEvents([decided], { search: 'on for me' })).toHaveLength(1)
+  })
+
   test('distinguishes human, delegated agent, and autonomous agent attribution', () => {
     expect(auditActorPresentation(auditEvent())).toMatchObject({
       label: 'Human user',

@@ -5,6 +5,7 @@ import {
   auditActionFilterOptions,
   auditEventCountLabel,
   auditWindowState,
+  canExportAudit,
   filterAuditEvents,
   presentAuditEvent,
   type AuditSearchFilters
@@ -52,8 +53,11 @@ const auditDates = ['all', '24h', '7d', '30d'] as const
 
 const me = useAuthSessionQuery(selectedWorkspaceId)
 
+const onlyMine = computed(() => me.data.value === undefined ? undefined : !canExportAudit(me.data.value).allowed)
+
 const audit = useAuditSearchQuery({
   workspaceId: selectedWorkspaceId,
+  mine: onlyMine,
   entityType,
   entityId,
   action,
@@ -65,6 +69,7 @@ const audit = useAuditSearchQuery({
 
 const auditFilterOptionsSource = useAuditSearchQuery({
   workspaceId: selectedWorkspaceId,
+  mine: onlyMine,
   entityType: optionEntityType,
   entityId: optionEntityId,
   action: optionAction,
@@ -291,6 +296,8 @@ function auditSelectModel(value: Ref<string>) {
             />
         </div>
 
+        <p v-if="onlyMine" class="text-sm text-muted">What you did here, and what your own agents did for you. A Workspace admin sees everyone's.</p>
+
         <section class="kitman-filter-row" aria-label="Filter audit history">
           <UInput
             v-model="search"
@@ -435,7 +442,7 @@ function auditSelectModel(value: Ref<string>) {
 
             <section class="kitman-record-section">
               <div class="flex flex-wrap items-start justify-between gap-4"><div><h3 class="mt-1 text-base font-semibold text-highlighted">Who acted and under whose authority</h3><p class="mt-2 text-sm leading-6 text-muted">{{ selectedEvent.actorDetail }}</p></div><UButton :to="selectedEvent.targetLink" icon="i-lucide-arrow-right" label="Open target" color="neutral" variant="outline" /></div>
-              <dl class="kitman-settings-rows mt-5"><div><dt>Action</dt><dd>{{ selectedEvent.actionLabel }}</dd></div><div><dt>Before / after</dt><dd>{{ selectedEvent.beforeAfterSummary }}</dd></div></dl>
+              <dl class="kitman-settings-rows mt-5"><template v-if="selectedEvent.throughAgent"><div><dt>In the person's words</dt><dd>“{{ selectedEvent.throughAgent.personsWords }}”</dd></div><div><dt>Agent session</dt><dd>{{ selectedEvent.throughAgent.agentSession ?? 'The agent named none' }}</dd></div></template><div><dt>Action</dt><dd>{{ selectedEvent.actionLabel }}</dd></div><div><dt>Before / after</dt><dd>{{ selectedEvent.beforeAfterSummary }}</dd></div></dl>
             </section>
 
             <details class="kitman-record-section" :open="eventEvidenceExpanded" @toggle="toggleAuditEvidence">

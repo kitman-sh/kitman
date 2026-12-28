@@ -44,6 +44,13 @@ export function auditEventCountLabel(shownCount: number, hasNextPage: boolean) {
   return hasNextPage ? `Showing ${shownCount}` : String(shownCount)
 }
 
+/** What a person said to their own agent that decided this, and the agent's session, when its client named one. */
+export interface AuditedThroughAgent {
+  readonly agentName: string
+  readonly personsWords: string
+  readonly agentSession?: string
+}
+
 export interface AuditPresentation {
   readonly event: AuditEvent
   readonly actorLabel: string
@@ -58,6 +65,7 @@ export interface AuditPresentation {
   readonly riskLabel?: string
   readonly riskTone?: AuditTone
   readonly scopeSummary: string
+  readonly throughAgent?: AuditedThroughAgent
   readonly exportAllowed: boolean
   readonly exportReason: string
 }
@@ -72,8 +80,19 @@ function sentenceCase(value: string) {
   return `${words.charAt(0).toUpperCase()}${words.slice(1)}`.replace(/\bmcp\b/gi, 'MCP')
 }
 
+const actionLabels = new Map([
+  ['vision.pm_turned_on', 'PM turned on'],
+  ['vision.pm_turned_off', 'PM turned off'],
+  ['vision.shape_requested', 'PM asked to shape'],
+  ['mission.pm_turned_on', 'PM turned on'],
+  ['mission.pm_turned_off', 'PM turned off'],
+  ['vision.measure_added', 'Measure added'],
+  ['vision.measure_updated', 'Measure changed'],
+  ['vision.measure_removed', 'Measure removed']
+])
+
 export function auditActionLabel(action: string) {
-  return sentenceCase(action)
+  return actionLabels.get(action) ?? sentenceCase(action)
 }
 
 function uniqueOptions(options: readonly AuditFilterOption[]) {
@@ -122,6 +141,12 @@ function lookupTeamName(teamId: string | undefined, lookup?: AuditPresentationLo
   return lookup?.teams?.find(team => team.id === teamId)?.name
 }
 
+const decidedKinds = new Map([
+  ['vision', 'Vision'],
+  ['mission', 'Mission'],
+  ['vision_measure', 'Measure']
+])
+
 function entityDisplay(event: AuditEvent, lookup?: AuditPresentationLookup) {
   if (event.entityType === 'task') return lookupTaskTitle(event.entityId, lookup) ?? 'Task'
 
@@ -136,6 +161,11 @@ function entityDisplay(event: AuditEvent, lookup?: AuditPresentationLookup) {
   if (event.entityType === 'workspace') return lookup?.workspaceName ?? 'Workspace'
 
   if (event.entityType === 'team') return lookupTeamName(event.entityId, lookup) ?? lookup?.teamName ?? 'Team'
+
+  const kind = decidedKinds.get(event.entityType)
+  const title = stringMetadata(event.metadata, 'title')
+
+  if (kind !== undefined) return title === undefined ? kind : `${kind}: ${title}`
 
   return sentenceCase(event.entityType)
 }
@@ -152,7 +182,10 @@ function safeMetadataPairs<MetadataType extends object>(metadata: MetadataType, 
     'password',
     'summary',
     'safeSummary',
-    'title'
+    'title',
+    'agentName',
+    'agentSession',
+    'personsWords'
   ])
 
   return Object.entries(metadata)
@@ -187,8 +220,30 @@ function safeMetadataPairs<MetadataType extends object>(metadata: MetadataType, 
     .map(([key, value]) => `${key}: ${value}`)
 }
 
+export function auditedThroughAgent(event: AuditEvent): AuditedThroughAgent | undefined {
+  const agentName = stringMetadata(event.metadata, 'agentName')
+  const personsWords = stringMetadata(event.metadata, 'personsWords')
+  const agentSession = stringMetadata(event.metadata, 'agentSession')
+
+  if (event.actorType !== 'delegated_agent' || agentName === undefined || personsWords === undefined) return
+
+  return { agentName, personsWords, ...(agentSession === undefined ? undefined : { agentSession }) }
+}
+
 export function auditActorPresentation(event: AuditEvent, me?: Me, lookup?: AuditPresentationLookup) {
   const userId = meUserId(me)
+  const through = auditedThroughAgent(event)
+
+  if (through !== undefined) {
+    const isMine = event.delegatedByUserId === userId || event.delegatedByUserId === me?.actorId
+    const name = lookup?.people?.find(person => person.id === event.delegatedByUserId)?.name
+
+    return {
+      label: `${name ?? (isMine ? 'You' : 'Human user')}, through ${through.agentName}`,
+      detail: `${through.agentName} said ${isMine ? 'you' : 'they'} decided this in ${isMine ? 'your' : 'their'} conversation. Kitman cannot check that.`,
+      tone: 'primary' as const
+    }
+  }
 
   if (event.actorType === 'delegated_agent') {
     return {
@@ -224,6 +279,13 @@ export function auditTargetLink(event: AuditEvent) {
   if (event.entityType === 'task') return taskPath(event.entityId)
 
   if (event.entityType === 'proposal' || event.entityType === 'loop_change') return '/knowledge?tab=proposals'
+
+  if (event.entityType === 'vision') return `/visions/${encodeURIComponent(event.entityId)}`
+
+  if (event.entityType === 'mission') return `/missions/${encodeURIComponent(event.entityId)}`
+
+  if (event.entityType === 'vision_measure' && RuntimeType.isString(event.metadata.visionId))
+    return `/visions/${encodeURIComponent(event.metadata.visionId)}`
 
   if (event.entityType === 'run') return `/loops?run=${encodeURIComponent(event.entityId)}`
 
@@ -315,6 +377,7 @@ export function presentAuditEvent(event: AuditEvent, me?: Me, lookup?: AuditPres
   const risk = auditRiskPresentation(event)
   const exportState = canExportAudit(me)
   const target = entityDisplay(event, lookup)
+  const throughAgent = auditedThroughAgent(event)
 
   return {
     event,
@@ -330,6 +393,7 @@ export function presentAuditEvent(event: AuditEvent, me?: Me, lookup?: AuditPres
     riskLabel: risk?.label,
     riskTone: risk?.tone,
     scopeSummary: auditScopeSummary(event, lookup),
+    ...(throughAgent === undefined ? undefined : { throughAgent }),
     exportAllowed: exportState.allowed,
     exportReason: exportState.reason
   }
@@ -378,7 +442,8 @@ export function filterAuditEvents(
       presented.targetLabel,
       presented.safeSummary,
       presented.beforeAfterSummary,
-      presented.scopeSummary
+      presented.scopeSummary,
+      presented.throughAgent?.personsWords ?? ''
     ].join(' ')
 
     if (filters.search && !contains(haystack, filters.search)) return false

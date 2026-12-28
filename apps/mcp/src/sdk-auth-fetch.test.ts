@@ -1,5 +1,6 @@
 import { describe, expect, it } from '@effect/vitest'
 import { decodeJsonString } from '@kitman/core/json'
+import { agentSessionHeader } from '@kitman/core/persons-decision'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { TestFailure } from '@kitman/core/test-failure'
 import * as Effect from 'effect/Effect'
@@ -7,7 +8,7 @@ import type { AgentAuthClientCredential } from './agent-auth-client'
 import { createAgentAuthSignedFetch } from './sdk-auth-fetch'
 
 describe('Agent Auth signed SDK fetch', () => {
-  it.effect('signs Kitman API requests with a broad API capability claim', () =>
+  it.effect('signs Kitman API requests with a broad API capability claim, naming the session', () =>
     Effect.gen(function* () {
       const credential = yield* testCredential
       const requests: Request[] = []
@@ -24,6 +25,7 @@ describe('Agent Auth signed SDK fetch', () => {
       const signedFetch = createAgentAuthSignedFetch({
         apiUrl: 'https://api.kitman.test',
         credential,
+        sessionId: 'session-1',
         fetch: fetchImpl
       })
 
@@ -31,6 +33,7 @@ describe('Agent Auth signed SDK fetch', () => {
 
       const authorization = requests[0]?.headers.get('authorization')
       expect(authorization).toMatch(/^Bearer /)
+      expect(requests[0]?.headers.get(agentSessionHeader)).toBe('session-1')
       const payload = yield* decodeJwtPayload(authorization?.replace(/^Bearer /, '') ?? '')
       expect(payload.aud).toBe('https://api.kitman.test')
       expect(payload.capabilities).toEqual(['kitman_api'])

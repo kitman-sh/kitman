@@ -49,22 +49,28 @@ export const AuditEventRoutes = new Elysia({ prefix: '/workspaces/:workspaceId/a
           return yield* new BadRequestError('entityType and entityId must be provided together')
         }
 
+        const reader = teamReaderOf(actor)
+        const doneFor = query.mine === undefined ? undefined : reader?.person
+
+        if (query.mine !== undefined && doneFor === undefined)
+          return yield* new ForbiddenError('An agent acting for nobody has no audit events of its own person')
+
         if (query.entityType === 'task' && query.entityId !== undefined) {
           const taskService = yield* TaskService
           const task = yield* taskService.get(query.entityId)
 
           if (task.workspaceId !== params.workspaceId) return yield* new NotFoundError('Task not found')
           yield* hideForbiddenTaskAccess(requireTeamContentAccessForActor(workspaceAccess, actor, task))
-        } else if (!hasWorkspaceAuditAccess(membership)) {
+        } else if (doneFor === undefined && !hasWorkspaceAuditAccess(membership)) {
           return yield* new ForbiddenError('Workspace audit search requires an admin role')
         }
 
         const service = yield* AuditService
-        const reader = teamReaderOf(actor)
 
         const result = yield* service.list({
           workspaceId: params.workspaceId,
           ...(reader === undefined ? undefined : { reader }),
+          ...(doneFor === undefined ? undefined : { doneFor }),
           ...(query.entityType === undefined ? undefined : { entityType: query.entityType }),
           ...(query.entityId === undefined ? undefined : { entityId: query.entityId }),
           ...(query.action === undefined ? undefined : { action: query.action }),

@@ -6,8 +6,8 @@ import { assertDurableSurfaceClean, createId, type AuditEventList as AuditEventL
 import { auditEvents } from '@kitman/db'
 import { cursorInstantOf, isCursorInstant } from '@kitman/db/cursor-instant'
 import { goneMemorySubjectForAdmin, readableMemorySubject } from '@kitman/db/memory-reviewer'
-import type { TeamReaderValue } from '@kitman/db/team-reader'
-import { and, desc, eq, getTableColumns, gte, ne, or, sql, type SQLWrapper } from 'drizzle-orm'
+import { readableMission, readableVision, type TeamReaderValue } from '@kitman/db/team-reader'
+import { and, desc, eq, getTableColumns, gte, isNull, ne, or, sql, type SQLWrapper } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -117,8 +117,10 @@ interface AuditListInput {
   readonly createdAfter?: string
   readonly cursor?: string
   readonly limit?: number
-  /** Leaves out Memory about a Vision or Mission this reader cannot see. */
+  /** Leaves out Memory, and decisions made through an agent, about a Vision or Mission this reader cannot see. */
   readonly reader?: TeamReaderValue
+  /** Only what this person did, themselves or through an agent acting for them. */
+  readonly doneFor?: string
 }
 
 type AuditEventListValue = (typeof AuditEventListSchema)['Type']
@@ -276,7 +278,9 @@ export function listAuditEvents(database: Pick<DbValue, 'select'>, input: AuditL
             containsText(auditEvents.entityId, input.search),
             containsText(metadataText('summary'), input.search),
             containsText(metadataText('safeSummary'), input.search),
-            containsText(metadataText('title'), input.search)
+            containsText(metadataText('title'), input.search),
+            containsText(metadataText('agentName'), input.search),
+            containsText(metadataText('personsWords'), input.search)
           ),
       input.target === undefined
         ? undefined
@@ -330,6 +334,21 @@ export function listAuditEvents(database: Pick<DbValue, 'select'>, input: AuditL
               auditEvents.workspaceId,
               input.reader
             )
+          ),
+      input.reader === undefined
+        ? undefined
+        : or(
+            isNull(metadataText('personsWords')),
+            and(
+              readableVision(metadataText('visionId'), input.reader),
+              readableMission(metadataText('missionId'), input.reader)
+            )
+          ),
+      input.doneFor === undefined
+        ? undefined
+        : or(
+            and(eq(auditEvents.actorType, 'human'), eq(auditEvents.actorId, input.doneFor)),
+            eq(auditEvents.delegatedByUserId, input.doneFor)
           ),
       // A row comparison, so the index starts at the cursor rather than filtering every newer event.
       cursor === undefined

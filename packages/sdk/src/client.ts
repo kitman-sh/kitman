@@ -215,6 +215,7 @@ import type {
   DeployList,
   DeployTargets,
   DeployTargetsView,
+  PersonsDecision,
   MissionReleaseRequest as ProjectReleaseRequest,
   MissionReleaseResult as ProjectReleaseResult,
   ChangeRequestList,
@@ -1080,20 +1081,24 @@ export class KitmanClient {
     return this.run(this.effectClient.startVisionPm(workspaceId, visionId, input))
   }
 
-  requestVisionPmProposals(workspaceId: string, visionId: string): Promise<ProposalsRequested> {
-    return this.run(this.effectClient.requestVisionPmProposals(workspaceId, visionId))
+  requestVisionPmProposals(
+    workspaceId: string,
+    visionId: string,
+    input?: PersonsDecision
+  ): Promise<ProposalsRequested> {
+    return this.run(this.effectClient.requestVisionPmProposals(workspaceId, visionId, input))
   }
 
-  stopVisionPm(workspaceId: string, visionId: string): Promise<PmRunStarted> {
-    return this.run(this.effectClient.stopVisionPm(workspaceId, visionId))
+  stopVisionPm(workspaceId: string, visionId: string, input?: PersonsDecision): Promise<PmRunStarted> {
+    return this.run(this.effectClient.stopVisionPm(workspaceId, visionId, input))
   }
 
   startMissionPm(workspaceId: string, missionId: string, input: PmStart = {}): Promise<PmRunStarted> {
     return this.run(this.effectClient.startMissionPm(workspaceId, missionId, input))
   }
 
-  stopMissionPm(workspaceId: string, missionId: string): Promise<PmRunStarted> {
-    return this.run(this.effectClient.stopMissionPm(workspaceId, missionId))
+  stopMissionPm(workspaceId: string, missionId: string, input?: PersonsDecision): Promise<PmRunStarted> {
+    return this.run(this.effectClient.stopMissionPm(workspaceId, missionId, input))
   }
 
   addMissionMember(workspaceId: string, missionId: string, input: { readonly userId: string }): Promise<Project> {
@@ -1129,8 +1134,13 @@ export class KitmanClient {
     return this.run(this.effectClient.updateVisionMeasure(workspaceId, visionId, measureId, input))
   }
 
-  deleteVisionMeasure(workspaceId: string, visionId: string, measureId: string): Promise<MeasureList> {
-    return this.run(this.effectClient.deleteVisionMeasure(workspaceId, visionId, measureId))
+  deleteVisionMeasure(
+    workspaceId: string,
+    visionId: string,
+    measureId: string,
+    input?: PersonsDecision
+  ): Promise<MeasureList> {
+    return this.run(this.effectClient.deleteVisionMeasure(workspaceId, visionId, measureId, input))
   }
 
   recordVisionMeasure(
