@@ -16,6 +16,7 @@ import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import * as SchemaTransformation from 'effect/SchemaTransformation'
+import { DurableDeferred } from 'effect/workflow'
 import { CallableLoop } from '@kitman/core/kit-declarations'
 import { LoopOutcome } from './define'
 import { PlanTicket } from './plan'
@@ -24,7 +25,8 @@ import { deployTargetOrder } from './deploy-target-order'
 import { fitActivity, newestFirst } from './fit-activity'
 import { fitCatchUp } from './fit-catch-up'
 import { defineStep } from './host-step'
-import { stepName, waitFor } from './steps'
+import { profileDeferred } from './profile'
+import { launch, type ProfileLaunch, stepName, takeStep, waitFor } from './steps'
 import { testPages } from './test-pages'
 import {
   ChildRunsStep,
@@ -681,6 +683,12 @@ export const PipelineStatus = Schema.Struct({
    * so a `verify` that names them runs them against the target as it is then.
    */
   targetChecks: Schema.optionalKey(Schema.Array(Schema.String)),
+  /**
+   * The target branch's head while no Runner has read the repository's `kitman.config.ts` there: `runnerChecks` and
+   * `targetChecks` are then those last read at an older head. `pipelineStatus` has it read, so it is left only when
+   * that failed.
+   */
+  profileUnread: Schema.optionalKey(Schema.String),
   /** The newest head of the ChangeRequest an approval in Kitman covers, with no request for changes on it since. */
   approved: Schema.optionalKey(Schema.String),
   /**
@@ -2041,6 +2049,21 @@ export const DeliverySettings = Schema.Struct({
 
 export type DeliverySettings = typeof DeliverySettings.Type
 
+/** What a person lets the Mission's PM deliver without asking. */
+export const DeliveryGrant = Schema.Struct({
+  id: Schema.String,
+  /** Each includes those before it. */
+  ceiling: Schema.Literals(['merge', 'tag', 'deploy']),
+  /** The Deploy Targets it covers; empty unless `ceiling` is `deploy`. */
+  deployTargets: Schema.Array(Schema.String),
+  /** The id of the person who gave it. */
+  grantedBy: Schema.String,
+  /** When it ends, as an ISO timestamp; left out when it does not expire. */
+  expiresAt: Schema.optionalKey(Schema.String)
+})
+
+export type DeliveryGrant = typeof DeliveryGrant.Type
+
 /** What the Mission's PM decides a work Run's Question from. */
 export const PmQuestionGrounds = Schema.Struct({
   question: Schema.Struct({
@@ -2091,7 +2114,9 @@ export const PmQuestionGrounds = Schema.Struct({
     targetBranch: Schema.optionalKey(Schema.String)
   }),
   /** One entry for each Team whose work the Run delivers, as set now; a Control Plane before this field leaves it out. */
-  deliverySettings: Schema.optionalKey(Schema.Array(DeliverySettings))
+  deliverySettings: Schema.optionalKey(Schema.Array(DeliverySettings)),
+  /** The Mission's delivery grant that holds now; left out when it has none, and by a Control Plane before this field. */
+  deliveryGrant: Schema.optionalKey(DeliveryGrant)
 })
 
 export type PmQuestionGrounds = typeof PmQuestionGrounds.Type
@@ -2581,10 +2606,52 @@ export const propose = ProposeStep.step
 export const projectActivity = ProjectActivityStep.step
 
 /**
- * The pipeline at a ChangeRequest's head, with a log tail per failed job. It is read when the Step runs, so read again
- * under another name after waiting for `change_request.pipeline`.
+ * Has a Runner read a repository's `kitman.config.ts` at the head of `branch` and Kitman record its checks, running
+ * none.
  */
-export const pipelineStatus = PipelineStatusStep.step
+const profileRead = (
+  name: string,
+  { repoBindingId, ...profile }: ProfileLaunch & { readonly repoBindingId?: string }
+) =>
+  takeStep(name, 'pipeline_status', 'read_change_request', name =>
+    Effect.gen(function* () {
+      const deferred = profileDeferred(name)
+
+      yield* launch(deferred, (host, token) =>
+        host.startVerification({
+          step: name,
+          profile,
+          ...(repoBindingId === undefined ? undefined : { repoBindingId }),
+          token
+        })
+      )
+
+      return yield* DurableDeferred.await(deferred)
+    })
+  )
+
+/**
+ * The pipeline at a ChangeRequest's head, with a log tail per failed job. It is read when the Step runs, so read again
+ * under another name after waiting for `change_request.pipeline`. While no Runner has read the repository's
+ * `kitman.config.ts` at the target's head, it has one read it there, as `<name>:profile`, and reads again, as
+ * `<name>:again`; when the file cannot be read, it gives the first read, and the next `pipelineStatus` tries again.
+ */
+export const pipelineStatus = (name: string, request: typeof PipelineStatusRequest.Type) =>
+  Effect.gen(function* () {
+    const read = yield* PipelineStatusStep.step(name, request)
+
+    if (read.profileUnread === undefined || read.targetBranch === undefined) return read
+
+    const recorded = yield* profileRead(`${name}:profile`, {
+      branch: read.targetBranch,
+      ...(read.repository === undefined ? undefined : { repoBindingId: read.repository })
+    }).pipe(
+      Effect.as(true),
+      Effect.catchTag('StepFailed', () => Effect.succeed(false))
+    )
+
+    return recorded ? yield* PipelineStatusStep.step(`${name}:again`, request) : read
+  })
 
 /** A ChangeRequest's unresolved review conversations, read when the Step runs. */
 export const reviewThreads = ReviewThreadsStep.step

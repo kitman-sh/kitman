@@ -34,7 +34,14 @@ import type { Transaction } from './program-journal'
 import type { ProgramRunStore } from './program-run.store'
 import { questionFromRow } from './run.service'
 import { firstPassedOver, placedStepChoices } from './program-run/quota-wait'
-import { attemptRanAgent, currentRunsBelow, inRunsBelow, reportsUnsettled, unstartedJudge } from './runs-below'
+import {
+  attemptRanAgent,
+  currentRunsBelow,
+  failedCheck,
+  inRunsBelow,
+  reportsUnsettled,
+  unstartedJudge
+} from './runs-below'
 import { attachedToWorkspace } from './runner-eligibility'
 import { liveReplica, onlineRunnersIn, onlineRunnersOf, servesRun } from './runner-fit'
 
@@ -482,7 +489,7 @@ export const runDisplaysWithSlots = (
           failedChecks: db
             .select({ runId: runVerifications.runId, step: runVerifications.step })
             .from(runVerifications)
-            .where(and(inArray(runVerifications.runId, runIds), eq(runVerifications.status, 'failed')))
+            .where(and(inArray(runVerifications.runId, runIds), failedCheck))
             .orderBy(asc(runVerifications.createdAt)),
           waiting: store.waitingOf(
             shown.flatMap(run => (run.loopDigest !== undefined && run.waiting === undefined ? [run.id] : []))

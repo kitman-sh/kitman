@@ -1,3 +1,4 @@
+import { createSocket } from 'node:dgram'
 import { closedNetwork } from '@kitman/agent-runtime/environment/engine-http'
 import { EngineConnectionFailed, requestEngine } from '@kitman/agent-runtime/environment/engine-request'
 import * as Effect from 'effect/Effect'
@@ -108,3 +109,18 @@ export const mediatedMachines = (socket: string) => {
       )
   }
 }
+
+/** A UDP port of this machine, and what arrives there. */
+export const udpListener = Effect.gen(function* () {
+  const received: string[] = []
+  const socket = createSocket('udp4', message => received.push(message.toString('utf8')))
+
+  yield* Effect.acquireRelease(
+    Effect.callback<void>(resume => {
+      socket.bind(0, '127.0.0.1', () => resume(Effect.void))
+    }),
+    () => Effect.sync(() => socket.close())
+  )
+
+  return { port: socket.address().port, received }
+})

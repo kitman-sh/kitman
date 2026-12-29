@@ -2524,7 +2524,7 @@ export const runs = pgTable(
     pausedByJson: jsonb('paused_by_json').$type<RunActorRef>(),
     /** A deferred resolved while an orchestration Work Unit held the Run; offer another once it is released. */
     resumeRequested: boolean('resume_requested').default(false).notNull(),
-    /** When Kitman last recorded `run.idle` for the Run; cleared once something occupies it again. */
+    /** When Kitman last recorded `run.idle` for the Run; cleared once something moves it again. */
     idleReportedAt: timestamp('idle_reported_at'),
     /** What the program may ask for: its declared capabilities as granted at admission. */
     grantedCapabilities: text('granted_capabilities').array(),
