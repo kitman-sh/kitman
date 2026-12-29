@@ -100,6 +100,8 @@ export type ReleaseFacts = {
    * when `runId` is given so a Run's own publish takes over a racing webhook record.
    */
   readonly takeOver?: boolean | undefined
+  /** Recorded by Release's `adopt` Step from a tag already on the repository, whose publisher Kitman does not know. */
+  readonly adopted?: boolean | undefined
   readonly publishedAt: Date
 }
 
@@ -285,6 +287,7 @@ export const recordReleaseIn = (tx: Transaction, facts: ReleaseFacts) =>
         url: facts.url ?? null,
         runId: facts.runId ?? null,
         source: fromRun ? 'run' : 'forge',
+        adopted: facts.adopted === true,
         publishedAt: facts.publishedAt,
         createdAt: now,
         updatedAt: now
@@ -313,6 +316,8 @@ export const recordReleaseIn = (tx: Transaction, facts: ReleaseFacts) =>
           revision: existing.revision ?? facts.revision ?? null,
           branch: existing.branch ?? facts.branch ?? null,
           url: existing.url ?? facts.url ?? null,
+          // A Release a Run published stays Kitman's own when its tag is adopted again.
+          adopted: existing.adopted || (facts.adopted === true && existing.source === 'forge'),
           ...(previous === undefined ? undefined : { previousTag: previous, previousKnown: true }),
           ...(takesOver
             ? {
