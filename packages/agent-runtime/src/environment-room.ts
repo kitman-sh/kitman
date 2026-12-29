@@ -7,6 +7,7 @@ import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import type { EngineValue, Environment, EnvironmentWork } from './environment/engine'
+import type { UnclaimedWork } from './environment-reports'
 import type { HostMemoryInfo, HostPressureState } from './host-pressure'
 import { programMemory } from './program-environments'
 import { memoryKeptFree } from './runner-room'
@@ -27,13 +28,6 @@ const answerTime = '2 seconds'
 
 /** How long a claim without an answer counts for all the memory: work of one still open after that is not expected. */
 const answerExpectedFor = roomRecheck
-
-/** An Environment the Runner starts without a claim of its own. */
-export type UnclaimedWork = {
-  readonly kind: 'after_merge' | 'preparation'
-  readonly workUnitId?: string
-  readonly repoBindingId: string
-}
 
 type Served = Pick<EnvironmentWork, 'kind' | 'workUnitId' | 'repoBindingId'>
 

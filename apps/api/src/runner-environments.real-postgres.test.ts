@@ -2,10 +2,21 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import { beforeAll, describe, expect, it } from '@effect/vitest'
 import { runCommand } from '@kitman/agent-runtime'
 import { KitmanDb } from '@kitman/application'
-import { createId, type ReportedEnvironmentEnd } from '@kitman/core'
+import { createId, type ReportedEnvironmentEnd, type ReportedUnclaimedEnvironment } from '@kitman/core'
 import { decodeJsonStringSync, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { agentHosts, agents, members, organizations, runners, runs, users, workUnits } from '@kitman/db'
+import {
+  agentHosts,
+  agents,
+  members,
+  organizations,
+  repoBindings,
+  runners,
+  runs,
+  teams,
+  users,
+  workUnits
+} from '@kitman/db'
 import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
 import { KitmanEffectClient } from '@kitman-sh/sdk/effect'
 import * as ConfigProvider from 'effect/ConfigProvider'
@@ -169,6 +180,15 @@ const seedRunner = Effect.gen(function* () {
     })
   )
 
+  const itself = {
+    actorType: 'agent',
+    actorId: agentId,
+    agentId,
+    runnerId,
+    workspaceId,
+    activeWorkspaceId: workspaceId
+  } as const
+
   return {
     workspaceId,
     runnerId,
@@ -180,18 +200,19 @@ const seedRunner = Effect.gen(function* () {
         Effect.flatMap(
           RunnerService,
           ({ reportEnvironments }) =>
-            reportEnvironments?.(
-              {
-                actorType: 'agent',
-                actorId: agentId,
-                agentId,
-                runnerId,
-                workspaceId,
-                activeWorkspaceId: workspaceId
-              },
-              runnerId,
-              ends
-            ) ?? Effect.die('this service stores no Environments')
+            reportEnvironments?.(itself, runnerId, ends) ?? Effect.die('this service stores no Environments')
+        )
+      ),
+    /** Without a claim, which it says one at a time. */
+    reportUnclaimed: (reported: readonly ReportedUnclaimedEnvironment[]) =>
+      inApp(
+        Effect.flatMap(RunnerService, ({ reportUnclaimedEnvironment }) =>
+          Effect.forEach(
+            reported,
+            one =>
+              reportUnclaimedEnvironment?.(itself, runnerId, one) ?? Effect.die('this service stores no Environments'),
+            { discard: true }
+          )
         )
       )
   }
@@ -276,5 +297,78 @@ contract("A Runner's lost Environments on real PostgreSQL", () => {
 
       expect((yield* Effect.flip(as(origin, bob).getRunnerEnvironments(runnerId))).status).toBe(403)
     }).pipe(Effect.scoped)
+  )
+})
+
+contract('The Environments a Runner makes without a claim, on real PostgreSQL', () => {
+  it.live(
+    'are listed by the API and kitman runner show while wanted or running, and counted where the reader may not see',
+    () =>
+      Effect.gen(function* () {
+        const origin = yield* served
+        const { runnerId, workspaceId, ada, reportUnclaimed } = yield* seedRunner
+        const [open, secret] = [`${workspaceId}-open`, `${workspaceId}-secret`]
+
+        yield* inApp(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+            const now = toDate(wallClockMillis())
+            const at = { createdAt: now, updatedAt: now }
+            yield* db
+              .insert(teams)
+              .values({ id: `${secret}-team`, organizationId: workspaceId, name: secret, visibility: 'private', ...at })
+
+            for (const repoBindingId of [open, secret])
+              yield* db.insert(repoBindings).values({
+                id: repoBindingId,
+                workspaceId,
+                ...(repoBindingId === secret ? { teamId: `${secret}-team` } : undefined),
+                provider: 'github',
+                host: 'github.com',
+                owner: 'acme',
+                name: repoBindingId,
+                defaultTargetBranch: 'main',
+                ...at
+              })
+          })
+        )
+
+        const [earlier, later] = [2, 1].map(minutes => toDate(wallClockMillis() - minutes * 60_000).toISOString())
+
+        if (earlier === undefined || later === undefined) return yield* Effect.die('two times are made')
+        const merged = { id: 'merged', kind: 'after_merge', repoBindingId: open, workUnitId: 'step-1' } as const
+        const prepared = { id: 'prepared', kind: 'preparation', repoBindingId: open } as const
+        const over = { id: 'over', kind: 'preparation', repoBindingId: open } as const
+
+        yield* reportUnclaimed([
+          { ...merged, state: 'wanted', at: earlier },
+          { ...merged, state: 'started', environment: 'vm-1', at: earlier },
+          { ...prepared, state: 'wanted', at: later },
+          { ...over, state: 'wanted', at: earlier },
+          { ...over, state: 'ended', at: later },
+          { id: 'secret', kind: 'preparation', repoBindingId: secret, state: 'wanted', at: later }
+        ])
+
+        const repository = { repoBindingId: open, host: 'github.com', owner: 'acme', name: open }
+        const { unclaimedEnvironments } = yield* as(origin, ada).getRunner(runnerId)
+        expect(unclaimedEnvironments).toEqual({
+          items: [
+            { kind: 'after_merge', repository, state: 'running', since: earlier },
+            { kind: 'preparation', repository, state: 'wanted', since: later }
+          ],
+          hidden: 1
+        })
+
+        const shown = yield* kitman(origin, ada, workspaceId, ['runner', 'show', runnerId])
+        expect(shown).toMatchObject({
+          items: [
+            {
+              unclaimedEnvironments: `after-merge for acme/${open} running since ${earlier}, preparation for acme/${open} wanted since ${later}, 1 in repositories you may not see`
+            }
+          ]
+        })
+        expect(encodeUnknownJsonStringSync(shown)).not.toContain(secret)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    60_000
   )
 })

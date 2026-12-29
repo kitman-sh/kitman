@@ -42513,6 +42513,82 @@ null
 ],
 "additionalProperties": false
 },
+"unclaimedEnvironments": {
+"type": "object",
+"properties": {
+"items": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"after_merge",
+"preparation"
+]
+},
+"repository": {
+"type": "object",
+"properties": {
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"host": {
+"type": "string"
+},
+"owner": {
+"type": "string"
+},
+"name": {
+"type": "string"
+},
+"pathPrefix": {
+"type": "string"
+}
+},
+"required": [
+"repoBindingId",
+"host",
+"owner",
+"name"
+],
+"additionalProperties": false
+},
+"state": {
+"type": "string",
+"enum": [
+"wanted",
+"running"
+]
+},
+"since": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"kind",
+"repository",
+"state",
+"since"
+],
+"additionalProperties": false
+}
+},
+"hidden": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"items",
+"hidden"
+],
+"additionalProperties": false
+},
 "lastHeartbeatAt": {
 "type": "string",
 "format": "date-time"
@@ -54203,6 +54279,82 @@ null
 ],
 "additionalProperties": false
 },
+"unclaimedEnvironments": {
+"type": "object",
+"properties": {
+"items": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"after_merge",
+"preparation"
+]
+},
+"repository": {
+"type": "object",
+"properties": {
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"host": {
+"type": "string"
+},
+"owner": {
+"type": "string"
+},
+"name": {
+"type": "string"
+},
+"pathPrefix": {
+"type": "string"
+}
+},
+"required": [
+"repoBindingId",
+"host",
+"owner",
+"name"
+],
+"additionalProperties": false
+},
+"state": {
+"type": "string",
+"enum": [
+"wanted",
+"running"
+]
+},
+"since": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"kind",
+"repository",
+"state",
+"since"
+],
+"additionalProperties": false
+}
+},
+"hidden": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"items",
+"hidden"
+],
+"additionalProperties": false
+},
 "lastHeartbeatAt": {
 "type": "string",
 "format": "date-time"
@@ -59204,6 +59356,82 @@ null
 "checkDockerImage",
 "checkRegistryImage",
 "fullAccessAllowed"
+],
+"additionalProperties": false
+},
+"unclaimedEnvironments": {
+"type": "object",
+"properties": {
+"items": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"after_merge",
+"preparation"
+]
+},
+"repository": {
+"type": "object",
+"properties": {
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"host": {
+"type": "string"
+},
+"owner": {
+"type": "string"
+},
+"name": {
+"type": "string"
+},
+"pathPrefix": {
+"type": "string"
+}
+},
+"required": [
+"repoBindingId",
+"host",
+"owner",
+"name"
+],
+"additionalProperties": false
+},
+"state": {
+"type": "string",
+"enum": [
+"wanted",
+"running"
+]
+},
+"since": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"kind",
+"repository",
+"state",
+"since"
+],
+"additionalProperties": false
+}
+},
+"hidden": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"items",
+"hidden"
 ],
 "additionalProperties": false
 },
@@ -70484,6 +70712,82 @@ null
 "checkDockerImage",
 "checkRegistryImage",
 "fullAccessAllowed"
+],
+"additionalProperties": false
+},
+"unclaimedEnvironments": {
+"type": "object",
+"properties": {
+"items": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"after_merge",
+"preparation"
+]
+},
+"repository": {
+"type": "object",
+"properties": {
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"host": {
+"type": "string"
+},
+"owner": {
+"type": "string"
+},
+"name": {
+"type": "string"
+},
+"pathPrefix": {
+"type": "string"
+}
+},
+"required": [
+"repoBindingId",
+"host",
+"owner",
+"name"
+],
+"additionalProperties": false
+},
+"state": {
+"type": "string",
+"enum": [
+"wanted",
+"running"
+]
+},
+"since": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"kind",
+"repository",
+"state",
+"since"
+],
+"additionalProperties": false
+}
+},
+"hidden": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"items",
+"hidden"
 ],
 "additionalProperties": false
 },
@@ -91650,6 +91954,82 @@ null
 ],
 "additionalProperties": false
 },
+"unclaimedEnvironments": {
+"type": "object",
+"properties": {
+"items": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"after_merge",
+"preparation"
+]
+},
+"repository": {
+"type": "object",
+"properties": {
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"host": {
+"type": "string"
+},
+"owner": {
+"type": "string"
+},
+"name": {
+"type": "string"
+},
+"pathPrefix": {
+"type": "string"
+}
+},
+"required": [
+"repoBindingId",
+"host",
+"owner",
+"name"
+],
+"additionalProperties": false
+},
+"state": {
+"type": "string",
+"enum": [
+"wanted",
+"running"
+]
+},
+"since": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"kind",
+"repository",
+"state",
+"since"
+],
+"additionalProperties": false
+}
+},
+"hidden": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"items",
+"hidden"
+],
+"additionalProperties": false
+},
 "lastHeartbeatAt": {
 "type": "string",
 "format": "date-time"
@@ -97938,6 +98318,82 @@ null
 "checkDockerImage",
 "checkRegistryImage",
 "fullAccessAllowed"
+],
+"additionalProperties": false
+},
+"unclaimedEnvironments": {
+"type": "object",
+"properties": {
+"items": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"after_merge",
+"preparation"
+]
+},
+"repository": {
+"type": "object",
+"properties": {
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"host": {
+"type": "string"
+},
+"owner": {
+"type": "string"
+},
+"name": {
+"type": "string"
+},
+"pathPrefix": {
+"type": "string"
+}
+},
+"required": [
+"repoBindingId",
+"host",
+"owner",
+"name"
+],
+"additionalProperties": false
+},
+"state": {
+"type": "string",
+"enum": [
+"wanted",
+"running"
+]
+},
+"since": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"kind",
+"repository",
+"state",
+"since"
+],
+"additionalProperties": false
+}
+},
+"hidden": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"items",
+"hidden"
 ],
 "additionalProperties": false
 },
@@ -105421,6 +105877,82 @@ null
 "checkDockerImage",
 "checkRegistryImage",
 "fullAccessAllowed"
+],
+"additionalProperties": false
+},
+"unclaimedEnvironments": {
+"type": "object",
+"properties": {
+"items": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"after_merge",
+"preparation"
+]
+},
+"repository": {
+"type": "object",
+"properties": {
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"host": {
+"type": "string"
+},
+"owner": {
+"type": "string"
+},
+"name": {
+"type": "string"
+},
+"pathPrefix": {
+"type": "string"
+}
+},
+"required": [
+"repoBindingId",
+"host",
+"owner",
+"name"
+],
+"additionalProperties": false
+},
+"state": {
+"type": "string",
+"enum": [
+"wanted",
+"running"
+]
+},
+"since": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"kind",
+"repository",
+"state",
+"since"
+],
+"additionalProperties": false
+}
+},
+"hidden": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"items",
+"hidden"
 ],
 "additionalProperties": false
 },
@@ -115776,6 +116308,82 @@ null
 "checkDockerImage",
 "checkRegistryImage",
 "fullAccessAllowed"
+],
+"additionalProperties": false
+},
+"unclaimedEnvironments": {
+"type": "object",
+"properties": {
+"items": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"after_merge",
+"preparation"
+]
+},
+"repository": {
+"type": "object",
+"properties": {
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"host": {
+"type": "string"
+},
+"owner": {
+"type": "string"
+},
+"name": {
+"type": "string"
+},
+"pathPrefix": {
+"type": "string"
+}
+},
+"required": [
+"repoBindingId",
+"host",
+"owner",
+"name"
+],
+"additionalProperties": false
+},
+"state": {
+"type": "string",
+"enum": [
+"wanted",
+"running"
+]
+},
+"since": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"kind",
+"repository",
+"state",
+"since"
+],
+"additionalProperties": false
+}
+},
+"hidden": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"items",
+"hidden"
 ],
 "additionalProperties": false
 },
@@ -144667,6 +145275,82 @@ null
 ],
 "additionalProperties": false
 },
+"unclaimedEnvironments": {
+"type": "object",
+"properties": {
+"items": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"after_merge",
+"preparation"
+]
+},
+"repository": {
+"type": "object",
+"properties": {
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"host": {
+"type": "string"
+},
+"owner": {
+"type": "string"
+},
+"name": {
+"type": "string"
+},
+"pathPrefix": {
+"type": "string"
+}
+},
+"required": [
+"repoBindingId",
+"host",
+"owner",
+"name"
+],
+"additionalProperties": false
+},
+"state": {
+"type": "string",
+"enum": [
+"wanted",
+"running"
+]
+},
+"since": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"kind",
+"repository",
+"state",
+"since"
+],
+"additionalProperties": false
+}
+},
+"hidden": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"items",
+"hidden"
+],
+"additionalProperties": false
+},
 "lastHeartbeatAt": {
 "type": "string",
 "format": "date-time"
@@ -146336,6 +147020,82 @@ null
 "checkDockerImage",
 "checkRegistryImage",
 "fullAccessAllowed"
+],
+"additionalProperties": false
+},
+"unclaimedEnvironments": {
+"type": "object",
+"properties": {
+"items": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"after_merge",
+"preparation"
+]
+},
+"repository": {
+"type": "object",
+"properties": {
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"host": {
+"type": "string"
+},
+"owner": {
+"type": "string"
+},
+"name": {
+"type": "string"
+},
+"pathPrefix": {
+"type": "string"
+}
+},
+"required": [
+"repoBindingId",
+"host",
+"owner",
+"name"
+],
+"additionalProperties": false
+},
+"state": {
+"type": "string",
+"enum": [
+"wanted",
+"running"
+]
+},
+"since": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"kind",
+"repository",
+"state",
+"since"
+],
+"additionalProperties": false
+}
+},
+"hidden": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"items",
+"hidden"
 ],
 "additionalProperties": false
 },

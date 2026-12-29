@@ -13,6 +13,7 @@ import type { ChildProcessSpawner } from 'effect/process'
 import { systemBundles } from './certificate-trust'
 import { needsDocker } from './docker-command'
 import type { CheckEnvironments } from './check-environments'
+import type { EnvironmentReports } from './environment-reports'
 import {
   CheckEnvironmentLost,
   endedBy,
@@ -248,6 +249,7 @@ const building = new Map<string, Semaphore.Semaphore>()
 export type ProjectImageSpec = {
   readonly engine: EngineValue
   readonly environments: CheckEnvironments
+  readonly reports?: EnvironmentReports | undefined
   readonly shell: EnvironmentShell
   readonly files: EngineFiles
   readonly project: ProjectImage
@@ -330,6 +332,10 @@ export const projectImage = (spec: ProjectImageSpec) =>
       Effect.gen(function* () {
         const { id: workUnitId, ...rest } = work
 
+        const wanted = yield* (
+          spec.reports?.want({ kind: 'preparation', repoBindingId: work.repoBindingId }) ?? Effect.undefined
+        )
+
         const id = yield* environments.using(
           { workUnitId, kind: 'preparation' },
           lost(
@@ -343,6 +349,7 @@ export const projectImage = (spec: ProjectImageSpec) =>
 
         yield* Effect.forkScoped(spec.followNetwork(id, spec.network))
         yield* lost(engine.start(id))
+        yield* wanted?.started(id) ?? Effect.void
         // What git has of the base branch is no part of its files.
         yield* shell.bringDirectory(id, yield* from.files, 'context', ['--exclude=./.git'])
 
