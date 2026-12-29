@@ -6469,6 +6469,181 @@ describe('conductor', () => {
       expect(run.merges).toEqual([])
     })
   })
+  describe('a failing check no change to the code turns green', () => {
+    const unsigned = ['c0c0f63d5', 'd6a3c4f08']
+    const dco = { name: 'DCO', status: 'failed' } as const
+    const platform = { name: 'platform', status: 'success' } as const
+    const missingSignOff = { checks: ['DCO'], commits: unsigned }
+
+    const failing = (head: string, more: Partial<PipelineStatus>): PipelineStatus => ({
+      ...mergeableAt(head),
+      status: 'failed',
+      ...more
+    })
+
+    it('starts no ci-fix for a missing sign-off alone, and names the check and the commits', async () => {
+      const run = await Effect.runPromise(
+        conductorOn([failing('h1', { jobs: [platform, dco], missingSignOff })], {
+          fullAuto: true,
+          input: { merge: true, branch: 'main' }
+        })
+      )
+
+      expect(output(run.result)).toMatchObject({
+        status: 'needs_you',
+        reason:
+          'DCO fails at h1: c0c0f63d5, d6a3c4f08 have no sign-off, and no change to the code adds one. Sign them off, as `git rebase --signoff` does, and push',
+        fixRounds: 0
+      })
+      expect(output(run.result)).not.toHaveProperty('handBack')
+      expect(run.agentLaunches).toEqual([])
+      expect(run.merges).toEqual([])
+    })
+
+    it('names the check when the commits could not be read', async () => {
+      const run = await Effect.runPromise(
+        conductorOn([failing('h1', { jobs: [dco], missingSignOff: { checks: ['DCO'] } })])
+      )
+
+      expect(output(run.result)).toMatchObject({
+        status: 'needs_you',
+        reason: expect.stringContaining('DCO fails at h1: a commit has no sign-off')
+      })
+      expect(run.agentLaunches).toEqual([])
+    })
+
+    it('leaves a missing sign-off out of the ci-fix of another failure, and stops at it once that is fixed', async () => {
+      const run = await Effect.runPromise(
+        conductorOn(
+          [
+            failing(before, {
+              jobs: [{ name: 'test', status: 'failed', logTail: 'FAIL a.test.ts' }, dco],
+              missingSignOff
+            }),
+            failing(fixed, { jobs: [{ name: 'test', status: 'success' }, dco], missingSignOff })
+          ],
+          { fullAuto: true, outputs: { 'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Fixed the test' } } }
+        )
+      )
+
+      expect(run.agentLaunches.map(launch => launch.step)).toEqual(['ciFixed/ci-fix'])
+      expect(run.agentLaunches[0]?.prompt).toContain('### test')
+      expect(run.agentLaunches[0]?.prompt).not.toContain('DCO')
+      expect(output(run.result)).toMatchObject({
+        status: 'needs_you',
+        reason: expect.stringContaining(`DCO fails at ${fixed}`),
+        fixRounds: 1
+      })
+    })
+
+    it('lands past a failing check the target does not require, and names it with the commits in its result', async () => {
+      const read = failing('h1', {
+        jobs: [platform, dco],
+        unrequired: { checks: ['DCO'], status: 'success' },
+        missingSignOff
+      })
+
+      const run = await Effect.runPromise(
+        conductorOn([read], {
+          input: { merge: true, branch: 'main' },
+          events: { 'looked/approved': kitmanApprovedAt('h1') }
+        })
+      )
+
+      expect(output(run.result)).toMatchObject({
+        status: 'merged',
+        reason:
+          'Merged at merged-1. DCO failed at h1, which main does not require; c0c0f63d5, d6a3c4f08 have no sign-off',
+        fixRounds: 0,
+        unrequired: [{ head: 'h1', checks: ['DCO'], unsigned }]
+      })
+      expect(output(run.result)).not.toHaveProperty('handBack')
+      expect(run.agentLaunches).toEqual([])
+      expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: 'h1' }])
+    })
+
+    it('tells the person it asks to merge what fails that the target does not require', async () => {
+      const read = failing('h1', { jobs: [platform, dco], unrequired: { checks: ['DCO'], status: 'success' } })
+
+      const run = await Effect.runPromise(
+        conductorOn([read], {
+          input: { branch: 'main' },
+          events: { 'looked/approved': kitmanApprovedAt('h1') },
+          answers: { 'looked/merge': 'Wait' }
+        })
+      )
+
+      expect(run.questions.find(question => question.step === 'looked/merge')?.prompt).toBe(
+        'The ChangeRequest is approved, green and mergeable. DCO failed at h1, which main does not require. Merge now?'
+      )
+    })
+
+    it('does not hand back for a check the target does not require, whatever fails in it', async () => {
+      const e2e = { name: 'e2e', status: 'failed', logTail: 'FAIL e2e.test.ts' } as const
+
+      const run = await Effect.runPromise(
+        conductorOn([failing('h1', { jobs: [platform, e2e], unrequired: { checks: ['e2e'], status: 'success' } })], {
+          input: { merge: true, branch: 'main' },
+          events: { 'looked/approved': kitmanApprovedAt('h1') }
+        })
+      )
+
+      expect(output(run.result)).toMatchObject({
+        status: 'merged',
+        reason: 'Merged at merged-1. e2e failed at h1, which main does not require',
+        unrequired: [{ head: 'h1', checks: ['e2e'] }]
+      })
+      expect(run.agentLaunches).toEqual([])
+    })
+
+    it('waits for the required checks before it lands past one that is not', async () => {
+      const unrequired = { checks: ['DCO'], status: 'running' } as const
+
+      const run = await Effect.runPromise(
+        conductorOn(
+          [
+            failing('h1', { jobs: [dco], unrequired, missingSignOff }),
+            failing('h1', { jobs: [platform, dco], unrequired: { ...unrequired, status: 'success' }, missingSignOff })
+          ],
+          {
+            input: { merge: true, branch: 'main' },
+            events: {
+              'looked/green/moved:1': event('change_request.pipeline', { changeRequestId: 'cr-1', head: 'h1' }),
+              'looked#2/approved': kitmanApprovedAt('h1')
+            }
+          }
+        )
+      )
+
+      expect(output(run.result)).toMatchObject({ status: 'merged', passes: 2 })
+      expect(run.steps.map(step => step.name).slice(0, 2)).toEqual(['looked/pipeline', 'looked/green/moved:1'])
+    })
+
+    it('fixes only the required failure beside one the target does not require', async () => {
+      const e2e = { name: 'e2e', status: 'failed', logTail: 'FAIL e2e.test.ts' } as const
+      const broken = { name: 'platform', status: 'failed', logTail: 'FAIL a.test.ts' } as const
+      const unrequired = { checks: ['e2e'], status: 'failed' } as const
+
+      const run = await Effect.runPromise(
+        conductorOn(
+          [failing(before, { jobs: [broken, e2e], unrequired }), failing(fixed, { jobs: [broken, e2e], unrequired })],
+          {
+            fullAuto: true,
+            input: { branch: 'main' },
+            outputs: { 'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Tried' } }
+          }
+        )
+      )
+
+      expect(run.agentLaunches[0]?.prompt).not.toContain('e2e')
+      expect(output(run.result)).toMatchObject({
+        status: 'handed_back',
+        unrequired: [{ head: fixed, checks: ['e2e'] }],
+        handBack: { words: expect.not.stringContaining('e2e') }
+      })
+    })
+  })
+
   describe('a Run that would end partial with its ChangeRequest open', () => {
     it('stops its ci-fix loop after a bounded number of rounds, whatever each round answered, and says why', async () => {
       const heads = Array.from({ length: 20 }, (_, index) => `h${index + 1}`)

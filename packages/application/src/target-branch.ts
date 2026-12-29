@@ -1,5 +1,6 @@
 import { deliversInto, SettingLayerProjectValue, type TargetBranchLayers } from '@kitman/core'
 import { milestones, missions, tasks, teamDeliverySettings } from '@kitman/db'
+import { readableMission } from '@kitman/db/team-reader'
 import { and, eq, inArray, notInArray, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from './program-journal'
@@ -25,6 +26,19 @@ export const taskBranchLayers = (tx: Reader, workspaceId: string, taskId: string
       .where(and(eq(tasks.id, taskId), eq(tasks.workspaceId, workspaceId)))
       .limit(1),
     ([row]): TargetBranchLayers => row ?? {}
+  )
+
+/** The target branch a Mission names, when `person` may read it. */
+export const missionTargetBranch = (tx: Reader, workspaceId: string, missionId: string, person: string) =>
+  Effect.map(
+    tx
+      .select({ branch: missions.targetBranch })
+      .from(missions)
+      .where(
+        and(eq(missions.id, missionId), eq(missions.workspaceId, workspaceId), readableMission(missions.id, { person }))
+      )
+      .limit(1),
+    ([row]) => row?.branch ?? undefined
   )
 
 /** The Tasks among `taskIds` whose own, Milestone's or Project's target branch is `branch`. */
