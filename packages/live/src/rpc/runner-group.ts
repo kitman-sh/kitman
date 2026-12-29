@@ -877,6 +877,15 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       needsRebase: Schema.optionalKey(Schema.Boolean),
       behind: Schema.optionalKey(Schema.Boolean),
       forgeChecksRequired: Schema.optionalKey(Schema.Boolean),
+      unrequired: Schema.optionalKey(
+        Schema.Struct({
+          checks: Schema.Array(Schema.String),
+          status: Schema.Literals(['running', 'success', 'failed'])
+        })
+      ),
+      missingSignOff: Schema.optionalKey(
+        Schema.Struct({ checks: Schema.Array(Schema.String), commits: Schema.optionalKey(Schema.Array(Schema.String)) })
+      ),
       target: Schema.optionalKey(
         Schema.Struct({
           branch: Schema.String,

@@ -14,6 +14,7 @@ const row: typeof questions.$inferSelect = {
   stepKey: 'implement',
   waitId: 'wait-1',
   taskThreadEntryId: null,
+  evidenceJson: null,
   approvesDeployId: null,
   refusedPush: null,
   heldVerificationId: null,

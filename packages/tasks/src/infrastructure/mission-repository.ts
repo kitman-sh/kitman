@@ -34,6 +34,7 @@ import {
   type MissionStatus
 } from '../domain'
 import { TasksDb } from './db'
+import { makeDeliveryGrants } from './delivery-grants'
 import { announceSettings } from './task-live'
 
 const projectFromRows = (
@@ -157,6 +158,7 @@ export const MissionRepositoryLive = Layer.effect(
   MissionRepository,
   Effect.gen(function* () {
     const db = yield* TasksDb
+    const deliveryGrants = yield* makeDeliveryGrants
 
     /** Tasks show their Project and Milestone on every list, so the Workspace's reads are all read again. */
     const announced = (workspaceId: string) =>
@@ -244,6 +246,7 @@ export const MissionRepositoryLive = Layer.effect(
       })
 
     return MissionRepository.of({
+      ...deliveryGrants,
       inWorkspace: workspaceId =>
         Effect.flatMap(TeamReader, reader =>
           db

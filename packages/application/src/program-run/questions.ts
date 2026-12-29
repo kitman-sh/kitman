@@ -83,7 +83,7 @@ export interface QuestionsStore {
       readonly auto?: string
       /** Taken at once, with nobody asked, when the Run's Team delivers in full auto and nobody attends the Run. */
       readonly unattendedAuto?: string
-      /** What a full-auto answer relies on, recorded with it when full auto takes it. */
+      /** What its answer relies on, kept on the Question and recorded with the answer when full auto takes it. */
       readonly evidence?: QuestionEvidence
       readonly timeoutMillis?: number
       readonly deferredName: string
@@ -743,6 +743,7 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
                 question.pm?.deadline?.mayMove === true,
               ...(answerSchema === undefined ? undefined : { answerSchemaJson: answerSchema }),
               ...questionRow(question),
+              ...(question.evidence === undefined ? undefined : { evidenceJson: question.evidence }),
               humanOnly: classed.humanOnly,
               ...(fallback === undefined ? undefined : { defaultValue: fallback }),
               ...(defaultAt === undefined ? undefined : { defaultAt }),
