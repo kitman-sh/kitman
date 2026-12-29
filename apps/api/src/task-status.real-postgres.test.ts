@@ -8,26 +8,13 @@ import { McpPlatformLive } from '@kitman/mcp'
 import { KitmanClient } from '@kitman-sh/sdk'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
-import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Schema from 'effect/Schema'
 import * as Scope from 'effect/Scope'
-import * as Stream from 'effect/Stream'
-import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import pg from 'pg'
 import { createAgentAuthOnExecute } from './auth/auth'
 import { codeMode } from './code-mode.test-support'
-import {
-  type App,
-  appFor,
-  baseUrl,
-  clientOf,
-  connectionTo,
-  keepAlive,
-  root,
-  seeded,
-  signIn
-} from './qa-seed.test-support'
+import { appFor, clientOf, connectionTo, keepAlive, kitmanCli, seeded, served, signIn } from './qa-seed.test-support'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
@@ -52,63 +39,6 @@ const every = {
 const ReadTask = Schema.Struct({ id: Schema.String, projectedStatus: TaskProjectedStatus })
 
 const TaskRows = Schema.Struct({ items: Schema.Array(ReadTask) })
-
-const cliToken = 'qa-cli-token'
-
-/** `app` on a port of this machine, where `cliToken` stands for the signed-in `cookie`, as the CLI sends only a token. */
-const served = (app: App, cookie: string) =>
-  Effect.acquireRelease(
-    Effect.sync(() =>
-      Bun.serve({
-        port: 0,
-        fetch: request => {
-          if (request.headers.get('authorization') !== `Bearer ${cliToken}`) return new Response(null, { status: 401 })
-
-          const { pathname, search } = new URL(request.url)
-
-          return app.handle(new Request(new URL(pathname + search, baseUrl), { headers: { cookie } }))
-        }
-      })
-    ),
-    server => Effect.promise(() => server.stop(true))
-  )
-
-/** Runs the `kitman` CLI of this checkout as a signed-in person with `teamId` active, and answers what it prints. */
-const kitmanCli = (apiUrl: string, activeWorkspaceId: string, activeTeamId: string) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-    const home = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-qa-cli-' })
-
-    const store = (name: string, value: Parameters<typeof encodeJsonStringSync>[0]) =>
-      fs.writeFileString(`${home}/kitman/${name}`, encodeJsonStringSync(value))
-
-    yield* fs.makeDirectory(`${home}/kitman`)
-    yield* store('config.json', { apiUrl, activeWorkspaceId, activeTeamId })
-    yield* store('auth.json', { sessions: { [apiUrl]: { accessToken: cliToken } } })
-
-    return (...args: readonly string[]) =>
-      Effect.gen(function* () {
-        const child = yield* spawner.spawn(
-          ChildProcess.make('bun', [`${root}/apps/cli/src/index.ts`, ...args], {
-            cwd: home,
-            env: { HOME: home, XDG_CONFIG_HOME: home, KITMAN_API_URL: apiUrl },
-            extendEnv: true
-          })
-        )
-
-        const [status, stdout, stderr] = yield* Effect.all(
-          [
-            child.exitCode,
-            Stream.mkString(Stream.decodeText(child.stdout)),
-            Stream.mkString(Stream.decodeText(child.stderr))
-          ],
-          { concurrency: 3 }
-        )
-
-        return status === 0 ? stdout : yield* Effect.die(new Error(stdout + stderr))
-      }).pipe(Effect.scoped)
-  })
 
 /** The seeded QA Workspace with its Runners kept online, as its owner reads it. */
 const seededWorkspace = Effect.gen(function* () {

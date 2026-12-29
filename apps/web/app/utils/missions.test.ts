@@ -1,3 +1,4 @@
+import { shownMissionStatus } from '@kitman/core/mission-status.test-support'
 import { describe, expect, test } from 'vitest'
 import {
   draftCard,
@@ -86,6 +87,7 @@ const project = (id: string, status: 'planned' | 'active' | 'completed', leadId?
   ...(leadId === undefined ? undefined : { leadId }),
   milestones: [],
   progress: { completed: 1, total: 4 },
+  projectedStatus: shownMissionStatus(status, { completed: 1, total: 4 }),
   teams: [{ id: 'eng', key: 'ENG', name: 'Engineering' }],
   removedVisionLinks: [],
   visibility: 'workspace' as const,

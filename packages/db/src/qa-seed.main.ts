@@ -3,6 +3,8 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import { PgClient } from '@effect/sql-pg'
 import { KitmanDbLive, KitStoreLive } from '@kitman/application'
 import { currentDate } from '@kitman/core/time'
+import { MissionCompletion } from '@kitman/tasks/application'
+import { MissionId } from '@kitman/tasks/domain'
 import { SettingsPublisher, TasksDb, TasksDbLive, TasksLive } from '@kitman/tasks/infrastructure'
 import type { KitBuild } from '@kitman-sh/sdk/build'
 import { hashPassword } from 'better-auth/crypto'
@@ -23,7 +25,7 @@ import { seedMissionActivity } from './qa-mission'
 import { seedRuns } from './qa-runs'
 import { seedSchedules } from './qa-schedules'
 import { seedWork } from './qa-work'
-import { accounts, liveEvents, members, organizations, users } from './schema'
+import { accounts, liveEvents, members, missions, organizations, users } from './schema'
 
 const seeded = qaWorkspaceExists('seed')
 
@@ -58,6 +60,9 @@ const populate = (password: string, kit: KitBuild) =>
     yield* seedSchedules(createdAt)
     yield* seedRuns(createdAt, yield* installQaKit(kit))
     yield* seedMissionActivity
+    // After what the Tasks merged, which decides whether their Missions are done.
+    const seededMissions = yield* db.select({ id: missions.id }).from(missions)
+    yield* (yield* MissionCompletion).settle(seededMissions.map(mission => MissionId.make(mission.id)))
     yield* seedInbox(createdAt)
     yield* seedEvidence(createdAt)
     // Announcements carry random ids, and nobody watched a Workspace that did not exist. Some triggers wait for commit.

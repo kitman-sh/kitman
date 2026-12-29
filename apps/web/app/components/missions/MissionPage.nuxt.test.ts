@@ -1,4 +1,5 @@
 import { AtomRegistry, registryKey } from '@effect/atom-vue'
+import { shownMissionStatus } from '@kitman/core/mission-status.test-support'
 import type { ProjectDetail, ProjectProgress } from '@kitman-sh/sdk/effect'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
@@ -699,6 +700,7 @@ const markdownProject: ProjectDetail = {
   name: 'Launch',
   description: markdownDescription,
   status: 'active',
+  projectedStatus: shownMissionStatus('active', { completed: 0, total: 0 }),
   milestones: [],
   progress: { completed: 0, total: 0 },
   teams: [],

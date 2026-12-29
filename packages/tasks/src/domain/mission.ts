@@ -144,8 +144,10 @@ export class DraftNotFound extends Schema.TaggedError<DraftNotFound>()('DraftNot
 }
 
 /** Newest first; Updates posted at the same moment fall back to their ids, which are time-ordered. */
-export const newestFirst = (left: MissionUpdate, right: MissionUpdate) =>
-  right.postedAt.getTime() - left.postedAt.getTime() || (right.id < left.id ? -1 : right.id > left.id ? 1 : 0)
+export const newestFirst = (
+  left: { readonly id: string; readonly postedAt: Date },
+  right: { readonly id: string; readonly postedAt: Date }
+) => right.postedAt.getTime() - left.postedAt.getTime() || (right.id < left.id ? -1 : right.id > left.id ? 1 : 0)
 
 /** The latest Update's health; none, shown as No update, while there is no Update. */
 export const missionHealth = (updates: readonly MissionUpdate[]): MissionHealth | undefined =>

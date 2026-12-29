@@ -938,6 +938,8 @@ export const ProposalServiceLive = Layer.effect(
                 promise: diff.promise,
                 leadId,
                 status: 'planned',
+                statusSince: now,
+                workSince: now,
                 targetDate: diff.targetDate ?? null,
                 visibility: vision.visibility,
                 visionId: vision.id,

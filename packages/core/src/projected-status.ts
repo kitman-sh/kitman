@@ -69,11 +69,11 @@ export const projectedStatusRoles = {
   },
   mission: {
     planned: 'stopped',
-    'on-track': 'success',
+    'on-track': 'live',
     'at-risk': 'warning',
     'off-track': 'error',
     'no-update': 'stopped',
-    'ready-to-complete': 'attention',
+    'ready-to-complete': 'success',
     empty: 'stopped',
     paused: 'stopped',
     canceled: 'stopped',
@@ -156,7 +156,12 @@ export const RunProjectedStatus = statusOf('run', {
 
 export const TaskProjectedStatus = statusOf('task', { openQuestions: Count })
 
-export const MissionProjectedStatus = statusOf('mission', { tasksDone: Count, tasksTotal: Count })
+export const MissionProjectedStatus = statusOf('mission', {
+  tasksDone: Count,
+  tasksTotal: Count,
+  /** The completed Tasks whose merged changes no full Release holds. */
+  waitingForRelease: Schema.optionalKey(AtLeastOne)
+})
 
 export const ReleaseProjectedStatus = statusOf('release', { failedDeploys: Count })
 

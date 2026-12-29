@@ -38,6 +38,7 @@ import { VisionRepositoryLive } from './vision-repository'
 import { MeasureRepositoryLive } from './measure-repository'
 import { MissionRepositoryLive } from './mission-repository'
 import { MissionCompletionLive } from './mission-completion'
+import { MissionStatusesLive } from './mission-statuses'
 import { CatalogMeasuresLive } from './catalog-measures'
 import { LabelRepositoryLive } from './label-repository'
 import { NotificationRepositoryLive } from './notification-repository'
@@ -112,6 +113,7 @@ const Adapters = Layer.mergeAll(
   ),
   CatalogMeasuresLive.pipe(Layer.provide(TasksDbLive)),
   MissionCompletionLive.pipe(Layer.provide(TasksDbLive)),
+  MissionStatusesLive.pipe(Layer.provide(TasksDbLive)),
   // Not among `Records`, which are also built for the layers that provide `TaskRuns`, and so before it.
   TaskStatusesLive
 ).pipe(Layer.provideMerge(NotificationsPgLive))

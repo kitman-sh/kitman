@@ -233,7 +233,10 @@ const settleChangeRequestsNow = (settlement: ChangeRequestSettlement) =>
         .where(inArray(changeRequestTasks.changeRequestId, [...settlement.changeRequestIds]))
         .pipe(Effect.orDie)
 
-      yield* completion.settleTasks(linked.map(row => row.taskId))
+      yield* completion.settleTasks(
+        linked.map(row => row.taskId),
+        { delivered: true }
+      )
     })
   ).pipe(Effect.provideService(Notifications, settlement.notifications))
 
@@ -289,7 +292,10 @@ export const settleReleaseIn = (tx: Transaction, release: typeof releases.$infer
             )
             .pipe(Effect.orDie)
 
-          yield* completion.settleTasks(shipped.map(row => row.taskId))
+          yield* completion.settleTasks(
+            shipped.map(row => row.taskId),
+            { delivered: true }
+          )
         })
       )
 
@@ -356,7 +362,7 @@ export const activatePlannedMissionIn = (
 
         yield* tx
           .update(missions)
-          .set({ status: 'active', revision, updatedAt: at })
+          .set({ status: 'active', statusSince: at, revision, updatedAt: at })
           .where(eq(missions.id, missionId))
           .pipe(Effect.orDie)
 

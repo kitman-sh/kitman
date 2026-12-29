@@ -74,6 +74,8 @@ export * from './projected-status'
 
 export * from './runner-status'
 
+export * from './mission-status'
+
 export * from './release-status'
 
 export * from './runner-size'
