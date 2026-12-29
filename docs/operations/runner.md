@@ -124,7 +124,10 @@ It runs as the systemd user unit `kitman-engine-<runner-id>.service`, in the
 Runner's unit, so restarting or updating the Runner leaves it running. systemd
 restarts it on failure, and `KillMode=process` keeps its Environments running
 meanwhile. `Delegate=yes` lets it start again beside them: smolvm gives each VM a
-cgroup below the service's own. smolvm also binds a loopback port for its
+cgroup below the service's own. systemd before version 261, such as Ubuntu 24.04's, also
+needs the service's `ExecStopPost=` for that; without it the Engine does not start again
+until its last VM is gone. An Engine installed before the service had it gets it from
+`kitman runner engine install`. smolvm also binds a loopback port for its
 guests, 10081 unless told otherwise; install picks a free one from 20000 to
 29999, so several Engines fit on one machine.
 
@@ -818,11 +821,14 @@ starts with `GOMAXPROCS`, `RAYON_NUM_THREADS`, `UV_THREADPOOL_SIZE` and `VITEST_
 on `host`, `srt` and `docker` alike:
 
 ```text
-budget = max(2, floor(effective cores / compute concurrency))
+agent:        max(2, floor(effective cores / (io concurrency + compute concurrency)))
+Verification: max(1, floor(0.85 * effective cores / compute concurrency))
 ```
 
-A Runner with 24 cores that runs 8 `compute` Work Units at once gives each attempt 3 threads; one with 4 cores gives 2. The budget is read from
-the compute concurrency in effect as the attempt starts, and stays for that attempt. Kitman's value replaces any the Runner's own environment
+A Runner with 24 cores, an io concurrency of 4 and a compute concurrency of 2 gives each agent 4 threads and each
+Verification 10. An agent's share counts both, as the agents in `io` slots run beside the checks and start builds and
+tests of their own. Checks a Verification runs side by side split its budget. The budget is read from the concurrency in effect as the attempt starts, and stays
+for that attempt. Kitman's value replaces any the Runner's own environment
 sets. A Step whose Secrets, or a `command` Step whose `env`, name one of these variables fails before it starts.
 
 ### Package cache
@@ -1552,7 +1558,12 @@ with any test that failed only the second time after passing the first as `retry
 did not pass again, and any that failed the second time having never run the first, fail it as before. A fresh Postgres
 that will not start fails the verification. A failure stored before a fresh Postgres judged it runs again at the head,
 and the baseline runs again for the outcome of each test: only the files that hold the failed and skipped tests, for a
-check that ran its `affected` command. A failed check, with or without services, whose JUnit report
+check that ran its `affected` command. A baseline that passed without a report counts as passing each of them,
+which only has them run again. On the fresh Postgres such a check runs only the files that hold those tests too,
+and all that its `affected` command chooses, on another one, when those files' reports do not tell of each. A check that
+ran out of time keeps what it printed, followed by `Timed out` and by how many tests its reports show had finished. An
+unfinished run says nothing of the rest, so the check runs neither at the baseline nor on a fresh Postgres,
+and what Kitman holds of the whole check at the baseline is kept to judge it. A failed check, with or without services, whose JUnit report
 shows a suite failed with its tests skipped, as vitest reports a suite whose setup hook failed or timed out, also runs
 once more in such a checkout, unless the baseline ran showed that suite failing too or skipped all its tests, so a
 suite new at the head runs again. That run judges only those suites: one with a test passing there and none failing is

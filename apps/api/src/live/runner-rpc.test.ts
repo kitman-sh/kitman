@@ -817,16 +817,34 @@ describe('Runner RPC group', () => {
             result: { closed: true }
           },
           branchPipeline: {
-            request: { branch: 'main' },
-            reaches: ['branchPipeline', { branch: 'main' }],
-            answer: { head: 'abc', status: 'success', jobs: [{ name: 'test', status: 'success' }] },
-            result: { head: 'abc', status: 'success', jobs: [{ name: 'test', status: 'success' }] }
+            request: { branch: 'kitman/train/main', requiredBy: 'main' },
+            reaches: ['branchPipeline', { branch: 'kitman/train/main', requiredBy: 'main' }],
+            answer: {
+              head: 'abc',
+              status: 'failed',
+              jobs: [{ name: 'e2e', status: 'failed' }],
+              unrequired: { checks: ['e2e'], status: 'success' }
+            },
+            result: {
+              head: 'abc',
+              status: 'failed',
+              jobs: [{ name: 'e2e', status: 'failed' }],
+              unrequired: { checks: ['e2e'], status: 'success' }
+            }
           },
           mergeQueue: {
             request: { changeRequestId: 'cr-1' },
             reaches: ['mergeQueue', { changeRequestId: 'cr-1' }],
-            answer: { available: true, queued: false },
-            result: { available: true, queued: false }
+            answer: {
+              available: true,
+              queued: false,
+              removed: { reason: 'failed_checks', at: '2026-12-25T16:10:41Z', failedChecks: ['platform'] }
+            },
+            result: {
+              available: true,
+              queued: false,
+              removed: { reason: 'failed_checks', at: '2026-12-25T16:10:41Z', failedChecks: ['platform'] }
+            }
           },
           enqueueChangeRequest: {
             request: { changeRequestId: 'cr-1', head: 'abc' },
@@ -1012,6 +1030,12 @@ describe('Runner RPC group', () => {
               taskSplit: [{ criteria: ['Emails totals'], taskId: 'task-2', taskKey: 'KIT-2' }],
               taskSplitAsked: []
             }
+          },
+          blockersInBase: {
+            request: { ticket: { taskId: 'task-1', repoBindingId: 'repo-2' } },
+            reaches: ['blockersInBase', { ticket: { taskId: 'task-1', repoBindingId: 'repo-2' } }],
+            answer: { status: 'none' },
+            result: { status: 'none' }
           },
           proposal: {
             request: { proposalId: 'proposal-1', revision: 2 },

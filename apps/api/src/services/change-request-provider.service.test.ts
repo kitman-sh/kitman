@@ -1133,8 +1133,8 @@ describe('ChangeRequestProviderService', () => {
         ['change_request.approval', expect.objectContaining({ head, approved: false, state: 'changes_requested' })],
         ['change_request.mergeable', expect.objectContaining({ head })],
         ['change_request.comment', expect.objectContaining({ head, state: 'changes_requested' })],
-        ['change_request.mergeable', expect.objectContaining({ mergeable: true })],
-        ['change_request.dequeued', expect.objectContaining({ changeRequestId: 'cr-1', reason: 'CI_FAILURE' })]
+        ['change_request.dequeued', expect.objectContaining({ changeRequestId: 'cr-1', reason: 'CI_FAILURE' })],
+        ['change_request.mergeable', expect.objectContaining({ mergeable: true })]
       ])
     })
   )
@@ -1957,6 +1957,68 @@ describe('ChangeRequestProviderService', () => {
       })
     )
   })
+
+  it.effect('still tells of a merge queue removal GitHub dates before Kitman last read the ChangeRequest', () =>
+    Effect.gen(function* () {
+      const updatedChanges: Partial<typeof changeRequests.$inferInsert>[] = []
+      const insertedObservations: object[] = []
+      const ingresses: TriggerIngress[] = []
+
+      const service = yield* Effect.promise(() =>
+        createService({
+          db: createDb({
+            integration: integrationRow({ provider: 'github', settingsJson: { host: 'github.com' } }),
+            changes: [
+              changeRequestRow({
+                provider: 'github',
+                host: 'github.com',
+                owner: 'acme',
+                repositoryName: 'platform',
+                externalId: '42',
+                url: 'https://github.com/acme/platform/pull/42',
+                providerMetadataJson: { snapshotObservedAt: '2026-06-08T12:00:00.000Z' }
+              })
+            ],
+            updatedChanges,
+            insertedObservations
+          }),
+          decryptedCredentials: { webhookSecret: 'github-webhook-secret' },
+          ingresses
+        })
+      )
+
+      const base = githubPayload()
+
+      const body = webhookBody({
+        ...base,
+        action: 'dequeued',
+        reason: 'CI_FAILURE',
+        pull_request: { ...base.pull_request, updated_at: '2026-06-08T11:45:00.000Z' }
+      })
+
+      const deliver = service.receiveWebhook({
+        workspaceId: 'ws-1',
+        provider: 'github',
+        headers: { ...githubHeaders(body), deliveryId: 'late-dequeued' },
+        ...body
+      })
+
+      yield* deliver
+      yield* deliver
+
+      const [first, again] = ingresses
+
+      expect(ingresses.map(ingress => ingress.event.eventType)).toEqual([
+        'change_request.dequeued',
+        'change_request.dequeued'
+      ])
+      expect(first?.event.payload.data).toMatchObject({ changeRequestId: 'cr-1', reason: 'CI_FAILURE' })
+      expect(again?.event.deduplication).toEqual(first?.event.deduplication)
+      expect(again?.event.payload).toEqual(first?.event.payload)
+      expect(updatedChanges).toEqual([])
+      expect(insertedObservations[0]).toMatchObject({ safeEvidenceJson: { late: true } })
+    })
+  )
 
   it.effect('ignores out-of-order GitHub snapshots instead of regressing state or duplicating activity', () =>
     Effect.gen(function* () {

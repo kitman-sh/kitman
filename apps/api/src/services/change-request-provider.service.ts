@@ -1332,15 +1332,15 @@ export function changeRequestWatchEvents(
       }
     })
 
+  // One the queue merged leaves it too, which its closing says. Before mergeability, as a wait on both ends on the first.
+  if (normalized.dequeued !== undefined && normalized.status === 'open')
+    watched.push({ type: 'change_request.dequeued', data: { ...about, reason: normalized.dequeued } })
+
   if (metadata.mergeable !== undefined || metadata.mergeState !== undefined)
     watched.push({
       type: 'change_request.mergeable',
       data: { ...about, mergeable: metadata.mergeable ?? null, mergeState: metadata.mergeState ?? null }
     })
-
-  // One the queue merged leaves it too, which its closing says.
-  if (normalized.dequeued !== undefined && normalized.status === 'open')
-    watched.push({ type: 'change_request.dequeued', data: { ...about, reason: normalized.dequeued } })
 
   if (review === 'commented' || review === 'discussion_open' || review === 'changes_requested')
     watched.push({ type: 'change_request.comment', data: { ...about, state: review } })
@@ -2353,6 +2353,53 @@ export const ChangeRequestProviderServiceLive = Layer.effect(
             matches = yield* findMatchingChangeRequests(db, input.workspaceId, normalized)
           }
 
+          const admitWatched = (
+            changeRequest: ChangeRequestRow,
+            ingress: TriggerIngress,
+            watched: ReturnType<typeof changeRequestWatchEvents>
+          ) =>
+            Effect.forEach(watched, event =>
+              events.ingest({
+                ingress: watchIngress(ingress, event),
+                authorization: {
+                  workspaceId: changeRequest.workspaceId,
+                  ...(changeRequest.teamId === null ? undefined : { teamId: changeRequest.teamId }),
+                  trustedSource: true,
+                  canWrite: true
+                }
+              })
+            )
+
+          /**
+           * Admits what a stale delivery says of the merge queue. A removal is something that happened, not a state a
+           * later read of Kitman's shows, and `updated_at`, which dates the delivery, may be from before it.
+           */
+          const admitStaleRemoval = (changeRequest: ChangeRequestRow) =>
+            Effect.gen(function* () {
+              const removals = changeRequestWatchEvents(changeRequest, normalized).filter(
+                watched => watched.type === 'change_request.dequeued'
+              )
+
+              if (removals.length === 0) return []
+
+              const now = yield* currentDate
+              const snapshot = completeWebhookSnapshot(changeRequest, normalized)
+              const taskIds = yield* ChangeRequestTasks.tasksOf(db, changeRequest.id)
+              const [event] = providerLiveEvents(changeRequest, taskIds, snapshot, now, deliveryId)
+
+              const ingress = providerWebhookIngress({
+                changeRequest,
+                integration,
+                normalized: snapshot,
+                ...(deliveryId === undefined ? undefined : { deliveryId }),
+                event,
+                receivedAt: now,
+                bodyBytes: input.bodyBytes
+              })
+
+              return yield* admitWatched(changeRequest, ingress, removals)
+            })
+
           const startedCounts = yield* Effect.forEach(
             matches,
             changeRequest =>
@@ -2386,7 +2433,7 @@ export const ChangeRequestProviderServiceLive = Layer.effect(
                       .set({ ...merged, updatedAt: sql`${changeRequests.updatedAt}` })
                       .where(and(eq(changeRequests.id, changeRequest.id), eq(changeRequests.status, 'merged')))
 
-                  return 0
+                  return startedIn(yield* admitStaleRemoval(changeRequest))
                 }
 
                 const bounded = yield* mergeBudget
@@ -2588,18 +2635,10 @@ export const ChangeRequestProviderServiceLive = Layer.effect(
                   }
                 })
 
-                const watches = yield* Effect.forEach(
-                  changeRequestWatchEvents({ ...changeRequest, mergeRevision }, reported, taskIds),
-                  watched =>
-                    events.ingest({
-                      ingress: watchIngress(ingress, watched),
-                      authorization: {
-                        workspaceId: changeRequest.workspaceId,
-                        ...(changeRequest.teamId === null ? undefined : { teamId: changeRequest.teamId }),
-                        trustedSource: true,
-                        canWrite: true
-                      }
-                    })
+                const watches = yield* admitWatched(
+                  changeRequest,
+                  ingress,
+                  changeRequestWatchEvents({ ...changeRequest, mergeRevision }, reported, taskIds)
                 )
 
                 const deliveries = yield* admitDelivered(updated, delivered)
