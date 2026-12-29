@@ -237,9 +237,11 @@ const suitesOf = (files: readonly string[]): ReadonlySet<Suite> =>
     })
   )
 
+const runsSuite = (command: string, { run, scriptTest }: Suite) => command.includes(scriptTest ?? run)
+
 /** Whether `command` runs a suite that holds one of the test files among `changed`. */
 const runsChanged = (command: string, changed: readonly string[]) =>
-  [...suitesOf(changed)].some(({ run, scriptTest }) => command.includes(scriptTest ?? run))
+  [...suitesOf(changed)].some(suite => runsSuite(command, suite))
 
 /**
  * Chooses among the suites beside Vitest's those `changed` affects, within half of what `workers` run in time: each
@@ -285,12 +287,11 @@ export const affectedCommands = (
   if (changed.length === 0 || isDocOnlyChange(changed)) return []
 
   const everySuite = anyMatches(changed, everySuiteReads)
+  const vitest = vitestFiles.length > 0 ? [`${vitestSuite} --passWithNoTests ${vitestFiles.join(' ')}`] : []
   const commands: string[] = []
   const wholeScriptTests: string[] = []
   const changedScriptTests: string[] = []
   const ordered = [...new Set([...chosen.run, ...suites])].filter(suite => !chosen.left.includes(suite))
-
-  if (vitestFiles.length > 0) commands.push(`${vitestSuite} --passWithNoTests ${vitestFiles.join(' ')}`)
 
   for (const { run, reads, whole, scriptTest } of ordered) {
     const matchesReads = everySuite || anyMatches(changed, reads)
@@ -302,11 +303,15 @@ export const affectedCommands = (
     else if (whole !== true) commands.push(`${run} --changed=${base}`)
   }
 
-  if (wholeScriptTests.length > 0) commands.push(`${bunTestPrefix}${wholeScriptTests.join(' ')}`)
+  const scriptTests = [
+    ...(wholeScriptTests.length > 0 ? [`${bunTestPrefix}${wholeScriptTests.join(' ')}`] : []),
+    ...(changedScriptTests.length > 0 ? [`${bunTestPrefix}--changed=${base} ${changedScriptTests.join(' ')}`] : [])
+  ]
 
-  if (changedScriptTests.length > 0) commands.push(`${bunTestPrefix}--changed=${base} ${changedScriptTests.join(' ')}`)
+  // A changed one must finish, so it does not wait for the longer suites.
+  const scriptTestChanged = [...suitesOf(changed)].some(({ scriptTest }) => scriptTest !== undefined)
 
-  return commands
+  return [...vitest, ...(scriptTestChanged ? [...scriptTests, ...commands] : [...commands, ...scriptTests])]
 }
 
 const git = (cwd: string, ...args: readonly string[]) => runCommand('git', ['-C', cwd, ...args])
@@ -444,8 +449,8 @@ export const endedEarly = (options: {
   readonly failed: readonly string[]
   /** The other suites' commands that had not ended, whose results are lost. */
   readonly suites: readonly string[]
-  /** How many commands the run started with, Vitest's too. */
-  readonly commands: number
+  /** The other suites the change affects that the run started. Any other command had no test to run. */
+  readonly chosen: readonly Suite[]
 }) => {
   const finished = new Set(options.results.map(({ file }) => file))
   const unfinished = options.files.filter(file => !finished.has(file))
@@ -453,7 +458,9 @@ export const endedEarly = (options: {
   const others = unfinished.filter(file => !options.changed.includes(file))
 
   const noneFinished =
-    options.files.length > 0 ? options.results.length === 0 : options.suites.length === options.commands
+    options.results.length === 0 &&
+    (options.files.length > 0 ||
+      options.chosen.every(suite => options.suites.some(command => runsSuite(command, suite))))
 
   const lost = options.suites.filter(command => runsChanged(command, options.changed))
   const suitesLeft = options.suites.filter(command => !lost.includes(command))
@@ -640,7 +647,7 @@ const main = Effect.gen(function* () {
       results: resultsIn(report),
       failed: failed.split('\n').filter(test => test !== ''),
       suites: running.filter(command => !isVitest(command)),
-      commands: commands.length
+      chosen: others.run
     })
 
     yield* Effect.forEach(lines, line => Console.log(line), { discard: true })

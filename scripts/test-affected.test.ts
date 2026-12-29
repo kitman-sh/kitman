@@ -308,6 +308,15 @@ describe('chooseSuites', () => {
     expect(runs(run)[0]).toBe(`${kit} test:unit`)
   })
 
+  test('starts a changed script test before the longer suites', () => {
+    const changed = ['scripts/lint-code.test.ts', 'kits/software-engineering/kitman.config.ts']
+    const commands = affectedCommands('abc', changed, ['packages/a/a.test.ts'], chooseSuites(changed, new Map(), 2))
+
+    expect(commands[0]).toContain('test:vitest')
+    expect(commands[1]).toContain('./scripts/lint-code.test.ts')
+    expect(commands.at(-1)).not.toContain('./scripts/')
+  })
+
   test('takes one whose tests import what changed, and no other', () => {
     const reached = new Map([['kits/software-engineering/src/kit.contract.test.ts', 2]])
 
@@ -330,7 +339,7 @@ describe('a run its time limit ended', () => {
       results,
       failed: [],
       suites: [],
-      commands: 1
+      chosen: []
     })
 
     expect(passed).toBe(true)
@@ -346,7 +355,7 @@ describe('a run its time limit ended', () => {
       results: [],
       failed: [],
       suites: [],
-      commands: 1
+      chosen: []
     })
 
     expect(passed).toBe(false)
@@ -386,7 +395,7 @@ describe('a run its time limit ended', () => {
       results,
       failed: [],
       suites: [],
-      commands: 1
+      chosen: []
     })
 
     expect(passed).toBe(true)
@@ -403,7 +412,7 @@ describe('a run its time limit ended', () => {
       results,
       failed: [],
       suites: [],
-      commands: 1
+      chosen: []
     }
 
     expect(endedEarly(given).passed).toBe(true)
@@ -421,27 +430,39 @@ describe('a run its time limit ended', () => {
 })
 
 describe('another suite that did not finish', () => {
-  const unit = 'bun run --filter @kitman-sh/software-engineering test:unit --changed=abc'
-  const scripts = 'bun test --timeout=60000 --changed=abc ./scripts/lint-code.test.ts ./scripts/token-report.test.ts'
+  /** A run without Vitest's tests that was stopped while the commands that `left` picks still ran. */
+  const ended = (changed: readonly string[], reached: readonly string[], left: (command: string) => boolean) => {
+    const { run, left: toCi } = chooseSuites(changed, new Map(reached.map(file => [file, 1])), 4)
+    const commands = affectedCommands('abc', changed, [], { run, left: toCi })
 
-  const ended = (changed: readonly string[], commands = 3) =>
-    endedEarly({ files: [], changed, results: [], failed: [], suites: [unit, scripts], commands })
+    return endedEarly({ files: [], changed, results: [], failed: [], suites: commands.filter(left), chosen: run })
+  }
+
+  const kitTests = ['kits/software-engineering/src/kit.contract.test.ts', 'kits/software-engineering/src/plan.test.ts']
 
   test('is left to CI and named', () => {
-    const { passed, lines } = ended(['packages/sdk/src/a.ts'])
+    const { passed, lines } = ended(['kits/software-engineering/src/build.ts'], kitTests, run => run.includes(':unit'))
 
     expect(passed).toBe(true)
-    expect(lines.join('\n')).toContain('Other suites left to CI, as they did not finish: bun run --filter')
-    expect(lines.join('\n')).not.toContain('--changed')
+    expect(lines.at(-1)).toBe(
+      'Other suites left to CI, as they did not finish: bun run --filter @kitman-sh/software-engineering test:unit'
+    )
   })
 
-  test('fails the run when a test file of its own changed, or when nothing else finished', () => {
-    const own = ended(['scripts/lint-code.test.ts'])
+  test('fails the run when a test file of its own changed', () => {
+    const { passed, lines } = ended(['scripts/lint-code.test.ts'], kitTests, run => run.includes('lint-code'))
 
-    expect(own.passed).toBe(false)
-    expect(own.lines.at(-1)).toMatch(/^This fails, because these did not finish .*lint-code\.test\.ts/u)
-    expect(ended(['kits/software-engineering/src/plan.test.ts']).passed).toBe(false)
-    expect(ended(['packages/sdk/src/a.ts'], 2).passed).toBe(false)
+    expect(passed).toBe(false)
+    expect(lines.at(-1)).toMatch(/^This fails, because these did not finish .*lint-code\.test\.ts/u)
+  })
+
+  test('fails the run when no other affected one finished, though the commands without a test to run did', () => {
+    const { passed, lines } = ended(['kits/software-engineering/src/build.ts'], kitTests, run =>
+      /software-engineering|loop-docs/u.test(run)
+    )
+
+    expect(passed).toBe(false)
+    expect(lines.at(-1)).toBe('This fails, because no test file finished.')
   })
 })
 
