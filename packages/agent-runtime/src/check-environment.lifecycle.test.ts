@@ -172,7 +172,7 @@ describe.skipIf(process.platform !== 'linux')("a Verification's checks in an Env
         yield* open
 
         expect((yield* again(verification, { checkTimeout: '3 seconds' })).evidence?.head.checks).toMatchObject([
-          { name: 'slow', status: 'failed', outputTail: 'Timed out' },
+          { name: 'slow', status: 'failed', outputTail: 'slow\nTimed out' },
           { name: 'gated', status: 'passed' }
         ])
         expect(names().slice(0, 4)).toEqual(['@setup', 'slow', 'gated', '@setup'])
@@ -255,7 +255,7 @@ describe.skipIf(process.platform !== 'linux')("a Verification's checks in an Env
         while (!(yield* ended)) yield* Effect.sleep('20 millis')
 
         expect((yield* again(verification, { checkTimeout: '2 seconds' })).evidence?.head.checks).toMatchObject([
-          { name: 'gated', status: 'failed', outputTail: 'Timed out' }
+          { name: 'gated', status: 'failed', outputTail: 'begun\ndone\nTimed out' }
         ])
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )

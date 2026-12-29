@@ -639,6 +639,11 @@
       "exported": "steps.queueLooked"
     },
     {
+      "name": "conflictLooked",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.conflictLooked"
+    },
+    {
       "name": "landedInLine",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.landedInLine"
