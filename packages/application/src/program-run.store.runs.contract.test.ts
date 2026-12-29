@@ -3968,7 +3968,7 @@ contract('ProgramRunStore journal against Postgres', () => {
       ])
 
       // A Run's manifest alone is its Loop's, picked out of a version that declares others around it.
-      let picked: readonly unknown[] = []
+      let picked: readonly (JsonValue | undefined)[] = []
 
       yield* run(
         withDb(db =>
@@ -3991,8 +3991,10 @@ contract('ProgramRunStore journal against Postgres', () => {
         ).pipe(Effect.flip)
       )
 
-      expect(picked[0]).toEqual(picked[1])
-      expect(picked[0]).toMatchObject({ id: taskReaderSlug, checkout: 'read' })
+      // Read for many Runs at once, it leaves out the outline, which is most of it.
+      expect(picked[0]).toMatchObject({ id: taskReaderSlug, checkout: 'read', outline: expect.any(Array) })
+      expect(picked[0]).toEqual({ ...Object(picked[1]), outline: expect.any(Array) })
+      expect(picked[1]).not.toHaveProperty('outline')
 
       expect(
         yield* run(

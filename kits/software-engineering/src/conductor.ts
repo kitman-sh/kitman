@@ -767,7 +767,7 @@ const readsBehind = (charge: Charge) => (charge.hold || charge.level === true ? 
 const approvedToMerge = (charge: Charge, at: Conducting, head: string) =>
   charge.head === undefined || charge.head === head || (at.caughtUpFrom ?? []).includes(head)
 
-/** What full auto relies on to take its answer: the approval of the ChangeRequest head, and `head`. */
+/** What an answer to merge or release relies on, whoever gives it: the approval of the ChangeRequest head, and `head`. */
 const evidenceAt = (review: string | undefined, head: string) => ({
   ...(review === undefined ? undefined : { review }),
   head
@@ -3789,9 +3789,8 @@ export const looked = step('looked', {
                   : 'Nobody has seen those tests pass, so run them by hand before it lands.',
             default: 'Wait',
             // A full-auto Team merges what its Review approved and its checks passed.
-            ...(notRun.length === 0
-              ? { auto: 'Merge', evidence: evidenceAt(approvalAt(asking, head) ?? approvalRef(approvedBy), head) }
-              : undefined),
+            ...(notRun.length === 0 ? { auto: 'Merge' } : undefined),
+            evidence: evidenceAt(approvalAt(asking, head) ?? approvalRef(approvedBy), head),
             timeout: '1 hour'
           })
 

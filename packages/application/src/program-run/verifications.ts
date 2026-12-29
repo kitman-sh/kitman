@@ -73,7 +73,6 @@ import {
   max,
   ne,
   not,
-  notExists,
   or,
   sql,
   type SQL,
@@ -89,7 +88,7 @@ import { rootRunCreatedAt, settleDeferred, settleWorkUnit, type Transaction } fr
 import { boundaryReachedIn } from '../oversight'
 import { deliveryOwnerOf, deployWaitCause, notify, resolveDeployWait } from '../notifications'
 import { platformAmong, verificationPlatform } from '../project-platform'
-import { claimableRun, resolvesRevisions, unpausedRun } from '../runner-eligibility'
+import { claimableRun, existsPerRow, resolvesRevisions, unpausedRun } from '../runner-eligibility'
 import { judgeDeployFilesIn, readDeployFilesAt } from '../deploy-approvals'
 import {
   approvedDeploy,
@@ -124,6 +123,7 @@ import {
   reachedWorkUnit,
   requestedBy,
   heldByClaim,
+  isAttached,
   inPool,
   lapsedLease,
   type TeamReach
@@ -239,8 +239,8 @@ export interface VerificationsStore {
       readonly teamIds: readonly string[]
       /** The Runner reaches every Team of the Workspace, so `teamIds` need not list them. */
       readonly everyTeam?: boolean
-      /** The personal Runner also serves its owner's work in Workspaces they attached it to. */
-      readonly attached?: boolean
+      /** The Workspaces its owner attached the personal Runner to, where it also serves their work. */
+      readonly attachedWorkspaceIds?: readonly string[]
       readonly wholeWorkspace?: boolean
       readonly runnerId: string
       readonly runnerReplicaId: string
@@ -538,17 +538,12 @@ const runsInEnvironment = (verification: Verification) =>
   (verification.commandJson?.secrets ?? []).length === 0 &&
   verification.checksJson.every(({ secrets = [] }) => secrets.length === 0)
 
+/** The Work Unit's verification is one `where` holds for. */
+const isVerification = (where: SQL | undefined) =>
+  existsPerRow(sql`SELECT 1 FROM ${runVerifications} WHERE ${and(eq(runVerifications.id, workUnits.id), where)}`)
+
 /** A command whose Runner was lost: a claim of it only ends it. */
-const lostCommand = (q: Pick<Transaction, 'select'>) =>
-  and(
-    isNotNull(workUnits.leaseId),
-    exists(
-      q
-        .select({ id: runVerifications.id })
-        .from(runVerifications)
-        .where(and(eq(runVerifications.id, workUnits.id), isNotNull(runVerifications.commandJson)))
-    )
-  )
+const lostCommand = and(isNotNull(workUnits.leaseId), isVerification(isNotNull(runVerifications.commandJson)))
 
 const deployLost = (now: Date) => lte(workUnits.leaseExpiresAt, deployLostBefore(now))
 
@@ -582,21 +577,9 @@ export const offeredVerification = (
     },
   now: Date
 ) => {
-  const deployWhere = (found?: SQL) =>
-    q
-      .select({ id: runVerifications.id })
-      .from(runVerifications)
-      .where(and(eq(runVerifications.id, workUnits.id), isNotNull(runVerifications.deployJson), found))
-
-  const foundDeploy = deployWhere(isNotNull(runVerifications.deployScriptFoundAt))
-
-  const deployCommandWhere = (found?: SQL) =>
-    q
-      .select({ id: runVerifications.id })
-      .from(runVerifications)
-      .where(and(eq(runVerifications.id, workUnits.id), isDeployCommand, found))
-
-  const foundDeployCommand = deployCommandWhere(isNotNull(runVerifications.deployScriptFoundAt))
+  const scriptFound = isNotNull(runVerifications.deployScriptFoundAt)
+  const foundDeploy = isVerification(and(isNotNull(runVerifications.deployJson), scriptFound))
+  const foundDeployCommand = isVerification(and(isDeployCommand, scriptFound))
 
   const claimable = and(
     sql`${workUnits.kind} = 'verification'`,
@@ -608,54 +591,19 @@ export const offeredVerification = (
 
   const supported = and(
     // A Runner from before measures would decode the Work Unit as one with no checks, and fail it.
-    input.measures === true
-      ? undefined
-      : notExists(
-          q
-            .select({ id: runVerifications.id })
-            .from(runVerifications)
-            .where(and(eq(runVerifications.id, workUnits.id), isNotNull(runVerifications.measureJson)))
-        ),
+    input.measures === true ? undefined : not(isVerification(isNotNull(runVerifications.measureJson))),
     // A Runner from before resolves would run it as a verification with no checks, and report no commits.
     input.resolves === true ? undefined : not(resolvesRevisions(workUnits.id)),
     // A Runner from before versions would run it as a verification with no checks, and report no tags.
-    input.readsVersions === true
-      ? undefined
-      : notExists(
-          q
-            .select({ id: runVerifications.id })
-            .from(runVerifications)
-            .where(and(eq(runVerifications.id, workUnits.id), isNotNull(runVerifications.versionsJson)))
-        ),
+    input.readsVersions === true ? undefined : not(isVerification(isNotNull(runVerifications.versionsJson))),
     // A Runner from before compare would run it as a verification with no checks, and report no history.
-    input.compares === true
-      ? undefined
-      : notExists(
-          q
-            .select({ id: runVerifications.id })
-            .from(runVerifications)
-            .where(and(eq(runVerifications.id, workUnits.id), isNotNull(runVerifications.compareJson)))
-        ),
+    input.compares === true ? undefined : not(isVerification(isNotNull(runVerifications.compareJson))),
     // A Runner from before commands would run it as a verification with no checks, and report no command.
-    input.runsCommands === true
-      ? undefined
-      : notExists(
-          q
-            .select({ id: runVerifications.id })
-            .from(runVerifications)
-            .where(and(eq(runVerifications.id, workUnits.id), isNotNull(runVerifications.commandJson)))
-        ),
+    input.runsCommands === true ? undefined : not(isVerification(isNotNull(runVerifications.commandJson))),
     // A Runner from before Repository Profiles would run these without the base's Profile: it would pass a verify that
     // Kitman has yet to select checks for, and deploy with an undeclared `.kitman/deploy`.
-    input.readsProfiles === true
-      ? undefined
-      : notExists(
-          q
-            .select({ id: runVerifications.id })
-            .from(runVerifications)
-            .where(and(eq(runVerifications.id, workUnits.id), readsBaseProfile))
-        ),
-    exists(
+    input.readsProfiles === true ? undefined : not(isVerification(readsBaseProfile)),
+    existsPerRow(
       q
         .select({ id: runVerifications.id })
         .from(runVerifications)
@@ -664,7 +612,7 @@ export const offeredVerification = (
           and(eq(runVerifications.id, workUnits.id), platformAmong(verificationPlatform, projectPlatformsOf(input)))
         )
     ),
-    input.deploys === true ? undefined : notExists(deployWhere())
+    input.deploys === true ? undefined : not(isVerification(isNotNull(runVerifications.deployJson)))
   )
 
   // Its target's naming the Runner stands in for who started the Run, and lasts while the Runner serves the repository.
@@ -688,23 +636,13 @@ export const offeredVerification = (
     reachedWorkUnit(q, input, false),
     not(isNamedDeploy(workUnits.id)),
     or(isNull(workUnits.leaseExpiresAt), lte(workUnits.leaseExpiresAt, now)),
-    or(isNull(workUnits.leaseExpiresAt), deployLost(now), notExists(deployCommandWhere())),
+    or(isNull(workUnits.leaseExpiresAt), deployLost(now), not(isVerification(isDeployCommand))),
     input.resolveOnly === true ? resolvesRevisions(workUnits.id) : undefined,
     input.withoutChecks === true || leavesOut(input, 'checks')
       ? or(
-          exists(
-            q
-              .select({ id: runVerifications.id })
-              .from(runVerifications)
-              .where(
-                and(
-                  eq(runVerifications.id, workUnits.id),
-                  input.withoutChecks === true ? needsNoEnvironment : or(needsNoEnvironment, namesSecrets)
-                )
-              )
-          ),
+          isVerification(input.withoutChecks === true ? needsNoEnvironment : or(needsNoEnvironment, namesSecrets)),
           inArray(workUnits.id, [...(input.carriesOn ?? [])]),
-          input.withoutChecks === true ? undefined : lostCommand(q)
+          input.withoutChecks === true ? undefined : lostCommand
         )
       : undefined,
     supported,
@@ -713,12 +651,12 @@ export const offeredVerification = (
     // Any deploying Runner can find there is no script; one found runs with its Runner's own credentials, so only the
     // Run owner's personal Runner is offered it then.
     input.personalOwnerUserId === undefined
-      ? notExists(foundDeploy)
-      : or(notExists(foundDeploy), requestedBy(q, workUnits.runId, input.personalOwnerUserId)),
+      ? not(foundDeploy)
+      : or(not(foundDeploy), requestedBy(q, workUnits.runId, input.personalOwnerUserId)),
     // Likewise for the `deploy` command: any Runner may find it missing, and only the owner's runs one found.
     input.personalOwnerUserId === undefined
-      ? notExists(foundDeployCommand)
-      : or(notExists(foundDeployCommand), requestedBy(q, workUnits.runId, input.personalOwnerUserId))
+      ? not(foundDeployCommand)
+      : or(not(foundDeployCommand), requestedBy(q, workUnits.runId, input.personalOwnerUserId))
   )
 }
 
@@ -1001,7 +939,7 @@ export const verificationsStore = ({
         )
       ),
   claimVerification: input =>
-    input.teamIds.length === 0 && !reachesEveryTeam(input) && input.attached !== true && input.deployOnly !== true
+    input.teamIds.length === 0 && !reachesEveryTeam(input) && !isAttached(input) && input.deployOnly !== true
       ? Effect.undefined
       : Effect.gen(function* () {
           const now = input.now ?? (yield* currentDate)
@@ -1594,7 +1532,7 @@ export const verificationsStore = ({
         if (baseline !== undefined) yield* recordEvidence(tx, verification, baseline)
 
         const proved = withoutProved(verification, head)
-        const result = yield* verifyResult(tx, proved, head, baseline?.tree, outcome.evidence.environment)
+        const result = yield* verifyResult(tx, proved, head, baseline, outcome.evidence.environment)
 
         yield* tx
           .update(runVerifications)
@@ -2613,12 +2551,12 @@ const verifyResult = (
   tx: Transaction,
   verification: Verification,
   checked: { readonly revision: string; readonly tree: string },
-  baselineTree: string | undefined,
+  baseline: { readonly revision: string; readonly tree: string } | undefined,
   environment: VerificationEnvironment | undefined
 ) =>
   Effect.gen(function* () {
     const headTree = checked.tree
-    const checks = yield* verificationChecks(tx, verification, headTree, baselineTree)
+    const checks = yield* verificationChecks(tx, verification, headTree, baseline?.tree)
     const missing = checks.filter(entry => entry.head === undefined).map(entry => entry.check.name)
 
     if (missing.length > 0)
@@ -2627,7 +2565,11 @@ const verifyResult = (
         `No evidence at tree ${headTree} for: ${missing.join(', ')}`
       )
 
-    const recorded = checks.flatMap(({ check, head, preExisting, baseline, notRun }) =>
+    // A baseline behind the target can fail such a check for what it lacks of the target, as the head does.
+    const excusable = (check: SelectedCheck) =>
+      check.readsTarget !== true || verification.targetHead === null || baseline?.revision === verification.targetHead
+
+    const recorded = checks.flatMap(({ check, head, preExisting, baseline: atBaseline, notRun }) =>
       head === undefined
         ? []
         : [
@@ -2635,8 +2577,8 @@ const verifyResult = (
               name: head.name,
               command: head.command,
               status: head.status,
-              preExisting,
-              ...(baseline === undefined ? undefined : { baseline }),
+              preExisting: preExisting && excusable(check),
+              ...(atBaseline === undefined ? undefined : { baseline: atBaseline }),
               durationMs: head.durationMs,
               evidenceId: head.id,
               ...(head.status === 'failed'
@@ -2666,7 +2608,7 @@ const verifyResult = (
       revision: checked.revision,
       tree: headTree,
       passed: recorded.every(check => check.status === 'passed' || check.preExisting),
-      ...(baselineTree === undefined ? { unchanged: true } : undefined),
+      ...(baseline === undefined ? { unchanged: true } : undefined),
       checks: recorded,
       ...(verification.proofJson === null ? undefined : { proof: verification.proofJson }),
       ...(environment === undefined ? undefined : { environment }),

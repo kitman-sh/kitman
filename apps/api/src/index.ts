@@ -19,6 +19,7 @@ import { createApp, maxRequestBodySize } from './app'
 import { checkCodeMode } from '@kitman/mcp'
 import { AppConfig, AppConfigLive } from './infra/config'
 import { AppLayer } from './layer'
+import { CurrentWork, namingWork, watchMainThread } from './main-thread-watch'
 import { drainServer } from './server-drain'
 import { AssetStorageService } from './services/asset-storage.service'
 import type { RunnerService } from './services/runner.service'
@@ -118,6 +119,8 @@ const serve = Effect.gen(function* () {
   const storage = yield* AssetStorageService
   const app = yield* createApp({ context, config, auth })
 
+  yield* watchMainThread()
+
   // Drained on shutdown, before the layers close the pool the requests in flight use.
   yield* Effect.acquireRelease(
     Effect.sync(
@@ -147,6 +150,7 @@ const serve = Effect.gen(function* () {
       )
     ),
     Effect.repeat(Schedule.spaced('60 seconds')),
+    Effect.provideService(CurrentWork, 'change request reconciliation'),
     // Scoped: it stops with serve, before the layers close the pool it uses.
     Effect.forkScoped
   )
@@ -157,6 +161,7 @@ const serve = Effect.gen(function* () {
       Effect.logError('release.contents_read_failed').pipe(Effect.annotateLogs({ error_type: errorType(cause) }))
     ),
     Effect.repeat(Schedule.spaced('60 seconds')),
+    Effect.provideService(CurrentWork, 'reading what Releases contain'),
     Effect.forkScoped
   )
 
@@ -168,6 +173,7 @@ const serve = Effect.gen(function* () {
       )
     ),
     Effect.repeat(Schedule.spaced('1 hour')),
+    Effect.provideService(CurrentWork, 'subscribing GitLab webhooks'),
     Effect.forkScoped
   )
 
@@ -176,6 +182,7 @@ const serve = Effect.gen(function* () {
       Effect.logError('forge_token.notice_failed').pipe(Effect.annotateLogs({ error_type: errorType(cause) }))
     ),
     Effect.repeat(Schedule.spaced('5 minutes')),
+    Effect.provideService(CurrentWork, 'forge token notices'),
     Effect.forkScoped
   )
 
@@ -184,6 +191,7 @@ const serve = Effect.gen(function* () {
       Effect.logError('repo_token.forget_failed').pipe(Effect.annotateLogs({ error_type: errorType(cause) }))
     ),
     Effect.repeat(Schedule.spaced('5 minutes')),
+    Effect.provideService(CurrentWork, 'forgetting unused repository tokens'),
     Effect.forkScoped
   )
 
@@ -192,6 +200,7 @@ const serve = Effect.gen(function* () {
       Effect.logError('forge_token.sweep_failed').pipe(Effect.annotateLogs({ error_type: errorType(cause) }))
     ),
     Effect.repeat(Schedule.spaced('1 minute')),
+    Effect.provideService(CurrentWork, 'revoking ended forge tokens'),
     Effect.forkScoped
   )
 
@@ -280,7 +289,9 @@ if (import.meta.main) {
     BunRuntime.runMain(
       program.pipe(
         Effect.provide([AppLayer, AppConfigLive]),
-        Effect.provide(kitmanConfig().pipe(Layer.provide(BunServices.layer)))
+        Effect.provide(kitmanConfig().pipe(Layer.provide(BunServices.layer))),
+        // Around the layers too, so the work they start names itself.
+        namingWork
       )
     )
 }

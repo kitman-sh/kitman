@@ -19,7 +19,6 @@ import {
   questions,
   resourceClaims,
   runnerReplicas,
-  runnerWorkspaceAttachments,
   stepAttempts,
   tasks,
   taskTeams,
@@ -55,6 +54,7 @@ import * as Option from 'effect/Option'
 import { unrecordedAfterClaim } from './unrecorded-claims'
 import {
   attachedWork,
+  existsPerRow,
   leaseHolderServes,
   resolvesRevisions,
   takesAnyWork,
@@ -601,8 +601,8 @@ export type TeamReach = {
   readonly teamIds: readonly string[]
   readonly everyTeam?: boolean | undefined
   readonly wholeWorkspace?: boolean | undefined
-  /** The personal Runner also serves `attachedWork` of its owner, in the Workspaces they attached it to. */
-  readonly attached?: boolean | undefined
+  /** The Workspaces its owner attached the personal Runner to, where it also serves their `attachedWork`. */
+  readonly attachedWorkspaceIds?: readonly string[] | undefined
 }
 
 /**
@@ -650,7 +650,7 @@ export const queuedForSlot = (unit: string, run: string, now: Date) => {
     AND (${queued}.lease_expires_at IS NULL OR ${queued}.lease_expires_at <= ${now.toISOString()}::timestamp)
     AND (
       ${queued}.kind <> 'agent_step'
-      OR EXISTS (
+      OR ${existsPerRow(sql`
         SELECT 1 FROM ${stepAttempts} AS ${attempt}
         WHERE ${attempt}.id = ${queued}.id
           AND ${attempt}.status = 'waiting'
@@ -662,7 +662,7 @@ export const queuedForSlot = (unit: string, run: string, now: Date) => {
               AND ${question}.step_key = ${attempt}.step_key
               AND ${question}.step_attempt_id IS NOT NULL
           )
-      )
+      `)}
     )
   )`
 }
@@ -724,23 +724,18 @@ export const claimLatestOverdue = (now: Date) =>
     AND ${runReadByEveryReaderOf('recorded_run', { runId: workUnits.runId, teamId: workUnits.teamId })}
 )`.mapWith(workUnits.createdAt)
 
-/** The Workspaces whose queues a claim reads: its Runner's own, and with `runnerId` those the Runner is attached to. */
+/** The Workspaces whose queues a claim reads: its Runner's own, and those its owner attached it to. */
 export interface ClaimScope {
   readonly workspaceId: string
-  readonly runnerId?: string
+  readonly attachedWorkspaceIds?: readonly string[] | undefined
 }
 
-/** An array, not an OR with a subquery, so Postgres seeks the indexes of `work_units` that lead with the Workspace. */
-const inScope = (workspaceId: SQL, scope: ClaimScope | undefined) => {
+/** By id, not by a subquery: Postgres then knows how little of a queue they hold and seeks it by index. */
+export const inScope = (workspaceId: SQL, scope: ClaimScope | undefined) => {
   if (scope === undefined)
     return sql`${workspaceId} = ANY(ARRAY(SELECT DISTINCT active.workspace_id FROM ${workUnits} AS active WHERE active.status = 'active'))`
 
-  const attached =
-    scope.runnerId === undefined
-      ? sql``
-      : sql` UNION SELECT attachment.workspace_id FROM ${runnerWorkspaceAttachments} AS attachment WHERE attachment.runner_id = ${scope.runnerId}`
-
-  return sql`${workspaceId} = ANY(ARRAY(SELECT ${scope.workspaceId}::text${attached}))`
+  return inArray(workspaceId, [scope.workspaceId, ...(scope.attachedWorkspaceIds ?? [])])
 }
 
 /**
@@ -773,7 +768,8 @@ export const passedBounds = (now: Date, scope?: ClaimScope) => {
         ${runTeamNotPrivate('work_run')} AS team_shared, ${runContextNotPrivate('work_run')} AS context_shared,
         ${queuedForSlot('work', 'work_run', now)} AS queued, ${resolvesRevisions(sql`work.id`)} AS beside_slots
       FROM ${workUnits} AS work
-      JOIN ${runs} AS work_run ON work_run.id = work.run_id
+      -- Looked up per row, as existsPerRow does: joined plainly, a claim can read the Runs of every Workspace.
+      CROSS JOIN LATERAL (SELECT * FROM ${runs} AS own_run WHERE own_run.id = work.run_id OFFSET 0) AS work_run
       WHERE ${inScope(sql`work.workspace_id`, scope)} AND (work.status = 'active' OR ${servedLately('work', now)})
     ) AS counted
   ), tally AS (
@@ -855,6 +851,8 @@ export const claimOrderBy = (now: Date, turn: ClaimTurn, overdueSince: SQL) =>
 
 export const reachesEveryTeam = (input: TeamReach) => input.everyTeam === true || input.wholeWorkspace === true
 
+export const isAttached = (input: TeamReach) => (input.attachedWorkspaceIds ?? []).length > 0
+
 /**
  * Work in a Team the Runner serves: for a Runner of every Team any of the Workspace's, checked in the claim
  * itself rather than by first reading every Team id of the Workspace.
@@ -896,8 +894,9 @@ export const reaches = (
   )
 
 /**
- * A Work Unit the Runner reaches: in its own Workspace by `reaches`, or `inTeams` without `teamless`; with `attached`,
- * also `attachedWork` of its owner, `teamless` or not. None for a Runner of a role, whose own claims do not read this.
+ * A Work Unit the Runner reaches: in its own Workspace by `reaches`, or `inTeams` without `teamless`; with
+ * `attachedWorkspaceIds`, also `attachedWork` of its owner, `teamless` or not. None for a Runner of a role, whose own
+ * claims do not read this.
  */
 export const reachedWorkUnit = (
   tx: Pick<Transaction, 'select'>,
@@ -912,9 +911,12 @@ export const reachedWorkUnit = (
 
   return and(
     takesAnyWork(input.runnerId),
-    input.attached !== true || input.personalOwnerUserId === undefined
+    !isAttached(input) || input.personalOwnerUserId === undefined
       ? own
-      : or(own, attachedWork(input.runnerId, input.personalOwnerUserId, workUnits))
+      : and(
+          inScope(sql`${workUnits.workspaceId}`, input),
+          or(own, attachedWork(input.runnerId, input.personalOwnerUserId, workUnits))
+        )
   )
 }
 

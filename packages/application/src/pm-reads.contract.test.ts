@@ -10,7 +10,7 @@ import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { VisionCommands } from '@kitman/tasks/application'
 import { MissionId, UserId } from '@kitman/tasks/domain'
 import { TasksLive } from '@kitman/tasks/infrastructure'
-import { eq } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
@@ -24,6 +24,7 @@ import {
   journalSize,
   kitOutlines,
   missionPmJournal,
+  movedMissionPmJournal,
   visionPmJournal
 } from './pm-runs.test-support'
 import { ProgramRunStore, ProgramRunStoreLive } from './program-run.store'
@@ -103,9 +104,9 @@ const seed = Effect.gen(function* () {
 
   yield* journal(runId, visionPmJournal, { type: 'vision', id: vision.id })
 
-  const missionPms = yield* Effect.forEach(Array.from({ length: 6 }), (_, index) =>
+  const missionPm = (name: string, activities: readonly string[], under?: { visionId: string; parentRunId: string }) =>
     Effect.gen(function* () {
-      const missionId = MissionId.make(`${id}-mission-${index}`)
+      const missionId = MissionId.make(`${id}-mission-${name}`)
       const childId = createId()
 
       yield* db.insert(missions).values({
@@ -115,13 +116,14 @@ const seed = Effect.gen(function* () {
         status: 'active',
         leadId: owner,
         visibility: 'workspace',
-        visionId: vision.id
+        visionId: under?.visionId
       })
       yield* db.insert(runs).values({
         ...visionPm,
         id: childId,
-        parentRunId: runId,
-        parentDeferredName: `start_child/mission:${index}`,
+        ...(under === undefined
+          ? undefined
+          : { parentRunId: under.parentRunId, parentDeferredName: `start_child/mission:${name}` }),
         loopId: 'pm-mission',
         kitVersionId: missionLoop.id,
         kitBundleDigest: missionLoop.bundleDigest,
@@ -129,14 +131,58 @@ const seed = Effect.gen(function* () {
         startKey: null,
         status: 'running'
       })
-      yield* journal(childId, missionPmJournal, { type: 'mission', id: missionId })
+      yield* journal(childId, activities, { type: 'mission', id: missionId })
 
       return childId
     })
+
+  const missionPms = yield* Effect.forEach(Array.from({ length: 6 }), (_, index) =>
+    missionPm(String(index), missionPmJournal, { visionId: vision.id, parentRunId: runId })
   )
 
-  return { subject, runIds: [runId, ...missionPms] }
+  return { subject, runIds: [runId, ...missionPms], movedRunId: yield* missionPm('moved', movedMissionPmJournal) }
 })
+
+/** 98 Runs over 66 versions of a Kit as large as Kitman's own, as a Workspace that deploys often lists them. */
+const manyKitVersions = (runIds: readonly string[]) =>
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+    const [likeRun] = yield* db.select().from(runs).where(inArray(runs.id, runIds)).limit(1)
+
+    const [likeVersion] = yield* db
+      .select()
+      .from(kitVersions)
+      .where(eq(kitVersions.bundleDigest, digestSha256(`${id}:pm`, 'hex')))
+
+    if (likeRun === undefined || likeVersion === undefined) return yield* Effect.die('No Run to list more of')
+
+    const loops = [...(yield* kitOutlines)].map(([loopId, outline]) => ({
+      id: loopId,
+      title: `Shipped ${loopId}`,
+      outline
+    }))
+
+    const declarationsJson = decodeJsonStringSync(encodeJsonStringSync({ loops, agents: {} }))
+    const versionIds = Array.from({ length: 66 }, () => createId())
+
+    yield* Effect.forEach(versionIds, (versionId, index) =>
+      db
+        .insert(kitVersions)
+        .values({ ...likeVersion, id: versionId, number: index + 100, status: 'superseded', declarationsJson })
+    )
+    yield* db.insert(runs).values(
+      Array.from({ length: 98 }, (_, index) => ({
+        ...likeRun,
+        id: createId(),
+        parentRunId: null,
+        parentDeferredName: null,
+        loopId: 'build',
+        kitVersionId: versionIds[index % versionIds.length] ?? null,
+        startKey: null,
+        status: 'completed' as const
+      }))
+    )
+  })
 
 contract("reading a long-lived Vision's PM, against Postgres", () => {
   const runtime = ManagedRuntime.make(
@@ -201,6 +247,50 @@ contract("reading a long-lived Vision's PM, against Postgres", () => {
           seeded.runIds.map(() => [journalSize, true])
         )
         expect(result.actions).toHaveLength(visionPmJournal.filter(name => name.startsWith('action/')).length)
+        expect(blocked).toBeLessThan(healthLimitMillis)
+      }),
+    120_000
+  )
+
+  it.live(
+    'leaves the API able to answer its health check while a PM that moved from Kit to Kit is shown',
+    () =>
+      Effect.gen(function* () {
+        const { result, blocked } = yield* Effect.promise(() =>
+          runtime.runPromise(
+            blockedMillisDuring(Effect.flatMap(RunOperations, operations => operations.show(seeded.movedRunId)))
+          )
+        )
+
+        expect(result.activities).toHaveLength(movedMissionPmJournal.length)
+        expect(result.graph.outline).toBeDefined()
+        expect(blocked).toBeLessThan(healthLimitMillis)
+      }),
+    300_000
+  )
+
+  it.live(
+    'leaves the API able to answer its health check while nine lists of Runs over 66 versions of a large Kit are read',
+    () =>
+      Effect.gen(function* () {
+        const { result, blocked } = yield* Effect.promise(() =>
+          runtime.runPromise(
+            Effect.gen(function* () {
+              yield* manyKitVersions(seeded.runIds)
+              const { list } = yield* RunOperations
+
+              return yield* blockedMillisDuring(
+                Effect.forEach(Array.from({ length: 9 }), () => list({ workspaceId, limit: 100 }), {
+                  concurrency: 'unbounded'
+                })
+              )
+            })
+          )
+        )
+
+        expect(result.map(({ items }) => items.filter(({ loop }) => loop.title === 'Shipped build').length)).toEqual(
+          Array.from({ length: 9 }, () => 98)
+        )
         expect(blocked).toBeLessThan(healthLimitMillis)
       }),
     120_000
