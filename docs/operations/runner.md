@@ -1081,6 +1081,14 @@ starts again stops what any attempt of its own left, as a crash leaves them. A p
 such as one waiting on a hung mount, shows as the `processes_unreaped` Runner Problem, with its pid and command, until
 it is gone.
 
+The Runner stops an agent whose session gains nothing for 20 minutes, as a hung model request leaves it. It does not
+while a command the agent started still runs, and gives the agent the 20 minutes again once the command ends. It takes a
+process of the attempt for such a command if it started after the agent's first tool call, unless the Harness runs it for
+itself: one with the same command line as a process that ran before that call, such as an MCP server started again, or
+OpenCode's `opencode-pty`. The Runner cannot see into Docker's virtual machine on macOS, so there an agent in the docker
+sandbox is still stopped while it waits. A command that never ends holds the Step until its `timeout`, or, where its Loop
+sets none, until someone stops the Run.
+
 Without a scope, a process that starts a session of its own and clears its environment is out of the Runner's reach:
 it is neither stopped nor listed. srt on Linux runs the agent in a PID namespace that ends with the Step, and docker in
 a container, so both still hold it. Where neither holds it, on `host` without a systemd user manager or on srt

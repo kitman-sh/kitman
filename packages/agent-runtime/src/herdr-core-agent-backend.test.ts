@@ -2195,6 +2195,7 @@ describe('herdr-core Agent Backend', () => {
           reapAttempt: () => Effect.succeed([]),
           reapRunner: () => Effect.succeed([]),
           attemptRunning: () => Effect.succeed(false),
+          commandRunning: () => Effect.succeed(false),
           problems: Effect.succeed([])
         })
       )
@@ -2317,6 +2318,7 @@ describe('herdr-core Agent Backend', () => {
               Effect.succeed({ DOCKER_HOST: `unix:///runs/${runnerId}/${attemptId}/docker.sock` }),
             reapAttempt: (runnerId, attemptId) => Effect.sync(() => (reaped.push(`${runnerId} ${attemptId}`), [])),
             attemptRunning: () => Effect.succeed(false),
+            commandRunning: () => Effect.succeed(false),
             reapRunner: () => Effect.succeed([]),
             problems: Effect.succeed([])
           })

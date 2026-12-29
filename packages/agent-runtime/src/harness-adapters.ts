@@ -41,6 +41,8 @@ export type HarnessAdapter = {
   readonly id: string
   /** The canonical executable. */
   readonly binary: string
+  /** Executables it leaves running for itself once the agent has run a command, by name. */
+  readonly daemons?: readonly string[]
   readonly form: 'interactive' | 'headless'
   /** Absent where the harness takes the model from the config Kitman gives it. */
   readonly modelFlag?: string
@@ -502,6 +504,8 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
   {
     id: 'opencode',
     binary: 'opencode',
+    // It runs the agent's commands, and stays when they end.
+    daemons: ['opencode-pty'],
     form: 'interactive',
     auth: ['~/.local/share/opencode', '~/.config/opencode'],
     providerHosts: [

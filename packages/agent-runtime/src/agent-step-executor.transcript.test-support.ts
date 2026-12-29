@@ -23,6 +23,7 @@ export const attemptThatSaid = (input: {
   readonly settled?: true
   readonly spending?: Map<string, HarnessSpend>
   readonly written?: Deferred.Deferred<void>
+  readonly commandRunning?: Parameters<typeof agentStepExecutor>[0]['commandRunning']
 }) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
@@ -38,6 +39,7 @@ export const attemptThatSaid = (input: {
       ...(input.sandbox === undefined ? undefined : { sandbox: input.sandbox }),
       ...(input.stallAfter === undefined ? undefined : { stallAfter: input.stallAfter }),
       ...(input.spending === undefined ? undefined : { spending: input.spending }),
+      ...(input.commandRunning === undefined ? undefined : { commandRunning: input.commandRunning }),
       // The stall check waits on the heartbeat, so a busy host cannot stall the attempt before its session is written.
       heartbeat: () =>
         Effect.as(Effect.andThen(Deferred.succeed(stallChecked, undefined), Deferred.await(sessionWritten)), {

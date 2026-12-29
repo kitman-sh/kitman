@@ -1,11 +1,13 @@
 import { describe, expect, it } from '@effect/vitest'
 import * as BunServices from '@effect/platform-bun/BunServices'
+import * as Clock from 'effect/Clock'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Predicate from 'effect/Predicate'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
+import * as TestClock from 'effect/testing/TestClock'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- reads which cgroup a real process is in
 import { readFileSync } from 'node:fs'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
@@ -31,7 +33,7 @@ import { runLocalChecks } from './verification-executor'
 
 /** A process table whose processes carry `env`; those in `stubborn` outlive every signal. */
 const fakeTable = (
-  processes: readonly (StepProcess & { readonly env: Record<string, string> })[],
+  processes: readonly (StepProcess & { readonly env: Record<string, string>; readonly startedAt?: number })[],
   stubborn: number[]
 ) => {
   const running = new Map(processes.map(entry => [entry.pid, entry]))
@@ -50,7 +52,18 @@ const fakeTable = (
 
         if (!stubborn.includes(pid)) running.delete(pid)
       }),
-    alive: pid => Effect.sync(() => running.has(pid))
+    alive: pid => Effect.sync(() => running.has(pid)),
+    startTimes: pids =>
+      Effect.sync(
+        () =>
+          new Map(
+            pids.flatMap(pid => {
+              const startedAt = running.get(pid)?.startedAt
+
+              return startedAt === undefined ? [] : [[pid, startedAt] as const]
+            })
+          )
+      )
   }
 
   return {
@@ -219,7 +232,8 @@ describe('Step processes', () => {
         marked: () => Effect.sync(() => ((scans += 1), [])),
         markedAny: () => Effect.sync(() => ((scans += 1), [])),
         signal: () => Effect.void,
-        alive: () => Effect.succeed(false)
+        alive: () => Effect.succeed(false),
+        startTimes: () => Effect.succeed(new Map())
       }
 
       expect(yield* makeStepProcesses(table, options).reapAttempt('runner-1', 'attempt-empty')).toEqual([])
@@ -265,6 +279,83 @@ describe('Step processes', () => {
       expect(yield* processes.attemptRunning('runner-1', 'work-2')).toBe(true)
     })
   )
+
+  describe('looking for a command the agent started', () => {
+    const env = stepProcessEnvironment('runner-1', 'attempt-1', {})
+
+    const harness = [
+      { pid: 31, command: '/opt/opencode run --auto', env, startedAt: 1_000 },
+      { pid: 32, command: 'kitman mcp run', env, startedAt: 2_000 },
+      { pid: 33, command: 'socat UNIX-LISTEN:/tmp/proxy.sock,fork TCP:localhost:3128', env, startedAt: 900 }
+    ]
+
+    const search = { startedAfter: 5_000, harnessDaemons: ['opencode-pty'] }
+
+    const running = (...later: Parameters<typeof fakeTable>[0]) =>
+      makeStepProcesses(fakeTable([...harness, ...later], []).table, options).commandRunning(
+        'runner-1',
+        'attempt-1',
+        search
+      )
+
+    it.effect('finds one that started since its first tool call, until it ends', () =>
+      Effect.gen(function* () {
+        const { table, exit } = fakeTable(
+          [...harness, { pid: 41, command: 'sh ./measure.sh', env, startedAt: 5_000 }],
+          []
+        )
+
+        const processes = makeStepProcesses(table, options)
+
+        expect(yield* processes.commandRunning('runner-1', 'attempt-1', search)).toBe(true)
+        exit(41)
+        expect(yield* processes.commandRunning('runner-1', 'attempt-1', search)).toBe(false)
+      })
+    )
+
+    it.effect('takes none of what its Harness runs for itself for one', () =>
+      Effect.gen(function* () {
+        expect(yield* running()).toBe(false)
+        // An MCP server started again, and the proxy's fork for one connection.
+        expect(yield* running({ pid: 42, command: 'kitman mcp run', env, startedAt: 9_000 })).toBe(false)
+        expect(
+          yield* running({
+            pid: 43,
+            command: 'socat UNIX-LISTEN:/tmp/proxy.sock,fork TCP:localhost:3128',
+            env,
+            startedAt: 9_000
+          })
+        ).toBe(false)
+        expect(
+          yield* running({ pid: 44, command: '/cache/bin/opencode-pty daemon --name a', env, startedAt: 9_000 })
+        ).toBe(false)
+      })
+    )
+
+    it.effect('finds one that its Harness’s daemon runs', () =>
+      Effect.gen(function* () {
+        expect(
+          yield* running(
+            { pid: 44, command: '/cache/bin/opencode-pty daemon --name a', env, startedAt: 9_000 },
+            { pid: 45, command: '/usr/bin/bash -c ./measure', env, startedAt: 9_001 }
+          )
+        ).toBe(true)
+      })
+    )
+
+    it.effect('takes no other attempt’s for its own', () =>
+      Effect.gen(function* () {
+        expect(
+          yield* running({
+            pid: 46,
+            command: 'sh ./measure.sh',
+            env: stepProcessEnvironment('runner-1', 'attempt-2', {}),
+            startedAt: 9_000
+          })
+        ).toBe(false)
+      })
+    )
+  })
 
   it.live(
     'removes what an attempt created through Docker when it ends, and what a crashed Runner’s attempts left',
@@ -605,6 +696,27 @@ describe('Step processes', () => {
     }).pipe(Effect.provide(BunServices.layer))
   )
 
+  it.effect('reads when processes started from how long ps says they have run', () =>
+    Effect.gen(function* () {
+      const table = yield* psProcessTable.pipe(
+        Effect.updateService(ChildProcessSpawner.ChildProcessSpawner, spawner =>
+          ChildProcessSpawner.make(() =>
+            spawner.spawn(ChildProcess.make('printf', ['%s', '   41       00:05\n   42 1-01:00:00\n']))
+          )
+        )
+      )
+
+      yield* TestClock.setTime(200_000_000)
+
+      expect(yield* table.startTimes([41, 42, 43])).toEqual(
+        new Map([
+          [41, 199_995_000],
+          [42, 110_000_000]
+        ])
+      )
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
   it.live('stops what any attempt of a crashed Runner started', () =>
     Effect.gen(function* () {
       const { table, signals } = fakeTable(
@@ -635,6 +747,28 @@ describe('Step processes', () => {
     expect(stepProcessesUncontained({ sandbox: 'srt', scoped: false, platform: 'linux' })).toBeUndefined()
     expect(stepProcessesUncontained({ sandbox: 'docker', scoped: false, platform: 'darwin' })).toBeUndefined()
   })
+
+  it.live('tells a command an agent started from what ran before it, in this host’s own process table', () =>
+    Effect.gen(function* () {
+      const runnerId = `runner-command-${process.pid}`
+      const attemptId = `attempt-command-${process.pid}`
+      const processes = makeStepProcesses(yield* systemProcessTable, options)
+      const before = yield* Clock.currentTimeMillis
+      const pid = yield* startDetachedGrandchild(stepProcessEnvironment(runnerId, attemptId))
+
+      yield* Effect.addFinalizer(() => Effect.sync(() => stopProcess(pid)))
+
+      const commandRunning = (startedAfter: number) =>
+        processes.commandRunning(runnerId, attemptId, { startedAfter, harnessDaemons: [] })
+
+      expect(
+        yield* commandRunning(before - 1_000).pipe(
+          Effect.repeat({ until: found => found, schedule: Schedule.spaced('20 millis'), times: 50 })
+        )
+      ).toBe(true)
+      expect(yield* commandRunning((yield* Clock.currentTimeMillis) + 5_000)).toBe(false)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
 
   describe.skipIf(process.platform !== 'linux')('on Linux', () => {
     it.live("finds a detached process by its attempt in this host's process table", () =>

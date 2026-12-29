@@ -96,6 +96,7 @@ import { RepoMaterializationError, repositoryUrl } from './repo-materializer'
 import type { NetworkHostWatch } from './network-host-watch'
 import { withProcessLock } from './process-lock'
 import { controlFailureKind, type HarnessSpend, type ReplicaSignals } from './runner-replica'
+import type { AgentCommandSearch } from './step-processes'
 import { tempDirectoryScoped } from './temp-directory'
 import {
   approvedNetwork,
@@ -2103,7 +2104,10 @@ type AgentStepExecutorInput = {
   /** What runs a Step that requires no SandboxBackend of its own, read as each Step starts. */
   readonly sandbox?: RunnerExecutionBackend | ((work: AgentStepWorkUnit) => RunnerExecutionBackend)
   readonly checkpointEvery?: Duration.Input
-  /** How long a session may gain nothing, with no `ask` waiting on a person, before the agent is stopped. */
+  /**
+   * How long a session may gain nothing, with no `ask` waiting on a person and no command of the agent's running, before
+   * the agent is stopped.
+   */
   readonly stallAfter?: Duration.Input
   /** How often the Runner looks for an agent in `ask`; one seen at two checks in a row has its Step parked. */
   readonly parkCheckEvery?: Duration.Input
@@ -2131,6 +2135,8 @@ type AgentStepExecutorInput = {
    * that the Harness exited, so it keeps no conversation the Harness was still writing.
    */
   readonly harnessRunning?: (work: AgentStepWorkUnit) => Effect.Effect<boolean>
+  /** Whether a command the attempt's agent started still runs; without it, an agent that waits for one looks hung. */
+  readonly commandRunning?: (work: AgentStepWorkUnit, search: AgentCommandSearch) => Effect.Effect<boolean>
 }
 
 export type SessionFiles = {
@@ -2601,7 +2607,7 @@ const stepAttempt =
                 ...(sessionId === undefined ? undefined : { id: sessionId })
               })
 
-              yield* source === undefined ? relay.flush : relay.read(source)
+              yield* relay.read(source)
             })
 
       const webSearchBlock = agentWork.policies?.webSearch
@@ -2650,17 +2656,36 @@ const stepAttempt =
 
       const stallAfter = Duration.fromInputUnsafe(input.stallAfter ?? '20 minutes')
 
+      const stallCheckEvery = Duration.min(stallAfter, Duration.minutes(1))
+
+      const { commandRunning } = input
+
+      // Looked for whenever the session is quiet, not only at the limit, so the clock restarts from when a command ended.
+      const waitsOnCommand =
+        relay === undefined || commandRunning === undefined
+          ? Effect.succeed(false)
+          : Effect.gen(function* () {
+              if (!(yield* relay.stalledFor(Duration.toMillis(stallCheckEvery)))) return false
+              const startedAfter = yield* relay.beforeFirstCall
+
+              return (
+                startedAfter !== undefined &&
+                (yield* commandRunning(work, { startedAfter, harnessDaemons: adapter?.daemons ?? [] }))
+              )
+            })
+
       // A hung model request leaves the agent "working" with nothing new in its session, holding the Runner's slot.
       // A subagent's `ask` is not in that session: gone quiet on one, the Step parks, and its answer restarts the clock.
+      // Neither is a command the agent waits for: it holds the clock until it ends, or the Step's `timeout` ends both.
       const stalled =
         relay === undefined
           ? Effect.never
           : Effect.gen(function* () {
               const limit = Duration.toMillis(stallAfter)
-              let answeredAt: number | undefined
+              let waitedAt: number | undefined
 
               for (;;) {
-                yield* Effect.sleep(Duration.min(stallAfter, Duration.minutes(1)))
+                yield* Effect.sleep(stallCheckEvery)
                 const state = yield* input.heartbeat(work).pipe(Effect.option)
 
                 if (Option.isNone(state)) continue
@@ -2673,12 +2698,13 @@ const stepAttempt =
                   continue
                 }
 
+                const waiting = yield* waitsOnCommand
                 const now = yield* Clock.currentTimeMillis
 
-                if (questionSeen) answeredAt = now
+                if (questionSeen || waiting) waitedAt = now
                 questionSeen = false
 
-                if (quiet && (answeredAt === undefined || now - answeredAt >= limit))
+                if (quiet && (waitedAt === undefined || now - waitedAt >= limit))
                   return {
                     status: 'failed',
                     summary: `The agent showed no progress for ${Duration.format(stallAfter)}, so Kitman stopped it.`

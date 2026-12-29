@@ -1,12 +1,14 @@
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { type AgentStepWorkUnit, type TranscriptAppendEntry } from '@kitman/core'
 import { describe, expect, it } from '@effect/vitest'
+import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as Scope from 'effect/Scope'
 import { agentStepExecutor, askCall, services, work } from './agent-step-executor.test-support'
+import type { AgentCommandSearch } from './step-processes'
 import { attemptThatSaid, idleInError, piReply } from './agent-step-executor.transcript.test-support'
 
 describe('agent Step Transcript', () => {
@@ -356,6 +358,101 @@ describe('agent Step Transcript', () => {
       expect(outcome).toMatchObject({ status: 'failed', failureSummary: expect.stringContaining('no progress') })
     }).pipe(Effect.scoped, Effect.provide(services))
   )
+
+  describe('while a command its agent started still runs', () => {
+    const codexCall = {
+      type: 'response_item',
+      payload: { type: 'function_call', name: 'exec_command', call_id: 'call-1', arguments: '{"cmd":"./measure"}' }
+    }
+
+    const finished = { status: 'finished', summary: '' } as const
+
+    it.live('leaves an agent that waits for it running past the stall limit', () =>
+      Effect.gen(function* () {
+        const outcome = yield* attemptThatSaid({
+          harness: 'codex',
+          lines: [codexCall],
+          stallAfter: '2500 millis',
+          endsAfter: '7 seconds',
+          ended: finished,
+          outputSubmitted: true,
+          commandRunning: () => Effect.succeed(true)
+        })
+
+        expect(outcome).toEqual({ status: 'completed', tokens: 'none' })
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.live('gives the agent the stall limit again once it ends, and then stops it', () =>
+      Effect.gen(function* () {
+        const checks: number[] = []
+
+        const outcome = yield* attemptThatSaid({
+          harness: 'codex',
+          lines: [codexCall],
+          stallAfter: '2500 millis',
+          commandRunning: () => Effect.map(Clock.currentTimeMillis, now => checks.push(now) === 1)
+        })
+
+        expect(outcome).toMatchObject({ status: 'failed', failureSummary: expect.stringContaining('no progress') })
+        expect(checks.length).toBeGreaterThan(1)
+        expect((yield* Clock.currentTimeMillis) - (checks[0] ?? 0)).toBeGreaterThanOrEqual(2500)
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.live('looks only for what started since the agent’s first tool call, and past its Harness’s own daemons', () =>
+      Effect.gen(function* () {
+        const sought: AgentCommandSearch[] = []
+        const before = yield* Clock.currentTimeMillis
+
+        yield* attemptThatSaid({
+          harness: 'codex',
+          lines: [codexCall],
+          stallAfter: '2500 millis',
+          commandRunning: (_work, search) =>
+            Effect.sync(() => {
+              sought.push(search)
+
+              return false
+            })
+        })
+
+        expect(sought.length).toBeGreaterThan(0)
+        expect(sought[0]?.startedAfter).toBeGreaterThanOrEqual(before)
+        expect(sought[0]?.harnessDaemons).toEqual([])
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.live('stops an agent that called no tool, whatever its Harness runs', () =>
+      Effect.gen(function* () {
+        const outcome = yield* attemptThatSaid({
+          harness: 'codex',
+          lines: [],
+          stallAfter: '200 millis',
+          commandRunning: () => Effect.succeed(true)
+        })
+
+        expect(outcome).toMatchObject({ status: 'failed', failureSummary: expect.stringContaining('no progress') })
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.live('ends the Step at its own time budget, though the command never ends', () =>
+      Effect.gen(function* () {
+        const timedOut = 'The agent did not submit its Output before the Step timed out.'
+
+        const outcome = yield* attemptThatSaid({
+          harness: 'codex',
+          lines: [codexCall],
+          stallAfter: '2500 millis',
+          endsAfter: '7 seconds',
+          ended: { summary: timedOut },
+          commandRunning: () => Effect.succeed(true)
+        })
+
+        expect(outcome).toMatchObject({ status: 'failed', failureSummary: timedOut })
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+  })
 
   it.live('stops a Claude Code out of quota and reports it held until its limit resets', () =>
     Effect.gen(function* () {

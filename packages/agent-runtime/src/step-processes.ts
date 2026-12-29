@@ -12,6 +12,7 @@ import * as Layer from 'effect/Layer'
 import * as Predicate from 'effect/Predicate'
 import type * as Scope from 'effect/Scope'
 import { ChildProcessSpawner } from 'effect/process'
+import { psCpuSeconds } from './check-stall'
 import { runCommand } from './command'
 import { optionalEnv } from './env'
 import { cpuWeight } from './resource-budget'
@@ -90,6 +91,16 @@ export type ProcessTable = {
   readonly signal: (pid: number, signal: 'SIGTERM' | 'SIGKILL') => Effect.Effect<void>
   /** Whether `pid` still runs; a zombie holds nothing and does not. */
   readonly alive: (pid: number) => Effect.Effect<boolean>
+  /** When each of `pids` started, in epoch milliseconds, without those that are gone. */
+  readonly startTimes: (pids: readonly number[]) => Effect.Effect<ReadonlyMap<number, number>>
+}
+
+/** What tells the commands an attempt's agent started from its Harness, which runs in the same processes' environment. */
+export type AgentCommandSearch = {
+  /** A time before the agent's first tool call, by which its Harness and MCP servers had started. */
+  readonly startedAfter: number
+  /** Executables the Harness leaves running for itself after that, by name. */
+  readonly harnessDaemons: readonly string[]
 }
 
 const signalProcess = (pid: number, signal: 'SIGTERM' | 'SIGKILL') =>
@@ -143,6 +154,17 @@ const startingWait = Effect.callback<void>(resume => {
   return Effect.sync(() => clearTimeout(timer))
 })
 
+/** Linux gives times in `/proc` in USER_HZ, 100 on every architecture it supports. */
+const userHz = 100
+
+/** The fields of a `/proc/<pid>/stat` after its command, which is in parentheses and may hold any character. */
+const statFields = (stat: Uint8Array | undefined) => {
+  if (stat === undefined) return undefined
+  const text = new TextDecoder().decode(stat)
+
+  return text.slice(text.lastIndexOf(')') + 2).split(' ')
+}
+
 /** `PF_KTHREAD`, in the flags `/proc/<pid>/stat` gives. */
 const kernelThreadFlag = 0x00200000
 
@@ -159,15 +181,7 @@ export const scanProcMarked = (files: ProcFiles, markers: readonly Marker[]): Ef
 
     const found: StepProcess[] = []
 
-    /** The fields of its `stat` after its command, which is in parentheses and may hold any character. */
-    const statOf = (pid: string) => {
-      const stat = files.read(`/proc/${pid}/stat`)
-
-      if (stat === undefined) return undefined
-      const text = new TextDecoder().decode(stat)
-
-      return text.slice(text.lastIndexOf(')') + 2).split(' ')
-    }
+    const statOf = (pid: string) => statFields(files.read(`/proc/${pid}/stat`))
 
     const ended = (stat: readonly string[] | undefined) => stat !== undefined && /^[ZX]/.test(stat[0] ?? '')
 
@@ -240,7 +254,20 @@ export const procProcessTable = Effect.map(FileSystem.FileSystem, (fs): ProcessT
     fs.readFileString(`/proc/${pid}/stat`).pipe(
       Effect.map(stat => !/^[ZX]/.test(stat.slice(stat.lastIndexOf(')') + 2))),
       Effect.orElseSucceed(() => false)
-    )
+    ),
+  startTimes: pids =>
+    Effect.map(Clock.currentTimeMillis, now => {
+      const uptime = Number.parseFloat(new TextDecoder().decode(readProcFileSync('/proc/uptime')))
+
+      return new Map(
+        pids.flatMap(pid => {
+          const ticks = Number(statFields(readProcFileSync(`/proc/${pid}/stat`))?.[19])
+          const startedAt = now - (uptime - ticks / userHz) * 1000
+
+          return Number.isFinite(startedAt) ? [[pid, startedAt] as const] : []
+        })
+      )
+    })
 }))
 
 const environEntries = (environ: Uint8Array) => new TextDecoder().decode(environ).split('\0')
@@ -251,6 +278,8 @@ const commandLine = (cmdline: Uint8Array) =>
     .split('\0')
     .filter(part => part !== '')
     .join(' ')
+
+const executableName = (command: string) => (command.split(' ', 1)[0] ?? '').split('/').at(-1) ?? ''
 
 const psRows = (listed: string) =>
   listed.split('\n').flatMap(line => {
@@ -293,7 +322,27 @@ export const psProcessTable = Effect.map(ChildProcessSpawner.ChildProcessSpawner
         })
       }).pipe(Effect.orElseSucceed(() => [])),
     signal: signalProcess,
-    alive: signalled
+    alive: signalled,
+    startTimes: pids =>
+      pids.length === 0
+        ? Effect.succeed(new Map())
+        : runCommand('ps', ['-o', 'pid=,etime=', '-p', pids.join(',')], { timeout: '30 seconds' }).pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            Effect.flatMap(listed =>
+              Effect.map(
+                Clock.currentTimeMillis,
+                now =>
+                  new Map(
+                    psRows(listed).flatMap(({ pid, text }) => {
+                      const elapsed = psCpuSeconds(text.trim())
+
+                      return elapsed === undefined ? [] : [[pid, now - elapsed * 1000] as const]
+                    })
+                  )
+              )
+            ),
+            Effect.orElseSucceed(() => new Map())
+          )
   }
 })
 
@@ -452,6 +501,8 @@ export type StepProcessesValue = {
   readonly reapAttempt: (runnerId: string, attemptId: string) => Effect.Effect<readonly StepProcess[]>
   /** Whether a process the attempt, or the Work Unit of that id, started still runs. */
   readonly attemptRunning: (runnerId: string, attemptId: string) => Effect.Effect<boolean>
+  /** Whether a command the attempt's agent started still runs, not counting its Harness and what that runs for itself. */
+  readonly commandRunning: (runnerId: string, attemptId: string, search: AgentCommandSearch) => Effect.Effect<boolean>
   /**
    * Stops the herdr-cores and every process any attempt, Work Unit or check of `runnerId` started, and removes what they
    * created through Docker, as after a crash.
@@ -693,6 +744,19 @@ export const makeStepProcesses = (
       ),
     attemptRunning: (runnerId, attemptId) =>
       Effect.map(Effect.flatMap(attemptProcesses(runnerId, attemptId), running), alive => alive.length > 0),
+    commandRunning: (runnerId, attemptId, { startedAfter, harnessDaemons }) =>
+      Effect.gen(function* () {
+        const found = yield* Effect.flatMap(attemptProcesses(runnerId, attemptId), running)
+        const startTimes = yield* table.startTimes(found.map(({ pid }) => pid))
+        const late = found.filter(({ pid }) => (startTimes.get(pid) ?? 0) >= startedAfter)
+
+        // The Harness starts some of its own again later, such as an MCP server that exited or a proxy for a connection.
+        const harnessCommands = new Set(found.filter(entry => !late.includes(entry)).map(({ command }) => command))
+
+        return late.some(
+          ({ command }) => !harnessCommands.has(command) && !harnessDaemons.includes(executableName(command))
+        )
+      }),
     reapRunner: runnerId =>
       withoutHerdrCores(
         reap(
