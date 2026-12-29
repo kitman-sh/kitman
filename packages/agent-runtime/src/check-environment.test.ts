@@ -401,6 +401,34 @@ setsid ${'/usr/bin/env '.repeat(80)} /bin/sh -c 'exec /bin/sleep 300' "$@" >/dev
     120_000
   )
 
+  it.live('let what they leave running finish its cleanup when stopped', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin(none)
+      const here = yield* engineRunningHere()
+      const cleaned = `/tmp/${repository.feature}-cleaned`
+      const ready = `/tmp/${repository.feature}-ready`
+
+      const outcome = yield* verifying(
+        { sandbox: inVm(here.engine) },
+        checkedWork(repository, [
+          {
+            name: 'leaves',
+            command: `setsid sh -c 'trap "sh -c \\"sleep 1; echo cleaned >${cleaned}\\"; exit" TERM
+: >${ready}
+while :; do sleep 0.1; done' >/dev/null 2>&1 &
+until [ -e ${ready} ]; do sleep 0.1; done`
+          },
+          { name: 'after', command: `rm ${ready}; cat ${cleaned} && rm ${cleaned}` }
+        ])
+      )
+
+      expect(outcome.evidence?.head.checks.map(({ status, outputTail }) => [status, outputTail?.trim()])).toEqual([
+        ['passed', ''],
+        ['passed', 'cleaned']
+      ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('keep their results when a check does away with the directory for its files', () =>
     Effect.gen(function* () {
       const repository = yield* checkedOrigin(none)

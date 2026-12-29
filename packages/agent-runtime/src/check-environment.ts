@@ -563,21 +563,19 @@ const markedProcesses = `marked() {
  * it showed anything come from one read of its environment, as it may start another program before a second.
  * One that wrote its title over its environment, as Postgres does, shows empty lines and is not hidden.
  * In its `stat`, `start_code` ($24) is 0 until its environment, from $48 to $49, is in place; 0x200000 in $7 is a kernel
- * thread.
+ * thread. Each entry becomes one line, as a process's name and its variables may hold newlines, and `uniq` leaves one
+ * of the thousands of empty lines a title can make.
  */
 const lookAtProcesses = `look() {
-  {
-    LC_ALL=C grep -azoHE "^(${workUnitVariable}=(.*:)?$1(:.*)?$|.)" $(printf '%s/environ ' $2) 2>/dev/null | tr '\\0\\n' '\\n '
-    grep -lz '^$' $(printf '%s/environ ' $2) 2>/dev/null
-    cat $(printf '%s/stat ' $2) 2>/dev/null
-  } | awk '
-    /^[0-9]+[/]environ(:|$)/ {
-      shown[$0 + 0] = 1
-      if (/:../) print "left", $0 + 0
+  LC_ALL=C grep -azH '' $(printf '%s/environ ' $2) $(printf '%s/stat ' $2) 2>/dev/null | tr '\\0\\n' '\\n ' | LC_ALL=C uniq |
+    LC_ALL=C awk -v mark="^[0-9]+/environ:${workUnitVariable}=(.*:)?$1(:.*)?$" '
+    { pid = $0 + 0 }
+    /^[0-9]+[/]environ:/ {
+      shown[pid] = 1
+      if ($0 ~ mark) print "left", pid
       next
     }
     {
-      pid = $1 + 0
       sub(/^.*[)] /, "")
       ended = $1 ~ /[ZX]/
       kernel = int($7 / 2097152) % 2
@@ -586,24 +584,26 @@ const lookAtProcesses = `look() {
     }'
 }`
 
-/** Stops what `$1` left running: with SIGTERM, then after 10 seconds with SIGKILL. */
+/**
+ * Stops what `$1` left running: with SIGTERM, then after 10 seconds with SIGKILL. Only what ran at the first look gets
+ * SIGTERM, as what starts later may be the cleanup of a process that got it.
+ */
 const reap = `${lookAtProcesses}
 cd /proc || exit 1
-i=0 asked=' ' hidden=
+i=0
 while :; do
-  seen=$(look "$1" "\${hidden:-$(echo [0-9]*)}")
+  seen=$(look "$1" "$(echo [0-9]*)")
   left=$(echo "$seen" | sed -n 's/^left //p')
   hidden=$(echo "$seen" | sed -n 's/^hidden //p')
   [ -n "$left$hidden" ] || break
+  [ $i -gt 0 ] || unasked=" $(echo $left $hidden) "
   for pid in $left; do
-    case $asked in *" $pid "*) continue ;; esac
+    case $unasked in *" $pid "*) ;; *) continue ;; esac
     kill -TERM "$pid" 2>/dev/null
-    asked="$asked$pid "
+    unasked="\${unasked%% $pid *} \${unasked#* $pid }"
   done
   if [ $i -ge 100 ] && [ -n "$left" ]; then kill -KILL $left 2>/dev/null; fi
   [ $i -lt 120 ] || break
-  # What it stops may have started others.
-  [ -z "$left" ] || hidden=
   i=$((i + 1))
   sleep 0.1
 done`
