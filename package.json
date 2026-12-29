@@ -10,6 +10,7 @@
   "scripts": {
     "lint": "bun scripts/bench-compare.ts",
     "lint:code": "bun scripts/lint-code.ts",
+    "lint:old": "bun scripts/old-lint-code.ts",
     "lint:templates": "bun --filter @kitman/web --filter @kitman/site lint:templates",
     "format:check": "bun scripts/with-threads.ts oxfmt --check apps kits packages scripts vitest.config.ts package.json tsconfig.base.json .oxlintrc.json .oxfmtrc.json",
     "format": "oxfmt apps kits packages scripts vitest.config.ts package.json tsconfig.base.json .oxlintrc.json .oxfmtrc.json",
