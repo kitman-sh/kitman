@@ -10,6 +10,8 @@ const root = `${import.meta.dir}/..`
 
 const Step = Schema.Struct({
   if: Schema.optional(Schema.String),
+  'continue-on-error': Schema.optional(Schema.Boolean),
+  with: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   id: Schema.optional(Schema.String),
   uses: Schema.optional(Schema.String),
   run: Schema.optional(Schema.String)
@@ -281,6 +283,18 @@ describe('the platform check', () => {
     // A job may have fewer commands than steps, and `--job ''` is refused.
     for (const [index, command] of commands.entries())
       if (index > 0) expect(command.if).toContain(`matrix.files[${index}]`)
+  })
+
+  test('fetches the Engine once for the jobs with real VMs, and goes on without it', () => {
+    const { jobs } = workflow('ci.yml')
+    const cached = (name: string) => jobs[name]?.steps?.find(step => step.uses?.startsWith('actions/cache'))
+    const fetching = jobs.changes?.steps?.find(({ run }) => run === 'bun apps/cli/src/keep-engine-archive.ts')
+
+    expect(cached('changes')?.with).toEqual(cached('environments')?.with ?? {})
+    expect(fetching).toMatchObject({
+      if: "steps.filter.outputs.vm-jobs != '[]' && steps.engine.outputs.cache-hit != 'true'",
+      'continue-on-error': true
+    })
   })
 
   test('passes without images when none were affected, and with them once they are built', () => {
