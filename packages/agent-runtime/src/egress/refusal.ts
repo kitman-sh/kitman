@@ -13,6 +13,17 @@ export type RefusalReason =
   /** The name could not be looked up, or has no address. */
   | 'not_found'
   | 'unreachable'
+  /** The Environment does not trust an authority that Egress has the key of, so no reference can be swapped for it. */
+  | 'no_authority'
+  | SecretRefusalReason
+
+/**
+ * `secret_refused` is a request that carried a reference where it is not swapped, and `secret_not_in_header` a
+ * connection to a Secret's host that is not HTTP, so no header can carry the Secret.
+ */
+export const SecretRefusalReason = Schema.Literals(['secret_refused', 'secret_not_in_header'])
+
+export type SecretRefusalReason = typeof SecretRefusalReason.Type
 
 /** Whether a policy refused the host, and not a failure to reach it, which a program may well try again. */
 export const isHostRefusal = Schema.is(NetworkHostRefusal)
@@ -57,7 +68,9 @@ export type Refusal = {
   readonly host?: string
   readonly port?: number
   readonly reason: RefusalReason
+  /** The Secret's reference, never its value. */
+  readonly reference?: string
 }
 
-export const refusalLine = ({ vm, host, port, reason }: Refusal) =>
-  JSON.stringify({ event: 'egress_refused', vm, host, port, reason })
+export const refusalLine = ({ vm, host, port, reason, reference }: Refusal) =>
+  JSON.stringify({ event: 'egress_refused', vm, host, port, reason, reference })

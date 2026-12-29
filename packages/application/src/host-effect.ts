@@ -198,7 +198,7 @@ export type RunChangeRequests = {
   }) => Effect.Effect<MergeOutcome, Error>
   /** The revision the ChangeRequest merged as, as `merge` gives it; null while it is not merged. */
   readonly findMerge: (input: { readonly number: string }) => Effect.Effect<{ readonly revision: string } | null, Error>
-  /** Whether its target lands through the forge's merge queue or merge trains, and whether it is in it now. */
+  /** Whether its target lands through the forge's merge queue or merge trains, whether it is in it now, and if it is a draft. */
   readonly mergeQueue: (input: { readonly number: string }) => Effect.Effect<MergeQueueState, Error>
   /** Puts it in the forge's merge queue at `head`, once; one already in it stays. */
   readonly enqueue: (input: { readonly number: string; readonly head: string }) => Effect.Effect<EnqueueOutcome, Error>
@@ -211,6 +211,7 @@ export type RunChangeRequests = {
     {
       readonly head: string
       readonly jobs: readonly PipelineJob[]
+      readonly draft?: boolean
       readonly conflicts?: boolean
       readonly needsRebase?: boolean
       readonly behind?: boolean
@@ -249,6 +250,7 @@ export type RunChangeRequests = {
 export type MergeQueueState = {
   readonly available: boolean
   readonly queued: boolean
+  readonly draft: boolean
   /** The last time the queue let it go, for one not in it, where the forge says. */
   readonly removed?: {
     /** The forge's own word for why. */
@@ -313,6 +315,7 @@ export type PipelineState = {
   readonly sourceBranch?: string
   /** The branch the ChangeRequest merges into. */
   readonly targetBranch?: string
+  readonly draft?: boolean
   /** The forge says it conflicts with its target. */
   readonly conflicts?: boolean
   /** The forge says it must take its target in before it can merge. */
@@ -2049,7 +2052,7 @@ export const HostEffectsLive = Layer.effect(
           const reader = yield* forges.changeRequests(target.repository)
           const readAt = (yield* currentDate).toISOString()
 
-          const { head, jobs, conflicts, needsRebase, behind } = yield* reader.pipeline({
+          const { head, jobs, draft, conflicts, needsRebase, behind } = yield* reader.pipeline({
             number: target.changeRequestNumber,
             ...(readsBehind === true ? { behind: true } : undefined)
           })
@@ -2092,6 +2095,7 @@ export const HostEffectsLive = Layer.effect(
             ...(approved === undefined ? undefined : { approved }),
             ...(reviewed === undefined ? undefined : { reviewed }),
             ...(targetChecks.length === 0 ? undefined : { targetChecks }),
+            ...(draft === undefined ? undefined : { draft }),
             ...(profile.unread && targetHead !== null ? { profileUnread: targetHead } : undefined),
             ...(conflicts === undefined ? undefined : { conflicts }),
             ...(needsRebase === undefined ? undefined : { needsRebase }),

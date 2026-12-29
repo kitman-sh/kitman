@@ -1,5 +1,6 @@
 import { ForgeConflictError, ForgeLostResponseError, ForgeProviderError } from '@kitman/application'
 import { ForgeKinds, ForgeLabels } from '@kitman/core'
+import { redactCredentialText } from '@kitman/core/redaction'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import * as Effect from 'effect/Effect'
 import * as Stream from 'effect/Stream'
@@ -67,6 +68,12 @@ function missingGrant(cause: ForgeApiError) {
 /** GitHub refuses to run a CI run again, with a 403, until the run has ended. */
 const runInProgress = (cause: ForgeApiError) => cause.status === 403 && /already running/iu.test(cause.body)
 
+/** GitHub refuses a GraphQL operation with status 200 and an `errors` list, whose messages `forges` joins in its own. */
+const refusedInWords = (cause: ForgeApiError) =>
+  cause.status === 200
+    ? `: ${redactCredentialText(cause.message.replace(/^GraphQL \S+ failed: /u, '')).slice(0, 400)}`
+    : ''
+
 function translate(forge: string, operation: string, write: boolean, cause: unknown): ForgeCallError {
   const label = forgeLabel(forge)
 
@@ -93,10 +100,11 @@ function translate(forge: string, operation: string, write: boolean, cause: unkn
     // GitHub answers a rate limit with 403 or 200 too, which would read as a refusal.
     const status = cause instanceof RateLimitedError ? 429 : cause.status
     const missing = missingGrant(cause)
+    const why = missing === undefined ? refusedInWords(cause) : `: Kitman's connection lacks ${missing}`
 
     return new ForgeProviderError(
       `${forge.toUpperCase()}_HTTP_${status}`,
-      `${label} rejected the delivery operation (${status})${missing === undefined ? '' : `: Kitman's connection lacks ${missing}`}`
+      `${label} rejected the delivery operation (${status})${why}`
     )
   }
 

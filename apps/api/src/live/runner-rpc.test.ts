@@ -857,11 +857,13 @@ describe('Runner RPC group', () => {
             answer: {
               available: true,
               queued: false,
+              draft: true,
               removed: { reason: 'failed_checks', at: '2026-12-25T16:10:41Z', failedChecks: ['platform'] }
             },
             result: {
               available: true,
               queued: false,
+              draft: true,
               removed: { reason: 'failed_checks', at: '2026-12-25T16:10:41Z', failedChecks: ['platform'] }
             }
           },
@@ -1908,7 +1910,15 @@ describe('Runner RPC group', () => {
   it.effect('reads a pipeline with `behind` and `forgeChecksRequired` only when the program asks for each', () =>
     Effect.gen(function* () {
       const requests: unknown[] = []
-      const read = { head: 'h1', status: 'success' as const, source: 'forge' as const, jobs: [], behind: true }
+
+      const read = {
+        head: 'h1',
+        status: 'success' as const,
+        source: 'forge' as const,
+        jobs: [],
+        behind: true,
+        draft: true
+      }
 
       const effects: Pick<ProgramHostEffects, 'pipelineStatus'> = {
         pipelineStatus: (_lease, request) =>
@@ -1942,7 +1952,7 @@ describe('Runner RPC group', () => {
         )
       )
 
-      expect(answers).toMatchObject([{ behind: true }, { behind: true }, { behind: true }])
+      expect(answers).toEqual([read, read, read])
       expect(requests).toEqual([
         { changeRequestId: 'cr-1', behind: true },
         { changeRequestId: 'cr-1', forgeChecksRequired: true },

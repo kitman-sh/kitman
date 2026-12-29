@@ -26,7 +26,9 @@ export const openPolicies = (directory: string) =>
 
       yield* Effect.gen(function* () {
         const vm = yield* Effect.fromOption(vmOf(file))
-        policies.set(vm, yield* Schema.decodeEffect(PolicyFile)(yield* fs.readFileString(`${directory}/${file}`)))
+        const policy = Schema.decodeOption(PolicyFile)(yield* fs.readFileString(`${directory}/${file}`))
+        // Why it cannot be decoded would quote it, and it may hold a Secret's value.
+        policies.set(vm, yield* Effect.fromOption(policy))
       }).pipe(
         // Its VM is then unknown, and reaches nothing.
         Effect.catch(error => Effect.logWarning('egress_policy_unreadable', { file, reason: error.message }))

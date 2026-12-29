@@ -3609,6 +3609,27 @@ describe("a Step's Secrets", () => {
     })
   )
 
+  it.live('refuse a Secret for a database in a sandbox, before anything starts', () =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+
+      const outcome = yield* execute(
+        core,
+        withLaunch(
+          {
+            secrets: { DB_PASSWORD: planted },
+            secretDestinations: { DB_PASSWORD: { scope: 'team', hosts: ['db.example.com:5432'], version: 'v1' } }
+          },
+          { sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) } }
+        )
+      )
+
+      expect(outcome).toMatchObject({ status: 'failed', reason: 'secret_not_in_header' })
+      expect(encodeUnknownJsonStringSync(outcome)).toContain('DB_PASSWORD may be sent to db.example.com:5432')
+      expect(callsTo(core, 'terminal.run')).toEqual([])
+    })
+  )
+
   it.live('reach a docker Step on an open network only through the proxy that swaps them', ctx =>
     Effect.gen(function* () {
       if (!unixSocketsAllowed) return ctx.skip()

@@ -320,7 +320,7 @@ const forge = () => {
   /** Each ChangeRequest's head and the forge's jobs on it, and its open review threads, by number. */
   const pipelines = new Map<
     string,
-    { head: string; jobs: PipelineJob[]; conflicts?: boolean; needsRebase?: boolean; behind?: boolean }
+    { head: string; jobs: PipelineJob[]; draft?: boolean; conflicts?: boolean; needsRebase?: boolean; behind?: boolean }
   >()
 
   /** Whether each branch requires the forge's checks, for one whose rules the forge gives. */
@@ -385,7 +385,7 @@ const forge = () => {
 
         return Effect.succeed(found === undefined ? null : asOpened(found))
       }),
-    mergeQueue: ({ number }) => Effect.sync(() => ({ available: true, queued: enqueued.has(number) })),
+    mergeQueue: ({ number }) => Effect.sync(() => ({ available: true, queued: enqueued.has(number), draft: false })),
     enqueue: ({ number, head }) =>
       Effect.sync(() => {
         enqueued.set(number, head)
@@ -4816,10 +4816,11 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         })
 
         // What the forge says of its merge state comes with the read, so a Loop syncs before it runs a pipeline.
-        host.pipelines.set('123', { head: 'def5678', jobs: [], conflicts: true, needsRebase: false })
+        host.pipelines.set('123', { head: 'def5678', jobs: [], draft: true, conflicts: true, needsRebase: false })
         // With the target's head, so a Loop can tell a sync that did not settle it from a target that moved since.
         expect(yield* run(read)).toMatchObject({
           head: 'def5678',
+          draft: true,
           conflicts: true,
           needsRebase: false,
           target: { branch: 'main', head: host.branches.get('main') }
