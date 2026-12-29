@@ -4466,8 +4466,10 @@ export const verificationExecutor =
             const trackedIn = (worktree: string) =>
               Effect.map(gitAt(worktree)('ls-files', '-z'), listed => listed.split('\0').filter(file => file !== ''))
 
+            const trackedAtHead = yield* Effect.cached(trackedIn(head))
+
             const trackedFiles = yield* Effect.cached(
-              Effect.all({ baseline: trackedIn(baseline), head: trackedIn(head) })
+              Effect.all({ baseline: trackedIn(baseline), head: trackedAtHead })
             )
 
             const askOfBaseline = (
@@ -4719,7 +4721,8 @@ export const verificationExecutor =
                 if (ran.evidence.status === 'failed' && (hasNone(failures) || failed.length >= maxFailedTests))
                   return undefined
 
-                const { head: atHead } = yield* trackedFiles
+                // The baseline's checkout may be gone by now.
+                const atHead = yield* trackedAtHead
                 const ask = askedOfFiles(check, [...failed, ...skipped], { baseline: atHead, head: atHead })
 
                 return ask === undefined || ask.files.length === 0 ? undefined : ask
