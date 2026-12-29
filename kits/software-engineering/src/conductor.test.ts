@@ -156,7 +156,7 @@ const conductorOn = (
     readonly live?: LiveBranches['branches']
     readonly liveRefused?: string
     readonly threads?: readonly ReviewThreads['threads'][]
-    readonly mergeResults?: readonly MergeResult[]
+    readonly mergeResults?: readonly (MergeResult | StepFailed)[]
     readonly approve?: (request: ApprovalRequest) => typeof ApproveChangeRequestResult.Type
     readonly onMerge?: () => void
     /** Fails each note, as on a Run with no Task. */
@@ -216,13 +216,14 @@ const conductorOn = (
       comment: { run: request => Effect.sync(() => void comments.push(request)) },
       mergeChangeRequest: {
         run: request =>
-          Effect.sync((): MergeResult => {
+          Effect.suspend((): Effect.Effect<MergeResult, StepFailed> => {
             merges.push(request)
             script.onMerge?.()
 
             const results = script.mergeResults ?? [{ status: 'merged', revision: 'merged-1' }]
+            const result = results[Math.min(merges.length - 1, results.length - 1)] ?? { status: 'conflict' }
 
-            return results[Math.min(merges.length - 1, results.length - 1)] ?? { status: 'conflict' }
+            return result instanceof StepFailed ? Effect.fail(result) : Effect.succeed(result)
           }),
         approve: request =>
           Effect.sync(() => {
@@ -5767,6 +5768,130 @@ describe('conductor', () => {
       )
 
       expect(output(run.result)).toMatchObject({ status: 'merged', reason: 'Someone else merged the ChangeRequest' })
+    })
+  })
+
+  describe("a merge the Mission's delivery grant does not cover", () => {
+    const why =
+      "This merge needs a person's approval or a live delivery grant: the Mission's delivery grant has expired"
+
+    const ungranted = new StepFailed({ step: 'merge', reason: why, code: 'DeliveryGrantRequired' })
+    const merged = { status: 'merged', revision: 'merged-1' } as const
+    const fallback = 'looked/mergedOnTurn/merge-grant-fallback'
+    const ready = { ...mergeableAt(before), approved: before }
+
+    const refusedThen = (
+      answer: 'Merge' | 'Wait',
+      script: Parameters<typeof conductorOn>[1] = {},
+      pipelines: readonly PipelineStatus[] = [ready]
+    ) =>
+      Effect.runPromise(
+        conductorOn(pipelines, {
+          mergeResults: [ungranted, merged],
+          input: { merge: true, branch: 'main', releaseTrigger: 'manual' },
+          answers: { [fallback]: answer },
+          ...script
+        })
+      )
+
+    const fallbacksOf = (run: Awaited<ReturnType<typeof refusedThen>>) =>
+      run.questions.filter(({ step }) => step.endsWith('/merge-grant-fallback'))
+
+    it('passes the turn, then asks a person alone about the exact head, saying why', async () => {
+      const run = await refusedThen('Merge')
+      const names = run.steps.map(({ name }) => name)
+
+      expect(fallbacksOf(run)).toEqual([
+        {
+          step: fallback,
+          prompt: expect.stringContaining(why),
+          default: 'Wait',
+          humanOnly: true,
+          evidence: { head: before }
+        }
+      ])
+      expect(names.indexOf('looked/mergedOnTurn/pass-turn')).toBeGreaterThan(-1)
+      expect(names.indexOf('looked/mergedOnTurn/pass-turn')).toBeLessThan(names.indexOf(fallback))
+    })
+
+    it('merges the same head on a new turn once the person says Merge', async () => {
+      const run = await refusedThen('Merge')
+
+      expect(output(run.result)).toMatchObject({ status: 'merged', revision: 'merged-1' })
+      expect(run.merges.map(({ head }) => head)).toEqual([before, before])
+      expect(run.steps.map(({ name }) => name)).toContain('looked#2/mergedOnTurn/turn')
+    })
+
+    it('asks nothing more about that head, even where it asks before each merge', async () => {
+      const run = await refusedThen('Merge', {
+        input: { branch: 'main', releaseTrigger: 'manual' },
+        answers: { 'looked/merge': 'Merge', [fallback]: 'Merge' }
+      })
+
+      expect(output(run.result)).toMatchObject({ status: 'merged' })
+      expect(run.questions.map(({ step }) => step).filter(step => step.includes('merge'))).toEqual([
+        'looked/merge',
+        fallback
+      ])
+    })
+
+    it('leaves it to a person on Wait, and merges nothing', async () => {
+      const run = await refusedThen('Wait')
+
+      expect(output(run.result)).toMatchObject({ status: 'ready', reason: expect.stringContaining('delivery grant') })
+      expect(run.merges).toHaveLength(1)
+      expect(run.visits.map(({ name }) => name)).toContain('looked/mergedOnTurn/targetWatched')
+    })
+
+    it('stops for a person when the merge they agreed to is refused again', async () => {
+      const run = await refusedThen('Merge', { mergeResults: [ungranted] })
+
+      expect(output(run.result)).toMatchObject({ status: 'needs_you', reason: expect.stringContaining(why) })
+      expect(run.merges).toHaveLength(2)
+      expect(fallbacksOf(run)).toHaveLength(1)
+      expect(run.steps.map(({ name }) => name)).toContain('looked#2/mergedOnTurn/pass-turn')
+    })
+
+    it('asks again about a head pushed while it waited for the answer', async () => {
+      const again = 'looked#2/mergedOnTurn/merge-grant-fallback'
+
+      const run = await refusedThen(
+        'Merge',
+        { mergeResults: [ungranted, ungranted, merged], answers: { [fallback]: 'Merge', [again]: 'Merge' } },
+        [ready, { ...mergeableAt(after), approved: after }]
+      )
+
+      expect(output(run.result)).toMatchObject({ status: 'merged' })
+      expect(fallbacksOf(run).map(({ evidence }) => evidence)).toEqual([{ head: before }, { head: after }])
+    })
+
+    it('fails, asking nobody, on a merge refused for anything else', async () => {
+      const run = await refusedThen('Merge', {
+        mergeResults: [new StepFailed({ step: 'merge', reason: 'The forge is down' })]
+      })
+
+      expect(Exit.isFailure(run.result)).toBe(true)
+      expect(fallbacksOf(run)).toEqual([])
+    })
+
+    it.each([
+      { why: 'every test ran', notRun: [], evidence: { review: 'review-9', head: before } },
+      { why: 'verify never ran some', notRun: ['billing: skipped'], evidence: { head: before } }
+    ])('records the head on its merge Question when $why', async ({ notRun, evidence }) => {
+      const run = await Effect.runPromise(
+        conductorOn([mergeableAt(before)], {
+          input: { branch: 'main', releaseTrigger: 'manual', notRun },
+          events: {
+            'looked/approved': event('change_request.approval', {
+              ...kitmanApprovedAt(before).payload,
+              reviewId: 'review-9'
+            })
+          },
+          answers: { 'looked/merge': 'Wait' }
+        })
+      )
+
+      expect(run.questions.find(({ step }) => step === 'looked/merge')?.evidence).toEqual(evidence)
     })
   })
 
