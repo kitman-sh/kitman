@@ -191,6 +191,19 @@ contract('A push the forge refused for a workflow file, against Postgres', () =>
     })
   )
 
+  it.live('quotes the branch in the commands a person pastes, whoever named it', () =>
+    Effect.gen(function* () {
+      const claimed = yield* run(claimedStep)
+      const branch = "fix/$(id);it's"
+      yield* run(withDb(db => db.update(stepAttempts).set({ branch }).where(eq(stepAttempts.id, claimed.attempt.id))))
+      yield* run(withStore(store => store.recordCheckpoint(stepLease(claimed), checkpoint(claimed))))
+      yield* run(ask(claimed, commit))
+      const [question] = yield* run(open(claimed))
+
+      expect(question?.prompt).toContain(`git push origin '${commit}:refs/heads/fix/$(id);it'\\''s'\n`)
+    })
+  )
+
   it.live('asks about finished work once, however often the Runner asks', () =>
     Effect.gen(function* () {
       const claimed = yield* run(claimedStep)

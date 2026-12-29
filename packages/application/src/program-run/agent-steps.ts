@@ -283,11 +283,7 @@ export interface AgentStepsStore {
   }) => Effect.Effect<void, Error>
   /** Replaces the StepAttempt's checkpoint; its session names a checkpoint file the attempt kept. */
   readonly recordCheckpoint: (lease: ProgramLease, checkpoint: StepCheckpoint) => Effect.Effect<void, Error>
-  /**
-   * Asks a person about a push of the Step the forge refused for a workflow file. With `commit` its work is finished as
-   * that commit and its checkpoint holds it: released, it is offered again once the Question closes, to be pushed.
-   * Without, the agent works on, and the Question is asked once for the attempt.
-   */
+  /** Asks a person about a push of the Step the forge refused, as `askAboutRefusedPushIn` says. */
   readonly askAboutRefusedPush: (
     lease: ProgramLease,
     refused: RefusedPush & { readonly commit?: string | undefined }

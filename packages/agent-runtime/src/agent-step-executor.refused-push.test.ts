@@ -264,6 +264,62 @@ describe('a push the forge refuses for a workflow file', () => {
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 
+  /** Someone pushes `files` to the Run's branch, on `main` rather than on the held commit. */
+  const pushedInstead = (github: Effect.Success<typeof guardedForge>, files: Readonly<Record<string, string>>) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const { clone, git } = yield* fetchedByAPerson(github.origin, checkpointRef)
+      yield* git('checkout', '--quiet', '--detach', 'origin/main')
+      yield* fs.makeDirectory(`${clone}/.github/workflows`, { recursive: true })
+
+      for (const [path, content] of Object.entries(files)) yield* fs.writeFileString(`${clone}/${path}`, content)
+      yield* git('add', '--all')
+      yield* git('commit', '--quiet', '-m', 'Pushed by a person instead')
+      yield* github.asAPerson(git('push', '--quiet', 'origin', 'HEAD:refs/heads/kitman/run/run-1'))
+
+      return yield* git('rev-parse', 'HEAD')
+    })
+
+  it.live('merges the held work with another version a person pushed, and never replaces theirs', () =>
+    Effect.gen(function* () {
+      const { github, person, resumed } = yield* held
+      const theirs = yield* pushedInstead(github, { [workflow]: 'on: push\n', 'added.md': 'added\n' })
+      yield* github.granted
+
+      expect(yield* resumed()).toMatchObject({ status: 'completed' })
+      expect(person.questions).toHaveLength(1)
+      yield* github.git('merge-base', '--is-ancestor', theirs, 'kitman/run/run-1')
+      yield* github.git('merge-base', '--is-ancestor', String(person.questions[0]?.commit), 'kitman/run/run-1')
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('asks again, leaving the branch as it is, when what a person pushed conflicts with the held work', () =>
+    Effect.gen(function* () {
+      const { github, person, resumed } = yield* held
+      const theirs = yield* pushedInstead(github, { [workflow]: 'on: pull_request\n' })
+      yield* github.granted
+
+      expect(yield* resumed()).toEqual({ status: 'deferred' })
+      expect(person.questions).toHaveLength(2)
+      expect(person.questions[1]).toEqual(person.questions[0])
+      expect(yield* github.git('rev-parse', 'kitman/run/run-1')).toBe(theirs)
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('starts the push again, not the work, after a failure other than a refusal', () =>
+    Effect.gen(function* () {
+      const { github, resumed } = yield* held
+      yield* github.git('update-ref', '-d', checkpointRef)
+
+      expect(yield* resumed()).toMatchObject({
+        status: 'failed',
+        restart: { reason: 'forge_unreachable' },
+        harnessStarted: false,
+        failureSummary: expect.stringContaining(checkpointRef)
+      })
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
   it.live('asks again, with the work still held, when the forge still refuses it', () =>
     Effect.gen(function* () {
       const { person, resumed } = yield* held

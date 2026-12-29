@@ -5734,6 +5734,22 @@ contract('Evidence against Postgres', () => {
       })
     )
 
+    it.live('withdraws the Question when the command its Runner still holds fails', () =>
+      Effect.gen(function* () {
+        const { runId, held } = yield* heldCommand
+        yield* answer(runId, 'Commit pushed')
+        const lease = verificationLease(yield* claimedOf(runId))
+        yield* run(withStore(store => store.holdRefusedPush(lease, held)))
+        yield* run(
+          withStore(store =>
+            store.completeVerification(lease, { status: 'failed', failureSummary: 'The reply was lost' })
+          )
+        )
+
+        expect((yield* askedOf(runId)).map(({ status }) => status)).toEqual(['answered', 'cancelled'])
+      })
+    )
+
     it.live('waits for the same answer in a Run that was stopped and resumed, and does not run the command again', () =>
       Effect.gen(function* () {
         const { runId } = yield* heldCommand
@@ -5805,7 +5821,7 @@ contract('Evidence against Postgres', () => {
         yield* run(withStore(store => store.releaseVerification(building)))
 
         const [question] = yield* askedOf(admitted.id)
-        expect(question?.prompt).toContain(`git push --force origin ${commit}:refs/heads/kitman/train/main`)
+        expect(question?.prompt).toContain(`git push --force origin '${commit}:refs/heads/kitman/train/main'`)
         expect(yield* claimOf(admitted.id)).toBeUndefined()
 
         const granted = run(withStore(store => store.workflowsGranted(building.workUnitId)))

@@ -1165,10 +1165,7 @@ export type StepCheckpoints = {
   readonly sessionUpdated: (work: AgentStepWorkUnit) => Effect.Effect<void>
 }
 
-/**
- * Asks a person, on the Step's Run, about a push the forge refused for a workflow file. With `commit` the Step's work is
- * finished as that commit and held at its checkpoint, and the Step waits for the answer; without, its agent works on.
- */
+/** Asks a person about a push of the Step the forge refused; `commit` is its finished work, held at its checkpoint. */
 export type AskAboutRefusedPush = (
   work: AgentStepWorkUnit,
   refused: RefusedPush & { readonly commit?: string }
@@ -2227,24 +2224,33 @@ type FinishedWork = {
   readonly spent?: HarnessSpend | undefined
   /** The checkpoint that holds the Step's work. */
   readonly workCheckpoint?: string | undefined
+  /** The refusal the work was held for since; a person may have pushed to the branch, so nothing on it is replaced. */
+  readonly heldFor?: RefusedPush | undefined
 }
 
 /** Pushes the worktree as it stands to the Run's branch and reports what the Step did to it. */
 const deliverWork = (input: AgentStepExecutorInput, finished: FinishedWork) =>
   Effect.gen(function* () {
-    const { checkouts, work, worktree, branch, signOff, merge, appliedChange, spent, workCheckpoint } = finished
+    const { checkouts, work, worktree, branch, signOff, merge, appliedChange, spent, workCheckpoint, heldFor } =
+      finished
+
     const { repoBinding, mergeTarget: merging } = work
 
     const mergeCommit =
       merge === undefined ? undefined : (merge.commit ?? (yield* gitAt(worktree)('rev-parse', 'HEAD')).trim())
 
-    const pushed = yield* pushWork(worktree, branch, work.stepKey, sharedBranch(work), signOff, purpose =>
+    const shared = heldFor !== undefined || sharedBranch(work)
+
+    const pushed = yield* pushWork(worktree, branch, work.stepKey, shared, signOff, purpose =>
       checkouts.transferEnv(repoBinding, purpose)
     ).pipe(
       Effect.catchIf(
         error =>
           error instanceof BranchConflict || error instanceof ForgeUnreachable || error instanceof WorkflowPushRefused,
-        error => Effect.succeed(error)
+        error =>
+          Effect.succeed(
+            error instanceof BranchConflict && heldFor !== undefined ? new WorkflowPushRefused(heldFor) : error
+          )
       )
     )
 
@@ -2357,7 +2363,7 @@ export const holdRefusedWork = <R>({ worktree, work, refused, pushEnv, bundle, r
         times: 4,
         while: error => controlFailureKind(error) !== 'stale_lease'
       }),
-      // A Runner that stops must not leave the work pushed with nobody asked about it, nor between two tries.
+      // A Runner told to stop finishes asking first.
       Effect.uninterruptible,
       Effect.as(undefined),
       Effect.catchIf(
@@ -2372,24 +2378,25 @@ const holdWork = (
   input: AgentStepExecutorInput,
   { checkouts, work, worktree, spent }: FinishedWork,
   refused: WorkflowPushRefused,
-  delivery: HeldDelivery
+  delivery: Omit<HeldDelivery, 'refused'>
 ) =>
   Effect.gen(function* () {
     const { checkpoints, askAboutRefusedPush } = input
+    const { file, missing } = refused
 
     const failureSummary = yield* holdRefusedWork({
       worktree,
       work,
       refused,
       pushEnv: checkouts.transferEnv(work.repoBinding, 'push'),
-      bundle: { ...stepSince(work), delivery },
+      bundle: { ...stepSince(work), delivery: { ...delivery, refused: { file, missing } } },
       record:
         checkpoints === undefined || askAboutRefusedPush === undefined
           ? undefined
           : ({ ref, revision, commit }) =>
               Effect.andThen(
                 checkpoints.save(work, { ref, revision }),
-                askAboutRefusedPush(work, { file: refused.file, missing: refused.missing, commit })
+                askAboutRefusedPush(work, { file, missing, commit })
               )
     })
 
@@ -2419,6 +2426,17 @@ export const takeLanded = (
     )
   )
 
+/** Starts the push of held work again, within the restart limit: a failed Step would do the work again. */
+const heldWorkUnpushed = (error: Error, ref?: string) =>
+  ({
+    status: 'failed',
+    failureSummary: redactCredentials(
+      `The finished work held${ref === undefined ? '' : ` at ${ref}`} could not be pushed: ${error.message}`
+    ).slice(0, 4_000),
+    restart: { reason: 'forge_unreachable' },
+    harnessStarted: false
+  }) satisfies WorkUnitOutcome
+
 /** Pushes the finished work an earlier claim of the Step held for a person, or finds that they pushed it. No agent runs. */
 const deliverHeldWork = (
   input: AgentStepExecutorInput,
@@ -2427,8 +2445,14 @@ const deliverHeldWork = (
 ) =>
   Effect.gen(function* () {
     const point = yield* (input.checkpoints?.resume(work) ?? Effect.undefined).pipe(
-      Effect.retry({ schedule: Schedule.exponential('1 second'), times: 4 })
+      Effect.retry({ schedule: Schedule.exponential('1 second'), times: 4 }),
+      Effect.catchIf(
+        error => controlFailureKind(error) !== 'stale_lease',
+        error => Effect.succeed(heldWorkUnpushed(error))
+      )
     )
+
+    if (point !== undefined && 'status' in point) return point
 
     if (point?.ref === undefined || point.revision === undefined)
       return {
@@ -2441,7 +2465,7 @@ const deliverHeldWork = (
 
     return yield* Effect.gen(function* () {
       const worktree = yield* checkouts.checkout(work, work.repoBinding, { ref, revision }, { finished: true })
-      const { merge, appliedChange } = yield* heldDelivery(worktree, revision)
+      const { merge, appliedChange, refused } = yield* heldDelivery(worktree, revision)
       yield* takeLanded(checkouts, work, worktree, work.branch)
 
       // The work was committed, and signed off where the repository asks for it, before it was held.
@@ -2453,23 +2477,13 @@ const deliverHeldWork = (
         signOff: false,
         merge,
         appliedChange,
-        workCheckpoint: ref
+        workCheckpoint: ref,
+        heldFor: refused
       })
     }).pipe(
       Effect.catchIf(
         error => controlFailureKind(error) !== 'stale_lease',
-        error =>
-          Effect.succeed(
-            error instanceof ForgeUnreachable
-              ? unstartedOutcome(error)
-              : ({
-                  status: 'failed',
-                  failureSummary: redactCredentials(
-                    `The finished work held at ${ref} could not be pushed: ${error.message}`
-                  ).slice(0, 4_000),
-                  harnessStarted: false
-                } satisfies WorkUnitOutcome)
-          )
+        error => Effect.succeed(heldWorkUnpushed(error, ref))
       )
     )
   })

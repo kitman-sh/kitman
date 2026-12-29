@@ -130,6 +130,28 @@ describe('a command whose push the forge refuses for a workflow file', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live('says where the held commit is when what a person pushed conflicts with it', () =>
+    Effect.gen(function* () {
+      const { origin, github, resumed } = yield* held
+      const fs = yield* FileSystem.FileSystem
+      const { clone, git } = yield* fetchedByAPerson(origin.url, checkpointRef)
+      yield* git('checkout', '--quiet', '--detach', 'origin/main')
+      yield* fs.makeDirectory(`${clone}/.github/workflows`, { recursive: true })
+      yield* fs.writeFileString(`${clone}/${workflow}`, 'on: pull_request\n')
+      yield* git('add', '--all')
+      yield* git('commit', '--quiet', '-m', 'Pushed by a person instead')
+      yield* github.asAPerson(git('push', '--quiet', 'origin', `HEAD:refs/heads/${runBranch}`))
+      const outcome = yield* resumed(command)
+
+      expect(outcome).toMatchObject({
+        status: 'failed',
+        failureClass: 'BranchConflict',
+        failureSummary: expect.stringContaining(`kept as a git bundle at ${checkpointRef}`)
+      })
+      expect(outcome).toHaveProperty('failureSummary', expect.not.stringContaining('cannot be fetched'))
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('asks again, with the same commit held, when the forge still refuses it', () =>
     Effect.gen(function* () {
       const { asked, resumed, timesRun } = yield* held

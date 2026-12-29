@@ -3477,7 +3477,8 @@ const deliverChange = <R>(
   evidence: VerificationEvidence,
   push: Effect.Effect<string | undefined, Error, R>,
   checkouts: RunCheckouts,
-  holdRefusedPush: HoldRefusedPush | undefined
+  holdRefusedPush: HoldRefusedPush | undefined,
+  heldAt?: string
 ) =>
   Effect.gen(function* () {
     const pushed = yield* Effect.result(push)
@@ -3492,10 +3493,13 @@ const deliverChange = <R>(
 
       const conflicts = failure instanceof BranchConflict
 
+      const whereabouts = (conflict: BranchConflict) =>
+        heldAt === undefined ? unfetchable(conflict) : `Its commit is kept as a git bundle at ${heldAt}.`
+
       const unpushed: WorkUnitOutcome = {
         status: 'failed',
         failureSummary: redactCredentials(
-          `What ${command.run} changed could not be pushed to ${command.branch}: ${failure.message}${conflicts ? ` ${unfetchable(failure)} The command starts again from the same base, so it conflicts again until the branch is settled.` : ''}`
+          `What ${command.run} changed could not be pushed to ${command.branch}: ${failure.message}${conflicts ? ` ${whereabouts(failure)} The command starts again from the same base, so it conflicts again until the branch is settled.` : ''}`
         ),
         ...(conflicts ? { failureClass: 'BranchConflict' } : undefined)
       }
@@ -3564,7 +3568,8 @@ const deliverHeld = (
       // It was committed, and signed off where the repository asks for it, before it was held.
       pushChange(checkouts, work, worktree, branch, false, retryWait),
       checkouts,
-      holdRefusedPush
+      holdRefusedPush,
+      ref
     )
   })
 

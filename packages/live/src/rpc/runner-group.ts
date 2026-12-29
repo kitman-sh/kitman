@@ -312,11 +312,7 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
     success: Schema.UndefinedOr(ResumedCheckpoint),
     error: RunnerRpcError
   }),
-  /**
-   * Asks a person about a push of the Step the forge refused for a workflow file. With `commit` the Step's work is
-   * finished as that commit and its checkpoint holds it: once released, the Step is offered again when the Question
-   * closes, to push that work. Without, the agent works on and the Question is asked once.
-   */
+  /** Asks a person about a push of the Step the forge refused; `commit` is its finished work, held at its checkpoint. */
   Rpc.make('AskAboutRefusedPush', {
     payload: {
       lease: ProgramLease,

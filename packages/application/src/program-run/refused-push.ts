@@ -84,6 +84,8 @@ const askedWhileWorking = (refused: RefusedWork) => ({
   recommendationReason: `It changes no permission. ${risk}`
 })
 
+const shellQuoted = (value: string) => `'${value.replaceAll("'", String.raw`'\''`)}'`
+
 const askedOnceFinished = (refused: RefusedWork, { ref, commit, replaces = false }: HeldCommit) => ({
   prompt: [
     `Step "${refused.step}" is finished, but GitHub refused to push it to ${refused.branch} in ${refused.repository}: it changes the workflow file ${refused.file}, and ${lacks(refused)}.`,
@@ -95,8 +97,14 @@ const askedOnceFinished = (refused: RefusedWork, { ref, commit, replaces = false
     `git fetch origin ${ref}`,
     `git show FETCH_HEAD:${heldWorkBundle} > ${heldWorkBundle}`,
     `git fetch ./${heldWorkBundle} ${ref}`,
-    `git push ${replaces ? '--force ' : ''}origin ${commit}:refs/heads/${refused.branch}`,
+    `git push ${replaces ? '--force ' : ''}origin ${shellQuoted(`${commit}:refs/heads/${refused.branch}`)}`,
     '```',
+    ...(replaces
+      ? []
+      : [
+          '',
+          'If GitHub refuses that push because the branch has moved, merge the commit into the branch and push that.'
+        ]),
     '',
     'After your answer the Run goes on from this commit; the work is not done again.'
   ].join('\n'),

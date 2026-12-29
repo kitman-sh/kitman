@@ -1,4 +1,4 @@
-import { heldWorkBundle, type RefusedPush, RunnerAppliedChange } from '@kitman/core'
+import { heldWorkBundle, RefusedPush, RunnerAppliedChange } from '@kitman/core'
 import * as Data from 'effect/Data'
 import * as ByteSize from 'effect/ByteSize'
 import * as Effect from 'effect/Effect'
@@ -29,6 +29,7 @@ export const pushFailure = <E extends Error>(error: E) => {
 
 /** What pushing a finished Step's work reports that its commit does not say, kept with work held for a person. */
 export const HeldDelivery = Schema.Struct({
+  refused: RefusedPush,
   merge: Schema.optionalKey(
     Schema.Struct({
       from: Schema.String,

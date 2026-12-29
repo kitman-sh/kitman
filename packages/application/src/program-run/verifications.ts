@@ -1483,6 +1483,7 @@ export const verificationsStore = ({
         }
 
         yield* settleWorkUnit(tx, verification.id, outcome.status, now)
+        yield* cancelHeldQuestion(tx, verification.id, now)
 
         if (outcome.status === 'failed' && outcome.hostCause !== undefined)
           yield* recordHostCauseIn(tx, {
@@ -2083,6 +2084,13 @@ const recordLostRunner = (tx: Transaction, { verification, unit }: LeasedVerific
         lead
       )
 
+/** Withdraws the Question about a settled verification's work, which nothing pushes any more. */
+const cancelHeldQuestion = (tx: Transaction, verificationId: string, now: Date) =>
+  tx
+    .update(questions)
+    .set({ status: 'cancelled', resolvedAt: now, updatedAt: now })
+    .where(and(eq(questions.heldVerificationId, verificationId), eq(questions.status, 'open')))
+
 /** Fails a verification no Runner holds, such as one whose Runners kept stopping, so it stops taking them down. */
 const failUnrun = (
   tx: Transaction,
@@ -2096,10 +2104,7 @@ const failUnrun = (
       .update(runVerifications)
       .set({ status: 'failed', failureSummary: reason, completedAt: now, updatedAt: now })
       .where(eq(runVerifications.id, verification.id))
-    yield* tx
-      .update(questions)
-      .set({ status: 'cancelled', resolvedAt: now, updatedAt: now })
-      .where(and(eq(questions.heldVerificationId, verification.id), eq(questions.status, 'open')))
+    yield* cancelHeldQuestion(tx, verification.id, now)
     yield* settleWorkUnit(tx, verification.id, 'failed', now)
     yield* settleDeferred(
       tx,
