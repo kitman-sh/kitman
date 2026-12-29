@@ -3026,15 +3026,22 @@ export const RunnerServiceLive = Layer.effect(
 
         const teamIds = teamId !== undefined ? [teamId] : everyTeam ? [] : yield* runnerTeamIds(runner)
 
-        // A claim for one Team stays in the Runner's own Workspace; the claim itself reads the attachments.
-        const attached = teamId === undefined && ownership.kind === 'personal'
+        // A claim for one Team stays in the Runner's own Workspace; the claim itself checks each attachment again.
+        const attachedWorkspaceIds = teamId === undefined ? yield* attachedWorkspaceIdsOf(runnerRow) : []
 
         const personalOwner =
           runner.ownership.kind === 'personal' ? { personalOwnerUserId: runner.ownership.ownerUserId } : undefined
 
         return {
           runner,
-          reach: { ...personalOwner, workspaceId: runnerRow.workspaceId, teamIds, everyTeam, wholeWorkspace, attached },
+          reach: {
+            ...personalOwner,
+            workspaceId: runnerRow.workspaceId,
+            teamIds,
+            everyTeam,
+            wholeWorkspace,
+            attachedWorkspaceIds
+          },
           capabilities: {
             harnesses: runner.capabilities.harnesses,
             ...(runner.capabilities.defaultHarness === undefined
