@@ -1,6 +1,7 @@
 import type { ReleaseTrigger } from '@kitman/core/release-trigger'
 import {
   changeRequests,
+  changeRequestTasks,
   eventSequences,
   members,
   missions,
@@ -8,6 +9,7 @@ import {
   repoBindings,
   runs,
   tasks,
+  teamDeliverySettings,
   teams,
   visions
 } from '@kitman/db'
@@ -20,9 +22,12 @@ import {
   type TeamReaderValue
 } from '@kitman/db/team-reader'
 import { and, desc, eq, gte, inArray, isNull, ne, notExists, notInArray, or, sql, type SQL } from 'drizzle-orm'
+import { currentDate } from '@kitman/core/time'
 import * as Effect from 'effect/Effect'
+import { linked } from '../change-request-tasks'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { lockLeasedEventWaits } from '../event-waits'
+import { type DeliveryGrantRow, liveDeliveryGrantIn } from '../mission-delivery-grant'
 import { deliveryOwnerOf } from '../notifications'
 import { runSubjectsIn } from '../run-events'
 import { idleNowIn, recoverIn, runsThatRecoveredIn } from '../run-idle'
@@ -56,6 +61,13 @@ export type PmMissionWithPermissions = PmMission & {
   readonly releaseTrigger: ReleaseTrigger
   /** Once every Task is done: where its Tasks merged into its branch, and what already delivers the branch there. */
   readonly branchRepositories?: readonly BranchRepository[]
+  /** How far its live delivery grant lets its PM deliver; left out when none is live. */
+  readonly deliveryGrant?: {
+    readonly ceiling: DeliveryGrantRow['ceiling']
+    readonly deployTargets: readonly string[]
+  }
+  /** The Deploy Targets, in order, of each repository of its work that the Delivery Owner may see. */
+  readonly repositoryDeployTargets?: readonly RepositoryDeployTargets[]
   /** What the calling Run's Delivery Owner may do to the Mission. */
   readonly may: { readonly updateTargetDate: boolean; readonly moveGateToPickup: boolean }
 }
@@ -390,6 +402,62 @@ const branchRepositoriesOf = (
     })
   })
 
+type RepositoryDeployTargets = { readonly repoBindingId: string; readonly deployTargets: readonly string[] }
+
+/**
+ * The Deploy Targets, in order, of each repository `reader` may see that a Task of the Mission, a ChangeRequest of one
+ * or of the Mission's own branch, or a Team of its Tasks works in.
+ */
+const repositoryDeployTargetsOf = (
+  tx: Transaction,
+  scope: { readonly workspaceId: string; readonly missionId: string; readonly branch: string | null },
+  reader: TeamReaderValue
+) => {
+  const { workspaceId, missionId, branch } = scope
+  const inMission = and(eq(tasks.missionId, missionId), eq(tasks.workspaceId, workspaceId))
+  const missionTeams = tx.select({ teamId: tasks.teamId }).from(tasks).where(inMission)
+
+  return tx
+    .select({ repoBindingId: repoBindings.id, deployTargets: repoBindings.deployTargetsJson })
+    .from(repoBindings)
+    .where(
+      and(
+        eq(repoBindings.workspaceId, workspaceId),
+        readableTeam(repoBindings.teamId, reader),
+        or(
+          inArray(repoBindings.id, tx.select({ id: tasks.repoBindingId }).from(tasks).where(inMission)),
+          inArray(repoBindings.teamId, missionTeams),
+          inArray(
+            repoBindings.id,
+            tx
+              .select({ id: teamDeliverySettings.defaultRepoBindingId })
+              .from(teamDeliverySettings)
+              .where(inArray(teamDeliverySettings.teamId, missionTeams))
+          ),
+          inArray(
+            repoBindings.id,
+            tx
+              .select({ id: changeRequests.repoBindingId })
+              .from(changeRequestTasks)
+              .innerJoin(changeRequests, eq(changeRequests.id, changeRequestTasks.changeRequestId))
+              .innerJoin(tasks, eq(tasks.id, changeRequestTasks.taskId))
+              .where(and(linked, inMission))
+          ),
+          branch === null
+            ? undefined
+            : inArray(
+                repoBindings.id,
+                tx
+                  .select({ id: changeRequests.repoBindingId })
+                  .from(changeRequests)
+                  .where(and(eq(changeRequests.workspaceId, workspaceId), eq(changeRequests.sourceBranch, branch)))
+              )
+        )
+      )
+    )
+    .orderBy(repoBindings.id)
+}
+
 /** Locks the Mission and checks `run` is its current PM Run, which alone may do `what`. */
 export const lockMissionAsPm = (
   tx: Transaction,
@@ -546,10 +614,27 @@ export const missionReadsStore = ({ db, noticed }: StoreContext): MissionReadsSt
                 { person: reader.person }
               )
 
+        const grant = yield* liveDeliveryGrantIn(tx, {
+          workspaceId: run.workspaceId,
+          missionId,
+          now: yield* currentDate,
+          lock: false
+        })
+
+        const repositoryDeployTargets = yield* repositoryDeployTargetsOf(
+          tx,
+          { workspaceId: run.workspaceId, missionId, branch: row.targetBranch },
+          { person: reader.person }
+        )
+
         return {
           ...mission,
           ...(row.targetBranch === null ? undefined : { targetBranch: row.targetBranch }),
           ...(branchRepositories === undefined ? undefined : { branchRepositories }),
+          ...(grant === undefined
+            ? undefined
+            : { deliveryGrant: { ceiling: grant.ceiling, deployTargets: grant.deployTargetsJson } }),
+          repositoryDeployTargets,
           progress: { completed: progress?.completed ?? 0, total: progress?.total ?? 0 },
           releaseTrigger: releaseTrigger.trigger,
           may: { updateTargetDate: leadOrAdmin, moveGateToPickup: mayStartGate && row.gateTaskId !== null }

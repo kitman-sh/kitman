@@ -1885,6 +1885,21 @@ export const MissionWithPermissions = Schema.Struct({
       })
     )
   ),
+  /** How far its live delivery grant lets its PM deliver; left out when none is live, and by a Control Plane before it. */
+  deliveryGrant: Schema.optionalKey(
+    Schema.Struct({
+      ceiling: Schema.Literals(['merge', 'tag', 'deploy']),
+      /** The Deploy Targets it covers; empty unless `ceiling` is `deploy`. */
+      deployTargets: Schema.Array(Schema.String)
+    })
+  ),
+  /**
+   * The Deploy Targets, in order, of each repository of its work the Run's Delivery Owner may see; left out by a Control
+   * Plane before this field.
+   */
+  repositoryDeployTargets: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ repoBindingId: Schema.String, deployTargets: Schema.Array(Schema.String) }))
+  ),
   may: Schema.Struct({ updateTargetDate: Schema.Boolean, moveGateToPickup: Schema.Boolean })
 })
 

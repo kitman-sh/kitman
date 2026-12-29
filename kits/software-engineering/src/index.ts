@@ -61,7 +61,7 @@ import firewatch, {
   Placed
 } from './firewatch'
 import { Implemented, implemented } from './implemented'
-import { landed } from './landed'
+import { ConductorUnpublished, landed, relanded } from './landed'
 import { Opened, opened } from './opened'
 import plan, {
   Based,
@@ -335,6 +335,7 @@ export const steps = {
   filed,
   implemented,
   landed,
+  relanded,
   mergeTried,
   opened,
   planReviewed,
@@ -454,6 +455,8 @@ export { Implemented, implemented }
 export { Opened, opened }
 
 export { BuildBlocked, RebuildUnchanged, Rebuilt, standing, TakenOver }
+
+export { ConductorUnpublished, relanded }
 
 export { ChangeBuilt, isNothingToDo, NothingToDo }
 

@@ -14,6 +14,7 @@ import {
 } from '@kitman/core'
 import { describe, expect, it, vi } from '@effect/vitest'
 import * as Config from 'effect/Config'
+import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
@@ -23,6 +24,7 @@ import { tmpdir } from 'node:os'
 import { repositoryClone, runCheckouts, type ForgeAccess } from './agent-step-executor'
 import { afterRetries, forgeRefusing } from './agent-step-executor.test-support'
 import { settleCheckout } from './checkout-git'
+import { CheckStalled, makeCheckHistory } from './check-stall'
 import { runCommand } from './command'
 import { contendedReference, withoutRetryWaits } from './contended-reference.test-support'
 import { type StartCheckDocker } from './check-docker'
@@ -37,6 +39,7 @@ import {
   runLocalChecks,
   sampleMetrics,
   verificationExecutor,
+  type CheckRunFiles,
   type HeldBack
 } from './verification-executor'
 import { noRepositoryNetwork } from './repository-profile'
@@ -942,6 +945,133 @@ describe('measuring', () => {
 
       expect(outcome).toMatchObject({ status: 'failed' })
       expect(outcome.failureSummary).toMatch(/^A base sample failed/)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+describe('a check that stalls', () => {
+  it.live('keeps its log, which says what it waited for', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const host = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+      const capability = runFileCapability()
+
+      const failure = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.succeed([]),
+        checkHistory: makeCheckHistory({ floor: '1 second' }),
+        runFiles: { client: capability.runFiles, storage: capability.storage }
+      })({
+        ...work(host.origin, host.revision),
+        checks: [{ name: 'hangs', command: 'echo waits for a lock; sleep 60' }]
+      }).pipe(Effect.flip)
+
+      expect(failure).toBeInstanceOf(CheckStalled)
+      expect(capability.body('hangs.log')).toContain('waits for a lock')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('gives back every check that finished beside it, with their logs, when it is listed first (KIT-1244)', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const host = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+      const capability = runFileCapability()
+
+      const failure = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.succeed([]),
+        checkHistory: makeCheckHistory({ floor: '2 seconds' }),
+        runFiles: { client: capability.runFiles, storage: capability.storage }
+      })({
+        ...work(host.origin, host.revision),
+        checks: [
+          { name: 'hangs', command: 'sleep 60' },
+          { name: 'passes', command: 'echo fine' },
+          { name: 'fails', command: 'echo broken; exit 1' }
+        ]
+      }).pipe(Effect.flip)
+
+      expect(failure).toMatchObject({
+        check: 'hangs',
+        finished: [
+          {
+            revision: host.revision,
+            checks: [
+              { name: 'passes', status: 'passed', fileIds: [expect.any(String)] },
+              { name: 'fails', status: 'failed', fileIds: [expect.any(String)] }
+            ]
+          }
+        ]
+      })
+      expect(capability.body('passes.log')).toContain('fine')
+      expect(capability.body('fails.log')).toContain('broken')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('gives back a check that ended but still keeps its log (KIT-1244)', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const host = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+      const capability = runFileCapability()
+      const stalledLogKept = yield* Deferred.make<void>()
+
+      const client: CheckRunFiles = {
+        ...capability.runFiles,
+        createRunFile: input =>
+          input.name === 'passes.log'
+            ? Deferred.await(stalledLogKept).pipe(
+                Effect.andThen(Effect.sleep('500 millis')),
+                Effect.andThen(capability.runFiles.createRunFile(input))
+              )
+            : capability.runFiles.createRunFile(input),
+        completeRunFile: input =>
+          Effect.tap(capability.runFiles.completeRunFile(input), file =>
+            file.name === 'hangs.log' ? Deferred.succeed(stalledLogKept, undefined) : Effect.void
+          )
+      }
+
+      const failure = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.succeed([]),
+        checkHistory: makeCheckHistory({ floor: '1 second' }),
+        runFiles: { client, storage: capability.storage }
+      })({
+        ...work(host.origin, host.revision),
+        checks: [
+          { name: 'hangs', command: 'sleep 60' },
+          { name: 'passes', command: 'echo fine' }
+        ]
+      }).pipe(Effect.flip)
+
+      expect(failure).toMatchObject({ check: 'hangs', finished: [{ checks: [{ name: 'passes', status: 'passed' }] }] })
+      expect(capability.body('passes.log')).toContain('fine')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('ends a check still under way beside it without a result, and starts no other (KIT-1244)', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const host = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+
+      const failure = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.succeed([]),
+        checkHistory: makeCheckHistory({ floor: '1 second' })
+      })({
+        ...work(host.origin, host.revision),
+        checks: [
+          { name: 'hangs', command: 'sleep 60' },
+          { name: 'busy', command: 'for second in $(seq 60); do echo "$second"; sleep 0.2; done' },
+          { name: 'later', command: `touch ${rootDir}/later-ran` }
+        ]
+      }).pipe(Effect.timeout('10 seconds'), Effect.flip)
+
+      expect(failure).toMatchObject({ check: 'hangs', finished: [] })
+      expect(yield* fs.exists(`${rootDir}/later-ran`)).toBe(false)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })
