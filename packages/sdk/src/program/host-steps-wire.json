@@ -2078,6 +2078,9 @@
           "targetBranch": {
             "type": "string"
           },
+          "draft": {
+            "type": "boolean"
+          },
           "conflicts": {
             "type": "boolean"
           },
@@ -2743,6 +2746,23 @@
               "required": ["runner", "state"],
               "additionalProperties": true
             }
+          },
+          "missionDeliveryGrant": {
+            "type": "object",
+            "properties": {
+              "ceiling": {
+                "type": "string",
+                "enum": ["merge", "tag", "deploy"]
+              },
+              "deployTargets": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": ["ceiling", "deployTargets"],
+            "additionalProperties": true
           }
         },
         "required": ["target"],
@@ -6729,6 +6749,9 @@
             "type": "boolean"
           },
           "queued": {
+            "type": "boolean"
+          },
+          "draft": {
             "type": "boolean"
           },
           "removed": {

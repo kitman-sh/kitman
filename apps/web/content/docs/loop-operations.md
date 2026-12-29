@@ -180,6 +180,8 @@ Start a Conductor for each ChangeRequest. They fix pipelines, settle conflicts a
 - **It has neither, and one ChangeRequest is ready.** Conductor merges it at once.
 - **It has neither, and several are ready.** Conductor checks up to eight of them together on the branch `kitman/train/<target>`. When they pass, all of them merge without a pipeline each. When they fail, it finds the one that breaks them, comments the evidence on it, merges the ones before it and tries the rest again.
 
+Conductor never merges or queues a draft, and never marks one ready. It gets the draft green and approved, then stops and says a person marks it ready. One made a draft later, such as while its train is checked, stops the same way. Do that, then start Conductor on it again.
+
 Conductor never runs on a Runner what your forge's CI runs. For it to check several ChangeRequests together, let your CI run on pushes to `kitman/train/**`:
 
 ```yaml

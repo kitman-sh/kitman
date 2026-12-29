@@ -372,48 +372,63 @@ describe.skipIf(process.platform !== 'linux')('a command Step in an Environment'
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.live('makes none for a deploy, one that names Secrets, or one the repository does not have', () =>
-    Effect.gen(function* () {
-      const here = yield* engineRunningHere()
+  it.live(
+    'makes none for a deploy, or one the repository does not have, and one that names Secrets holds references there',
+    () =>
+      Effect.gen(function* () {
+        const here = yield* engineRunningHere()
 
-      const repository = yield* checkedOrigin({
-        main: declaringCommands({ deploy: `${where}; echo; echo kitman-deploy: deployed`, smoke: where }),
-        feature: {}
-      })
+        const repository = yield* checkedOrigin({
+          main: declaringCommands({ deploy: `${where}; echo; echo kitman-deploy: deployed`, smoke: where }),
+          feature: {}
+        })
 
-      const work = checkedWork(repository, [])
+        const work = checkedWork(repository, [])
 
-      const deployed = yield* verifying(here.engine, { ...work, deploy: { tag: 'v1.0.0', runsScript: true } })
-      const deploying = yield* verifying(here.engine, { ...work, command: { run: 'deploy' } })
+        const deployed = yield* verifying(here.engine, { ...work, deploy: { tag: 'v1.0.0', runsScript: true } })
+        const roomBack: string[] = []
 
-      const roomBack: string[] = []
-
-      const secret = yield* verifying(
-        here.engine,
-        {
-          ...work,
-          command: {
-            run: 'smoke',
-            secrets: ['API_TOKEN'],
-            secretValues: { API_TOKEN: 'value' },
-            secretDestinations: { API_TOKEN: { scope: 'team', hosts: ['api.example.test'], version: 'v1' } }
-          }
-        },
-        {
+        const room = {
           reserve: () => Effect.void,
-          startsNone: workUnitId => Effect.sync(() => void roomBack.push(workUnitId))
+          startsNone: (workUnitId: string) => Effect.sync(() => void roomBack.push(workUnitId))
         }
-      )
 
-      expect(deployed.evidence?.deployed).toMatchObject({ status: 'deployed' })
-      expect(deploying.evidence?.commanded).toMatchObject({ outputTail: expect.stringMatching(/^host\n/u) })
-      expect(secret.evidence?.commanded).toMatchObject({ outputTail: 'host' })
-      expect(roomBack).toEqual([work.id])
-      expect((yield* verifying(here.engine, { ...work, command: { run: 'missing' } })).evidence?.commanded).toEqual({
-        status: 'missing'
-      })
-      expect(here.memory.ran).toEqual([])
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+        const deploying = yield* verifying(here.engine, { ...work, command: { run: 'deploy' } }, room)
+        expect(roomBack).toEqual([work.id])
+
+        const secret = yield* verifying(
+          here.engine,
+          {
+            ...work,
+            command: {
+              run: 'smoke',
+              secrets: ['API_TOKEN'],
+              secretValues: { API_TOKEN: 'value' },
+              secretDestinations: { API_TOKEN: { scope: 'team', hosts: ['api.example.test'], version: 'v1' } }
+            }
+          },
+          room
+        )
+
+        expect(roomBack).toEqual([work.id])
+
+        expect(deployed.evidence?.deployed).toMatchObject({ status: 'deployed' })
+        expect(deploying.evidence?.commanded).toMatchObject({ outputTail: expect.stringMatching(/^host\n/u) })
+        expect(secret.evidence?.commanded).toMatchObject({ outputTail: 'vm' })
+        expect(here.memory.ran.find(({ env }) => env?.['API_TOKEN'] !== undefined)?.env).toMatchObject({
+          API_TOKEN: 'secret://team/API_TOKEN'
+        })
+        expect(here.memory.secretsGiven).toEqual([
+          { 'secret://team/API_TOKEN': { value: 'value', hosts: ['api.example.test'] } },
+          {}
+        ])
+        const ranWithSecret = here.memory.ran.length
+
+        expect((yield* verifying(here.engine, { ...work, command: { run: 'missing' } })).evidence?.commanded).toEqual({
+          status: 'missing'
+        })
+        expect(here.memory.ran).toHaveLength(ranWithSecret)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })
 

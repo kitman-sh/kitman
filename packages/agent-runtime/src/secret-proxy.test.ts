@@ -97,6 +97,8 @@ describe('decideSecretRequest', () => {
     ['api.github.com', '/copilot_internal/v2/token'],
     ['api.github.com', '/Copilot_Internal//v2/token/?x=1'],
     ['api.github.com', '/copilot_internal%2Fv2%2Ftoken'],
+    ['api.github.com', '/x/../copilot_internal/./v2/token'],
+    ['api.github.com', '/x/%2E%2e/copilot_internal/v2/token'],
     ['api.githubcopilot.com', '/auto'],
     ['api.individual.githubcopilot.com', '/auto/'],
     ['api.anthropic.com', '/api/oauth/claude_cli/create_api_key']
