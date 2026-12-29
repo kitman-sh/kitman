@@ -1682,6 +1682,14 @@ contract('Claiming the oldest Run first', () => {
         )
       )
 
+      const [claims] = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db.select({ unfinished: workUnits.leaseAttempt }).from(workUnits).where(eq(workUnits.id, found.unit.id))
+        )
+      )
+
+      expect(claims).toEqual({ unfinished: 0 })
+
       expect(yield* run(runner(space).claim(createId(), false, inSlot))).toBeUndefined()
       expect(
         yield* run(runner(space, { personalOwnerUserId: 'user-2' }).claim(createId(), false, inSlot))
@@ -5684,6 +5692,41 @@ contract('Claiming the oldest Run first', () => {
       expect(heldByUpdate?.updating).toContain('is draining to update to kitman 0.176.1')
       expect(heldByUpdate).not.toHaveProperty('hostPressure')
     })
+  )
+
+  it.live(
+    'says that a check keeps being given back once its lease was lost several times in a row, until it runs',
+    () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const checking = yield* run(verifying(space, hoursAgo(1), { resourceClass: 'compute' }))
+        const { claim } = runner(space)
+
+        const loseLease = Effect.gen(function* () {
+          const claimed = yield* run(claim(createId(), undefined, { pool: 'compute' }))
+          expect(claimed?.runId).toBe(checking)
+
+          yield* run(
+            Effect.flatMap(KitmanDb, db =>
+              db
+                .update(workUnits)
+                .set({ leaseExpiresAt: hoursAgo(1) })
+                .where(eq(workUnits.id, claimed?.id ?? ''))
+            )
+          )
+        })
+
+        yield* loseLease
+        yield* loseLease
+        expect((yield* run(queuedOf(checking)))[0]).not.toHaveProperty('givenBack')
+
+        yield* loseLease
+        const [place] = yield* run(queuedOf(checking))
+        expect(place?.givenBack).toBe('Runners claimed it 3 times in a row and gave it back unfinished each time')
+
+        yield* run(claim(createId(), undefined, { pool: 'compute' }))
+        expect(yield* run(queuedOf(checking))).toEqual([])
+      })
   )
 
   it.live('gives the slot of a Run that waits back, and queues it again for a slot once it has work', () =>
