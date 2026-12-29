@@ -1,6 +1,6 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { PgClient } from '@effect/sql-pg'
-import { afterAll, describe, expect, it } from '@effect/vitest'
+import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { Compression } from '@kitman/core/compression'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
@@ -71,6 +71,7 @@ contract('keeping checkpoint sessions as Run Files', () => {
   const scratch = Layer.merge(KitmanDbLive, TasksLive).pipe(Layer.provideMerge(databaseBefore(migration)))
   const runtime = ManagedRuntime.make(Layer.provideMerge(ProgramRunStoreLive, Layer.merge(scratch, objects)))
 
+  beforeAll(() => runtime.context())
   afterAll(() => runtime.dispose())
 
   it.live(

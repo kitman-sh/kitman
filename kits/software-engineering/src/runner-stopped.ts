@@ -1,4 +1,4 @@
-import { step, type VerifyResult } from '@kitman-sh/sdk/loop'
+import { step, verify, type VerifyResult } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { reviewer } from './agents'
@@ -105,18 +105,85 @@ export const stoppedAmong = (revision: string, logs: readonly FailedLog[]) => {
   )
 }
 
-/** Tells the checks of `failed`, run on the Runner at `revision`, that it stopped from those that failed on their `own`. */
-export const failuresJudged = (revision: string, failed: VerifyResult['checks']) =>
-  Effect.map(
+type Verified = Pick<VerifyResult, 'revision' | 'environment'>
+
+/** The 1 minute load for each core from which a Runner is overloaded: tests then wait for a processor, not on the code. */
+const overloadPerCore = 1.5
+
+const overloadOf = ({ environment }: Verified) => {
+  if (environment === undefined) return undefined
+
+  const { cores, started, finished } = environment
+  const load = Math.max(...[started, finished].map(({ loadAverage }) => loadAverage[0] ?? 0))
+
+  return load < cores * overloadPerCore
+    ? undefined
+    : `its tests only ran past their time limits, likely because the Runner was overloaded, at a load of ${Math.round(load)} on ${cores} cores`
+}
+
+/** The checks of `failed` that show the Runner's overload rather than the code: their tests did nothing but time out. */
+const slowedByOverload = (verified: Verified, failed: VerifyResult['checks']) =>
+  overloadOf(verified) === undefined ? [] : failed.filter(check => check.timedOut === true)
+
+/**
+ * `verify`, which runs checks again that did nothing but time out on an overloaded Runner: once, with no other compute
+ * work beside them, and only when no other check failed on the change. The result holds what they showed then.
+ */
+export const verifyPastOverload = (name: string, request: Parameters<typeof verify>[1]) =>
+  Effect.gen(function* () {
+    const first = yield* verify(name, request)
+    const failed = first.checks.filter(check => check.status === 'failed')
+    const slowed = slowedByOverload(first, failed)
+
+    if (slowed.length === 0 || failed.some(check => !check.preExisting && !slowed.includes(check))) return first
+
+    const { suggested = [], extra = [], ...asked } = request
+    const given = [...suggested, ...extra].filter(check => slowed.some(({ name }) => name === check.name))
+
+    const alone = yield* verify(`${name}-alone`, {
+      ...asked,
+      revision: first.revision,
+      checks: slowed.flatMap(check => (check.suggested === true ? [] : [check.name])),
+      extra: given,
+      rerunFailed: true,
+      isolated: true
+    }).pipe(Effect.catchTag('StepFailed', () => Effect.undefined))
+
+    if (alone === undefined) return first
+
+    const checks = first.checks.map(check => alone.checks.find(({ name }) => name === check.name) ?? check)
+
+    return {
+      ...first,
+      ...(alone.environment === undefined ? undefined : { environment: alone.environment }),
+      checks,
+      passed: checks.every(check => check.status === 'passed' || check.preExisting)
+    } satisfies VerifyResult
+  })
+
+/**
+ * Tells the checks of `failed`, run on the Runner as `verified` says, that it stopped or was too overloaded to judge
+ * from those that failed on their `own`.
+ */
+export const failuresJudged = (verified: Verified, failed: VerifyResult['checks']) => {
+  const slowed = slowedByOverload(verified, failed)
+
+  return Effect.map(
     stoppedAmong(
-      revision,
+      verified.revision,
       failed.flatMap(({ name, failedTests, outputTail }) =>
         (failedTests ?? []).length === 0 && outputTail !== undefined ? [{ name, log: outputTail }] : []
       )
     ),
-    ({ stopped, summary }) => ({
-      own: failed.filter(({ name }) => !stopped.includes(name)),
-      stopped: failed.flatMap(({ name }) => (stopped.includes(name) ? [name] : [])),
-      summary
-    })
+    judged => {
+      const stopped = [...judged.stopped, ...slowed.map(({ name }) => name)]
+      const overload = slowed.length === 0 ? undefined : overloadOf(verified)
+
+      return {
+        own: failed.filter(({ name }) => !stopped.includes(name)),
+        stopped: failed.flatMap(({ name }) => (stopped.includes(name) ? [name] : [])),
+        summary: [judged.summary, overload].filter(reason => reason !== undefined && reason !== '').join('; ')
+      }
+    }
   )
+}

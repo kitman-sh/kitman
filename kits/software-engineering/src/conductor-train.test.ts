@@ -12,6 +12,7 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Schema from 'effect/Schema'
 import conductor from './conductor'
+import { timedOutAt } from './overload.test-support'
 import { type Baton, Car, TrainGate, trainTested, TrainTested, TrainOff, TrainTargetRed } from './train'
 
 const sha = (digit: string) => digit.repeat(40)
@@ -241,6 +242,61 @@ describe('a train', () => {
     reason:
       'The failing job could not run on the Runner, an infrastructure failure: Docker failed to start or keep the job container running'
   }
+
+  const quality = 'trainTested/trainChecked/trainVerified/verify'
+
+  it('checks a train again alone, on its turn, when it only timed out on an overloaded Runner', async () => {
+    const run = await testing(eight, onRunner, {
+      verifications: {
+        [quality]: timedOutAt(60, verified(upTo(8), ['quality'])),
+        [`${quality}-alone`]: verified(upTo(8), [])
+      }
+    })
+
+    expect(run.tested).toMatchObject({ _tag: 'TrainTested', riders: eight })
+    expect(run.tested).not.toHaveProperty('evicted')
+    expect(run.verifyLaunches).toMatchObject([
+      { step: quality },
+      {
+        step: `${quality}-alone`,
+        revision: upTo(8),
+        checks: ['quality'],
+        rerunFailed: true,
+        resourceClass: 'exclusive'
+      }
+    ])
+  })
+
+  it('names the overload, blaming nobody, when the train times out alone on a Runner that stays overloaded', async () => {
+    const slow = timedOutAt(60, verified(upTo(8), ['quality']))
+    const run = await testing(eight, onRunner, { verifications: { [quality]: slow, [`${quality}-alone`]: slow } })
+
+    expect(run.tested).toMatchObject({
+      _tag: 'TrainOff',
+      reason:
+        'The failing job could not run on the Runner, an infrastructure failure: its tests only ran past their time limits, likely because the Runner was overloaded, at a load of 60 on 24 cores'
+    })
+    expect(run.verifyLaunches).toHaveLength(2)
+  })
+
+  it('takes a time-out for the change where the Runner had cores to spare, or another check failed too', async () => {
+    const idle = timedOutAt(12, verified(upTo(8), ['quality']))
+
+    const mixed = timedOutAt(60, verified(upTo(8), ['quality', 'lint'], ['quality', 'lint']))
+
+    const lintFails = {
+      ...mixed,
+      checks: mixed.checks.map(({ timedOut, ...check }) =>
+        check.name === 'lint' || timedOut === undefined ? check : { ...check, timedOut }
+      )
+    }
+
+    for (const result of [idle, lintFails]) {
+      const run = await testing(eight, onRunner, { verifications: { [quality]: result } })
+
+      expect(run.verifyLaunches.map(({ step }) => step)).not.toContain(`${quality}-alone`)
+    }
+  })
 
   it('goes on without a train the Runner stopped the checks of, blaming nobody', async () => {
     const run = await testing(eight, onRunner, {

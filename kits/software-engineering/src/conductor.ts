@@ -70,7 +70,7 @@ import release, { approvalRef } from './release'
 import review from './review'
 import { ReviewedScope } from './reviewed-scope'
 import { BackportOffer, BackportStarted, HandBack, ConductorOutput } from './conductor-output'
-import { failuresJudged, infrastructureReason, RunnerStopped, stoppedAmong } from './runner-stopped'
+import { failuresJudged, infrastructureReason, RunnerStopped, stoppedAmong, verifyPastOverload } from './runner-stopped'
 import { OneSentence } from './text-limits'
 import {
   Baton,
@@ -1207,7 +1207,7 @@ export const targetChecked = step('targetChecked', {
       const ran = atTarget?.checks.filter(check => onRunner.includes(check.name)) ?? []
 
       const { own, stopped, summary } = yield* failuresJudged(
-        atTarget?.revision ?? charge.target,
+        atTarget ?? { revision: charge.target },
         ran.filter(check => check.status === 'failed')
       )
 
@@ -1282,7 +1282,7 @@ export const belowChecked = step('belowChecked', {
       const ran = checked?.checks.filter(check => checks.includes(check.name)) ?? []
 
       const { stopped, summary } = yield* failuresJudged(
-        revision,
+        checked ?? { revision },
         ran.filter(check => check.status === 'failed')
       )
 
@@ -1614,7 +1614,7 @@ export const failureRechecked = step('failureRechecked', {
     Effect.gen(function* () {
       const failing = failingJobs(pipeline)
 
-      const again = yield* verify('failing-again', {
+      const again = yield* verifyPastOverload('failing-again', {
         revision: pipeline.head,
         checks: pipeline.runnerChecks ?? [],
         rerunFailed: true
@@ -1624,7 +1624,7 @@ export const failureRechecked = step('failureRechecked', {
         check => failing.includes(check.name) && check.status === 'failed'
       )
 
-      const { own, stopped, summary } = yield* failuresJudged(pipeline.head, failedAgain)
+      const { own, stopped, summary } = yield* failuresJudged(again ?? { revision: pipeline.head }, failedAgain)
 
       if (stopped.length > 0 && own.length === 0) return new NeedsYou({ at, reason: infrastructureReason(summary) })
 
@@ -2032,7 +2032,7 @@ export const targetVerified = step('targetVerified', {
 
       const tier = yield* landingTier('target-forge-checks', charge.changeRequestId)
 
-      const checked = yield* verify('target-verify', {
+      const checked = yield* verifyPastOverload('target-verify', {
         revision: pipeline.head,
         checks,
         ...(tier === undefined ? undefined : { tier })
@@ -2049,7 +2049,7 @@ export const targetVerified = step('targetVerified', {
       if (checked.passed) return new TargetPassed({ at })
 
       const { own, stopped, summary } = yield* failuresJudged(
-        checked.revision,
+        checked,
         checked.checks.filter(check => check.status === 'failed' && !check.preExisting)
       )
 
@@ -3593,7 +3593,7 @@ const headFixedAt = (wanted: Wanted, changed: boolean): Conducting => {
  */
 export default defineLoop({
   id: 'conductor',
-  version: '3.2.0',
+  version: '3.2.1',
   intent: {
     goal: 'See its ChangeRequest through to merge, or stop and say what a person must do.',
     doneWhen: [

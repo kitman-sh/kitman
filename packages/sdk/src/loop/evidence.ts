@@ -19,6 +19,8 @@ export const EvidenceCheck = Schema.Struct({
   outputTail: Schema.optionalKey(Schema.String),
   /** The failed tests a failed check's reports and output name, the first 50; left out when they name none. */
   failedTests: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Every failed test, or a hook of it, ran past its time limit, and none failed another way. */
+  timedOut: Schema.optionalKey(Schema.Literal(true)),
   /** An agent suggested it because the repository resolves no checks; a person should check it. */
   suggested: Schema.optionalKey(Schema.Boolean),
   /** An agent named it and it ran no test on this tree: its command could not start, or its runner found no test. */

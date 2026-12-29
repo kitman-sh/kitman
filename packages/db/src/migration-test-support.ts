@@ -110,20 +110,42 @@ const renameToTrash = (admin: pg.Client, database: string) =>
       .then(() => admin.query(`ALTER DATABASE "${database}" RENAME TO "${trashPrefix}${database}"`))
   ).pipe(Effect.retry({ schedule: Schedule.spaced('50 millis'), times: 10 }), Effect.ignore)
 
+/**
+ * Drops a scratch database at once where the server does not fsync, as a check's Postgres in memory, which would fill up
+ * before a next run dropped the trash. Elsewhere a drop waits on a checkpoint of every dirty buffer on the server, seconds
+ * while other suites write, so `dropTrash` drops the trash together before the next run.
+ */
+const discard = (admin: pg.Client, database: string) =>
+  Effect.gen(function* () {
+    const { fsync } = (yield* query(admin, 'SHOW fsync')).rows[0]
+
+    if (fsync === 'on') return yield* renameToTrash(admin, database)
+
+    yield* Effect.tryPromise(() => admin.query(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`)).pipe(
+      Effect.catch(() => renameToTrash(admin, database))
+    )
+  }).pipe(Effect.ignoreCause)
+
 const safeTag = (tag: string) =>
   tag
     .toLowerCase()
     .replaceAll(/[^a-z0-9_]/g, '_')
     .slice(0, 16)
 
-const provisionDatabase = (
-  databasePrefix: string,
-  targetFor: (migrations: readonly { readonly name: string; readonly sql: string }[]) => number
-) =>
-  Effect.gen(function* () {
-    if (testPostgresUrl === undefined) return yield* Effect.die('the test Postgres URL is not set')
-    const migrations = yield* migrationsOnDisk
+type MigrationOnDisk = Effect.Success<typeof migrationsOnDisk>[number]
 
+const applyMigration = (client: pg.Client, migration: MigrationOnDisk) =>
+  Effect.gen(function* () {
+    for (const chunk of migration.sql.split('--> statement-breakpoint'))
+      if (chunk.trim().length > 0) yield* query(client, chunk)
+  })
+
+const uniqueDatabase = (prefix: string) =>
+  Effect.map(Random.nextIntBetween(0, 1_000_000), number => `${prefix}_${process.pid}_${number}`)
+
+/** The saved copy of the database migrated through all of `migrations`, built when there is none; none for no migration. */
+const savedTemplate = (admin: pg.Client, serverUrl: string, migrations: readonly MigrationOnDisk[]) =>
+  Effect.gen(function* () {
     // Names a saved copy of the database migrated through each migration by a digest of every migration up to it, so
     // a copy is found again only while that prefix of migrations is unchanged.
     const prefixTemplates: Array<string> = []
@@ -133,23 +155,9 @@ const provisionDatabase = (
         `kitman_template_${digestSha256([prefixTemplates.at(-1) ?? '', migration.name, migration.sql], 'hex').slice(0, 32)}`
       )
 
-    const database = `${databasePrefix}_${process.pid}_${yield* Random.nextIntBetween(0, 1_000_000)}`
-    const admin = yield* connect(testPostgresUrl)
-    const url = new URL(testPostgresUrl)
-    url.pathname = `/${database}`
+    const template = prefixTemplates.at(-1)
 
-    const apply = (client: pg.Client, name: string) =>
-      Effect.gen(function* () {
-        const migration = migrations.find(candidate => candidate.name === name)
-
-        if (migration === undefined) return yield* Effect.die(`no migration ${name}`)
-
-        for (const chunk of migration.sql.split('--> statement-breakpoint'))
-          if (chunk.trim().length > 0) yield* query(client, chunk)
-      })
-
-    const target = targetFor(migrations)
-    const template = prefixTemplates[target - 1]
+    if (template === undefined) return undefined
 
     const savedTemplates = Effect.map(
       query(admin, `SELECT datname FROM pg_database WHERE datname LIKE 'kitman_template_%'`),
@@ -157,17 +165,16 @@ const provisionDatabase = (
     )
 
     /** Builds the template beside its name and renames it, so no other worker copies one whose migrations still run. */
-    const buildTemplate = (name: string) =>
-      Effect.gen(function* () {
-        const saved = yield* savedTemplates
+    const build = Effect.gen(function* () {
+      const saved = yield* savedTemplates
 
-        if (saved.has(name)) return
-        const base = prefixTemplates.slice(0, target).findLastIndex(candidate => saved.has(candidate)) + 1
-        const building = `${database}_template`
-        const buildingUrl = new URL(url)
-        buildingUrl.pathname = `/${building}`
+      if (saved.has(template)) return
+      const base = prefixTemplates.findLastIndex(candidate => saved.has(candidate)) + 1
+      const building = yield* uniqueDatabase('kitman_building')
+      const buildingUrl = new URL(serverUrl)
+      buildingUrl.pathname = `/${building}`
 
-        yield* query(admin, `DROP DATABASE IF EXISTS "${building}" WITH (FORCE)`)
+      yield* Effect.gen(function* () {
         yield* query(
           admin,
           `CREATE DATABASE "${building}"${base > 0 ? ` TEMPLATE "${prefixTemplates[base - 1]}"` : ''}`
@@ -176,25 +183,53 @@ const provisionDatabase = (
           Effect.gen(function* () {
             const client = yield* connect(buildingUrl.toString())
 
-            for (const migration of migrations.slice(base, target)) yield* apply(client, migration.name)
+            for (const migration of migrations.slice(base)) yield* applyMigration(client, migration)
           })
         )
         // ponytail: saved copies are never dropped; each edit to a migration leaves one behind on the test server.
         yield* Effect.tryPromise(() =>
           admin
             .query(terminateSessionsSql(building))
-            .then(() => admin.query(`ALTER DATABASE "${building}" RENAME TO "${name}"`))
+            .then(() => admin.query(`ALTER DATABASE "${building}" RENAME TO "${template}"`))
         ).pipe(Effect.retry({ schedule: Schedule.spaced('50 millis'), times: 10 }), Effect.orDie)
-      }).pipe(Effect.onError(() => renameToTrash(admin, `${database}_template`)))
+      }).pipe(Effect.onError(() => renameToTrash(admin, building)))
+    })
 
-    if (template !== undefined && !(yield* savedTemplates).has(template))
-      yield* withTemplateLock(admin, buildTemplate(template))
+    if (!(yield* savedTemplates).has(template)) yield* withTemplateLock(admin, build)
+
+    return template
+  })
+
+/**
+ * Saves the template of every migration before any test runs: on a slow or shared server its build takes longer than a
+ * test may, and every worker waits for it.
+ */
+export const saveLatestTemplate = Effect.gen(function* () {
+  if (testPostgresUrl === undefined) return undefined
+
+  return yield* savedTemplate(yield* connect(testPostgresUrl), testPostgresUrl, yield* migrationsOnDisk)
+}).pipe(Effect.scoped)
+
+const provisionDatabase = (databasePrefix: string, targetFor: (migrations: readonly MigrationOnDisk[]) => number) =>
+  Effect.gen(function* () {
+    if (testPostgresUrl === undefined) return yield* Effect.die('the test Postgres URL is not set')
+    const migrations = yield* migrationsOnDisk
+    const database = yield* uniqueDatabase(databasePrefix)
+    const admin = yield* connect(testPostgresUrl)
+    const url = new URL(testPostgresUrl)
+    url.pathname = `/${database}`
+
+    const apply = (client: pg.Client, name: string) => {
+      const migration = migrations.find(candidate => candidate.name === name)
+
+      return migration === undefined ? Effect.die(`no migration ${name}`) : applyMigration(client, migration)
+    }
+
+    const template = yield* savedTemplate(admin, testPostgresUrl, migrations.slice(0, targetFor(migrations)))
 
     yield* query(admin, `DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`)
     yield* query(admin, `CREATE DATABASE "${database}"${template === undefined ? '' : ` TEMPLATE "${template}"`}`)
-    // Dropping a database waits on a checkpoint of every dirty buffer on the server, seconds while other suites write;
-    // a rename does not, and `dropTrash` drops the trash together before the next run.
-    yield* Effect.addFinalizer(() => renameToTrash(admin, database))
+    yield* Effect.addFinalizer(() => discard(admin, database))
 
     return { url: url.toString(), migrations, apply }
   })

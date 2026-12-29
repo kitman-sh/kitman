@@ -2251,6 +2251,22 @@ export const afterFreshService = (
   judging?: Failures,
   skipped: readonly string[] = []
 ): RanCheck['evidence'] => {
+  const evidence = judgedByBoth(first, again, judging, skipped)
+  const { timedOut: _timedOut, ...tests } = evidence.tests
+
+  const timedOut =
+    evidence.status === 'failed' &&
+    [first, again].every(ran => ran.evidence.status === 'passed' || ran.evidence.tests.timedOut === true)
+
+  return { ...evidence, tests: { ...tests, ...(timedOut ? { timedOut } : undefined) } }
+}
+
+const judgedByBoth = (
+  first: RanCheck,
+  again: RanCheck,
+  judging: Failures | undefined,
+  skipped: readonly string[]
+): RanCheck['evidence'] => {
   const failures = failuresOf(first)
   const judged = judging ?? failures
   const firstPassed = first.evidence.status === 'passed'

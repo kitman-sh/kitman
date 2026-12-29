@@ -3044,6 +3044,22 @@ describe('a failed check run again on a fresh service', () => {
     expect(settled.tests.failedTests).toBeUndefined()
   })
 
+  it('says every failure ran past its time limit only when that holds of both runs', () => {
+    const late = (check: ReturnType<typeof ran>) => ({
+      ...check,
+      evidence: { ...check.evidence, tests: { ...check.evidence.tests, timedOut: true as const } }
+    })
+
+    const both = ran({ a: 'failed', b: 'failed' })
+    const one = ran({ a: 'passed', b: 'failed' })
+
+    expect(afterFreshService(late(both), late(both)).tests.timedOut).toBe(true)
+    expect(afterFreshService(late(both), late(one)).tests.timedOut).toBe(true)
+    expect(afterFreshService(late(both), both).tests).not.toHaveProperty('timedOut')
+    expect(afterFreshService(both, late(one)).tests).not.toHaveProperty('timedOut')
+    expect(afterFreshService(late(both), ran({ a: 'passed', b: 'passed' })).tests).not.toHaveProperty('timedOut')
+  })
+
   it('clears no test the run again skipped, though it passed', () => {
     const first = ran({ a: 'failed' })
     const settled = afterFreshService(first, ran({ a: 'skipped' }))

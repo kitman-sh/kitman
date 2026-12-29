@@ -89,6 +89,39 @@ describe('test reports', () => {
   })
 })
 
+describe('tests that ran past their time limits', () => {
+  const testcase = (name: string, body: string) =>
+    `<testcase classname="src/a.test.ts" name="${name}" time="1">${body}</testcase>`
+
+  const vitestTimeout = `<failure message="Test timed out in 30000ms.
+If this is a long-running test, pass a timeout value as the last argument or configure it globally with &quot;testTimeout&quot;." type="TestTimeoutError">
+TestTimeoutError: Test timed out in 30000ms.
+</failure>`
+
+  const vitestHookTimeout = `<failure message="Hook timed out in 120000ms.
+If this is a long-running hook, pass a timeout value as the last argument." type="HookTimeoutError"></failure>`
+
+  const bunTimeout = '<failure type="TimeoutError" message="test timed out" />'
+  const assertion = '<failure message="expected 1 to be 2" type="AssertionError">Test timed out in 30000ms.</failure>'
+
+  const timedOut = (reports: readonly string[], printed: readonly string[] = []) =>
+    checkTests(reports, printed).timedOut
+
+  test('says when that is all any failed test did, in vitest’s and bun’s reports', () => {
+    expect(timedOut([testcase('waits', vitestTimeout) + testcase('sets up', vitestHookTimeout)])).toBe(true)
+    expect(timedOut([testcase('waits', bunTimeout), testcase('adds', '')], ['src/a.test.ts > waits'])).toBe(true)
+  })
+
+  test('says nothing where a test failed another way, or none failed', () => {
+    expect(timedOut([testcase('waits', vitestTimeout) + testcase('adds', assertion)])).toBeUndefined()
+    expect(timedOut([testcase('waits', vitestTimeout + assertion)])).toBeUndefined()
+    expect(timedOut([testcase('waits', vitestTimeout)], ['src/b.test.ts > adds'])).toBeUndefined()
+    expect(timedOut([testcase('waits', '<failure/>')])).toBeUndefined()
+    expect(timedOut([testcase('adds', '')])).toBeUndefined()
+    expect(timedOut([], ['src/a.test.ts > waits'])).toBeUndefined()
+  })
+})
+
 describe('failed tests', () => {
   test('reads the failed test each runner’s output line names', () => {
     const named = [

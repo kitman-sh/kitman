@@ -15,6 +15,7 @@ import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Schema from 'effect/Schema'
+import { timedOutAt } from './overload.test-support'
 import { DisputeStands, FindingsReturned, Halted, rallied, RoundCap, Settled, Unchanged } from './rallied'
 import review from './review'
 
@@ -132,6 +133,41 @@ describe('rallied', () => {
         input: { base: targetHead, head: 'r1', claims: ['Tests pass'] }
       }
     ])
+  })
+
+  it('fixes nothing when the checks that only timed out on an overloaded Runner pass alone', async () => {
+    const regression = { name: 'regression', command: 'bun test src/regression.test.ts' }
+    const suggested = (status: 'passed' | 'failed') => check('regression', status, { suggested: true })
+
+    const run = await rallyOn(
+      { extra: [regression, { name: 'other', command: 'bun test src/other.test.ts' }] },
+      {
+        outputs: synced,
+        verifications: {
+          'rallied/reviewed/verify': timedOutAt(
+            60,
+            verified('r1', [check('lint', 'passed'), check('test', 'failed'), suggested('failed')])
+          ),
+          'rallied/reviewed/verify-alone': verified('r1', [check('test', 'passed'), suggested('passed')])
+        },
+        children: { 'rallied/reviewed/review': reviewed() }
+      }
+    )
+
+    expect(ended(run.result)).toMatchObject({
+      _tag: 'Settled',
+      round: 1,
+      head: { passed: true, checks: [{ name: 'lint' }, { name: 'test', status: 'passed' }, { name: 'regression' }] }
+    })
+    expect(run.verifyLaunches[1]).toEqual({
+      step: 'rallied/reviewed/verify-alone',
+      tier: 'inner',
+      revision: 'r1',
+      checks: ['test'],
+      extra: [regression],
+      rerunFailed: true,
+      resourceClass: 'exclusive'
+    })
   })
 
   it("reviews an earlier review's findings as a fix, against the base, target, Outcome and extra checks it is given", async () => {

@@ -3598,7 +3598,10 @@ contract('Evidence against Postgres', () => {
               evidence: {
                 head: evidence('head-1', tree('head-1'), [
                   { ...passed('test'), tests: headTests },
-                  { ...failed('lint'), tests: { ...checkTests([]), failedTests: ['a.test.ts > adds'] } },
+                  {
+                    ...failed('lint'),
+                    tests: { ...checkTests([]), failedTests: ['a.test.ts > adds'], timedOut: true }
+                  },
                   failed('typecheck')
                 ]),
                 baseline: evidence('main-1', tree('main-1'), [
@@ -3656,7 +3659,8 @@ contract('Evidence against Postgres', () => {
               preExisting: false,
               durationMs: 12,
               outputTail: 'FAIL',
-              failedTests: ['a.test.ts > adds']
+              failedTests: ['a.test.ts > adds'],
+              timedOut: true
             },
             {
               name: 'test',

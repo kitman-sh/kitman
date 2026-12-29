@@ -49,7 +49,7 @@ export const verifications = Effect.gen(function* () {
 
 const machineOf32Gib = { cores: 24, totalMemoryBytes: 32 * 1024 ** 3 }
 
-/** What one Verification may use on such a machine with every setting on `auto`, for which a VM gets 5 GiB. */
+/** What one Verification may use on such a machine with every setting on `auto`, for which a VM gets 7 GiB. */
 export const defaultBudget = verificationBudget({
   ...machineOf32Gib,
   computeConcurrency: autoComputeConcurrency(machineOf32Gib.cores, machineOf32Gib.totalMemoryBytes)
