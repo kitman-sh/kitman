@@ -55,6 +55,21 @@ const engineServiceName = (runnerId: string) => `kitman-engine-${runnerId}`
 /** Linux keeps a Unix socket's path, with its closing NUL, in 108 bytes. */
 const socketPathMaxBytes = 107
 
+/**
+ * Takes back what smolvm hands on of its unit's cgroup to those of its VMs. While it is handed on, the kernel lets no
+ * process into the unit's own, so systemd could not start the Engine again beside a VM. systemd takes it back itself
+ * from version 261 on, and Ubuntu 24.04 has 255.
+ */
+const releasesCgroup = [
+  'read -r own </proc/self/cgroup',
+  // Where systemd runs this, below the unit's.
+  'unit=/sys/fs/cgroup${own#0::}',
+  'unit=${unit%/.control}',
+  'for controller in $(cat "$unit/cgroup.subtree_control")',
+  'do echo "-$controller" >"$unit/cgroup.subtree_control"',
+  'done'
+].join('; ')
+
 /** The systemd unit of a Runner's Engine. */
 export const engineUnit = (spec: {
   readonly runnerId: string
@@ -91,6 +106,7 @@ export const engineUnit = (spec: {
     'KillMode=process',
     // smolvm gives each VM a cgroup below the unit's, where systemd starts nothing again unless it is delegated.
     'Delegate=yes',
+    `ExecStopPost=-/bin/sh -c ${commandWord(releasesCgroup)}`,
     'OOMPolicy=continue',
     'Restart=on-failure',
     'RestartSec=5',
