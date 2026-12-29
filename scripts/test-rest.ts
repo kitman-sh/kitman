@@ -14,6 +14,7 @@ export const restCommands: readonly string[] = [
   'bun run test:lint-code',
   'bun run test:token-report',
   'bun run test:test-affected',
+  'bun run test:test-pull-request',
   'bun run test:test-rest',
   'bun run test:guard-tsc',
   'bun run test:kitman-deploy',

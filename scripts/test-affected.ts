@@ -111,6 +111,12 @@ export const suites: readonly Suite[] = [
   { run: 'bun run test:token-report', seconds: 1, reads: [], scriptTest: './scripts/token-report.test.ts' },
   { run: 'bun run test:test-affected', seconds: 5, reads: [], scriptTest: './scripts/test-affected.test.ts' },
   {
+    run: 'bun run test:test-pull-request',
+    seconds: 5,
+    reads: [],
+    scriptTest: './scripts/test-pull-request.test.ts'
+  },
+  {
     run: 'bun run test:test-rest',
     seconds: 1,
     reads: ['scripts/test-rest.ts', 'scripts/thread-budget.ts'],
@@ -326,7 +332,7 @@ export const affectedCommands = (
   return [...vitest, ...(scriptTestChanged ? [...scriptTests, ...commands] : [...commands, ...scriptTests])]
 }
 
-const git = (cwd: string, ...args: readonly string[]) => runCommand('git', ['-C', cwd, ...args])
+export const git = (cwd: string, ...args: readonly string[]) => runCommand('git', ['-C', cwd, ...args])
 
 const targets = ['origin/HEAD', 'origin/main', 'origin/master']
 
@@ -350,7 +356,7 @@ export const changedFiles = (cwd: string, base: string) =>
 const failThis = Effect.sync(() => (process.exitCode = 1))
 
 /** Runs a command on this terminal and exits as it does. Interrupted, it ends with all it started. */
-const exitAs = (command: string, args: readonly string[], env: Readonly<Record<string, string>> = {}) =>
+export const exitAs = (command: string, args: readonly string[], env: Readonly<Record<string, string>> = {}) =>
   Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 
@@ -523,7 +529,7 @@ export const endedEarly = (options: {
 }
 
 /** The files at `root`, uncommitted ones too, with what each code file says. */
-const repositoryAt = Effect.fnUntraced(function* (root: string) {
+export const repositoryAt = Effect.fnUntraced(function* (root: string) {
   const fs = yield* FileSystem.FileSystem
   const listed = yield* git(root, 'ls-files', '--cached', '--others', '--exclude-standard', '-z')
   const files = [...new Set(listed.split('\0').filter(file => file !== ''))]
