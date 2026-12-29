@@ -200,13 +200,17 @@ const fixture = Effect.gen(function* () {
   const testing = (module: string) =>
     `import { expect, it } from 'vitest'\nimport { value } from '${module}'\nit('has a value', () => expect(value).toBeGreaterThan(0))\n`
 
+  const cachingIn = (settings = '') =>
+    `export default { test: { ${settings}fsModuleCachePath: \`\${import.meta.dirname}/.vitest-cache\` } }\n`
+
   yield* fs.symlink(path.join(root, 'node_modules'), path.join(repo, 'node_modules'))
 
   yield* write({
     '.gitignore': 'node_modules\n.vitest-cache\n',
-    // Its own module cache: the one in the shared node_modules is cleared by any other Vitest that starts meanwhile.
-    'vitest.config.js':
-      "export default { test: { projects: ['core', 'web'], fsModuleCachePath: `${import.meta.dirname}/.vitest-cache` } }\n",
+    // Its own module caches: the one in the shared node_modules is cleared by any other Vitest that starts meanwhile.
+    'vitest.config.js': cachingIn("projects: ['core', 'web'], "),
+    'core/vitest.config.js': cachingIn(),
+    'web/vitest.config.js': cachingIn(),
     'core/package.json': '{ "name": "core", "type": "module" }',
     'web/package.json': '{ "name": "web", "type": "module" }',
     'core/a.ts': 'export const value = 1\n',
@@ -253,7 +257,13 @@ const fixture = Effect.gen(function* () {
     return testResults.map(result => path.relative(repo, result.name)).toSorted()
   })
 
-  return { repo, git, write, ran }
+  /** How many modules the cache folder in `directory` holds, beside Vitest's own notes on it. */
+  const cachedModules = (directory: string) =>
+    fs
+      .readDirectory(path.join(repo, directory, '.vitest-cache'))
+      .pipe(Effect.map(entries => entries.filter(entry => /^[0-9a-f]{40}$/u.test(entry)).length))
+
+  return { repo, git, write, ran, cachedModules }
 })
 
 const inFixture = <A, E>(use: (made: Effect.Success<typeof fixture>) => Effect.Effect<A, E, BunServices.BunServices>) =>
@@ -261,10 +271,13 @@ const inFixture = <A, E>(use: (made: Effect.Success<typeof fixture>) => Effect.E
 
 describe('a change on a branch', () => {
   test('runs the tests that import a changed module, directly or through another workspace, and no others', () =>
-    inFixture(({ git, write, ran }) =>
+    inFixture(({ git, write, ran, cachedModules }) =>
       Effect.gen(function* () {
         yield* write({ 'core/a.ts': 'export const value = 3\n' })
         expect(yield* ran).toEqual(['core/a.test.ts', 'web/page.test.ts'])
+        expect(yield* cachedModules('core')).toBeGreaterThan(0)
+        expect(yield* cachedModules('web')).toBeGreaterThan(0)
+        expect(yield* cachedModules('.')).toBe(0)
 
         yield* git('commit', '--quiet', '--all', '-m', 'change a')
         expect(yield* ran).toEqual(['core/a.test.ts', 'web/page.test.ts'])
