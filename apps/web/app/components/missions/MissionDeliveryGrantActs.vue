@@ -53,7 +53,7 @@ useRunScopeLive({
     />
     <p v-if="acts?.length === 0" class="text-sm text-muted">Nothing merged, tagged, or deployed under a grant yet.</p>
     <ul v-else-if="acts" class="divide-y divide-default" aria-label="Recorded acts">
-      <MissionDeliveryGrantAct v-for="act in acts" :key="act.id" :act="act" :name-of="nameOf" />
+      <MissionDeliveryGrantAct v-for="act in acts" :key="act.id" :workspace-id="workspaceId" :act="act" :name-of="nameOf" />
     </ul>
     <UButton
       v-if="pages.nextCursor.value !== undefined"

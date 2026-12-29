@@ -34,6 +34,8 @@ export const missionStatuses = [
 export const statusLabel = (status: Project['status']) =>
   missionStatuses.find(candidate => candidate.value === status)?.label ?? status
 
+export const missionEnded = (status: Project['status']) => status === 'completed' || status === 'canceled'
+
 export const progressPercent = (progress: { readonly completed: number; readonly total: number }) =>
   progress.total === 0 ? 0 : Math.round((progress.completed / progress.total) * 100)
 
@@ -334,7 +336,6 @@ const deliveryGrantKey = (workspaceId: string, projectId: string) =>
 const deliveryGrantActsKey = (workspaceId: string, projectId: string) =>
   `${deliveryGrantKey(workspaceId, projectId)}:acts`
 
-/** What the Mission's PM may merge, tag and deploy without asking, and who allowed it. */
 export const missionDeliveryGrantAtom = Atom.family((workspaceId: string) =>
   innerFamily((projectId: string) =>
     kitmanRuntime
@@ -344,7 +345,6 @@ export const missionDeliveryGrantAtom = Atom.family((workspaceId: string) =>
   )
 )
 
-/** How many pages of the Mission's recorded acts are loaded. */
 export const missionDeliveryGrantActPagesAtom = Atom.family((_workspaceId: string) =>
   innerFamily((_projectId: string) => Atom.make(1))
 )
@@ -367,7 +367,7 @@ export const missionDeliveryGrantActsAtom = Atom.family((workspaceId: string) =>
 const changesDeliveryGrant = ({ workspaceId, projectId }: OfMission) =>
   Reactivity.mutation([deliveryGrantKey(workspaceId, projectId), deliveryGrantActsKey(workspaceId, projectId)])
 
-/** Gives the Mission a delivery grant, in place of any it has. */
+/** Replaces any grant the Mission has. */
 export const setMissionDeliveryGrantAtom = kitmanRuntime.fn(
   (input: OfMission & { readonly grant: MissionDeliveryGrantSet }) =>
     withApi(api => api.setMissionDeliveryGrant(input.workspaceId, input.projectId, input.grant)).pipe(

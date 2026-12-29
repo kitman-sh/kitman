@@ -52,10 +52,14 @@ export const unreleasedAtom = Atom.family((key: `${string}/${string}`) => {
     .pipe(taggedWith([releasesKey(workspaceId)]))
 })
 
-/** A ChangeRequest by its id; none for an empty id. */
-export const changeRequestAtom = Atom.family((changeRequestId: string) =>
-  kitmanRuntime.atom(changeRequestId === '' ? Effect.undefined : withApi(api => api.getChangeRequest(changeRequestId)))
-)
+/** A ChangeRequest, keyed `<workspace>/<ChangeRequest>`; none for an empty id. */
+export const changeRequestAtom = Atom.family((key: `${string}/${string}`) => {
+  const [workspaceId = '', changeRequestId = ''] = key.split('/')
+
+  return kitmanRuntime
+    .atom(changeRequestId === '' ? Effect.undefined : withApi(api => api.getChangeRequest(changeRequestId)))
+    .pipe(taggedWith([releasesKey(workspaceId)]))
+})
 
 /** Two Releases compared, keyed `<workspace>/<from>/<to>`. */
 export const releaseComparisonAtom = Atom.family((key: `${string}/${string}/${string}`) => {

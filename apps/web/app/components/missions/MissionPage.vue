@@ -637,6 +637,7 @@ const groups = computed(() =>
         :workspace-id="workspaceId"
         :project-id="projectId"
         :lead-id="view.value.leadId"
+        :status="view.value.status"
         :repositories="view.value.repositories"
       />
     </section>

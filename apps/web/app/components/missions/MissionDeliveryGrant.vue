@@ -5,7 +5,12 @@ import type { ProjectDetail } from '@kitman-sh/sdk/effect'
 import { formatKitmanDate } from '~~/shared/types/date-format'
 import { isWorkspaceAdmin } from '~~/shared/types/settings'
 import { readValue, readView } from '~/utils/kitman-atoms'
-import { deliveryCeilingLabel, missionDeliveryGrantAtom, revokeMissionDeliveryGrantAtom } from '~/utils/missions'
+import {
+  deliveryCeilingLabel,
+  missionDeliveryGrantAtom,
+  missionEnded,
+  revokeMissionDeliveryGrantAtom
+} from '~/utils/missions'
 import MissionDeliveryGrantActs from './MissionDeliveryGrantActs.vue'
 import MissionDeliveryGrantEditor from './MissionDeliveryGrantEditor.vue'
 
@@ -13,6 +18,7 @@ const props = defineProps<{
   workspaceId: string
   projectId: string
   leadId?: string | undefined
+  status: ProjectDetail['status']
   repositories: readonly Pick<ProjectDetail['repositories'][number], 'repoBindingId' | 'repository'>[]
 }>()
 
@@ -51,22 +57,43 @@ const canChange = computed(() => {
 
 const editing = ref(false)
 
-const editButton = useTemplateRef<HTMLElement>('editButton')
+const controls = useTemplateRef<HTMLElement>('controls')
 
 const revoke = useAtomAction(revokeMissionDeliveryGrantAtom)
+
+const editRefusal = computed(() => {
+  if (missionEnded(props.status)) return `A ${props.status} ${missionCopy.noun} takes no delivery grant`
+
+  return revoke.pending.value ? 'Wait until the grant is ended' : undefined
+})
 
 const edit = () => {
   revoke.failure.value = ''
   editing.value = true
 }
 
+const focusEditButton = () => nextTick(() => controls.value?.querySelector('button')?.focus())
+
 const closeEditor = () => {
   editing.value = false
 
-  return nextTick(() => editButton.value?.querySelector('button')?.focus())
+  return focusEditButton()
 }
 
-const end = () => revoke.run({ workspaceId: props.workspaceId, projectId: props.projectId })
+watch(
+  () => missionEnded(props.status),
+  ended => {
+    if (ended) editing.value = false
+  }
+)
+
+const end = async () => {
+  const ended = await revoke.run({ workspaceId: props.workspaceId, projectId: props.projectId })
+  const focused = document.activeElement
+  const movedOn = focused !== null && focused !== document.body && controls.value?.contains(focused) !== true
+
+  if (ended && !movedOn) await focusEditButton()
+}
 </script>
 
 <template>
@@ -121,18 +148,16 @@ const end = () => revoke.run({ workspaceId: props.workspaceId, projectId: props.
           @saved="closeEditor"
           @cancel="closeEditor"
         />
-        <div v-else-if="canChange" class="flex flex-wrap items-center gap-2">
-          <span ref="editButton" class="inline-flex">
-            <UButton
-              size="sm"
-              color="neutral"
-              variant="outline"
-              :label="active ? 'Change grant' : 'Give grant'"
-              :disabled="revoke.pending.value"
-              :title="revoke.pending.value ? 'Wait until the grant is ended' : undefined"
-              @click="edit"
-            />
-          </span>
+        <div v-else-if="canChange" ref="controls" class="flex flex-wrap items-center gap-2">
+          <UButton
+            size="sm"
+            color="neutral"
+            variant="outline"
+            :label="active ? 'Change grant' : 'Give grant'"
+            :disabled="editRefusal !== undefined"
+            :title="editRefusal"
+            @click="edit"
+          />
           <CommonConfirmAction
             v-if="active"
             size="sm"

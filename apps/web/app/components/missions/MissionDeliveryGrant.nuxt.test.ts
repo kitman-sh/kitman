@@ -1,10 +1,11 @@
 import { AtomRegistry, registryKey } from '@effect/atom-vue'
-import type { MissionDeliveryGrant as Grant } from '@kitman-sh/sdk/effect'
+import type { MissionDeliveryGrant as Grant, Project as Mission } from '@kitman-sh/sdk/effect'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
-import type { DeliveryGrantAct } from '~/utils/missions'
+import { invalidateKeysAtom, kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
+import { missionsKey, type DeliveryGrantAct } from '~/utils/missions'
+import { releasesKey } from '~/utils/releases'
 import MissionDeliveryGrant from './MissionDeliveryGrant.vue'
 
 mockNuxtImport('useWorkspacePeople', () => () => ref([{ id: 'ada', name: 'Ada Lovelace', email: 'ada@example.test' }]))
@@ -72,9 +73,14 @@ type Server = {
   targetsRefusal?: Refusal | undefined
   hangs?: boolean
   laterActs?: readonly DeliveryGrantAct[]
+  heldChange?: Promise<void>
+  heldChangeRequest?: Promise<void>
+  changeRequestTitle?: string
 }
 
 let server: Server
+
+let registry: AtomRegistry.AtomRegistry
 
 let sent: { method: string; path: string; body: unknown }[]
 
@@ -96,6 +102,8 @@ const respond = async (input: RequestInfo | URL, init?: RequestInit) => {
     const text = await request.text()
 
     sent.push({ method: request.method, path: url.pathname, body: text === '' ? undefined : JSON.parse(text) })
+
+    await server.heldChange
 
     if (server.changeRefusal !== undefined) return refuse(server.changeRefusal)
 
@@ -131,13 +139,17 @@ const respond = async (input: RequestInfo | URL, init?: RequestInit) => {
         })
       : refuse(server.targetsRefusal)
 
-  if (url.pathname === '/v1/change-requests/cr-1') return Response.json(changeRequest)
+  if (url.pathname === '/v1/change-requests/cr-1') {
+    await server.heldChangeRequest
+
+    return Response.json({ ...changeRequest, title: server.changeRequestTitle ?? changeRequest.title })
+  }
 
   return refuse({ status: 404, message: 'Not found' })
 }
 
-const mountGrant = async () => {
-  const registry = AtomRegistry.make({
+const mountGrant = async (status: Mission['status'] = 'active') => {
+  registry = AtomRegistry.make({
     initialValues: [[kitmanRuntime.layer, kitmanRuntimeLayer(kitmanApiLayer('http://api.test', respond))]]
   })
 
@@ -146,6 +158,7 @@ const mountGrant = async () => {
       workspaceId: 'ws-1',
       projectId: 'mission-1',
       leadId: 'ada',
+      status,
       repositories: [{ repoBindingId: 'repo-1', repository: 'acme/platform' }]
     },
     attachTo: document.body,
@@ -188,6 +201,23 @@ const save = async (wrapper: Mounted) => {
   await wrapper.get('form').trigger('submit')
   await flushPromises()
 }
+
+const readMissionAgain = async () => {
+  registry.set(invalidateKeysAtom, [missionsKey('ws-1')])
+  await flushPromises()
+}
+
+const heldUntilReleased = () => {
+  let release = () => {}
+
+  const held = new Promise<void>(resolve => {
+    release = resolve
+  })
+
+  return { held, release }
+}
+
+const focusedText = () => document.activeElement?.textContent?.trim()
 
 const shownGrant = (wrapper: Mounted) => wrapper.get('[data-delivery-grant]').text()
 
@@ -354,6 +384,57 @@ describe('giving and changing the grant', () => {
     ])
   })
 
+  test.each([
+    ['is revoked', off],
+    ['is replaced', { ...mergeGrant, expiresAt: '2098-06-01T12:00:00.000Z' }]
+  ])('saves the terms the form shows when the grant %s while it is open', async (_, meanwhile) => {
+    server.grant = deployGrant
+    const wrapper = await mountGrant()
+
+    await press(wrapper, 'Change grant')
+    server.grant = meanwhile
+    await readMissionAgain()
+
+    expect(shownGrant(wrapper)).not.toContain('staging')
+
+    await save(wrapper)
+
+    expect(sent.map(({ body }) => body)).toEqual([
+      { ceiling: 'deploy', deployTargets: ['staging'], expiresAt: '2099-01-15T12:00:00.000Z' }
+    ])
+  })
+
+  describe('when the end passes while the form is open', () => {
+    const openUntil = async (later: Date) => {
+      vi.useFakeTimers({ toFake: ['Date'], now: new Date(2099, 0, 15, 8) })
+      server.grant = { ...mergeGrant, expiresAt: new Date(2099, 0, 15, 9).toISOString() }
+      const wrapper = await mountGrant()
+
+      await press(wrapper, 'Change grant')
+      vi.setSystemTime(later)
+      await save(wrapper)
+
+      return wrapper
+    }
+
+    afterEach(() => vi.useRealTimers())
+
+    test('lasts through the shown day while that is today', async () => {
+      await openUntil(new Date(2099, 0, 15, 10))
+
+      expect(sent.map(({ body }) => body)).toEqual([
+        { ceiling: 'merge', expiresAt: new Date(2099, 0, 15, 23, 59, 59, 999).toISOString() }
+      ])
+    })
+
+    test('asks for a later date once the shown day is over', async () => {
+      const wrapper = await openUntil(new Date(2099, 0, 16, 10))
+
+      expect(wrapper.get('form').text()).toContain('Choose today or a later date.')
+      expect(sent).toEqual([])
+    })
+  })
+
   test('takes the end date off', async () => {
     server.grant = deployGrant
     const wrapper = await mountGrant()
@@ -439,7 +520,56 @@ describe('giving and changing the grant', () => {
 
     expect(wrapper.find('form').exists()).toBe(false)
     expect(sent).toEqual([])
-    expect(document.activeElement?.textContent?.trim()).toBe('Give grant')
+    expect(focusedText()).toBe('Give grant')
+  })
+
+  test('stays open while it saves, so a refusal is seen', async () => {
+    const { held, release } = heldUntilReleased()
+
+    server.heldChange = held
+    server.changeRefusal = { status: 409, message: 'The Mission is being moved' }
+    const wrapper = await mountGrant()
+
+    await press(wrapper, 'Give grant')
+    await save(wrapper)
+
+    expect(button(wrapper, 'Cancel')?.attributes()).toMatchObject({
+      disabled: '',
+      title: 'Wait until the grant is saved'
+    })
+
+    await wrapper.get('form').trigger('keydown', { key: 'Escape' })
+    release()
+    await flushPromises()
+
+    expect(wrapper.get('form [role="alert"]').text()).toContain('The Mission is being moved')
+
+    await wrapper.get('form').trigger('keydown', { key: 'Escape' })
+
+    expect(wrapper.find('form').exists()).toBe(false)
+  })
+
+  test.each(['completed', 'canceled'] as const)('cannot be given to a %s Mission, and says why', async status => {
+    const wrapper = await mountGrant(status)
+
+    expect(button(wrapper, 'Give grant')?.attributes()).toMatchObject({
+      disabled: '',
+      title: `A ${status} Mission takes no delivery grant`
+    })
+  })
+
+  test('closes the form when the Mission ends, and leaves it closed when the Mission resumes', async () => {
+    const wrapper = await mountGrant()
+
+    await press(wrapper, 'Give grant')
+    await wrapper.setProps({ status: 'completed' })
+
+    expect(wrapper.find('form').exists()).toBe(false)
+
+    await wrapper.setProps({ status: 'active' })
+
+    expect(wrapper.find('form').exists()).toBe(false)
+    expect(button(wrapper, 'Give grant')?.attributes('disabled')).toBeUndefined()
   })
 })
 
@@ -458,6 +588,7 @@ describe('ending the grant', () => {
 
     expect(sent).toEqual([{ method: 'DELETE', path: missionPath, body: undefined }])
     expect(shownGrant(wrapper)).toContain('Off')
+    expect(focusedText()).toBe('Give grant')
   })
 
   test('keeps it when not confirmed', async () => {
@@ -520,7 +651,7 @@ describe('the recorded acts', () => {
     const merge = row(wrapper, '1')
 
     expect(merge.get('[data-act-subject] a').text()).toBe('!12 Totals')
-    expect(merge.get('[data-act-subject] a').attributes('href')).toBe(changeRequest.url)
+    expect(merge.get('[data-act-subject] a').attributes()).toMatchObject({ href: changeRequest.url, target: '_blank' })
     expect(merge.text()).toContain('Merged')
     expect(merge.text()).toContain('Allowed by Ada Lovelace')
     expect(merge.get('time').attributes('datetime')).toBe('2025-11-05T10:00:00.000Z')
@@ -564,6 +695,42 @@ describe('the recorded acts', () => {
     expect(shown.text()).toContain('ChangeRequest cr-hidden')
     expect(shown.text()).toContain('The Mission has no delivery grant')
     expect(shown.find('a').exists()).toBe(false)
+  })
+
+  test('says a merge recorded no ChangeRequest', async () => {
+    server.acts = [act('1', { act: 'merge', outcome: 'merged' })]
+
+    expect(
+      row(await mountGrant(), '1')
+        .get('[data-act-subject]')
+        .text()
+    ).toBe('ChangeRequest not recorded')
+  })
+
+  test('shows no id while a ChangeRequest is being read', async () => {
+    const { held, release } = heldUntilReleased()
+
+    server.heldChangeRequest = held
+    server.acts = [act('1', { act: 'merge', outcome: 'merged', changeRequestId: 'cr-1' })]
+    const wrapper = await mountGrant()
+
+    expect(row(wrapper, '1').get('[data-act-subject]').text()).toBe('Reading the ChangeRequest…')
+
+    release()
+    await flushPromises()
+
+    expect(row(wrapper, '1').get('[data-act-subject]').text()).toBe('!12 Totals')
+  })
+
+  test("reads a ChangeRequest's title again when the Workspace's Releases change", async () => {
+    server.acts = [act('1', { act: 'merge', outcome: 'merged', changeRequestId: 'cr-1' })]
+    const wrapper = await mountGrant()
+
+    server.changeRequestTitle = 'Totals per day'
+    registry.set(invalidateKeysAtom, [releasesKey('ws-1')])
+    await flushPromises()
+
+    expect(row(wrapper, '1').get('[data-act-subject]').text()).toBe('!12 Totals per day')
   })
 
   test('loads older acts after the first page', async () => {

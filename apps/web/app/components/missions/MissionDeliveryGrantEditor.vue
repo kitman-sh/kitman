@@ -18,7 +18,6 @@ import { deployTargetsAtom } from '~/utils/settings-atoms'
 const props = defineProps<{
   workspaceId: string
   projectId: string
-  /** The grant to change; undefined to give the first. */
   grant?: ActiveDeliveryGrant | undefined
   repositories: readonly Pick<ProjectDetail['repositories'][number], 'repoBindingId' | 'repository'>[]
 }>()
@@ -27,7 +26,10 @@ const emit = defineEmits<{ saved: []; cancel: [] }>()
 
 const save = useAtomAction(setMissionDeliveryGrantAtom)
 
-const initialEndDay = props.grant?.expiresAt === undefined ? '' : localDay(props.grant.expiresAt)
+// The live grant can lapse or be replaced while the form is open; a save sends what the form shows.
+const initialEnd = props.grant?.expiresAt
+
+const initialEndDay = initialEnd === undefined ? '' : localDay(initialEnd)
 
 const ceiling = ref<DeliveryCeiling>(props.grant?.ceiling ?? 'merge')
 
@@ -99,15 +101,27 @@ const targetsError = computed(() =>
     : undefined
 )
 
+const checkedAt = ref(new Date())
+
 const endDayError = computed(() =>
-  endDay.value !== '' && endDay.value !== initialEndDay && endDay.value < localDay(new Date())
+  endDay.value !== '' && endDay.value < localDay(checkedAt.value)
     ? 'Choose today or a later date.'
     : undefined
 )
 
-const expiresAt = () =>
-  // An unchanged date keeps the exact time an agent or the API may have set.
-  endDay.value === initialEndDay ? props.grant?.expiresAt : endOfLocalDay(endDay.value)
+const expiresAt = () => {
+  if (endDay.value === '') return undefined
+
+  // An unchanged date keeps the exact time an agent or the API may have set, unless it has passed.
+  const keepsInitialEnd =
+    initialEnd !== undefined && endDay.value === initialEndDay && new Date(initialEnd) > checkedAt.value
+
+  return keepsInitialEnd ? initialEnd : endOfLocalDay(endDay.value)
+}
+
+const cancel = () => {
+  if (!save.pending.value) emit('cancel')
+}
 
 const submit = async () => {
   if (save.pending.value) return
@@ -115,12 +129,13 @@ const submit = async () => {
   if (ceiling.value === 'deploy') enter()
 
   tried.value = true
+  checkedAt.value = new Date()
 
   if (targetsError.value !== undefined || endDayError.value !== undefined) return
 
   if (ceiling.value === 'deploy' && draftError.value !== undefined) return
 
-  const ends = endDay.value === '' ? undefined : expiresAt()
+  const ends = expiresAt()
 
   const saved = await save.run({
     workspaceId: props.workspaceId,
@@ -147,7 +162,7 @@ onMounted(() => form.value?.querySelector<HTMLElement>('[role="radio"][data-stat
     novalidate
     :aria-label="grant ? 'Change the delivery grant' : 'Give a delivery grant'"
     @submit.prevent="submit"
-    @keydown.esc="$emit('cancel')"
+    @keydown.esc="cancel"
   >
     <URadioGroup
       v-model="ceiling"
@@ -214,7 +229,15 @@ onMounted(() => form.value?.querySelector<HTMLElement>('[role="radio"][data-stat
     />
     <div class="flex flex-wrap gap-2">
       <UButton type="submit" size="sm" variant="soft" :label="grant ? 'Save changes' : 'Give grant'" :loading="save.pending.value" />
-      <UButton size="sm" color="neutral" variant="ghost" label="Cancel" @click="$emit('cancel')" />
+      <UButton
+        size="sm"
+        color="neutral"
+        variant="ghost"
+        label="Cancel"
+        :disabled="save.pending.value"
+        :title="save.pending.value ? 'Wait until the grant is saved' : undefined"
+        @click="cancel"
+      />
     </div>
   </form>
 </template>

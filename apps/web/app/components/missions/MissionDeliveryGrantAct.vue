@@ -4,11 +4,13 @@ import { readValue, readView } from '~/utils/kitman-atoms'
 import { deliveryActLabels, deliveryOutcomeChips, type DeliveryGrantAct } from '~/utils/missions'
 import { changeRequestAtom, changeRequestReference } from '~/utils/releases'
 
-const props = defineProps<{ act: DeliveryGrantAct; nameOf: (userId: string) => string }>()
+const props = defineProps<{ workspaceId: string; act: DeliveryGrantAct; nameOf: (userId: string) => string }>()
 
-const changeRequestRead = useAtomValue(() => changeRequestAtom(props.act.changeRequestId ?? ''))
+const changeRequestRead = useAtomValue(() => changeRequestAtom(`${props.workspaceId}/${props.act.changeRequestId ?? ''}`))
 
-const changeRequest = computed(() => readValue(readView(changeRequestRead.value)))
+const changeRequestView = computed(() => readView(changeRequestRead.value))
+
+const changeRequest = computed(() => readValue(changeRequestView.value))
 
 const outcome = computed(() => deliveryOutcomeChips[props.act.outcome])
 </script>
@@ -18,9 +20,11 @@ const outcome = computed(() => deliveryOutcomeChips[props.act.outcome])
     <UBadge color="neutral" variant="outline" :label="deliveryActLabels[act.act]" />
     <span class="min-w-0 [overflow-wrap:anywhere]" data-act-subject>
       <template v-if="act.act === 'merge'">
-        <a v-if="changeRequest" :href="changeRequest.url" class="underline">
+        <ULink v-if="changeRequest" :to="changeRequest.url" target="_blank" class="underline">
           {{ changeRequestReference({ provider: changeRequest.provider, number: changeRequest.externalId }) }} {{ changeRequest.title }}
-        </a>
+        </ULink>
+        <template v-else-if="act.changeRequestId === undefined">ChangeRequest not recorded</template>
+        <template v-else-if="changeRequestView.state === 'loading'">Reading the ChangeRequest…</template>
         <template v-else>ChangeRequest {{ act.changeRequestId }}</template>
       </template>
       <template v-else-if="act.act === 'tag'">{{ act.tag ?? 'Tag not recorded' }}</template>
