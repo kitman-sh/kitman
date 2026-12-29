@@ -48,6 +48,7 @@ import * as HttpClientResponse from 'effect/http/HttpClientResponse'
 import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
 import type { ChildProcessSpawner } from 'effect/process'
+import * as Ref from 'effect/Ref'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import * as Scope from 'effect/Scope'
@@ -138,12 +139,22 @@ export class ForgeCredentialRefused extends Data.TaggedError('ForgeCredentialRef
   readonly repository: string
 }> {
   override get message() {
-    return `${this.host} refused Kitman's access to ${this.repository} (HTTP 401) ${credentialTries} times in a row. Check the repository's code-host connection.`
+    return `${this.host} refused Kitman's access to ${this.repository} (HTTP 401) ${credentialTries} times in a row. Check the repository's entered token, if it has one, and its forge connection.`
   }
 }
 
 /** Whether the forge refused Kitman's credentials for a transfer, or Kitman refused to issue one. */
 const accessRefused = (error: Error) => error instanceof ForgeCredentialRefused || error instanceof ForgeAccessRefused
+
+/** Whether a transfer went through. Refused access fails instead, as it says nothing of what the forge holds. */
+export const transferred = <A, E extends Error, R>(transfer: Effect.Effect<A, E, R>) =>
+  transfer.pipe(
+    Effect.as(true),
+    Effect.catchIf(
+      error => !accessRefused(error),
+      () => Effect.succeed(false)
+    )
+  )
 
 /** How often a transfer is tried, each time with another credential, while the forge refuses Kitman's. */
 const credentialTries = 5
@@ -157,26 +168,25 @@ export const withForgeAccess = <A, E extends Error, R>(
   { env, issued }: TransferAccess,
   transfer: (env: TransferEnv) => Effect.Effect<A, E, R>
 ): Effect.Effect<A, E | ForgeCredentialRefused | ForgeAccessRefused, R> => {
-  if (issued === undefined) return transfer(env)
+  const reached = Effect.flatMap(env, transfer)
 
-  const attempt = (
-    current: TransferEnv,
-    tried: number
-  ): Effect.Effect<A, E | ForgeCredentialRefused | ForgeAccessRefused, R> =>
-    transfer(current).pipe(
+  if (issued === undefined) return reached
+
+  const attempt = (tried: number): Effect.Effect<A, E | ForgeCredentialRefused | ForgeAccessRefused, R> =>
+    reached.pipe(
       Effect.catchIf(
         error => credentialRefused.test(error.message),
         () =>
           tried === credentialTries
             ? Effect.fail(new ForgeCredentialRefused({ host: issued.host, repository: issued.repository }))
             : Effect.sleep(Duration.seconds(2 ** (tried - 1))).pipe(
-                Effect.andThen(issued.renewed),
-                Effect.flatMap(renewed => attempt(renewed, tried + 1))
+                Effect.andThen(issued.renew),
+                Effect.andThen(Effect.suspend(() => attempt(tried + 1)))
               )
       )
     )
 
-  return attempt(env, 1)
+  return attempt(1)
 }
 
 /** A git command that reaches the remote, preparing the watched Verification's checks if one runs it. */
@@ -322,13 +332,14 @@ type TransferEnv = Readonly<Record<string, string>>
 
 /** What a transfer reaches its remote with. */
 export type TransferAccess = {
-  readonly env: TransferEnv
+  /** With the credential Kitman issued last, so a renewed one also serves the transfers after it. */
+  readonly env: Effect.Effect<TransferEnv>
   /** Where `env` holds a credential Kitman issued; without it the Runner's own git auth is used. */
   readonly issued?: {
     readonly host: string
     readonly repository: string
-    /** The env with a credential Kitman is asked for anew, or the one it issued last while it can't be reached. */
-    readonly renewed: Effect.Effect<TransferEnv, ForgeAccessRefused>
+    /** Asks Kitman for another credential for `env`, which keeps the one it has while Kitman can't be reached. */
+    readonly renew: Effect.Effect<void, ForgeAccessRefused>
   }
 }
 
@@ -429,23 +440,24 @@ export const runCheckouts = (
 
   /** The binding's remote, with a credential asked for each transfer: a long Step outlives an hour-long token. */
   const remote = (repoBinding: RepoBinding, purpose: ForgeAccessPurpose) =>
-    Effect.map(issuedCredential(repoBinding, purpose), credential => {
+    Effect.gen(function* () {
+      const credential = yield* issuedCredential(repoBinding, purpose)
       const { url, env } = gitRemote(repoBinding, credential)
 
-      const access: TransferAccess =
-        credential === undefined
-          ? { env }
-          : {
-              env,
-              issued: {
-                host: repoBinding.host,
-                repository: `${repoBinding.owner}/${repoBinding.name}`,
-                renewed: Effect.map(
-                  issuedCredential(repoBinding, purpose),
-                  renewed => gitRemote(repoBinding, renewed ?? credential).env
-                )
-              }
-            }
+      if (credential === undefined) return { url, access: { env: Effect.succeed(env) } satisfies TransferAccess }
+
+      const newest = yield* Ref.make<TransferEnv>(env)
+
+      const access: TransferAccess = {
+        env: Ref.get(newest),
+        issued: {
+          host: repoBinding.host,
+          repository: `${repoBinding.owner}/${repoBinding.name}`,
+          renew: Effect.flatMap(issuedCredential(repoBinding, purpose), renewed =>
+            renewed === undefined ? Effect.void : Ref.set(newest, gitRemote(repoBinding, renewed).env)
+          )
+        }
+      }
 
       return { url, access }
     })
@@ -517,7 +529,7 @@ export const runCheckouts = (
   /** What a transfer of the binding's for `purpose` reaches its remote with, asked for just before it. */
   const transferAccess = (repoBinding: RepoBinding | undefined, purpose: ForgeAccessPurpose) =>
     repoBinding === undefined
-      ? Effect.succeed<TransferAccess>({ env: {} })
+      ? Effect.succeed<TransferAccess>({ env: Effect.succeed({}) })
       : Effect.map(remote(repoBinding, purpose), ({ access }) => access)
 
   /** Whether `revision` is a commit id this clone already holds; a ref such as `origin/main` may have moved. */
@@ -1120,17 +1132,9 @@ export const pushWork = (
 
     const push = pushTransfer(git, access, ...(shared ? [] : ['--force']), 'origin', `HEAD:refs/heads/${branch}`)
 
-    const pushed = push.pipe(
-      Effect.as(true),
-      Effect.catchIf(
-        error => !accessRefused(error),
-        () => Effect.succeed(false)
-      )
-    )
-
     // The Run's own branch belongs to the Run, and a retried Step starts again from the Step's base.
     if (!shared) yield* push
-    else if (!(yield* pushed)) {
+    else if (!(yield* transferred(push))) {
       // Someone pushed to the branch meanwhile: their commits are merged in, and a conflict fails the Step.
       // A credential to push need not read.
       yield* gitFetch(git, yield* transferAccess('fetch'), ['origin', `refs/heads/${branch}`])
@@ -2100,13 +2104,13 @@ const pushCheckpoint = (worktree: string, ref: string, previousTree: string | un
 
 /**
  * Points `ref` back at the revision Kitman last recorded for it, or deletes it when Kitman recorded none. A lease lost
- * by now gets no other credential, so a refused one is tried again as it is.
+ * by now gets no other credential, so the newest one, refused, is tried again as it is.
  */
 const restoreCheckpointRef = (worktree: string, ref: string, recorded: Checkpointed, { env, issued }: TransferAccess) =>
   pushCheckpointRef(
     worktree,
     recorded.revision === undefined ? ['--delete', ref] : ['--force', `${recorded.revision}:${ref}`],
-    issued === undefined ? { env } : { env, issued: { ...issued, renewed: Effect.succeed(env) } }
+    issued === undefined ? { env } : { env, issued: { ...issued, renew: Effect.void } }
   )
 
 type CheckpointedSession = { harness: string; id: string; name: string; content: Uint8Array }
@@ -2293,7 +2297,7 @@ const stepAttempt =
 
       const fetchCommit = (commit: string) =>
         Effect.flatMap(checkouts.transferAccess(repoBinding, 'fetch'), access =>
-          Effect.ignore(gitTransfer(gitAt(worktree), access, 'fetch', '--quiet', 'origin', commit))
+          transferred(gitTransfer(gitAt(worktree), access, 'fetch', '--quiet', 'origin', commit)).pipe(Effect.asVoid)
         )
 
       const applied = applying === undefined ? undefined : yield* applyChange(worktree, applying, signOff, fetchCommit)

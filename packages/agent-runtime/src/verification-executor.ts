@@ -83,6 +83,7 @@ import {
   unmergedPaths,
   pushWork,
   replaceBranch,
+  transferred,
   withForgeAccess,
   workUnitCredentials,
   unfetchable,
@@ -2803,7 +2804,7 @@ const buildTrain = (work: VerificationWorkUnit, spec: TrainSpec, checkouts: Retu
     for (const head of spec.heads) {
       const present =
         (yield* succeeds(git('cat-file', '-e', `${head}^{commit}`))) ||
-        (yield* succeeds(
+        (yield* transferred(
           Effect.flatMap(checkouts.transferAccess(work.repoBinding, 'fetch'), access =>
             withForgeAccess(access, env => git.with({ env, timeout: '5 minutes' })('fetch', '--quiet', 'origin', head))
           )

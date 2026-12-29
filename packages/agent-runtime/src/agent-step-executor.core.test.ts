@@ -2502,8 +2502,8 @@ describe('gitRemote', () => {
         const reaching = { ...env, ...noPrompt }
 
         const access = {
-          env: reaching,
-          issued: { host: binding.host, repository: 'group/sub/repo', renewed: Effect.succeed(reaching) }
+          env: Effect.succeed(reaching),
+          issued: { host: binding.host, repository: 'group/sub/repo', renew: Effect.void }
         }
 
         yield* gitTransfer(gitAlone, access, 'ls-remote', url)
@@ -2514,7 +2514,7 @@ describe('gitRemote', () => {
     it.live("fails at once with the Runner's own git auth", () =>
       Effect.gen(function* () {
         const { url, asked } = yield* refusingForge(1)
-        const failed = yield* Effect.flip(gitTransfer(gitAlone, { env: noPrompt }, 'ls-remote', url))
+        const failed = yield* Effect.flip(gitTransfer(gitAlone, { env: Effect.succeed(noPrompt) }, 'ls-remote', url))
 
         expect(failed.message).toContain('could not read Username')
         expect(asked()).toBe(1)

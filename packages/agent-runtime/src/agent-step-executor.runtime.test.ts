@@ -5,7 +5,6 @@ import { Compression } from '@kitman/core/compression'
 import { TestFailure } from '@kitman/core/test-failure'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
-import * as Layer from 'effect/Layer'
 import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
@@ -34,8 +33,10 @@ import { runCommand } from './command'
 import { conversationSessionName, findSession, packConversation, packStampedSession } from './harness-sessions'
 import {
   agentStepExecutor,
+  afterRetries,
   askCall,
   forge,
+  forgeRefusing,
   kitman,
   KitmanAnswer,
   LeaseFault,
@@ -45,49 +46,6 @@ import {
 } from './agent-step-executor.test-support'
 
 const forgeCredential = { username: 'oauth2', password: 'secret-token' }
-
-/** Serves `origin` as the forge `work` names, answering 401 to the first `refusals` transfers `refuses` picks. */
-const forgeRefusing = (origin: string, refusals: number, refuses: (args: readonly string[]) => boolean) =>
-  Effect.gen(function* () {
-    const real = yield* ChildProcessSpawner.ChildProcessSpawner
-    const passwords: (string | undefined)[] = []
-    let asked = 0
-
-    const spawner = ChildProcessSpawner.make(command => {
-      const header = Predicate.isTagged(command, 'StandardCommand')
-        ? command.options.env?.['GIT_CONFIG_VALUE_0']
-        : undefined
-
-      if (!Predicate.isTagged(command, 'StandardCommand') || !Predicate.isString(header)) return real.spawn(command)
-
-      if (refuses(command.args.filter(Predicate.isString))) {
-        asked += 1
-        passwords.push(atob(header.replace('Authorization: Basic ', '')).split(':')[1])
-
-        if (asked <= refusals)
-          return real.spawn(
-            ChildProcess.make('sh', [
-              '-c',
-              `echo "fatal: could not read Username for 'https://github.com': terminal prompts disabled" >&2; exit 128`
-            ])
-          )
-      }
-
-      return real.spawn(
-        ChildProcess.make(command.command, command.args, {
-          ...command.options,
-          env: {
-            ...command.options.env,
-            GIT_CONFIG_COUNT: '2',
-            GIT_CONFIG_KEY_1: `url.${origin}.insteadOf`,
-            GIT_CONFIG_VALUE_1: 'https://github.com/kitman/demo.git'
-          }
-        })
-      )
-    })
-
-    return { asked: () => asked, passwords, layer: Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner) }
-  })
 
 describe('agentStepExecutor', () => {
   /** A Kitman whose `checkpointed` waits for the checkpoint to end, saved or not. */
@@ -1457,7 +1415,7 @@ describe('agentStepExecutor', () => {
 
       const transfers = yield* transfersOf(() =>
         pushWork(ours, 'fix/theirs', 'build', true, false, purpose =>
-          Effect.succeed({ env: { TEST_PURPOSE: purpose } })
+          Effect.succeed({ env: Effect.succeed({ TEST_PURPOSE: purpose }) })
         )
       )
 
@@ -1545,12 +1503,7 @@ describe('agentStepExecutor', () => {
             })
         })({ ...work(origin), checkout: 'read' }).pipe(Effect.flip, Effect.provide(layer), Effect.forkChild)
 
-        yield* TestClock.adjust('1 second').pipe(
-          Effect.andThen(TestClock.withLive(Effect.sleep('20 millis'))),
-          Effect.repeat({ until: () => running.pollUnsafe() !== undefined })
-        )
-
-        const { message } = yield* Fiber.join(running)
+        const { message } = yield* afterRetries(running)
 
         expect(message).toContain("github.com refused Kitman's access to kitman/demo")
         expect(message).not.toContain('Username')
@@ -1563,19 +1516,30 @@ describe('agentStepExecutor', () => {
   it.live.each([
     {
       when: "tries the credential it has again when Kitman can't be reached for another",
+      issues: 1,
+      refusals: 1,
       failure: new KitmanAnswer({ message: 'GitLab is down', code: 'forge_unavailable', status: 503 }),
       expected: { succeeded: true, passwords: ['token-1', 'token-1'] }
     },
     {
+      when: "tries the newest credential again when Kitman can't be reached for a third",
+      issues: 2,
+      refusals: 2,
+      failure: new KitmanAnswer({ message: 'GitLab is down', code: 'forge_unavailable', status: 503 }),
+      expected: { succeeded: true, passwords: ['token-1', 'token-2', 'token-2'] }
+    },
+    {
       when: 'stops trying when Kitman refuses it another credential',
+      issues: 1,
+      refusals: 1,
       failure: new LeaseFault({ message: 'Not held', code: 'stale_lease' }),
       expected: { succeeded: false, passwords: ['token-1'] }
     }
-  ])('$when', ({ failure, expected }) =>
+  ])('$when', ({ issues, refusals, failure, expected }) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const origin = yield* forge
-      const { layer, passwords } = yield* forgeRefusing(origin, 1, args => args.includes('clone'))
+      const { layer, passwords } = yield* forgeRefusing(origin, refusals, args => args.includes('clone'))
       let given = 0
 
       const outcome = yield* agentStepExecutor({
@@ -1583,7 +1547,9 @@ describe('agentStepExecutor', () => {
         heartbeat: () => Effect.succeed(submitted),
         forgeAccess: () =>
           Effect.suspend(() =>
-            ++given === 1 ? Effect.succeed({ username: 'oauth2', password: 'token-1' }) : Effect.fail(failure)
+            ++given <= issues
+              ? Effect.succeed({ username: 'oauth2', password: `token-${given}` })
+              : Effect.fail(failure)
           ),
         runAgent: () => Effect.succeed({ status: 'finished' as const })
       })({ ...work(origin), checkout: 'read' }).pipe(Effect.exit, Effect.provide(layer))
@@ -1619,49 +1585,63 @@ describe('agentStepExecutor', () => {
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 
-  it.live('takes back an unrecorded checkpoint when the forge first refuses the token it is deleted with', () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem
-      const origin = yield* forge
-      const { checkpoints } = yield* kitman
-      const updates = yield* Queue.unbounded<void>()
-      const { asked, layer } = yield* forgeRefusing(origin, 1, args => args.includes('--delete'))
-      let saves = 0
+  it.live.each([
+    {
+      refused: 'deleted',
+      refuses: (args: readonly string[]) => args.includes('--delete'),
+      // The delete, twice with the credential of the push.
+      credentials: [0, 0]
+    },
+    {
+      refused: 'pushed',
+      refuses: (args: readonly string[]) => args.some(arg => arg.endsWith('refs/kitman/checkpoints/run-1/attempt-1')),
+      // The push, then the push and the delete with the renewed credential.
+      credentials: [0, 1, 1]
+    }
+  ])(
+    'takes back an unrecorded checkpoint when the forge first refuses the token it is $refused with',
+    ({ refuses, credentials }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const origin = yield* forge
+        const { checkpoints } = yield* kitman
+        const updates = yield* Queue.unbounded<void>()
+        const { layer, passwords } = yield* forgeRefusing(origin, 1, refuses)
+        const issue = freshAccess()
+        let saves = 0
 
-      yield* agentStepExecutor({
-        rootDir: yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' }),
-        checkpoints: {
-          ...checkpoints,
-          sessionUpdated: () => Queue.take(updates),
-          save: () =>
-            Effect.suspend(() => {
-              saves += 1
+        yield* agentStepExecutor({
+          rootDir: yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' }),
+          checkpoints: {
+            ...checkpoints,
+            sessionUpdated: () => Queue.take(updates),
+            save: () =>
+              Effect.suspend(() => {
+                saves += 1
 
-              return Effect.fail(new LeaseFault({ message: 'Not held', code: 'stale_lease' }))
+                return Effect.fail(new LeaseFault({ message: 'Not held', code: 'stale_lease' }))
+              })
+          },
+          heartbeat: () => Effect.succeed({ settled: false }),
+          forgeAccess: () =>
+            Effect.suspend(() =>
+              saves === 0 ? issue() : Effect.fail(new LeaseFault({ message: 'Not held', code: 'stale_lease' }))
+            ),
+          runAgent: (_work, worktree) =>
+            Effect.gen(function* () {
+              yield* fs.writeFileString(`${worktree}/WORK.md`, 'half done\n')
+              yield* Queue.offer(updates, undefined)
+              yield* Effect.sync(() => saves).pipe(
+                Effect.repeat({ until: count => count > 0, schedule: Schedule.spaced('20 millis') })
+              )
+
+              return { status: 'finished' as const }
             })
-        },
-        heartbeat: () => Effect.succeed({ settled: false }),
-        forgeAccess: () =>
-          Effect.suspend(() =>
-            saves === 0
-              ? Effect.succeed(forgeCredential)
-              : Effect.fail(new LeaseFault({ message: 'Not held', code: 'stale_lease' }))
-          ),
-        runAgent: (_work, worktree) =>
-          Effect.gen(function* () {
-            yield* fs.writeFileString(`${worktree}/WORK.md`, 'half done\n')
-            yield* Queue.offer(updates, undefined)
-            yield* Effect.sync(() => saves).pipe(
-              Effect.repeat({ until: count => count > 0, schedule: Schedule.spaced('20 millis') })
-            )
+        })(work(origin)).pipe(Effect.exit, Effect.provide(layer))
 
-            return { status: 'finished' as const }
-          })
-      })(work(origin)).pipe(Effect.exit, Effect.provide(layer))
-
-      expect(asked()).toBeGreaterThanOrEqual(2)
-      expect(yield* runCommand('git', ['-C', origin, 'for-each-ref', 'refs/kitman'])).toBe('')
-    }).pipe(Effect.scoped, Effect.provide(services))
+        expect(passwords.map(password => passwords.indexOf(password))).toEqual(credentials)
+        expect(yield* runCommand('git', ['-C', origin, 'for-each-ref', 'refs/kitman'])).toBe('')
+      }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.effect('gives up a push after one round of tries while the forge keeps refusing its token', () =>
@@ -1696,19 +1676,14 @@ describe('agentStepExecutor', () => {
 
           const pushing = yield* Effect.forkChild(Effect.flip(push).pipe(Effect.provide(transfers.layer)))
 
-          yield* TestClock.adjust('1 second').pipe(
-            Effect.andThen(TestClock.withLive(Effect.sleep('20 millis'))),
-            Effect.repeat({ until: () => pushing.pollUnsafe() !== undefined })
-          )
-
-          expect((yield* Fiber.join(pushing)).message).toContain("github.com refused Kitman's access to kitman/demo")
+          expect((yield* afterRetries(pushing)).message).toContain("github.com refused Kitman's access to kitman/demo")
 
           return transfers.asked()
         })
 
       const access: TransferAccess = {
-        env,
-        issued: { host: 'github.com', repository: 'kitman/demo', renewed: Effect.succeed(env) }
+        env: Effect.succeed(env),
+        issued: { host: 'github.com', repository: 'kitman/demo', renew: Effect.void }
       }
 
       const transferAccess = () => Effect.succeed(access)
