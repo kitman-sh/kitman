@@ -178,13 +178,14 @@ describe('narrating PM facts', () => {
       fact: {
         kind: 'child_started',
         missionId: 'm1',
+        childRunId: 'run-2',
         cause: { kind: 'child-failed', runId: 'run-1', detail: 'raw words' }
       },
       refs: [launch, build]
     } as const
 
     const newer = {
-      fact: { kind: 'child_started', missionId: 'm1', cause: { kind: 'newer-version' } },
+      fact: { kind: 'child_started', missionId: 'm1', childRunId: 'run-2', cause: { kind: 'newer-version' } },
       refs: [launch]
     } as const
 
