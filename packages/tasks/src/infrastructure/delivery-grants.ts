@@ -49,7 +49,6 @@ const actFromRow = (row: typeof missionDeliveryGrantActs.$inferSelect, grantedBy
     updatedAt: row.updatedAt
   })
 
-/** Missions' delivery grants and their acts over the database in context. */
 export const makeDeliveryGrants = Effect.gen(function* () {
   const db = yield* TasksDb
 

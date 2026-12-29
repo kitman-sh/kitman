@@ -593,7 +593,7 @@ export type MissionAutoPostSet = (typeof MissionAutoPostSetSchema)['Encoded']
 /** How far a Mission's PM may deliver its work without asking, and who allowed it. */
 export type MissionDeliveryGrant = (typeof MissionDeliveryGrantViewSchema)['Encoded']
 
-export type MissionDeliveryGrantSet = (typeof MissionDeliveryGrantSetSchema)['Encoded']
+export type MissionDeliveryGrantSet = (typeof MissionDeliveryGrantSetSchema)['Encoded'] & PersonsDecision
 
 export type MissionDeliveryGrantActList = (typeof MissionDeliveryGrantActListSchema)['Encoded']
 
@@ -2126,12 +2126,13 @@ export class KitmanEffectClient {
 
   revokeMissionDeliveryGrant(
     workspaceId: string,
-    missionId: string
+    missionId: string,
+    input?: PersonsDecision
   ): Effect.Effect<MissionDeliveryGrant, KitmanClientError> {
     return this.request(
       'revokeMissionDeliveryGrant',
       `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/delivery-grant`,
-      { method: 'DELETE', headers: this.headers() }
+      { method: 'DELETE', ...this.decided(input) }
     )
   }
 

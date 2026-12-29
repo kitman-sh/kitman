@@ -3067,7 +3067,7 @@ export const releases = pgTable(
     url: text('url'),
     runId: text('run_id').references(() => runs.id, { onDelete: 'set null' }),
     source: text('source').$type<'run' | 'forge'>().notNull(),
-    /** Its tag was already on the repository when Release's `adopt` Step recorded it; Kitman did not publish it. */
+    /** Release's `adopt` Step recorded a tag already on the repository, which Kitman has no record of publishing. */
     adopted: boolean('adopted').default(false).notNull(),
     state: text('state').$type<'pending' | 'read' | 'unreadable'>().default('pending').notNull(),
     /** How often reading its contents from the forge failed. */

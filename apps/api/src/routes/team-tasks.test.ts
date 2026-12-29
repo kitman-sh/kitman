@@ -1,6 +1,7 @@
 import { toOpenAPISchema } from '@elysia/openapi'
 import type { TaskThreadEntryCreate, TaskThreadReactionSet } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
+import { agentSessionHeader } from '@kitman/core/persons-decision'
 import { toDate } from '@kitman/core/time'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import {
@@ -72,6 +73,8 @@ import { describe, expect, it } from '@effect/vitest'
 import { createApp } from '../app'
 import { kitmanApiContract } from '../contract'
 import type { ActorContext } from '../auth/actor-context'
+import { AgentBindings } from '../auth/agent-actor'
+import { StepCredentialHeader } from './step-attempts'
 import { ForbiddenError } from '../http-error'
 import type { AppConfigValue } from '../infra/config'
 import { TaskThreadService } from '../services/task-thread.service'
@@ -200,6 +203,8 @@ function testApp(
     readonly missionQueries?: Partial<typeof MissionQueries.Service>
     readonly visionCommands?: Partial<typeof VisionCommands.Service>
     readonly member?: boolean
+    /** Calls as this agent instead of as the person signed in. */
+    readonly agent?: 'delegated' | 'step' | 'autonomous'
   } = {}
 ) {
   const received: unknown[] = []
@@ -435,6 +440,13 @@ function testApp(
       { delivery: () => Effect.succeed({ repositories: [] }) } as never
     ),
     Context.add(
+      AgentBindings,
+      AgentBindings.of({
+        holdsRunner: () => Effect.succeed(true),
+        find: () => Effect.succeed({ workspaceId: 'ws_1' })
+      })
+    ),
+    Context.add(
       WorkspaceAccessService,
       // SAFETY: test double; only the members this test exercises are provided.
       {
@@ -453,8 +465,24 @@ function testApp(
     auth: {
       handler: () => new Response('auth'),
       api: {
-        getSession: () => Promise.resolve({ user: { id: 'user_1' }, session: { activeOrganizationId: 'ws_1' } }),
-        getAgentSession: () => Promise.resolve(null)
+        getSession: () =>
+          Promise.resolve(
+            options.agent === undefined ? { user: { id: 'user_1' }, session: { activeOrganizationId: 'ws_1' } } : null
+          ),
+        getAgentSession: () =>
+          Promise.resolve(
+            options.agent === undefined
+              ? null
+              : {
+                  user: options.agent === 'autonomous' ? undefined : { id: 'user_1' },
+                  agent: {
+                    id: 'agent-1',
+                    mode: options.agent === 'autonomous' ? 'autonomous' : 'delegated',
+                    name: 'Claude Code',
+                    capabilityGrants: [{ capability: 'kitman_api', status: 'active' }]
+                  }
+                }
+          )
       }
     } as never
   })
@@ -467,9 +495,14 @@ function testApp(
         handler.handle(
           new Request(`http://localhost/v1/workspaces/ws_1${path}`, {
             method,
-            ...(body === undefined
-              ? undefined
-              : { headers: { 'content-type': 'application/json' }, body: encodeJsonStringSync(body) })
+            headers: {
+              ...(options.agent === undefined
+                ? undefined
+                : { authorization: `Bearer ${options.agent}-token`, [agentSessionHeader]: 'session-1' }),
+              ...(options.agent === 'step' ? { [StepCredentialHeader]: 'step' } : undefined),
+              ...(body === undefined ? undefined : { 'content-type': 'application/json' })
+            },
+            ...(body === undefined ? undefined : { body: encodeJsonStringSync(body) })
           })
         )
       )
@@ -1232,6 +1265,73 @@ describe('Task routes', () => {
       expect((yield* call('PUT', path, { ceiling: 'everything' })).status).toBe(422)
       expect((yield* call('PUT', path, { ceiling: 'merge', expiresAt: 'next week' })).status).toBe(422)
       expect((yield* call('GET', `${path}/acts?limit=0`)).status).toBe(422)
+    })
+  )
+
+  it.effect("takes a delivery grant decided through the person's own agent, given the person's words", () =>
+    Effect.gen(function* () {
+      const received: unknown[] = []
+
+      const ended = <Input>(input: Input) =>
+        Effect.sync(() => {
+          received.push(input)
+
+          return { active: false as const }
+        })
+
+      const { call } = testApp(
+        {},
+        {},
+        { setDeliveryGrant: ended, revokeDeliveryGrant: ended },
+        {},
+        { agent: 'delegated' }
+      )
+
+      const path = '/missions/launch/delivery-grant'
+
+      expect((yield* call('PUT', path, { ceiling: 'merge', personsWords: 'Let the PM merge' })).status).toBe(200)
+      expect((yield* call('DELETE', path, { personsWords: 'Stop it' })).status).toBe(200)
+
+      const decided = (words: string) => ({
+        workspaceId: 'ws_1',
+        projectId: 'launch',
+        actor: { type: 'human', id: 'user_1' },
+        through: { personId: 'user_1', agentId: 'agent-1', agentName: 'Claude Code', sessionId: 'session-1', words }
+      })
+
+      expect(received).toEqual([{ ...decided('Let the PM merge'), ceiling: 'merge' }, decided('Stop it')])
+    })
+  )
+
+  it.effect("refuses a delivery grant without the person's words, and one by any other agent", () =>
+    Effect.gen(function* () {
+      const path = '/missions/launch/delivery-grant'
+      const words = { personsWords: 'Let the PM merge' }
+      const own = testApp({}, {}, {}, {}, { agent: 'delegated' })
+
+      for (const answer of [
+        yield* own.call('PUT', path, { ceiling: 'merge' }),
+        yield* own.call('DELETE', path),
+        yield* own.call('DELETE', path, { personsWords: ' ' })
+      ]) {
+        expect(answer.status).toBe(403)
+        expect(answer.json).toHaveProperty(['error', 'code'], 'persons_words_missing')
+      }
+
+      for (const agent of ['step', 'autonomous'] as const) {
+        const other = testApp({}, {}, {}, {}, { agent })
+
+        for (const answer of [
+          yield* other.call('PUT', path, { ceiling: 'merge', ...words }),
+          yield* other.call('DELETE', path, words)
+        ]) {
+          expect(answer.status).toBe(403)
+          expect(answer.json).toHaveProperty(
+            ['error', 'message'],
+            "Only a person gives, changes or ends a Mission's delivery grant: its lead or a Workspace admin"
+          )
+        }
+      }
     })
   )
 

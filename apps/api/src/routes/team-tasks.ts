@@ -300,20 +300,27 @@ const DecisionBody = Schema.UndefinedOr(PersonsDecision)
 
 type DecisionBody = typeof DecisionBody.Type
 
-const pmPersonOf = (actor: ActorContext, decision: DecisionBody) =>
-  personDeciding(actor, decision?.personsWords, new ForbiddenError('Only a person turns a PM on or off'))
-
-const measureChangerOf = (actor: ActorContext, decision: DecisionBody) =>
-  personDeciding(
-    actor,
-    decision?.personsWords,
-    new ForbiddenError("Only a person changes a Vision's measures: its owner or a Workspace admin")
-  ).pipe(
+/** The person whose decision this is, as a command's actor, and the agent they made it through. */
+const decidingActor = (actor: ActorContext, decision: DecisionBody, refusal: string) =>
+  personDeciding(actor, decision?.personsWords, new ForbiddenError(refusal)).pipe(
     Effect.map(({ personId, through }) => ({
       actor: { type: 'human' as const, id: personId },
       through
     }))
   )
+
+const pmPersonOf = (actor: ActorContext, decision: DecisionBody) =>
+  personDeciding(actor, decision?.personsWords, new ForbiddenError('Only a person turns a PM on or off'))
+
+const deliveryGrantDeciderOf = (actor: ActorContext, decision: DecisionBody) =>
+  decidingActor(
+    actor,
+    decision,
+    "Only a person gives, changes or ends a Mission's delivery grant: its lead or a Workspace admin"
+  )
+
+const measureChangerOf = (actor: ActorContext, decision: DecisionBody) =>
+  decidingActor(actor, decision, "Only a person changes a Vision's measures: its owner or a Workspace admin")
 
 const PmStartBody = Schema.Struct({
   ...PersonsDecision.fields,
@@ -327,6 +334,8 @@ const PmStartBody = Schema.Struct({
 const MeasureAddBody = Schema.Struct({ ...MeasureAdd.fields, ...PersonsDecision.fields })
 
 const MeasureUpdateBody = Schema.Struct({ ...MeasureUpdate.fields, ...PersonsDecision.fields })
+
+const MissionDeliveryGrantSetBody = Schema.Struct({ ...MissionDeliveryGrantSet.fields, ...PersonsDecision.fields })
 
 const PmRunView = Schema.Struct({ runId: Schema.String, status: Schema.String })
 
@@ -1254,32 +1263,38 @@ export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
     '/workspaces/:workspaceId/missions/:missionId/delivery-grant',
     ({ params, body, ...context }) =>
       asMember(context, params.workspaceId, actor =>
-        Effect.flatMap(MissionCommands, commands =>
-          commands.setDeliveryGrant({ ...body, ...params, actor: taskActor(actor) })
-        )
+        Effect.gen(function* () {
+          const { personsWords: _words, ...grant } = body
+          const decider = yield* deliveryGrantDeciderOf(actor, body)
+
+          return yield* (yield* MissionCommands).setDeliveryGrant({ ...grant, ...params, ...decider })
+        })
       ),
     {
       params: ProjectParams,
-      body: standard(MissionDeliveryGrantSet),
+      body: standard(MissionDeliveryGrantSetBody),
       response: { 200: standard(MissionDeliveryGrantView) },
       detail: {
-        description: `Let the Mission's PM deliver its work without asking up to \`ceiling\`, replacing the grant it has. \`deploy\` names at least one of \`deployTargets\`, \`merge\` and \`tag\` none; \`expiresAt\` is later than now, or left out. For its lead or a Workspace admin who can see it, in person: an agent is refused with PeopleOnly. The grant ends when the Mission completes or is canceled, and when its lead changes or leaves. ${deliveryGrantBoundary}`
+        description: `Let the Mission's PM deliver its work without asking up to \`ceiling\`, replacing the grant it has. \`deploy\` names at least one of \`deployTargets\`, \`merge\` and \`tag\` none; \`expiresAt\` is later than now, or left out. For its lead or a Workspace admin who can see it, in person or through their own agent with \`personsWords\`; every other agent is refused, a PM above all. The grant ends when the Mission completes or is canceled, and when its lead changes or leaves. ${deliveryGrantBoundary}`
       }
     }
   )
   .delete(
     '/workspaces/:workspaceId/missions/:missionId/delivery-grant',
-    ({ params, ...context }) =>
+    ({ params, body, ...context }) =>
       asMember(context, params.workspaceId, actor =>
-        Effect.flatMap(MissionCommands, commands =>
-          commands.revokeDeliveryGrant({ ...params, actor: taskActor(actor) })
-        )
+        Effect.gen(function* () {
+          const decider = yield* deliveryGrantDeciderOf(actor, body)
+
+          return yield* (yield* MissionCommands).revokeDeliveryGrant({ ...params, ...decider })
+        })
       ),
     {
       params: ProjectParams,
+      body: standard(DecisionBody),
       response: { 200: standard(MissionDeliveryGrantView) },
       detail: {
-        description: `End the Mission's delivery grant; a Mission with none stays without one. For those who may give it, in person. Its history and acts stay. ${deliveryGrantBoundary}`
+        description: `End the Mission's delivery grant; a Mission with none stays without one. For its lead or a Workspace admin who can see it, in person or through their own agent with \`personsWords\`. Its history and acts stay. ${deliveryGrantBoundary}`
       }
     }
   )

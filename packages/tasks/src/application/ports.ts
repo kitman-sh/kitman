@@ -773,7 +773,7 @@ export class MissionRepository extends Context.Service<
       workspaceId: string | undefined,
       revoked: { readonly reason: string; readonly at: Date }
     ) => Effect.Effect<void>
-    /** A page of the acts under any of the Mission's delivery grants, newest first; an unreadable cursor starts over. */
+    /** Newest first; an unreadable cursor starts over. */
     readonly deliveryGrantActs: (
       projectId: MissionId,
       page: { readonly limit: number; readonly cursor?: string | undefined }

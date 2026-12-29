@@ -192,7 +192,6 @@ export class AutoPostNotAllowed extends Schema.TaggedError<AutoPostNotAllowed>()
   }
 }
 
-/** Only the Mission's lead or a Workspace admin who can see it gives, changes or ends its delivery grant, in person. */
 export class DeliveryGrantNotAllowed extends Schema.TaggedError<DeliveryGrantNotAllowed>()('DeliveryGrantNotAllowed', {
   projectId: Schema.String
 }) {

@@ -375,7 +375,7 @@ export interface ForgeEffectsStore {
       readonly squashed?: boolean
       /** False when recording a tag made outside the Run so an existing forge webhook Release stands. */
       readonly takeOver?: boolean
-      /** The tag was already on the repository, so the Run records it without having published it. */
+      /** The tag was already on the repository; this Run did not publish it, though an earlier one may have. */
       readonly adopted?: boolean
     }
   ) => Effect.Effect<void, Error>

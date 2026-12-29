@@ -1023,8 +1023,12 @@ export class KitmanClient {
     return this.run(this.effectClient.setMissionDeliveryGrant(workspaceId, missionId, input))
   }
 
-  revokeMissionDeliveryGrant(workspaceId: string, missionId: string): Promise<MissionDeliveryGrant> {
-    return this.run(this.effectClient.revokeMissionDeliveryGrant(workspaceId, missionId))
+  revokeMissionDeliveryGrant(
+    workspaceId: string,
+    missionId: string,
+    input?: PersonsDecision
+  ): Promise<MissionDeliveryGrant> {
+    return this.run(this.effectClient.revokeMissionDeliveryGrant(workspaceId, missionId, input))
   }
 
   listMissionDeliveryGrantActs(

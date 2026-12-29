@@ -100,7 +100,7 @@ export type ReleaseFacts = {
    * when `runId` is given so a Run's own publish takes over a racing webhook record.
    */
   readonly takeOver?: boolean | undefined
-  /** Recorded by Release's `adopt` Step from a tag already on the repository, which Kitman did not publish. */
+  /** Recorded by Release's `adopt` Step from a tag already on the repository, whose publisher Kitman does not know. */
   readonly adopted?: boolean | undefined
   readonly publishedAt: Date
 }

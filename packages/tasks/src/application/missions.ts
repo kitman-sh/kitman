@@ -87,7 +87,8 @@ import {
   TeamDirectory,
   TeamRepository,
   VisionRepository,
-  WorkTransaction
+  WorkTransaction,
+  type DecisionThroughAgent
 } from './ports'
 import { TaskView, taskView } from './task-queries'
 
@@ -233,7 +234,6 @@ export const MissionDeliveryGrantActView = Schema.Struct({
 
 export type MissionDeliveryGrantActView = typeof MissionDeliveryGrantActView.Type
 
-/** A page of the acts under the Mission's delivery grants, past and active, newest first. */
 export const MissionDeliveryGrantActList = Schema.Struct({
   items: Schema.Array(MissionDeliveryGrantActView),
   nextCursor: Schema.optionalKey(Schema.String)
@@ -429,6 +429,9 @@ type OfProject = InWorkspace & { readonly projectId: MissionId }
 
 type ByActor = { readonly actor: Actor }
 
+/** A change by the person `actor` names; `through` when their own agent carried it out for them. */
+type ByPerson = ByActor & { readonly through?: DecisionThroughAgent | undefined }
+
 type OfMilestone = OfProject & { readonly milestoneId: MilestoneId }
 
 type OfDraft = OfProject & { readonly draftId: MissionUpdateId }
@@ -526,17 +529,17 @@ export class MissionCommands extends Context.Service<
     ) => Effect.Effect<MissionAutoPostView, MissionNotFound | PeopleOnly | AutoPostNotAllowed>
     /**
      * Lets the Mission's PM merge, tag or deploy its work up to a ceiling without asking, replacing the grant it has.
-     * For its lead or a Workspace admin who can see it, in person, while the Mission has not ended.
+     * For its lead or a Workspace admin who can see it, while the Mission has not ended.
      */
     readonly setDeliveryGrant: (
-      input: OfProject & ByActor & typeof MissionDeliveryGrantSet.Type
+      input: OfProject & ByPerson & typeof MissionDeliveryGrantSet.Type
     ) => Effect.Effect<
       MissionDeliveryGrantView,
       MissionNotFound | PeopleOnly | DeliveryGrantNotAllowed | InvalidDeliveryGrant
     >
     /** Ends the Mission's delivery grant, if it has one, for those who may give it. */
     readonly revokeDeliveryGrant: (
-      input: OfProject & ByActor
+      input: OfProject & ByPerson
     ) => Effect.Effect<MissionDeliveryGrantView, MissionNotFound | PeopleOnly | DeliveryGrantNotAllowed>
     /** Readdresses the drafts waiting for a person who leaves the Workspace, or every Workspace when none is given, and ends the auto-post and delivery grants of the Missions they lead. */
     readonly releaseAddressee: (input: {
@@ -755,6 +758,16 @@ export const MissionCommandsLive = Layer.effect(
         actor: input.actor,
         action: `project.${verb}`,
         entity: { type: 'project', id: projectId }
+      })
+
+    const deliveryRecorded = (input: ByPerson, verb: 'granted' | 'revoked', mission: Mission) =>
+      audit.record({
+        workspaceId: mission.workspaceId,
+        actor: input.actor,
+        action: `mission.delivery_${verb}`,
+        entity: { type: 'mission', id: mission.id },
+        through: input.through,
+        about: { title: mission.name, missionId: mission.id }
       })
 
     const now = currentDate
@@ -1093,7 +1106,6 @@ export const MissionCommandsLive = Layer.effect(
           if (current.status !== next.status)
             yield* missionEvents.statusChanged({ ...revised, from: current.status, to: next.status })
 
-          // Completion ends the grant in its own transition, which a gate Task's completion takes too.
           if (missionEnded(next.status))
             yield* missions.revokeDeliveryGrant(next.id, { reason: missionEndedReason, at: revised.at })
 
@@ -1545,7 +1557,7 @@ export const MissionCommandsLive = Layer.effect(
 
             yield* missions.revokeDeliveryGrant(project.id, { by: person, reason: 'Replaced', at })
             yield* missions.insertDeliveryGrant(project.workspaceId, grant)
-            yield* recorded(input, 'delivery_granted', project.id)
+            yield* deliveryRecorded(input, 'granted', project)
 
             return deliveryGrantView(grant)
           })
@@ -1557,7 +1569,7 @@ export const MissionCommandsLive = Layer.effect(
             const { project, person } = yield* deliveryGrantable(input)
 
             if (yield* missions.revokeDeliveryGrant(project.id, { by: person, reason: 'Revoked', at: yield* now }))
-              yield* recorded(input, 'delivery_revoked', project.id)
+              yield* deliveryRecorded(input, 'revoked', project)
 
             return noDeliveryGrant
           })

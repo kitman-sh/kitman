@@ -212,7 +212,7 @@ _Avoid_: Project Update, status update, check-in
 
 ## Mission Delivery Grant
 
-A person's leave for a Mission's [PM](#pm) to deliver that Mission's work without asking, up to a ceiling: `merge`, `tag` or `deploy`, each including those before it. A grant up to `deploy` names the Deploy targets it covers, and any grant may expire. The Mission's lead, or a Workspace admin who can see it, gives, changes or ends it in person; a Mission has at most one at a time. It ends when the Mission completes or is canceled, and when its lead changes or leaves. Each merge, tag or deploy done or refused under it is recorded as one of its acts, which stay, like past grants, once it ends. It bounds Kitman's own merge, tag publish and `deploy` command steps, not external CI pipelines that a merge or tag push triggers automatically.
+A person's leave for a Mission's [PM](#pm) to deliver that Mission's work without asking, up to a ceiling: `merge`, `tag` or `deploy`, each including those before it. A grant up to `deploy` names the Deploy targets it covers, and any grant may expire. The Mission's lead, or a Workspace admin who can see it, gives, changes or ends it, themselves or [through their own agent](#delegatedtoolcredential); every other agent is refused, the PM above all. A Mission has at most one at a time. It ends when the Mission completes or is canceled, and when its lead changes or leaves. Each merge, tag or deploy done or refused under it is recorded as one of its acts, which stay, like past grants, once it ends. It bounds Kitman's own merge, tag publish and `deploy` command steps, not external CI pipelines that a merge or tag push triggers automatically.
 
 _Avoid_: auto-merge setting, delivery policy (a Team's or repository's, not a Mission's)
 
@@ -962,7 +962,7 @@ Autonomous credentials cannot grant Mission access, approve their own grants, or
 
 A human-scoped credential for a local tool such as OpenCode acting as the delegating human across every Workspace and Mission the human can access, while preserving tool attribution in audit and Session records.
 
-Used outside any Run it is the person's own agent, and may carry out some decisions the person made in its conversation: accepting or rejecting a Mission Proposal, turning a PM on or off, asking it to shape, and changing a Vision's measures. It sends what the person said, which Kitman keeps and shows as "<person>, through <agent>" ([ADR-0139](docs/adr/0139-let-a-persons-own-agent-carry-out-what-they-decided.md)). Every other agent is refused.
+Used outside any Run it is the person's own agent, and may carry out some decisions the person made in its conversation: accepting or rejecting a Mission Proposal, turning a PM on or off, asking it to shape, changing a Vision's measures, and giving, changing or ending a Mission's delivery grant. It sends what the person said, which Kitman keeps and shows as "<person>, through <agent>" ([ADR-0139](docs/adr/0139-let-a-persons-own-agent-carry-out-what-they-decided.md)). Every other agent is refused.
 
 Agent capabilities can be standard or admin_capable. Standard grants cannot perform admin actions. Admin-capable delegated grants can perform admin actions only while the delegating human is still a Workspace owner/admin. Autonomous credentials receive only the bounded authority required by the selected Runner and Loop policy.
 

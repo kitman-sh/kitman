@@ -1173,16 +1173,16 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['tasks'],
     idempotent: true,
     summary:
-      "Let the Mission's PM deliver its work without asking up to `ceiling` (merge, tag or deploy, which names `deployTargets`), until `expiresAt` when given, replacing the grant it has. Its lead or a Workspace admin who can see it, in person; an agent is refused with PeopleOnly. The grant ends with the Mission and when its lead changes. It bounds Kitman's own merge, tag publish and deploy command steps, not external CI pipelines a merge or tag push triggers."
+      "Let the Mission's PM deliver its work without asking up to `ceiling` (merge, tag or deploy, which names `deployTargets`), until `expiresAt` when given, replacing the grant it has. For its lead or a Workspace admin who can see it, in person or through their own agent, which sends personsWords. The grant ends with the Mission and when its lead changes. It bounds Kitman's own merge, tag publish and deploy command steps, not external CI pipelines a merge or tag push triggers."
   },
   {
     name: 'revokeMissionDeliveryGrant',
-    parameters: ['workspaceId', 'missionId'],
+    parameters: ['workspaceId', 'missionId', ['input', false]],
     namespacePath: ['missions', 'deliveryGrant', 'revoke'],
     tags: ['tasks'],
     idempotent: true,
     summary:
-      "End the Mission's delivery grant, keeping its history. Its lead or a Workspace admin who can see it, in person; an agent is refused with PeopleOnly."
+      "End the Mission's delivery grant, keeping its history. For its lead or a Workspace admin who can see it, in person or through their own agent, which sends personsWords."
   },
   {
     name: 'listMissionDeliveryGrantActs',

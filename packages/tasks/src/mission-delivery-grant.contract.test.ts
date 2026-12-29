@@ -16,6 +16,7 @@ import {
   TeamQueries,
   type MissionDeliveryGrantSet
 } from './application'
+import type { DecisionThroughAgent } from './application/ports'
 import { DeliveryGrantNotAllowed, InvalidDeliveryGrant, PeopleOnly, UserId, type Actor, type MissionId } from './domain'
 import { TasksLive } from './infrastructure'
 
@@ -27,7 +28,17 @@ const client = kitmanPgClientLayer({ url: Redacted.make(testPostgresUrl ?? 'post
 
 const human = (userId: UserId): Actor => ({ type: 'human', id: userId })
 
-const agentOf = (userId: UserId): Actor => ({ type: 'agent', id: 'agent-1', onBehalfOf: userId })
+/** What `person` decided in the conversation of the agent they signed in. */
+const throughAgent = (person: UserId, words: string) => ({
+  actor: human(person),
+  through: {
+    personId: person,
+    agentId: 'agent-1',
+    agentName: 'Claude Code',
+    sessionId: 'session-1',
+    words
+  } satisfies DecisionThroughAgent
+})
 
 const member = (workspaceId: string, name: string, role = 'member') =>
   Effect.gen(function* () {
@@ -67,7 +78,6 @@ const workspace = (name: string) =>
     return { workspaceId, ada, ben, dee, asAda, target: { workspaceId, projectId: mission.id } }
   })
 
-/** The Mission's grant rows, oldest first. */
 const grantRows = (missionId: MissionId) =>
   Effect.gen(function* () {
     const sql = yield* PgClient.PgClient
@@ -95,6 +105,45 @@ const record = (
       (id, workspace_id, mission_id, grant_id, step_key, act, outcome, tag, detail, acted_at, updated_at)
       VALUES (${act.id}, ${target.workspaceId}, ${target.projectId}, ${act.grantId ?? null}, 'land', ${act.act},
         ${act.outcome}, ${act.tag ?? null}, ${act.detail ?? null}, ${act.actedAt}::timestamptz, ${act.actedAt}::timestamptz)`
+  })
+
+type MissionTarget = { readonly workspaceId: string; readonly projectId: MissionId }
+
+/** One act under the grant, and one refused with no live grant. */
+const recordActs = (target: MissionTarget, grantId: string) =>
+  Effect.gen(function* () {
+    yield* record(target, {
+      id: `${target.projectId}-started`,
+      grantId,
+      act: 'merge',
+      outcome: 'started',
+      actedAt: '2026-12-01T10:00:00Z'
+    })
+    yield* record(target, {
+      id: `${target.projectId}-refused`,
+      act: 'tag',
+      outcome: 'refused',
+      actedAt: '2026-12-01T11:00:00Z'
+    })
+  })
+
+const expectRecordedActs = (target: MissionTarget, grantId: string) =>
+  Effect.gen(function* () {
+    const { items } = yield* (yield* MissionQueries).deliveryGrantActs(target)
+
+    expect(items).toEqual([
+      expect.objectContaining({ id: `${target.projectId}-refused`, outcome: 'refused' }),
+      expect.objectContaining({ id: `${target.projectId}-started`, grantId, outcome: 'started' })
+    ])
+    expect(items[0]).not.toHaveProperty('grantId')
+  })
+
+const grantAudit = (missionId: MissionId) =>
+  Effect.gen(function* () {
+    const sql = yield* PgClient.PgClient
+
+    return yield* sql`SELECT actor_type, actor_id, delegated_by_user_id, action, metadata_json
+      FROM audit_events WHERE entity_type = 'mission' AND entity_id = ${missionId} ORDER BY created_at, id`
   })
 
 const inAnHour = Effect.map(Clock.currentTimeMillis, now => toDate(now + 3_600_000))
@@ -159,6 +208,74 @@ contract('Mission delivery grants on Postgres', () => {
       })
     )
 
+    it.effect("takes the decision of its lead or an admin through their own agent, keeping the person's words", () =>
+      Effect.gen(function* () {
+        const { ada, dee, target } = yield* workspace('Through')
+        const commands = yield* MissionCommands
+
+        const given = yield* commands.setDeliveryGrant({
+          ...target,
+          ...throughAgent(ada, 'Let the PM merge'),
+          ceiling: 'merge'
+        })
+
+        const changed = yield* commands.setDeliveryGrant({
+          ...target,
+          ...throughAgent(dee, 'Let it tag too'),
+          ceiling: 'tag'
+        })
+
+        expect(given).toMatchObject({ active: true, grantedBy: ada })
+        expect(changed).toMatchObject({ active: true, ceiling: 'tag', grantedBy: dee })
+        expect(yield* commands.revokeDeliveryGrant({ ...target, ...throughAgent(ada, 'Stop it') })).toEqual({
+          active: false
+        })
+        expect(yield* grantRows(target.projectId)).toEqual([
+          expect.objectContaining({ ceiling: 'merge', revoked_by_user_id: dee, revoked_reason: 'Replaced' }),
+          expect.objectContaining({ ceiling: 'tag', revoked_by_user_id: ada, revoked_reason: 'Revoked' })
+        ])
+
+        const audited = (person: UserId, action: string, personsWords: string) => ({
+          actor_type: 'delegated_agent',
+          actor_id: 'agent-1',
+          delegated_by_user_id: person,
+          action,
+          metadata_json: {
+            title: 'Launch',
+            missionId: target.projectId,
+            agentName: 'Claude Code',
+            agentSession: 'session-1',
+            personsWords
+          }
+        })
+
+        expect(yield* grantAudit(target.projectId)).toEqual([
+          audited(ada, 'mission.delivery_granted', 'Let the PM merge'),
+          audited(dee, 'mission.delivery_granted', 'Let it tag too'),
+          audited(ada, 'mission.delivery_revoked', 'Stop it')
+        ])
+      })
+    )
+
+    it.effect('audits what a person did themselves as theirs, with no words', () =>
+      Effect.gen(function* () {
+        const { ada, asAda, target } = yield* workspace('Themselves')
+        const commands = yield* MissionCommands
+
+        yield* commands.setDeliveryGrant({ ...target, actor: asAda, ceiling: 'merge' })
+
+        expect(yield* grantAudit(target.projectId)).toEqual([
+          {
+            actor_type: 'human',
+            actor_id: ada,
+            delegated_by_user_id: null,
+            action: 'mission.delivery_granted',
+            metadata_json: {}
+          }
+        ])
+      })
+    )
+
     it.effect('leaves one active grant when two people give one at once', () =>
       Effect.gen(function* () {
         const { dee, asAda, target } = yield* workspace('Race')
@@ -183,19 +300,32 @@ contract('Mission delivery grants on Postgres', () => {
         const commands = yield* MissionCommands
         const given = yield* commands.setDeliveryGrant({ ...target, actor: asAda, ceiling: 'merge' })
 
-        const refusals = (actor: Actor) =>
+        const refusals = (deciding: { readonly actor: Actor; readonly through?: DecisionThroughAgent }) =>
           Effect.all([
-            Effect.flip(commands.setDeliveryGrant({ ...target, actor, ceiling: 'tag' })),
-            Effect.flip(commands.revokeDeliveryGrant({ ...target, actor }))
+            Effect.flip(commands.setDeliveryGrant({ ...target, ...deciding, ceiling: 'tag' })),
+            Effect.flip(commands.revokeDeliveryGrant({ ...target, ...deciding }))
           ])
 
-        for (const refusal of yield* refusals(agentOf(ada))) expect(refusal).toBeInstanceOf(PeopleOnly)
+        const agents: readonly Actor[] = [
+          // Ada's own agent without her words, a Step's agent, a Loop or PM acting for her, and an autonomous agent.
+          { type: 'agent', id: 'agent-1', onBehalfOf: ada },
+          { type: 'agent', id: 'step-attempt-1', onBehalfOf: ada },
+          { type: 'agent', id: 'run:pm-1', onBehalfOf: ada },
+          { type: 'agent', id: 'agent-identity-1' }
+        ]
 
-        for (const refusal of yield* refusals(human(ben))) expect(refusal).toBeInstanceOf(DeliveryGrantNotAllowed)
+        for (const actor of agents)
+          for (const refusal of yield* refusals({ actor })) expect(refusal).toBeInstanceOf(PeopleOnly)
 
+        const refusedAsNotAllowed = (person: UserId) =>
+          Effect.gen(function* () {
+            for (const deciding of [{ actor: human(person) }, throughAgent(person, 'Let it tag')])
+              for (const refusal of yield* refusals(deciding)) expect(refusal).toBeInstanceOf(DeliveryGrantNotAllowed)
+          })
+
+        yield* refusedAsNotAllowed(ben)
         yield* commands.update({ ...target, visibility: 'private', actor: asAda })
-
-        for (const refusal of yield* refusals(human(dee))) expect(refusal).toBeInstanceOf(DeliveryGrantNotAllowed)
+        yield* refusedAsNotAllowed(dee)
 
         expect(yield* (yield* MissionQueries).deliveryGrant(target)).toEqual(given)
       })
@@ -252,8 +382,14 @@ contract('Mission delivery grants on Postgres', () => {
           const commands = yield* MissionCommands
           const queries = yield* MissionQueries
 
-          yield* commands.setDeliveryGrant({ ...target, actor: asAda, ceiling: 'merge' })
+          const given = yield* commands.setDeliveryGrant({ ...target, actor: asAda, ceiling: 'merge' })
+
+          if (!given.active) return expect.unreachable('the grant was given')
+
+          yield* recordActs(target, given.grantId)
+
           yield* commands.update({ ...target, status, actor: asAda })
+          yield* expectRecordedActs(target, given.grantId)
 
           expect(yield* queries.deliveryGrant(target)).toEqual({ active: false })
           expect(yield* grantRows(target.projectId)).toEqual([
@@ -313,6 +449,10 @@ contract('Mission delivery grants on Postgres', () => {
         const queries = yield* MissionQueries
         const given = yield* commands.setDeliveryGrant({ ...target, actor: human(dee), ceiling: 'merge' })
 
+        if (!given.active) return expect.unreachable('the grant was given')
+
+        yield* recordActs(target, given.grantId)
+
         yield* commands.update({ ...target, name: 'Launch day', status: 'paused', actor: asAda })
         expect(yield* queries.deliveryGrant(target)).toEqual(given)
 
@@ -321,6 +461,7 @@ contract('Mission delivery grants on Postgres', () => {
         expect(yield* grantRows(target.projectId)).toEqual([
           expect.objectContaining({ revoked_by_user_id: null, revoked_reason: "The Mission's lead changed" })
         ])
+        yield* expectRecordedActs(target, given.grantId)
       })
     )
 
@@ -331,6 +472,10 @@ contract('Mission delivery grants on Postgres', () => {
         const queries = yield* MissionQueries
         const given = yield* commands.setDeliveryGrant({ ...target, actor: human(dee), ceiling: 'merge' })
 
+        if (!given.active) return expect.unreachable('the grant was given')
+
+        yield* recordActs(target, given.grantId)
+
         yield* commands.releaseAddressee({ userId: dee, workspaceId })
         yield* commands.releaseAddressee({ userId: ada, workspaceId: `${workspaceId}-other` })
         expect(yield* queries.deliveryGrant(target)).toEqual(given)
@@ -340,6 +485,7 @@ contract('Mission delivery grants on Postgres', () => {
         expect(yield* grantRows(target.projectId)).toEqual([
           expect.objectContaining({ revoked_by_user_id: null, revoked_reason: "The Mission's lead left" })
         ])
+        yield* expectRecordedActs(target, given.grantId)
       })
     )
 
