@@ -165,6 +165,7 @@ import type {
   RepositoryReached,
   RunnerContainers,
   RunnerMachineSize,
+  ClaimOptions,
   RunnerReplicaControl,
   RunningWork,
   StepContainers,
@@ -330,6 +331,7 @@ import * as Console from 'effect/Console'
 import { ChildProcessSpawner } from 'effect/process'
 import * as Config from 'effect/Config'
 import * as Option from 'effect/Option'
+import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import * as Deferred from 'effect/Deferred'
 import * as Cause from 'effect/Cause'
@@ -3611,6 +3613,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       makeVmHost,
       checkEnvironmentsSweepInterval,
       makeCheckEnvironments,
+      makeEnvironmentRoom,
       makeEnvironmentSnapshots,
       environmentDiskHost,
       makeEnvironmentDisk,
@@ -4151,9 +4154,13 @@ function startCanonicalHerdrRunnerCommand(input: {
       checksInVms() &&
       (checksWaitForEgress() || environmentDiskProblem() !== undefined || services?.claiming() === false)
 
-    /** The Work Units whose checks run on here, which it claims while an update or the disk waits for them to end. */
+    /**
+     * The Work Units whose checks run on here, whose claim starts no Environment. While checks wait for VMs it claims
+     * these only for an update or the disk that waits for them to end.
+     */
     const checksToCarryOn = Effect.suspend(() => {
       const goOn =
+        !checksWaitForVms() ||
         (services?.waitsForWork() === true && (services.replacesUnusable() || !checksWaitForEgress())) ||
         (environmentDiskProblem() !== undefined && !checksWaitForEgress() && services?.claiming() !== false)
 
@@ -4528,6 +4535,19 @@ function startCanonicalHerdrRunnerCommand(input: {
             )
 
           const signals = yield* makeReplicaSignals
+
+          const room =
+            runnerEngine === undefined
+              ? undefined
+              : yield* makeEnvironmentRoom({
+                  engine: runnerEngine,
+                  runnerId: input.runnerId,
+                  readMemory: () => readPressure(input.runnerId).memory,
+                  pressure: pressureMonitor.current,
+                  expectedSize: rpc.expectedSize,
+                  claimAgain: signals.push(WorkAvailable.make({}))
+                })
+
           const networkHosts = makeNetworkHostWatch(rpcNetworkHosts(rpc))
           const heartbeat = networkHosts.heartbeating(rpc.heartbeat)
 
@@ -4916,6 +4936,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                     ({ certificate }) => certificate
                   ),
                   ...(snapshots === undefined ? undefined : { snapshots }),
+                  ...(room === undefined ? undefined : { room }),
                   otherwise
                 }
           }
@@ -5286,6 +5307,12 @@ function startCanonicalHerdrRunnerCommand(input: {
               options
             )
 
+          /** Only work for the slots starts in an Environment as it is claimed. */
+          const mayStartEnvironment = ({ resolveOnly, deployOnly, unnamedDeployOnly }: ClaimOptions) =>
+            resolveOnly !== true && deployOnly !== true && unnamedDeployOnly !== true
+
+          const worksInEnvironments = () => live.sandbox === 'vm' || checksNow().sandbox === 'vm'
+
           const activeInSlots = () =>
             [...activeWork.values()].filter(work => runningKindOf(work) !== 'resolve' && !isDeployBesideSlots(work))
 
@@ -5303,44 +5330,56 @@ function startCanonicalHerdrRunnerCommand(input: {
 
           const control = (capacitySlot: string): RunnerReplicaControl => {
             return {
-              claim: (idempotencyKey, options) =>
-                Effect.suspend(() => {
-                  if (claimHeld(options)) return Effect.succeed({})
+              claim: (idempotencyKey, options) => {
+                const claim = Effect.fnUntraced(function* (limit: { readonly freeMemoryMib?: number }) {
+                  if (claimHeld(options)) return { answer: {}, sought: false }
 
                   claimsInFlight += 1
 
-                  return checksToCarryOn.pipe(
-                    Effect.flatMap(carriesOn =>
-                      claims.watch(
-                        options,
-                        loggedClaim(
+                  return yield* Effect.gen(function* () {
+                    const carriesOn = yield* checksToCarryOn
+                    const withoutChecks = checksWaitForVms()
+
+                    const answer = yield* claims.watch(
+                      options,
+                      loggedClaim(
+                        capacitySlot,
+                        rpc.claim({
+                          ...options,
+                          ...limit,
+                          ...(withoutChecks ? { withoutChecks: true } : undefined),
+                          ...(carriesOn.length === 0
+                            ? undefined
+                            : { carriesOn: carriesOn.slice(0, MaxCarriedOnWorkUnits) }),
+                          ...(input.teamId === undefined ? undefined : { teamId: input.teamId }),
+                          runnerReplicaId: replica.id,
                           capacitySlot,
-                          rpc.claim({
-                            ...options,
-                            ...(checksWaitForVms() ? { withoutChecks: true } : undefined),
-                            ...(carriesOn.length === 0
-                              ? undefined
-                              : { carriesOn: carriesOn.slice(0, MaxCarriedOnWorkUnits) }),
-                            ...(input.teamId === undefined ? undefined : { teamId: input.teamId }),
-                            runnerReplicaId: replica.id,
-                            capacitySlot,
-                            idempotencyKey: `${replica.id}:${idempotencyKey}`
-                          })
-                        )
+                          idempotencyKey: `${replica.id}:${idempotencyKey}`
+                        })
                       )
-                    ),
-                    Effect.tap(result =>
-                      Effect.sync(() => {
-                        if (result.workUnit !== undefined)
-                          activeWork.set(result.workUnit.lease.leaseId, result.workUnit)
-                      })
-                    ),
-                    Effect.tap(({ workUnit }) => (workUnit === undefined ? Effect.void : siblings.reportNow(held))),
-                    Effect.ensuring(Effect.sync(() => (claimsInFlight -= 1))),
-                    Effect.tapError(onProtocolRefusal)
-                  )
-                }),
-              finished: (_workUnitId, leaseId) => Effect.sync(() => void activeWork.delete(leaseId)),
+                    )
+
+                    if (answer.workUnit !== undefined) activeWork.set(answer.workUnit.lease.leaseId, answer.workUnit)
+
+                    // Kitman offers a Runner under host pressure no compute work.
+                    return { answer, sought: !withoutChecks && !pressureMonitor.current().paused }
+                  }).pipe(Effect.ensuring(Effect.sync(() => (claimsInFlight -= 1))))
+                })
+
+                return (
+                  room !== undefined && worksInEnvironments() && mayStartEnvironment(options)
+                    ? room.claiming({ idempotencyKey, pool: options.pool, heldOnly: options.heldOnly }, claim)
+                    : Effect.map(claim({}), ({ answer }) => answer)
+                ).pipe(
+                  Effect.tap(({ workUnit }) => (workUnit === undefined ? Effect.void : siblings.reportNow(held))),
+                  Effect.tapError(onProtocolRefusal)
+                )
+              },
+              finished: (_workUnitId, leaseId) =>
+                Effect.andThen(
+                  Effect.sync(() => void activeWork.delete(leaseId)),
+                  room?.finished(leaseId) ?? Effect.void
+                ),
               heartbeatReplica: () =>
                 // The Runner is on its next release now, so only the worker of that one speaks for it.
                 siblings.draining()
@@ -5353,9 +5392,10 @@ function startCanonicalHerdrRunnerCommand(input: {
                         claims.problems,
                         refreshVmProblem,
                         measureOthers,
-                        readAcceptedDeploys
+                        readAcceptedDeploys,
+                        room?.problems ?? Effect.succeed([])
                       ]),
-                      ([unreaped, disk, stalled]) =>
+                      ([unreaped, disk, stalled, , , , short]) =>
                         reportingServicesUpdate(services?.report(), servicesUpdate =>
                           controlPlane.client.heartbeatRunner(input.runnerId, {
                             ...reported,
@@ -5367,7 +5407,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                               ...unreaped,
                               ...joinedProblems(environmentDiskProblem(), disk[0]),
                               ...stalled.map(problem => ({ ...problem, runnerReplicaId: replica.id })),
-                              ...hostPressureProblems(pressureMonitor.current(), currentPools().compute)
+                              ...hostPressureProblems(pressureMonitor.current(), currentPools().compute),
+                              ...short.map(problem => ({ ...problem, runnerReplicaId: replica.id }))
                             ]),
                             capabilities: capabilitiesNow(),
                             labels: runner.labels,
@@ -5422,7 +5463,13 @@ function startCanonicalHerdrRunnerCommand(input: {
                     ...(ranModel === undefined ? undefined : { ranModel })
                   })
                 ),
-              releaseUnstarted: (workUnitId, lease) => rpc.release({ workUnitId, lease, unstarted: true })
+              releaseUnstarted: (workUnitId, lease, crashed) =>
+                rpc.release({
+                  workUnitId,
+                  lease,
+                  unstarted: true,
+                  ...(crashed === undefined ? undefined : { crashed })
+                })
             }
           }
 
@@ -5482,7 +5529,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               case 'verification':
                 return runVerification(work).pipe(
                   Effect.provideContext(platform),
-                  // Both are the Runner's failure: given back, the verification is offered again.
+                  // Each is the Runner's failure: given back, the verification is offered again.
                   Effect.catchTags({
                     CheckStalled: stalled =>
                       Effect.andThen(
@@ -5491,6 +5538,12 @@ function startCanonicalHerdrRunnerCommand(input: {
                       ),
                     CheckEnvironmentLost: givenBackWithoutEnvironment
                   }),
+                  Effect.catchIf(Predicate.isTagged('ForgeUnreachable'), unreachable =>
+                    Effect.as(
+                      Effect.logError('runner_verification_unfetched', unreachable.message),
+                      deferredUnfetchedVerification(unreachable)
+                    )
+                  ),
                   failedWhenUnrun('verification'),
                   onHost
                 )
@@ -9543,7 +9596,7 @@ function hostThrottleRow(state: Runner['state']) {
   if (state.kind !== 'needs_attention') return undefined
 
   const throttle = state.problems.filter(
-    problem => problem.code === 'host_overloaded' || problem.code === 'memory_pressure'
+    ({ code }) => code === 'host_overloaded' || code === 'memory_pressure' || code === 'memory_short'
   )
 
   return throttle.length === 0 ? undefined : { hostThrottle: throttle.map(problem => problem.message).join(' ') }
@@ -10345,6 +10398,13 @@ export function agentStepRunOutcome(
 
 const failedToStart = (reason: string | undefined) =>
   reason === 'harness_launch_failed' || reason === 'harness_launch_timeout'
+
+/** Gives back a verification whose repository could not be fetched as never started, so Kitman offers it again. */
+export const deferredUnfetchedVerification = (unreachable: { readonly message: string }) => ({
+  status: 'deferred' as const,
+  unstarted: true as const,
+  crashed: { reason: unreachable.message.slice(0, 500) }
+})
 
 /** Gives a stalled verification back unrun with its error class, so Kitman retries it and names it if retries run out. */
 export const deferredStalledVerification = (stalled: { readonly message: string }) => ({

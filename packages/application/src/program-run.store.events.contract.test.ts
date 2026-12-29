@@ -5226,6 +5226,54 @@ contract('ProgramRunStore journal against Postgres', () => {
                 })
             )
 
+            it.live('reads the newest activity of a busy Mission in short, and counts what it leaves out', () =>
+              Effect.gen(function* () {
+                const { lease, missionId } = yield* run(reportingMission)
+                const busy = yield* run(taskOf(missionId, teamId, 'GRT'))
+
+                yield* run(
+                  withDb(db =>
+                    db.insert(taskHistory).values(
+                      Array.from({ length: 1000 }, (_, change) => ({
+                        id: createId(),
+                        taskId: busy,
+                        sequence: 5000 + change,
+                        event: change === 999 ? 'TaskPrioritySet' : 'TaskEstimateSet',
+                        payloadJson: {},
+                        actorType: 'human' as const,
+                        actorId: 'user-1',
+                        causeJson: { kind: 'user' },
+                        occurredAt: toDate(wallClockMillis() + change * 1000)
+                      }))
+                    )
+                  )
+                )
+
+                const activity = yield* run(
+                  withStore(store =>
+                    store.readMission(lease, { projectId: missionId }, () => () => Effect.succeed(true))
+                  )
+                )
+
+                const [all] = yield* run(
+                  withDb(db =>
+                    db
+                      .select({ changes: sql<number>`count(*)`.mapWith(Number) })
+                      .from(taskHistory)
+                      .innerJoin(tasks, eq(tasks.id, taskHistory.taskId))
+                      .where(eq(tasks.missionId, missionId))
+                  )
+                )
+
+                const times = activity.taskChanges.map(change => change.at)
+
+                expect(activity.taskChanges[0]?.change).toBe('Priority set')
+                expect(times).toEqual(times.toSorted().toReversed())
+                expect(times.length).toBeGreaterThan(50)
+                expect(times.length + (activity.omitted?.taskChanges ?? 0)).toBe(all?.changes ?? 0)
+              })
+            )
+
             it.live(
               "keys a draft by the PM's Event for the Mission's PM alone, and by the Run and Step for any Run",
               () =>

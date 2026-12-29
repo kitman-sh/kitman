@@ -181,7 +181,10 @@ export const workUnits = pgTable(
     hostCause: text('host_cause').$type<RunnerHostCause>(),
     /** The Runner that held it when it failed for `host_cause`. */
     hostRunnerId: text('host_runner_id'),
-    /** The next quota reset that gives an agent Step a choice back, when idle Runners are woken for it. */
+    /**
+     * When idle Runners are woken for it: the next quota reset that gives an agent Step a choice back, or the end of a
+     * fresh start's wait. A verification is not offered before it.
+     */
     wakeAt: timestamp('wake_at'),
     /** The index in `StoredClaimRanks`. */
     claimRank: integer('claim_rank').default(0).notNull(),

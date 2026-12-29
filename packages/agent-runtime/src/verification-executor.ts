@@ -66,6 +66,7 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Option from 'effect/Option'
 import * as Result from 'effect/Result'
+import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
@@ -76,6 +77,8 @@ import * as HttpClient from 'effect/http/HttpClient'
 import type { RunnerRpcClient } from '@kitman/live/rpc/runner-client'
 import {
   BranchConflict,
+  ForgeUnreachable,
+  gitFetch,
   nothingStaged,
   unmergedPaths,
   pushWork,
@@ -121,7 +124,7 @@ import {
 import type { CheckEnvironments } from './check-environments'
 import { isKeepableCheckFile } from './check-files'
 import { deployTag } from './deploy-script'
-import { refusedToStart, releasedDeployCommand, setupFailed, type NotStarted } from './released-deploy'
+import { failedSetup, refusedToStart, releasedDeployCommand, type NotStarted } from './released-deploy'
 import {
   approvedCommand,
   openCommandRepositories,
@@ -166,6 +169,7 @@ import {
   snapshotKey,
   SnapshotNotMade
 } from './environment-snapshots'
+import type { EnvironmentRoom } from './environment-room'
 import { blockedHostNames, runnerStateSandboxPolicy, type RunnerStatePaths } from './herdr-executor'
 import { runSandboxCommand, type SandboxCommand, type SandboxSecretRegistry } from './sandbox-command'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
@@ -283,6 +287,8 @@ export type EnvironmentSandbox = {
   readonly certificate: RunnerCertificate
   /** The Runner's own. Without them every Environment starts from its image. */
   readonly snapshots?: EnvironmentSnapshots
+  /** The Runner's own. Without it, an Environment that no claim is for starts whatever memory is free. */
+  readonly room?: Pick<EnvironmentRoom, 'reserve' | 'startsNone'>
   /** How long the Environment's Docker may take to answer; 60 seconds by default. */
   readonly dockerReadyWithin?: Duration.Input
   readonly otherwise: VerificationSandbox | undefined
@@ -297,6 +303,16 @@ const environmentFor = (
   sandbox: VerificationSandbox | EnvironmentSandbox | undefined,
   secrets: readonly string[]
 ): EnvironmentSandbox | undefined => (sandbox?.backend === 'vm' && secrets.length === 0 ? sandbox : undefined)
+
+/** Gives back the memory the claim of `workUnitId` was given when it has no Environment after all. */
+const givingRoomBack = (
+  workUnitId: string,
+  sandbox: VerificationSandbox | EnvironmentSandbox | undefined,
+  inEnvironment: EnvironmentSandbox | undefined
+) =>
+  sandbox?.backend === 'vm' && inEnvironment === undefined
+    ? (sandbox.room?.startsNone(workUnitId) ?? Effect.void)
+    : Effect.void
 
 /** A sandbox checks can run in. Who holds a `VerificationSandbox` with no backend has to refuse, never run on the host. */
 export type RunnableSandbox = Exclude<VerificationSandbox, { readonly backend: undefined }>
@@ -642,7 +658,7 @@ const offeredSnapshots = (
   kind: 'check' | 'measure' | 'command'
 ) =>
   Effect.gen(function* () {
-    const { snapshots, engine, environments, runnerId } = sandbox
+    const { snapshots, engine, environments, runnerId, room } = sandbox
     const { read, at, network } = source
     const { revision } = at
 
@@ -707,7 +723,13 @@ const offeredSnapshots = (
 
     const built = (key: string, image: EnvironmentImage) =>
       builds
-        ? snapshots.build(owner, key, revision, file => Effect.tap(prepare(image, file), () => tried(file)))
+        ? snapshots.build(owner, key, revision, file =>
+            (room?.reserve({ kind: 'preparation', repoBindingId }) ?? Effect.void).pipe(
+              Effect.andThen(prepare(image, file)),
+              Effect.tap(() => tried(file)),
+              Effect.scoped
+            )
+          )
         : Effect.void
 
     const keyOf = ({ image, cpus, memory }: EnvironmentLike) =>
@@ -2690,17 +2712,9 @@ const checkoutWithTags = (work: VerificationWorkUnit, checkouts: ReturnType<type
 
     const env = yield* checkouts.transferEnv(work.repoBinding, 'fetch')
 
-    yield* pastNewCredential(
-      env,
-      gitAt(checkout).with({ env, timeout: '5 minutes' })(
-        'fetch',
-        '--quiet',
-        '--force',
-        '--prune',
-        'origin',
-        '+refs/tags/*:refs/tags/*'
-      )
-    )
+    yield* gitFetch(gitAt(checkout), env, ['--force', '--prune', 'origin', '+refs/tags/*:refs/tags/*'], {
+      timeout: '5 minutes'
+    })
 
     const completed = (evidence: Omit<VerificationEvidence, 'head'>) =>
       Effect.gen(function* () {
@@ -2955,6 +2969,14 @@ export const afterMergeRunner =
         ...(work.blockedHosts === undefined ? undefined : { blockedHosts: work.blockedHosts })
       }
 
+      yield* (
+        inEnvironment?.room?.reserve({
+          kind: 'after_merge',
+          workUnitId: work.id,
+          repoBindingId: repoBinding.id
+        }) ?? Effect.void
+      )
+
       const opened =
         inEnvironment === undefined
           ? undefined
@@ -3130,8 +3152,8 @@ const notStartedOutcome = ({ failed, failureClass }: NotStarted) =>
   }) satisfies WorkUnitOutcome
 
 /** A command that could not be set up to run fails: nothing ran, so it is not interrupted. */
-const notStarted = (run: string, released?: ReleasedDeploy) => (error: { readonly message: string }) =>
-  Effect.succeed(setupFailed(`${run} could not be set up to run`, error, released))
+const notStarted = (run: string, released?: ReleasedDeploy) =>
+  failedSetup(`${run} could not be set up to run`, released)
 
 /**
  * Runs a `command` Step's Repository Command once in the checkout, with its arguments, environment and Secrets, and keeps
@@ -3313,24 +3335,37 @@ const keepCommandLog = (
     )
   )
 
+/** How often what a command changed is pushed again when the branch it goes to cannot be fetched. */
+const commandPushRetries = 5
+
 /**
  * Commits what a command changed and pushes it to the Run's branch, never by force: commits pushed meanwhile are merged
- * in. Undefined when it changed nothing.
+ * in. Undefined when it changed nothing. While the branch cannot be fetched only the push is tried again, after
+ * `retryWait` and then twice as long each time: the command itself may not run twice.
  */
 const pushCommandChange = (
   checkouts: RunCheckouts,
   work: VerificationWorkUnit,
   worktree: string,
   branch: string,
-  signOff: boolean
+  signOff: boolean,
+  retryWait: Duration.Input
 ) =>
   Effect.gen(function* () {
     yield* stageAll(worktree)
 
     if (yield* nothingStaged(gitAt(worktree))) return undefined
 
-    return yield* pushWork(worktree, branch, work.stepKey, true, signOff, purpose =>
-      checkouts.transferEnv(work.repoBinding, purpose)
+    return yield* preparing(
+      pushWork(worktree, branch, work.stepKey, true, signOff, purpose =>
+        checkouts.transferEnv(work.repoBinding, purpose)
+      ).pipe(
+        Effect.retry({
+          schedule: Schedule.exponential(retryWait),
+          times: commandPushRetries,
+          while: error => error instanceof ForgeUnreachable
+        })
+      )
     )
   })
 
@@ -3610,6 +3645,8 @@ export const verificationExecutor =
     readonly revokedSecrets?: CommandRevocations
     /** How often a command's Secrets are checked for revocation; every 30 seconds by default. */
     readonly revocationEvery?: Duration.Input
+    /** The first wait before what a command changed is pushed again when its branch cannot be fetched; a minute by default. */
+    readonly commandPushRetryWait?: Duration.Input
     /** The threads each check may use; this host's budget at concurrency 1 by default. */
     readonly threadBudget?: number | undefined
     /** Per-verification CPU, RAM, and worker budget enforced via env vars and (on Linux) systemd scopes. */
@@ -3810,6 +3847,8 @@ export const verificationExecutor =
                       ...Object.keys(work.command.secretValues ?? {})
                     ])
 
+              yield* givingRoomBack(work.id, chosen, inEnvironment)
+
               const checkedOut = yield* checkouts
                 .checkout(
                   { runId: work.runId, id: work.id, baseRevision: declared.revision },
@@ -3934,7 +3973,14 @@ export const verificationExecutor =
                   : yield* Effect.result(
                       Effect.andThen(
                         opened?.environment.bringChange(head) ?? Effect.void,
-                        pushCommandChange(checkouts, work, head, command.branch, declared.signOff)
+                        pushCommandChange(
+                          checkouts,
+                          work,
+                          head,
+                          command.branch,
+                          declared.signOff,
+                          input.commandPushRetryWait ?? '1 minute'
+                        )
                       )
                     )
 
@@ -4062,6 +4108,8 @@ export const verificationExecutor =
               chosen,
               given.flatMap(check => check.secrets ?? [])
             )
+
+            yield* givingRoomBack(work.id, chosen, inEnvironment)
 
             const sandbox = inEnvironment === undefined ? yield* runnableSandbox(outsideEnvironment(chosen)) : undefined
 
@@ -4912,7 +4960,9 @@ export const verificationExecutor =
       }),
       // A command's error on a Runner that is still running fails its Step; only a Runner that stops interrupts it.
       Effect.catch(error => {
-        if (work.command === undefined || error instanceof CheckEnvironmentLost) return Effect.fail(error)
+        // A command meets `ForgeUnreachable` here only before it runs, so it can be offered again.
+        if (work.command === undefined || error instanceof CheckEnvironmentLost || error instanceof ForgeUnreachable)
+          return Effect.fail(error)
         const hostCause = hostCauseOfError(error)
 
         return Effect.succeed<WorkUnitOutcome>({

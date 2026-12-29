@@ -1969,7 +1969,7 @@ Not exported: another Step of [`kits/software-engineering/src/plan.ts`](../../ki
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `read` | `{ mission, health?, since?, runs, taskChanges }` | yes |  |
+| `read` | `{ mission, health?, since?, runs, taskChanges, newestFirst?, omitted? }` | yes |  |
 | `health` | `'on_track' \| 'at_risk' \| 'off_track'` | yes |  |
 | `healthReason` | `string` | yes |  |
 | `occasion` | `string` | no |  |
@@ -2048,8 +2048,8 @@ Not exported: another Step of [`kits/software-engineering/src/pm-update.ts`](../
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `Drafted` | result | `draftId` |
-| `Refused` | result | `reason`, `update` |
+| `Drafted` | result | `draftId`, `unread?` |
+| `Refused` | result | `reason`, `update?` |
 
 ### `researched`
 

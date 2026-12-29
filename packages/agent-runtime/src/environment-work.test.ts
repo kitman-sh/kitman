@@ -58,14 +58,20 @@ const noting = (engine: EngineValue) => {
   return { engine: noted, kinds, privateHosts }
 }
 
-const verifying = Effect.fnUntraced(function* (engine: EngineValue | undefined, work: VerificationWorkUnit) {
+const verifying = Effect.fnUntraced(function* (
+  engine: EngineValue | undefined,
+  work: VerificationWorkUnit,
+  room?: NonNullable<EnvironmentSandbox['room']>
+) {
   const fs = yield* FileSystem.FileSystem
   const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-running-' })
 
   return yield* verificationExecutor({
     rootDir,
     known: () => Effect.die('it has no checks'),
-    ...(engine === undefined ? undefined : { sandbox: inVm(engine) }),
+    ...(engine === undefined
+      ? undefined
+      : { sandbox: { ...inVm(engine), ...(room === undefined ? undefined : { room }) } }),
     runsDeployScripts: true
   })(work)
 })
@@ -353,19 +359,29 @@ describe.skipIf(process.platform !== 'linux')('a command Step in an Environment'
       const deployed = yield* verifying(here.engine, { ...work, deploy: { tag: 'v1.0.0', runsScript: true } })
       const deploying = yield* verifying(here.engine, { ...work, command: { run: 'deploy' } })
 
-      const secret = yield* verifying(here.engine, {
-        ...work,
-        command: {
-          run: 'smoke',
-          secrets: ['API_TOKEN'],
-          secretValues: { API_TOKEN: 'value' },
-          secretDestinations: { API_TOKEN: { scope: 'team', hosts: ['api.example.test'], version: 'v1' } }
+      const roomBack: string[] = []
+
+      const secret = yield* verifying(
+        here.engine,
+        {
+          ...work,
+          command: {
+            run: 'smoke',
+            secrets: ['API_TOKEN'],
+            secretValues: { API_TOKEN: 'value' },
+            secretDestinations: { API_TOKEN: { scope: 'team', hosts: ['api.example.test'], version: 'v1' } }
+          }
+        },
+        {
+          reserve: () => Effect.void,
+          startsNone: workUnitId => Effect.sync(() => void roomBack.push(workUnitId))
         }
-      })
+      )
 
       expect(deployed.evidence?.deployed).toMatchObject({ status: 'deployed' })
       expect(deploying.evidence?.commanded).toMatchObject({ outputTail: expect.stringMatching(/^host\n/u) })
       expect(secret.evidence?.commanded).toMatchObject({ outputTail: 'host' })
+      expect(roomBack).toEqual([work.id])
       expect((yield* verifying(here.engine, { ...work, command: { run: 'missing' } })).evidence?.commanded).toEqual({
         status: 'missing'
       })
@@ -426,7 +442,8 @@ describe.skipIf(process.platform !== 'linux')("a base sync's after-merge in an E
       setup = leaves,
       network = [],
       hosts = [],
-      followHosts
+      followHosts,
+      room
     }: {
       readonly setup?: string
       /** The hosts its repository allows. */
@@ -434,6 +451,7 @@ describe.skipIf(process.platform !== 'linux')("a base sync's after-merge in an E
       /** The hosts Kitman listed when it handed the Step out. */
       readonly hosts?: readonly string[]
       readonly followHosts?: FollowNetworkHosts
+      readonly room?: NonNullable<EnvironmentSandbox['room']>
     } = {}
   ) {
     const fs = yield* FileSystem.FileSystem
@@ -458,7 +476,15 @@ describe.skipIf(process.platform !== 'linux')("a base sync's after-merge in an E
           Effect.sync(() => notes.push(...(session.notes ?? []))),
           { status: 'finished' as const }
         ),
-      runAfterMerge: afterMergeRunner(inVm(engine), undefined, undefined, undefined, undefined, undefined, followHosts)
+      runAfterMerge: afterMergeRunner(
+        { ...inVm(engine), ...(room === undefined ? undefined : { room }) },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        followHosts
+      )
     })({ ...syncWork(repository), hosts }).pipe(Effect.provide(Compression.layer))
 
     return { repository, synced, here, kinds, notes, privateHosts }
@@ -481,6 +507,42 @@ echo more >>left.txt; ${changesFiles}; true`,
       expect(kinds).toEqual(['after_merge'])
       expect(privateHosts).toEqual([[privateHost.host]])
       expect(yield* here.engine.list({})).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('starts it only once the Runner has room for it, which it holds until it ends', () =>
+    Effect.gen(function* () {
+      const seen: string[] = []
+
+      const { synced } = yield* syncing(
+        'true',
+        engine => ({
+          ...engine,
+          create: spec =>
+            Effect.andThen(
+              Effect.sync(() => seen.push('created')),
+              engine.create(spec)
+            ),
+          remove: id =>
+            Effect.andThen(
+              Effect.sync(() => seen.push('removed')),
+              engine.remove(id)
+            )
+        }),
+        {
+          room: {
+            reserve: ({ kind }) =>
+              Effect.acquireRelease(
+                Effect.sync(() => void seen.push(`room for ${kind}`)),
+                () => Effect.sync(() => void seen.push('room back'))
+              ),
+            startsNone: () => Effect.void
+          }
+        }
+      )
+
+      expect(yield* synced).toMatchObject({ status: 'completed' })
+      expect(seen).toEqual(['room for after_merge', 'created', 'removed', 'room back'])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
