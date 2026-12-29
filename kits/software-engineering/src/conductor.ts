@@ -788,6 +788,10 @@ const syncedKey = (head: string, targetHead: string) => `${head}@${targetHead}`
 const isDraft = (changeRequestId: string) =>
   Effect.map(mergeQueue('draft', { changeRequestId }), ({ draft }) => draft === true)
 
+/** `isDraft` where nothing merges next, so an unreadable forge counts as no draft: the next turn reads it again. */
+const isKnownDraft = (changeRequestId: string) =>
+  isDraft(changeRequestId).pipe(Effect.catchTag('StepFailed', () => Effect.succeed(false)))
+
 /** Ends on a ChangeRequest a person keeps as a draft: whoever made it one says when it may land. */
 const leftDraft = (at: Conducting) =>
   Effect.map(
@@ -2187,6 +2191,8 @@ export const targetLooked = step('targetLooked', {
 
       if (read.head !== pipeline.head) return new Again({ at })
 
+      if (read.draft === true) return yield* leftDraft(at)
+
       // A push straight to the target makes no Event: only a read that names its head shows it.
       const targetHead = read.target?.head
 
@@ -2209,6 +2215,9 @@ export const targetWatched = step('targetWatched', {
   success: Schema.Union([Again, ...Ended]),
   run: ({ charge, at: before, pipeline, ready }) =>
     Effect.gen(function* () {
+      // The merge Question can wait long enough for a person to make it a draft.
+      if (yield* isKnownDraft(charge.changeRequestId)) return yield* leftDraft(before)
+
       if ((pipeline.targetChecks ?? []).length === 0) return new Ready({ at: before, reason: ready })
 
       const at = yield* passTurn(before)
@@ -3077,7 +3086,7 @@ export const queueLanded = step('queueLanded', {
 
       if (entered.status === 'moved') return new Again({ at: passed })
 
-      if (entered.status === 'refused' && (yield* isDraft(changeRequestId))) return yield* leftDraft(passed)
+      if (entered.status === 'refused' && (yield* isKnownDraft(changeRequestId))) return yield* leftDraft(passed)
 
       if (entered.status === 'refused')
         return needsTarget === true
@@ -3092,7 +3101,7 @@ export const queueLanded = step('queueLanded', {
         const found = yield* queueLooked({ changeRequestId, since, enteredAt: readAt })
         unread = found.status === 'unread' ? unread + 1 : 0
 
-        if (takenOut.includes(found.status) && (yield* isDraft(changeRequestId))) return yield* leftDraft(at)
+        if (takenOut.includes(found.status) && (yield* isKnownDraft(changeRequestId))) return yield* leftDraft(at)
 
         switch (found.status) {
           case 'queued':
@@ -3202,8 +3211,12 @@ export const landedInLine = step('landedInLine', {
           )
 
           const others = from.evicted.filter(evicted => evicted.changeRequestId !== changeRequestId)
+          const left = { ...at, baton: { ...from, evicted: others } }
 
-          return evictedOut(charge, yield* passTurn({ ...at, baton: { ...from, evicted: others } }), head, why)
+          // The train's checks can take long enough for a person to make it a draft.
+          if (yield* isKnownDraft(changeRequestId)) return yield* leftDraft(left)
+
+          return evictedOut(charge, yield* passTurn(left), head, why)
         })
 
       if (said !== undefined) return yield* thrownOut(baton, said.why)
