@@ -4,13 +4,16 @@ import {
   ExternalEffectLedger,
   HostEffects,
   HostEffectsLive,
+  KitmanDb,
   ProgramRunStore,
+  ReleaseHistories,
   type ProgramRunStoreValue
 } from '@kitman/application'
 import { RunnerHeaders, RunnerRpcs } from '@kitman/live/rpc/runner'
 // oxlint-disable-next-line no-restricted-imports -- runs the shipped Conductor against the API's own refusal; no API code does
 import { RerunPipelineStep, testLoop, type PipelineStatus } from '@kitman-sh/sdk/loop'
 import { hostStepCall, requested } from '@kitman-sh/sdk/program'
+import { Notifications } from '@kitman/tasks/application'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
@@ -21,6 +24,7 @@ import { AgentBindings } from '../auth/agent-actor'
 import { BetterAuthService } from '../auth/auth'
 import { recorded } from '../forge-gateway/replay.test-support'
 import { Db } from '../infra/db'
+import { silentNotifications } from '../notifications.test-support'
 import { ForgeConnectionService } from '../services/forge-connection.service'
 import { ForgeWritesLive } from '../services/forge-writes.service'
 import { RunnerService, type RunnerServiceValue } from '../services/runner.service'
@@ -147,7 +151,10 @@ const hostEffects = HostEffectsLive.pipe(
       ),
       Layer.succeed(ProgramRunStore, programs as ProgramRunStoreValue),
       Layer.succeed(EventService, {} as never),
-      Layer.succeed(ExternalEffectLedger, {} as never)
+      Layer.succeed(ExternalEffectLedger, {} as never),
+      Layer.succeed(KitmanDb, {} as never),
+      Layer.succeed(ReleaseHistories, {} as never),
+      Layer.succeed(Notifications, silentNotifications)
     )
   )
 )
