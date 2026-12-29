@@ -33,7 +33,7 @@ import { ApplicationError, ApplicationNotFoundError, DeliveryGrantRequired } fro
 import {
   authorizeDeliveryActIn,
   type DeliveryAuthorization,
-  needsDeliveryGrantIn,
+  needsShippedCommitsIn,
   settleEnqueuedMergeIn,
   settleGrantActIn,
   type ShippedCommits
@@ -372,8 +372,8 @@ export interface ForgeEffectsStore {
     lease: ProgramLease,
     merge: { readonly step: string; readonly changeRequestId: string; readonly head?: string | undefined }
   ) => Effect.Effect<DeliveryAuthorization, Error>
-  /** Checks the lease and `publish_release`, and says whether only a live delivery grant can allow the tag. */
-  readonly tagNeedsGrant: (lease: ProgramLease, tag: ReleaseTag) => Effect.Effect<boolean, Error>
+  /** Checks the lease and `publish_release`, and says whether a live grant allows the tag once its commits are known. */
+  readonly tagNeedsCommits: (lease: ProgramLease, tag: ReleaseTag) => Effect.Effect<boolean, Error>
   /**
    * Checks the lease and `publish_release`, and that a tag in a Mission needs no delivery grant, was approved by a
    * person, or has a live grant and ships that Mission's work alone, whose act it records as started. Fails with
@@ -1280,8 +1280,8 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
       )
       .pipe(Effect.flatMap(Effect.fromResult)),
   settleMerge: settled => db.transaction(tx => settleGrantActIn(tx, { act: 'merge', ...settled })),
-  tagNeedsGrant: (lease, tag) =>
-    db.transaction(tx => Effect.flatMap(tagActIn(tx, lease, tag), ({ request }) => needsDeliveryGrantIn(tx, request))),
+  tagNeedsCommits: (lease, tag) =>
+    db.transaction(tx => Effect.flatMap(tagActIn(tx, lease, tag), ({ request }) => needsShippedCommitsIn(tx, request))),
   authorizeTag: (lease, { ships, ...tag }) =>
     db
       .transaction(tx =>

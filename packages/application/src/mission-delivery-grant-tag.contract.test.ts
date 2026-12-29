@@ -24,7 +24,8 @@ import {
   runs,
   tasks,
   teamDeliverySettings,
-  users
+  users,
+  visions
 } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
@@ -50,6 +51,7 @@ import { releaseCarriesOtherMissionsIn } from './mission-delivery-grant'
 import { ProgramEventsLive } from './program-events'
 import { ProgramRunStore, ProgramRunStoreLive, type ProgramLease } from './program-run.store'
 import { ReleaseHistories, type ReleaseHistory } from './release-records'
+import { RunOperations, RunOperationsLive } from './run-operations'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
@@ -90,6 +92,7 @@ const releaseManifest = {
     }
   },
   output: { type: 'object' },
+  offers: [{ id: 'retry', title: 'Retry', loop: 'release' }],
   when: [
     {
       name: 'release-due',
@@ -242,6 +245,8 @@ type History = {
   complete: boolean
   unreadable: boolean
   readonly asked: string[]
+  /** How often Kitman read anything of it. */
+  reads: number
 }
 
 /** Each repository's history, by its RepoBinding. */
@@ -254,13 +259,14 @@ const forgeHistories = () => {
     if (known !== undefined) return known
 
     const made: History = {
-      tags: new Map(),
+      tags: new Map([['1.0.0', sha('1.0.0')]]),
       commits: new Map(),
       heads: new Map(),
       unreachable: new Set(),
       complete: true,
       unreadable: false,
-      asked: []
+      asked: [],
+      reads: 0
     }
 
     histories.set(repoBindingId, made)
@@ -270,9 +276,13 @@ const forgeHistories = () => {
 
   const reader = (history: History): ReleaseHistory => {
     const read = <A>(value: () => A) =>
-      Effect.suspend(() =>
-        history.unreadable ? Effect.fail(new TestFailure({ message: 'The forge does not answer' })) : Effect.sync(value)
-      )
+      Effect.suspend(() => {
+        history.reads += 1
+
+        return history.unreadable
+          ? Effect.fail(new TestFailure({ message: 'The forge does not answer' }))
+          : Effect.sync(value)
+      })
 
     return {
       tags: () => read(() => [...history.tags].map(([name, commit]) => ({ name, commit }))),
@@ -330,7 +340,7 @@ contract("a tag in a Mission, held to the Mission's delivery grant", () => {
 
   const runtime = ManagedRuntime.make(
     Layer.provideMerge(
-      Layer.merge(HostEffectsLive, MissionReleasesLive),
+      Layer.mergeAll(HostEffectsLive, MissionReleasesLive, RunOperationsLive),
       Layer.mergeAll(
         Layer.provideMerge(ProgramRunStoreLive, database),
         ExternalEffectLedgerLive.pipe(Layer.provide(database)),
@@ -342,7 +352,11 @@ contract("a tag in a Mission, held to the Mission's delivery grant", () => {
   )
 
   const run = <A, E>(
-    effect: Effect.Effect<A, E, ProgramRunStore | HostEffects | MissionReleases | KitmanDb | Notifications>
+    effect: Effect.Effect<
+      A,
+      E,
+      ProgramRunStore | HostEffects | MissionReleases | RunOperations | KitmanDb | Notifications
+    >
   ) => Effect.promise(() => runtime.runPromise(effect))
 
   const inDb = <A, E>(use: (db: KitmanDb['Service']) => Effect.Effect<A, E>) => run(Effect.flatMap(KitmanDb, use))
@@ -916,6 +930,7 @@ contract("a tag in a Mission, held to the Mission's delivery grant", () => {
           { act: 'tag', tag: '1.1.0', outcome: 'refused', detail: expect.stringContaining(why) }
         ])
         expect(yield* recordOf(repoBindingId)).toBeUndefined()
+        expect(histories.of(repoBindingId).reads).toBe(0)
       })
     )
 
@@ -1102,6 +1117,7 @@ contract("a tag in a Mission, held to the Mission's delivery grant", () => {
           minutesAgo: 10,
           taskId: yield* taskOf(null, autoTeam)
         })
+        history.tags.set('1.1.0', sha('1.1.0'))
         history.commits.set(`1.1.0..${head}`, [sha('loose'), head])
         expectRefused(
           yield* tagWith(lease, { step: 'next', tag: '1.2.0', previousTag: '1.1.0' }),
@@ -1143,7 +1159,6 @@ contract("a tag in a Mission, held to the Mission's delivery grant", () => {
         const { repoBindingId, history, lease } = yield* granted()
 
         yield* integrated(repoBindingId)
-        history.tags.set('1.0.0', sha('1.0.0'))
         history.tags.set('1.0.9', sha('1.0.9'))
         history.tags.set('1.1.0-rc.1', sha('1.1.0-rc.1'))
         history.unreachable = new Set([sha('1.0.9')])
@@ -1151,6 +1166,98 @@ contract("a tag in a Mission, held to the Mission's delivery grant", () => {
 
         expectRefused(yield* tagWith(lease, { previousTag: undefined }), host.published.length, 'Billing')
         expect(history.asked).toEqual([`1.0.0..${head}`])
+      })
+    )
+
+    it.effect.each([
+      ['the commit itself', { previousTag: head }],
+      ['a branch', { previousTag: 'main' }],
+      ['a later version', { previousTag: '1.2.0' }],
+      ['the tag itself', { previousTag: '1.1.0' }],
+      ['a version the commit does not reach', { previousTag: '1.0.9' }],
+      ['a prerelease', { previousTag: '1.1.0-rc.1' }],
+      ['a prerelease, for a prerelease', { tag: '1.1.0-rc.2', previousTag: '1.1.0-rc.1', prerelease: true }],
+      ['a full version its forge marks as a prerelease', { previousTag: '1.0.5', prerelease: true }]
+    ] as const)(
+      'is looked for since the newest full tag the commit reaches when the previous tag names %s',
+      ([, tag]) =>
+        Effect.gen(function* () {
+          const { repoBindingId, history, lease } = yield* granted()
+
+          yield* integrated(repoBindingId)
+
+          for (const name of ['1.0.5', '1.0.9', '1.1.0', '1.1.0-rc.1', '1.2.0']) history.tags.set(name, sha(name))
+          history.unreachable = new Set([sha('1.0.9')])
+          yield* inDb(db =>
+            db.insert(releases).values(
+              ['1.0.5', '1.1.0-rc.1'].map(name => ({
+                id: createId(),
+                workspaceId,
+                repoBindingId,
+                tag: name,
+                version: name,
+                prerelease: true,
+                source: 'forge' as const,
+                publishedAt: ago(60)
+              }))
+            )
+          )
+          history.commits.set(`1.0.0..${head}`, [land, head])
+
+          expectRefused(yield* tagWith(lease, tag), host.published.length, 'Billing')
+          expect(history.asked).toEqual([`1.0.0..${head}`])
+        })
+    )
+
+    it.effect('is looked for since an older full version when the previous tag names one', () =>
+      Effect.gen(function* () {
+        const { repoBindingId, history, lease } = yield* granted()
+
+        yield* integrated(repoBindingId)
+        history.tags.set('1.0.9', sha('1.0.9'))
+        history.commits.set(`1.0.0..${head}`, [land, head])
+
+        expectRefused(yield* tagWith(lease), host.published.length, 'Billing')
+        expect(history.asked).toEqual([`1.0.0..${head}`])
+      })
+    )
+
+    it.effect.each(['Mission', 'Vision'] as const)('is counted, not named, when its %s is private', hidden =>
+      Effect.gen(function* () {
+        const { repoBindingId, missionId, history, lease } = yield* granted()
+        const visionId = createId()
+
+        yield* inDb(db =>
+          db.insert(visions).values({
+            id: visionId,
+            workspaceId,
+            name: `Secret ${visionId}`,
+            status: 'active',
+            visibility: hidden === 'Vision' ? 'private' : 'workspace'
+          })
+        )
+
+        const theirs = yield* missionOf({
+          name: 'Acquisition',
+          visionId,
+          visibility: hidden === 'Mission' ? 'private' : 'workspace'
+        })
+
+        yield* mergedInto(repoBindingId, {
+          revision: sha(`acquired-${visionId}`),
+          source: 'feature/acquire',
+          minutesAgo: 10,
+          taskId: yield* taskOf(theirs)
+        })
+        history.commits.set(`1.0.0..${head}`, [sha(`acquired-${visionId}`), head])
+
+        const refused = yield* tagWith(lease)
+        const [act] = yield* actsOf(missionId)
+
+        expectRefused(refused, host.published.length, '1 in another Mission')
+        expect(failureOf(refused)?.message).not.toContain('Acquisition')
+        expect(act?.detail).toContain('1 in another Mission')
+        expect(act?.detail).not.toContain('Acquisition')
       })
     )
 
@@ -1322,6 +1429,44 @@ contract("a tag in a Mission, held to the Mission's delivery grant", () => {
 
         yield* answered(runId, { step: 'approve/ask', by: byAuto })
         yield* expectNoGrantNeeded(missionId, yield* tagWith(lease))
+      })
+    )
+
+    it.effect("tags in a person's retry of their Release now, and refuses in their agent's", () =>
+      Effect.gen(function* () {
+        const { missionId, runId } = yield* releasedNow('human')
+
+        yield* inDb(db => db.update(runs).set({ status: 'failed', claimable: false }).where(eq(runs.id, runId)))
+
+        const retriedBy = (actorType: 'human' | 'delegated_agent') =>
+          Effect.gen(function* () {
+            const retried = yield* run(
+              Effect.flatMap(RunOperations, operations =>
+                operations.action({
+                  runId,
+                  actionId: 'retry',
+                  actor: { actorType, actorId: person },
+                  requestedByUserId: person
+                })
+              )
+            )
+
+            yield* answered(retried.run.id, { step: 'approve/ask', by: byAuto })
+
+            return { row: yield* runRow(retried.run.id), lease: yield* leaseOf(retried.run.id, autoTeam) }
+          })
+
+        const theirs = yield* retriedBy('human')
+
+        expect(theirs.row.triggerJson.metadata).toMatchObject({ releaseNowByHuman: true })
+        expect(theirs.row.triggerJson.metadata).not.toHaveProperty('inputGivenBy')
+        expect(theirs.row.contextJson?.mission).toMatchObject({ id: missionId })
+        yield* expectNoGrantNeeded(missionId, yield* tagWith(theirs.lease))
+
+        const agents = yield* retriedBy('delegated_agent')
+
+        expect(agents.row.triggerJson.metadata).not.toHaveProperty('releaseNowByHuman')
+        expectRefused(yield* tagWith(agents.lease, { tag: '1.2.0' }), host.published.length)
       })
     )
 

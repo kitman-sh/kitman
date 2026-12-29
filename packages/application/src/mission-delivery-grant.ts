@@ -14,7 +14,8 @@ import {
   runIntegrationBranches,
   runs,
   stepAttempts,
-  tasks
+  tasks,
+  visions
 } from '@kitman/db'
 import { and, asc, desc, eq, gte, inArray, isNull, lte, notInArray, type SQL, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -462,7 +463,7 @@ const tagApprovedIn = (tx: Transaction, { run, repoBindingId, tag, revision }: D
     )
   })
 
-/** The Tasks of `taskIds` that a grant of the Mission does not reach, and the Mission each is in. */
+/** The Tasks of `taskIds` that a grant of the Mission does not reach, and the Mission each is in, named unless private. */
 const tasksBeyondIn = (
   tx: Transaction,
   { workspaceId, missionId }: { readonly workspaceId: string; readonly missionId: string },
@@ -472,9 +473,17 @@ const tasksBeyondIn = (
     if (taskIds.size === 0) return []
 
     const found = yield* tx
-      .select({ id: tasks.id, teamId: tasks.teamId, missionId: tasks.missionId, mission: missions.name })
+      .select({
+        id: tasks.id,
+        teamId: tasks.teamId,
+        missionId: tasks.missionId,
+        mission: missions.name,
+        visibility: missions.visibility,
+        visionVisibility: visions.visibility
+      })
       .from(tasks)
       .leftJoin(missions, eq(missions.id, tasks.missionId))
+      .leftJoin(visions, eq(visions.id, missions.visionId))
       .where(and(eq(tasks.workspaceId, workspaceId), inArray(tasks.id, [...taskIds])))
 
     const missionless = found.filter(task => task.missionId === null)
@@ -492,11 +501,17 @@ const tasksBeyondIn = (
 
     const known = new Set(found.map(task => task.id))
 
+    const placeOf = ({ missionId: within, mission, visibility, visionVisibility }: (typeof found)[number]) => {
+      if (within === null) return 'no Mission'
+
+      return mission === null || visibility === 'private' || visionVisibility === 'private'
+        ? 'another Mission'
+        : `the Mission "${mission}"`
+    }
+
     return [
       ...found.flatMap(task =>
-        task.missionId === missionId || (task.missionId === null && alone.has(task.teamId))
-          ? []
-          : [task.mission === null ? 'no Mission' : `the Mission "${task.mission}"`]
+        task.missionId === missionId || (task.missionId === null && alone.has(task.teamId)) ? [] : [placeOf(task)]
       ),
       ...[...taskIds].flatMap(taskId => (known.has(taskId) ? [] : ['a Mission Kitman cannot tell']))
     ]
@@ -780,9 +795,21 @@ const allowedWithoutGrantIn = (tx: Transaction, request: DeliveryActRequest) =>
     return { kind: 'needs_grant', missionId } as const
   })
 
-/** Whether only a live delivery grant can allow the act. */
-export const needsDeliveryGrantIn = (tx: Transaction, request: DeliveryActRequest) =>
-  Effect.map(allowedWithoutGrantIn(tx, request), ({ kind }) => kind === 'needs_grant')
+/** Whether what the act ships decides it: nothing else allows it, and the Mission's live grant goes far enough. */
+export const needsShippedCommitsIn = (tx: Transaction, request: DeliveryActRequest) =>
+  Effect.gen(function* () {
+    const allowed = yield* allowedWithoutGrantIn(tx, request)
+
+    if (allowed.kind !== 'needs_grant') return false
+
+    const grant = yield* liveDeliveryGrantIn(tx, {
+      workspaceId: request.run.workspaceId,
+      missionId: allowed.missionId,
+      now: yield* currentDate
+    })
+
+    return grant !== undefined && grantCovers(grant, request)
+  })
 
 /**
  * Allows a merge, tag or deploy in a Mission: one that needs no grant, one a person approved, or one the Mission's live

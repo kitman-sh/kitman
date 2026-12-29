@@ -119,6 +119,8 @@ export interface AdmissionStore {
     readonly buildExcept?: readonly string[]
     /** Its Input is one an agent or a program gave another Run, so a person who starts it did not choose what it says. */
     readonly inputNotTheirs?: boolean
+    /** It retries a Run a person started with Release now, for a person. */
+    readonly releaseNowByHuman?: boolean
   }) => Effect.Effect<Run, Error>
   /** Admits a Child Run whose result resolves `deferredName`; a replay gets back the child it already admitted. */
   readonly admitChild: (

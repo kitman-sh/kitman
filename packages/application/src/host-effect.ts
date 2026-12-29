@@ -1602,7 +1602,7 @@ export const HostEffectsLive = Layer.effect(
         return result
       }).pipe(waitingOnForge('merge_change_request'))
 
-    /** What a tag that needs a grant ships, and the revision that was read; undefined when it cannot be read. */
+    /** What a tag a live grant may cover ships, and the revision that was read; undefined when it cannot be read. */
     const untagged = (...[repository, release]: Parameters<typeof readUntaggedRelease>) =>
       withHistories(readUntaggedRelease(repository, release)).pipe(
         Effect.catch(error => Effect.as(Effect.logWarning('release_commits_unread', error.message), undefined))
@@ -1629,10 +1629,9 @@ export const HostEffectsLive = Layer.effect(
         const lookup = writer.find({ tag: request.tag, effectMarker: marker })
         const { step, tag, revision, branch } = request
 
-        const ships = (yield* programs.tagNeedsGrant(lease, { step, tag, revision, branch }))
+        const ships = (yield* programs.tagNeedsCommits(lease, { step, tag, revision, branch }))
           ? yield* untagged(target.repository, {
               tag,
-              prerelease,
               previousTag: request.previousTag,
               ref,
               ...(fullRevision.test(ref.toLowerCase()) ? { revision: ref } : undefined)

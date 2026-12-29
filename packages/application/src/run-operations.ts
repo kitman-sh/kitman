@@ -28,6 +28,7 @@ import {
   type RunActionSummary,
   RunActorRef,
   type RunList,
+  type RunContext,
   type RunResourceRef,
   type RunRecovery,
   type RunSteerSent,
@@ -1766,6 +1767,7 @@ export const RunOperationsLive = Layer.effect(
       readonly retries?: string
       readonly buildExcept?: readonly string[]
       readonly inputNotTheirs?: boolean
+      readonly releaseNowByHuman?: boolean
     }) =>
       store.admit({
         workspaceId: input.workspaceId,
@@ -1787,7 +1789,8 @@ export const RunOperationsLive = Layer.effect(
         ...(input.overrideBlockers === true ? { overrideBlockers: true } : undefined),
         ...(input.buildExcept === undefined ? undefined : { buildExcept: input.buildExcept }),
         ...(input.retries === undefined ? undefined : { retries: input.retries }),
-        ...(input.inputNotTheirs === true ? { inputNotTheirs: true } : undefined)
+        ...(input.inputNotTheirs === true ? { inputNotTheirs: true } : undefined),
+        ...(input.releaseNowByHuman === true ? { releaseNowByHuman: true } : undefined)
       })
 
     /** The Task an id, or any key it has had, names in the Workspace, with its Type's Outcome and default Loop. */
@@ -1978,6 +1981,10 @@ export const RunOperationsLive = Layer.effect(
 
       return missionId === undefined ? { missionId, visionId: input.visionId } : { missionId, visionId: undefined }
     }
+
+    /** The Mission, else the Vision, a Run with no Task was started for. */
+    const subjectOf = (context: RunContext | null) =>
+      context?.mission === undefined ? { visionId: context?.vision?.id } : { missionId: context.mission.id }
 
     /** A Run started for a Mission or Vision needs a requester who can see it. */
     const requireSubjectSeen = (input: {
@@ -2932,6 +2939,17 @@ export const RunOperationsLive = Layer.effect(
               const reuses =
                 taskId !== null && loop === buildLoopId && from.parentRunId === null && input.fresh !== true
 
+              // Without its Mission, a rerun would be held to none of the Mission's rules, such as its delivery grant.
+              const subject =
+                rerun && taskId === null && from.parentRunId === null ? subjectOf(from.contextJson) : undefined
+
+              if (subject !== undefined)
+                yield* requireSubjectSeen({
+                  workspaceId: from.workspaceId,
+                  requestedByUserId: input.requestedByUserId,
+                  ...subject
+                })
+
               return yield* db.transaction(() =>
                 Effect.gen(function* () {
                   if (taskId !== null) yield* lockTask(taskId)
@@ -2954,11 +2972,17 @@ export const RunOperationsLive = Layer.effect(
                       loop,
                       input: launch.input,
                       ...(taskId === null ? undefined : { taskId }),
+                      ...subject,
                       actor: input.actor,
                       requestedByUserId: input.requestedByUserId,
                       overrideBlockers: input.overrideBlockers,
                       inputNotTheirs:
                         built !== undefined || !RuntimeType.isString(from.triggerJson.metadata?.['inputGivenBy']),
+                      releaseNowByHuman:
+                        rerun &&
+                        built === undefined &&
+                        input.actor.actorType === 'human' &&
+                        from.triggerJson.metadata?.['releaseNowByHuman'] === true,
                       // A rerun of a failed Child Run is its parent's Child Run when that parent awaits it with `childRetried`.
                       ...(rerun ? { retries: from.id } : undefined)
                     })

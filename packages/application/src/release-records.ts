@@ -388,23 +388,53 @@ const reachedTag = (history: ReleaseHistory, revision: string, candidates: reado
     return null
   })
 
-/** The newest earlier full version of `tag` that `revision` reaches; null when it reaches none. */
-const previousReached = (
+/** The earlier full versions of `tag` on the forge, newest first, each with its commit. */
+const earlierVersions = (
   db: Transaction,
   history: ReleaseHistory,
-  { repoBindingId, tag, prerelease }: Pick<ReleaseRow, 'repoBindingId' | 'tag' | 'prerelease'>,
-  revision: string
+  { repoBindingId, tag, prerelease }: Pick<ReleaseRow, 'repoBindingId' | 'tag' | 'prerelease'>
 ) =>
   Effect.gen(function* () {
     const commits = new Map((yield* history.tags()).map(found => [found.name, found.commit]))
     const earlier = earlierFullTags(tag, [...commits.keys()])
     const prereleases = yield* prereleasesOf(db, repoBindingId)
 
-    const candidates = earlier
+    return earlier
       .filter(name => prerelease || !prereleases.has(name))
       .map(name => [name, commits.get(name) ?? name] as const)
+  })
 
-    return yield* reachedTag(history, revision, candidates)
+/** The newest earlier full version of `tag` that `revision` reaches; null when it reaches none. */
+const previousReached = (
+  db: Transaction,
+  history: ReleaseHistory,
+  release: Pick<ReleaseRow, 'repoBindingId' | 'tag' | 'prerelease'>,
+  revision: string
+) => Effect.flatMap(earlierVersions(db, history, release), versions => reachedTag(history, revision, versions))
+
+/**
+ * The full version whose later commits an untagged Release is checked by, null for its whole history. The tag it names
+ * counts only as an earlier full version that `revision` reaches: any other could leave out work it ships.
+ */
+const checkedSince = (
+  db: Transaction,
+  history: ReleaseHistory,
+  release: Pick<ReleaseFacts, 'repoBindingId' | 'tag' | 'previousTag'>,
+  revision: string
+) =>
+  Effect.gen(function* () {
+    const named = yield* previousFrom(db, release, false)
+
+    if (named === null) return null
+    const versions = yield* earlierVersions(db, history, { ...release, prerelease: false })
+
+    const reached = yield* reachedTag(
+      history,
+      revision,
+      versions.filter(([tag]) => tag === named)
+    )
+
+    return reached ?? (yield* reachedTag(history, revision, versions))
   })
 
 /** A `pending` Release's revision and previous full version, as its forge says. */
@@ -426,10 +456,7 @@ const settledFromForge = (db: Transaction, release: ReleaseRow, history: Release
  */
 export const readUntaggedRelease = (
   repository: ChangeRequestRepository,
-  release: Pick<ReleaseFacts, 'tag' | 'previousTag' | 'revision'> & {
-    readonly prerelease: boolean
-    readonly ref: string
-  }
+  release: Pick<ReleaseFacts, 'tag' | 'previousTag' | 'revision'> & { readonly ref: string }
 ) =>
   Effect.gen(function* () {
     const db = yield* KitmanDb
@@ -440,8 +467,7 @@ export const readUntaggedRelease = (
     if (revision === null)
       return yield* new ApplicationError('release_unreadable', `The forge names no commit for ${release.ref}`)
 
-    const known = yield* previousFrom(db, named, release.prerelease)
-    const previousTag = known === undefined ? yield* previousReached(db, history, named, revision) : known
+    const previousTag = yield* checkedSince(db, history, named, revision)
 
     return { revision, ...(yield* history.commits(previousTag ?? undefined, revision)) }
   }).pipe(Effect.timeout('3 minutes'))
