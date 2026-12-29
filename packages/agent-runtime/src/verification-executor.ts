@@ -191,6 +191,7 @@ import {
   snapshotKey,
   SnapshotNotMade
 } from './environment-snapshots'
+import type { EnvironmentReports, UnclaimedWork, WantedEnvironment } from './environment-reports'
 import type { EnvironmentRoom } from './environment-room'
 import { blockedHostNames, runnerStateSandboxPolicy, type RunnerStatePaths } from './herdr-executor'
 import { runSandboxCommand, type SandboxCommand, type SandboxSecretRegistry } from './sandbox-command'
@@ -311,6 +312,8 @@ export type EnvironmentSandbox = {
   readonly snapshots?: EnvironmentSnapshots
   /** The Runner's own. Without it, an Environment that no claim is for starts whatever memory is free. */
   readonly room?: Pick<EnvironmentRoom, 'reserve' | 'startsNone'>
+  /** The Runner's own. Without them Kitman is not told of an Environment that no claim is for. */
+  readonly reports?: EnvironmentReports
   /** How long the Environment's Docker may take to answer; 60 seconds by default. */
   readonly dockerReadyWithin?: Duration.Input
   readonly otherwise: VerificationSandbox | undefined
@@ -325,6 +328,15 @@ const outsideEnvironment = (sandbox: VerificationSandbox | EnvironmentSandbox | 
 
 /** What a command or check holds its Secrets as: values, or references that its sandbox's proxy or its Egress swaps. */
 type SecretsHeld = 'values' | 'for_proxy' | 'for_egress'
+
+/** Tells Kitman that an Environment for `work` is wanted, then waits until the Runner has room for it. */
+const wantedWithRoom = ({ reports, room }: EnvironmentSandbox, work: UnclaimedWork) =>
+  Effect.gen(function* () {
+    const wanted = yield* reports?.want(work) ?? Effect.undefined
+    yield* room?.reserve(work) ?? Effect.void
+
+    return wanted
+  })
 
 /** Gives back the memory the claim of `workUnitId` was given when it has no Environment after all. */
 const givingRoomBack = (
@@ -610,7 +622,7 @@ const openEnvironment = (
   followHosts: FollowNetworkHosts = hostsAtClaim,
   budget: VerificationBudget | undefined,
   repository: Parameters<typeof checkRepository>[0],
-  options?: Pick<CheckEnvironmentSpec, 'revisions' | 'left' | 'project' | 'startsFrom'>
+  options?: Pick<CheckEnvironmentSpec, 'revisions' | 'left' | 'project' | 'startsFrom' | 'onStarted'>
 ) =>
   Effect.gen(function* () {
     const environment = yield* checkEnvironment({
@@ -682,18 +694,19 @@ const offeredSnapshots = (
   kind: 'check' | 'measure' | 'command'
 ) =>
   Effect.gen(function* () {
-    const { snapshots, engine, environments, runnerId, room } = sandbox
+    const { snapshots, engine, environments, runnerId, reports } = sandbox
     const { read, at, network } = source
     const { revision } = at
 
     if (snapshots === undefined || revision === undefined) return undefined
     const { setup, directories, services, secrets, ownImage } = yield* snapshotParts(read)
     const repoBindingId = work.repoBinding.id
+    const preparation = { kind: 'preparation', repoBindingId } as const
     const owner = { workspaceId: work.workspaceId, repoBindingId }
     const base = yield* snapshotBase({ clone, revision, setup, directories, services, secrets })
     const builds = at.branch === work.repoBinding.defaultTargetBranch && (kind === 'check' || !ownImage)
 
-    const prepare = (image: EnvironmentImage, file: string) =>
+    const prepare = (image: EnvironmentImage, file: string, wanted: WantedEnvironment | undefined) =>
       Effect.gen(function* () {
         const path = yield* Path.Path
         const worktree = yield* checkoutOfNoRun(clone, revision, path.dirname(file))
@@ -708,7 +721,8 @@ const offeredSnapshots = (
         const environment = yield* checkEnvironment({
           ...sandbox,
           image,
-          work: { kind: 'preparation', repoBindingId },
+          onStarted: wanted?.started,
+          work: preparation,
           network: environmentNetwork(sandbox, work, network),
           listed: yield* hostsAtClaim(work),
           budget,
@@ -738,21 +752,29 @@ const offeredSnapshots = (
 
     /** Starts one from it, which has the Engine unpack it before the first check needs it. */
     const tried = (file: string) =>
-      environments
-        .using(
+      Effect.gen(function* () {
+        const wanted = yield* reports?.want(preparation) ?? Effect.undefined
+
+        const environment = yield* environments.using(
           { workUnitId: undefined, kind: 'preparation' },
-          Effect.map(engine.restore(file, { runnerId, work: { kind: 'preparation', repoBindingId } }), ({ id }) => id)
+          Effect.map(engine.restore(file, { runnerId, work: preparation }), ({ id }) => id)
         )
-        .pipe(Effect.flatMap(engine.start), Effect.scoped)
+
+        yield* engine.start(environment)
+        yield* wanted?.started(environment) ?? Effect.void
+      }).pipe(Effect.scoped)
 
     const built = (key: string, image: EnvironmentImage) =>
       builds
         ? snapshots.build(owner, key, revision, file =>
-            (room?.reserve({ kind: 'preparation', repoBindingId }) ?? Effect.void).pipe(
-              Effect.andThen(prepare(image, file)),
-              Effect.tap(() => tried(file)),
-              Effect.scoped
-            )
+            Effect.gen(function* () {
+              const wanted = yield* wantedWithRoom(sandbox, preparation)
+              const content = yield* prepare(image, file, wanted)
+              yield* wanted?.ended ?? Effect.void
+              yield* tried(file)
+
+              return content
+            }).pipe(Effect.scoped)
           )
         : Effect.void
 
@@ -3181,13 +3203,14 @@ export const afterMergeRunner =
         ...(work.blockedHosts === undefined ? undefined : { blockedHosts: work.blockedHosts })
       }
 
-      yield* (
-        inEnvironment?.room?.reserve({
-          kind: 'after_merge',
-          workUnitId: work.id,
-          repoBindingId: repoBinding.id
-        }) ?? Effect.void
-      )
+      const wanted =
+        inEnvironment === undefined
+          ? undefined
+          : yield* wantedWithRoom(inEnvironment, {
+              kind: 'after_merge',
+              workUnitId: work.id,
+              repoBindingId: repoBinding.id
+            })
 
       const opened =
         inEnvironment === undefined
@@ -3206,7 +3229,8 @@ export const afterMergeRunner =
                   repoBinding.defaultTargetBranch,
                   ...(work.mergeTarget === undefined ? [] : [work.mergeTarget])
                 ]
-              }
+              },
+              { onStarted: wanted?.started }
             )
 
       const run = checkRunner(

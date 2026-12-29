@@ -163,6 +163,18 @@ began after it.
 - `machine_restarted`: the VM was gone after a restart of the machine.
 - `unknown`: anything else, such as its Docker or Egress failing under the work.
 
+No claim asks for the Environment of an `after-merge`, nor for those of a preparation,
+which makes a snapshot or a project's image. The Runner tells Kitman when it wants each
+one, before it waits for memory, when it started, and when it ended or was given up. The
+work never waits for this. One the Engine did not delete is reported ended once it is
+gone. What Kitman does not take stays in
+`environment-reports/<runner-id>/` of the data directory and is sent again in order, with
+its own time. A Runner that starts reports the end of those that a killed process left.
+Kitman keeps them for 30 days. `kitman runner show <runner>`, or `unclaimedEnvironments`
+in the API's answer for a Runner, lists those that are wanted or running, with the kind,
+the repository and since when, and only counts those in repositories you may not see. A
+Runner from before this reports none.
+
 An Environment that later work carries on in after a restart of the Runner or the
 Engine is not lost, and neither is one the Runner deletes itself. One that was never
 created is not counted.

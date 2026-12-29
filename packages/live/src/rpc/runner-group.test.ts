@@ -33,6 +33,7 @@ const protocolOneTags = [
   'ReportSteer',
   'ReportSizes',
   'ReportEnvironments',
+  'ReportUnclaimedEnvironment',
   'SaveCheckpoint',
   'ResumeCheckpoint',
   'SettledCheckpoints',
