@@ -69,6 +69,7 @@ import { approved } from './approved'
 import { landingTier } from './change-request-body'
 import { ConductorInput } from './conductor-input'
 import { epicOf, ownDeliveryTarget } from './delivery'
+import { isGrantRefusal } from './delivery-grant-refusal'
 import landEpic, { LandEpicInput, LandEpicOutput } from './land-epic'
 import { OutOfScopeFinding } from './out-of-scope'
 import release, { approvalRef } from './release'
@@ -2360,10 +2361,6 @@ export const targetWatched = step('targetWatched', {
       return new Ready({ at: watching.at, reason: ready })
     })
 })
-
-/** Kitman refused a merge no delivery grant covers, which `mergeUngranted` settles. */
-const isGrantRefusal = (error: unknown): error is StepFailed =>
-  error instanceof StepFailed && error.code === 'DeliveryGrantRequired'
 
 /**
  * Gives the turn on and asks a person about a merge the Mission's delivery grant does not cover. The answer may take
