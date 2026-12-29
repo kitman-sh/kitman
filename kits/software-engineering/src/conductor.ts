@@ -1963,11 +1963,25 @@ export const reran = step('reran', {
       if (at.reranHeads.includes(pipeline.head))
         return new NeedsYou({ at, reason: `The failing job failed again when run again on the forge: ${summary}` })
 
-      yield* rerunPipeline('rerun', { changeRequestId })
-      // Until the forge reports the rerun, a read still shows the failure it reran.
-      yield* pipelineMoved('rerun-wait', changeRequestId, pipeline).pipe(
-        Effect.catchTag('WaitTimedOut', () => Effect.void)
+      const refused = yield* rerunPipeline('rerun', { changeRequestId }).pipe(
+        Effect.as(undefined),
+        Effect.catchTag('StepFailed', error => Effect.succeed(error.reason))
       )
+
+      if (refused !== undefined)
+        return new NeedsYou({
+          at,
+          reason: `The failed jobs passed when the ci-fix ran them, but Conductor could not run them again on the forge. Run them again there, then start Conductor again. ${refused}. The ci-fix said: ${summary}`
+        })
+
+      // Read again, as a job that ended before the rerun is no news of it.
+      const shown = asRequired(yield* pipelineStatus('rerun-read', { changeRequestId }))
+
+      // Until the forge reports the rerun, a read still shows the failure it reran.
+      if (shown.head === pipeline.head && shown.status === 'failed')
+        yield* pipelineMoved('rerun-wait', changeRequestId, shown).pipe(
+          Effect.catchTag('WaitTimedOut', () => Effect.void)
+        )
 
       return new Again({ at: { ...at, reranHeads: [...at.reranHeads, pipeline.head] } })
     })
@@ -3414,10 +3428,18 @@ export const landedInLine = step('landedInLine', {
         gate: { ...gate, ...(tier === undefined ? undefined : { tier }) }
       })
 
-      if (tested._tag === 'TrainOff')
+      if (tested._tag === 'TrainOff') {
+        if (tested.rerunRefused === true)
+          yield* recorded(
+            'train-rerun-refused',
+            changeRequestId,
+            `Conductor lands this ChangeRequest without a train. ${tested.reason}`
+          )
+
         return new Onward({
           at: { ...cleared, baton: { ...cleared.baton, ...(tested.single === true ? { single: true } : undefined) } }
         })
+      }
 
       if (tested._tag === 'TrainTargetRed') {
         const jobs = tested.checks.map(name => ({ name, status: 'failed' as const }))
@@ -4109,7 +4131,7 @@ const headFixedAt = (wanted: Wanted, changed: boolean): Conducting => {
  */
 export default defineLoop({
   id: 'conductor',
-  version: '3.4.0',
+  version: '3.4.1',
   intent: {
     goal: 'See its ChangeRequest through to merge, or stop and say what a person must do.',
     doneWhen: [

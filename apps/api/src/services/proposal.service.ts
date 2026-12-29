@@ -40,7 +40,7 @@ import {
   visionMembers,
   visions
 } from '@kitman/db'
-import { recordMissionAcceptedIn } from '@kitman/application'
+import { catalogMeasuresIn, recordMissionAcceptedIn } from '@kitman/application'
 import { readableMission, readableTeam, readableVision } from '@kitman/db/team-reader'
 import { and, asc, desc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm'
 import * as Context from 'effect/Context'
@@ -50,7 +50,7 @@ import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import { Notifications, TaskCommands } from '@kitman/tasks/application'
 import { announceSettings } from '@kitman/tasks/infrastructure'
-import { MissionId, TeamId, UserId } from '@kitman/tasks/domain'
+import { allCatalogMeasures, MissionId, TeamId, UserId } from '@kitman/tasks/domain'
 import { taskActor, teamReaderOf, type ActorContext } from '../auth/actor-context'
 import { personDeciding } from '../auth/person-deciding'
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../http-error'
@@ -992,6 +992,14 @@ export const ProposalServiceLive = Layer.effect(
                     .insert(missionMembers)
                     .values(readers.map(reader => ({ missionId, userId: reader.userId, createdAt: now })))
               }
+
+              yield* catalogMeasuresIn(tx, catalog =>
+                catalog.recompute([{ kind: 'mission', missionId, visionId: vision.id }], {
+                  key: `mission:${missionId}:accepted`,
+                  at: now,
+                  measures: allCatalogMeasures
+                })
+              ).pipe(Effect.provideService(Notifications, notifications), Effect.orDie)
 
               yield* tx.update(proposals).set({ missionId }).where(eq(proposals.id, proposal.id))
               yield* announceSettings(tx, {
