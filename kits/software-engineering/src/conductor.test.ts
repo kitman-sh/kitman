@@ -3016,8 +3016,10 @@ describe('conductor', () => {
   })
 
   it('runs a flaky job again on the forge, and merges once the same head goes green', async () => {
+    const redAt = (time: string) => ({ ...red('h1'), readAt: `2026-11-02T${time}:00.000Z` })
+
     const run = await Effect.runPromise(
-      conductorOn([{ ...red('h1'), readAt: '2026-11-02T10:00:00.000Z' }, green('h1')], {
+      conductorOn([redAt('10:00'), redAt('10:30'), green('h1')], {
         input: { merge: true },
         outputs: { 'ciFixed/ci-fix': { verdict: 'flaky', summary: 'Passed locally twice' } },
         events: { 'looked#2/mergeable': landed['looked/mergeable'], 'looked#2/approved': landed['looked/approved'] }
@@ -3025,12 +3027,13 @@ describe('conductor', () => {
     )
 
     expect(run.reruns).toEqual(['cr-1'])
-    // It waits for news of the rerun, never taking the failure it reran as that news, and wakes for a new head too.
+    // It waits for news of the rerun, never taking as that news the failure it reran or another job that ended before
+    // the rerun, and wakes for a new head too.
     expect(run.waits).toContainEqual({
       step: 'reran/rerun-wait',
       event: 'change_request.pipeline',
       filter: { changeRequestId: 'cr-1' },
-      since: '2026-11-02T10:00:00.000Z',
+      since: '2026-11-02T10:30:00.000Z',
       timeoutMillis: 6 * 60 * 60_000
     })
     // Only an approval of the head whose pipeline passed lets it merge, never one of an earlier commit.
@@ -3041,6 +3044,56 @@ describe('conductor', () => {
       source: 'kitman'
     })
     expect(output(run.result)).toMatchObject({ status: 'merged' })
+  })
+
+  it('waits for no news of a rerun the forge shows already', async () => {
+    const run = await Effect.runPromise(
+      conductorOn([red('h1'), green('h1')], {
+        input: { merge: true },
+        outputs: { 'ciFixed/ci-fix': { verdict: 'flaky', summary: 'Passed locally twice' } },
+        events: { 'looked#2/mergeable': landed['looked/mergeable'], 'looked#2/approved': landed['looked/approved'] }
+      })
+    )
+
+    expect(run.reruns).toEqual(['cr-1'])
+    expect(run.waits.map(({ step }) => step)).not.toContain('reran/rerun-wait')
+    expect(output(run.result)).toMatchObject({ status: 'merged' })
+  })
+
+  it('waits for no news of a rerun that left only a check the target does not require failing', async () => {
+    const unrequired = {
+      ...red('h1'),
+      unrequired: { checks: red('h1').jobs.map(({ name }) => name), status: 'success' as const }
+    }
+
+    const run = await Effect.runPromise(
+      conductorOn([red('h1'), unrequired], {
+        input: { merge: true },
+        outputs: { 'ciFixed/ci-fix': { verdict: 'flaky', summary: 'Passed locally twice' } },
+        events: { 'looked#2/mergeable': landed['looked/mergeable'], 'looked#2/approved': landed['looked/approved'] }
+      })
+    )
+
+    expect(run.waits.map(({ step }) => step)).not.toContain('reran/rerun-wait')
+    expect(output(run.result)).toMatchObject({ status: 'merged' })
+  })
+
+  it('leaves a flaky job the forge refuses to run again to a person, asking the forge once', async () => {
+    const refusal = 'The forge did not run the failed jobs of ChangeRequest 136 again: no permission actions=write'
+
+    const run = await Effect.runPromise(
+      conductorOn([red('h1')], {
+        outputs: { 'ciFixed/ci-fix': { verdict: 'flaky', summary: 'Passed locally twice' } },
+        hostSteps: { 'reran/rerun': scriptedFailure(refusal, 'step_refused') }
+      })
+    )
+
+    expect(output(run.result)).toEqual(
+      expect.objectContaining({ status: 'needs_you', reason: expect.stringContaining(refusal) })
+    )
+    expect(output(run.result).reason).toContain('Passed locally twice')
+    expect(run.steps.filter(({ name }) => name.endsWith('/rerun'))).toHaveLength(1)
+    expect(run.waits.map(({ step }) => step)).not.toContain('reran/rerun-wait')
   })
 
   it('leaves a job that fails again after its rerun and one more round to a person', async () => {
