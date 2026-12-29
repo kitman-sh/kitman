@@ -48,6 +48,7 @@ import * as Effect from 'effect/Effect'
 import { shownDeployFile, visibleText } from './deploy-file-versions'
 import { ApplicationError } from './errors'
 import { storeEventIn } from './event.service'
+import { settleReportedDeployIn } from './mission-delivery-grant'
 import { deployTargetRead, isDeployVerification } from './named-deploys'
 import type { Transaction } from './program-journal'
 import { usualRepoBinding } from './program-run/admission'
@@ -313,7 +314,9 @@ export const recordDeployOfEventIn = (tx: Transaction, event: Event) =>
 
     if (binding === undefined) return undefined
 
-    return yield* recordDeployIn(tx, {
+    const detail = optionalString(data.detail)
+
+    const recorded = yield* recordDeployIn(tx, {
       workspaceId: event.workspaceId,
       teamId: event.teamId ?? binding.teamId,
       repoBindingId: binding.id,
@@ -321,12 +324,25 @@ export const recordDeployOfEventIn = (tx: Transaction, event: Event) =>
       tag,
       revision: optionalString(data.revision),
       status,
-      detail: optionalString(data.detail),
+      detail,
       eventId: event.id,
       sourceKey: `event:${event.id}`,
       // A clock running ahead would hold the target at this Deploy past later ones.
       deployedAt: occurred > now ? now : occurred
     })
+
+    // An Event delivered again says nothing of a deploy started since.
+    if (recorded.finished !== undefined)
+      yield* settleReportedDeployIn(tx, {
+        workspaceId: event.workspaceId,
+        repoBindingId: binding.id,
+        target,
+        tag,
+        outcome: status,
+        detail
+      })
+
+    return recorded
   })
 
 export const runningOn = (tx: Transaction, repoBindingId: string, target: string) =>

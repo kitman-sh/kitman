@@ -147,7 +147,7 @@ const httpTarget = (absolute: string) => {
 const answer = (socket: Socket, status: string) => socket.end(`HTTP/1.1 ${status}\r\nContent-Length: 0\r\n\r\n`)
 
 /** Takes the next bytes a client sends: how many of them belong to the request body, and whether the body has ended. */
-type BodyFraming = (chunk: Buffer) => { readonly used: number; readonly done: boolean } | 'malformed'
+export type BodyFraming = (chunk: Buffer) => { readonly used: number; readonly done: boolean } | 'malformed'
 
 const countedBody = (length: number): BodyFraming => {
   let remaining = length
@@ -215,7 +215,8 @@ const chunkedBody = (): BodyFraming => {
   }
 }
 
-const requestBody = (headers: readonly string[]): BodyFraming | 'malformed' => {
+/** How the body after a request head with `headers` ends; malformed where its length cannot be read. */
+export const requestBody = (headers: readonly string[]): BodyFraming | 'malformed' => {
   const value = (name: string) =>
     headers.flatMap(line => (line.toLowerCase().startsWith(`${name}:`) ? [line.slice(name.length + 1).trim()] : []))
 

@@ -1,4 +1,4 @@
-import { createId, type Event } from '@kitman/core'
+import { createId, defaultDeployTarget, type DeployTargetRunning, type Event } from '@kitman/core'
 import { redactCredentials } from '@kitman/core/redaction'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
@@ -11,8 +11,12 @@ import {
   missionDeliveryGrants,
   missions,
   questions,
+  releaseCommits,
+  releases,
+  repoBindings,
   runIntegrationBranches,
   runs,
+  runVerifications,
   stepAttempts,
   tasks,
   visions
@@ -23,8 +27,10 @@ import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { landingOf } from './change-request-ready'
 import { linked } from './change-request-tasks'
+import { runningOn } from './deploy-records'
 import { type DeliverySettings, deliverySettingsIn, scopedTaskIdsIn } from './delivery-settings'
 import { DeliveryGrantRequired } from './errors'
+import { deployTargetRead, isDeployVerification } from './named-deploys'
 import type { Transaction } from './program-journal'
 import { decodeCatchUp } from './program-run/forge-effects'
 import { deliveriesOnto, mergeRevisionsOf, releasedRevisionsIn, resolveReleaseTriggerIn } from './release-trigger'
@@ -85,7 +91,7 @@ const releaseSetApproveStep = /(^|\/)setApproved(#\d+)?\/ask$/u
 
 const tagGrantFallbackStep = /(?:^|\/)publish(?:#\d+)?\/grant-fallback:(.+)$/u
 
-const deployGrantFallbackStep = /(?:^|\/)deploy(?:#\d+)?\/grant-fallback:(.+)$/u
+const deployGrantFallbackStep = /(?:^|\/)run(?:#\d+)?\/grant-fallback:(.+)$/u
 
 const promoteStep = /(?:^|\/)promote:(.+)$/u
 
@@ -98,7 +104,7 @@ export const isReleaseSetApproval = (stepKey: string) => releaseSetApproveStep.t
 /** The tag a `publish/grant-fallback:<tag>` Question is about. */
 export const tagOfGrantFallback = (stepKey: string) => tagGrantFallbackStep.exec(stepKey)?.[1]
 
-/** The Deploy Target a `deploy/grant-fallback:<target>` Question is about. */
+/** The Deploy Target a `run/grant-fallback:<target>` Question is about. */
 export const targetOfGrantFallback = (stepKey: string) => deployGrantFallbackStep.exec(stepKey)?.[1]
 
 /** The Deploy Target a `promote:<target>` Question is about. */
@@ -132,6 +138,26 @@ export const isHumanStartedReleaseRun = (
   run.parentRunId === null &&
   run.startedByRunId === null &&
   (isHumanStartedRun(run) || run.triggerJson.metadata?.['releaseNowByHuman'] === true)
+
+/**
+ * Whether a person started the Release to deploy a tag an earlier one published, directly or with Release now; with
+ * `tag`, that one.
+ */
+export const isHumanStartedContinuesRelease = (
+  run: Parameters<typeof isHumanStartedReleaseRun>[0] & Pick<RunRow, 'inputJson'>,
+  tag?: string
+) => {
+  const { continues } = inputOf(run)
+  const continuesTag = RuntimeType.isJsonObject(continues) ? continues.tag : undefined
+
+  return (
+    run.loopId === 'release' &&
+    isHumanStartedReleaseRun(run) &&
+    RuntimeType.isString(continuesTag) &&
+    continuesTag.length > 0 &&
+    (tag === undefined || continuesTag === tag)
+  )
+}
 
 /**
  * The Mission's grant that holds at `now`: neither revoked nor expired, of a Mission that has not ended. A revocation
@@ -431,12 +457,9 @@ const releaseApprovedIn = (
 
 const occurrence = /^#\d+$/u
 
-/** Whether the Step asked about exactly `tag`, once or again. */
-const asksAboutTag = (stepKey: string, tag: string) => {
-  const asked = tagOfGrantFallback(stepKey)
-
-  return asked !== undefined && asked.startsWith(tag) && (asked === tag || occurrence.test(asked.slice(tag.length)))
-}
+/** Whether what a Step asked about is exactly `name`, asked once or again. */
+const isAbout = (asked: string | undefined, name: string) =>
+  asked !== undefined && asked.startsWith(name) && (asked === name || occurrence.test(asked.slice(name.length)))
 
 /** An `Approve` a person gave, or that full auto gave in a Release a person started. */
 const approves = (answer: QuestionRow, askedBy: RunRow) =>
@@ -450,7 +473,7 @@ const tagApprovedIn = (tx: Transaction, { run, repoBindingId, tag, revision }: D
     const approvedHere = (yield* answersIn(tx, run, run.id, 'Approve')).some(
       answer =>
         (isReleaseApproval(answer.stepKey) && approves(answer, run)) ||
-        (asksAboutTag(answer.stepKey, tag) &&
+        (isAbout(tagOfGrantFallback(answer.stepKey), tag) &&
           answeredByPerson(answer, 'Approve') &&
           sameRevision(answer.evidenceJson?.head, revision))
     )
@@ -466,6 +489,93 @@ const tagApprovedIn = (tx: Transaction, { run, repoBindingId, tag, revision }: D
       (yield* answersIn(tx, run, releaseSet.id, 'Approve')).some(
         answer => isReleaseSetApproval(answer.stepKey) && approves(answer, releaseSet)
       )
+    )
+  })
+
+/**
+ * Whether a person's approval of the Release, or of the Release Set above it, covers its deploy: their `Approve`, full
+ * auto's in one they started, or having started it to deploy `tag`.
+ */
+export const humanCoversReleaseDeployIn = (tx: Transaction, release: RunRow, tag?: string) =>
+  Effect.gen(function* () {
+    if (release.loopId !== 'release') return false
+
+    if (isHumanStartedContinuesRelease(release, tag)) return true
+
+    if (
+      (yield* answersIn(tx, release, release.id, 'Approve')).some(
+        answer => isReleaseApproval(answer.stepKey) && approves(answer, release)
+      )
+    )
+      return true
+
+    const [releaseSet] = yield* ancestorRunsIn(tx, release, 1)
+
+    return (
+      releaseSet?.loopId === 'release-set' &&
+      (yield* answersIn(tx, release, releaseSet.id, 'Approve')).some(
+        answer => isReleaseSetApproval(answer.stepKey) && approves(answer, releaseSet)
+      )
+    )
+  })
+
+/**
+ * The first Deploy Target the Run deploys to, the only one its Release's approval covers. It stays the same while a
+ * promotion goes on to later ones; undefined when every target on the way ran the tag before.
+ */
+const initialTargetIn = (tx: Transaction, run: RunRow, repoBindingId: string, tag: string) =>
+  Effect.gen(function* () {
+    const input = inputOf(run)
+    const through = RuntimeType.isString(input.target) ? input.target : defaultDeployTarget
+
+    if (input.promote !== true) return through
+
+    const [binding] = yield* tx
+      .select({ order: repoBindings.deployTargetsJson })
+      .from(repoBindings)
+      .where(eq(repoBindings.id, repoBindingId))
+      .limit(1)
+
+    const order = binding?.order ?? []
+    const path = order.includes(through) ? order.slice(0, order.indexOf(through) + 1) : [through]
+
+    const ran = yield* Effect.forEach(path, target => runningOn(tx, repoBindingId, target))
+
+    const initial = path[ran.findLastIndex(running => running?.tag === tag) + 1]
+
+    const [launched] = yield* tx
+      .select({ target: deployTargetRead })
+      .from(runVerifications)
+      .where(and(eq(runVerifications.runId, run.id), isDeployVerification))
+      .orderBy(asc(runVerifications.createdAt), asc(runVerifications.id))
+      .limit(1)
+
+    // Once the first target runs the tag, the next would look like the first.
+    return launched === undefined || launched.target === initial ? initial : undefined
+  })
+
+/** A person's `Deploy to <target>` in the Run, or their approval of the Release that calls it to deploy there first. */
+const deployApprovedIn = (
+  tx: Transaction,
+  { run, repoBindingId, target, tag }: Pick<DeliveryActRequest, 'run' | 'repoBindingId' | 'target' | 'tag'>
+) =>
+  Effect.gen(function* () {
+    if (target === undefined) return false
+
+    const approvedHere = (yield* personsAnswersIn(tx, run, run.id, `Deploy to ${target}`)).some(
+      ({ stepKey }) => isAbout(targetOfPromotion(stepKey), target) || isAbout(targetOfGrantFallback(stepKey), target)
+    )
+
+    if (approvedHere) return true
+
+    if (repoBindingId === undefined || tag === undefined) return false
+
+    const [release] = yield* ancestorRunsIn(tx, run, 1)
+
+    return (
+      release !== undefined &&
+      (yield* humanCoversReleaseDeployIn(tx, release, tag)) &&
+      (yield* initialTargetIn(tx, run, repoBindingId, tag)) === target
     )
   })
 
@@ -612,9 +722,152 @@ export const releaseCarriesOtherMissionsIn = (
     return `it also ships work outside this Mission (Tasks: ${counted.join(', ')})`
   })
 
-/** Why a grant that goes far enough still does not cover the act. */
-const beyondGrantIn = (tx: Transaction, { run, act, repoBindingId, ships }: DeliveryActRequest, missionId: string) =>
+const releaseHistoryIn = (tx: Transaction, repoBindingId: string) =>
+  Effect.map(
+    tx
+      .select({
+        id: releases.id,
+        tag: releases.tag,
+        revision: releases.revision,
+        branch: releases.branch,
+        previousTag: releases.previousTag,
+        previousKnown: releases.previousKnown,
+        runId: releases.runId,
+        source: releases.source,
+        adopted: releases.adopted,
+        state: releases.state
+      })
+      .from(releases)
+      .where(eq(releases.repoBindingId, repoBindingId)),
+    rows => new Map(rows.map(release => [release.tag, release]))
+  )
+
+type ReleaseHistory = Effect.Success<ReturnType<typeof releaseHistoryIn>>
+
+type RecordedRelease = NonNullable<ReturnType<ReleaseHistory['get']>>
+
+/** Whether `running` may be the Release's tag: false once the tag is known to have moved between the two. */
+const atRelease = (release: RecordedRelease, running: DeployTargetRunning) =>
+  running.revision === undefined || release.revision === null || sameRevision(running.revision, release.revision)
+
+/** The Releases a deploy of `release` adds to what `running` holds; undefined when Kitman cannot tell them all. */
+const undeployedReleases = (history: ReleaseHistory, release: RecordedRelease, running: DeployTargetRunning) => {
+  const deployed = history.get(running.tag)
+
+  if (deployed !== undefined && !atRelease(deployed, running)) return undefined
+
+  const undeployed = new Set<RecordedRelease>()
+  let at: RecordedRelease | undefined = release
+
+  while (at?.tag !== running.tag) {
+    if (at === undefined || undeployed.has(at) || at.state !== 'read' || !at.previousKnown || at.previousTag === null)
+      return undefined
+
+    undeployed.add(at)
+
+    if (at.previousTag === running.tag) break
+    at = history.get(at.previousTag)
+  }
+
+  return [...undeployed]
+}
+
+/** The Releases read whole that a target running `tag` holds: its own, and those before it back to one not read. */
+const releasesThrough = (history: ReleaseHistory, tag: string) => {
+  const held = new Set<RecordedRelease>()
+  let at = history.get(tag)
+
+  while (at !== undefined && at.state === 'read' && !held.has(at)) {
+    held.add(at)
+    at = at.previousTag === null ? undefined : history.get(at.previousTag)
+  }
+
+  return [...held]
+}
+
+const scopedToReleasesIn = (tx: Transaction, repoBindingId: string, shipped: readonly RecordedRelease[]) =>
   Effect.gen(function* () {
+    const publishedBy = shipped.flatMap(({ runId }) => runId ?? [])
+
+    if (publishedBy.length === 0) return []
+
+    const publishers = yield* tx.select().from(runs).where(inArray(runs.id, publishedBy))
+
+    return (yield* Effect.forEach(publishers, publisher => scopedTaskIdsIn(tx, publisher, repoBindingId))).flat()
+  })
+
+/** Why a grant that covers the Deploy Target does not cover this deploy to it. */
+const beyondDeployGrantIn = (
+  tx: Transaction,
+  { run, repoBindingId, target, tag }: DeliveryActRequest,
+  missionId: string
+) =>
+  Effect.gen(function* () {
+    if (inputOf(run).rollback === true) return 'a grant does not cover a rollback'
+
+    if (repoBindingId === undefined || target === undefined || tag === undefined || tag === '')
+      return 'Kitman could not tell which tag it deploys'
+
+    const history = yield* releaseHistoryIn(tx, repoBindingId)
+    const release = history.get(tag)
+
+    if (release === undefined || release.source !== 'run' || release.runId === null || release.adopted)
+      return `Kitman has no record of publishing ${tag} itself`
+
+    const running = yield* runningOn(tx, repoBindingId, target)
+
+    if (running === undefined)
+      return `Kitman does not know which tag ${target} runs, so it cannot tell what the deploy would ship`
+
+    if (release.state !== 'read') return `Kitman has not read which commits ${tag} holds`
+
+    const undeployed = undeployedReleases(history, release, running)
+
+    if (undeployed === undefined)
+      return `Kitman cannot verify the full range of commits between ${running.tag}, which ${target} runs, and ${tag}`
+
+    if (undeployed.length === 0) return undefined
+
+    const [binding] = yield* tx
+      .select({ defaultBranch: repoBindings.defaultTargetBranch })
+      .from(repoBindings)
+      .where(eq(repoBindings.id, repoBindingId))
+      .limit(1)
+
+    if (binding === undefined) return 'Kitman no longer has its repository'
+
+    const shipped = yield* tx
+      .selectDistinct({ revision: releaseCommits.revision })
+      .from(releaseCommits)
+      .where(
+        inArray(
+          releaseCommits.releaseId,
+          undeployed.map(({ id }) => id)
+        )
+      )
+
+    return yield* releaseCarriesOtherMissionsIn(tx, {
+      workspaceId: run.workspaceId,
+      repoBindingId,
+      missionId,
+      branches: [...new Set(undeployed.map(({ branch }) => branch ?? binding.defaultBranch))],
+      commits: shipped.map(({ revision }) => revision),
+      complete: true,
+      releaseScope: yield* scopedToReleasesIn(tx, repoBindingId, undeployed),
+      skipAlreadyShipped: {
+        kind: 'release_ids',
+        releaseIds: releasesThrough(history, running.tag).map(({ id }) => id)
+      }
+    })
+  })
+
+/** Why a grant that goes far enough still does not cover the act. */
+const beyondGrantIn = (tx: Transaction, request: DeliveryActRequest, missionId: string) =>
+  Effect.gen(function* () {
+    const { run, act, repoBindingId, ships } = request
+
+    if (act === 'deploy') return yield* beyondDeployGrantIn(tx, request, missionId)
+
     if (act !== 'tag') return undefined
 
     if (repoBindingId === undefined || ships === undefined) return 'Kitman could not tell which commits it ships'
@@ -798,6 +1051,8 @@ const allowedWithoutGrantIn = (tx: Transaction, request: DeliveryActRequest) =>
 
     if (act === 'tag' && (yield* tagApprovedIn(tx, request))) return { kind: 'human' } as const
 
+    if (act === 'deploy' && (yield* deployApprovedIn(tx, request))) return { kind: 'human' } as const
+
     return { kind: 'needs_grant', missionId } as const
   })
 
@@ -815,6 +1070,38 @@ export const needsShippedCommitsIn = (tx: Transaction, request: DeliveryActReque
     })
 
     return grant !== undefined && grantCovers(grant, request)
+  })
+
+/**
+ * The Mission's live delivery grant, for a Run whose deploy to `target` needs one: neither full auto nor a person's
+ * approval allows it already.
+ */
+export const deployGrantNeededIn = (
+  tx: Transaction,
+  { run, repoBindingId, target }: { readonly run: RunRow; readonly repoBindingId: string; readonly target: string }
+) =>
+  Effect.gen(function* () {
+    if (yield* humanCoversReleaseDeployIn(tx, run)) return undefined
+
+    const { tag } = inputOf(run)
+
+    const allowed = yield* allowedWithoutGrantIn(tx, {
+      run,
+      act: 'deploy',
+      stepKey: 'deployTarget',
+      repoBindingId,
+      target,
+      ...(RuntimeType.isString(tag) ? { tag: tag.trim() } : undefined)
+    })
+
+    if (allowed.kind !== 'needs_grant') return undefined
+
+    return yield* liveDeliveryGrantIn(tx, {
+      workspaceId: run.workspaceId,
+      missionId: allowed.missionId,
+      now: yield* currentDate,
+      lock: false
+    })
   })
 
 /**
@@ -988,3 +1275,82 @@ export const settleGrantActIn = (
     if (settled.outcome === 'enqueued')
       yield* Effect.forEach(acts, recorded => settleByEarlierEventsIn(tx, recorded), { discard: true })
   })
+
+const startedDeploy = and(eq(missionDeliveryGrantActs.act, 'deploy'), eq(missionDeliveryGrantActs.outcome, 'started'))
+
+/** Settles the newest deploy still under way of those `where` names; its Run is locked first, as "Row lock order" says. */
+const settleLatestDeployIn = (tx: Transaction, where: SQL | undefined, settled: Settled) =>
+  Effect.gen(function* () {
+    const [latest] = yield* tx
+      .select({ id: missionDeliveryGrantActs.id })
+      .from(missionDeliveryGrantActs)
+      .innerJoin(runs, eq(runs.id, missionDeliveryGrantActs.runId))
+      .where(and(startedDeploy, eq(runs.status, 'running'), where))
+      .orderBy(desc(missionDeliveryGrantActs.actedAt), desc(missionDeliveryGrantActs.id))
+      .for('no key update', { of: runs })
+      .limit(1)
+
+    if (latest === undefined) return
+
+    yield* settleWhere(tx, and(eq(missionDeliveryGrantActs.id, latest.id), startedDeploy), settled)
+  })
+
+/** Settles the Run's deploy to `target` as it recorded it; the act keeps the tag deployed when it was rolled back. */
+export const settleRecordedDeployIn = (
+  tx: Transaction,
+  { runId, repoBindingId, target, ...settled }: Settled & Record<'runId' | 'repoBindingId' | 'target', string>
+) =>
+  settleLatestDeployIn(
+    tx,
+    and(
+      eq(missionDeliveryGrantActs.runId, runId),
+      eq(missionDeliveryGrantActs.repoBindingId, repoBindingId),
+      eq(missionDeliveryGrantActs.deployTarget, target)
+    ),
+    settled
+  )
+
+/** Settles the deploy of `tag` to `target` that a Run waits for, as a `deploy` Event reports it. */
+export const settleReportedDeployIn = (
+  tx: Transaction,
+  {
+    workspaceId,
+    repoBindingId,
+    target,
+    tag,
+    ...settled
+  }: Settled & Record<'workspaceId' | 'repoBindingId' | 'target' | 'tag', string>
+) =>
+  settleLatestDeployIn(
+    tx,
+    and(
+      eq(missionDeliveryGrantActs.workspaceId, workspaceId),
+      eq(missionDeliveryGrantActs.repoBindingId, repoBindingId),
+      eq(missionDeliveryGrantActs.deployTarget, target),
+      eq(missionDeliveryGrantActs.tag, tag)
+    ),
+    settled
+  )
+
+const outcomeOfDeployStatus = new Map<JsonValue | undefined, DeliveryActOutcome>([
+  ['deployed', 'deployed'],
+  ['published', 'published'],
+  ['rolled_back', 'rolled_back'],
+  ['rollback_failed', 'rollback_failed'],
+  ['export_failed', 'export_failed'],
+  ['timed_out', 'timed_out'],
+  ['deploy_failed', 'failed']
+])
+
+/** Settles the deploys nothing settled before their Run ended, as its Output says they ended. */
+export const settleDeploysOfEndedRunIn = (
+  tx: Transaction,
+  { id, outputJson, failureSummary }: Pick<RunRow, 'id' | 'outputJson' | 'failureSummary'>
+) => {
+  const { status, reason } = RuntimeType.isJsonObject(outputJson) ? outputJson : {}
+
+  return settleWhere(tx, and(eq(missionDeliveryGrantActs.runId, id), startedDeploy), {
+    outcome: outcomeOfDeployStatus.get(status) ?? 'failed',
+    detail: RuntimeType.isString(reason) ? reason : (failureSummary ?? undefined)
+  })
+}

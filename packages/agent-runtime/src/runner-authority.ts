@@ -41,6 +41,22 @@ const isUsable = ({ certificate, key }: RunnerAuthority) =>
     return pair.ok && pair.notAfter.getTime() - now > Duration.toMillis(renewedWithin)
   })
 
+/** The authority in `directory` whose certificate has the id `trusted`, which may be older than the one in use. */
+export const authorityWith = (directory: string, trusted: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+
+    if (!(yield* fs.exists(directory))) return undefined
+
+    for (const number of authorityNumbers(yield* fs.readDirectory(directory)).toSorted((a, b) => b - a)) {
+      const kept = authorityIn(yield* fs.readFileString(`${directory}/${number}.pem`))
+
+      if (certificateId(kept.certificate) === trusted) return kept
+    }
+
+    return undefined
+  })
+
 /**
  * The certificate authority a Runner keeps in `directory`, made or renewed when needed. Each is a numbered file with the
  * certificate and its key, never changed or replaced, so every process of the Runner uses the same one. The one before
@@ -75,14 +91,7 @@ export const runnerAuthority = (directory: string) =>
 /** The authority in `directory` whose certificate has the id `trusted`, or the one in use when none has. */
 export const runnerAuthorityTrusted = (directory: string, trusted: string | undefined) =>
   Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
+    const kept = trusted === undefined ? undefined : yield* authorityWith(directory, trusted)
 
-    if (trusted !== undefined && (yield* fs.exists(directory)))
-      for (const number of authorityNumbers(yield* fs.readDirectory(directory))) {
-        const authority = authorityIn(yield* fs.readFileString(`${directory}/${number}.pem`))
-
-        if (certificateId(authority.certificate) === trusted) return authority
-      }
-
-    return yield* runnerAuthority(directory)
+    return kept ?? (yield* runnerAuthority(directory))
   })

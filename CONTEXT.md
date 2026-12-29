@@ -882,7 +882,7 @@ _Avoid_: hypervisor, smolvm, except where the program itself is meant
 
 ## Egress
 
-The program beside a Runner that decides every connection out of an Environment and swaps Secret references for their values. It refuses what is not listed: Kitman's default list, the address of the Agent's model, and what the Run, its repository, its Team and its Workspace allow. It is a service of its own; while it is down, nothing gets out. Environments trust certificates of their Runner's own certificate authority, whose key never leaves the Runner's machine; the one a [Snapshot](#snapshot) is built in does not.
+The program beside a Runner that decides every connection out of an Environment and swaps Secret references for their values. A reference is bound to one Environment and to its Secret's hosts: anywhere else it stays text, or its request is refused. It refuses what is not listed: Kitman's default list, the address of the Agent's model, and what the Run, its repository, its Team and its Workspace allow. It is a service of its own; while it is down, nothing gets out. Environments trust certificates of their Runner's own certificate authority, whose key never leaves the Runner's machine; the one a [Snapshot](#snapshot) is built in does not.
 
 _Avoid_: proxy, firewall
 

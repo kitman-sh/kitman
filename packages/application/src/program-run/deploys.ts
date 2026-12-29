@@ -1,13 +1,15 @@
-import type { Deploy, DeployStatus, DeployTargetRunning, UnusableSshAgent } from '@kitman/core'
+import type { Deploy, DeployStatus, DeployTargetRunning, MissionDeliveryCeiling, UnusableSshAgent } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
 import { repoBindings, type runs } from '@kitman/db'
 import { and, eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import { recordedDeployEnd } from '../deploy-act-outcomes'
 import { recordDeployIn, runningOn } from '../deploy-records'
 import { unusableDeploySshAgents } from '../deploy-ssh-agents'
 import { ApplicationError } from '../errors'
 import { childInputDefaults } from '../input-defaults'
-import { scriptTagOf } from '../released-deploys'
+import { deployGrantNeededIn, settleRecordedDeployIn } from '../mission-delivery-grant'
+import { latestDeployOf, scriptTagOf } from '../released-deploys'
 import { intakeIn } from '../program-events'
 import type { Transaction } from '../program-journal'
 import { type ProgramLease, type StoreContext, requireGranted, requireRunLease } from './shared'
@@ -30,8 +32,9 @@ export interface DeploysStore {
   ) => Effect.Effect<Deploy, Error>
   /**
    * Checks the lease, and reads what `target` runs on the Run's repository, nothing before its first Deploy, the
-   * repository's ordered list of Deploy Targets, whether a Deploy the Run calls promotes by its Input Default, and the
-   * Runners whose SSH agent a deploy to `target` needs and cannot use.
+   * repository's ordered list of Deploy Targets, whether a Deploy the Run calls promotes by its Input Default, the
+   * Runners whose SSH agent a deploy to `target` needs and cannot use, and the live delivery grant of the Run's Mission
+   * where nothing else allows the deploy.
    */
   readonly deployTarget: (
     lease: ProgramLease,
@@ -43,6 +46,10 @@ export interface DeploysStore {
       readonly order: readonly string[]
       readonly promotes?: true
       readonly unusableSshAgents?: readonly UnusableSshAgent[]
+      readonly missionDeliveryGrant?: {
+        readonly ceiling: MissionDeliveryCeiling
+        readonly deployTargets: readonly string[]
+      }
     },
     Error
   >
@@ -72,27 +79,33 @@ export const deploysStore = ({ db, noticed, redactorFor }: StoreContext): Deploy
           const run = yield* requireGranted(tx, lease, 'publish_release')
           const binding = yield* runRepository(tx, run)
           const redact = yield* redactorFor(run.id)
+          const ofRun = { runId: run.id, repoBindingId: binding.id, target: request.target }
+          const latest = yield* latestDeployOf(tx, ofRun)
+          const tag = redact(request.tag.trim())
+          const detail = request.detail === undefined ? undefined : redact(request.detail)
 
           const { deploy, finished } = yield* recordDeployIn(tx, {
             workspaceId: run.workspaceId,
             teamId: run.teamId ?? binding.teamId,
             repoBindingId: binding.id,
             target: request.target,
-            tag: redact(request.tag.trim()),
-            scriptTag: yield* scriptTagOf(tx, {
-              runId: run.id,
-              repoBindingId: binding.id,
-              target: request.target
-            }),
+            tag,
+            scriptTag: scriptTagOf(latest),
             revision: request.revision === undefined ? undefined : redact(request.revision.trim()),
             status: request.status,
-            detail: request.detail === undefined ? undefined : redact(request.detail),
+            detail,
             runId: run.id,
             sourceKey: `run:${run.id}:${request.step}`,
             deployedAt: yield* currentDate
           })
 
-          if (finished !== undefined) yield* intakeIn(tx, finished)
+          if (finished !== undefined) {
+            yield* settleRecordedDeployIn(tx, {
+              ...ofRun,
+              ...recordedDeployEnd({ status: request.status, tag, detail }, latest?.result)
+            })
+            yield* intakeIn(tx, finished)
+          }
 
           return deploy
         })
@@ -107,13 +120,17 @@ export const deploysStore = ({ db, noticed, redactorFor }: StoreContext): Deploy
 
         const deployDefaults = yield* childInputDefaults(tx, run, 'deploy')
         const unusableSshAgents = yield* unusableDeploySshAgents(tx, run, binding, target)
+        const grant = yield* deployGrantNeededIn(tx, { run, repoBindingId: binding.id, target })
 
         return {
           target,
           ...(running === undefined ? undefined : { running }),
           order: binding.deployTargetsJson,
           ...(deployDefaults.promote === true ? { promotes: true as const } : undefined),
-          ...(unusableSshAgents.length === 0 ? undefined : { unusableSshAgents })
+          ...(unusableSshAgents.length === 0 ? undefined : { unusableSshAgents }),
+          ...(grant === undefined
+            ? undefined
+            : { missionDeliveryGrant: { ceiling: grant.ceiling, deployTargets: grant.deployTargetsJson } })
         }
       })
     )
