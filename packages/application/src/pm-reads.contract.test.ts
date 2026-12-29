@@ -24,6 +24,7 @@ import {
   journalSize,
   kitOutlines,
   missionPmJournal,
+  movedMissionPmJournal,
   visionPmJournal
 } from './pm-runs.test-support'
 import { ProgramRunStore, ProgramRunStoreLive } from './program-run.store'
@@ -103,9 +104,9 @@ const seed = Effect.gen(function* () {
 
   yield* journal(runId, visionPmJournal, { type: 'vision', id: vision.id })
 
-  const missionPms = yield* Effect.forEach(Array.from({ length: 6 }), (_, index) =>
+  const missionPm = (name: string, activities: readonly string[], under?: { visionId: string; parentRunId: string }) =>
     Effect.gen(function* () {
-      const missionId = MissionId.make(`${id}-mission-${index}`)
+      const missionId = MissionId.make(`${id}-mission-${name}`)
       const childId = createId()
 
       yield* db.insert(missions).values({
@@ -115,13 +116,14 @@ const seed = Effect.gen(function* () {
         status: 'active',
         leadId: owner,
         visibility: 'workspace',
-        visionId: vision.id
+        visionId: under?.visionId
       })
       yield* db.insert(runs).values({
         ...visionPm,
         id: childId,
-        parentRunId: runId,
-        parentDeferredName: `start_child/mission:${index}`,
+        ...(under === undefined
+          ? undefined
+          : { parentRunId: under.parentRunId, parentDeferredName: `start_child/mission:${name}` }),
         loopId: 'pm-mission',
         kitVersionId: missionLoop.id,
         kitBundleDigest: missionLoop.bundleDigest,
@@ -129,13 +131,16 @@ const seed = Effect.gen(function* () {
         startKey: null,
         status: 'running'
       })
-      yield* journal(childId, missionPmJournal, { type: 'mission', id: missionId })
+      yield* journal(childId, activities, { type: 'mission', id: missionId })
 
       return childId
     })
+
+  const missionPms = yield* Effect.forEach(Array.from({ length: 6 }), (_, index) =>
+    missionPm(String(index), missionPmJournal, { visionId: vision.id, parentRunId: runId })
   )
 
-  return { subject, runIds: [runId, ...missionPms] }
+  return { subject, runIds: [runId, ...missionPms], movedRunId: yield* missionPm('moved', movedMissionPmJournal) }
 })
 
 contract("reading a long-lived Vision's PM, against Postgres", () => {
@@ -204,5 +209,22 @@ contract("reading a long-lived Vision's PM, against Postgres", () => {
         expect(blocked).toBeLessThan(healthLimitMillis)
       }),
     120_000
+  )
+
+  it.live(
+    'leaves the API able to answer its health check while a PM that moved from Kit to Kit is shown',
+    () =>
+      Effect.gen(function* () {
+        const { result, blocked } = yield* Effect.promise(() =>
+          runtime.runPromise(
+            blockedMillisDuring(Effect.flatMap(RunOperations, operations => operations.show(seeded.movedRunId)))
+          )
+        )
+
+        expect(result.activities).toHaveLength(movedMissionPmJournal.length)
+        expect(result.graph.outline).toBeDefined()
+        expect(blocked).toBeLessThan(healthLimitMillis)
+      }),
+    300_000
   )
 })

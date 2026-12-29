@@ -36,6 +36,7 @@ import type { AppConfigValue } from './infra/config'
 import { loggedFailure } from './logged-failure'
 import { createLiveWebSocketHandlers } from './live/live-websocket'
 import { createRunnerWebSocketHandlers } from './live/runner-rpc'
+import { CurrentWork, turnTo } from './main-thread-watch'
 import { decodePathSlashes } from './raw-query'
 import { actorPlugin } from './plugins/actor'
 import { effectPlugin } from './plugins/effect'
@@ -298,17 +299,23 @@ function buildApp<R>(
     }
   }
 
-  // SAFETY: the app context is built from layers that provide these services.
-  const run = Effect.runPromiseWith(appContext as Context.Context<R | BetterAuthService | AgentBindings>)
+  const run = Effect.runPromiseWith(
+    // SAFETY: the app context is built from layers that provide these services.
+    Context.add(appContext, CurrentWork, 'authenticating a request') as Context.Context<
+      R | BetterAuthService | AgentBindings
+    >
+  )
 
   const runAgentTool = Effect.runPromiseWith(
     // SAFETY: the app context is built from layers that provide these services.
-    appContext as Context.Context<R | BetterAuthService | AgentBindings | AgentToolService>
+    Context.add(appContext, CurrentWork, 'agent tool call') as Context.Context<
+      R | BetterAuthService | AgentBindings | AgentToolService
+    >
   )
 
   const runLive = Effect.runPromiseWith(
     // SAFETY: the app context is built from layers that provide these services.
-    appContext as Context.Context<
+    Context.add(appContext, CurrentWork, 'live connection') as Context.Context<
       R | BetterAuthService | AgentBindings | WorkspaceAccessService | LiveEventService | SessionService
     >
   )
@@ -336,7 +343,11 @@ function buildApp<R>(
 
   const runnerWebSocketHandlers = createRunnerWebSocketHandlers(
     // SAFETY: the app context is built from layers that provide these services.
-    Effect.runPromiseWith(appContext as Context.Context<R | BetterAuthService | AgentBindings | RunnerService>),
+    Effect.runPromiseWith(
+      Context.add(appContext, CurrentWork, 'Runner connection') as Context.Context<
+        R | BetterAuthService | AgentBindings | RunnerService
+      >
+    ),
     ...(scope === undefined ? [] : [{ scope }])
   )
 
@@ -360,6 +371,7 @@ function buildApp<R>(
       const operation = templateRoute(new URL(request.url).pathname)
       const startedAt = telemetry.now()
       requestTiming.set(request, { requestId, startedAt })
+      turnTo(`${request.method} ${operation}`)
 
       if (!telemetry.isTracePropagationEnabled()) return
       const parent = parseTraceparent(request.headers.get(TraceparentHeader))
