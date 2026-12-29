@@ -52,6 +52,13 @@ const tokenIssuingEndpoints: readonly { readonly path: string; readonly hosts?: 
   { path: '/api/oauth/claude_cli/create_api_key' }
 ]
 
+/** Whether a server could read the path of `target` in another way than it is written, as `resolvedPath` cannot rule out. */
+const isAmbiguousPath = (target: string) => {
+  const path = target.replace(/^[a-z][a-z\d+.-]*:\/\/[^/?]*/i, '').split('?', 1)[0] ?? ''
+
+  return /[\\#]|%(?:2e|2f|5c|25)|\/\/|\/\.{1,2}(?:\/|$)/i.test(path)
+}
+
 /** The path as a server reads it: decoded, without its query, dot segments, repeated or trailing slashes. */
 const resolvedPath = (target: string) => {
   const path = (URL.canParse(target) ? new URL(target).pathname : target).split(/[?#]/, 1)[0] ?? ''
@@ -96,9 +103,15 @@ const inRegistry = (target: string) => {
   return name === undefined || part === undefined || rest === undefined ? undefined : { name, part, rest }
 }
 
+type CarryingHeader = { readonly name: string; readonly value: string; readonly references: readonly string[] }
+
 /** Why a reference of `repository` is not swapped in `request`, or undefined where that pushes to it or pulls from it. */
 const outsideRepository = ({ method, target }: SecretRequest, repository: string) => {
   const only = `The reference works only in pushes to ${repository} and pulls from it`
+
+  if (isAmbiguousPath(target))
+    return `${only}, with a path that has no dot segments, empty segments or encoded slashes.`
+
   const named = inRegistry(target)
   const asked = scopesAsked(target)
   const other = [...(named === undefined ? [] : [named]), ...asked].find(({ name }) => name !== repository)
@@ -116,6 +129,17 @@ const outsideRepository = ({ method, target }: SecretRequest, repository: string
 
   return method === 'DELETE' && !cancelsUpload ? `${only}, not delete.` : undefined
 }
+
+/**
+ * Whether every header that carries `reference` is an `Authorization` with it alone as the Bearer token. A registry may
+ * answer with what another header held: one builds its upload addresses from `X-Forwarded-Host`.
+ */
+const isBearerAlone = (reference: string, carrying: readonly CarryingHeader[]) =>
+  carrying
+    .filter(({ references }) => references.includes(reference))
+    .every(
+      ({ name, value }) => name.toLowerCase() === 'authorization' && /^bearer +(\S+)$/i.exec(value)?.[1] === reference
+    )
 
 /** A Basic credential holds its reference base64-encoded, as git and most HTTP clients send one. */
 const basicCredential = (value: string) => {
@@ -142,7 +166,8 @@ const swapped = (value: string, registry: SecretRegistry) => {
  * Swaps each reference in a request's headers for its value where the request goes to one of that Secret's hosts over
  * HTTPS, and refuses the whole request otherwise: a reference that is unknown or revoked, sent to another host, sent in
  * the clear, written into the URL, sent to an endpoint that would answer it with a new token, or, for one of an image
- * repository, sent for anything but a push to it or a pull from it. A request with no reference passes untouched. A body is never read or changed, so a reference written there stays a reference.
+ * repository, sent for anything but a push to it or a pull from it, or anywhere but as the Bearer token of
+ * `Authorization`. A request with no reference passes untouched. A body is never read or changed, so a reference written there stays a reference.
  */
 export const decideSecretRequest = (
   request: SecretRequest,
@@ -185,7 +210,9 @@ export const decideSecretRequest = (
               ? `The Secret may be sent only to ${entry.hosts.join(', ')}.`
               : entry.repository === undefined
                 ? undefined
-                : outsideRepository(request, entry.repository)
+                : isBearerAlone(reference, carrying)
+                  ? outsideRepository(request, entry.repository)
+                  : `The reference of ${entry.repository} is swapped only as the Bearer token of an Authorization header.`
 
       return reason === undefined ? [] : [{ reference, host: request.host, reason }]
     })

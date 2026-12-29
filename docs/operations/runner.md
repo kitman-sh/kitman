@@ -453,7 +453,10 @@ its one repository, renews it while the build runs, and gives Egress its referen
 
 - Docker's config in the Environment holds the reference as `registrytoken`. Neither the credential nor
   the token enters the Environment.
-- Egress swaps the reference only in requests under that repository's `/v2/` paths. Any other request to
+- The build runs only at a commit merged to the default branch, with that branch's command line, no `env` from
+  its Loop program, and neither a snapshot nor the shared package cache.
+- Egress swaps the reference only as the Bearer token of `Authorization`, since a registry may answer with what
+  another header held, and only in requests under that repository's `/v2/` paths. Any other request to
   the registry with it gets 403, which names the repository, and a request for a token names what it asked for.
 - Egress notes each manifest the registry took. The Runner reads them when the build ends, for the
   command's result. An Egress that restarts during a build forgets those from before.

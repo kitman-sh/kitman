@@ -1,4 +1,10 @@
-import { registryApiHost, type PushedImage, type RegistryPushAccess, type VerificationWorkUnit } from '@kitman/core'
+import {
+  buildCommandName,
+  registryApiHost,
+  type PushedImage,
+  type RegistryPushAccess,
+  type VerificationWorkUnit
+} from '@kitman/core'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { secretReference } from '@kitman/core/secret'
 import { programLease } from '@kitman-sh/sdk/program'
@@ -8,8 +14,19 @@ import * as Data from 'effect/Data'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import type { RunCheckouts } from './agent-step-executor'
+import type { MergedUse } from './command-repositories'
 import { environmentBundle } from './environment/environment-trust'
-import { configProfile, headRef, profileAtHeadOf, type ProfileSource } from './repository-profile'
+import {
+  configProfile,
+  headRef,
+  profileAtHeadOf,
+  profileImageBuild,
+  profileNetwork,
+  repositoryCommand,
+  type ProfileSource,
+  type RepositoryCommandLine,
+  type RepositoryNetwork
+} from './repository-profile'
 import type { SecretRegistry } from './secret-proxy'
 
 /** Kitman's answer to a `build` that would push images with the Registry Connection `connection`. */
@@ -24,26 +41,36 @@ export class ImagePushRefused extends Data.TaggedError('ImagePushRefused')<{ rea
 
 const refused = (message: string) => new ImagePushRefused({ message })
 
+/** What a merge to the default branch approved for a `build` that pushes images with `connection`. */
+export type ApprovedImageBuild = MergedUse & {
+  readonly connection: string
+  readonly line: RepositoryCommandLine
+  readonly network: RepositoryNetwork
+}
+
 /**
- * Fails unless the default branch names `connection` as the repository's `sandbox.registry` too: a Run can be given any
- * branch as its base, and only a merge changes the default one.
+ * The `build` as the default branch has it, for a Run whose base branch pushes images with `connection`: a Run can be
+ * given any branch as its base, and only a merge changes the default one. Fails unless that pushes with it too.
  */
-export const requireApprovedRegistry = (
-  source: ProfileSource,
-  checkouts: RunCheckouts,
-  connection: string,
-  readFrom: string
-) =>
+export const approvedImageBuild = (source: ProfileSource, checkouts: RunCheckouts, connection: string) =>
   Effect.gen(function* () {
     const branch = source.repoBinding.defaultTargetBranch
-
-    if (readFrom === branch) return
     const { read } = yield* profileAtHeadOf(source, checkouts, branch, headRef(branch))
+    const line = yield* repositoryCommand(read, buildCommandName)
+    const config = configProfile(read)
 
-    if (configProfile(read)?.profile.sandbox?.registry !== connection)
+    if (line === undefined || config === undefined || profileImageBuild(read)?.connection !== connection)
       return yield* refused(
-        `the default branch ${branch} does not name the Registry Connection ${connection} in \`sandbox.registry\`, so no merge has approved it`
+        `the default branch ${branch} has no \`build\` with \`platforms\` and the Registry Connection ${connection} in \`sandbox.registry\`, so no merge has approved it`
       )
+
+    return {
+      connection,
+      line,
+      network: profileNetwork(config.profile),
+      uses: `the Registry Connection ${connection}`,
+      branch
+    } satisfies ApprovedImageBuild
   })
 
 /** The least time between two requests for a token, however short-lived the registry's are. */
@@ -108,8 +135,9 @@ export const openImagePush = (input: {
         'config.json': encodeUnknownJsonStringSync({
           auths: { [dockerConfigHost(host)]: { registrytoken: reference } }
         }),
-        // A builder in a container has a trust store of its own, without the certificate of Egress.
-        'buildx/buildkitd.default.toml': `[registry."${apiHost}"]\n  ca = ["${environmentBundle}"]\n`
+        // A builder in a container has a trust store of its own, without the certificate of Egress. BuildKit looks a
+        // registry up by the host in the image's name, not by that of its API.
+        'buildx/buildkitd.default.toml': `[registry."${host}"]\n  ca = ["${environmentBundle}"]\n`
       },
       secretValues: () => [...given],
       pushed: images =>

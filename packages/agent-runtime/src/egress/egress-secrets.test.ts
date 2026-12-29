@@ -389,7 +389,11 @@ describe.skipIf(!unixSocketsAllowed)("Egress with an Environment's Secrets", () 
       for (const [method, path, why] of [
         ['PUT', '/v2/acme/other/manifests/v1', 'not in acme/other'],
         ['PUT', '/v2/acme/app/below/manifests/v1', 'not in acme/app/below'],
-        ['PUT', '/v2/acme/app/%2e%2e/other/manifests/v1', 'not in acme/other'],
+        ['PUT', '/v2/acme/app/%2e%2e/other/manifests/v1', 'dot segments'],
+        ['PUT', '/v2/acme/other/manifests/..%2F..%2F..%2Facme%2Fapp%2Fmanifests%2Fv1', 'encoded slashes'],
+        ['PUT', '/v2/acme/other/../app/manifests/v1', 'dot segments'],
+        ['PUT', '/v2/acme/app/manifests/%252e%252e', 'encoded slashes'],
+        ['PUT', '/v2//acme/app/manifests/v1', 'empty segments'],
         ['GET', '/token?scope=repository:acme/other:pull,push', 'not in acme/other'],
         ['GET', '/token?scope=repository%3Aacme%2Fapp%3Apull%2Cdelete', 'not delete'],
         ['GET', '/token?scope=registry:catalog:*', 'no token'],
@@ -401,6 +405,17 @@ describe.skipIf(!unixSocketsAllowed)("Egress with an Environment's Secrets", () 
         expect(answer).toMatch(/^HTTP\/1\.1 403 /u)
         expect(answer).toContain('acme/app')
         expect(answer).toContain(why)
+      }
+
+      for (const headers of [
+        `X-Forwarded-Host: ${reference}`,
+        `${bearer}\r\nForwarded: host=${reference}`,
+        `Authorization: Basic ${btoa(`user:${reference}`)}`,
+        `Authorization: Bearer ${reference}, ${reference}`
+      ]) {
+        const answer = yield* send(port, headers, vm, '/v2/acme/app/blobs/uploads/', 'POST')
+        expect(answer).toMatch(/^HTTP\/1\.1 403 /u)
+        expect(answer).toContain('only as the Bearer token of an Authorization header')
       }
 
       expect(received).toHaveLength(6)

@@ -81,8 +81,9 @@ const runner = (given: { readonly access?: RegistryPush; readonly before?: () =>
     }
   })
 
-const commanding = (origin: { readonly url: string; readonly feature: string }, run: string) => ({
-  ...checkedWork(origin, []),
+/** A command of the origin's `main`. */
+const commanding = (origin: { readonly url: string; readonly main: string }, run: string) => ({
+  ...checkedWork({ url: origin.url, feature: origin.main }, []),
   command: { run }
 })
 
@@ -232,6 +233,80 @@ describe.skipIf(process.platform !== 'linux')('a `build` with `platforms`', () =
       })
       expect(asked).toEqual([])
       expect(here.memory.ran).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('is refused at a commit that is not merged to the default branch, asking for no token', () =>
+    Effect.gen(function* () {
+      const { here, asked, options } = yield* runner()
+      const origin = yield* checkedOrigin({ main: config(pushing), feature: { Dockerfile: 'FROM scratch\n' } })
+
+      expect(yield* verifying(options, { ...commanding(origin, 'build'), revision: origin.feature })).toMatchObject({
+        status: 'failed',
+        failureSummary: expect.stringMatching(/Registry Connection images only for what the default branch main holds/u)
+      })
+      expect(asked).toEqual([])
+      expect(here.memory.ran).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('is refused with an `env` its Loop program chose, which could have it run other code', () =>
+    Effect.gen(function* () {
+      const { asked, options } = yield* runner()
+      const origin = yield* checkedOrigin({ main: config(pushing), feature: {} })
+      const work = commanding(origin, 'build')
+
+      expect(
+        yield* verifying(options, { ...work, command: { ...work.command, env: { BASH_ENV: './other' } } })
+      ).toMatchObject({ status: 'failed', failureSummary: expect.stringMatching(/may not set BASH_ENV/u) })
+      expect(asked).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('runs the command line of the default branch, whatever base the Run was given', () =>
+    Effect.gen(function* () {
+      const { options } = yield* runner()
+      const proposed = { ...pushing, commands: { build: { command: 'echo proposed', platforms } } }
+      const approved = { ...pushing, commands: { build: { command: 'echo approved', platforms } } }
+      const origin = yield* checkedOrigin({ main: config(approved), feature: config(proposed) })
+      const outcome = yield* verifying(options, { ...commanding(origin, 'build'), baseline: 'origin/feature' })
+
+      expect(outcome.evidence?.commanded).toMatchObject({ status: 'exited', lastLine: 'approved' })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('has its builder trust Egress for the host that names an image, on Docker Hub too', () =>
+    Effect.gen(function* () {
+      const { allowed, options } = yield* runner({ access: () => Effect.succeed({ ...access, host: 'docker.io' }) })
+      const build = { command: `${shows}; echo; cat "$DOCKER_CONFIG/buildx/buildkitd.default.toml"`, platforms }
+      const origin = yield* checkedOrigin({ main: config({ ...pushing, commands: { build } }), feature: {} })
+      const outcome = yield* verifying(options, commanding(origin, 'build'))
+
+      expect(outcome.evidence?.commanded).toMatchObject({
+        exitCode: 0,
+        outputTail: expect.stringMatching(/"https:\/\/index\.docker\.io\/v1\/".*\n\[registry\."docker\.io"\]\n/u)
+      })
+      expect(allowed.at(-1)).toContain('registry-1.docker.io:443')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('names what it had pushed when it runs past its limit', () =>
+    Effect.gen(function* () {
+      const { here, options } = yield* runner()
+      const build = { command: 'sleep 30', platforms }
+      const origin = yield* checkedOrigin({ main: config({ ...pushing, commands: { build } }), feature: {} })
+
+      yield* here.memory.push('environment-1', [
+        { host: 'registry.example.test', repository: 'acme/app', tag: 'v1', digest }
+      ])
+
+      const work = commanding(origin, 'build')
+      const outcome = yield* verifying(options, { ...work, command: { ...work.command, timeoutMillis: 1_000 } })
+
+      expect(outcome).toMatchObject({
+        status: 'failed',
+        failureSummary: `build did not exit within 1s. It had pushed registry.example.test/acme/app:v1@${digest}`
+      })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

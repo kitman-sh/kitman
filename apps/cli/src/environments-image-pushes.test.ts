@@ -119,7 +119,7 @@ export default defineRepository(${encodeUnknownJsonStringSync(profile)})
         })
 
         const outcome = yield* verify(
-          { ...checkedWork(origin, []), command: { run: 'build' } },
+          { ...checkedWork({ url: origin.url, feature: origin.main }, []), command: { run: 'build' } },
           {
             in: 'srt',
             imageBuildsInVm: true,

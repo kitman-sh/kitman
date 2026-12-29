@@ -42,6 +42,7 @@ import {
   type ProfileChecks,
   type ProfileConstraints,
   type ProjectPlatform,
+  type PushedImage,
   type RefusedPush,
   type ReleasedDeploy,
   type RepositoryCheck,
@@ -157,9 +158,10 @@ import {
   type CommandRepositories
 } from './command-repositories'
 import {
+  approvedImageBuild,
   ImagePushRefused,
   openImagePush,
-  requireApprovedRegistry,
+  type ApprovedImageBuild,
   type ImagePush,
   type RegistryPush
 } from './image-push'
@@ -3385,6 +3387,21 @@ type FurtherAccess = Pick<Parameters<typeof openCommandRepositories>[0], 'source
 /** A `build` with `platforms`; without a Registry Connection it has nothing to push with. */
 type ImageBuild = { readonly push: ImagePush | undefined }
 
+/** Opens the push of an approved `build`, once `checkout` is known to hold merged code alone. */
+const openApprovedPush = (
+  source: RegistryPush | undefined,
+  work: VerificationWorkUnit,
+  approved: ApprovedImageBuild,
+  env: CommandWork['env'],
+  checkout: string
+) =>
+  Effect.gen(function* () {
+    yield* requireNoProgramEnvironment(approved, env)
+    yield* requireMerged(approved, checkout, [])
+
+    return { opened: yield* openImagePush({ source, work, connection: approved.connection }) }
+  })
+
 const notStartedOutcome = ({ failed, failureClass }: NotStarted) =>
   ({
     status: 'failed',
@@ -3533,7 +3550,7 @@ const runApprovedCommand = <E, R>(
 
     if (ran.exitCode === undefined)
       return commandRan({
-        failed: commandTimedOutSummary(command.run, Duration.format(Duration.millis(timeoutMillis)))
+        failed: `${commandTimedOutSummary(command.run, Duration.format(Duration.millis(timeoutMillis)))}${alreadyPushed(pushedImages)}`
       })
 
     const redacted = redactedWith(hidden)
@@ -3551,6 +3568,21 @@ const runApprovedCommand = <E, R>(
       }
     })
   }).pipe(Effect.scoped)
+
+/** Far below what a failure's summary may hold. */
+const alreadyPushedLimit = 3_000
+
+/** The images a `build` that did not end had pushed, newest first, for its failure's summary. */
+const alreadyPushed = (images: readonly PushedImage[]) => {
+  const names = images
+    .map(({ host, repository, tag, digest }) => `${host}/${repository}${tag === undefined ? '' : `:${tag}`}@${digest}`)
+    .toReversed()
+
+  const fitting = names.filter((_, index) => names.slice(0, index + 1).join(', ').length <= alreadyPushedLimit)
+  const left = names.length - fitting.length
+
+  return names.length === 0 ? '' : `. It had pushed ${fitting.join(', ')}${left === 0 ? '' : ` and ${left} more`}`
+}
 
 /**
  * Keeps a command's whole output as the Run File `<step>.log`, its Secret values replaced across lines and any
@@ -3892,7 +3924,8 @@ const measureProfileAtBase = (work: VerificationWorkUnit, checkouts: RunCheckout
 /**
  * The command line a `command` Step runs: the base branch's Repository Profile's command of its name, or without a
  * `kitman.config.ts` its conventional task. None, so the Step is missing, when neither gives one; a file that does not
- * evaluate fails. A command with further repositories runs as the default branch has it.
+ * evaluate fails. A command with further repositories, or a `build` that pushes images, runs
+ * as the default branch has it.
  */
 const commandAtBase = (work: VerificationWorkUnit, command: CommandWork, checkouts: RunCheckouts) =>
   Effect.gen(function* () {
@@ -3901,8 +3934,6 @@ const commandAtBase = (work: VerificationWorkUnit, command: CommandWork, checkou
     const listed = profileRepositories(read, command.run)
 
     const approved = listed.length === 0 ? undefined : yield* approvedCommand(work, command.run, listed, checkouts)
-    const line = approved?.line ?? (yield* repositoryCommand(read, command.run))
-
     const config = configProfile(read)
     const images = command.run === buildCommandName ? profileImageBuild(read) : undefined
 
@@ -3912,8 +3943,11 @@ const commandAtBase = (work: VerificationWorkUnit, command: CommandWork, checkou
           'a `build` with `platforms` runs in an Environment, where a command with further `repositories` cannot run yet; leave out one of them'
       })
 
-    if (images?.connection !== undefined) yield* requireApprovedRegistry(work, checkouts, images.connection, at.branch)
+    const approvedBuild =
+      images?.connection === undefined ? undefined : yield* approvedImageBuild(work, checkouts, images.connection)
 
+    const merged = approved ?? approvedBuild
+    const line = merged?.line ?? (yield* repositoryCommand(read, command.run))
     const constraints = profileAtHead(read, at.branch)
 
     // A warm base and the package cache hold what unmerged code installed.
@@ -3921,21 +3955,20 @@ const commandAtBase = (work: VerificationWorkUnit, command: CommandWork, checkou
       revision: work.revision,
       platform: constraints.platform,
       constraints,
-      seeds: approved === undefined
+      seeds: merged === undefined
     }
 
     if (line === undefined) return { missing: true as const, ...from }
 
-    const network = approved?.network ?? (yield* approvedNetwork(work, checkouts, read))
+    const network = merged?.network ?? (yield* approvedNetwork(work, checkouts, read))
 
     return {
       resolved: runnable(command, line),
       network,
       approved,
-      images,
+      images: images === undefined ? undefined : { approved: approvedBuild },
       signOff: config !== undefined && profileSignsOff(config.profile),
-      // An Environment for further repositories has yet to come.
-      snapshots: approved === undefined ? { read, at, network } : undefined,
+      snapshots: merged === undefined ? { read, at, network } : undefined,
       ...from
     }
   }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })))
@@ -4298,10 +4331,9 @@ export const verificationExecutor =
                 } satisfies WorkUnitOutcome
 
               const push =
-                images?.connection === undefined
+                images?.approved === undefined
                   ? undefined
-                  : yield* openImagePush({ source: input.registryPush, work, connection: images.connection }).pipe(
-                      Effect.map(opened => ({ opened })),
+                  : yield* openApprovedPush(input.registryPush, work, images.approved, command.env, head).pipe(
                       Effect.catch(notStarted(command.run))
                     )
 
