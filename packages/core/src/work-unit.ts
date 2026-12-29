@@ -15,7 +15,7 @@ import { CheckTests } from './test-report'
 import { SecretHosts, SecretName, SecretScope } from './secret'
 import { RunContext } from './run-context'
 import { RunnerHostCause } from './runner-host-cause'
-import { WorkSize } from './runner-size'
+import { RanOutOfMemory, WorkSize } from './runner-size'
 
 /** The authoritative lease fields shared by every externally executed WorkUnit kind. */
 const WorkUnitLease = Schema.Struct({
@@ -747,7 +747,8 @@ const CommandText = Schema.String.check(Schema.isMaxLength(commandTextLimit))
 /**
  * What a `command` Step came to. exited: it ran and exited, its output redacted of the Run's Secrets and credentials,
  * its full log the Run File `logFileId`. missing: the repository has no command of that name, or the file it runs
- * is not in the checkout, so nothing ran. interrupted: its Runner stopped while it ran; Kitman does not run it again.
+ * is not in the checkout, so nothing ran. interrupted: its Runner stopped while it ran, or its Environment ran out of
+ * memory, which `reason` says; Kitman does not run it again.
  */
 export const CommandResult = Schema.Union([
   Schema.Struct({
@@ -759,7 +760,10 @@ export const CommandResult = Schema.Union([
     logFileId: Schema.optionalKey(Schema.String)
   }),
   Schema.Struct({ status: Schema.Literal('missing') }),
-  Schema.Struct({ status: Schema.Literal('interrupted') })
+  Schema.Struct({
+    status: Schema.Literal('interrupted'),
+    reason: Schema.optionalKey(Schema.Literal('out_of_memory'))
+  })
 ])
 
 /**
@@ -914,8 +918,8 @@ export const programCrashOutputChars = 4000
 /**
  * The error class a failed Step names as its code: a conflict only a person or a rebase settles, herdr-core refusing
  * the Step's pane, a check that stalled with no progress, services a check needs that a Runner could not start — these
- * three are the Runner's infrastructure — a verify with nothing to run as the base branch declares no checks, or a deploy that started nothing, as its released tags do not
- * allow it, or a person refused its deploy files.
+ * three are the Runner's infrastructure — a verify with nothing to run as the base branch declares no checks, a deploy that started nothing, as its released tags do not
+ * allow it, or a person refused its deploy files, or work that ran out of the most memory it can have.
  */
 export const WorkUnitFailureClass = Schema.Literals([
   'BranchConflict',
@@ -924,7 +928,8 @@ export const WorkUnitFailureClass = Schema.Literals([
   'ServicesUnavailable',
   'NoChecks',
   'DeployRefused',
-  'DeployNotApproved'
+  'DeployNotApproved',
+  'out_of_memory'
 ])
 
 export type WorkUnitFailureClass = (typeof WorkUnitFailureClass)['Type']
@@ -1149,7 +1154,9 @@ export const WorkUnitOutcome = Schema.Struct({
   /** A failure's cause on the Runner's own host, as the Runner found it, such as its disk being full. */
   hostCause: Schema.optionalKey(RunnerHostCause),
   /** The error class a failed Step failed with, when it tells why without reading its summary. */
-  failureClass: Schema.optionalKey(WorkUnitFailureClass)
+  failureClass: Schema.optionalKey(WorkUnitFailureClass),
+  /** What of a verification its Environment had too little memory for, which says nothing of the code it ran. */
+  outOfMemory: Schema.optionalKey(RanOutOfMemory)
 })
 
 export const WorkUnitCompletion = Schema.Struct({

@@ -12,7 +12,12 @@ import {
   type ReportedEnvironmentEnd,
   reportedEnvironmentEndsMax
 } from '@kitman/core/runner-environment'
-import { CheckEnvironmentLost, type CheckEnvironmentKind, checkEnvironmentKinds } from './check-environment'
+import {
+  CheckEnvironmentLost,
+  type CheckEnvironmentKind,
+  checkEnvironmentKinds,
+  CheckRanOutOfMemory
+} from './check-environment'
 import type { EngineValue, Environment, EnvironmentKind } from './environment/engine'
 
 /** How long an Environment waits for a Runner to claim its Work Unit again. */
@@ -33,6 +38,10 @@ const lossIn = (exit: Exit.Exit<unknown, unknown>) =>
     : exit.cause.reasons.flatMap(reason =>
         Cause.isFailReason(reason) && reason.error instanceof CheckEnvironmentLost ? [reason.error] : []
       )[0]
+
+const ranOutOfMemory = (exit: Exit.Exit<unknown, unknown>) =>
+  Exit.isFailure(exit) &&
+  exit.cause.reasons.some(reason => Cause.isFailReason(reason) && reason.error instanceof CheckRanOutOfMemory)
 
 type Use = {
   /** Left out for an Environment that serves none. */
@@ -142,6 +151,10 @@ export const makeCheckEnvironments = ({
   ) =>
     Effect.gen(function* () {
       if (!inUse.has(environment)) return
+
+      // Another attempt needs one with more memory.
+      if (ranOutOfMemory(exit)) return yield* remove(environment)
+
       const lost = lossIn(exit)
       const left = isCarriedOn(kind) && isLeft(workUnitId, exit)
 
@@ -213,6 +226,7 @@ export const makeCheckEnvironments = ({
     /** Deletes one that no work ran in, and reports no end of it. */
     discard: deleted,
     isLeft,
+    vmLoss,
     /** Says that an attempt carries on in one that `leftBy` gave, so that its loss, if one was noted, was none. */
     carryOn: (environment: string) =>
       Effect.sync(() => {

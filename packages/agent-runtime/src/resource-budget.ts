@@ -89,6 +89,23 @@ export type ContainerResourceBudget = {
   readonly memoryBytes: number
 }
 
+const limitsWithin = (memoryMaxBytes: number) => {
+  const memoryHighBytes = Math.max(384 * mib, Math.floor(memoryMaxBytes * 0.85))
+
+  return {
+    memoryHighBytes,
+    memoryMaxBytes,
+    nodeMaxOldSpaceMb: Math.max(512, Math.floor((memoryHighBytes * 0.75) / mib)),
+    containerMemoryBytes: memoryMaxBytes
+  }
+}
+
+/** `budget` with other memory, and every limit that follows from that. */
+export const budgetWithMemory = (budget: VerificationBudget, memoryMaxBytes: number): VerificationBudget => ({
+  ...budget,
+  ...limitsWithin(memoryMaxBytes)
+})
+
 /**
  * Derives a per-verification CPU, RAM, and worker budget from host cores, host RAM, and the Runner's compute concurrency.
  * Reserves ~15% CPU headroom on multi-core hosts and ~20% RAM headroom for the OS, Runner, and agents.
@@ -109,18 +126,13 @@ export const verificationBudget = (input: {
 
   const usableMemoryBytes = Math.floor(totalMemoryBytes * 0.8)
   const memoryMaxBytes = Math.max(512 * mib, Math.min(totalMemoryBytes, Math.floor(usableMemoryBytes / cap)))
-  const memoryHighBytes = Math.max(384 * mib, Math.floor(memoryMaxBytes * 0.85))
-  const nodeMaxOldSpaceMb = Math.max(512, Math.floor((memoryHighBytes * 0.75) / mib))
 
   return {
     cpuCores,
     cpuQuotaPercent,
     workers,
-    memoryHighBytes,
-    memoryMaxBytes,
-    nodeMaxOldSpaceMb,
     containerNanoCpus: Math.max(nanoCpusPerCore, Math.round(cpuCores * nanoCpusPerCore)),
-    containerMemoryBytes: memoryMaxBytes
+    ...limitsWithin(memoryMaxBytes)
   }
 }
 

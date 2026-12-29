@@ -107,6 +107,8 @@ export const engineRunningHere = (
   options: {
     readonly before?: (command: InMemoryCommand) => Effect.Effect<void>
     readonly projectImage?: StandInImage
+    /** Whether the VM's kernel ends a process for memory while a command runs. */
+    readonly runsOutOfMemory?: (command: InMemoryCommand) => boolean
   } = {}
 ) =>
   Effect.gen(function* () {
@@ -270,7 +272,9 @@ esac
           // The spawner would stop what the command left running, which a VM does not.
           if (exitCode === 0) yield* Effect.asVoid(handle.unref)
 
-          return { exitCode }
+          return exitCode !== 0 && options.runsOutOfMemory?.(command) === true
+            ? { exitCode, outOfMemory: true as const }
+            : { exitCode }
         }).pipe(Effect.scoped, Effect.orDie)
     })
 

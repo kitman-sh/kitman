@@ -5069,6 +5069,9 @@ export const RunnerServiceLive = Layer.effect(
               ...(input.withoutChecks === true ? { withoutChecks: true } : undefined),
               ...(input.carriesOn === undefined ? undefined : { carriesOn: input.carriesOn }),
               inEnvironments,
+              ...(runner.capabilities.environmentMemoryMib === undefined
+                ? undefined
+                : { environmentMemoryMib: runner.capabilities.environmentMemoryMib }),
               ...(input.freeMemoryMib === undefined ? undefined : { freeMemoryMib: input.freeMemoryMib }),
               ...(input.leaseDurationSeconds === undefined
                 ? undefined
@@ -5484,6 +5487,9 @@ export const RunnerServiceLive = Layer.effect(
                   : {
                       status: input.outcome.status === 'canceled' ? 'canceled' : 'failed',
                       failureSummary: input.outcome.failureSummary ?? `Verification ${input.outcome.status}`,
+                      ...(input.outcome.status === 'failed' && input.outcome.outOfMemory !== undefined
+                        ? { outOfMemory: input.outcome.outOfMemory }
+                        : undefined),
                       ...(input.outcome.status === 'failed' && input.outcome.hostCause !== undefined
                         ? { hostCause: input.outcome.hostCause }
                         : undefined),

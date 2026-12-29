@@ -224,7 +224,8 @@ describe('why no online Runner can run a Work Unit', () => {
     resourceClass: 'compute' as const,
     requestedByUserId: null,
     verificationPlatform: null,
-    namedDeploy: null
+    namedDeploy: null,
+    outOfMemory: null
   }
 
   test('a command, or a verify Kitman selects checks for, waits for a Runner that reads the Repository Profile', () => {
@@ -402,7 +403,8 @@ describe('which work a Runner claims beside its slots', () => {
     resourceClass: 'compute' as const,
     requestedByUserId: 'ada',
     verificationPlatform: null,
-    namedDeploy: null
+    namedDeploy: null,
+    outOfMemory: null
   }
 
   const script = verificationNeed({ ...verification, deploy: true })

@@ -91,6 +91,8 @@ export type Environment = {
   readonly runnerId: string
   readonly work: EnvironmentWork
   readonly state: EnvironmentState
+  /** The memory its VM is given; left out when the Engine has yet to say. */
+  readonly memoryMib?: number
   /** Left out when it has none. */
   readonly mounts?: readonly EnvironmentMount[]
 }
@@ -124,6 +126,8 @@ export type CommandExit = {
   readonly exitCode: number
   /** The signal that ended it, such as `SIGKILL`. */
   readonly signal?: string
+  /** It failed, and while it ran the kernel ended a process because the whole VM had no memory left. */
+  readonly outOfMemory?: true
 }
 
 /** A command that was started with a note. */

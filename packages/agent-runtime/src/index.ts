@@ -62,6 +62,8 @@ export * from './thread-budget'
 
 export * from './resource-budget'
 
+export * from './environment-memory'
+
 export * from './host-pressure'
 
 export * from './runner-room'

@@ -1777,6 +1777,8 @@ export const runnerSizes = pgTable(
     cpuMillis: doublePrecision('cpu_millis').notNull(),
     durationMillis: doublePrecision('duration_millis').notNull(),
     partial: boolean('partial').notNull(),
+    /** The memory its Environment had, when the work ran out of it. */
+    outOfMemoryMib: doublePrecision('out_of_memory_mib'),
     endedAt: timestamp('ended_at').notNull()
   },
   table => [

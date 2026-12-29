@@ -13,6 +13,10 @@ export const SizedWork = Schema.Union([
 
 export type SizedWork = (typeof SizedWork)['Type']
 
+/** Names work to a person, at the start of a sentence. */
+export const sizedWorkName = (work: SizedWork) =>
+  work.kind === 'check' ? `Check "${work.check}"` : `The ${work.kind.replaceAll('_', ' ')}`
+
 /** What one Work Unit used in one Environment, or its setup or one check while it ran, as its Runner reports it. */
 export const ReportedSize = Schema.Struct({
   /** Given by the Runner, which sends it again with each retry. */
@@ -28,6 +32,8 @@ export const ReportedSize = Schema.Struct({
   durationMillis: Amount,
   /** Some of what it used may be missing. */
   partial: Schema.Boolean,
+  /** The memory its Environment had, when the work ran out of it. */
+  outOfMemoryMib: Schema.optionalKey(Amount),
   endedAt: Timestamp
 })
 
@@ -35,6 +41,23 @@ export type ReportedSize = (typeof ReportedSize)['Type']
 
 /** The most sizes one call reports. */
 export const reportedSizesMax = 100
+
+/** The part of a Work Unit that ended because its Environment ran out of memory, and the memory that had. */
+export const RanOutOfMemory = Schema.Struct({ work: SizedWork, memoryMib: Amount })
+
+export type RanOutOfMemory = (typeof RanOutOfMemory)['Type']
+
+/** How many times the memory it ran out of work is expected to need. */
+const outOfMemoryGrowth = 2
+
+/** `expected`, with room for work that ran out of memory with `ranOutAtMib`. */
+export const afterOutOfMemory = <Size extends Pick<WorkSize, 'memoryMib'>>(
+  expected: Size,
+  ranOutAtMib: number
+): Size => ({
+  ...expected,
+  memoryMib: Math.max(expected.memoryMib, outOfMemoryGrowth * ranOutAtMib)
+})
 
 export const WorkSize = Schema.Struct({
   memoryMib: Amount,

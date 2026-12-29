@@ -36,7 +36,9 @@ const measured = {
   /** From start to end, without the time paused. */
   durationMillis: Schema.Finite,
   /** Some of what it used may be missing: its Environment was lost, or went unsampled for over 10 seconds. */
-  partial: Schema.Boolean
+  partial: Schema.Boolean,
+  /** The memory its Environment had, when it ran out of that. */
+  outOfMemoryMib: Schema.optionalKey(Schema.Finite)
 }
 
 /** What one Work Unit used in one Environment, or one setup or check while it ran. */
@@ -83,6 +85,8 @@ const SeenEnvironment = Schema.Struct({
   pausedCpuMillis: Schema.Finite,
   /** In use at the last sample. */
   memoryMib: Schema.Finite,
+  /** What its VM is given, once the Engine has said so. */
+  givenMemoryMib: Schema.optionalKey(Schema.Finite),
   open: Schema.Array(OpenSize)
 })
 
@@ -115,6 +119,8 @@ const sameWork = (a: Work, b: Work) => a.kind === b.kind && a.runId === b.runId 
 
 /** Checks are sized one by one, so their Environment has no size of its own beside theirs. */
 const sizedWhole = ({ kind }: Work) => kind !== 'other' && kind !== 'check'
+
+const isRunAgainWithMore = ({ kind }: Work) => kind === 'check' || kind === 'measure' || kind === 'command'
 
 const begun = (environment: SeenEnvironment, at: number, name?: string): OpenSize => ({
   id: SecureRandom.uuidV4Unsafe(),
@@ -259,6 +265,7 @@ export const sizesFrom = (from: SizeRecord = { environments: [], finished: [] })
       const after: SeenEnvironment = {
         ...rest,
         state,
+        ...(environment.memoryMib === undefined ? undefined : { givenMemoryMib: environment.memoryMib }),
         ...(stoppedAt === undefined ? undefined : { stoppedAtMillis: stoppedAt }),
         seenAtMillis: now,
         sampledAtMillis: usage === undefined && state !== 'created' ? before.sampledAtMillis : now,
@@ -320,6 +327,22 @@ export const sizesFrom = (from: SizeRecord = { environments: [], finished: [] })
         ...environment,
         open: environment.open.flatMap(open =>
           open.id !== size ? [open] : command === undefined ? [] : [{ ...open, command }]
+        )
+      })
+    },
+    /** Notes that `command`, or all that ran in an Environment, ran out of its memory. */
+    ranOutOfMemory: (id: string, command?: string) => {
+      const environment = environments.get(id)
+      const outOfMemoryMib = environment?.givenMemoryMib
+
+      if (environment === undefined || outOfMemoryMib === undefined || !isRunAgainWithMore(environment.work)) return
+
+      environments.set(id, {
+        ...environment,
+        open: environment.open.map(open =>
+          open.name === undefined || command === undefined || open.command === command
+            ? { ...open, outOfMemoryMib }
+            : open
         )
       })
     },

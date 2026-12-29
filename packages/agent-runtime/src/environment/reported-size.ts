@@ -5,7 +5,14 @@ import type { EnvironmentSize } from './environment-sizes'
 /** The name a repository's setup runs under: no `CheckName`, since a check may be called `setup`. */
 export const setupCommandName = '@setup'
 
-const sizedWork = ({ work, name }: EnvironmentSize): SizedWork | undefined => {
+/** What of a repository's work ran as `name` in an Environment for `work`; none for work Kitman does not size. */
+export const sizedWork = ({
+  work,
+  name
+}: {
+  readonly work: Pick<EnvironmentSize['work'], 'kind'>
+  readonly name?: string | undefined
+}): SizedWork | undefined => {
   if (name === setupCommandName) return { kind: 'setup' }
 
   if (name !== undefined) return { kind: 'check', check: name }
@@ -30,6 +37,7 @@ export const reportedSize = (size: EnvironmentSize): ReportedSize | undefined =>
     cpuMillis: size.cpuMillis,
     durationMillis: size.durationMillis,
     partial: size.partial,
+    ...(size.outOfMemoryMib === undefined ? undefined : { outOfMemoryMib: size.outOfMemoryMib }),
     endedAt: toDate(size.endedAtMillis ?? size.startedAtMillis + size.durationMillis).toISOString()
   }
 }

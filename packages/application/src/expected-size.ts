@@ -1,4 +1,5 @@
 import {
+  afterOutOfMemory,
   defaultSizes,
   sizeInTurn,
   type ReportedSize,
@@ -11,7 +12,7 @@ import {
 import { currentDate, parseDate, toDate } from '@kitman/core/time'
 import { repoBindings, runnerSizes } from '@kitman/db'
 import { readableTeam, TeamReader } from '@kitman/db/team-reader'
-import { and, asc, count, eq, gte, inArray, isNull, lte, max, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, count, eq, gte, inArray, isNotNull, isNull, lt, max, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from './program-journal'
 
@@ -29,7 +30,16 @@ const dayMs = 86_400_000
 const percentile90 = (values: readonly number[]) =>
   values.toSorted((a, b) => a - b)[Math.ceil((values.length * 9) / 10) - 1] ?? 0
 
-const expectedFrom = (kind: SizedWork['kind'], sizes: readonly WorkSize[]): WorkSize => {
+/** The latest sizes of one kind of work, or one check. */
+type LatestSizes = {
+  readonly whole: readonly WorkSize[]
+  /** The most memory any of them ran out of, 0 when none did. */
+  readonly ranOutAtMib: number
+}
+
+const noSizes: LatestSizes = { whole: [], ranOutAtMib: 0 }
+
+const expectedFrom = (kind: SizedWork['kind'], { whole: sizes, ranOutAtMib }: LatestSizes): WorkSize => {
   const least = defaultSizes[kind]
 
   const expected = (value: keyof WorkSize) => {
@@ -42,7 +52,7 @@ const expectedFrom = (kind: SizedWork['kind'], sizes: readonly WorkSize[]): Work
 
   return kind === 'program'
     ? { ...least, durationMillis }
-    : { memoryMib: expected('memoryMib'), cores: expected('cores'), durationMillis }
+    : afterOutOfMemory({ memoryMib: expected('memoryMib'), cores: expected('cores'), durationMillis }, ranOutAtMib)
 }
 
 const coresUsed = sql<number>`CASE WHEN ${runnerSizes.durationMillis} > 0 THEN ${runnerSizes.cpuMillis} / ${runnerSizes.durationMillis} ELSE 0 END`
@@ -59,7 +69,10 @@ const keyOf = (work: SizedWork) => ({ kind: work.kind, checkName: work.kind === 
 
 const textOf = ({ repoBindingId, kind, checkName }: SizeKey) => JSON.stringify([repoBindingId, kind, checkName])
 
-/** The latest whole sizes of each key among those `where` holds for. */
+/** What says something of what its work needs: a partial size does only when the work ran out of memory. */
+const tells = or(eq(runnerSizes.partial, false), isNotNull(runnerSizes.outOfMemoryMib))
+
+/** The latest sizes of each key among those `where` holds for: the last whole ones, and any that ran out of memory since. */
 const latestByKey = (db: Pick<Transaction, 'select'>, where: SQL | undefined) =>
   Effect.gen(function* () {
     const ranked = db
@@ -68,26 +81,30 @@ const latestByKey = (db: Pick<Transaction, 'select'>, where: SQL | undefined) =>
         memoryMib: runnerSizes.peakMemoryMib,
         cores: coresUsed.as('cores'),
         durationMillis: runnerSizes.durationMillis,
-        recency:
-          sql<number>`row_number() OVER (PARTITION BY ${runnerSizes.repoBindingId}, ${runnerSizes.kind}, ${runnerSizes.checkName} ORDER BY ${runnerSizes.endedAt} DESC, ${runnerSizes.id} DESC)`.as(
-            'recency'
+        partial: runnerSizes.partial,
+        outOfMemoryMib: runnerSizes.outOfMemoryMib,
+        wholeSince:
+          sql<number>`count(*) FILTER (WHERE NOT ${runnerSizes.partial}) OVER (PARTITION BY ${runnerSizes.repoBindingId}, ${runnerSizes.kind}, ${runnerSizes.checkName} ORDER BY ${runnerSizes.endedAt} DESC, ${runnerSizes.id} DESC ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)`.as(
+            'whole_since'
           )
       })
       .from(runnerSizes)
-      .where(and(where, eq(runnerSizes.partial, false)))
+      .where(and(where, tells))
       .as('ranked')
 
-    const sizes = new Map<string, WorkSize[]>()
+    const sizes = new Map<string, LatestSizes>()
 
-    for (const row of yield* db.select().from(ranked).where(lte(ranked.recency, latestSizes))) {
+    for (const row of yield* db.select().from(ranked).where(lt(ranked.wholeSince, latestSizes))) {
       const key = textOf(row)
-      const known = sizes.get(key)
+      const { whole, ranOutAtMib } = sizes.get(key) ?? noSizes
 
-      if (known === undefined) sizes.set(key, [row])
-      else known.push(row)
+      sizes.set(key, {
+        whole: row.partial ? whole : [...whole, row],
+        ranOutAtMib: Math.max(ranOutAtMib, row.outOfMemoryMib ?? 0)
+      })
     }
 
-    return (key: SizeKey): readonly WorkSize[] => sizes.get(textOf(key)) ?? []
+    return (key: SizeKey) => sizes.get(textOf(key)) ?? noSizes
   })
 
 export type WorkToSize = {
@@ -99,7 +116,8 @@ export type WorkToSize = {
 
 /**
  * What work is expected to need: of each value, the 90th percentile of the last 20 sizes of its kind, or its check, in
- * that repository on that Runner. A Verification runs its setup, if it has one, and its checks in turn.
+ * that repository on that Runner, and at least twice the memory any of them ran out of. A Verification runs its setup, if
+ * it has one, and its checks in turn.
  */
 export const expectedSize = (
   db: Pick<Transaction, 'select' | 'selectDistinct'>,
@@ -135,7 +153,7 @@ export const expectedSize = (
               and(
                 ofRepository,
                 isCheck,
-                eq(runnerSizes.partial, false),
+                tells,
                 gte(runnerSizes.endedAt, toDate((yield* currentDate).getTime() - recordedCheckDays * dayMs))
               )
             )).flatMap(({ checkName }) => (checkName === null ? [] : [checkName]))
@@ -199,6 +217,7 @@ export const recordSizes = (
         cpuMillis: size.cpuMillis,
         durationMillis: size.durationMillis,
         partial: size.partial,
+        outOfMemoryMib: size.outOfMemoryMib ?? null,
         // A Runner's clock may run ahead, which would keep the size among the latest; a leap second does not parse.
         endedAt: toDate(Math.min((parseDate(size.endedAt) ?? now).getTime(), now.getTime()))
       }))

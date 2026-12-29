@@ -71,7 +71,8 @@ const Machine = Schema.Struct({
   mounts: Schema.optionalKey(Schema.Array(Mount)),
   mediationMachineId: Schema.optionalKey(Schema.NullOr(VmId)),
   workloadError: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  pid: Schema.optionalKey(Schema.NullOr(Schema.Int))
+  pid: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+  memoryMb: Schema.optionalKey(Schema.NullOr(Schema.Finite))
 })
 
 type Machine = typeof Machine.Type
@@ -192,7 +193,7 @@ const environmentState = (state: string): EnvironmentState => {
 const isKind = Schema.is(EnvironmentKind)
 
 /** The Environment a machine is, or undefined for one Kitman did not make. */
-const environmentOf = ({ name, state, labels, mounts = [] }: Machine): Environment | undefined => {
+const environmentOf = ({ name, state, labels, memoryMb, mounts = [] }: Machine): Environment | undefined => {
   const runnerId = labels[label.runner]
   const kind = labels[label.kind]
   const runId = labels[label.run]
@@ -205,6 +206,7 @@ const environmentOf = ({ name, state, labels, mounts = [] }: Machine): Environme
     id: name,
     runnerId,
     state: environmentState(state),
+    ...(memoryMb === undefined || memoryMb === null ? undefined : { memoryMib: memoryMb }),
     ...(mounts.length === 0 ? undefined : { mounts })
   }
 

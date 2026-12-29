@@ -126,7 +126,7 @@ const testMachine = Effect.gen(function* () {
     startRunner,
     makeEnvironment,
     refuseReports: (times: number) => Effect.sync(() => void (refusals = times)),
-    finish: (name: string, exitCode = 0) => Deferred.succeed(exitOf(name), { exitCode })
+    finish: (name: string, exit: CommandExit = { exitCode: 0 }) => Deferred.succeed(exitOf(name), exit)
   }
 })
 
@@ -256,7 +256,7 @@ describe('measuredEngine', () => {
       yield* machine.fake.setUsage(id, { cpuMillis: 9000, memoryMib: 600 })
       yield* pass(20)
       const second = yield* machine.startRunner()
-      yield* machine.finish('test', 3)
+      yield* machine.finish('test', { exitCode: 3 })
 
       expect(yield* exitCodeOf(second.engine, command)).toBe(3)
       yield* second.engine.remove(id)
@@ -297,7 +297,7 @@ describe('measuredEngine', () => {
         const id = yield* machine.makeEnvironment(work('unit-1', 'check'))
         const command = yield* engine.run(id, { command: ['sh'], name: 'test' })
         yield* pass(3)
-        yield* machine.finish('test', 4)
+        yield* machine.finish('test', { exitCode: 4 })
 
         expect(yield* exitCodeOf(engine, command)).toBe(4)
         yield* engine.remove(id)
@@ -356,6 +356,54 @@ describe('measuredEngine', () => {
       yield* pass(2)
 
       expect(machine.reported).toMatchObject([{ name: 'test', durationMillis: 2000, partial: true }])
+    }).pipe(withMemoryFiles)
+  )
+
+  it.effect('gives the size of a check that ran out of memory the memory its Environment had', () =>
+    Effect.gen(function* () {
+      const machine = yield* testMachine
+      const { engine } = yield* machine.startRunner()
+      const id = yield* machine.makeEnvironment(work('unit-1', 'check'))
+
+      const run = (name: string, exit: CommandExit) =>
+        Effect.gen(function* () {
+          const command = yield* engine.run(id, { command: ['sh'], name })
+          yield* pass(1)
+          yield* machine.finish(name, exit)
+          yield* readCommandOutput(command).pipe(Effect.provideService(Engine, engine))
+        })
+
+      yield* run('lint', { exitCode: 1 })
+      yield* run('test', { exitCode: 137, outOfMemory: true })
+      yield* pass(2)
+
+      expect(machine.reported.map(({ name, outOfMemoryMib }) => ({ name, outOfMemoryMib }))).toEqual([
+        { name: 'lint', outOfMemoryMib: undefined },
+        { name: 'test', outOfMemoryMib: 4096 }
+      ])
+    }).pipe(withMemoryFiles)
+  )
+
+  it.effect('gives the whole size of a command whose VM the machine ended for memory the memory it had', () =>
+    Effect.gen(function* () {
+      const machine = yield* testMachine
+      const { engine } = yield* machine.startRunner()
+      const command = yield* machine.makeEnvironment(work('unit-1', 'command'))
+      const agent = yield* machine.makeEnvironment(work('unit-2', 'agent'))
+      yield* pass(2)
+
+      for (const id of [command, agent]) {
+        yield* machine.fake.kill(id, 'out_of_memory')
+        expect(yield* engine.lossOf(id)).toBe('out_of_memory')
+        yield* engine.remove(id)
+      }
+
+      yield* pass(2)
+
+      expect(machine.reported.map(size => [size.work.kind, size.outOfMemoryMib])).toEqual([
+        ['command', 4096],
+        ['agent', undefined]
+      ])
     }).pipe(withMemoryFiles)
   )
 

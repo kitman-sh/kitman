@@ -1,4 +1,4 @@
-import { environmentNetworkHosts, missingDirectoryOutput, sha256Hex } from '@kitman/core'
+import { environmentNetworkHosts, missingDirectoryOutput, sha256Hex, type SizedWork } from '@kitman/core'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { networkHostsOverlap } from '@kitman/core/network-host'
 import * as Clock from 'effect/Clock'
@@ -31,10 +31,12 @@ import { preparing } from './checks-under-way'
 import { type OutputSink, type ProcessResult, timedOut } from './command'
 import {
   CheckEnvironmentLost,
+  CheckRanOutOfMemory,
   endedBy,
   environmentRoot,
   environmentShell,
   lost,
+  type ObservedCommand,
   transferTimeout
 } from './environment-shell'
 import {
@@ -52,6 +54,7 @@ import {
 import type { EngineFiles } from './environment/engine-files'
 import { defaultEnvironmentImage } from './environment/environment-image'
 import { environmentBundle } from './environment/environment-trust'
+import { setupCommandName, sizedWork } from './environment/reported-size'
 import { RunningPostgres, type Snapshot, type SnapshotContent } from './environment-snapshots'
 import { type HelperScript, helperScriptPath } from './helper-scripts'
 import type { ListedHosts } from './network-host-watch'
@@ -70,7 +73,7 @@ import { verificationBudget, type VerificationBudget } from './resource-budget'
 import { workUnitVariable } from './step-processes'
 import { tempDirectoryScoped } from './temp-directory'
 
-export { CheckEnvironmentLost }
+export { CheckEnvironmentLost, CheckRanOutOfMemory }
 
 /** What a command changed in its Environment is not in the Runner's worktree, which is as it was. */
 export class ChangeNotBroughtBack extends Data.TaggedError('ChangeNotBroughtBack')<{ readonly reason: string }> {
@@ -605,6 +608,12 @@ const dockerKinds = [
 
 const dockerTimeout = '2 minutes'
 
+/** How long a command may take to say how it ended once it was stopped. */
+const stoppedCommandTime = '10 seconds'
+
+/** Past the end of any output, so that only how a command ended is read. */
+const pastOutput = 2 ** 40
+
 /** How long a snapshot's Postgres may take to answer before a new one is started instead. */
 const sparePostgresTime = '10 seconds'
 
@@ -753,7 +762,7 @@ export type EnvironmentResult = ProcessResult & {
 
 type HostError = Effect.Error<ReturnType<typeof gitAlone>>
 
-type CheckEnvironmentFailure = CheckEnvironmentLost | ProjectImageRefused | HostError
+type CheckEnvironmentFailure = CheckEnvironmentLost | CheckRanOutOfMemory | ProjectImageRefused | HostError
 
 type HostServices = FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
 
@@ -879,8 +888,35 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
     /** Marks of scripts whose processes were let run on. */
     const unreaped = new Set<string>()
     let postgresId: string | undefined
+    /** The Environment last made or taken up. */
+    let latest = spec.left?.environment
     /** One an earlier attempt started, which may be gone. */
     let takenPostgres: string | undefined
+
+    /** What of the Verification runs as `name`, when it is run again with more memory once it runs out of that. */
+    const runAgainWithMore = (name: string | undefined) =>
+      spec.work.kind === 'after_merge' || spec.work.kind === 'preparation'
+        ? undefined
+        : (sizedWork({ work: spec.work, name }) ?? { kind: 'setup' as const })
+
+    const setupWork = runAgainWithMore(setupCommandName)
+
+    const ranOutOfMemory = (work: SizedWork) =>
+      new CheckRanOutOfMemory({ work, memoryMib: environmentSize(spec.budget).memory * 1024 })
+
+    /** Has a VM that the machine ended for memory while `running` be that, and no lost Environment. */
+    const unlessVmRanOutOfMemory =
+      (work: SizedWork | undefined) =>
+      <A, E, R>(running: Effect.Effect<A, E, R>) =>
+        Effect.tapError(running, error =>
+          Effect.gen(function* () {
+            if (!(error instanceof CheckEnvironmentLost) || error.engineAway === true) return
+
+            if (work === undefined || latest === undefined) return
+
+            if ((yield* environments.vmLoss(latest)) === 'out_of_memory') return yield* ranOutOfMemory(work)
+          })
+        )
 
     const refusedPullNow = (output: string) =>
       Effect.map(network, ({ allowed, privateHosts = [] }) => refusedPull(output, [...allowed, ...privateHosts]))
@@ -1027,7 +1063,13 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
               { workUnitId: spec.work.id, kind: spec.work.kind },
               Effect.map(made, environment => environment.id)
             )
-            .pipe(Effect.tap(environment => Effect.forkScoped(followNetwork(environment, newest))))
+            .pipe(
+              Effect.tap(environment => {
+                latest = environment
+
+                return Effect.forkScoped(followNetwork(environment, newest))
+              })
+            )
 
         const readied = (environment: string, from?: Snapshot) =>
           Effect.gen(function* () {
@@ -1374,7 +1416,11 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
       refuseWithoutDocker: needing =>
         project === undefined ? Effect.void : preparing(refuseWithoutDocker(project, needing, dockerAnswers)),
       startChange: worktree =>
-        onChange(worktree, startChange, reason => new ChangeNotStarted({ reason })).pipe(Effect.asVoid, preparing),
+        onChange(worktree, startChange, reason => new ChangeNotStarted({ reason })).pipe(
+          Effect.asVoid,
+          unlessVmRanOutOfMemory(setupWork),
+          preparing
+        ),
       bringChange: worktree =>
         Effect.gen(function* () {
           const { environment, patch, said } = yield* onChange(
@@ -1399,8 +1445,8 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
               ({ message }) => new ChangeNotBroughtBack({ reason: `its patch does not apply: ${message}` })
             )
           )
-        }).pipe(preparing),
-      postgres: runningPostgres,
+        }).pipe(unlessVmRanOutOfMemory(runAgainWithMore(undefined)), preparing),
+      postgres: id => unlessVmRanOutOfMemory(setupWork)(runningPostgres(id)),
       checkOut: worktree =>
         checkedOut(worktree).pipe(
           Effect.catchTag('CheckEnvironmentLost', error =>
@@ -1419,6 +1465,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
               return used
             })
           ),
+          unlessVmRanOutOfMemory(setupWork),
           preparing
         ),
       leaveSnapshot: preparing(leaveSnapshot),
@@ -1450,6 +1497,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         Effect.gen(function* () {
           const path = yield* Path.Path
           const environment = yield* opened
+          const work = runAgainWithMore(call.name)
           const checkout = yield* checkoutOf(worktree)
           const directory = path.relative(worktree, call.cwd)
 
@@ -1552,6 +1600,24 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           })
 
           const over = yield* ranTooLong ? stoppedBefore : followed
+
+          if (work !== undefined && over.exitCode !== 0) {
+            // What waits for a process the kernel ended may never end by itself.
+            if (over.exitCode === undefined) yield* own(environment, reap, processesId)
+
+            const { outOfMemory } =
+              over.exitCode === undefined
+                ? yield* observed(command, { from: pastOutput }).pipe(
+                    Effect.timeoutOrElse({
+                      duration: stoppedCommandTime,
+                      orElse: (): Effect.Effect<ObservedCommand> => Effect.succeed(timedOut)
+                    })
+                  )
+                : over
+
+            if (outOfMemory === true) return yield* ranOutOfMemory(work)
+          }
+
           // An earlier attempt did so already before it went on to a later step.
           const ended = left.length === 0 ? yield* unlessEgressStoppedSince(started.egressStart, over) : over
 
@@ -1576,7 +1642,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           if (started.dockerHeld !== undefined && left.length === 0) yield* emptyDocker(environment, started.dockerHeld)
 
           return { ...ran, ...ranFor }
-        }).pipe(preparing)
+        }).pipe(unlessVmRanOutOfMemory(runAgainWithMore(call.name)), preparing)
     }
 
     return checks
