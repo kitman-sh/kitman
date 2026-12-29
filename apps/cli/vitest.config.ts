@@ -12,7 +12,7 @@ const runsRealVmTests = Effect.runSync(Config.option(Config.String('KITMAN_TEST_
 if (!runsRealVmTests)
   process.once('exit', () =>
     process.stderr.write(
-      `Not run: the real-VM tests, apps/cli/${realVmTests}. \`bun run test:environments\` runs them, and the check \`environments\` before a landing that touches what they cover.\n`
+      `Not run: the real-VM tests, apps/cli/${realVmTests}. Only \`bun run test:environments\` does, and nothing runs that by itself yet.\n`
     )
   )
 

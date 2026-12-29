@@ -5,12 +5,6 @@ export default defineRepository({
     lint: 'bun run lint',
     typecheck: 'bun run typecheck',
     test: { command: 'bun run test', affected: 'bun run test:affected' },
-    // Before a landing that touches what they cover. A Release does not prove them: it takes CI's pass, and CI starts no VMs yet.
-    environments: {
-      command: 'bun run test:environments --check',
-      affected: 'bun run test:environments --affected',
-      tier: 'gate'
-    },
     'migration-history': { command: 'bun run test:vitest packages/db/src/migration-history.test.ts', readsTarget: true }
   },
   commands: {

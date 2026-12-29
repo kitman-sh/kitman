@@ -38,8 +38,7 @@ const Report = Schema.fromJsonString(
 
 /**
  * What the real-VM tests cover: themselves and their support files, the CLI's and the Runner's code they reach, and the
- * files they read. No landing holds a change elsewhere, such as in
- * `@kitman/core`, to them, and no Release does until CI runs them.
+ * files they read. It leaves out what almost every change reaches, such as `@kitman/core`.
  */
 export const realVmTestInputs = [
   `apps/cli/${realVmTests}`,
