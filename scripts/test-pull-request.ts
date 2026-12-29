@@ -22,7 +22,7 @@ export const wholeRunShards = 14
 export const maxShards = 4
 
 /** The recorded seconds of tests one shard takes: what each has when every test runs on `wholeRunShards`. */
-export const shardSeconds = 200
+export const shardSeconds = 430
 
 /**
  * Tests that read files of the whole repository instead of importing them, so that no import leads from a change to
