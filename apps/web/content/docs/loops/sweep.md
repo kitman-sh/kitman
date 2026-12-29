@@ -49,3 +49,4 @@ In a terminal, each is `--input <name>=<value>`. `kitman loop input sweep` sets 
 | `left` | Left for a person: updates that go alone, are held, or dropped out of the batch. |
 | `reportArtifactId` | The Artifact holding the report, when it wrote one. |
 | `changeRequest` | The batch's ChangeRequest, when it opened one. |
+| `unsettled` | That the ChangeRequest is open with no Conductor to land it, so the Run reads partial. |

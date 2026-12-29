@@ -4,11 +4,20 @@ import { spawn } from 'node:child_process'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- as above
 import { readFileSync } from 'node:fs'
 import type { SrtSettings } from './srt-sandbox'
-import { appendSecretRefusals, decideSecretRequest, readSecretRegistry } from './secret-proxy'
+import {
+  appendSecretRefusals,
+  decideSecretRequest,
+  readSecretRegistry,
+  type SecretRefusal,
+  type SecretRegistry
+} from './secret-proxy'
 
-/** The filter srt asks about each request; it reads the registry only for a request that carries a reference. */
-export const secretFilter =
-  (registryFile: string): FilterRequestCallback =>
+/** The filter srt asks about each request, which reads the registry only for a request that carries a reference. */
+export const secretRequestFilter =
+  (
+    readRegistry: () => SecretRegistry | undefined,
+    refused: (refusals: readonly SecretRefusal[]) => void
+  ): FilterRequestCallback =>
   (request, info) => {
     const url = new URL(request.url)
 
@@ -20,7 +29,7 @@ export const secretFilter =
         target: info?.requestTarget ?? `${url.pathname}${url.search}`,
         scheme: info?.scheme ?? (url.protocol === 'https:' ? 'https' : 'http')
       },
-      () => readSecretRegistry(registryFile)
+      readRegistry
     )
 
     if (decision.action === 'allow')
@@ -30,13 +39,22 @@ export const secretFilter =
           : { action: 'allow', setHeaders: decision.setHeaders.map(([name, value]) => [name, value]) }
       )
 
-    // A refusal the Runner cannot record still refuses.
-    try {
-      appendSecretRefusals(registryFile, decision.refusals)
-    } catch {}
+    refused(decision.refusals)
 
     return Promise.resolve({ action: 'deny', status: 403, mark: 'secret-refused', reason: decision.reason })
   }
+
+/** The filter over the registry in `registryFile`, beside which it records its refusals. */
+export const secretFilter = (registryFile: string) =>
+  secretRequestFilter(
+    () => readSecretRegistry(registryFile),
+    refusals => {
+      // A refusal the Runner cannot record still refuses.
+      try {
+        appendSecretRefusals(registryFile, refusals)
+      } catch {}
+    }
+  )
 
 /**
  * srt's config for Kitman's srt settings, parsed as srt's CLI parses a settings file, with the secret filter. TLS to

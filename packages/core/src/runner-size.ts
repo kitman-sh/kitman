@@ -73,6 +73,11 @@ export interface VerificationToSize {
   readonly setup?: boolean
 }
 
+/** Work whose `expectedSize` a Runner asks for: a Verification counts with its setup and every check it may run. */
+export const WorkToExpect = Schema.Union([SizedWork, Schema.Struct({ kind: Schema.Literal('verification') })])
+
+export type WorkToExpect = (typeof WorkToExpect)['Type']
+
 /** What a Verification needs that runs its setup, if it has one, and its checks in turn. */
 export const sizeInTurn = (parts: readonly WorkSize[]): WorkSize => ({
   memoryMib: Math.max(0, ...parts.map(part => part.memoryMib)),

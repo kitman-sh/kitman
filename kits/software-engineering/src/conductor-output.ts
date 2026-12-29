@@ -2,6 +2,7 @@ import { LiveBranchSource, MergedFinding, ResolvedDeliveryTarget, ResolvedReleas
 import * as Schema from 'effect/Schema'
 import { OutOfScopeFinding } from './out-of-scope'
 import { ReviewedScope } from './reviewed-scope'
+import { Unrequired } from './unrequired'
 
 /** What a hand-back gives the Build its offer starts. */
 export const HandBack = Schema.Struct({
@@ -55,9 +56,17 @@ export const ConductorOutput = Schema.Struct({
     description:
       'Each passed Review another Run recorded that Conductor used for a head instead of reviewing that head again.'
   }),
+  unrequired: Schema.optional(Schema.Array(Unrequired)).annotate({
+    description:
+      'The checks that failed though the target branch does not require them, so they held nothing up: at the last head it read, and at the head of the train it landed with; with a sign-off check, the commits without a sign-off.'
+  }),
   unsettled: Schema.optional(Schema.Array(Schema.String)).annotate({
     description:
       'What still stands when it stopped without landing (needs_you, handed_back), so the Run and a Build above it read partial.'
+  }),
+  notStarted: Schema.optional(Schema.String).annotate({
+    description:
+      'Why Kitman started no Conductor, when the ChangeRequest was taken over from the Loop that asked what to do about it.'
   }),
   conflicts: Schema.optional(Schema.Array(Schema.String)).annotate({
     description:
@@ -91,3 +100,24 @@ export const ConductorOutput = Schema.Struct({
       'The Build its offer starts when it hands the ChangeRequest back: that ChangeRequest, and what is still open.'
   })
 })
+
+/**
+ * What the calling Loop's Output reports as `unsettled` when no Conductor started. One that ran reports its own, which
+ * Kitman reads from its Child Run.
+ */
+export const unlanded = ({ notStarted, unsettled = [] }: typeof ConductorOutput.Type): readonly string[] =>
+  notStarted === undefined ? [] : unsettled
+
+/** `unlanded` for an Output that has nothing else `unsettled`. */
+export const unlandedOutput = (landed: typeof ConductorOutput.Type) => {
+  const unsettled = unlanded(landed)
+
+  return unsettled.length === 0 ? undefined : { unsettled }
+}
+
+/** The Output field `unlandedOutput` fills. */
+export const UnlandedFields = {
+  unsettled: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description: 'That the ChangeRequest is open with no Conductor to land it, so the Run reads partial.'
+  })
+}

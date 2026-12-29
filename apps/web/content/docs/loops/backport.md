@@ -47,3 +47,4 @@ In a terminal, each is `--input <name>=<value>`. `kitman loop input backport` se
 | `original` | The merged ChangeRequest it backports. |
 | `changeRequest` | The backport's ChangeRequest. |
 | `landed` | What Conductor did with the backport's ChangeRequest. |
+| `unsettled` | That the ChangeRequest is open with no Conductor to land it, so the Run reads partial. |

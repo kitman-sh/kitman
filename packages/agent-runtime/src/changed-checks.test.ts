@@ -46,6 +46,32 @@ describe('selectChangedChecks', () => {
     expect(selected.run).toEqual([{ name: 'typecheck', command: 'bun run typecheck', paths: ['packages/**'] }])
     expect(selected.skipped).toEqual([])
   })
+
+  it('leaves out gate checks, whatever changed, but one asked for by name', () => {
+    const lint = { name: 'lint', command: 'bun run lint' }
+    const release = { name: 'release', command: 'scripts/release-check.sh', tier: 'gate' as const, paths: ['docs/**'] }
+    const history = { name: 'history', command: 'bun test history', readsTarget: true }
+    const checks = [lint, release, history, { name: 'quality', command: 'scripts/ci.sh', pipeline: true }]
+    const names = (selection: readonly { readonly name: string }[]) => selection.map(({ name }) => name)
+
+    for (const changedFiles of [['a.ts'], undefined]) {
+      const selected = selectChangedChecks(checks, changedFiles)
+      expect(names(selected.run)).toEqual(['lint'])
+      expect(names(selected.skipped)).toEqual(['release', 'history', 'quality'])
+      expect(selected.gates).toEqual(['release', 'history', 'quality'])
+    }
+
+    const named = selectChangedChecks([release, history], ['a.ts'], ['release', 'history'])
+    expect(names(named.run)).toEqual(['history'])
+    expect(names(named.skipped)).toEqual(['release'])
+    expect(named.gates).toEqual([])
+  })
+
+  it('runs each whole command when what changed is unknown', () => {
+    const test = { name: 'test', command: 'bun run test', affected: 'bun run test:affected', paths: ['packages/**'] }
+
+    expect(selectChangedChecks([test], undefined)).toEqual({ run: [test], skipped: [], gates: [] })
+  })
 })
 
 describe('changedFilesInCheckout', () => {

@@ -1,5 +1,6 @@
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
+import { cutText, fitByCutting, jsonBytes, leadingWithin, resultMaxBytes } from './fit'
 import { defineStep } from './host-step'
 
 export const MissionHealth = Schema.Literals(['on_track', 'at_risk', 'off_track'])
@@ -76,10 +77,37 @@ export type MissionWorkTask = typeof MissionWorkTask.Type
 
 export const MissionWork = Schema.Struct({
   tasks: Schema.Array(MissionWorkTask),
-  milestones: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String }))
+  milestones: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
+  /** How many more Tasks it has than fit here; left out when `tasks` has them all. */
+  omittedTasks: Schema.optionalKey(Schema.Int)
 })
 
 export type MissionWork = typeof MissionWork.Type
+
+const withTexts =
+  ({ title, note }: { readonly title: number; readonly note: number }) =>
+  (work: MissionWork): MissionWork => ({
+    ...work,
+    tasks: work.tasks.map(task => ({
+      ...task,
+      title: cutText(task.title, title),
+      ...(task.parked?.note === undefined
+        ? undefined
+        : { parked: note === 0 ? {} : { note: cutText(task.parked.note, note) } })
+    }))
+  })
+
+const shortestTexts = { title: 40, note: 0 }
+
+const shorterTexts = [{ title: 200, note: 300 }, { title: 80, note: 80 }, shortestTexts]
+
+const asManyAsFit = (work: MissionWork): MissionWork => {
+  const short = withTexts(shortestTexts)(work)
+  const around = jsonBytes({ ...short, tasks: [], omittedTasks: Number.MAX_SAFE_INTEGER })
+  const { kept } = leadingWithin(short.tasks, resultMaxBytes - around)
+
+  return { ...short, tasks: kept, omittedTasks: work.tasks.length - kept.length }
+}
 
 export const MissionWorkStep = defineStep({
   id: 'missionWork',
@@ -87,6 +115,7 @@ export const MissionWorkStep = defineStep({
   capability: 'read_mission',
   request: Schema.Struct(OfMission),
   result: MissionWork,
+  fit: work => fitByCutting(work, [...shorterTexts.map(withTexts), asManyAsFit]),
   double: () => Effect.succeed({ tasks: [], milestones: [] })
 })
 

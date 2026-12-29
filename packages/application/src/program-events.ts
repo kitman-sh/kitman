@@ -31,6 +31,7 @@ import { eventSeenIn } from './event-audience'
 import { KitmanDb } from './db'
 import { filterMatches, resolveEventWaits, valueAt } from './event-waits'
 import { loopListings, type LoopListing, type resolveProgramLoop } from './loop-catalog'
+import { settleEnqueuedGrantActOfEventIn } from './mission-delivery-grant'
 import type { Transaction } from './program-journal'
 import { roleOf } from './program-run/admission'
 import { admitIn, namedTask, worksOnRepository } from './program-run.store'
@@ -446,6 +447,8 @@ const recordedStartsIn = (tx: Transaction, event: Event) =>
  */
 export const intakeIn = (tx: Transaction, event: Event, read: ListingsRead = new Map()) =>
   Effect.gen(function* () {
+    yield* settleEnqueuedGrantActOfEventIn(tx, event)
+
     // The gate, then the dispatch, then the waits: the order the worker dispatching a queued Event takes them.
     const closed = yield* admissionGateIn(tx)
     const dispatch = yield* lockedDispatchIn(tx, event.id)

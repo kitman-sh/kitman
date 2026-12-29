@@ -65,7 +65,7 @@ export const OpenedQuestion = Schema.Struct({ questionId: Schema.String, runId: 
 
 export type OpenedQuestion = typeof OpenedQuestion.Type
 
-/** What a `question.settled` carries: an answer and who gave it, or that its Run ended first. */
+/** What a `question.settled` carries: an answer and who gave it, or that its Run ended or withdrew it first. */
 export const QuestionSettled = Schema.Union([
   Schema.Struct({
     questionId: Schema.String,
@@ -193,6 +193,38 @@ export const OpenQuestionStep = defineStep({
       return { questionId, runId: testParentRunId }
     })
 })
+
+/** Whether the Question was still open; one that settled first is left as it is. */
+export const QuestionWithdrawn = Schema.Struct({ questionId: Schema.String, withdrawn: Schema.Boolean })
+
+export type QuestionWithdrawn = typeof QuestionWithdrawn.Type
+
+export const WithdrawQuestionStep = defineStep({
+  id: 'withdrawQuestion',
+  kind: 'withdraw_question',
+  capability: undefined,
+  request: Schema.Struct({ questionId: Schema.String }),
+  result: QuestionWithdrawn,
+  doubleEachRun:
+    shared =>
+    ({ questionId }) =>
+      Effect.sync(() => {
+        const test = shared(testRunEvents)
+        const question = test.questions.get(questionId)
+        const withdrawn = question === undefined || !question.settled
+
+        if (question !== undefined && withdrawn) recordSettled(test, question, { status: 'canceled' })
+
+        return { questionId, withdrawn }
+      })
+})
+
+/**
+ * Withdraws a Question this Run opened with `openQuestion` once its answer no longer matters, taking it out of its
+ * addressee's Inbox and recording its `question.settled` as `canceled`. One that already settled is left as it is; any
+ * other Question fails with `not_found`.
+ */
+export const withdrawQuestion = (name: string, questionId: string) => WithdrawQuestionStep.step(name, { questionId })
 
 /** A Question `openQuestion` opens: closed options or free text, recommending an answer and saying why. */
 export type OpenQuestion = {

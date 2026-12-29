@@ -291,7 +291,7 @@ function inSecretReference(text: string, start: number, end: number) {
 
 /** A provider token named like a placeholder, such as `ghp_Example123`, never a random mixed-case run like a real one. */
 const placeholderTokenName = new RegExp(
-  `^<?(?:ghp_|github_pat_|glpat-|ksa1\\.|sk-|xox[baprs]-)${placeholderNamePart}(?:[_.-]${placeholderNamePart})*>?$`,
+  `^<?(?:gh[oprsu]_|github_pat_|glpat-|ksa1\\.|sk-|xox[baprs]-)${placeholderNamePart}(?:[_.-]${placeholderNamePart})*>?$`,
   'u'
 )
 
@@ -317,7 +317,7 @@ const VALUE_RULES: readonly ValueRule[] = [
     classification: 'credential',
     name: 'provider-token',
     pattern:
-      /(?:^|[^A-Za-z0-9])(?<value><?(?:ghp_|github_pat_|glpat-|ksa1\.|sk-[A-Za-z0-9_-]{8,}|xox[baprs]-)[A-Za-z0-9._*-]*[A-Za-z0-9_*-]>?)/u,
+      /(?:^|[^A-Za-z0-9])(?<value><?(?:gh[oprsu]_|github_pat_|glpat-|ksa1\.|sk-[A-Za-z0-9_-]{8,}|xox[baprs]-)[A-Za-z0-9._*-]*[A-Za-z0-9_*-]>?)/u,
     holds: (value, _matched, text, start) =>
       !isPlaceholder(value) &&
       !(placeholderTokenName.test(value) && inSecretReference(text, start, start + value.length))
@@ -356,7 +356,7 @@ const VALUE_RULES: readonly ValueRule[] = [
 
 /** A provider prefix followed by nothing but a mask, such as `glpat-xxxxxxxx`, is a placeholder for one. */
 const maskedToken =
-  /^(?:ghp_|github_pat_|glpat-|ksa1\.|xox[baprs]-|sk-(?:ant-(?:[a-z]+[0-9]*-)?|proj-|or-v[0-9]+-)?)(?:x{4,}|X{4,}|\*{4,})$/u
+  /^(?:gh[oprsu]_|github_pat_|glpat-|ksa1\.|xox[baprs]-|sk-(?:ant-(?:[a-z]+[0-9]*-)?|proj-|or-v[0-9]+-)?)(?:x{4,}|X{4,}|\*{4,})$/u
 
 const placeholders = [
   maskedToken,

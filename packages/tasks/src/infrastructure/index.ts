@@ -70,6 +70,9 @@ export { medianLeadTimeOf } from './task-moves'
 
 export { makeTaskDeliveryRepository } from './task-delivery-repository'
 
+/** Reads of people's Inboxes over the TasksDb in context. */
+export const InboxQueriesPgLive = InboxQueriesLive.pipe(Layer.provide(NotificationRepositoryLive))
+
 const WorkTransactionLive = Layer.effect(
   WorkTransaction,
   Effect.map(PgClient.PgClient, sql =>

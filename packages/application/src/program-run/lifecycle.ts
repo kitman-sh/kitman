@@ -7,7 +7,9 @@ import {
   type Run,
   type RunClosure,
   type RunCloseInput,
-  type RunWaiting
+  type RunWaiting,
+  type WorkSize,
+  type WorkUnitHold
 } from '@kitman/core'
 import { storableText } from '@kitman/core/json'
 import { awaitsRetry, JournalChildFailed, journalFailure } from '@kitman/core/run-journal'
@@ -19,6 +21,9 @@ import {
   runClosures,
   runEvents,
   runConversations,
+  runJournalActivities,
+  runJournalClocks,
+  runJournalDeferreds,
   runEventWaits,
   runs,
   runVerifications,
@@ -26,7 +31,9 @@ import {
   workUnits,
   type WorkUnitKind
 } from '@kitman/db'
-import { and, asc, desc, eq, inArray, isNull, lte, notInArray, or, sql, type SQL } from 'drizzle-orm'
+import { afterCommit } from '@kitman/db/pg'
+import { and, asc, desc, eq, inArray, isNull, lte, not, notInArray, or, sql, type SQL } from 'drizzle-orm'
+import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import { buildEndedIn } from '../catalog-measures'
 import { deployFinishedIn, releaseFinishedIn } from '../release-events'
@@ -42,16 +49,20 @@ import { runFromRow } from '../run.service'
 import { runSettledIn } from '../oversight'
 import { runSettledEventIn } from '../run-events'
 import { claimsSettledIn, dropClaimWaitsIn } from './claims'
+import { type EnvironmentClaim, holdUnlessItFits, leavesOut, sizeInEnvironment } from './environment-room'
 import { discardUploads } from '../run-file-uploads'
 import { claimableRun, leaseHolderServes, unpausedRun } from '../runner-eligibility'
 import { failPendingSteers, failRunSteers } from '../steering'
-import type { Notifications, TaskProgress } from '@kitman/tasks/application'
+import { Notifications, type TaskProgress } from '@kitman/tasks/application'
 import {
   type ProgramLease,
   type StoreContext,
   heartbeatLease,
   leaseWorkUnit,
+  lastLeaseRanOut,
+  maxUnrecordedLeases,
   maxProgramCrashes,
+  onLastLease,
   heldOrOffered,
   noLease,
   releaseLease,
@@ -64,52 +75,68 @@ import {
   reachedWorkUnit,
   heldByClaim,
   lapsedLease,
+  unrecordedLeasesTakenBack,
   claimOrderBy,
+  claimOverdueSince,
   type TeamReach,
   unsettledStatuses
 } from './shared'
-import { readJournal } from './journal'
+import { maxUnrecordedClaims } from './unrecorded-claims'
+import { settleDeploysOfEndedRunIn } from '../mission-delivery-grant'
+import { endRunIn, readJournal } from './journal'
 import { cancelOpenQuestionsIn } from './questions'
 import { waitingOf } from './waiting'
 import { lockExpiredAgentSteps, releaseUnstartedStep, retryIfAbandoned } from './agent-steps'
-import { expireVerificationLease, lockExpiredVerifications } from './verifications'
+import { expireVerificationLease, giveBackUnfetched, lockExpiredVerifications } from './verifications'
 
 /** A claimed orchestration Work Unit; `kitLoop` names the Run's Loop, whose bundle the Runner spawns. */
 export type ClaimedOrchestration = Omit<OrchestrationWorkUnit, 'program' | 'blockedHosts'> & {
   readonly kitLoop: string
   readonly workspaceId: string
+  /** What it is expected to need, where the Runner runs it in an Environment. */
+  readonly expected?: WorkSize
 }
 
 export interface LifecycleStore {
-  readonly claimOrchestration: (input: {
-    readonly workspaceId: string
-    readonly teamIds: readonly string[]
-    /** The Runner reaches every Team of the Workspace, so `teamIds` need not list them. */
-    readonly everyTeam?: boolean
-    /** The personal Runner also serves its owner's work in Workspaces they attached it to. */
-    readonly attached?: boolean
-    /** The Runner serves the whole Workspace, so it also takes Runs without a Team. */
-    readonly wholeWorkspace?: boolean
-    readonly runnerId: string
-    readonly runnerReplicaId: string
-    readonly capacitySlot: string
-    readonly idempotencyKey: string
-    /** The claiming Runner's owner when it is a personal Runner. */
-    readonly personalOwnerUserId?: string
-    /** SandboxBackends the Runner advertises, none when absent; a shared Runner takes an `open` Loop only in docker. */
-    readonly sandboxBackends?: readonly string[]
-    readonly leaseDurationSeconds?: number
-    /** Takes back only a lease this claim already holds, never offered work. */
-    readonly heldOnly?: boolean
-    /** The turn the claim's order was read on: it fails with `ClaimTurnPassed` once the replica is on another. */
-    readonly turn?: ClaimTurn | undefined
-    readonly now?: Date
-  }) => Effect.Effect<ClaimedOrchestration | undefined, Error>
+  /**
+   * The first program in line, or the one the claim already holds. Fails with `WorkHeldBack` when it needs an
+   * Environment larger than `freeMemoryMib`.
+   */
+  readonly claimOrchestration: (
+    input: EnvironmentClaim & {
+      readonly workspaceId: string
+      readonly teamIds: readonly string[]
+      /** The Runner reaches every Team of the Workspace, so `teamIds` need not list them. */
+      readonly everyTeam?: boolean
+      /** The Workspaces its owner attached the personal Runner to, where it also serves their work. */
+      readonly attachedWorkspaceIds?: readonly string[]
+      /** The Runner serves the whole Workspace, so it also takes Runs without a Team. */
+      readonly wholeWorkspace?: boolean
+      readonly runnerId: string
+      readonly runnerReplicaId: string
+      readonly capacitySlot: string
+      readonly idempotencyKey: string
+      /** The claiming Runner's owner when it is a personal Runner. */
+      readonly personalOwnerUserId?: string
+      /**
+       * SandboxBackends the Runner advertises, none when absent; a shared Runner takes an `open` Loop only in docker, and
+       * none while it runs programs in Environments.
+       */
+      readonly sandboxBackends?: readonly string[]
+      readonly leaseDurationSeconds?: number
+      /** Takes back only a lease this claim already holds, never offered work. */
+      readonly heldOnly?: boolean
+      /** The turn the claim's order was read on: it fails with `ClaimTurnPassed` once the replica is on another. */
+      readonly turn?: ClaimTurn | undefined
+      readonly now?: Date
+    }
+  ) => Effect.Effect<ClaimedOrchestration | undefined, Error>
   readonly workUnit: (workUnitId: string) => Effect.Effect<
     | {
         readonly runId: string
         /** The Run's Workspace, so a caller checks it without reading the Run again. */
         readonly runWorkspaceId: string
+        readonly runTeamId: string | null
         readonly kind: WorkUnitKind
         readonly status: string
         readonly leaseId: string | null
@@ -136,11 +163,20 @@ export interface LifecycleStore {
     lease: ProgramLease,
     crashed?: ProgramCrash
   ) => Effect.Effect<{ readonly exhausted: boolean; readonly failureSummary?: string }, Error>
-  /** Gives back work of any kind that never started under the lease: it is offered again as if never claimed. */
-  readonly releaseUnstarted: (lease: ProgramLease, kind: WorkUnitKind) => Effect.Effect<void, Error>
+  /**
+   * Gives back work of any kind that never started under the lease: it is offered again as if never claimed. A
+   * verification whose repository its Runner could not fetch, as `unfetched` says, waits longer each time first, and
+   * fails once its fresh starts are spent.
+   */
+  readonly releaseUnstarted: (
+    lease: ProgramLease,
+    kind: WorkUnitKind,
+    unfetched?: ProgramCrash
+  ) => Effect.Effect<void, Error>
   /**
    * Offers again the work whose Runner stopped renewing its lease: an agent Step is retried as a new attempt, a
-   * verification's attempt is counted, and an orchestration lease is cleared. Each write wakes the replicas.
+   * verification's attempt is counted, and an orchestration lease is cleared. Each write wakes the replicas. A Run whose
+   * orchestration leases ran out `maxUnrecordedLeases` times in a row with nothing recorded is failed instead, as died.
    */
   readonly reofferExpiredLeases: (now?: Date) => Effect.Effect<number, Error>
   /** Cancels the Run, its open Steps and Work Units, and its Child Runs. Idempotent. */
@@ -170,6 +206,11 @@ export interface LifecycleStore {
     }[],
     Error
   >
+  /** Who holds each of these Work Units, as Runner `runnerId` sees it. */
+  readonly workUnitHolds: (
+    runnerId: string,
+    workUnitIds: readonly string[]
+  ) => Effect.Effect<readonly WorkUnitHold[], Error>
   readonly waiting: (runId: string) => Effect.Effect<readonly RunWaiting[], Error>
   /**
    * What each of these Runs waits on, read in one pass however many Runs; a Run waiting on nothing has no entry. Names
@@ -178,14 +219,18 @@ export interface LifecycleStore {
   readonly waitingOf: (runIds: readonly string[]) => Effect.Effect<ReadonlyMap<string, readonly RunWaiting[]>, Error>
 }
 
-/** A Run's orchestration this Runner may take; a shared Runner takes an `open` Loop only in docker. */
+/**
+ * A Run's orchestration this Runner may take; a shared Runner takes an `open` Loop only in docker, and none while it runs
+ * programs in Environments.
+ */
 export const offeredOrchestration = (
   q: Pick<Transaction, 'select'>,
-  input: TeamReach & {
-    readonly runnerId: string
-    readonly personalOwnerUserId?: string | undefined
-    readonly sandboxBackends?: readonly string[] | undefined
-  },
+  input: TeamReach &
+    EnvironmentClaim & {
+      readonly runnerId: string
+      readonly personalOwnerUserId?: string | undefined
+      readonly sandboxBackends?: readonly string[] | undefined
+    },
   now: Date
 ) =>
   and(
@@ -194,8 +239,11 @@ export const offeredOrchestration = (
     reachedWorkUnit(q, input, true),
     claimableRun(q, workUnits.runId, input),
     unpausedRun(workUnits.runId),
-    or(isNull(workUnits.leaseExpiresAt), lte(workUnits.leaseExpiresAt, now)),
-    input.personalOwnerUserId !== undefined || (input.sandboxBackends ?? []).includes('docker')
+    // One stuck on its last lease is left for the sweep, which fails its Run.
+    or(isNull(workUnits.leaseExpiresAt), and(lte(workUnits.leaseExpiresAt, now), not(onLastLease))),
+    leavesOut(input, 'programs') ? sql`false` : undefined,
+    input.personalOwnerUserId !== undefined ||
+      ((input.sandboxBackends ?? []).includes('docker') && input.inEnvironments?.includes('programs') !== true)
       ? undefined
       : sql`NOT EXISTS (SELECT 1 FROM ${runs} JOIN ${kitVersions} ON ${kitVersions.id} = ${runs.kitVersionId} WHERE ${runs.id} = ${workUnits.runId} AND jsonb_path_exists(${kitVersions.declarationsJson}, '$.loops[*] ? (@.id == $loop && @.network == "open")', jsonb_build_object('loop', ${runs.loopId}::text)))`
   )
@@ -204,7 +252,13 @@ export const offeredOrchestration = (
  * The first offered orchestration Work Unit in the claim order, locked after its Run. The claim waits only for the
  * first Run: holding one, it passes over the others it finds locked, so no two claims wait on each other.
  */
-const lockOffered = (tx: Transaction, offered: SQL | undefined, now: Date, turn: ClaimTurn) =>
+const lockOffered = (
+  tx: Transaction,
+  offered: SQL | undefined,
+  now: Date,
+  turn: ClaimTurn,
+  overdueSince: SQL<Date | null>
+) =>
   Effect.gen(function* () {
     const passed: string[] = []
 
@@ -213,7 +267,7 @@ const lockOffered = (tx: Transaction, offered: SQL | undefined, now: Date, turn:
         .select({ id: workUnits.id, runId: workUnits.runId })
         .from(workUnits)
         .where(and(offered, passed.length === 0 ? undefined : notInArray(workUnits.id, passed)))
-        .orderBy(...claimOrderBy(now, turn))
+        .orderBy(...claimOrderBy(now, turn, overdueSince))
         .limit(1)
 
       if (next === undefined) return undefined
@@ -244,7 +298,13 @@ const shownCrashOutputChars = 1000
 /** Drops what is left of a word, such as a credential, that a cut made at the start of `text` split. */
 const withoutCutWord = (text: string) => text.replace(/^\S*/u, '')
 
-export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: StoreContext): LifecycleStore => {
+export const lifecycleStore = ({
+  db,
+  noticed,
+  redactorFor,
+  cutRedactorFor,
+  storedFailureSummary
+}: StoreContext): LifecycleStore => {
   /** A crashed program's Run's failure summary: why, and the end of what it wrote, with no Secret or credential in part. */
   const crashSummary = (runId: string, crash: ProgramCrash) => {
     const lead = `Its program crashed ${maxProgramCrashes} times in a row: ${crash.reason}`
@@ -272,6 +332,66 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
       )
     )
   }
+
+  /** The entry last added to the Run's journal, of whichever kind. */
+  const lastJournaled = (runId: string) =>
+    Effect.gen(function* () {
+      const newest = yield* Effect.forEach([runJournalActivities, runJournalDeferreds, runJournalClocks], entries =>
+        db
+          .select({ name: entries.name, at: entries.createdAt })
+          .from(entries)
+          .where(eq(entries.runId, runId))
+          .orderBy(desc(entries.createdAt))
+          .limit(1)
+      )
+
+      return newest.flat().toSorted((one, other) => other.at.getTime() - one.at.getTime())[0]?.name
+    })
+
+  /** Fails the Run of a Work Unit whose last lease ran out too, unless its program came back meanwhile. */
+  const failStuck = (stuck: { readonly id: string; readonly runId: string }, now: Date) =>
+    Effect.gen(function* () {
+      const last = yield* lastJournaled(stuck.runId)
+
+      const failureSummary = yield* storedFailureSummary(
+        stuck.runId,
+        `It was stuck: its lease ran out ${maxUnrecordedLeases} times in a row with nothing recorded. ${last === undefined ? 'Its journal is empty.' : `The last entry in its journal is "${last}".`}`
+      )
+
+      const failed = yield* db.transaction(tx =>
+        Effect.gen(function* () {
+          const [child] = yield* tx.select({ parentRunId: runs.parentRunId }).from(runs).where(eq(runs.id, stuck.runId))
+          yield* lockParent(tx, child?.parentRunId ?? null)
+          const [run] = yield* tx.select().from(runs).where(eq(runs.id, stuck.runId)).for('no key update')
+
+          const settled = yield* tx
+            .update(workUnits)
+            .set({ status: 'failed', settledAt: now, updatedAt: now })
+            .where(and(eq(workUnits.id, stuck.id), sql`${workUnits.status} = 'active'`, lastLeaseRanOut(now)))
+            .returning({ id: workUnits.id })
+
+          if (settled.length === 0 || run === undefined) return false
+
+          if (unsettledStatuses.includes(run.status))
+            yield* endRunIn(tx, run.id, { status: 'failed', failureSummary, died: true }, now)
+
+          return true
+        })
+      )
+
+      if (failed) yield* Effect.logWarning('run_stuck', { runId: stuck.runId, workUnitId: stuck.id })
+    }).pipe(Effect.catch(error => Effect.logWarning('run_stuck_not_failed', { runId: stuck.runId }, error.message)))
+
+  /** Reports a Run whose program is claimed again and again without progress; a failure to never costs the claim. */
+  const reportStalled = (runId: string) =>
+    Effect.map(Notifications, notifications =>
+      db
+        .transaction(tx => Effect.flatMap(currentDate, now => occupationEnded(tx, runId, now)))
+        .pipe(
+          Effect.catchCause(cause => Effect.logWarning('run_stalled_not_reported', { runId }, Cause.pretty(cause))),
+          Effect.provideService(Notifications, notifications)
+        )
+    )
 
   return {
     claimOrchestration: input =>
@@ -302,8 +422,20 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
                   held: Effect.suspend(() =>
                     Effect.map(tx.select().from(workUnits).where(heldWhere).limit(1), ([unit]) => unit)
                   ),
-                  offered: turn => lockOffered(tx, offeredWhere(tx), now, turn)
+                  offered: turn => lockOffered(tx, offeredWhere(tx), now, turn, claimOverdueSince(now, input))
                 })
+
+                const candidate = held ?? offered
+
+                if (candidate === undefined) return undefined
+
+                const expected = yield* sizeInEnvironment(tx, input, 'programs', {
+                  work: { kind: 'program' },
+                  repoBindingId: null
+                })
+
+                if (held === undefined)
+                  yield* holdUnlessItFits(input, { workUnitId: candidate.id, runId: candidate.runId }, expected)
 
                 const unit =
                   held ??
@@ -314,6 +446,8 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
                 if (held === undefined) {
                   yield* recordRunDisplays(tx, [unit.runId], now)
                   yield* resolveRun(unit.runId, ['no_runner'])
+
+                  if (unit.unrecordedClaims >= maxUnrecordedClaims) yield* afterCommit(yield* reportStalled(unit.runId))
                 }
 
                 const [run] = yield* tx.select().from(runs).where(eq(runs.id, unit.runId)).limit(1)
@@ -357,7 +491,8 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
                     lastHeartbeatAt: unit.lastHeartbeatAt.toISOString()
                   },
                   journal: yield* readJournal(tx, unit.runId),
-                  ...(network === undefined ? undefined : { network })
+                  ...(network === undefined ? undefined : { network }),
+                  ...(expected === undefined ? undefined : { expected })
                 }
               })
             )
@@ -367,6 +502,7 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
         .select({
           runId: workUnits.runId,
           runWorkspaceId: runs.workspaceId,
+          runTeamId: runs.teamId,
           kind: workUnits.kind,
           status: workUnits.status,
           leaseId: workUnits.leaseId,
@@ -396,8 +532,15 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
 
         return { exhausted: true, failureSummary: yield* crashSummary(released.runId, crashed) }
       }),
-    releaseUnstarted: (lease, kind) =>
+    releaseUnstarted: (lease, kind, unfetched) =>
       Effect.gen(function* () {
+        if (kind === 'verification' && unfetched !== undefined)
+          return yield* db
+            .transaction(tx =>
+              Effect.flatMap(currentDate, now => giveBackUnfetched(tx, lease, unfetched, now, storedFailureSummary))
+            )
+            .pipe(noticed)
+
         const { runId } = yield* db.transaction(tx =>
           kind === 'agent_step' ? releaseUnstartedStep(tx, lease) : releaseUnstartedLease(tx, lease, kind)
         )
@@ -438,14 +581,26 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
             Effect.flatMap(settled =>
               Effect.gen(function* () {
                 const lapsed = yield* db
-                  .select({ id: workUnits.id, runId: workUnits.runId, until: workUnits.leaseExpiresAt })
+                  .select({
+                    id: workUnits.id,
+                    runId: workUnits.runId,
+                    until: workUnits.leaseExpiresAt,
+                    stuck: sql<boolean>`${lastLeaseRanOut(now)}`
+                  })
                   .from(workUnits)
                   .where(expiredOrchestration)
                   .orderBy(asc(workUnits.id))
 
                 // Each in its own transaction, as the Run's lock comes before its orchestration Work Unit's.
-                const requeued = yield* Effect.forEach(lapsed, unit =>
-                  db.transaction(tx => requeueLapsed(tx, unit, now))
+                const requeued = yield* Effect.forEach(
+                  lapsed.filter(unit => !unit.stuck),
+                  unit => db.transaction(tx => requeueLapsed(tx, unit, now))
+                )
+
+                yield* Effect.forEach(
+                  lapsed.filter(unit => unit.stuck),
+                  unit => failStuck(unit, now),
+                  { discard: true }
                 )
 
                 return settled + requeued.filter(Boolean).length
@@ -490,7 +645,38 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
                     : []
                 )
               )
-            )
+            ),
+    workUnitHolds: (runnerId, workUnitIds) =>
+      workUnitIds.length === 0
+        ? Effect.succeed([])
+        : Effect.gen(function* () {
+            const units = yield* db
+              .select({
+                id: workUnits.id,
+                status: workUnits.status,
+                leaseId: workUnits.leaseId,
+                leaseOwnerId: workUnits.leaseOwnerId,
+                leaseExpiresAt: workUnits.leaseExpiresAt,
+                updatedAt: workUnits.updatedAt
+              })
+              .from(workUnits)
+              .where(inArray(workUnits.id, [...workUnitIds]))
+
+            const now = (yield* currentDate).getTime()
+
+            return units.map((unit): WorkUnitHold => {
+              const held = { workUnitId: unit.id }
+
+              if (unit.status === 'completed' || unit.status === 'failed' || unit.status === 'canceled')
+                return { ...held, state: 'settled' }
+              const leaseEnd = unit.leaseId === null ? null : unit.leaseExpiresAt
+
+              if (leaseEnd !== null && leaseEnd.getTime() > now)
+                return { ...held, state: unit.leaseOwnerId === runnerId ? 'held' : 'held_elsewhere' }
+
+              return { ...held, state: 'unclaimed', unclaimedMillis: now - (leaseEnd ?? unit.updatedAt).getTime() }
+            })
+          })
   }
 }
 
@@ -505,8 +691,16 @@ const requeueLapsed = (
 
     const requeued = yield* tx
       .update(workUnits)
-      .set({ ...noLease, updatedAt: now })
-      .where(and(eq(workUnits.id, unit.id), eq(workUnits.status, 'active'), lapsedLease(now)))
+      .set({ ...noLease, unrecordedLeases: unrecordedLeasesTakenBack(now), updatedAt: now })
+      .where(
+        and(
+          eq(workUnits.id, unit.id),
+          eq(workUnits.status, 'active'),
+          lapsedLease(now),
+          // The last lease its program is given is left for `failStuck`.
+          sql`(${lastLeaseRanOut(now)}) IS NOT TRUE`
+        )
+      )
       .returning({ id: workUnits.id })
 
     if (requeued.length === 0) return false
@@ -605,6 +799,7 @@ export const stopIn = (
       yield* notifySettled(tx, stopped, byUserId)
       yield* readyAfterRunIn(tx, stopped, now)
       yield* buildEndedIn(tx, stopped)
+      yield* settleDeploysOfEndedRunIn(tx, stopped)
       yield* deployFinishedIn(tx, stopped)
       yield* releaseFinishedIn(tx, stopped)
       yield* runSettledEventIn(tx, stopped)
@@ -725,7 +920,8 @@ const stopLaunchesIn = (
               questions.stepAttemptId,
               attempts.map(row => row.id)
             ),
-            inArray(questions.approvesDeployId, verificationIds)
+            inArray(questions.approvesDeployId, verificationIds),
+            inArray(questions.heldVerificationId, verificationIds)
           )
         )
       )

@@ -1,13 +1,17 @@
 import {
   createId,
   isHostBlocked,
+  unblockableReason,
   withoutBlockedHosts,
   type BlockedNetworkHost,
   type NetworkHostEffect,
   type NetworkHostQuery,
   type NetworkHostScope,
-  type NetworkHostSummary
+  type NetworkHostSummary,
+  type UnblockableHosts
 } from '@kitman/core'
+import { digestSha256 } from '@kitman/core/crypto'
+import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { currentDate } from '@kitman/core/time'
 import { auditEvents, networkHosts, runs } from '@kitman/db'
 import { readableRun, TeamReader } from '@kitman/db/team-reader'
@@ -20,6 +24,7 @@ import { ApplicationError, ApplicationNotFoundError } from './errors'
 import type { Transaction } from './program-journal'
 import { unsettledStatuses } from './program-run/shared'
 import { requireRunResponder } from './run-responder'
+import { harnessesOffered } from './runner-eligibility'
 import { managesWorkspace, requireTeamResourceChangeable, type TeamResourceActor } from './team-resource'
 
 export type NetworkHostChange = NetworkHostScope & {
@@ -37,6 +42,13 @@ export type EffectiveNetworkHosts = {
   readonly blocked: readonly BlockedNetworkHost[]
 }
 
+/** Names a list of hosts, so whoever holds one knows whether it is still the list there is. */
+export const networkHostsRevision = ({ allowed, blocked }: EffectiveNetworkHosts) =>
+  digestSha256(
+    encodeUnknownJsonStringSync([[...allowed].sort(), blocked.map(({ host, level }) => `${level} ${host}`).sort()]),
+    'hex'
+  )
+
 type RunScope = {
   readonly workspaceId: string
   readonly teamId: string | null
@@ -47,10 +59,12 @@ export interface NetworkHostStoreValue {
   /**
    * Allows a host for a Workspace's, a Team's or a Run's agent Steps and checks, or blocks one for a Workspace's or
    * Team's. A Team's takes a member of that Team or a Workspace owner or admin; the Workspace's takes an owner or admin;
-   * a Run's takes who may answer its Questions. Only a person changes any. Audited; adding a host twice changes nothing.
+   * a Run's takes who may answer its Questions. Only a person changes any. A block of any of `NeverBlockedHosts` is
+   * refused with the reason. Audited, and signalled to the Runners that hold work it applies to; adding a host twice
+   * changes nothing.
    */
   readonly add: (input: NetworkHostChange) => Effect.Effect<NetworkHostSummary, Error>
-  /** Takes an allowance or a block away again, by the same rule as `add`. Audited. */
+  /** Takes an allowance or a block away again, by the same rule as `add`. Audited and signalled as there. */
   readonly remove: (input: NetworkHostChange) => Effect.Effect<void, Error>
   /**
    * The hosts of the Workspace and its Teams, or of one level, without those of Teams hidden from the viewer. A Run's
@@ -68,6 +82,16 @@ export interface NetworkHostStoreValue {
 }
 
 export class NetworkHostStore extends Context.Service<NetworkHostStore, NetworkHostStoreValue>()('NetworkHostStore') {}
+
+export type NeverBlockedHostsValue = Pick<UnblockableHosts, 'kitman'> & {
+  /** Where agents on these Harnesses reach their models. */
+  readonly modelsOf: (harnesses: readonly string[]) => readonly string[]
+}
+
+/** What `NetworkHostStore` refuses to block: Kitman's hosts, and the models' of the Harnesses a Workspace's Runners offer. */
+export class NeverBlockedHosts extends Context.Service<NeverBlockedHosts, NeverBlockedHostsValue>()(
+  'NeverBlockedHosts'
+) {}
 
 const ofWorkspace = and(isNull(networkHosts.teamId), isNull(networkHosts.runId))
 
@@ -170,10 +194,23 @@ const auditIn = (
     metadataJson: { host: row.host, ...levelIds(row) }
   })
 
+/** Has the Runners that hold work the changed host applies to read its hosts again, once the change is committed. */
+const signalIn = (tx: Transaction, row: typeof networkHosts.$inferSelect) => {
+  const signal = encodeUnknownJsonStringSync({
+    workspaceId: row.workspaceId,
+    ...levelIds(row),
+    networkHostsChange: createId(),
+    claimable: false
+  })
+
+  return tx.execute(sql`SELECT pg_notify('kitman_work_signal_fanout', ${signal}::text)`)
+}
+
 export const NetworkHostStoreLive = Layer.effect(
   NetworkHostStore,
   Effect.gen(function* () {
     const db = yield* KitmanDb
+    const neverBlocked = yield* NeverBlockedHosts
 
     /** Fails unless the scope is in the Workspace and the actor, a person, may change it. */
     const requireChangeable = (input: NetworkHostChange) =>
@@ -218,6 +255,16 @@ export const NetworkHostStoreLive = Layer.effect(
       add: input =>
         Effect.gen(function* () {
           yield* requireChangeable(input)
+
+          if (input.effect === 'block') {
+            const refused = unblockableReason(input.host, {
+              kitman: neverBlocked.kitman,
+              models: neverBlocked.modelsOf(yield* harnessesOffered(db, input.workspaceId))
+            })
+
+            if (refused !== undefined) return yield* new ApplicationError('validation_failed', refused)
+          }
+
           const now = yield* currentDate
 
           return yield* db.transaction(tx =>
@@ -252,6 +299,7 @@ export const NetworkHostStoreLive = Layer.effect(
               }
 
               yield* auditIn(tx, row, input.actor, 'added')
+              yield* signalIn(tx, row)
 
               return summary(row)
             })
@@ -268,6 +316,7 @@ export const NetworkHostStoreLive = Layer.effect(
               if (removed === undefined) return yield* new ApplicationNotFoundError('Network host not found')
 
               yield* auditIn(tx, removed, input.actor, 'removed')
+              yield* signalIn(tx, removed)
             })
           )
         }),

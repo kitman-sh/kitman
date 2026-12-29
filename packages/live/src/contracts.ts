@@ -24,6 +24,7 @@ import type {
   LiveWebAckResult,
   LiveSubscribeInput
 } from '@kitman/core/browser'
+import type { LiveWireFrame } from './rpc/live-group'
 
 export type LiveSubscription = {
   readonly subscriptionId: string
@@ -37,7 +38,7 @@ export type LiveSubscription = {
 
 export type LiveFrameSubscription = {
   readonly subscriptionId: string
-  readonly frames: readonly LiveFrame[]
+  readonly frames: readonly LiveWireFrame[]
   readonly scannedThrough?: LiveCursor
   readonly status: () => Promise<LiveSubscriptionStatus>
   readonly dispose: () => Promise<void>
@@ -47,12 +48,12 @@ export type LiveEventSink = {
   readonly deliver: (event: LiveEvent) => Promise<void>
   readonly deliverBatch: (events: readonly LiveEvent[]) => Promise<void>
   readonly ping: (input: LivePing) => Promise<void>
-  /** Delivery restarted from the head because the cursor could not be resumed; anything missed must be read again. */
+  /** Something was missed, as where the cursor could not be resumed; everything shown must be read again. */
   readonly reset?: () => Promise<void>
 }
 
 export type LiveFrameSink = {
-  readonly deliverFrame: (frame: LiveFrame) => Promise<void>
+  readonly deliverFrame: (frame: LiveWireFrame) => Promise<void>
 }
 
 export type LivePresenceSink = {

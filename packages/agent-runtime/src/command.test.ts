@@ -2,7 +2,7 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
 import * as PlatformError from 'effect/PlatformError'
-import { runShell, shellOutputTailChars } from './command'
+import { holdCommand, runShell, shellOutputTailChars } from './command'
 
 /** More than a Unix socket's send and receive buffers hold, so a writer blocks once its reader stops. */
 const pastSocketBuffer = 4 * 1024 * 1024
@@ -24,6 +24,19 @@ describe('runShell', () => {
       expect(ran.exitCode).toBe(0)
       expect(ran.output).toHaveLength(shellOutputTailChars)
       expect(ran.output.endsWith('x\nthe end\n')).toBe(true)
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('keeps what a command printed before it ran out of time', () =>
+    Effect.gen(function* () {
+      const ran = (command: string) => runShell(command, { cwd: '.', timeout: '1 second' })
+
+      expect(yield* ran('echo one; echo two >&2; exec sleep 60')).toEqual({
+        exitCode: undefined,
+        output: expect.stringMatching(/^(one\ntwo|two\none)\nTimed out$/u)
+      })
+      expect(yield* ran('exec sleep 60')).toEqual({ exitCode: undefined, output: 'Timed out' })
+      expect(yield* ran('echo; exec sleep 60')).toEqual({ exitCode: undefined, output: 'Timed out' })
     }).pipe(Effect.provide(BunServices.layer))
   )
 
@@ -145,4 +158,22 @@ describe('runShell', () => {
       }).pipe(Effect.provide(BunServices.layer))
     )
   })
+})
+
+describe('holdCommand', () => {
+  const hold = (script: string) => holdCommand('sh', ['-c', script], { timeout: '1 second' })
+
+  it.live('fails with what a command that ends before its first output says', () =>
+    Effect.gen(function* () {
+      expect(yield* Effect.flip(hold('echo no such image >&2; exit 125'))).toMatchObject({
+        message: 'sh failed: exit code 125: no such image'
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('fails when a command says nothing in time', () =>
+    Effect.gen(function* () {
+      expect(yield* Effect.flip(hold('exec cat'))).toMatchObject({ message: 'sh failed: timed out' })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
 })

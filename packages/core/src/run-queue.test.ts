@@ -13,6 +13,8 @@ import {
   slotsHeld,
   unrunnableWords,
   diskLowWords,
+  givenBackWords,
+  keepsBeingGivenBack,
   hostPressureWords,
   updateDrainWords,
   type ClaimTurn,
@@ -787,6 +789,19 @@ describe('a place in the queue', () => {
     )
   })
 
+  test('says that Runners keep giving a check back instead of its place, beside what else holds it', () => {
+    const place = { position: 1, reason: 'next in line for a free Runner slot', givenBack: givenBackWords(4) }
+
+    expect(queueWords(place)).toBe('Runners claimed it 4 times in a row and gave it back unfinished each time')
+    expect(queueWords({ ...place, diskLow: 'Runner "ci" paused' })).toBe(
+      'Runner "ci" paused; Runners claimed it 4 times in a row and gave it back unfinished each time'
+    )
+  })
+
+  test('counts a check as kept being given back from its third time in a row', () => {
+    expect([0, 1, 2, 3, 9].map(keepsBeingGivenBack)).toEqual([false, false, false, true, true])
+  })
+
   test('says a Step waits on quota, and until when, instead of its place', () => {
     expect(
       queueWords({
@@ -854,6 +869,20 @@ describe('work no online Runner can run', () => {
       ])
     ).toBe(
       'Runner "shared" takes no agent Steps; Runner "laptop" has none of its Harnesses (codex and claude); Runner "ci" has no docker sandbox; Runner "box" has no default Harness; Runner "fenced" does not run Steps on its host'
+    )
+  })
+
+  test('names the provider sign-in a Runner lacks, beside any missing Harness, and a model that names no provider', () => {
+    const signIns = [{ harness: 'opencode', provider: 'google-ai-plan' }]
+
+    expect(
+      unrunnableWords([
+        { name: 'laptop', lack: { kind: 'harness', harnesses: [], signIns } },
+        { name: 'ci', lack: { kind: 'harness', harnesses: ['codex', 'opencode'], signIns } },
+        { name: 'box', lack: { kind: 'harness', harnesses: [], models: ['deepseek-v4.1-flash'] } }
+      ])
+    ).toBe(
+      'Runner "laptop" is not signed in to google-ai-plan on opencode; Runner "ci" has none of its Harnesses (codex and opencode) and is not signed in to google-ai-plan on opencode; Runner "box" cannot launch deepseek-v4.1-flash, which names no provider'
     )
   })
 

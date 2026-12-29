@@ -13,10 +13,27 @@ import {
   type RunContext
 } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
-import { failedDeferredName, runFailureStep } from '@kitman/core/bug-evidence'
+import {
+  cataloguedErrorClass,
+  failedDeferredName,
+  type RunFailureRecord,
+  runFailureStep
+} from '@kitman/core/bug-evidence'
+import { programErrorClass } from '@kitman/core/program-failure'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
-import { missions, runners, runs, runVerifications, stepAttempts, tasks, teams, visions, workUnits } from '@kitman/db'
+import {
+  missions,
+  runnerLosses,
+  runners,
+  runs,
+  runVerifications,
+  stepAttempts,
+  tasks,
+  teams,
+  visions,
+  workUnits
+} from '@kitman/db'
 import { and, asc, desc, eq, inArray, isNotNull, ne, not, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
@@ -25,8 +42,9 @@ import { intakeIn } from './program-events'
 import type { Transaction } from './program-journal'
 import { openChangeRequestOf, readsPartial } from './notifications'
 import { readRunFailure } from './run-failure'
+import { missionLandMergedIn } from './mission-land-merged'
 import { ancestorDepth } from './mission-of-run'
-import { currentRunsBelow, reportsUnsettled, unstartedJudge } from './runs-below'
+import { currentRunsBelow, failedCheck, reportsUnsettled, unstartedJudge } from './runs-below'
 import { pmRunEndedIn } from './pm'
 
 type RunRow = typeof runs.$inferSelect
@@ -467,7 +485,7 @@ const partialReasonOf = (tx: Transaction, run: RunRow) =>
     const checks = yield* tx
       .select({ step: runVerifications.step })
       .from(runVerifications)
-      .where(and(eq(runVerifications.runId, run.id), eq(runVerifications.status, 'failed')))
+      .where(and(eq(runVerifications.runId, run.id), failedCheck))
       .orderBy(asc(runVerifications.createdAt))
 
     const parts = [
@@ -502,7 +520,7 @@ const partialHostFailureIn = (tx: Transaction, run: RunRow): Effect.Effect<HostF
       })
       .from(runVerifications)
       .innerJoin(workUnits, eq(workUnits.id, runVerifications.id))
-      .where(and(eq(runVerifications.runId, run.id), eq(runVerifications.status, 'failed')))
+      .where(and(eq(runVerifications.runId, run.id), failedCheck))
 
     const own = [...(yield* failedStepsOf(tx, run)), ...checks].sort(
       (one, other) => (other.completedAt?.getTime() ?? 0) - (one.completedAt?.getTime() ?? 0)
@@ -582,14 +600,24 @@ export const runPartialIn = (tx: Transaction, run: RunRow) =>
 export const runQuestionAskedIn = (
   tx: Transaction,
   run: RunRow,
-  question: { readonly id: string; readonly name: string; readonly humanOnly: boolean; readonly at: Date }
+  question: {
+    readonly id: string
+    readonly name: string
+    readonly humanOnly: boolean
+    readonly at: Date
+    /** The Child Run that got the PM's turn on it only later, once its Mission had a PM again. */
+    readonly reopenedFor?: string
+  }
 ) =>
   recordFor(tx, run, subjects =>
     Effect.succeed(
       runEvent(run, {
         eventType: runQuestionAskedEvent,
         at: question.at,
-        occurrence: question.id,
+        occurrence:
+          question.reopenedFor === undefined
+            ? question.id
+            : `${question.id}:${question.reopenedFor}:${question.at.getTime()}`,
         subjects,
         data: {
           runId: run.id,
@@ -597,6 +625,7 @@ export const runQuestionAskedIn = (
           questionId: question.id,
           name: question.name,
           humanOnly: question.humanOnly,
+          ...(question.reopenedFor === undefined ? undefined : { reopened: true }),
           ...subjects
         }
       })
@@ -699,11 +728,42 @@ const settledOutput = (output: RunRow['outputJson']) => {
     : { outputTooLarge: true }
 }
 
+/** Whether the newest attempt of the Run's agent Step `deferredName` ended as its Runner stopped responding. */
+const lostItsRunnerIn = (tx: Transaction, runId: string, deferredName: string) =>
+  Effect.gen(function* () {
+    const [newest] = yield* tx
+      .select({ lossId: runnerLosses.id })
+      .from(stepAttempts)
+      .leftJoin(runnerLosses, eq(runnerLosses.workUnitId, stepAttempts.id))
+      .where(and(eq(stepAttempts.runId, runId), eq(stepAttempts.deferredName, deferredName)))
+      .orderBy(desc(stepAttempts.attempt))
+      .limit(1)
+
+    return newest !== undefined && newest.lossId !== null
+  })
+
+/**
+ * The error class that failed the Run: the one its Loop failed with, or the failed Step's when the Loop only passed
+ * that Step's failure on.
+ */
+const failureCodeIn = (tx: Transaction, run: RunRow, record: RunFailureRecord) =>
+  Effect.gen(function* () {
+    const own = cataloguedErrorClass(programErrorClass(run.failureSummary ?? '') ?? '')
+
+    if (own !== 'unknown' && own !== 'StepFailed') return own
+
+    const step = failedDeferredName(record)
+
+    if (step !== undefined && (yield* lostItsRunnerIn(tx, run.id, step))) return 'RunnerStopped'
+
+    return runFailureStep(record).errorClass
+  })
+
 /** What a settled Run's `run.settled` and `runResult` say of how it ended. */
 export const settledResultOf = (tx: Transaction, run: RunRow) =>
   Effect.gen(function* () {
     const record = run.status === 'failed' ? yield* readRunFailure(tx, run.id) : undefined
-    const failureCode = record === undefined ? undefined : runFailureStep(record).errorClass
+    const failureCode = record === undefined ? undefined : yield* failureCodeIn(tx, run, record)
 
     const failure = {
       ...(run.failureSummary === null ? undefined : { summary: run.failureSummary }),
@@ -719,7 +779,7 @@ export const settledResultOf = (tx: Transaction, run: RunRow) =>
 /**
  * Records `run.settled` for a Run that just reached a terminal status, in the transaction of that transition,
  * correlated by its id and by its parent, or by the Run that started it with `startRun`. Each terminal transition
- * records one.
+ * records one. A Conductor Run that merged a Mission's work into the default branch records `mission.land_merged` too.
  */
 export const runSettledEventIn = (tx: Transaction, run: RunRow) =>
   !terminalStatuses.includes(run.status)
@@ -752,4 +812,5 @@ export const runSettledEventIn = (tx: Transaction, run: RunRow) =>
         })
 
         yield* intakeIn(tx, yield* storeEventIn(tx, { ...event, correlation: { runId: run.id, ...related } }))
+        yield* missionLandMergedIn(tx, run)
       })

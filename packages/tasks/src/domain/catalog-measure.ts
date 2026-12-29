@@ -174,6 +174,36 @@ export const catalogValue = (
   input: { readonly window: MeasureWindow; readonly lastActivatedAt?: Date | undefined; readonly at: Date }
 ) => compute[key](population, { start: windowStart(input.window, input.lastActivatedAt, input.at), at: input.at })
 
+/**
+ * Whether a change the catalog measure counts has happened since it was added and its window opened, so Kitman should
+ * have recorded a value. `recomputed` is whether Kitman ever recomputed it, which records a count even of nothing.
+ */
+export const catalogValueDue = (
+  key: CatalogMeasureKey,
+  population: CatalogPopulation,
+  input: {
+    readonly window: MeasureWindow
+    readonly lastActivatedAt?: Date | undefined
+    readonly addedAt: Date
+    readonly at: Date
+    readonly recomputed: boolean
+  }
+) => {
+  const opened = windowStart(input.window, input.lastActivatedAt, input.at)
+  const start = opened === undefined || input.addedAt > opened ? input.addedAt : opened
+  const value = compute[key](population, { start, at: input.at })
+
+  switch (key) {
+    case 'build_finish_rate':
+    case 'task_lead_time':
+      return value !== undefined
+    case 'open_bugs':
+      return input.recomputed
+    case 'released_tasks':
+      return input.recomputed || value !== 0
+  }
+}
+
 export class CatalogMeasureFixed extends Schema.TaggedError<CatalogMeasureFixed>()('CatalogMeasureFixed', {
   measureId: Schema.optionalKey(Schema.String)
 }) {

@@ -1,15 +1,22 @@
 import type { Proposal } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
+import { toDate } from '@kitman/core/time'
+import { proposalRevisions, proposals, visions } from '@kitman/db'
+import { Notifications, TaskCommands } from '@kitman/tasks/application'
 import type { ActorContext } from '../auth/actor-context'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
+import * as Layer from 'effect/Layer'
 import { describe, expect, it } from '@effect/vitest'
 import { createApp } from '../app'
 import { hiding } from '../cited-proposals.test-support'
 import type { AppConfigValue } from '../infra/config'
+import { Db } from '../infra/db'
 import { ForbiddenError } from '../http-error'
-import { ProposalService, type ProposalListOptions } from '../services/proposal.service'
+import { silentNotifications } from '../notifications.test-support'
+import { ProposalService, ProposalServiceLive, type ProposalListOptions } from '../services/proposal.service'
 import { WorkspaceAccessService } from '../services/workspace-access.service'
+import { testDbValue } from '../test/db-value'
 
 const config: AppConfigValue = {
   // SAFETY: test double; only the members this test exercises are provided.
@@ -73,13 +80,14 @@ function approve(approved: Proposal, decisions: unknown[] = []) {
 // All it needs of the app; naming the app's own type makes checking the call instantiate every route's.
 function approveRequest(
   app: { readonly handle: (request: Request) => Promise<Response> },
-  body: { readonly teamId?: string } = {}
+  body: { readonly teamId?: string; readonly revisionId?: string; readonly personsWords?: string } = {},
+  headers: { readonly authorization?: string } = {}
 ) {
   return Effect.promise(() =>
     app.handle(
       new Request('http://localhost/v1/proposals/proposal-1/approve', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...headers },
         body: encodeJsonStringSync(body)
       })
     )
@@ -181,6 +189,135 @@ describe('Workspace Proposals', () => {
 
       expect(response.status).toBe(403)
       expect(asked).toEqual([])
+    })
+  )
+})
+
+type FakeTable = typeof proposals | typeof proposalRevisions | typeof visions
+
+type FakeRow =
+  | Partial<typeof proposals.$inferSelect>
+  | Partial<typeof proposalRevisions.$inferSelect>
+  | Partial<typeof visions.$inferSelect>
+
+/** Answers each read with the table's rows, whatever its conditions, and each write with the row it leaves. */
+function tablesDb(tables: ReadonlyMap<FakeTable, readonly FakeRow[]>) {
+  const read = (rows: readonly FakeRow[]): object =>
+    Object.assign(Effect.succeed(rows), {
+      innerJoin: () => read(rows),
+      leftJoin: () => read(rows),
+      where: () => read(rows),
+      orderBy: () => read(rows),
+      limit: (count: number) => read(rows.slice(0, count))
+    })
+
+  const written = (rows: readonly FakeRow[]): object =>
+    Object.assign(Effect.succeed(rows), {
+      where: () => written(rows),
+      onConflictDoNothing: () => written(rows),
+      returning: () => Effect.succeed(rows)
+    })
+
+  const database = {
+    select: () => ({ from: (table: FakeTable) => read(tables.get(table) ?? []) }),
+    insert: () => ({ values: (values: FakeRow | readonly FakeRow[]) => written([values].flat()) }),
+    update: (table: FakeTable) => ({
+      set: (values: FakeRow) => written((tables.get(table) ?? []).map(row => ({ ...row, ...values })))
+    }),
+    delete: () => written([]),
+    execute: () => Effect.succeed([])
+  }
+
+  return testDbValue({
+    ...database,
+    transaction: <A, E, R>(use: (tx: typeof database) => Effect.Effect<A, E, R>) => use(database)
+  })
+}
+
+/** The API over a proposed mission Proposal for the Vision `user-1` owns, called by the agent `user-1` signed in. */
+const ownAgentApp = Effect.gen(function* () {
+  const db = tablesDb(
+    new Map<FakeTable, readonly FakeRow[]>([
+      [
+        proposals,
+        [
+          {
+            id: 'proposal-1',
+            workspaceId: 'workspace-1',
+            teamId: 'team-1',
+            taskId: null,
+            targetType: 'mission',
+            targetId: 'vision-1',
+            title: 'Faster triage',
+            summary: 'Every new bug is triaged within a day.',
+            status: 'proposed',
+            riskLevel: 'medium',
+            approvalPolicyJson: proposal().approvalPolicy,
+            proposedByActorType: 'agent',
+            proposedByActorId: 'pm',
+            delegatedByUserId: null,
+            missionId: null,
+            pmVisionId: null,
+            askerWriting: false,
+            createdAt: toDate(0),
+            updatedAt: toDate(0)
+          } satisfies typeof proposals.$inferSelect
+        ]
+      ],
+      [proposalRevisions, [{ id: 'revision-1', proposalId: 'proposal-1', revisionNumber: 1 }]],
+      [visions, [{ id: 'vision-1', workspaceId: 'workspace-1', ownerId: 'user-1', visibility: 'workspace' }]]
+    ])
+  )
+
+  const services = Context.empty().pipe(
+    Context.add(Db, db),
+    Context.add(Notifications, silentNotifications),
+    // SAFETY: test double; mission Proposals file no Task.
+    Context.add(TaskCommands, TaskCommands.of({} as never)),
+    Context.add(
+      WorkspaceAccessService,
+      WorkspaceAccessService.of({ requireWorkspaceMember: () => Effect.succeed({ workspaceRole: 'member' }) })
+    )
+  )
+
+  const live = yield* Layer.build(ProposalServiceLive.pipe(Layer.provide(Layer.succeedContext(services))))
+
+  return yield* createApp({
+    context: hiding().pipe(Context.merge(services), Context.merge(live)),
+    config,
+    // SAFETY: test double; only the members this test exercises are provided.
+    auth: {
+      handler: () => new Response('auth'),
+      api: {
+        getSession: () => Promise.resolve(null),
+        getAgentSession: () =>
+          Promise.resolve({
+            user: { id: 'user-1' },
+            agent: {
+              id: 'agent-1',
+              mode: 'delegated',
+              name: 'Claude Code',
+              capabilityGrants: [{ capability: 'kitman_api', status: 'active' }]
+            }
+          })
+      }
+    } as never
+  })
+})
+
+describe("a decision the person made in their own agent's conversation", () => {
+  it.live("accepts a mission Proposal through the person's own agent, given the person's words", () =>
+    Effect.gen(function* () {
+      const response = yield* approveRequest(
+        yield* ownAgentApp,
+        { revisionId: 'revision-1', personsWords: 'accept it for me' },
+        { authorization: 'Bearer agent-token' }
+      )
+
+      expect({ status: response.status, body: yield* Effect.promise(() => response.json()) }).toMatchObject({
+        status: 200,
+        body: { id: 'proposal-1', status: 'approved' }
+      })
     })
   )
 })

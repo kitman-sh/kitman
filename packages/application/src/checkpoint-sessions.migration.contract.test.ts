@@ -1,6 +1,6 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { PgClient } from '@effect/sql-pg'
-import { afterAll, describe, expect, it } from '@effect/vitest'
+import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { Compression } from '@kitman/core/compression'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
@@ -43,6 +43,10 @@ const resourceClasses = '20261224093630_resource_classes'
 
 const workUnitHostCause = '20261225175131_work_unit_host_cause'
 
+const unrecordedLeases = await Effect.runPromise(migrationNamed('unrecorded_leases'))
+
+const unrecordedClaims = await Effect.runPromise(migrationNamed('unrecorded_claims'))
+
 const sessionKey = 'step-checkpoints/workspace/attempt-1/session.gz'
 
 const countedSessionKey = 'step-checkpoints/workspace/review-1/session.gz'
@@ -77,6 +81,7 @@ contract('keeping checkpoint sessions as Run Files', () => {
   const scratch = Layer.merge(KitmanDbLive, TasksLive).pipe(Layer.provideMerge(databaseBefore(migration)))
   const runtime = ManagedRuntime.make(Layer.provideMerge(ProgramRunStoreLive, Layer.merge(scratch, objects)))
 
+  beforeAll(() => runtime.context())
   afterAll(() => runtime.dispose())
 
   it.live(
@@ -197,7 +202,9 @@ contract('keeping checkpoint sessions as Run Files', () => {
                 runnerReplicaClaimTurn,
                 resourceClasses,
                 captureStep,
-                workUnitHostCause
+                workUnitHostCause,
+                unrecordedLeases,
+                unrecordedClaims
               ],
               name => migrations.apply(name)
             )

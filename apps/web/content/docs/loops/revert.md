@@ -47,6 +47,7 @@ In a terminal, each is `--input <name>=<value>`. `kitman loop input revert` sets
 | `dependents` | The later ChangeRequests into the branch that changed what the revert conflicted on. |
 | `changeRequest` | The revert ChangeRequest. |
 | `landed` | What Conductor did with the revert. |
+| `unsettled` | That the ChangeRequest is open with no Conductor to land it, so the Run reads partial. |
 | `reopened` | The original's Tasks, with the state each moved back to. |
 
 ## Every input

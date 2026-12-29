@@ -6,6 +6,8 @@ export * from './errors'
 
 export * from './event.service'
 
+export * from './environment-ends'
+
 export * from './expected-size'
 
 export { ProgramEvents, ProgramEventsLive, type ProgramStart } from './program-events'
@@ -109,13 +111,13 @@ export * from './run-displays'
 
 export { currentStepTitles } from './run-graph'
 
-export { runsBesideSlots } from './named-deploys'
+export { isDeployVerification, runsBesideSlots } from './named-deploys'
 
 export { agentWorkClaimable, attachedToWorkspace, attachedWork, runnerServesRepository } from './runner-eligibility'
 
 export { servedRepository } from './step-checkpoints'
 
-export { drainWaits, onlineRunnersOf, runsHeldBy, type OnlineRunner } from './runner-fit'
+export { drainWaits, onlineRunnersOf, runsHeldBy, runsNamed, type OnlineRunner } from './runner-fit'
 
 export { replicaEnded, replicaHeartbeat } from './runner-presence'
 
@@ -152,6 +154,8 @@ export * from './registry-connection.store'
 export * from './repository-profile-checks'
 
 export { recordProjectPlatform } from './project-platform'
+
+export { recordDeployNeedsSshAgent } from './deploy-ssh-agents'
 
 export * from './owner'
 

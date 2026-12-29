@@ -1,6 +1,7 @@
 import { ReleaseScope, ResolvedReleaseTrigger } from './release-trigger'
 import { EpicDelivery, ResolvedDeliveryTarget } from './delivery-target'
 import { BaseBranchLayer } from './target-branch'
+import { RunCheckStall } from './check-stall'
 import { InputSource } from './input-defaults'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -24,7 +25,7 @@ import { storableText } from './json'
 import { needsDecisionReason } from './needs-decision'
 import { RunOutline } from './run-outline'
 import { DisplayStep, RunStepsSource } from './display-step'
-import { EnvironmentFailure } from './test-report'
+import { EnvironmentFailure, SkippedRerun } from './test-report'
 import { AnswerSchemaJson } from './question-answer'
 import { ConversationGrant } from './conversation'
 import { DecisionBody, DraftedAnswer, DraftedOption, PmQuestionKinds } from './decision-question'
@@ -858,7 +859,9 @@ export const RunQueuePlace = Schema.Struct({
   /** Why every Runner that could run it paused claiming because its disk is low. */
   diskLow: Schema.optionalKey(Schema.String),
   /** Why every Runner that could run it holds it back under host pressure, naming the pressure. */
-  hostPressure: Schema.optionalKey(Schema.String)
+  hostPressure: Schema.optionalKey(Schema.String),
+  /** That Runners claimed the check several times in a row and gave it back unfinished each time. */
+  givenBack: Schema.optionalKey(Schema.String)
 })
 
 export type RunQueuePlace = (typeof RunQueuePlace)['Type']
@@ -937,6 +940,8 @@ export const RunEvidence = Schema.Struct({
   newNotRun: Schema.optionalKey(Schema.Array(Schema.String)),
   /** Its first run's failure that a run again on a fresh service showed was the environment's. */
   environmentFailure: Schema.optionalKey(EnvironmentFailure),
+  /** What a rerun found for tests that skipped on this tree after running on the baseline. */
+  skippedRerun: Schema.optionalKey(SkippedRerun),
   recordedAt: Timestamp
 })
 
@@ -1365,6 +1370,13 @@ export const PmQuestion = Schema.Struct({
   mine: Schema.optionalKey(Schema.Boolean)
 })
 
+/** The PM's own Run whose agent asked the Question from its Step. */
+export const AskedByPm = Schema.Struct({
+  runId: Id,
+  /** The rating of the person who answered it: whether it was theirs to decide. */
+  mine: Schema.optionalKey(Schema.Boolean)
+})
+
 /** The PM Run that answered a work Run's Question, and why. */
 export const PmAnswer = Schema.Struct({ answeredByRunId: Id, reason: QuestionText })
 
@@ -1417,6 +1429,8 @@ export const Question = Schema.Struct({
   responderPolicy: QuestionResponderPolicy,
   /** A PM asked it, of this kind, recommending this for this reason. */
   pm: Schema.optionalKey(PmQuestion),
+  /** A PM's agent asked it from a Step of the PM's own Run. */
+  askedByPm: Schema.optionalKey(AskedByPm),
   /** `open` while its Mission's PM has the first turn on it, and nobody has been told; `ended` once that turn ended. */
   pmTurn: Schema.optionalKey(Schema.Literals(['open', 'ended'])),
   pmAnswer: Schema.optionalKey(PmAnswer),
@@ -1834,7 +1848,12 @@ export const RunHeader = Schema.Struct({
   changeRequest: Schema.optionalKey(Schema.Struct({ id: Id, title: Schema.String, url: Schema.String })),
   startedBy: Schema.optionalKey(
     Schema.Union([
-      Schema.Struct({ kind: Schema.Literal('person'), name: Schema.String }),
+      Schema.Struct({
+        kind: Schema.Literal('person'),
+        name: Schema.String,
+        /** The person's own agent, when they turned on this PM through it. */
+        through: Schema.optionalKey(Schema.String)
+      }),
       Schema.Struct({ kind: Schema.Literal('event'), event: Schema.String })
     ])
   ),
@@ -1900,6 +1919,8 @@ export const RunShow = Schema.Struct({
   events: Schema.Array(ShownRunEvent),
   /** What Runners proved for the Run's `verify` Steps; Step Outputs stay claims. */
   evidence: Schema.Array(RunEvidence),
+  /** The checks of the Run's `verify` Steps a Runner ended as stalled, oldest first; missing when none stalled. */
+  stalledChecks: Schema.optionalKey(Schema.Array(RunCheckStall)),
   steers: Schema.Array(RunSteer),
   waiting: Schema.Array(RunWaiting),
   /** Every Closure, newest first; the first is the Run's. */
@@ -2123,7 +2144,7 @@ export const RunAnswer = Schema.Struct({
 
 export type RunAnswer = (typeof RunAnswer)['Type']
 
-/** Whether an answered PM interruption was its addressee's to decide. */
+/** Whether an answered PM interruption was its rater's to decide. */
 export const QuestionRating = Schema.Struct({ mine: Schema.Boolean })
 
 export type QuestionRating = (typeof QuestionRating)['Type']

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { Question } from '@kitman/core'
+import { pmInterruptionOf } from '@kitman/core/pm-interruption'
 import { notAppliedReason } from '@kitman/core/target-date-answer'
 import { rateQuestionAtom } from '~/utils/inbox-atoms'
 import { ratablePmQuestions } from '~/utils/inbox-view'
@@ -12,7 +13,7 @@ const rate = useAtomAction(rateQuestionAtom)
 const given = ref<Record<string, boolean>>({})
 
 watch(
-  () => new Map(props.questions.map(question => [question.id, question.pm?.mine])),
+  () => new Map(props.questions.map(question => [question.id, pmInterruptionOf(question)?.mine])),
   (stored, before) => {
     given.value = Object.fromEntries(Object.entries(given.value).filter(([id]) => stored.get(id) === before.get(id)))
   }
@@ -20,7 +21,7 @@ watch(
 
 const ratable = computed(() => ratablePmQuestions(props.questions, props.userId))
 
-const ratingOf = (question: Question) => given.value[question.id] ?? question.pm?.mine
+const ratingOf = (question: Question) => given.value[question.id] ?? pmInterruptionOf(question)?.mine
 
 async function rateAs(question: Question, mine: boolean) {
   if (await rate.run({ runId: question.runId, questionId: question.id, mine }))

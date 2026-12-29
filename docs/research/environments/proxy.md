@@ -37,7 +37,7 @@ cases of the environment suite.
 - "swaps a reference for its Secret's host in a connection the Engine redirects to Kitman's proxy"
 - "refuses the same reference for another host in a connection the Engine redirects to Kitman's proxy"
 
-They need KVM. A Task's checks skip them, so a person must run `bun run test:environments` by hand before a merge. The
+They need KVM. A Task's checks leave them out: CI runs them before a merge. The
 other answers on this page have no case, apart from the late ClientHello below.
 
 ## Swapping and refusing

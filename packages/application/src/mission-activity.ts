@@ -1,9 +1,17 @@
 import { safeFailureSummary } from '@kitman/core'
 import { missionUpdates, runs, taskHistory, tasks, workflowStates } from '@kitman/db'
 import { teamReadByEveryReaderOfRun } from '@kitman/db/team-reader'
-import { and, asc, desc, eq, gt, isNotNull, ne, sql } from 'drizzle-orm'
+import { fitActivity } from '@kitman-sh/sdk/loop/internal'
+import { and, desc, eq, gt, isNotNull, ne, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
-import { actsForOf, readableOf, readableMissionFor, transcriptOf, type Readable } from './cited-proposals'
+import {
+  actsForOf,
+  countBeforeLimit,
+  readableOf,
+  readableMissionFor,
+  transcriptOf,
+  type Readable
+} from './cited-proposals'
 import type { Transaction } from './program-journal'
 
 const runLimit = 50
@@ -19,7 +27,8 @@ const changeWords = (event: string) => {
 
 /**
  * A Project's Runs and Task changes since its latest posted Update, other than `run` itself, as the person `run` acts
- * for: a Run's Transcript entries only where `readableAs` admits its repositories.
+ * for: a Run's Transcript entries only where `readableAs` admits its repositories. It reads the newest first, within what
+ * a Mission Update is written from, and counts what it leaves out.
  */
 export const missionActivityForRun = (
   db: Transaction,
@@ -49,7 +58,6 @@ export const missionActivityForRun = (
     const shared = (teamId: typeof tasks.teamId | typeof runs.teamId) =>
       input.sharedOnly === true ? teamReadByEveryReaderOfRun(teamId, input.run.id) : undefined
 
-    // ponytail: the newest 50 Runs and 200 Task changes; page through them if a Project moves faster than that.
     const found = yield* db
       .select({
         id: runs.id,
@@ -58,7 +66,8 @@ export const missionActivityForRun = (
         teamId: runs.teamId,
         summary: runs.failureSummary,
         taskKey: tasks.taskKey,
-        taskTitle: tasks.title
+        taskTitle: tasks.title,
+        total: countBeforeLimit
       })
       .from(runs)
       .innerJoin(tasks, eq(tasks.id, runs.taskId))
@@ -80,16 +89,25 @@ export const missionActivityForRun = (
       input.readableAs(actsFor, workspaceId)
     )
 
-    const read = yield* Effect.forEach(found.toReversed(), run =>
-      Effect.map(admitted.has(run.teamId) ? transcriptOf(db, run.id) : Effect.succeed([]), entries => ({
-        runId: run.id,
-        loopId: run.loopId,
-        status: run.status,
-        taskKey: run.taskKey,
-        taskTitle: run.taskTitle,
-        ...(run.summary === null ? undefined : { summary: safeFailureSummary(run.summary) }),
-        entries
-      }))
+    const olderEntries: number[] = []
+
+    const read = yield* Effect.forEach(found, run =>
+      Effect.map(
+        admitted.has(run.teamId) ? transcriptOf(db, run.id) : Effect.succeed({ entries: [], total: 0 }),
+        ({ entries, total }) => {
+          olderEntries.push(total - entries.length)
+
+          return {
+            runId: run.id,
+            loopId: run.loopId,
+            status: run.status,
+            taskKey: run.taskKey,
+            taskTitle: run.taskTitle,
+            ...(run.summary === null ? undefined : { summary: safeFailureSummary(run.summary) }),
+            entries
+          }
+        }
+      )
     )
 
     const changes = yield* db
@@ -98,6 +116,7 @@ export const missionActivityForRun = (
         occurredAt: taskHistory.occurredAt,
         taskKey: tasks.taskKey,
         title: tasks.title,
+        total: countBeforeLimit,
         stateName: sql<string | null>`(
           SELECT ${workflowStates.name} FROM ${workflowStates}
           WHERE ${workflowStates.id} = ${taskHistory.payloadJson} ->> 'toStateId' AND ${workflowStates.teamId} = ${tasks.teamId}
@@ -113,11 +132,18 @@ export const missionActivityForRun = (
           since === undefined ? undefined : gt(taskHistory.occurredAt, since)
         )
       )
-      .orderBy(asc(taskHistory.occurredAt), asc(taskHistory.sequence))
+      .orderBy(desc(taskHistory.occurredAt), desc(taskHistory.sequence))
       .limit(changeLimit)
 
-    return {
+    const omitted = {
+      runs: (found[0]?.total ?? 0) - found.length,
+      taskChanges: (changes[0]?.total ?? 0) - changes.length,
+      entries: 0
+    }
+
+    const activity = {
       mission: project,
+      newestFirst: true as const,
       ...(latest === undefined ? undefined : { health: latest.health }),
       ...(since === undefined ? undefined : { since: since.toISOString() }),
       runs: read,
@@ -126,6 +152,9 @@ export const missionActivityForRun = (
         title: change.title,
         change: change.stateName === null ? changeWords(change.event) : `Moved to ${change.stateName}`,
         at: change.occurredAt.toISOString()
-      }))
+      })),
+      ...(omitted.runs + omitted.taskChanges === 0 ? undefined : { omitted })
     }
+
+    return fitActivity(activity, olderEntries)
   })

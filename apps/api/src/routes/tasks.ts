@@ -35,7 +35,6 @@ import {
   TaskThreadEntry,
   TaskThreadEntryCreate,
   TaskThreadEntryList,
-  createId,
   LiveEventTypes
 } from '@kitman/core'
 import {
@@ -64,6 +63,7 @@ import { KitmanFeedbackService } from '../services/kitman-feedback.service'
 import { FeedbackResolution, FeedbackResolve } from '@kitman/core/kitman-feedback'
 import type { RunnerService } from '../services/runner.service'
 import { LiveEventService } from '../services/live-event.service'
+import { taskLiveEvent } from '../services/live-event-builder'
 import { ContextPackService } from '../services/context-pack.service'
 import { ForgeContentAccess } from '../services/forge-content-access.service'
 import { SessionService } from '../services/session.service'
@@ -580,21 +580,18 @@ export const TaskRoutes = new Elysia({ tags: ['Tasks'] })
             entityId: question.id,
             metadata: { taskId: task.id, runId: question.runId, status: answered.status }
           })
-          yield* liveEventService.append({
-            id: createId(),
-            specversion: '1.0',
-            type: LiveEventTypes.TaskAnswerPosted,
-            source: 'kitman-api',
-            subject: `task:${task.id}`,
-            time: (yield* currentDate).toISOString(),
-            datacontenttype: 'application/json',
-            workspaceid: task.workspaceId,
-            ...(task.teamId === undefined ? undefined : { teamid: task.teamId }),
-            taskid: task.id,
-            actorid: actor.actorId,
-            actortype: actor.actorType,
-            data: { taskId: task.id, questionId: question.id, runId: question.runId, status: answered.status }
-          })
+          yield* liveEventService.append(
+            taskLiveEvent({
+              type: LiveEventTypes.TaskAnswerPosted,
+              actor,
+              workspaceId: task.workspaceId,
+              ...(task.teamId === undefined ? undefined : { teamId: task.teamId }),
+              taskId: task.id,
+              subject: question.id,
+              time: yield* currentDate,
+              data: {}
+            })
+          )
 
           return answered
         })

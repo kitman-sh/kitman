@@ -3,6 +3,7 @@ import * as Schema from 'effect/Schema'
 import {
   autoComputeConcurrency,
   defaultRunnerSettings,
+  environmentWorkOf,
   poolConcurrency,
   RunnerSettings,
   RunnerSettingsUpdate,
@@ -34,15 +35,17 @@ describe('Runner settings', () => {
     expect(defaultRunnerSettings(false).priority).toBe('normal')
   })
 
-  it('run 12 io Work Units with auto on any machine, and one compute one per 3 effective cores and 4 GiB', () => {
+  it('run 12 io Work Units with auto on any machine, and as many compute ones as it has cores and RAM for a check each', () => {
     const auto = { ioConcurrency: 'auto', computeConcurrency: 'auto' } as const
 
-    expect(poolConcurrency(auto, 24)).toEqual({ io: 12, compute: 8 })
-    expect(poolConcurrency(auto, 4)).toEqual({ io: 12, compute: 2 })
+    expect(poolConcurrency(auto, 24)).toEqual({ io: 12, compute: 6 })
+    expect(poolConcurrency(auto, 4)).toEqual({ io: 12, compute: 1 })
     expect(poolConcurrency(auto, 1)).toEqual({ io: 12, compute: 1 })
-    expect(autoComputeConcurrency(24, 64 * gib)).toBe(8)
+    expect(autoComputeConcurrency(24, 64 * gib)).toBe(6)
+    // Six side by side timed out on this machine (KIT-1445).
+    expect(autoComputeConcurrency(24, 31 * gib)).toBe(4)
     expect(autoComputeConcurrency(8, 8 * gib)).toBe(1)
-    expect(autoComputeConcurrency(16, 16 * gib)).toBe(3)
+    expect(autoComputeConcurrency(16, 16 * gib)).toBe(2)
   })
 
   it('run exactly the numbers set, neither pool bounding the other', () => {
@@ -93,6 +96,19 @@ describe('Runner settings', () => {
     const { memoryGib: _memory, cpuCores: _cores, ...before } = defaultRunnerSettings(true)
 
     expect(Schema.decodeSync(RunnerSettings)(before)).toEqual(defaultRunnerSettings(true))
+  })
+
+  it('take a disk budget for Environments of auto, its default, or a number from 20 GiB up', () => {
+    const valid = Schema.is(RunnerSettingsUpdate)
+    const { environmentDiskGib, ...before } = defaultRunnerSettings(true)
+
+    expect(environmentDiskGib).toBe('auto')
+    expect(Schema.decodeSync(RunnerSettings)(before)).toEqual(defaultRunnerSettings(true))
+
+    for (const taken of ['auto', 20, 62.5, 4096]) expect(valid({ environmentDiskGib: taken })).toBe(true)
+
+    for (const refused of [0, 19.9, -1, Number.POSITIVE_INFINITY, 'many', null])
+      expect(valid({ environmentDiskGib: refused })).toBe(false)
   })
 
   it('keep every Harness at its current version by default, and take only Harnesses Kitman pins', () => {
@@ -150,5 +166,19 @@ describe('Runner settings', () => {
     expect(vmWorkOf({ ...settings, checkSandbox: 'vm' })).toEqual(['checks'])
     expect(vmWorkOf({ ...settings, sandbox: 'vm' })).toEqual(['agents', 'checks'])
     expect(vmWorkOf({ ...settings, sandbox: 'vm', checkSandbox: 'srt' })).toEqual(['agents'])
+  })
+
+  it('name the work a Runner runs in Environments by what it applies, and its agents only once it says so', () => {
+    const settings = { ...defaultRunnerSettings(true), sandbox: 'vm' as const }
+
+    expect(environmentWorkOf({ settings })).toEqual(['checks'])
+    expect(environmentWorkOf({ settings, appliedSettings: { sandbox: 'srt' } })).toEqual(['checks'])
+    expect(environmentWorkOf({ settings, appliedSettings: { sandbox: 'vm' } })).toEqual(['agents', 'checks'])
+    expect(environmentWorkOf({ settings, appliedSettings: { sandbox: 'srt', checkSandbox: 'srt' } })).toEqual([])
+    expect(environmentWorkOf({ settings: defaultRunnerSettings(true) })).toEqual([])
+    expect(environmentWorkOf({ settings, appliedSettings: { sandbox: 'srt', programsInVm: true } })).toEqual([
+      'checks',
+      'programs'
+    ])
   })
 })

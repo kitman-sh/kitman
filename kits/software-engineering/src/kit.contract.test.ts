@@ -44,7 +44,7 @@ const efforts = new Map([
   ['writer', 'medium'],
   ['pm', 'high'],
   // These extend another of the Kit's Agents and take its effort.
-  ['planned-implementer', 'medium'],
+  ['planned-implementer', 'low'],
   ['code-reviewer', 'medium'],
   ['quality-reviewer', 'medium'],
   ['plan-reviewer', 'medium'],
@@ -196,7 +196,7 @@ contract('the Kit deployed on a Workspace against Postgres', () => {
         )
       )?.agent
 
-    expect(await resolved('planned-implementer')).toMatchObject({ role: 'implementer', effort: 'medium' })
+    expect(await resolved('planned-implementer')).toMatchObject({ role: 'implementer', effort: 'low' })
     expect(await resolved('implementer')).toMatchObject({ role: 'implementer', effort: 'medium' })
 
     await run(
@@ -219,7 +219,7 @@ contract('the Kit deployed on a Workspace against Postgres', () => {
     )
 
     expect(await resolved('planned-implementer', teamId)).toMatchObject({ role: 'implementer', effort: 'high' })
-    expect(await resolved('planned-implementer')).toMatchObject({ role: 'implementer', effort: 'medium' })
+    expect(await resolved('planned-implementer')).toMatchObject({ role: 'implementer', effort: 'low' })
   })
 
   it('serves a Loop with its Agents by role and what starts it', async () => {
@@ -340,7 +340,7 @@ const declaredIntents = {
   release: {
     goal: "Release the merged work it was started for: cut the next version, publish it, and deploy it where the repository's Deploy Targets say, or say why it stopped.",
     doneWhen: [
-      "The Output's `status` is one of `drafted`, `gate_failed`, `not_mergeable`, `rejected`, `deployed`, `published`, `already_released`, `rolled_back`, `deploy_failed`, `rollback_failed`, `export_failed`, `timed_out`, `not_deployed`, `not_due`, `nothing_to_release` and `version_taken`, and its `reason` says why the Run ended there.",
+      "The Output's `status` is one of `drafted`, `gate_failed`, `services_not_started`, `deploy_not_ready`, `not_mergeable`, `rejected`, `deployed`, `published`, `already_released`, `rolled_back`, `deploy_failed`, `rollback_failed`, `export_failed`, `timed_out`, `not_deployed`, `not_due`, `nothing_to_release` and `version_taken`, and its `reason` says why the Run ended there.",
       "When `status` is `deployed`, `published` or `already_released`, the Output's `tag` names the version. When `status` is `drafted`, the Output has `drafted`."
     ]
   },
@@ -704,6 +704,8 @@ const endings = {
       ...Object.fromEntries(
         [
           'gate_failed',
+          'services_not_started',
+          'deploy_not_ready',
           'not_mergeable',
           'rejected',
           'deployed',

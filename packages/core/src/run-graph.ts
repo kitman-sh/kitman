@@ -1,9 +1,10 @@
 import type { Question, Run, RunDisplayState, RunGraph, RunGraphNode, StepAttempt, StepFallback } from './loop'
 import type { LoopOutline } from './loop-outline'
-import { runOutline, type ReturnedRun, type SettledFirst } from './run-outline'
+import { runOutlineInTurns, type ReturnedRun, type SettledFirst } from './run-outline'
 import type { RunPhase } from './run-phases'
 import { runSteps } from './run-steps'
 import { runGraphLayout, runTickets, type RunVisit } from './run-tickets'
+import { inOneGo, type Turns } from './turns'
 
 type Reached = {
   readonly id: string
@@ -287,7 +288,10 @@ export type TaskBlock = { readonly blocking: string; readonly blocked: string }
  * The Run graph: every Step the Run reached, in columns, and which Child Runs need which (ADR-0072); with the Loop's
  * outline, that outline with each node's state (ADR-0102).
  */
-export const runGraph = (
+export const runGraph = (...read: Parameters<typeof runGraphInTurns>): RunGraph => inOneGo(runGraphInTurns(...read))
+
+/** `runGraph`, a turn at a time: the outline of a Run with a long journal takes long to work out. */
+export const runGraphInTurns = function* (
   run: ReturnedRun,
   steps: readonly RunGraphStep[],
   blocks: readonly TaskBlock[] = [],
@@ -296,7 +300,7 @@ export const runGraph = (
   outline?: LoopOutline,
   firsts: readonly SettledFirst[] = [],
   { phases = [], maxRounds }: { readonly phases?: readonly RunPhase[]; readonly maxRounds?: number | undefined } = {}
-): RunGraph => {
+): Turns<RunGraph> {
   const reached = steps.map(step => ({ step, node: nodeOf(run, step) }))
   const columns = runGraphColumns(reached.map(({ node }) => node))
   const waves = runTickets(run, columns.flat(), visits)
@@ -311,7 +315,7 @@ export const runGraph = (
   const drawn =
     outline === undefined
       ? undefined
-      : runOutline(
+      : yield* runOutlineInTurns(
           outline,
           columns.flat(),
           run,

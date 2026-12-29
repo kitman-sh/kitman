@@ -10,7 +10,9 @@ export type {
   RepositoryCommandsConfig,
   RepositoryConfig,
   RepositoryImageBuild,
+  RepositoryNetworkEntry,
   RepositoryPlatform,
+  RepositoryPrivateHost,
   RepositoryProfile,
   RepositorySandbox,
   RepositorySurface

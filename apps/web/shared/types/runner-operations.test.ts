@@ -6,6 +6,7 @@ import {
   runnerStateExactTime,
   runnerStateLabel,
   runnerStateTone,
+  runnerServicesUpdate,
   runnerUpdateDrain,
   runnerUpdateOffer
 } from './runner-operations'
@@ -147,6 +148,43 @@ describe('runnerReleaseChannel', () => {
       runnerUpdateOffer(runner({ version: '1.0.0', latestVersion: '1.1.0-rc.1', releaseChannel: 'next' }))
     ).toMatchObject({ updateNow: false })
     expect(runnerUpdateOffer(runner({ version: '1.0.0', latestVersion: '1.1.0-rc.1' }))).toBeUndefined()
+  })
+})
+
+describe('a Runner that waits to update its services', () => {
+  const until = new Date(2026, 10, 28, 15, 43)
+
+  const update = {
+    since: new Date(2026, 10, 27, 15, 43).toISOString(),
+    claimsUntil: until.toISOString(),
+    waitingFor: []
+  }
+
+  test('says what it updates, the Runs it waits for, and how long it keeps taking work', () => {
+    const waiting = runner({
+      servicesUpdate: {
+        ...update,
+        engine: '1.46.0',
+        egress: '0.127.0',
+        waitingFor: [{ runId: 'run-1', loopId: 'build', taskKey: 'KIT-541' }],
+        othersWaitingFor: 1
+      }
+    })
+
+    expect(runnerServicesUpdate(waiting, { now: new Date(2026, 10, 28, 15, 20) })).toEqual({
+      text: 'build-box updates its Engine to 1.46.0 and its Egress to 0.127.0 once no Environment of the Runs below runs. It keeps taking work until Nov 28, 3:43 PM, then takes none that needs an Environment until it has switched.',
+      waitingFor: [{ runId: 'run-1', label: 'KIT-541 build' }],
+      others: '1 other Run you cannot see'
+    })
+    expect(runnerStateLabel(waiting)).toBe('Online')
+  })
+
+  test('says when it takes no more work that needs an Environment', () => {
+    expect(runnerServicesUpdate(runner({ servicesUpdate: { ...update, egress: '0.127.0' } }), { now: until })).toEqual({
+      text: 'build-box updates its Egress to 0.127.0 as soon as no Environment runs. Until then it takes no work that needs an Environment.',
+      waitingFor: []
+    })
+    expect(runnerServicesUpdate(runner({}), { now: until })).toBeUndefined()
   })
 })
 

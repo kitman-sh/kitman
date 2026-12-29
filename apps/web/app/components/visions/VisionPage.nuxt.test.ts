@@ -1,5 +1,5 @@
 import { AtomRegistry, registryKey } from '@effect/atom-vue'
-import type { Measure, Vision } from '@kitman-sh/sdk/effect'
+import { KitmanEffectClient, type Measure, type Vision } from '@kitman-sh/sdk/effect'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import VisionsPage from '~/pages/visions/index.vue'
 import VisionRoutePage from '~/pages/visions/[id].vue'
@@ -246,11 +246,14 @@ const mountVision = async (vision: Vision = growth) => {
   return Object.assign(wrapper, { registry })
 }
 
-const readAgainAnswering = async (wrapper: Awaited<ReturnType<typeof mountVision>>, status: number) => {
+const shownFor = { 404: 'Vision not read', 503: 'Kitman is having trouble right now' } as const
+
+/** Reads the Vision again and waits until the page shows this answer, not an earlier one. */
+const readAgainAnswering = async (wrapper: Awaited<ReturnType<typeof mountVision>>, status: keyof typeof shownFor) => {
   await forgetUnheld()
   visionStatus = status
   wrapper.registry.refresh(visionAtom('ws-1')('growth'))
-  await flushPromises()
+  await vi.waitFor(() => expect(wrapper.text()).toContain(shownFor[status]), { timeout: 10_000 })
 }
 
 afterEach(() => {
@@ -321,6 +324,21 @@ describe('a Vision page', () => {
       { method: 'POST', path: '/v1/proposals/second/approve', body: { revisionId: 'second-r1' } },
       { method: 'POST', path: '/v1/proposals/second/apply', body: { revisionId: 'second-r1' } }
     ])
+  })
+
+  test("accepts a proposed Mission through the SDK's acceptMissionProposal, as the CLI does", async () => {
+    const accept = vi.spyOn(KitmanEffectClient.prototype, 'acceptMissionProposal')
+
+    try {
+      const wrapper = await mountVision()
+
+      await wrapper.get('button[aria-label="Accept Onboarding"]').trigger('click')
+      await flushPromises()
+
+      expect(accept).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'second' }), 'second-r1')
+    } finally {
+      accept.mockRestore()
+    }
   })
 
   test('applies an approved proposed Mission without approving it again', async () => {
@@ -450,13 +468,11 @@ describe('a Vision page', () => {
 
     expect(wrapper.find('#vision-removed-links').exists()).toBe(true)
 
-    for (const status of [404, 503]) {
+    for (const status of [404, 503] as const) {
       await readAgainAnswering(wrapper, status)
 
-      await vi.waitFor(() => {
-        expect(wrapper.find('#vision-removed-links').exists()).toBe(false)
-        expect(wrapper.text()).toContain('The Vision could not be read')
-      })
+      expect(wrapper.find('#vision-removed-links').exists()).toBe(false)
+      expect(wrapper.text()).toContain('The Vision could not be read')
     }
   })
 

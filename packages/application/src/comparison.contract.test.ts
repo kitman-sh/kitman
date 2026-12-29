@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from '@effect/vitest'
+import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { createId, type CommitHistory } from '@kitman/core'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import {
@@ -242,6 +242,7 @@ const compared = (
 const taskOf = (task: Task) => ({ id: task.id, key: task.key, title: task.title })
 
 contract('a comparison against Postgres', () => {
+  beforeAll(() => Effect.runPromise(Effect.asVoid(workspace)))
   afterAll(() => runtime.dispose())
 
   it.effect('finds a squash, a merge commit and a rebase by what each merged as, with the Tasks the Run may show', () =>

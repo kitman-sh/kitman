@@ -1,5 +1,5 @@
 import type { AgentEvent, TranscriptEntry } from '@kitman/core'
-import { LiveEventTypes, noWebSearchLine } from '@kitman/core/browser'
+import { LiveEventTypes, noWebSearchLine, privateHostsIgnoredLine, refusedNetworkHostText } from '@kitman/core/browser'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { BrowserRequestError } from './browser-request'
@@ -69,7 +69,9 @@ export type TranscriptRow =
   | Row<'answer', { readonly text: string }>
   | Row<'steer', { readonly text: string }>
   | Row<'secret_refused', { readonly reference?: string; readonly host: string; readonly reason: string }>
+  | Row<'network_host_refused', { readonly text: string }>
   | Row<'no_web_search', { readonly text: string }>
+  | Row<'private_hosts_ignored', { readonly text: string }>
   | Row<'harness_error', { readonly text: string }>
   | Row<'lifecycle', { readonly label: string }>
 
@@ -156,8 +158,14 @@ export const transcriptRows = (entries: readonly TranscriptEntry[]): readonly Tr
           reason: event.reason
         })
         break
+      case 'network_host_refused':
+        rows.push({ kind: 'network_host_refused', key, at, text: refusedNetworkHostText(event) })
+        break
       case 'no_web_search':
         rows.push({ kind: 'no_web_search', key, at, text: noWebSearchLine(event) })
+        break
+      case 'private_hosts_ignored':
+        rows.push({ kind: 'private_hosts_ignored', key, at, text: privateHostsIgnoredLine(event) })
         break
       case 'harness_error':
         rows.push({ kind: 'harness_error', key, at, text: event.text })

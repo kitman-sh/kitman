@@ -19,6 +19,8 @@ const me = useSignedInPersonId(workspaceId)
 
 const runners = useRunnerOperationsQuery(workspaceId)
 
+const refetchInTurn = useRefetchInTurn()
+
 const client = () => createKitmanClient(config.public.kitmanApiBaseUrl)
 
 const pairing = ref<PairingCode | null>(null)
@@ -40,7 +42,7 @@ const { status, view, refresh } = usePairingWait({
   // A shared Runner takes its code's id.
   runnerId: () => (props.target === undefined ? undefined : props.target.kind === 'runner' ? props.target.runnerId : pairing.value?.id),
   now: () => now.value,
-  refetchRunners: () => void runners.refetch(),
+  refetchRunners: () => void refetchInTurn({ queryKey: runnerOperationsQueryKey(workspaceId.value) }),
   fetchStatus: pairingId =>
     kitmanRequest('getPairingCodeStatus', client().getPairingCodeStatus(workspaceId.value, pairingId))
 })

@@ -153,6 +153,23 @@ describe('a Plan Run’s tickets', () => {
     })
   })
 
+  test('show one that waits for its blockers as reached, with that wait among its Steps', () => {
+    const graph = runGraph(
+      running,
+      [activity('blockers_in_base/ticketBased[api]/blockersAwaited/baseLooked/read', 6)],
+      [],
+      implementing(ticket('api'), ticket('cli'))
+    )
+
+    expect(states(graph)).toEqual([
+      [
+        ['api', 'running', 'open'],
+        ['cli', 'queued', 'open']
+      ]
+    ])
+    expect(graph.waves?.[0]?.[0]?.steps).toEqual(['blockers_in_base/ticketBased[api]/blockersAwaited/baseLooked/read'])
+  })
+
   test('keep one entry through a rebuild and a retry, in the wave’s one column', () => {
     const steps = [
       activity('integration_branch/integrated[default]/head', 5),
@@ -201,6 +218,29 @@ describe('a Plan Run’s tickets', () => {
         ['cli', 'failed', 'failed']
       ],
       [['web', 'stopped', 'skipped']]
+    ])
+  })
+
+  test('show one whose retry waits for its integration branch to be caught up as going on, with those it blocks', () => {
+    const visits = [
+      ...implementing(ticket('cli'), ticket('web', ['cli'])),
+      visit('ticketBuilt[cli]', 7, 'Failed'),
+      visit('retried[cli]', 9, 'RetryBehind')
+    ]
+
+    const answered = question('retried[cli]/failureAnswered/failed', 8, 9)
+
+    const statesAfter = (steps: readonly RunGraphStep[], ...more: readonly RunVisit[]) =>
+      states(runGraph(running, [answered, ...steps], [], [...visits, ...more]))
+
+    expect(statesAfter([])).toEqual([[['cli', 'running', 'open']], [['web', 'queued', 'open']]])
+    expect(statesAfter([child('retried[cli]#2/ticketBuilt[cli]/buildTried/build', 10)])).toEqual([
+      [['cli', 'running', 'open']],
+      [['web', 'queued', 'open']]
+    ])
+    expect(statesAfter([], visit('retried[cli]#2', 12, 'Merged'))).toEqual([
+      [['cli', 'succeeded', 'merged']],
+      [['web', 'queued', 'open']]
     ])
   })
 

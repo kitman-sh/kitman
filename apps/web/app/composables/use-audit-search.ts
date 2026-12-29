@@ -7,6 +7,8 @@ type AuditDateFilter = 'all' | '24h' | '7d' | '30d'
 type AuditRiskFilter = 'all' | 'high' | 'medium' | 'low'
 
 export interface AuditSearchValues {
+  /** Only what the person did, or their own agent did for them, which is all a non-admin may list. */
+  readonly mine?: boolean
   readonly entityType?: string
   readonly entityId?: string
   readonly action?: string
@@ -46,6 +48,7 @@ export function auditSearchRequest(
   cursor?: string
 ): AuditEventListQuery {
   return {
+    ...(values.mine ? { mine: 'true' as const } : undefined),
     ...(values.entityType ? { entityType: values.entityType } : undefined),
     ...(values.entityId ? { entityId: values.entityId } : undefined),
     ...(values.action ? { action: values.action } : undefined),
@@ -66,6 +69,8 @@ export function auditSearchRequest(
 
 export interface AuditSearchQueryInput {
   readonly workspaceId: Ref<string>
+  /** Undefined until the person's role is known, which the search waits for. */
+  readonly mine: Ref<boolean | undefined>
   readonly entityType: Ref<string>
   readonly entityId: Ref<string>
   readonly action: Ref<string>
@@ -97,6 +102,7 @@ export function useAuditSearchQuery(input: AuditSearchQueryInput) {
   )
 
   const values = computed<AuditSearchValues>(() => ({
+    mine: input.mine.value ?? false,
     entityType: input.entityType.value,
     entityId: input.entityId.value,
     action: input.action.value,
@@ -117,6 +123,7 @@ export function useAuditSearchQuery(input: AuditSearchQueryInput) {
     'kitman',
     'audit-events',
     input.workspaceId.value,
+    values.value.mine ?? false,
     values.value.entityType ?? '',
     values.value.entityId ?? '',
     values.value.action ?? '',
@@ -144,7 +151,10 @@ export function useAuditSearchQuery(input: AuditSearchQueryInput) {
         signal
       ),
     enabled: useHydratedQueryEnabled(
-      () => Boolean(input.workspaceId.value) && Boolean(input.entityType.value) === Boolean(input.entityId.value)
+      () =>
+        Boolean(input.workspaceId.value) &&
+        input.mine.value !== undefined &&
+        Boolean(input.entityType.value) === Boolean(input.entityId.value)
     ),
     retry: false
   })

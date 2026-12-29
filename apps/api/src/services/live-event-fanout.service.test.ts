@@ -521,6 +521,38 @@ describe('createLiveEventFanoutRuntime', () => {
     }).pipe(Effect.scoped)
   )
 
+  it.effect('delivers every change of network hosts, however many come at once', () =>
+    Effect.gen(function* () {
+      const { runtime, clients } = yield* fanout()
+      const received: WorkSignalFanoutNotification[] = []
+      const gate = yield* Deferred.make<void>()
+
+      yield* runtime.subscribeWorkSignal(signal =>
+        Effect.andThen(
+          Effect.sync(() => received.push(signal)),
+          received.length === 0 ? Deferred.await(gate) : Effect.void
+        )
+      )
+
+      const changes = [
+        { workspaceId: 'ws-1', teamId: 'team-1', networkHostsChange: 'change-1', claimable: false },
+        { workspaceId: 'ws-1', teamId: 'team-2', networkHostsChange: 'change-2', claimable: false },
+        { workspaceId: 'ws-1', runId: 'run-1', networkHostsChange: 'change-3', claimable: false }
+      ]
+
+      for (const change of changes) {
+        clients[0]?.emitWorkSignal(encodeJsonStringSync(change))
+        yield* Effect.yieldNow
+      }
+
+      yield* Deferred.succeed(gate, undefined)
+
+      for (let turn = 0; turn < 10; turn += 1) yield* Effect.yieldNow
+
+      expect(received).toEqual(changes)
+    }).pipe(Effect.scoped)
+  )
+
   it.effect('keeps a Runner-addressed wake hint apart from a Workspace wake hint in flight', () =>
     Effect.gen(function* () {
       const { runtime, clients } = yield* fanout()

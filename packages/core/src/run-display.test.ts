@@ -419,6 +419,23 @@ describe('runDisplay', () => {
     ).toEqual({ state: 'running', retried: false, summary: 'In cool-down' })
   })
 
+  test('a Run waiting on a forge that did not answer says for which Step and when it asks again', () => {
+    const firesAt = '2026-12-24T09:16:23.000Z'
+
+    expect(
+      runDisplay(
+        input(run('running'), {
+          steps: [step('review', 'running')],
+          waiting: [{ kind: 'clock', name: 'looked#7/pipeline/unconfirmed/2', firesAt }]
+        })
+      )
+    ).toEqual({
+      state: 'running',
+      retried: false,
+      summary: `The forge did not answer looked#7/pipeline, asking again at ${firesAt}; In review`
+    })
+  })
+
   test('a failed or expired Run is failed, with its failure summary, whether or not a Runner is online', () => {
     expect(
       runDisplay(input(run('failed', { failureSummary: 'verify:2 failed: test' }), { runnerOnline: false }))

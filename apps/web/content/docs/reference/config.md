@@ -53,14 +53,14 @@ kitman validate
 
 A string is enough. An object can say more:
 
-| Field       | What it does                                                          |
-| ----------- | --------------------------------------------------------------------- |
-| `command`   | What to run                                                           |
-| `directory` | Where to run it                                                       |
-| `affected`  | A shorter run for each round of a Build: only what the change touches |
-| `tier`      | `inner` runs in every round, `gate` once before it lands              |
-| `pipeline`  | This is the repository's pipeline, for a forge that runs none         |
-| `secrets`   | The Secrets it gets as environment variables                          |
+| Field       | What it does                                                                                                                        |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `command`   | What to run                                                                                                                         |
+| `directory` | Where to run it                                                                                                                     |
+| `affected`  | A shorter run: only what the change touches. Used in each round of a Build, and to land it where your forge requires its own checks |
+| `tier`      | `inner` runs in every round, `gate` once before it lands                                                                            |
+| `pipeline`  | This is the repository's pipeline, for a forge that runs none                                                                       |
+| `secrets`   | The Secrets it gets as environment variables                                                                                        |
 
 ## A Surface
 
@@ -94,6 +94,20 @@ export default defineRepository({
   sandbox: { services: [{ kind: 'postgres', checks: ['test'] }] }
 })
 ```
+
+The test an agent writes to reproduce a bug gets one too, when it names the check it is part of, such as `test`. It gets none of that check's Secrets. The database starts empty, so a script that runs one test has to migrate it first.
+
+## A host on your private network
+
+Kitman's virtual machines refuse every private address. List the one they need:
+
+```ts
+export default defineRepository({
+  network: ['github.com', { host: 'db.internal', private: true }, { host: '10.0.0.4:5432', private: true }]
+})
+```
+
+A name can leave its port out; an IP address can't. Ranges and wildcards are refused. For a service that speaks neither HTTP nor TLS, such as a database, list its IP address. It counts once your default branch has it, and only in the `vm` sandbox: `srt` and `docker` ignore it and say so. A block still wins.
 
 ## Who can change it
 

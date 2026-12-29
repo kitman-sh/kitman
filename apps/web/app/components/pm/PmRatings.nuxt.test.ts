@@ -84,6 +84,26 @@ describe('PmRatings', () => {
     expect(yes?.attributes('aria-pressed')).toBe('false')
   })
 
+  test("asks the person who answered a Question a PM's agent asked from its Step, not its addressee", async () => {
+    const { pm: _pm, ...work } = question('q-step', {
+      askedByPm: { runId: 'run-pm', mine: true },
+      answer: {
+        value: 'In my own words',
+        answeredByUserId: 'owner',
+        answeredAt: '2026-12-10T10:00:00.000Z',
+        idempotencyKey: 'answer-1'
+      }
+    })
+
+    const { wrapper } = await mountFor('owner', [work])
+
+    expect(wrapper.findAll('[role="group"] button').map(button => button.attributes('aria-pressed'))).toEqual([
+      'true',
+      'false'
+    ])
+    expect((await mountFor('lead', [work])).wrapper.findAll('[role="group"]')).toHaveLength(0)
+  })
+
   test('shows a rating changed elsewhere over the one given here', async () => {
     const { wrapper } = await mountFor('lead', [question('q-asked')])
     const pressed = () => wrapper.findAll('[role="group"] button').map(button => button.attributes('aria-pressed'))

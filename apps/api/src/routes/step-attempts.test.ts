@@ -65,7 +65,8 @@ const ask = (
           stepRunFiles: notUsed,
           stepFailedChecks: notUsed,
           stepCheckOutput: notUsed,
-          stepRunFile: notUsed
+          stepRunFile: notUsed,
+          stepVisionRecord: notUsed
         } as never)
       ),
       Context.add(
@@ -111,6 +112,21 @@ describe('StepAttempt questions route', () => {
 
       expect(status).toBe(200)
       expect(received[0]?.humanOnly).toBe(true)
+    })
+  )
+
+  it.effect('passes freeText beside options to the service as the agent gave it', () =>
+    Effect.gen(function* () {
+      const { status, received } = yield* ask({
+        prompt: 'Which first?',
+        options: ['Deploys', 'Checks'],
+        freeText: true,
+        recommended: 'Deploys',
+        recommendationReason: 'They hold back releases.'
+      })
+
+      expect(status).toBe(200)
+      expect(received[0]).toMatchObject({ options: ['Deploys', 'Checks'], freeText: true })
     })
   )
 

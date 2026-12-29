@@ -140,6 +140,10 @@ import {
   type ProjectUpdateDraftList,
   type MissionAutoPost,
   type MissionAutoPostSet,
+  type MissionDeliveryGrant,
+  type MissionDeliveryGrantActList,
+  type MissionDeliveryGrantActsOptions,
+  type MissionDeliveryGrantSet,
   type ProjectUpdateList,
   type ProjectUpdatePost,
   type ProjectProgress,
@@ -204,6 +208,8 @@ import type {
   RunnerWorkspaceAttachmentList,
   RunnerDefaultHarnessInput,
   RunnerSettingsHistory,
+  RunnerEnvironments,
+  RunnerEnvironmentsQuery,
   RunnerSizes,
   RunnerSettingsUpdate,
   RunnerRescope,
@@ -221,6 +227,7 @@ import type {
   DeployList,
   DeployTargets,
   DeployTargetsView,
+  PersonsDecision,
   MissionReleaseRequest as ProjectReleaseRequest,
   MissionReleaseResult as ProjectReleaseResult,
   ChangeRequestList,
@@ -572,6 +579,10 @@ export type {
   ProjectUpdateDraftList,
   MissionAutoPost,
   MissionAutoPostSet,
+  MissionDeliveryGrant,
+  MissionDeliveryGrantActList,
+  MissionDeliveryGrantActsOptions,
+  MissionDeliveryGrantSet,
   ProjectUpdateList,
   ProjectUpdatePost,
   ProjectProgress,
@@ -1022,6 +1033,34 @@ export class KitmanClient {
     return this.run(this.effectClient.setMissionAutoPost(workspaceId, missionId, input))
   }
 
+  getMissionDeliveryGrant(workspaceId: string, missionId: string): Promise<MissionDeliveryGrant> {
+    return this.run(this.effectClient.getMissionDeliveryGrant(workspaceId, missionId))
+  }
+
+  setMissionDeliveryGrant(
+    workspaceId: string,
+    missionId: string,
+    input: MissionDeliveryGrantSet
+  ): Promise<MissionDeliveryGrant> {
+    return this.run(this.effectClient.setMissionDeliveryGrant(workspaceId, missionId, input))
+  }
+
+  revokeMissionDeliveryGrant(
+    workspaceId: string,
+    missionId: string,
+    input?: PersonsDecision
+  ): Promise<MissionDeliveryGrant> {
+    return this.run(this.effectClient.revokeMissionDeliveryGrant(workspaceId, missionId, input))
+  }
+
+  listMissionDeliveryGrantActs(
+    workspaceId: string,
+    missionId: string,
+    options: MissionDeliveryGrantActsOptions = {}
+  ): Promise<MissionDeliveryGrantActList> {
+    return this.run(this.effectClient.listMissionDeliveryGrantActs(workspaceId, missionId, options))
+  }
+
   listMissionDrafts(workspaceId: string, missionId: string): Promise<ProjectUpdateDraftList> {
     return this.run(this.effectClient.listMissionDrafts(workspaceId, missionId))
   }
@@ -1104,20 +1143,24 @@ export class KitmanClient {
     return this.run(this.effectClient.startVisionPm(workspaceId, visionId, input))
   }
 
-  requestVisionPmProposals(workspaceId: string, visionId: string): Promise<ProposalsRequested> {
-    return this.run(this.effectClient.requestVisionPmProposals(workspaceId, visionId))
+  requestVisionPmProposals(
+    workspaceId: string,
+    visionId: string,
+    input?: PersonsDecision
+  ): Promise<ProposalsRequested> {
+    return this.run(this.effectClient.requestVisionPmProposals(workspaceId, visionId, input))
   }
 
-  stopVisionPm(workspaceId: string, visionId: string): Promise<PmRunStarted> {
-    return this.run(this.effectClient.stopVisionPm(workspaceId, visionId))
+  stopVisionPm(workspaceId: string, visionId: string, input?: PersonsDecision): Promise<PmRunStarted> {
+    return this.run(this.effectClient.stopVisionPm(workspaceId, visionId, input))
   }
 
   startMissionPm(workspaceId: string, missionId: string, input: PmStart = {}): Promise<PmRunStarted> {
     return this.run(this.effectClient.startMissionPm(workspaceId, missionId, input))
   }
 
-  stopMissionPm(workspaceId: string, missionId: string): Promise<PmRunStarted> {
-    return this.run(this.effectClient.stopMissionPm(workspaceId, missionId))
+  stopMissionPm(workspaceId: string, missionId: string, input?: PersonsDecision): Promise<PmRunStarted> {
+    return this.run(this.effectClient.stopMissionPm(workspaceId, missionId, input))
   }
 
   addMissionMember(workspaceId: string, missionId: string, input: { readonly userId: string }): Promise<Project> {
@@ -1153,8 +1196,13 @@ export class KitmanClient {
     return this.run(this.effectClient.updateVisionMeasure(workspaceId, visionId, measureId, input))
   }
 
-  deleteVisionMeasure(workspaceId: string, visionId: string, measureId: string): Promise<MeasureList> {
-    return this.run(this.effectClient.deleteVisionMeasure(workspaceId, visionId, measureId))
+  deleteVisionMeasure(
+    workspaceId: string,
+    visionId: string,
+    measureId: string,
+    input?: PersonsDecision
+  ): Promise<MeasureList> {
+    return this.run(this.effectClient.deleteVisionMeasure(workspaceId, visionId, measureId, input))
   }
 
   recordVisionMeasure(
@@ -1848,6 +1896,10 @@ export class KitmanClient {
 
   listRunnerSizes(runnerId: string): Promise<RunnerSizes> {
     return this.run(this.effectClient.listRunnerSizes(runnerId))
+  }
+
+  getRunnerEnvironments(runnerId: string, options: RunnerEnvironmentsQuery = {}): Promise<RunnerEnvironments> {
+    return this.run(this.effectClient.getRunnerEnvironments(runnerId, options))
   }
 
   setRunnerDefaultHarness(runnerId: string, input: RunnerDefaultHarnessInput): Promise<Runner> {

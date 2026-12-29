@@ -20,7 +20,8 @@ import {
   runners,
   scheduleVersions,
   users,
-  visionMeasures
+  visionMeasures,
+  visionMeasureValues
 } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
@@ -422,6 +423,39 @@ contract('Catalog measures from Kitman’s own facts on Postgres', () => {
       expect(yield* run(movedOf(rate.id))).toEqual([
         expect.objectContaining({ previous: 100, value: 50, moved: 'away', onTarget: false })
       ])
+    })
+  )
+
+  it.live('tells a measure no change has reached yet from one that should have a value', () =>
+    Effect.gen(function* () {
+      const space = yield* run(vision('Awaited'))
+      const rate = yield* run(measureOf(space, 'build_finish_rate'))
+      const lead = yield* run(measureOf(space, 'task_lead_time'))
+      const work = yield* run(taskIn(space.missionId))
+
+      const awaited = run(
+        Effect.flatMap(CatalogMeasures, measures => measures.awaited(space.visionId)).pipe(
+          Effect.map(reasons => Object.fromEntries(reasons))
+        )
+      )
+
+      expect(yield* awaited).toEqual({ [rate.id]: 'no_change', [lead.id]: 'no_change' })
+
+      yield* build(work.id, 'succeeded')
+
+      expect(yield* awaited).toEqual({ [lead.id]: 'no_change' })
+
+      // As if Kitman had missed the Build's end.
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          Effect.andThen(
+            db.delete(visionMeasureValues).where(eq(visionMeasureValues.measureId, rate.id)),
+            db.update(visionMeasures).set({ valueCount: 0 }).where(eq(visionMeasures.id, rate.id))
+          )
+        )
+      )
+
+      expect(yield* awaited).toEqual({ [rate.id]: 'overdue', [lead.id]: 'no_change' })
     })
   )
 

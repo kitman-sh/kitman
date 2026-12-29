@@ -25,7 +25,7 @@ type ProjectedTask = Omit<TaskProjectedStatus, 'action'> & {
 const later = (at: string, other: string | undefined) =>
   other !== undefined && Date.parse(other) > Date.parse(at) ? other : at
 
-/** A Task's projected status: its latest Run's while that needs a person, else its Workflow State's (ADR-0117). */
+/** A Task's projected status: its latest Run's while that needs a person, else its Workflow State's (ADR-0144). */
 export const projectTaskStatus = (input: TaskStatusInput): ProjectedTask => {
   const { state, run, categorySince } = input
   const needsYou = run?.status.kind === 'needs_you'

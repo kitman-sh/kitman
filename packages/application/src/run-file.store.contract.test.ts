@@ -1693,6 +1693,10 @@ contract('RunFileStore against Postgres', () => {
       yield* run(upload(slotted.upload.url, stored, 'text/x-log'))
       const kept = yield* run(RunFileStore.use(store => store.complete(scope(a, runA), { fileId: slotted.file.id })))
 
+      yield* run(
+        KitmanDb.use(kitman => kitman.update(runFiles).set({ verificationAttempt: 2 }).where(eq(runFiles.id, kept.id)))
+      )
+
       const page = yield* run(
         RunFileStore.use(store =>
           store.search({
@@ -1709,7 +1713,7 @@ contract('RunFileStore against Postgres', () => {
 
       expect(page.matches).toHaveLength(1)
       expect(page.matches[0]).toMatchObject({
-        file: { id: kept.id, name: 'searchable-check.log' },
+        file: { id: kept.id, name: 'searchable-check.log', verificationAttempt: 2 },
         run: { id: runA, loopId: 'run-files-contract' },
         lineNumber: 2,
         line: 'FAIL: needle-1004 in suite A',

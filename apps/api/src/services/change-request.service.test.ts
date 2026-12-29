@@ -179,6 +179,7 @@ function repoBindingRow(overrides: Partial<typeof repoBindings.$inferSelect> = {
     runnerPushTokenRefusedAt: null,
     deployTargetsJson: [],
     deployTargetRunnersJson: {},
+    deployNeedsSshAgent: false,
     projectPlatform: null,
     createdAt: now,
     updatedAt: now,
@@ -1284,7 +1285,7 @@ describe('ChangeRequestServiceLive', () => {
       expect(encodeUnknownJsonStringSync(insertedThreadEntries[0]?.metadataJson)).not.toContain('provider_approval')
       expect(events[0]).toMatchObject({
         type: 'dev.kitman.change_request.review.recorded.v1',
-        data: { changeRequestId: 'cr-1', outcome: 'approved', providerActionCount: 1 }
+        data: { kind: 'change_request', changeRequestId: 'cr-1' }
       })
       expect(
         Cause.squash(

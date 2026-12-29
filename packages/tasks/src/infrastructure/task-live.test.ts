@@ -55,7 +55,6 @@ describe('a Task change on the live channel', () => {
         operation: 'created',
         workspaceId: 'ws-1',
         taskId: 'task-1',
-        title: 'Ship it',
         entityVersion: '3'
       }
     })
