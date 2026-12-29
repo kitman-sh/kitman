@@ -17,7 +17,9 @@ import {
   reasonWithSlotsHeld,
   slotsHeld,
   diskLowWords,
+  givenBackWords,
   hostPressureWords,
+  keepsBeingGivenBack,
   type HeldUnderPressure,
   updateDrainWords,
   unseenWorkWords,
@@ -242,6 +244,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
           devIn: kitVersions.workspaceId,
           devStatus: kitVersions.status,
           kind: workUnits.kind,
+          claims: workUnits.leaseAttempt,
           claimRank: workUnits.claimRank,
           ships: claimShips,
           priority: claimPriority,
@@ -685,7 +688,11 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
         ...(movesUpAt === undefined ? undefined : { movesUpAt: movesUpAt.toISOString() }),
         ...(slotByAgingAt === undefined ? undefined : { slotByAgingAt: slotByAgingAt.toISOString() }),
         ...unrunnableOf(row),
-        ...(quotaUntil === undefined ? undefined : { quotaUntil })
+        ...(quotaUntil === undefined ? undefined : { quotaUntil }),
+        // Only a check: other work gives its slot back as it waits, such as on a Question.
+        ...(row.kind === 'verification' && keepsBeingGivenBack(row.claims)
+          ? { givenBack: givenBackWords(row.claims) }
+          : undefined)
       }
 
       const need = workNeed(row)

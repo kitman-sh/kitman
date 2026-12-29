@@ -109,6 +109,7 @@ Some operations are a person's decision. The person's own agent, signed in by th
 - `kitman.proposals.approve`, `kitman.proposals.apply` and `kitman.proposals.reject` on a Mission Proposal. Accepting one is `approve`, then `apply`, which creates its Mission.
 - `kitman.visions.pm.start`, `kitman.visions.pm.stop` and `kitman.visions.pm.shape`, and `kitman.missions.pm.start` and `kitman.missions.pm.stop`.
 - `kitman.visions.measures.add`, `kitman.visions.measures.update` and `kitman.visions.measures.remove`.
+- `kitman.missions.deliveryGrant.set` and `kitman.missions.deliveryGrant.revoke`.
 
 Send what they said, in their own words, as `personsWords` in `input`:
 

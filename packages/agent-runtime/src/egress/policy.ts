@@ -28,10 +28,10 @@ export const EnvironmentPolicy = Schema.Struct({
   privateHosts: Schema.optionalKey(Schema.Array(PrivateNetworkHost)),
   /** Wins over `allowed` and `privateHosts`. */
   blocked: Schema.Array(BlockedNetworkHost),
+  /** Names the certificate the Environment trusts, by `certificateId`; none before it was given one. */
+  trusts: Schema.optionalKey(Schema.String),
   work: Work,
-  secrets: Schema.optionalKey(EnvironmentSecrets),
-  /** The certificate, in PEM, of the authority the Environment trusts. */
-  trusted: Schema.optionalKey(Schema.String)
+  secrets: Schema.optionalKey(EnvironmentSecrets)
 })
 
 export type EnvironmentPolicy = typeof EnvironmentPolicy.Type

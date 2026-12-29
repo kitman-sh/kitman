@@ -21,6 +21,8 @@ import {
   type TaskDelivery,
   type MissionUpdate,
   type MissionUpdateDraft,
+  type MissionDeliveryGrant,
+  type MissionDeliveryGrantAct,
   type MissionPmPostGrant,
   type AutoPosted,
   type MissionUpdateId,
@@ -756,6 +758,26 @@ export class MissionRepository extends Context.Service<
       workspaceId: string | undefined,
       lapsed: { readonly reason: string; readonly at: Date }
     ) => Effect.Effect<number>
+    /** The Mission's unrevoked delivery grant, live or expired. */
+    readonly unrevokedDeliveryGrant: (projectId: MissionId) => Effect.Effect<Option.Option<MissionDeliveryGrant>>
+    /** Records the grant; the Mission must hold no unrevoked one. */
+    readonly insertDeliveryGrant: (workspaceId: string, grant: MissionDeliveryGrant) => Effect.Effect<void>
+    /** Revokes the unrevoked grant, by a person or, with none, by Kitman for `reason`; false when there was none. */
+    readonly revokeDeliveryGrant: (
+      projectId: MissionId,
+      revoked: { readonly by?: UserId; readonly reason: string; readonly at: Date }
+    ) => Effect.Effect<boolean>
+    /** Revokes, by Kitman for `reason`, the unrevoked delivery grants of the Missions the person leads. */
+    readonly revokeDeliveryGrantsLedBy: (
+      leadId: UserId,
+      workspaceId: string | undefined,
+      revoked: { readonly reason: string; readonly at: Date }
+    ) => Effect.Effect<void>
+    /** Newest first; an unreadable cursor starts over. */
+    readonly deliveryGrantActs: (
+      projectId: MissionId,
+      page: { readonly limit: number; readonly cursor?: string | undefined }
+    ) => Effect.Effect<{ readonly items: readonly MissionDeliveryGrantAct[]; readonly nextCursor?: string }>
     /** False when it was posted or discarded first. */
     readonly discardDraft: (draftId: MissionUpdateId) => Effect.Effect<boolean>
     /** What progress needs of every Task planned into the Workspace's Projects. */

@@ -3,7 +3,7 @@ import { egressControl } from '@kitman/agent-runtime/egress/control'
 import { clientHello, engineConnection } from '@kitman/agent-runtime/egress/fake-engine.test-support'
 import { VmId } from '@kitman/agent-runtime/egress/policy'
 import { freePort } from '@kitman/agent-runtime/half-close.test-support'
-import { runnerAuthority } from '@kitman/agent-runtime/runner-authority'
+import { certificateId, runnerAuthority } from '@kitman/agent-runtime/runner-authority'
 import { unixSocketsAllowed } from '@kitman/agent-runtime/unix-sockets.test-support'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
@@ -43,10 +43,10 @@ describe('kitman egress serve', () => {
           token: (yield* readText(`${directory}/token`)).trim(),
           vm,
           to: { address: '203.0.113.7', port: 443 },
-          firstBytes: clientHello('unlisted.example')
+          firstBytes: 'GET / HTTP/1.1\r\nHost: unlisted.example\r\n\r\n'
         })
 
-        expect(answered.answer).toBe('deny')
+        expect(answered.read).toContain('Kitman-Blocked-Host: unlisted.example')
         expect((yield* loggedLines).at(-1)).toBe(
           `{"event":"egress_refused","vm":"${vm}","host":"unlisted.example","port":443,"reason":"not_allowed"}`
         )
@@ -59,7 +59,7 @@ describe('kitman egress serve', () => {
           blocked: [],
           work: { kind: 'other' },
           secrets: { 'secret://team/TOKEN': { value: 'planted', hosts: ['8.8.8.8'] } },
-          trusted: certificate
+          trusts: certificateId(certificate)
         })
 
         const swapping = yield* engineConnection(port, {

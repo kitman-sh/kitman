@@ -163,7 +163,7 @@ describe.skipIf(process.platform !== 'linux')("a Verification's checks in an Env
         yield* open
 
         expect((yield* again(verification, { checkTimeout: '3 seconds' })).evidence?.head.checks).toMatchObject([
-          { name: 'slow', status: 'failed', outputTail: 'Timed out' },
+          { name: 'slow', status: 'failed', outputTail: 'slow\nTimed out' },
           { name: 'gated', status: 'passed' }
         ])
         expect(names().slice(0, 4)).toEqual(['@setup', 'slow', 'gated', '@setup'])
@@ -246,7 +246,7 @@ describe.skipIf(process.platform !== 'linux')("a Verification's checks in an Env
         while (!(yield* ended)) yield* Effect.sleep('20 millis')
 
         expect((yield* again(verification, { checkTimeout: '2 seconds' })).evidence?.head.checks).toMatchObject([
-          { name: 'gated', status: 'failed', outputTail: 'Timed out' }
+          { name: 'gated', status: 'failed', outputTail: 'begun\ndone\nTimed out' }
         ])
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
@@ -576,7 +576,13 @@ export default defineRepository({
 
     it.live('fail the Verification when their Postgres does not start, naming a registry that is not listed', () =>
       Effect.gen(function* () {
-        const here = yield* engineRunningHere()
+        let refuse: Effect.Effect<void> = Effect.void
+
+        const here = yield* engineRunningHere({
+          before: ({ command }) => Effect.suspend(() => (command[1] === 'pull' ? refuse : Effect.void))
+        })
+
+        refuse = here.memory.refuseHost('environment-1', { host: 'registry-1.docker.io', reason: 'blocked_by_team' })
         yield* here.refusePulls(refusal('registry-1.docker.io'))
 
         const { outcome, machineDockerUsed } = yield* verifyingApart(
@@ -590,7 +596,7 @@ export default defineRepository({
         expect(Result.getOrThrow(outcome)).toMatchObject({
           status: 'failed',
           failureSummary: expect.stringMatching(
-            /^The checks need a Postgres, which this Runner could not start: docker pull failed.*Docker was refused registry-1\.docker\.io/su
+            /^The checks need a Postgres, which this Runner could not start: docker pull failed.*Docker was refused registry-1\.docker\.io.*network_host_refused: Kitman refused the connection to registry-1\.docker\.io: the Team blocks it/su
           ),
           hostCause: 'docker'
         })
@@ -679,19 +685,24 @@ export default defineRepository({
       Effect.gen(function* () {
         const here = yield* engineRunningHere()
         const pull = (host: string) => `echo '${refusal(host)}' >&2`
+        const answered = (by: string) => `echo '${by}request to https://registry.example.test/v2/a: 403 Forbidden'`
 
         const outcome = yield* verifying(
           { sandbox: inVm(here.engine) },
           checkedWork(yield* checkedOrigin(none), [
             { name: 'unlisted', command: `${pull('registry.example.test')}; exit 1` },
             { name: 'listed', command: `${pull('mirror.example.test')}; exit 1` },
-            { name: 'passes', command: pull('registry.example.test') }
+            { name: 'passes', command: pull('registry.example.test') },
+            { name: 'answered', command: `${answered('unexpected status from HEAD ')}; exit 1` },
+            { name: 'not Docker', command: `${answered('')}; exit 1` }
           ])
         )
 
         expect(outcome.evidence?.head.checks).toMatchObject([
           { outputTail: expect.stringMatching(/Docker was refused registry\.example\.test: .*`network`/u) },
           { outputTail: expect.not.stringContaining('Docker was refused') },
+          { outputTail: expect.not.stringContaining('Docker was refused') },
+          { outputTail: expect.stringContaining('Docker was refused registry.example.test: ') },
           { outputTail: expect.not.stringContaining('Docker was refused') }
         ])
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))

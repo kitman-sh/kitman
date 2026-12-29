@@ -8,6 +8,7 @@ import * as Option from 'effect/Option'
 import * as Stream from 'effect/Stream'
 import { EgressUnavailable } from '../egress/control'
 import type { EnvironmentSecrets } from '../egress/policy'
+import type { RefusedHost } from '../egress/refusal'
 import type { EnvironmentSecretRefusal } from '../egress/secret-refusals'
 import {
   type Command,
@@ -75,6 +76,7 @@ export const makeInMemoryEngine = (
   const secrets = new Map<string, EnvironmentSecrets>()
   const secretsGiven: EnvironmentSecrets[] = []
   const refusals = new Map<string, readonly EnvironmentSecretRefusal[]>()
+  const refusedHosts = new Map<string, Map<string, RefusedHost>>()
   const answers = Latch.makeUnsafe(true)
   let made = 0
   let egressRuns = true
@@ -335,6 +337,7 @@ export const makeInMemoryEngine = (
         secretsGiven.push(given)
       }),
     secretRefusals: id => Effect.map(held(id), () => refusals.get(id) ?? []),
+    refusedHosts: id => Effect.map(held(id), () => [...(refusedHosts.get(id)?.values() ?? [])]),
     version: Effect.as(reached, 'in-memory'),
     egressStart: Effect.suspend(() =>
       egressRuns
@@ -372,6 +375,12 @@ export const makeInMemoryEngine = (
         found.loss = loss
         move(found, 'stopped')
         yield* endCommands(found)
+      }),
+    /** Has Egress refuse an Environment a host, now. */
+    refuseHost: (environment: string, refused: Omit<RefusedHost, 'at'>) =>
+      Effect.map(Clock.currentTimeMillis, at => {
+        const hosts = refusedHosts.get(environment) ?? new Map<string, RefusedHost>()
+        refusedHosts.set(environment, hosts.set(refused.host, { ...refused, at }))
       }),
     stopEgress: Effect.sync(() => void (egressRuns = false)),
     startEgress: Effect.sync(() => {

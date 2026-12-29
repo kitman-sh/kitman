@@ -1,4 +1,5 @@
 import { generateCa, validateCaPair } from '@anthropic-ai/sandbox-runtime/dist/sandbox/mitm-ca.js'
+import { sha256Hex } from '@kitman/core'
 import * as Clock from 'effect/Clock'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
@@ -26,6 +27,12 @@ const authorityIn = (pem: string): RunnerAuthority => {
   return { certificate, key }
 }
 
+/** Names `certificate`, in PEM, among those of a Runner's authorities. */
+export const certificateId = (certificate: string) => sha256Hex(certificate.trim())
+
+const authorityNumbers = (names: readonly string[]) =>
+  names.flatMap(name => /^(\d+)\.pem$/u.exec(name)?.[1] ?? []).map(Number)
+
 /** Whether `authority` is whole and has more than `renewedWithin` left. */
 const isUsable = ({ certificate, key }: RunnerAuthority) =>
   Effect.map(Clock.currentTimeMillis, now => {
@@ -34,18 +41,17 @@ const isUsable = ({ certificate, key }: RunnerAuthority) =>
     return pair.ok && pair.notAfter.getTime() - now > Duration.toMillis(renewedWithin)
   })
 
-const authorityNumbers = (names: readonly string[]) =>
-  names.flatMap(name => /^(\d+)\.pem$/u.exec(name)?.[1] ?? []).map(Number)
-
-/** The authority in `directory` that has `certificate`, which an Environment may trust after a newer one is made. */
-export const authorityWith = (directory: string, certificate: string) =>
+/** The authority in `directory` whose certificate has the id `trusted`, which may be older than the one in use. */
+export const authorityWith = (directory: string, trusted: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
+
+    if (!(yield* fs.exists(directory))) return undefined
 
     for (const number of authorityNumbers(yield* fs.readDirectory(directory)).toSorted((a, b) => b - a)) {
       const kept = authorityIn(yield* fs.readFileString(`${directory}/${number}.pem`))
 
-      if (kept.certificate.trim() === certificate.trim()) return kept
+      if (certificateId(kept.certificate) === trusted) return kept
     }
 
     return undefined
@@ -81,3 +87,11 @@ export const runnerAuthority = (directory: string) =>
 
     return authorityIn(yield* fs.readFileString(made))
   }).pipe(Effect.scoped)
+
+/** The authority in `directory` whose certificate has the id `trusted`, or the one in use when none has. */
+export const runnerAuthorityTrusted = (directory: string, trusted: string | undefined) =>
+  Effect.gen(function* () {
+    const kept = trusted === undefined ? undefined : yield* authorityWith(directory, trusted)
+
+    return kept ?? (yield* runnerAuthority(directory))
+  })

@@ -6,7 +6,7 @@ import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import { agentHosts, agents, organizations } from '@kitman/db'
-import { databaseBefore, Migrations } from '@kitman/db/migration-test-support'
+import { databaseBefore, migrationNamed, Migrations } from '@kitman/db/migration-test-support'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { TasksLive } from '@kitman/tasks/infrastructure'
 import * as Effect from 'effect/Effect'
@@ -36,6 +36,8 @@ const runnerReplicaClaimTurn = '20261223130909_runner_replica_claim_turn'
 const resourceClasses = '20261224093630_resource_classes'
 
 const workUnitHostCause = '20261225175131_work_unit_host_cause'
+
+const unrecordedLeases = await Effect.runPromise(migrationNamed('unrecorded_leases'))
 
 const sessionKey = 'step-checkpoints/workspace/attempt-1/session.gz'
 
@@ -186,7 +188,14 @@ contract('keeping checkpoint sessions as Run Files', () => {
 
             const migrations = yield* Migrations
             yield* Effect.forEach(
-              [workUnitsOverdueSince, verifyRequest, runnerReplicaClaimTurn, resourceClasses, workUnitHostCause],
+              [
+                workUnitsOverdueSince,
+                verifyRequest,
+                runnerReplicaClaimTurn,
+                resourceClasses,
+                workUnitHostCause,
+                unrecordedLeases
+              ],
               name => migrations.apply(name)
             )
 

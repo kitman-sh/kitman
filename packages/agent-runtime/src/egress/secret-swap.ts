@@ -16,19 +16,18 @@ import { secretRequestFilter } from '../srt-step'
 /** An authority signs a host's certificate once, for 99 days, and Egress may run for longer. */
 const authorityRenewedAfter = Duration.days(30)
 
-/** Gives the authority of `directory` that has a certificate, ready to sign; undefined without its key. */
-export const signingAuthorities = (directory: string | undefined) => {
+/** Gives the authority of `directory` whose certificate has an id, ready to sign; undefined without its key. */
+export const signingAuthorities = (directory: string) => {
   const reading = Semaphore.makeUnsafe(1)
   const held = new Map<string, { readonly authority: MitmCA; readonly madeAt: number }>()
 
-  return (certificate: string) =>
+  return (trusted: string) =>
     Effect.gen(function* () {
-      if (directory === undefined) return undefined
       const now = yield* Clock.currentTimeMillis
-      const known = held.get(certificate)
+      const known = held.get(trusted)
 
       if (known !== undefined && now - known.madeAt < Duration.toMillis(authorityRenewedAfter)) return known.authority
-      const found = yield* authorityWith(directory, certificate)
+      const found = yield* authorityWith(directory, trusted)
 
       if (found === undefined) return undefined
 
@@ -36,7 +35,7 @@ export const signingAuthorities = (directory: string | undefined) => {
 
       // It makes a bundle for programs to trust, which an Environment has already.
       yield* Effect.ignore(Effect.tryPromise(() => disposeMitmCA(authority)))
-      held.set(certificate, { authority, madeAt: now })
+      held.set(trusted, { authority, madeAt: now })
 
       return authority
     }).pipe(

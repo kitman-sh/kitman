@@ -6,6 +6,7 @@ import * as FileSystem from 'effect/FileSystem'
 import * as Queue from 'effect/Queue'
 import { runCheckouts } from './agent-step-executor'
 import { runCommand } from './command'
+import { withoutRetryWaits } from './contended-reference.test-support'
 import {
   agentStepExecutor,
   committed,
@@ -289,7 +290,7 @@ describe("an agent Step's network from the base branch's Repository Profile", ()
           harnessStarted: false
         })
         expect(started).toEqual([])
-      }).pipe(Effect.scoped, Effect.provide(services)),
+      }).pipe(withoutRetryWaits, Effect.scoped, Effect.provide(services)),
     90_000
   )
 

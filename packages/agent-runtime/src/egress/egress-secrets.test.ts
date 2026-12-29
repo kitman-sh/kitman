@@ -6,7 +6,7 @@ import * as Schedule from 'effect/Schedule'
 import { createServer as createPlainServer, type Socket } from 'node:net'
 import { createServer as createTlsServer } from 'node:tls'
 import { freePort, listening, portOf } from '../half-close.test-support'
-import { runnerAuthority } from '../runner-authority'
+import { certificateId, runnerAuthority } from '../runner-authority'
 import { unixSocketsAllowed } from '../unix-sockets.test-support'
 import { egressControl, EgressPolicyRefused } from './control'
 import { type EgressOptions, startEgress } from './egress'
@@ -77,7 +77,7 @@ const startedEgress = (given: Partial<EgressOptions> = {}) =>
       allowed,
       blocked: [],
       work,
-      trusted: authority.certificate,
+      trusts: certificateId(authority.certificate),
       secrets
     })
 
@@ -355,7 +355,7 @@ describe.skipIf(!unixSocketsAllowed)("Egress with an Environment's Secrets", () 
 
       yield* control.setPolicy(vm, {
         ...policy(['api.example'], { [reference]: { value: planted, hosts: ['api.example'] } }),
-        trusted: upstreamAuthority.certPem
+        trusts: certificateId(upstreamAuthority.certPem)
       })
 
       expect(yield* engineConnection(egressPort, { ...to(443), firstBytes: clientHello('api.example') })).toMatchObject(

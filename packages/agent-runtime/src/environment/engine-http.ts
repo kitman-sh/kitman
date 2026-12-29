@@ -11,6 +11,7 @@ import type * as Duration from 'effect/Duration'
 import type { EgressControl } from '../egress/control'
 import { placeholderAddress } from '../egress/destination'
 import { type EnvironmentPolicy, VmId } from '../egress/policy'
+import { certificateId } from '../runner-authority'
 import {
   type Command,
   CommandEvent,
@@ -701,7 +702,7 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
 
         yield* holdingPolicyOf(
           environment,
-          changePolicy(environment, operation, policy => ({ ...policy, trusted: certificate }))
+          changePolicy(environment, operation, policy => ({ ...policy, trusts: certificateId(certificate) }))
         )
       }),
     pause: environment =>
@@ -819,11 +820,11 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
     setNetwork: (environment, network) =>
       holdingPolicyOf(
         environment,
-        changePolicy(environment, "change an Environment's network", ({ work, secrets, trusted }) => ({
+        changePolicy(environment, "change an Environment's network", ({ work, secrets, trusts }) => ({
           ...network,
-          work,
+          ...(trusts === undefined ? undefined : { trusts }),
           ...(secrets === undefined ? undefined : { secrets }),
-          ...(trusted === undefined ? undefined : { trusted })
+          work
         }))
       ),
     setSecrets: (environment, secrets) =>
@@ -837,6 +838,13 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
         const { heldBy } = yield* policyOf(operation, yield* machineOf(environment))
 
         return yield* whileEgressRestarts(egress.secretRefusals(heldBy))
+      }),
+    refusedHosts: environment =>
+      Effect.gen(function* () {
+        const { labels } = yield* machineOf(environment)
+        const vm = Schema.decodeUnknownOption(VmId)(labels[label.policy])
+
+        return Option.isNone(vm) ? [] : yield* egress.refusedHosts(vm.value)
       }),
     version: Effect.gen(function* () {
       const operation = 'say its version'
