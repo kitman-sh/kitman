@@ -45,7 +45,7 @@ import { taskBranchLayers } from '../target-branch'
 import { recordReleaseIn } from '../release-records'
 import { announceDelivery } from '../task-delivery'
 import { requireVerificationLease, verificationChecks } from './verifications'
-import { repositoryProfileChecksOn } from '../repository-profile-checks'
+import { repositoryProfileChecksAt, repositoryProfileChecksOn } from '../repository-profile-checks'
 import { revertLandedIn } from './reverts'
 import {
   inheritApproval,
@@ -333,15 +333,11 @@ export interface ForgeEffectsStore {
   /** Checks a verification's lease and gives the repository it verifies as a forge target; none on a plain git remote. */
   readonly verifiedRepository: (lease: ProgramLease) => Effect.Effect<ChangeRequestRepository | undefined, Error>
   /**
-   * The names of a repository's pipeline checks, which a Runner runs where its forge runs none, as the Repository Profile
-   * a Runner last read for it at the head of `branch` gives them.
+   * The names of a repository's checks a ChangeRequest into `branch` goes by, as its Repository Profile at `head` gives
+   * them. While no Runner has read it there, or `head` is not known, they are those last read on the branch, and
+   * `unread` says the first.
    */
-  readonly runnerPipeline: (on: ProfileBranch) => Effect.Effect<readonly string[], Error>
-  /**
-   * The names of a repository's checks that read its target branch, as the Repository Profile a Runner last read at the
-   * head of `branch` gives.
-   */
-  readonly targetChecks: (on: ProfileBranch) => Effect.Effect<readonly string[], Error>
+  readonly targetProfile: (on: ProfileBranch & { readonly head?: string }) => Effect.Effect<TargetProfile, Error>
   /**
    * Checks the lease and `verify`, and reads the Run's completed `verify` Step `step` on `repoBindingId` as a pipeline
    * at the commit it checked: one job per check, with the end of its output. Refused unless its checks came from the
@@ -410,6 +406,13 @@ export interface ForgeEffectsStore {
 }
 
 export type ProfileBranch = { readonly repoBindingId: string; readonly branch: string }
+
+export type TargetProfile = {
+  /** The pipeline checks, which a Runner runs where the forge runs none. */
+  readonly pipeline: readonly string[]
+  readonly readsTarget: readonly string[]
+  readonly unread: boolean
+}
 
 export type PassedReview = { readonly review: string; readonly notRun?: readonly string[] }
 
@@ -815,14 +818,17 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
         return row === undefined ? undefined : forgeTarget(row)
       })
     ),
-  runnerPipeline: on =>
-    Effect.map(repositoryProfileChecksOn(db, on), checks =>
-      checks.filter(check => check.pipeline === true).map(check => check.name)
-    ),
-  targetChecks: on =>
-    Effect.map(repositoryProfileChecksOn(db, on), checks =>
-      checks.filter(check => check.readsTarget === true).map(check => check.name)
-    ),
+  targetProfile: ({ head, ...on }) =>
+    Effect.gen(function* () {
+      const atHead = head === undefined ? undefined : yield* repositoryProfileChecksAt(db, { ...on, revision: head })
+      const checks = atHead ?? (yield* repositoryProfileChecksOn(db, on))
+
+      return {
+        pipeline: checks.filter(check => check.pipeline === true).map(check => check.name),
+        readsTarget: checks.filter(check => check.readsTarget === true).map(check => check.name),
+        unread: head !== undefined && atHead === undefined
+      }
+    }),
   verifiedPipeline: (lease, request) =>
     db.transaction(tx =>
       Effect.gen(function* () {
