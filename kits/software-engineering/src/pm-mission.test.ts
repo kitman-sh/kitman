@@ -40,6 +40,8 @@ import { workActionsOf, workStepsOf, workLaunchesOf } from './pm-update.test-sup
 
 const missionId = 'mission-1'
 
+const taskRunUnsettled = 'TSK-1 already has Run build-0, which has not settled; wait for it, or stop it first'
+
 let sequence = 200
 
 const event = (type: string, data: RecordedEvent['data']): RecordedEvent => {
@@ -417,6 +419,22 @@ describe('pm-mission and a failed Build', () => {
     expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['conductor_started', 'parked'])
     expect(actions(ran.journal.activities)[0]?.reason).toContain('on ChangeRequest cr-1, once')
     expect(actions(ran.journal.activities)[0]?.reason).toContain('ForgeUnreachable')
+  })
+
+  it('leaves the Task to the unsettled Run it has when Kitman refuses a new Conductor for it, and reads its next Event', async () => {
+    const ran = await run({
+      recordedEvents: [conductorForgeFailed(), buildFailed({ runId: 'build-9', taskId: 'task-9' }), completed()],
+      hostSteps: { 'conductor_failed:conductor-1:1': scriptedFailure(taskRunUnsettled, 'task_run_unsettled') }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(actions(ran.journal.activities)[0]).toEqual({
+      kind: 'not_needed',
+      subject: { type: 'task', id: 'task-1' },
+      reason: expect.stringContaining(`Conductor not started: ${taskRunUnsettled}`)
+    })
+    expect(ran.steps.filter(step => step.kind === 'park_task')).toEqual([])
+    expect(retries(ran)).toEqual(['retry:build-9:1'])
   })
 
   it('starts a new Conductor for a Land whose agent Step could not reach the forge', async () => {
@@ -985,6 +1003,26 @@ describe('pm-mission and a partial Build', () => {
     expect(actions(ran.journal.activities).at(-1)?.reason).toContain('CI stalled again on platform:quality')
   })
 
+  it('leaves a Task whose Run ended partial to the unsettled Run it has when Kitman refuses its Conductor', async () => {
+    const ran = await run({
+      recordedEvents: [buildPartial(), completed()],
+      hostSteps: {
+        'landing_standing:landing:partial:build-1:1': { needed: false, why: 'before_version' },
+        'conductor:build-1:1': scriptedFailure(taskRunUnsettled, 'task_run_unsettled')
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(actions(ran.journal.activities)).toEqual([
+      {
+        kind: 'not_needed',
+        subject: { type: 'task', id: 'task-1' },
+        reason: expect.stringContaining(`Conductor not started: ${taskRunUnsettled}`)
+      }
+    ])
+    expect(ran.openedQuestions).toEqual([])
+  })
+
   it('goes on following its Mission when a retried Build attempt fails, is resumed and then ends partial', async () => {
     const ran = await run({
       recordedEvents: [
@@ -1480,7 +1518,8 @@ describe("pm-mission and a work Run's Question", () => {
 
   const mergeGrounds = (
     changeRequest: PmQuestionGrounds['changeRequest'],
-    releaseTrigger: 'merge' | 'manual'
+    releaseTrigger: 'merge' | 'manual',
+    deliveryGrant?: PmQuestionGrounds['deliveryGrant']
   ): PmQuestionGrounds => {
     const { task: _, ...withoutTask } = grounds('merge-1')
 
@@ -1494,17 +1533,21 @@ describe("pm-mission and a work Run's Question", () => {
       },
       run: { id: 'conductor-1', loop: 'conductor', steps: [{ name: 'looked/merge', status: 'running' }] },
       ...(changeRequest === undefined ? undefined : { changeRequest }),
-      mission: { id: missionId, name: 'Mobile web', releaseTrigger, targetBranch: 'integration/mobile-web' }
+      mission: { id: missionId, name: 'Mobile web', releaseTrigger, targetBranch: 'integration/mobile-web' },
+      ...(deliveryGrant === undefined ? undefined : { deliveryGrant })
     }
   }
 
-  const askedToMerge = (mergeGround: PmQuestionGrounds) =>
+  const askedToMerge = (
+    mergeGround: PmQuestionGrounds,
+    settled: PmQuestionGrounds | ReturnType<typeof scriptedFailure> = mergeGround
+  ) =>
     run({
       recordedEvents: [
         questionAsked({ questionId: 'merge-1', runId: 'conductor-1', loop: 'conductor', name: 'looked#2/merge' }),
         completed()
       ],
-      hostSteps: { 'grounds:merge-1': mergeGround },
+      hostSteps: { 'grounds:merge-1': mergeGround, 'settings:merge-1': settled },
       outputs: { 'answer:merge-1': answered('Merge', 'A person already chose to land these through Conductors.') }
     })
 
@@ -1549,8 +1592,105 @@ describe("pm-mission and a work Run's Question", () => {
     expect(kinds(ran, 'hand_on')).toEqual([])
   })
 
+  const mergeGrant = { id: 'grant-1', ceiling: 'merge', deployTargets: [], grantedBy: 'user-1' } as const
+
+  const deployGrant = { ...mergeGrant, ceiling: 'deploy', deployTargets: ['staging', 'production'] } as const
+
+  const unrun = (ground: PmQuestionGrounds): PmQuestionGrounds => ({
+    ...ground,
+    question: { ...ground.question, recommended: 'Wait' }
+  })
+
+  const outsideIntegration = { ...intoIntegration, targetBranch: 'release/1' }
+
+  it.each([
+    ['merge', mergeGrant],
+    ['tag', { ...mergeGrant, ceiling: 'tag' as const }],
+    ['deploy', deployGrant]
+  ])('answers a Merge Question under a live delivery grant up to %s, naming it', async (ceiling, grant) => {
+    for (const changeRequest of [intoMaster, outsideIntegration, intoIntegration]) {
+      const ran = await askedToMerge(mergeGrounds(changeRequest, 'manual', grant))
+
+      expect(Exit.isSuccess(ran.result)).toBe(true)
+      expect(kinds(ran, 'pm_answer')).toEqual(['decide:merge-1'])
+      expect(kinds(ran, 'hand_on')).toEqual([])
+      expect(actions(ran.journal.activities)).toEqual([
+        {
+          kind: 'answered',
+          subject: { type: 'question', id: 'merge-1' },
+          reason: expect.stringContaining(`Answered, as the Mission's delivery grant goes up to ${ceiling}`)
+        }
+      ])
+    }
+  })
+
+  it.each([
+    ['under a delivery grant', mergeGrounds(intoMaster, 'manual', deployGrant)],
+    ["into the Mission's integration branch without one", mergeGrounds(intoIntegration, 'manual')]
+  ])('hands on, asking no agent, a Merge Question of a head with unrun tests %s', async (_, ground) => {
+    const ran = await askedToMerge(unrun(ground))
+
+    expect(workLaunchesOf(ran.agentLaunches)).toEqual([])
+    expect(kinds(ran, 'pm_answer')).toEqual([])
+    expect(kinds(ran, 'hand_on')).toEqual(['hand_on:merge-1'])
+    expect(actions(ran.journal.activities)[0]?.reason).toContain('verify never ran some of its tests')
+  })
+
+  it('hands on a Merge Question into a branch Kitman could not name, though it has a delivery grant', async () => {
+    const ran = await askedToMerge(mergeGrounds(undefined, 'manual', mergeGrant))
+
+    expect(kinds(ran, 'pm_answer')).toEqual([])
+    expect(kinds(ran, 'hand_on')).toEqual(['hand_on:merge-1'])
+  })
+
+  it('hands on a Merge Question whose delivery grant lapsed while its answer Step decided', async () => {
+    const ran = await askedToMerge(mergeGrounds(intoMaster, 'merge', mergeGrant), mergeGrounds(intoMaster, 'merge'))
+
+    expect(workLaunchesOf(ran.agentLaunches).map(launch => launch.step)).toEqual(['answer:merge-1'])
+    expect(kinds(ran, 'pm_answer')).toEqual([])
+    expect(kinds(ran, 'hand_on')).toEqual(['hand_on:merge-1'])
+    expect(actions(ran.journal.activities)).toEqual([
+      {
+        kind: 'handed_on',
+        subject: { type: 'question', id: 'merge-1' },
+        reason: expect.stringContaining("into master, the repository's default branch")
+      }
+    ])
+  })
+
+  it('answers a merge that needs no delivery grant though its grant lapsed meanwhile', async () => {
+    const ran = await askedToMerge(
+      mergeGrounds(intoIntegration, 'manual', mergeGrant),
+      mergeGrounds(intoIntegration, 'manual')
+    )
+
+    expect(kinds(ran, 'pm_answer')).toEqual(['decide:merge-1'])
+    expect(actions(ran.journal.activities)[0]?.reason).toBe('A person already chose to land these through Conductors.')
+  })
+
+  it('leaves as it was a merge an earlier version of the Loop answered', async () => {
+    const ran = await askedToMerge(
+      mergeGrounds(intoIntegration, 'manual'),
+      scriptedFailure('question_not_open: Question is already settled', 'question_not_open')
+    )
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(ran.steps.filter(step => ['hand_on', 'pm_answer', 'pass_turn'].includes(step.kind))).toEqual([])
+    expect(actions(ran.journal.activities)).toEqual([])
+  })
+
+  it("tells the answer Step the delivery grant's ceiling and Deploy Targets for a merge, and for no other Question", () => {
+    const merge = mergeGrounds(intoMaster, 'manual', deployGrant)
+    const words = "the Mission's delivery grant goes up to deploy, to the Deploy Targets staging, production"
+
+    expect(answerPrompt(merge, 'looked/merge')).toContain(words)
+    expect(answerPrompt(merge, 'looked/merge')).not.toContain('Never answer one of those yourself')
+    expect(answerPrompt(merge, 'standing')).not.toContain('delivery grant')
+    expect(answerPrompt(merge, 'standing')).toContain('Never answer one of those yourself')
+  })
+
   it('tells the answer Step where a merge goes, and that an earlier answer approves only the same Question', () => {
-    const prompt = answerPrompt(mergeGrounds(intoIntegration, 'manual'))
+    const prompt = answerPrompt(mergeGrounds(intoIntegration, 'manual'), 'looked/merge')
 
     expect(prompt).toContain(
       "It works on ChangeRequest cr-12, from feature/GLO-79 into integration/mobile-web, the Mission's integration branch; the repository's default branch is master."
@@ -1609,7 +1749,7 @@ describe("pm-mission and a work Run's Question", () => {
   })
 
   it('carries the Question, its options and recommendation, its Task, its Run and the Mission Promise in the prompt', () => {
-    const prompt = answerPrompt(grounds('question-1'))
+    const prompt = answerPrompt(grounds('question-1'), 'scope')
 
     expect(prompt).toContain('Its Promise: Shoppers keep their carts')
     expect(prompt).toContain('Drop the saved-carts migration?')
@@ -1625,7 +1765,7 @@ describe("pm-mission and a work Run's Question", () => {
   it('asks for plain text for a Question with neither options nor an answer schema', () => {
     const { options: _, ...freeText } = grounds('question-1').question
 
-    expect(answerPrompt(grounds('question-1', { question: freeText }))).toContain(
+    expect(answerPrompt(grounds('question-1', { question: freeText }), 'scope')).toContain(
       'It takes a plain-text answer, not JSON.'
     )
   })
@@ -1993,6 +2133,40 @@ describe('pm-mission and a finished Mission on its own branch', () => {
     })
   })
 
+  it.each([
+    {
+      ceiling: 'merge',
+      deployTargets: [],
+      releases: 'it starts no Release, as the release trigger is manual'
+    },
+    {
+      ceiling: 'tag',
+      deployTargets: [],
+      releases:
+        "it starts no Release itself, as the release trigger is manual; the PM starts one after a merge into the default branch, as the Mission's delivery grant goes up to tag"
+    },
+    {
+      ceiling: 'deploy',
+      deployTargets: ['staging'],
+      releases:
+        "it starts no Release itself, as the release trigger is manual; the PM starts one after a merge into the default branch, as the Mission's delivery grant goes up to deploy, to the Deploy Targets staging"
+    }
+  ] as const)(
+    'says who releases the branch it lands under a $ceiling grant',
+    async ({ releases, ...deliveryGrant }) => {
+      const ran = await run({
+        recordedEvents: [completed()],
+        hostSteps: { mission: { ...onBranch(37), releaseTrigger: 'manual', deliveryGrant } }
+      })
+
+      expect(actions(ran.journal.activities)).toContainEqual({
+        kind: 'land_started',
+        subject: { type: 'mission', id: missionId },
+        reason: `Started Land ${landsStarted(ran)[0]} of ${missionBranch}, as every Task of the Mission is done; ${releases}`
+      })
+    }
+  )
+
   it.each(['merge', 'milestone', 'mission', 'drain', 'manual'] as const)(
     "gives its Land the Mission's %s release trigger, which its Conductor cannot read from a Task",
     releaseTrigger => {
@@ -2167,6 +2341,181 @@ describe('pm-mission and a finished Mission on its own branch', () => {
   })
 })
 
+const mergeRevision = 'f'.repeat(40)
+
+const landMerged = (fields: RecordedEvent['data'] = {}) =>
+  event('mission.land_merged', {
+    runId: 'conductor-1',
+    repoBindingId: missionRepository,
+    revision: mergeRevision,
+    branch: 'main',
+    releaseTrigger: 'manual',
+    alreadyReleased: false,
+    ...fields
+  })
+
+type DeliveryGrant = NonNullable<MissionWithPermissions['deliveryGrant']>
+
+const tagGrant: DeliveryGrant = { ceiling: 'tag', deployTargets: [] }
+
+/** A PM that reads `landed` in a Mission under `grant`, whose repository deploys to `order`. */
+const afterMerges = (
+  landed: readonly RecordedEvent[],
+  grant: DeliveryGrant | undefined,
+  order?: readonly string[]
+) => ({
+  recordedEvents: [...landed, completed()],
+  hostSteps: Object.fromEntries(
+    landed.map(({ sequence: at }) => [
+      `mission:${at}`,
+      {
+        ...mission(),
+        ...(grant === undefined ? undefined : { deliveryGrant: grant }),
+        repositoryDeployTargets: [
+          { repoBindingId: 'repo-other', deployTargets: ['elsewhere'] },
+          ...(order === undefined ? [] : [{ repoBindingId: missionRepository, deployTargets: order }])
+        ]
+      }
+    ])
+  )
+})
+
+const releasesRequested = (ran: Awaited<ReturnType<typeof run>>) =>
+  ran.hostRequests.filter(({ kind }) => kind === 'start_run').map(({ request }) => request)
+
+const releaseActions = (ran: Awaited<ReturnType<typeof run>>) =>
+  actions(ran.journal.activities).filter(({ kind }) => kind === 'release_started' || kind === 'release_not_started')
+
+describe('pm-mission and a merge into the default branch under a manual release trigger', () => {
+  const deployGrant = (...deployTargets: readonly string[]): DeliveryGrant => ({ ceiling: 'deploy', deployTargets })
+
+  it.each([
+    { what: 'a tag grant', grant: tagGrant, order: ['staging'], deploy: { deploy: false } },
+    {
+      what: 'a deploy grant for the first target',
+      grant: deployGrant('staging'),
+      order: ['staging', 'production'],
+      deploy: { deploy: true, deployTarget: 'staging', deployPromote: false }
+    },
+    {
+      what: 'a deploy grant for every target',
+      grant: deployGrant('production', 'staging'),
+      order: ['staging', 'production'],
+      deploy: { deploy: true, deployTarget: 'production', deployPromote: true }
+    },
+    {
+      what: 'a deploy grant for one target where the repository sets no order',
+      grant: deployGrant('eu'),
+      order: [],
+      deploy: { deploy: true, deployTarget: 'eu', deployPromote: false }
+    }
+  ])('starts one Release at the merge under $what', async ({ grant, order, deploy }) => {
+    const ran = await run(afterMerges([landMerged()], grant, order))
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(releasesRequested(ran)).toEqual([
+      {
+        loop: 'release',
+        input: { revision: mergeRevision, repoBindingId: missionRepository, ...deploy },
+        purpose: 'pm:release',
+        missionId,
+        idempotencyKey: `pm-release:${missionId}:${missionRepository}:${mergeRevision}`
+      }
+    ])
+    expect(releaseActions(ran)).toEqual([
+      {
+        kind: 'release_started',
+        subject: { type: 'mission', id: missionId },
+        reason: expect.stringContaining(mergeRevision)
+      }
+    ])
+  })
+
+  it.each([
+    { what: 'leaves out the first target', grant: deployGrant('production'), order: ['staging', 'production'] },
+    { what: 'names several targets the repository does not order', grant: deployGrant('staging', 'eu'), order: [] },
+    { what: 'covers one target of a repository getMission does not list', grant: deployGrant('eu'), order: undefined }
+  ])('publishes without deploying, and says why, when the grant $what', async ({ grant, order }) => {
+    const ran = await run(afterMerges([landMerged()], grant, order))
+
+    expect(releasesRequested(ran)).toMatchObject([
+      { input: { revision: mergeRevision, repoBindingId: missionRepository, deploy: false } }
+    ])
+    expect(releaseActions(ran)).toMatchObject([{ reason: expect.stringContaining('a person decides where') }])
+  })
+
+  it.each([
+    ...(['merge', 'milestone', 'mission', 'drain'] as const).map(releaseTrigger => ({
+      what: `the release trigger is ${releaseTrigger}`,
+      landed: { releaseTrigger },
+      grant: tagGrant
+    })),
+    { what: 'a Release already holds the revision', landed: { alreadyReleased: true }, grant: tagGrant },
+    { what: 'the revision is empty', landed: { revision: '' }, grant: tagGrant },
+    { what: 'the revision is missing', landed: { revision: null }, grant: tagGrant },
+    {
+      what: 'the grant goes up to merge',
+      landed: {},
+      grant: { ceiling: 'merge' as const, deployTargets: [] }
+    },
+    { what: 'no grant is live', landed: {}, grant: undefined }
+  ])('starts no Release when $what', async ({ landed, grant }) => {
+    const ran = await run(afterMerges([landMerged(landed)], grant, ['staging']))
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(releasesRequested(ran)).toEqual([])
+    expect(releaseActions(ran)).toEqual([])
+  })
+
+  it('starts one Release per repository and revision, however often its merge is read', async () => {
+    const elsewhere = { repoBindingId: 'repo-other' }
+    const later = { revision: 'e'.repeat(40) }
+
+    const ran = await run(
+      afterMerges(
+        [landMerged(), landMerged({ runId: 'conductor-2' }), landMerged(elsewhere), landMerged(later)],
+        tagGrant
+      )
+    )
+
+    expect(releasesRequested(ran)).toMatchObject([
+      { input: { revision: mergeRevision, repoBindingId: missionRepository } },
+      { input: { revision: mergeRevision, repoBindingId: 'repo-other' } },
+      { input: { revision: later.revision, repoBindingId: missionRepository } }
+    ])
+  })
+
+  it('starts the Release of a merge whose Event has the number of a round of the PM', async () => {
+    const ran = await run(afterMerges([{ ...landMerged(), sequence: 1 }], tagGrant))
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(releasesRequested(ran)).toHaveLength(1)
+  })
+
+  it('journals a Release Kitman refuses, with why', async () => {
+    const merged = landMerged()
+    const script = afterMerges([merged], tagGrant)
+
+    const ran = await run({
+      ...script,
+      hostSteps: {
+        ...script.hostSteps,
+        [`landed_release:${merged.sequence}`]: scriptedFailure('loop_capability_missing: refused')
+      }
+    })
+
+    expect(releaseActions(ran)).toMatchObject([
+      { kind: 'release_not_started', reason: expect.stringContaining('loop_capability_missing: refused') }
+    ])
+  })
+
+  it('is granted all a Release it starts needs, so Kitman admits it', () => {
+    const granted = capabilitiesOf(pmMission)
+
+    expect(capabilitiesOf(release).filter(capability => !granted.includes(capability))).toEqual([])
+  })
+})
+
 describe("pm-mission and a person's answer to its own Question", () => {
   it("parks the Task on the answer 'park it' at its next turn: moves it to Backlog and journals a finding", async () => {
     const stalled = buildPartial({
@@ -2249,6 +2598,27 @@ describe("pm-mission and a person's answer to its own Question", () => {
       'conductor_answer:test-question/ask_partial:conductor-1:1'
     ])
     expect(onTheAnswer(ran).map(action => action.kind)).toEqual(['conductor_started'])
+  })
+
+  it('journals a finding and asks nothing again when another unsettled Run of the Task has its Conductor refused', async () => {
+    const ran = await answered('conductor it', {
+      ...readAs('conductor'),
+      hostSteps: {
+        'conductor_answer:test-question/ask_partial:conductor-1:1': scriptedFailure(
+          taskRunUnsettled,
+          'task_run_unsettled'
+        )
+      }
+    })
+
+    expect(onTheAnswer(ran)).toEqual([
+      {
+        kind: 'finding',
+        subject: { type: 'task', id: 'task-1' },
+        reason: expect.stringContaining(`Not carried out: Kitman refused its Conductor: ${taskRunUnsettled}`)
+      }
+    ])
+    expect(ran.openedQuestions.map(question => question.step)).toEqual(['ask_partial:conductor-1:1'])
   })
 
   it('starts the stalled Run again on the answer "start it again"', async () => {

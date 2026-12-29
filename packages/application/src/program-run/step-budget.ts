@@ -4,6 +4,7 @@ import { questions, stepAttempts, workUnits, type ProgramStepLaunch } from '@kit
 import { and, desc, eq, gte, isNotNull } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from '../program-journal'
+import { stepWaitsOnQuestion } from './refused-push'
 
 /** The least an answer leaves its agent, so one to a Question asked in the budget's last seconds is not wasted. */
 const leastAfterAnswerMillis = 5 * 60_000
@@ -61,7 +62,7 @@ export const stopBudgetClockOnPark = (
     const [last] = yield* tx
       .select({ humanOnly: questions.humanOnly })
       .from(questions)
-      .where(eq(questions.stepAttemptId, attempt.id))
+      .where(and(eq(questions.stepAttemptId, attempt.id), stepWaitsOnQuestion))
       .orderBy(desc(questions.createdAt), desc(questions.id))
       .limit(1)
 
@@ -119,7 +120,6 @@ const isPersons = ({ status, pmTurn, answerJson }: Asked) =>
   pmTurn !== 'open' &&
   answerJson?.byDefault !== true &&
   answerJson?.byAuto !== true &&
-  answerJson?.byAgent !== true &&
   answerJson?.answeredByAgent === undefined
 
 const waitOf = (question: Asked, now: Date) => {
@@ -161,6 +161,7 @@ export const spentTime = (
           eq(questions.runId, attempt.runId),
           eq(questions.stepKey, attempt.stepKey),
           isNotNull(questions.stepAttemptId),
+          stepWaitsOnQuestion,
           launch?.budgetSince === undefined ? undefined : gte(questions.createdAt, toDate(launch.budgetSince))
         )
       )

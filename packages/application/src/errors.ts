@@ -18,6 +18,15 @@ export class ApplicationNotFoundError extends ApplicationError {
   }
 }
 
+/** A merge, tag or deploy in a Mission that nobody approved and no live delivery grant covers. */
+export class DeliveryGrantRequired extends Data.TaggedError('DeliveryGrantRequired')<{
+  readonly message: string
+  /** An earlier attempt of the same Step acted, or may have: look before recording that this one did not. */
+  readonly acted: boolean
+}> {
+  readonly code = 'DeliveryGrantRequired'
+}
+
 /** A closed Run takes no more resumes, answers or steers; a new Run does the work instead. */
 export class RunClosedError extends ApplicationError {
   readonly closure: RunClosure

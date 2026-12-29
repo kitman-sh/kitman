@@ -54,15 +54,19 @@ export const endWith = (socket: Socket, byte: number) =>
     socket.end(Buffer.from([byte]), () => resume(Effect.void))
   })
 
-/** Passes everything either side sends to the other until both have closed; one side's end is only its own. */
-export const relay = (one: Socket, other: Socket) =>
+/**
+ * Passes everything either side sends to the other until both have closed; one side's end is only its own. What `one`
+ * sends goes `through` that first, if given.
+ */
+export const relay = (one: Socket, other: Socket, through?: NodeJS.ReadWriteStream) =>
   Effect.callback<void>(resume => {
     if (one.destroyed || other.destroyed) return resume(Effect.void)
     let open = 2
+    through?.on('error', () => one.destroy())
 
-    for (const [from, to] of [
-      [one, other],
-      [other, one]
+    for (const [from, to, sent] of [
+      [one, other, through === undefined ? one : one.pipe(through)],
+      [other, one, other]
     ] as const) {
       from.on('error', () => to.destroy())
       from.on('close', failed => {
@@ -72,6 +76,6 @@ export const relay = (one: Socket, other: Socket) =>
 
         if (open === 0) resume(Effect.void)
       })
-      from.pipe(to)
+      sent.pipe(to)
     }
   })

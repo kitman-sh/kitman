@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@effect/vitest'
+import { beforeAll, describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
 import { createId, type ForgeConnectionWrite } from '@kitman/core'
 import { encodeJsonStringSync, encodeUnknownJsonStringSync } from '@kitman/core/json'
@@ -295,6 +295,8 @@ const connect = (body: ForgeConnectionWrite) =>
   })
 
 contract('Choosing repositories on real PostgreSQL', () => {
+  beforeAll(() => Effect.runPromise(Effect.asVoid(started)))
+
   it.live(
     'lists what a connection reaches, then binds the chosen repositories into the Workspace or one Team with their branches and webhooks',
     () =>

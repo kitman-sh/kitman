@@ -25,6 +25,9 @@ export const JournalStepFailed = Schema.TaggedStruct('StepFailed', {
   time: Schema.optionalKey(StepTime)
 })
 
+/** Kitman's code for a forge ask it could not confirm, which its next ask looks up before making again. */
+export const effectUnconfirmed = 'effect_unconfirmed'
+
 /** The SDK's refusal of an agent's Output as the journal holds it. */
 export const JournalOutputInvalid = Schema.TaggedStruct('OutputInvalid', {
   step: Schema.String,

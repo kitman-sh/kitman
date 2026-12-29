@@ -68,6 +68,7 @@ const startedEgress = (
     const files = options.files ?? egressFilesIn(yield* directory)
 
     const egress = yield* startEgress({
+      authorities: `${files.directory}/authorities`,
       port: yield* freeTcpPort,
       addressGuard: loopbackAllowed,
       lookup: host =>
@@ -94,6 +95,14 @@ const startedEgress = (
 
 const elsewhere = { address: '203.0.113.7', port: 443 }
 
+/** What a program that names `host` in a plain HTTP request reads when Egress refuses it. */
+const forbidden = (host: string) => ({
+  answer: 'redirect',
+  read: expect.stringMatching(
+    new RegExp(`^HTTP/1\\.1 403 Forbidden\r\n[^]*Kitman-Blocked-Host: ${RegExp.escape(host)}\r\n`, 'u')
+  )
+})
+
 describe.skipIf(!unixSocketsAllowed)('Egress', () => {
   it.live('connects to a listed name at the address it looked up, not the one the program gave', () =>
     Effect.gen(function* () {
@@ -117,7 +126,7 @@ describe.skipIf(!unixSocketsAllowed)('Egress', () => {
     }).pipe(Effect.provide(BunServices.layer))
   )
 
-  it.live('keeps reading a connection that names its host late, and only then lets it through or closes it', () =>
+  it.live('keeps reading a connection that names its host late, and only then lets it through or refuses it', () =>
     Effect.gen(function* () {
       const port = yield* service('looked-up')
       const { control, connect, refusals } = yield* startedEgress()
@@ -132,7 +141,7 @@ describe.skipIf(!unixSocketsAllowed)('Egress', () => {
       expect(yield* connect(to, { firstBytes: hello.subarray(0, 20), later: hello.subarray(20) })).toMatchObject({
         read: `looked-up got ${hello.toString('latin1')}`
       })
-      expect(yield* connect(to, { later: get('unlisted.example') })).toEqual({ answer: 'redirect', read: '' })
+      expect(yield* connect(to, { later: get('unlisted.example') })).toEqual(forbidden('unlisted.example'))
       expect(refusals).toEqual([{ vm, host: 'unlisted.example', port, reason: 'not_allowed' }])
     }).pipe(Effect.provide(BunServices.layer))
   )
@@ -144,9 +153,9 @@ describe.skipIf(!unixSocketsAllowed)('Egress', () => {
       const denied = { answer: 'deny', read: '' }
       const listed = { firstBytes: clientHello('listed.example') }
 
-      expect(yield* connect(elsewhere, { firstBytes: clientHello('unlisted.example') })).toEqual(denied)
-      expect(yield* connect(elsewhere, { firstBytes: clientHello('ported.example') })).toEqual(denied)
-      expect(yield* connect(elsewhere, { firstBytes: clientHello('wide.example') })).toEqual(denied)
+      expect(yield* connect(elsewhere, { firstBytes: get('unlisted.example') })).toEqual(forbidden('unlisted.example'))
+      expect(yield* connect(elsewhere, { firstBytes: get('ported.example') })).toEqual(forbidden('ported.example'))
+      expect(yield* connect(elsewhere, { firstBytes: get('wide.example') })).toEqual(forbidden('wide.example'))
       expect(yield* connect(elsewhere, { firstBytes: clientHello() })).toEqual(denied)
       expect(yield* connect(elsewhere, { firstBytes: 'SSH-2.0-OpenSSH_10.0\r\n' })).toEqual(denied)
       // Says nothing, as a program waiting for its server to speak first.
@@ -212,10 +221,7 @@ describe.skipIf(!unixSocketsAllowed)('Egress', () => {
       yield* control.setPolicy(vm, policy([...hosts, '127.0.0.1']))
 
       for (const host of [...hosts, '127.0.0.1'])
-        expect([host, yield* connect(elsewhere, { firstBytes: clientHello(host) })]).toEqual([
-          host,
-          { answer: 'deny', read: '' }
-        ])
+        expect([host, yield* connect(elsewhere, { firstBytes: get(host) })]).toEqual([host, forbidden(host)])
 
       expect(refusals).toEqual(
         [...hosts, '127.0.0.1'].map(host => ({ vm, host, port: 443, reason: 'private_address' }))
@@ -293,7 +299,7 @@ describe.skipIf(!unixSocketsAllowed)('Egress', () => {
         expect(connected).toEqual(['10.0.0.4 443'])
 
         for (const host of ['other.example', 'ported.example', '10.0.0.4'])
-          expect([host, yield* connect(elsewhere, { firstBytes: get(host) })]).toEqual([host, denied])
+          expect([host, yield* connect(elsewhere, { firstBytes: get(host) })]).toEqual([host, forbidden(host)])
 
         expect(refusals.map(({ host, reason }) => [host, reason])).toEqual([
           ['other.example', 'private_address'],
@@ -343,8 +349,8 @@ describe.skipIf(!unixSocketsAllowed)('Egress', () => {
         const to = { address: '10.0.0.4', port: 8080 }
 
         expect(yield* connect(to, { firstBytes: get('10.0.0.4:8080') })).toMatchObject({ answer: 'redirect' })
-        expect(yield* connect(to, { firstBytes: get('unlisted.example') })).toEqual(denied)
-        expect(yield* connect(to, { later: get('unlisted.example') })).toEqual({ answer: 'redirect', read: '' })
+        expect(yield* connect(to, { firstBytes: get('unlisted.example') })).toEqual(forbidden('unlisted.example'))
+        expect(yield* connect(to, { later: get('unlisted.example') })).toEqual(forbidden('unlisted.example'))
         expect(connected).toEqual(['10.0.0.4 8080'])
         expect(refusals.map(({ host, reason }) => [host, reason])).toEqual([
           ['unlisted.example', 'not_allowed'],
@@ -402,7 +408,7 @@ describe.skipIf(!unixSocketsAllowed)('Egress', () => {
         )
 
         for (const host of hosts)
-          expect([host, yield* connect(elsewhere, { firstBytes: clientHello(host) })]).toEqual([host, denied])
+          expect([host, yield* connect(elsewhere, { firstBytes: get(host) })]).toEqual([host, forbidden(host)])
 
         for (const address of [...v4, ...v6])
           expect([address, yield* connect({ address, port: 443 }, { firstBytes: nameless })]).toEqual([address, denied])
@@ -433,7 +439,7 @@ describe.skipIf(!unixSocketsAllowed)('Egress', () => {
         )
 
         for (const host of ['db.example', 'aliased.example'])
-          expect(yield* connect(elsewhere, { firstBytes: clientHello(host) })).toEqual(denied)
+          expect(yield* connect(elsewhere, { firstBytes: get(host) })).toEqual(forbidden(host))
 
         expect(yield* connect({ address: '10.0.0.5', port: 443 }, { firstBytes: nameless })).toEqual(denied)
         expect(refusals.map(({ host, reason }) => [host, reason])).toEqual([
@@ -454,9 +460,12 @@ describe.skipIf(!unixSocketsAllowed)('Egress', () => {
         yield* control.setPolicy(vm, policy([], [], ['db.example', '10.0.0.4:5432']))
         yield* control.setPolicy(otherVm, { ...policy(['db.example']), work: { ...work, repoBindingId: 'repo-2' } })
 
-        for (const firstBytes of [get('db.example'), nameless]) {
-          expect((yield* connect(to, { firstBytes })).answer).toBe('redirect')
-          expect(yield* connect(to, { firstBytes, vm: otherVm })).toEqual(denied)
+        for (const [firstBytes, refused] of [
+          [get('db.example'), forbidden('db.example')],
+          [nameless, denied]
+        ] as const) {
+          expect((yield* connect(to, { firstBytes })).read).toMatch(/^database got /u)
+          expect(yield* connect(to, { firstBytes, vm: otherVm })).toEqual(refused)
         }
 
         expect(refusals).toEqual([
@@ -516,7 +525,7 @@ describe.skipIf(!unixSocketsAllowed)('Egress', () => {
       )
 
       for (const host of ['both.example', 'inner.wide.example', 'aliased.example'])
-        expect((yield* connect(elsewhere, { firstBytes: clientHello(host) })).answer).toBe('deny')
+        expect(yield* connect(elsewhere, { firstBytes: get(host) })).toEqual(forbidden(host))
 
       expect(refusals.map(({ host, reason }) => [host, reason])).toEqual([
         ['both.example', 'blocked_by_team'],
@@ -570,7 +579,7 @@ describe.skipIf(!unixSocketsAllowed)('Egress', () => {
       expect(again.token).toBe(token)
       expect((yield* fs.stat(files.socket)).mode & 0o777).toBe(0o600)
       expect((yield* connect(to, listed)).answer).toBe('redirect')
-      expect((yield* connect(to, { firstBytes: get('unlisted.example') })).answer).toBe('deny')
+      expect(yield* connect(to, { firstBytes: get('unlisted.example') })).toEqual(forbidden('unlisted.example'))
       expect((yield* connect(to, { ...listed, vm: otherVm })).answer).toBe('deny')
       expect((yield* connect(to, { ...listed, vm: 'ef'.repeat(16) })).answer).toBe('deny')
       expect(refusals.map(({ reason }) => reason)).toEqual(['not_allowed', 'unknown_vm', 'unknown_vm'])
@@ -581,20 +590,21 @@ describe.skipIf(!unixSocketsAllowed)('Egress', () => {
     Effect.gen(function* () {
       const port = yield* service('looked-up')
       const { control, connect } = yield* startedEgress()
-      const answer = Effect.map(connect({ ...elsewhere, port }, { firstBytes: get('listed.example') }), it => it.answer)
+      const answer = connect({ ...elsewhere, port }, { firstBytes: get('listed.example') })
+      const reached = { answer: 'redirect', read: expect.stringMatching(/^looked-up got /u) }
 
       yield* control.setPolicy(vm, policy(['listed.example']))
-      expect(yield* answer).toBe('redirect')
+      expect(yield* answer).toEqual(reached)
 
       expect(yield* Effect.flip(control.setPolicy(vm, policy(['*'])))).toBeInstanceOf(EgressPolicyRefused)
-      expect(yield* answer).toBe('redirect')
+      expect(yield* answer).toEqual(reached)
 
       yield* control.setPolicy(vm, policy([]))
-      expect(yield* answer).toBe('deny')
+      expect(yield* answer).toEqual(forbidden('listed.example'))
 
       yield* control.removePolicy(vm)
       yield* control.removePolicy(vm)
-      expect(yield* answer).toBe('deny')
+      expect(yield* answer).toEqual({ answer: 'deny', read: '' })
     }).pipe(Effect.provide(BunServices.layer))
   )
 
@@ -641,7 +651,7 @@ describe.skipIf(!unixSocketsAllowed)('Egress', () => {
           policy(['kept.example', 'blocked.example'], [{ host: 'blocked.example', level: 'team' }])
         )
         yield* closed(blocked)
-        expect(yield* connect(to, { firstBytes: get('unlisted.example') })).toEqual({ answer: 'deny', read: '' })
+        expect(yield* connect(to, { firstBytes: get('unlisted.example') })).toEqual(forbidden('unlisted.example'))
 
         opened[1]?.end('still open')
         expect(yield* closed(unlisted)).toEqual({ answer: 'redirect', read: 'still open' })
@@ -757,9 +767,9 @@ describe.skipIf(!unixSocketsAllowed)('Egress', () => {
       const fromCheckout = yield* startedEgress()
       const version = yield* control.version
 
-      expect(version).toEqual({ control: 2, kitman: '1.2.3' })
+      expect(version).toEqual({ control: 2, swapsSecrets: true, kitman: '1.2.3' })
       expect(isReadableEgress(version)).toBe(true)
-      expect(yield* fromCheckout.control.version).toEqual({ control: 2 })
+      expect(yield* fromCheckout.control.version).toEqual({ control: 2, swapsSecrets: true })
     }).pipe(Effect.provide(BunServices.layer))
   )
 

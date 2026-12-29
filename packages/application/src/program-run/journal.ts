@@ -29,6 +29,7 @@ import * as Schema from 'effect/Schema'
 import type { KitmanDbValue } from '../db'
 import { ApplicationError } from '../errors'
 import { expireEventWaits, expiredWaitWhere } from '../event-waits'
+import { settleDeploysOfEndedRunIn } from '../mission-delivery-grant'
 import { notifySettled } from '../notifications'
 import { insertOrchestration, offerResume, resolveDeferred, settleChild, type Transaction } from '../program-journal'
 import { occupationEnded } from '../run-idle'
@@ -47,6 +48,7 @@ import type { Notifications, TaskProgress } from '@kitman/tasks/application'
 import {
   type ProgramLease,
   type StoreContext,
+  madeProgress,
   requireLease,
   requireRunLease,
   anyRow,
@@ -179,6 +181,45 @@ const wakeAtResets = (tx: Transaction, now: Date) =>
     return due.length
   })
 
+/** How a Run ended, as it is stored: its text is free of the Run's Secrets. */
+type EndedRun =
+  | { readonly status: 'completed'; readonly outputJson: JsonValue }
+  | { readonly status: 'failed' | 'canceled'; readonly failureSummary: string; readonly died: boolean }
+
+/** Settles a Run whose orchestration Work Unit the transaction settled, and all that follows from its end. */
+export const endRunIn = (tx: Transaction, runId: string, { status, ...ended }: EndedRun, now: Date) =>
+  Effect.gen(function* () {
+    const [settled] = yield* tx
+      .update(runs)
+      .set({
+        status,
+        ...('outputJson' in ended ? { outputJson: ended.outputJson } : { failureSummary: ended.failureSummary }),
+        resumeRequested: false,
+        completedAt: now,
+        updatedAt: now,
+        resourceVersion: sql`${runs.resourceVersion} + 1`
+      })
+      .where(eq(runs.id, runId))
+      .returning()
+
+    if (settled === undefined) return
+    yield* settleChild(tx, settled, now)
+    yield* cancelOpenQuestionsIn(tx, settled, now)
+    yield* discardUploads(tx, { runId: settled.id })
+    yield* notifySettled(tx, settled)
+    yield* claimsSettledIn(tx, settled, now, 'died' in ended && ended.died)
+    yield* readyAfterRunIn(tx, settled, now)
+    yield* buildEndedIn(tx, settled)
+    yield* settleDeploysOfEndedRunIn(tx, settled)
+    yield* deployFinishedIn(tx, settled)
+    yield* releaseFinishedIn(tx, settled)
+    yield* runFailedIn(tx, settled)
+    yield* runPartialIn(tx, settled)
+    yield* runSettledEventIn(tx, settled)
+    // Last: it takes the Run's Intent lock, after every Task row this transaction locks.
+    yield* status === 'completed' ? runFinishedIn(tx, settled.id) : runSettledIn(tx, settled.id)
+  })
+
 export const journalStore = ({ db, noticed, redactorFor, storedFailureSummary }: StoreContext): JournalStore => {
   const settle = (
     lease: ProgramLease,
@@ -266,6 +307,7 @@ export const journalStore = ({ db, noticed, redactorFor, storedFailureSummary }:
 
             if (recorded.length === 0)
               return yield* new ApplicationError('activity_already_recorded', 'Activity result is already recorded')
+            yield* madeProgress(tx, unit)
           })
         )
       ),
@@ -276,6 +318,7 @@ export const journalStore = ({ db, noticed, redactorFor, storedFailureSummary }:
           Effect.gen(function* () {
             const unit = yield* requireLease(tx, lease)
             yield* resolveDeferred(tx, unit.runId, entry.name, entry.exit)
+            yield* madeProgress(tx, unit)
           })
         )
       ),
@@ -283,10 +326,14 @@ export const journalStore = ({ db, noticed, redactorFor, storedFailureSummary }:
       db.transaction(tx =>
         Effect.gen(function* () {
           const unit = yield* requireLease(tx, lease)
-          yield* tx
+
+          const scheduled = yield* tx
             .insert(runJournalClocks)
             .values({ runId: unit.runId, name: clock.name, deferredName: clock.deferredName, firesAt: clock.firesAt })
             .onConflictDoNothing()
+            .returning({ name: runJournalClocks.name })
+
+          if (scheduled.length > 0) yield* madeProgress(tx, unit)
         })
       ),
     suspend: lease =>
@@ -307,47 +354,18 @@ export const journalStore = ({ db, noticed, redactorFor, storedFailureSummary }:
         !unsettledStatuses.includes(run.status)
           ? Effect.void
           : Effect.flatMap(redactorFor(run.id), redact =>
-              tx
-                .update(runs)
-                .set({
-                  status: outcome.status,
-                  ...(outcome.status === 'completed'
-                    ? { outputJson: redact(outcome.output) }
-                    : { failureSummary: safeFailureSummary(redact(outcome.failureSummary)) }),
-                  resumeRequested: false,
-                  completedAt: now,
-                  updatedAt: now,
-                  resourceVersion: sql`${runs.resourceVersion} + 1`
-                })
-                .where(eq(runs.id, run.id))
-                .returning()
-                .pipe(
-                  Effect.flatMap(([settled]) =>
-                    settled === undefined
-                      ? Effect.void
-                      : Effect.all(
-                          [
-                            settleChild(tx, settled, now),
-                            cancelOpenQuestionsIn(tx, settled, now),
-                            discardUploads(tx, { runId: settled.id }),
-                            notifySettled(tx, settled),
-                            claimsSettledIn(tx, settled, now, outcome.status !== 'completed' && outcome.died === true),
-                            readyAfterRunIn(tx, settled, now),
-                            buildEndedIn(tx, settled),
-                            deployFinishedIn(tx, settled),
-                            releaseFinishedIn(tx, settled),
-                            runFailedIn(tx, settled),
-                            runPartialIn(tx, settled),
-                            runSettledEventIn(tx, settled),
-                            // Last: it takes the Run's Intent lock, after every Task row this transaction locks.
-                            settled.status === 'completed'
-                              ? runFinishedIn(tx, settled.id)
-                              : runSettledIn(tx, settled.id)
-                          ],
-                          { discard: true }
-                        )
-                  )
-                )
+              endRunIn(
+                tx,
+                run.id,
+                outcome.status === 'completed'
+                  ? { status: outcome.status, outputJson: redact(outcome.output) }
+                  : {
+                      status: outcome.status,
+                      failureSummary: safeFailureSummary(redact(outcome.failureSummary)),
+                      died: outcome.died === true
+                    },
+                now
+              )
             )
       ),
     fireDueClocks: candidateNow =>

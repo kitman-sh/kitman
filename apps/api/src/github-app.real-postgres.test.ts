@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@effect/vitest'
+import { beforeAll, describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
 import { createId } from '@kitman/core'
 import { hmacSha256 } from '@kitman/core/crypto'
@@ -165,6 +165,8 @@ const deliver = (event: string, payload: Parameters<typeof encodeJsonStringSync>
 }
 
 contract('GitHub App connections on real PostgreSQL', () => {
+  beforeAll(() => Effect.runPromise(Effect.asVoid(started)))
+
   it.live(
     'connects each installation once, routes its Events to it, and degrades it when uninstalled',
     () =>

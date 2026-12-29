@@ -45,10 +45,12 @@ import { isPmRunIn, pmQuestionRecipientIn, runHiddenFromIn } from '../pm-questio
 import { questionSettledIn, runQuestionAskedIn, runSubjectsIn } from '../run-events'
 import { teamDelivery } from '../team-delivery'
 import { type DeliverySettings, deliverySettingsIn } from '../delivery-settings'
+import { type DeliveryGrantRow, liveDeliveryGrantIn } from '../mission-delivery-grant'
 import { announceQuestionApprovalIn, reviewThroughQuestionIn } from '../approval-questions'
 import { approveDeployThroughQuestionIn } from '../deploy-approvals'
 import { confirmThroughQuestionIn, sendOption } from '../feedback-confirm-questions'
 import type { ConfirmedFeedbackFilerValue } from '../confirmed-feedback-filer'
+import { drivingPmIn, runningRun } from './driving-pm'
 import { humanOnlyClass } from './human-only'
 import { readerOf, visibleMissions } from './missions'
 import { requireMissionPm } from './park-task'
@@ -64,14 +66,7 @@ import {
   pmTurnLimitMillis
 } from './pm-turn'
 import { pmReadsQuestionIn } from './pm-turn-reopen'
-import {
-  type ProgramLease,
-  type StoreContext,
-  requireGranted,
-  requireRunLease,
-  rootRunOf,
-  unsettledStatuses
-} from './shared'
+import { type ProgramLease, type StoreContext, requireGranted, requireRunLease, rootRunOf } from './shared'
 
 export interface QuestionsStore {
   /** Idempotent per Run and deferred, since a replay may put the same Question again. */
@@ -218,7 +213,23 @@ export type PmQuestionGrounds = {
     readonly targetBranch?: string
   }
   readonly deliverySettings?: readonly DeliverySettings[]
+  /** The Mission's delivery grant that holds as the PM reads it. */
+  readonly deliveryGrant?: {
+    readonly id: string
+    readonly ceiling: DeliveryGrantRow['ceiling']
+    readonly deployTargets: readonly string[]
+    readonly grantedBy: string
+    readonly expiresAt?: string
+  }
 }
+
+const groundsGrant = (grant: DeliveryGrantRow): NonNullable<PmQuestionGrounds['deliveryGrant']> => ({
+  id: grant.id,
+  ceiling: grant.ceiling,
+  deployTargets: grant.deployTargetsJson,
+  grantedBy: grant.grantedByUserId,
+  ...(grant.expiresAt === null ? undefined : { expiresAt: grant.expiresAt.toISOString() })
+})
 
 /** The ChangeRequest a Run's Input names, as a Conductor's does. */
 const changeRequestInput = Schema.decodeUnknownOption(Schema.Struct({ changeRequestId: Schema.String }))
@@ -330,9 +341,6 @@ export const lockMissionEventWaitsIn = (tx: Transaction, lease: ProgramLease, se
       yield* lockEventWaits(tx, leased.run.workspaceId)
   })
 
-const runningRun = (row: typeof runs.$inferSelect | undefined): row is typeof runs.$inferSelect =>
-  row !== undefined && unsettledStatuses.includes(row.status) && row.pausedAt === null
-
 /**
  * The running PM Run that may get the first turn on a Question just opened in a work Run, locked FOR SHARE before the
  * Question's `run.question_asked` can wake its pm-mission Child Run, so the parent is locked before its Child. Undefined
@@ -346,25 +354,9 @@ const pmOfQuestionIn = (tx: Transaction, run: typeof runs.$inferSelect, question
 
     if (subjects.missionId === undefined) return undefined
 
-    const [mission] = yield* tx
-      .select({ pmChildRunId: missions.pmChildRunId })
-      .from(missions)
-      .where(eq(missions.id, subjects.missionId))
-      .limit(1)
+    const driving = yield* drivingPmIn(tx, subjects.missionId, { lock: true })
 
-    if (mission?.pmChildRunId == null) return undefined
-
-    const [named] = yield* tx
-      .select({ parentRunId: runs.parentRunId })
-      .from(runs)
-      .where(eq(runs.id, mission.pmChildRunId))
-      .limit(1)
-
-    if (named?.parentRunId == null) return undefined
-
-    const [pm] = yield* tx.select().from(runs).where(eq(runs.id, named.parentRunId)).for('share').limit(1)
-
-    return runningRun(pm) ? { pm, childRunId: mission.pmChildRunId, subjects } : undefined
+    return driving === undefined ? undefined : { ...driving, subjects }
   })
 
 /**
@@ -533,6 +525,9 @@ export const minimumDefaultWaitMillis = 60_000
 
 /** The agent a PM's answer is recorded as given by. */
 const pmAgent = 'pm'
+
+/** The agent an answer is recorded as given by when a person's own agent gave it for them. */
+const delegatedAgent = 'delegated'
 
 type Answer = {
   readonly value: string
@@ -1080,6 +1075,13 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
 
         const { prompt, options, answerSchema, recommended, recommendationReason } = questionFromRow(question)
 
+        const grant = yield* liveDeliveryGrantIn(tx, {
+          workspaceId: mission.workspaceId,
+          missionId: mission.id,
+          now: yield* currentDate,
+          lock: false
+        })
+
         return {
           question: {
             id: question.id,
@@ -1123,7 +1125,8 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
             releaseTrigger,
             ...(mission.targetBranch === null ? undefined : { targetBranch: mission.targetBranch })
           },
-          deliverySettings: yield* deliverySettingsIn(tx, asking, mission.id)
+          deliverySettings: yield* deliverySettingsIn(tx, asking, mission.id),
+          ...(grant === undefined ? undefined : { deliveryGrant: groundsGrant(grant) })
         }
       })
     ),
@@ -1345,13 +1348,14 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
         settlesAsEvent: questions.settlesAsEvent,
         approvesDeployId: questions.approvesDeployId,
         humanOnly: questions.humanOnly,
-        stepAttemptId: questions.stepAttemptId
+        stepAttemptId: questions.stepAttemptId,
+        refusedPush: questions.refusedPush
       })
       .from(questions)
       .where(eq(questions.id, questionId))
       .limit(1)
 
-    const stopsClockOf = asked?.humanOnly === true ? asked.stepAttemptId : null
+    const stopsClockOf = asked?.humanOnly === true && asked.refusedPush !== 'working' ? asked.stepAttemptId : null
 
     // Settling an openQuestion Question records question.settled, which takes Event waits before the Run.
     if (asked?.settlesAsEvent === true) yield* lockEventWaits(tx, asked.workspaceId)
@@ -1448,8 +1452,14 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
     const approves = question.approvesChangeRequestId
     const deploys = question.approvesDeployId
 
-    // An approval Question resumes nothing itself: its Run waits on the approval Event, or on the deploy.
-    const resumes = question.deferredName !== null && !question.settlesAsEvent && approves === null && deploys === null
+    // An approval Question resumes nothing itself: its Run waits on the approval Event, or on the deploy. So does one
+    // about held work: its Run waits on the verification that pushes it.
+    const resumes =
+      question.deferredName !== null &&
+      !question.settlesAsEvent &&
+      approves === null &&
+      deploys === null &&
+      question.heldVerificationId === null
 
     if (approves !== null)
       yield* reviewThroughQuestionIn(tx, { ...question, approvesChangeRequestId: approves }, answer)
@@ -1467,6 +1477,7 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
         : yield* confirmThroughQuestionIn(tx, { ...question, confirmsFeedbackDraftId: confirms }, answer, feedbackFiler)
 
     const now = yield* currentDate
+    const answeringAgent = answer.answeredByAgent ?? (answer.byAgent === true ? delegatedAgent : undefined)
 
     if (question.deferredName !== null && resumes)
       yield* resolveDeferred(
@@ -1487,8 +1498,7 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
           ...(answer.answeredByUserId === undefined ? undefined : { answeredByUserId: answer.answeredByUserId }),
           ...(answer.byDefault === undefined ? undefined : { byDefault: true }),
           ...(answer.byAuto === undefined ? undefined : { byAuto: true }),
-          ...(answer.byAgent === undefined ? undefined : { byAgent: true }),
-          ...(answer.answeredByAgent === undefined ? undefined : { answeredByAgent: answer.answeredByAgent }),
+          ...(answeringAgent === undefined ? undefined : { answeredByAgent: answeringAgent }),
           ...(answer.evidence === undefined ? undefined : { evidence: answer.evidence }),
           ...(feedbackId === undefined ? undefined : { feedbackId }),
           answeredAt: now.toISOString(),

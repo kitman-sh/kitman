@@ -739,7 +739,7 @@ contract('Human-only Questions, against Postgres', () => {
               .update(questions)
               .set({
                 createdAt: sql`${questions.resolvedAt} - interval '30 minutes'`,
-                answerJson: sql`${questions.answerJson} || '{"byAgent": true}'::jsonb`
+                answerJson: sql`${questions.answerJson} || '{"answeredByAgent": "delegated"}'::jsonb`
               })
               .where(eq(questions.id, agentAnswered.id))
           )

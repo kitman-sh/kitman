@@ -42,6 +42,8 @@ kitman network-host add docs.example.com --team <team>
 
 Or in the repository, reviewed like any change: `network: ['docs.example.com']` in its [`kitman.config.ts`](/docs/reference/config).
 
+In a virtual machine, a program that asks for another host over HTTP or HTTPS gets a `403` that names the host, says whether it is not listed or who blocks it, and where a person can allow it. A check's output names each such host too.
+
 ## Block one
 
 Blocks win over everything:

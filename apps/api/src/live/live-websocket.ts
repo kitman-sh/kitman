@@ -23,6 +23,7 @@ import { RpcServer } from 'effect/rpc'
 import type { AgentBindings } from '../auth/agent-actor'
 import type { BetterAuthService } from '../auth/auth'
 import { errorStatus } from '../error-status'
+import { CurrentWork } from '../main-thread-watch'
 import type { RunEffect } from '../plugins/effect'
 import type { LiveEventService } from '../services/live-event.service'
 import type { SessionService } from '../services/session.service'
@@ -122,7 +123,7 @@ export function liveRpcLayer(root: KitmanLiveRoot) {
     )
 
   const authentication = Layer.succeed(LiveAuthentication)(
-    LiveAuthentication.of((effect, { client, headers }) =>
+    LiveAuthentication.of((effect, { client, headers, rpc }) =>
       Effect.gen(function* () {
         if (!connections.has(client.id))
           connections.set(
@@ -136,7 +137,7 @@ export function liveRpcLayer(root: KitmanLiveRoot) {
         yield* connection(client.id).pipe(Effect.tapError(() => Effect.sync(() => connections.delete(client.id))))
 
         return yield* effect
-      })
+      }).pipe(Effect.provideService(CurrentWork, `live RPC ${rpc._tag}`))
     )
   )
 
@@ -239,7 +240,8 @@ export function createLiveWebSocketHandlers(run: LiveRootRun, options: LiveWebSo
 
   return createRpcWebSocketHandlers({
     server: protocol => RpcServer.make(LiveRpcs).pipe(Effect.provide(Layer.merge(live.layer, protocol))),
-    run: Effect.runPromise,
+    // Its context has the scheduler that names work, which the default one lacks.
+    run,
     onDisconnect: live.disconnect,
     ...(options.scope === undefined ? undefined : { scope: options.scope })
   })

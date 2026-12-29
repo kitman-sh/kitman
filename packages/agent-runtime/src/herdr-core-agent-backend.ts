@@ -93,6 +93,7 @@ import { parseSecretRefusals, secretRefusalLog, type SecretRegistry } from './se
 import {
   carriesLogin,
   requireSecretHosts,
+  requireSecretsInHeaders,
   stepSecretDirectory,
   runnerSecretOwner,
   secretReferences,
@@ -803,6 +804,12 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
     })
 
     if (reservedSecrets !== undefined) return failed('secret_name_reserved', reservedSecrets)
+
+    if (request.sandbox.backend !== 'host') {
+      const inHeaders = yield* Effect.result(requireSecretsInHeaders(secrets, request.launch.secretDestinations))
+
+      if (Result.isFailure(inHeaders)) return failed(inHeaders.failure.reason, inHeaders.failure.summary)
+    }
 
     // In a sandbox the agent holds references, which its proxy swaps for values on the way out.
     const referenced =

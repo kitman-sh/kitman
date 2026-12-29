@@ -9,6 +9,7 @@ import {
   DeployStatus,
   DeployTargetName,
   DeployTargetRunning,
+  UnusableSshAgent,
   ForgeAccessPurpose,
   FurtherRepositories,
   FurtherRepositoryName,
@@ -19,6 +20,7 @@ import {
   reportedEnvironmentEndsMax,
   ReportedSize,
   reportedSizesMax,
+  ProfileSpec,
   ResolveSpec,
   ResourceName,
   RunFilePartUrl,
@@ -38,6 +40,8 @@ import {
   ResolvedChecks,
   TranscriptAppendEntry,
   WorkDomain,
+  HeldVerification,
+  RefusedPush,
   WorkUnitClaimInput,
   WorkUnitClaimResult,
   WorkUnitCompletion,
@@ -96,14 +100,20 @@ const EventFilterValue = Schema.Union([Schema.String, Schema.Finite, Schema.Bool
 /** Work may be claimable: a hint, since the claim stays authoritative. */
 export const WorkAvailable = Schema.TaggedStruct('WorkAvailable', {})
 
+/**
+ * The Work Unit, and the lease of it the signal is about, as the replica may hold the Work Unit again under a newer one
+ * when the signal arrives. An older API leaves the lease out.
+ */
+const heldWork = { workUnitId: Schema.String, leaseId: Schema.optionalKey(Schema.String) }
+
 /** The replica no longer holds this Work Unit's lease; stop it and report nothing. */
-export const LeaseRevoked = Schema.TaggedStruct('LeaseRevoked', { workUnitId: Schema.String })
+export const LeaseRevoked = Schema.TaggedStruct('LeaseRevoked', heldWork)
 
 /** The Work Unit's outcome is already recorded; stop it and report nothing. */
-export const Settled = Schema.TaggedStruct('Settled', { workUnitId: Schema.String })
+export const Settled = Schema.TaggedStruct('Settled', heldWork)
 
 /** A cancellation was accepted for this Work Unit; stop it and report it canceled. */
-export const Canceled = Schema.TaggedStruct('Canceled', { workUnitId: Schema.String })
+export const Canceled = Schema.TaggedStruct('Canceled', heldWork)
 
 /** The Run settled; drop its checkouts. */
 export const RunSettled = Schema.TaggedStruct('RunSettled', { runId: Schema.String })
@@ -308,6 +318,30 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
   Rpc.make('ResumeCheckpoint', {
     payload: { lease: ProgramLease },
     success: Schema.UndefinedOr(ResumedCheckpoint),
+    error: RunnerRpcError
+  }),
+  /** Asks a person about a push of the Step the forge refused; `commit` is its finished work, held at its checkpoint. */
+  Rpc.make('AskAboutRefusedPush', {
+    payload: {
+      lease: ProgramLease,
+      ...RefusedPush.fields,
+      commit: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{40,64}$/)))
+    },
+    success: Schema.Void,
+    error: RunnerRpcError
+  }),
+  /**
+   * Keeps the commit of a finished `command` or train whose push the forge refused for a workflow file, and asks a person
+   * about it: once released, the verification is offered again when the Question closes, to push that commit.
+   */
+  Rpc.make('HoldRefusedPush', {
+    payload: {
+      lease: ProgramLease,
+      ...RefusedPush.fields,
+      ...HeldVerification.fields,
+      commit: Schema.String.check(Schema.isPattern(/^[0-9a-f]{40,64}$/))
+    },
+    success: Schema.Void,
     error: RunnerRpcError
   }),
   /** Checkpoint refs of settled Runs still on their forges, for the replica to delete. */
@@ -587,6 +621,8 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
           calibrate: Schema.Boolean
         })
       ),
+      /** Only reads the Repository Profile at the head of a branch, in place of checks. */
+      profile: Schema.optionalKey(ProfileSpec),
       /** Revisions to resolve to commits in place of checks. */
       resolve: Schema.optionalKey(ResolveSpec),
       /** A release tag to deploy with the repository's `deploy` command, in place of checks. */
@@ -847,6 +883,7 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       repository: Schema.optionalKey(Schema.String),
       sourceBranch: Schema.optionalKey(Schema.String),
       targetBranch: Schema.optionalKey(Schema.String),
+      draft: Schema.optionalKey(Schema.Boolean),
       conflicts: Schema.optionalKey(Schema.Boolean),
       needsRebase: Schema.optionalKey(Schema.Boolean),
       behind: Schema.optionalKey(Schema.Boolean),
@@ -1205,7 +1242,9 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
     success: Schema.Struct({
       target: Schema.String,
       running: Schema.optionalKey(DeployTargetRunning),
-      order: Schema.optionalKey(Schema.Array(Schema.String))
+      order: Schema.optionalKey(Schema.Array(Schema.String)),
+      promotes: Schema.optionalKey(Schema.Literal(true)),
+      unusableSshAgents: Schema.optionalKey(Schema.Array(UnusableSshAgent))
     }),
     error: RunnerRpcError
   }),

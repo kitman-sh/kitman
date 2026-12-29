@@ -8,6 +8,7 @@ import * as FileSystem from 'effect/FileSystem'
 import { agentStepExecutor } from './agent-step-executor'
 import { engineRunningHere } from './check-engine.test-support'
 import { CheckEnvironmentLost } from './check-environment'
+import { refusal } from './check-environment.test-support'
 import { makeCheckEnvironments } from './check-environments'
 import { checkedOrigin, checkedWork, declaringCommands, syncWork } from './checked-origin.test-support'
 import {
@@ -154,6 +155,28 @@ describe.skipIf(process.platform !== 'linux')('a command Step in an Environment'
       const same = yield* commanding('touch app/VERSION; mkdir empty')
       expect((yield* verifying(here.engine, same.work)).evidence?.pushed).toBeUndefined()
       expect(yield* same.repository.branches).toEqual(before)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('ends in what it printed last when it fails, with what it was refused only in the end of its output', () =>
+    Effect.gen(function* () {
+      let refuse: Effect.Effect<void> = Effect.void
+
+      const here = yield* engineRunningHere({
+        before: ({ command }) =>
+          Effect.suspend(() => (command.some(word => word.includes('no version given')) ? refuse : Effect.void))
+      })
+
+      refuse = here.memory.refuseHost('environment-1', { host: 'telemetry.example', reason: 'not_allowed' })
+      const { work } = yield* commanding(`echo '${refusal('registry.example.test')}'; echo no version given; exit 3`)
+
+      expect((yield* verifying(here.engine, work)).evidence?.commanded).toMatchObject({
+        exitCode: 3,
+        lastLine: 'no version given',
+        outputTail: expect.stringMatching(
+          /no version given\nDocker was refused registry\.example\.test: .*\nnetwork_host_refused: .* telemetry\.example: /u
+        )
+      })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -345,48 +368,63 @@ describe.skipIf(process.platform !== 'linux')('a command Step in an Environment'
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.live('makes none for a deploy, one that names Secrets, or one the repository does not have', () =>
-    Effect.gen(function* () {
-      const here = yield* engineRunningHere()
+  it.live(
+    'makes none for a deploy, or one the repository does not have, and one that names Secrets holds references there',
+    () =>
+      Effect.gen(function* () {
+        const here = yield* engineRunningHere()
 
-      const repository = yield* checkedOrigin({
-        main: declaringCommands({ deploy: `${where}; echo; echo kitman-deploy: deployed`, smoke: where }),
-        feature: {}
-      })
+        const repository = yield* checkedOrigin({
+          main: declaringCommands({ deploy: `${where}; echo; echo kitman-deploy: deployed`, smoke: where }),
+          feature: {}
+        })
 
-      const work = checkedWork(repository, [])
+        const work = checkedWork(repository, [])
 
-      const deployed = yield* verifying(here.engine, { ...work, deploy: { tag: 'v1.0.0', runsScript: true } })
-      const deploying = yield* verifying(here.engine, { ...work, command: { run: 'deploy' } })
+        const deployed = yield* verifying(here.engine, { ...work, deploy: { tag: 'v1.0.0', runsScript: true } })
+        const roomBack: string[] = []
 
-      const roomBack: string[] = []
-
-      const secret = yield* verifying(
-        here.engine,
-        {
-          ...work,
-          command: {
-            run: 'smoke',
-            secrets: ['API_TOKEN'],
-            secretValues: { API_TOKEN: 'value' },
-            secretDestinations: { API_TOKEN: { scope: 'team', hosts: ['api.example.test'], version: 'v1' } }
-          }
-        },
-        {
+        const room = {
           reserve: () => Effect.void,
-          startsNone: workUnitId => Effect.sync(() => void roomBack.push(workUnitId))
+          startsNone: (workUnitId: string) => Effect.sync(() => void roomBack.push(workUnitId))
         }
-      )
 
-      expect(deployed.evidence?.deployed).toMatchObject({ status: 'deployed' })
-      expect(deploying.evidence?.commanded).toMatchObject({ outputTail: expect.stringMatching(/^host\n/u) })
-      expect(secret.evidence?.commanded).toMatchObject({ outputTail: 'host' })
-      expect(roomBack).toEqual([work.id])
-      expect((yield* verifying(here.engine, { ...work, command: { run: 'missing' } })).evidence?.commanded).toEqual({
-        status: 'missing'
-      })
-      expect(here.memory.ran).toEqual([])
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+        const deploying = yield* verifying(here.engine, { ...work, command: { run: 'deploy' } }, room)
+        expect(roomBack).toEqual([work.id])
+
+        const secret = yield* verifying(
+          here.engine,
+          {
+            ...work,
+            command: {
+              run: 'smoke',
+              secrets: ['API_TOKEN'],
+              secretValues: { API_TOKEN: 'value' },
+              secretDestinations: { API_TOKEN: { scope: 'team', hosts: ['api.example.test'], version: 'v1' } }
+            }
+          },
+          room
+        )
+
+        expect(roomBack).toEqual([work.id])
+
+        expect(deployed.evidence?.deployed).toMatchObject({ status: 'deployed' })
+        expect(deploying.evidence?.commanded).toMatchObject({ outputTail: expect.stringMatching(/^host\n/u) })
+        expect(secret.evidence?.commanded).toMatchObject({ outputTail: 'vm' })
+        expect(here.memory.ran.find(({ env }) => env?.['API_TOKEN'] !== undefined)?.env).toMatchObject({
+          API_TOKEN: 'secret://team/API_TOKEN'
+        })
+        expect(here.memory.secretsGiven).toEqual([
+          { 'secret://team/API_TOKEN': { value: 'value', hosts: ['api.example.test'] } },
+          {}
+        ])
+        const ranWithSecret = here.memory.ran.length
+
+        expect((yield* verifying(here.engine, { ...work, command: { run: 'missing' } })).evidence?.commanded).toEqual({
+          status: 'missing'
+        })
+        expect(here.memory.ran).toHaveLength(ranWithSecret)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })
 
@@ -645,7 +683,7 @@ it.live('a Runner that starts deletes every kind of Environment it left of its o
   Effect.gen(function* () {
     const { engine } = yield* engineRunningHere()
 
-    const made = (runnerId: string, kind: EnvironmentKind) =>
+    const made = (runnerId: string, kind: Exclude<EnvironmentKind, 'spare'>) =>
       engine.create({
         runnerId,
         work: { kind, runId: 'run-1', workUnitId: 'unit-1', repoBindingId: 'repo-1' },

@@ -89,6 +89,7 @@ import type { VerifyResult } from './evidence'
 import { claimDeferred, claimEndDeferred, holdingTheRun, letGoDeferred, type ClaimResult } from './claims'
 import { measureDeferred } from './measure'
 import { outsideVisits } from './step'
+import { profileDeferred, type ProfileRead } from './profile'
 import { resolveDeferred } from './resolve'
 import { type Train, trainDeferred } from './train'
 import { type DeployOutcome, deployDeferred } from './deploy'
@@ -335,6 +336,8 @@ export type TestLoopScript = {
    * out names itself when it is a full SHA, and otherwise a commit made up from its name.
    */
   readonly commits?: { readonly [revision: string]: string | null }
+  /** What each `<name>:profile` read of a `pipelineStatus` found; one left out read its branch. */
+  readonly profiles?: { readonly [step: string]: ProfileRead | ScriptedFailure }
   /** What each `runDeploy` Step's deploy command did; one left out finds no `deploy` command. */
   readonly deploys?: { readonly [step: string]: DeployOutcome | ScriptedFailure }
   /** What each `versions` Step read of the tags; one left out reads a repository with no tags. */
@@ -501,6 +504,8 @@ type QuestionRecord = {
   readonly default?: string
   /** What full auto takes when nobody attends. */
   readonly unattendedAuto?: string
+  /** What an answer to it relies on. */
+  readonly evidence?: QuestionLaunch['evidence']
   /** Only a person may answer it: neither full auto nor its default does. */
   readonly humanOnly?: true
   /** The one person it is addressed to. */
@@ -752,6 +757,7 @@ const scriptedHost = (
             ...(launch.answerSchema === undefined ? undefined : { answerSchema: launch.answerSchema }),
             ...(launch.default === undefined ? undefined : { default: launch.default }),
             ...(launch.unattendedAuto === undefined ? undefined : { unattendedAuto: launch.unattendedAuto }),
+            ...(launch.evidence === undefined ? undefined : { evidence: launch.evidence }),
             ...(humanOnly ? { humanOnly: true } : undefined),
             ...(launch.to === undefined ? undefined : { to: launch.to })
           })
@@ -974,6 +980,18 @@ const scriptedHost = (
             : Exit.succeed(
                 built ?? { target: targetHead, revision: cars.at(-1)?.revision ?? targetHead, cars, left: [] }
               )
+        )
+      }
+
+      if (launch.profile !== undefined) {
+        const read = script.profiles?.[launch.step]
+
+        return resolve(
+          profileDeferred(launch.step),
+          launch.token,
+          read instanceof ScriptedFailure
+            ? Exit.fail(new StepFailed({ step: launch.step, reason: read.reason }))
+            : Exit.succeed(read ?? { branch: launch.profile.branch })
         )
       }
 

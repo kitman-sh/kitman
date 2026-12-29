@@ -35,15 +35,17 @@ describe('Runner settings', () => {
     expect(defaultRunnerSettings(false).priority).toBe('normal')
   })
 
-  it('run 12 io Work Units with auto on any machine, and one compute one per 3 effective cores and 4 GiB', () => {
+  it('run 12 io Work Units with auto on any machine, and as many compute ones as it has cores and RAM for a check each', () => {
     const auto = { ioConcurrency: 'auto', computeConcurrency: 'auto' } as const
 
-    expect(poolConcurrency(auto, 24)).toEqual({ io: 12, compute: 8 })
-    expect(poolConcurrency(auto, 4)).toEqual({ io: 12, compute: 2 })
+    expect(poolConcurrency(auto, 24)).toEqual({ io: 12, compute: 6 })
+    expect(poolConcurrency(auto, 4)).toEqual({ io: 12, compute: 1 })
     expect(poolConcurrency(auto, 1)).toEqual({ io: 12, compute: 1 })
-    expect(autoComputeConcurrency(24, 64 * gib)).toBe(8)
+    expect(autoComputeConcurrency(24, 64 * gib)).toBe(6)
+    // Six side by side timed out on this machine (KIT-1445).
+    expect(autoComputeConcurrency(24, 31 * gib)).toBe(4)
     expect(autoComputeConcurrency(8, 8 * gib)).toBe(1)
-    expect(autoComputeConcurrency(16, 16 * gib)).toBe(3)
+    expect(autoComputeConcurrency(16, 16 * gib)).toBe(2)
   })
 
   it('run exactly the numbers set, neither pool bounding the other', () => {
@@ -174,5 +176,9 @@ describe('Runner settings', () => {
     expect(environmentWorkOf({ settings, appliedSettings: { sandbox: 'vm' } })).toEqual(['agents', 'checks'])
     expect(environmentWorkOf({ settings, appliedSettings: { sandbox: 'srt', checkSandbox: 'srt' } })).toEqual([])
     expect(environmentWorkOf({ settings: defaultRunnerSettings(true) })).toEqual([])
+    expect(environmentWorkOf({ settings, appliedSettings: { sandbox: 'srt', programsInVm: true } })).toEqual([
+      'checks',
+      'programs'
+    ])
   })
 })

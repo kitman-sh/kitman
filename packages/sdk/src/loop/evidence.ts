@@ -1,3 +1,4 @@
+import { isSameFailedTest, maxFailedTests } from '@kitman/core/test-report'
 import { GateProof, VerificationEnvironment } from '@kitman/core/work-unit'
 import * as Schema from 'effect/Schema'
 import type { LoopOutcome } from './define'
@@ -9,7 +10,7 @@ export const EvidenceCheck = Schema.Struct({
   name: Schema.String,
   command: Schema.String,
   status: Schema.Literals(['passed', 'failed']),
-  /** It also fails on the head of the baseline, so the Run did not cause it. */
+  /** It also fails on the baseline, so the Run did not cause it. */
   preExisting: Schema.Boolean,
   /** Its result at the baseline tree, or its failed tests' when only they ran there; left out when neither is known. */
   baseline: Schema.optionalKey(Schema.Literals(['passed', 'failed'])),
@@ -19,6 +20,8 @@ export const EvidenceCheck = Schema.Struct({
   outputTail: Schema.optionalKey(Schema.String),
   /** The failed tests a failed check's reports and output name, the first 50; left out when they name none. */
   failedTests: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Every failed test, or a hook of it, ran past its time limit, and nothing else in the check was seen to fail. */
+  timedOut: Schema.optionalKey(Schema.Literal(true)),
   /** An agent suggested it because the repository resolves no checks; a person should check it. */
   suggested: Schema.optionalKey(Schema.Boolean),
   /** An agent named it and it ran no test on this tree: its command could not start, or its runner found no test. */
@@ -133,12 +136,37 @@ const codeSpan = (name: string) => {
   return longestRun === 0 ? `${fence}${line}${fence}` : `${fence} ${line} ${fence}`
 }
 
+/** Failed tests as a reason names them: the first 10 as code, and how many more. */
+export const listedTests = (tests: readonly string[]) => testList(tests.map(codeSpan))
+
+/**
+ * The failed tests both runs of one check name, as the second names them. Undefined when they cannot tell: a run names
+ * none, or they share none for sure and either two names may be one test's or a list is long enough to have left some out.
+ */
+export const failedInBoth = (
+  first: Pick<EvidenceCheck, 'failedTests'>,
+  again: Pick<EvidenceCheck, 'failedTests'>
+): readonly string[] | undefined => {
+  const before = first.failedTests ?? []
+  const after = again.failedTests ?? []
+
+  if (before.length === 0 || after.length === 0) return undefined
+  const compared = after.map(test => ({ test, same: before.map(other => isSameFailedTest(other, test)) }))
+  const both = compared.filter(({ same }) => same.includes(true)).map(({ test }) => test)
+
+  if (both.length > 0) return both
+  const mayShareOne = compared.some(({ same }) => same.includes(undefined))
+  const mayLackSome = [before, after].some(tests => tests.length >= maxFailedTests)
+
+  return mayShareOne || mayLackSome ? undefined : []
+}
+
 export const failsOn = (
   side: 'base' | 'head',
   check: Pick<EvidenceCheck, 'name' | 'failedTests'>,
   tree: string | undefined
 ) =>
-  `${check.name} fails on the ${side} tree ${tree}${check.failedTests === undefined || check.failedTests.length === 0 ? '' : `: ${testList(check.failedTests.map(codeSpan))}`}`
+  `${check.name} fails on the ${side} tree ${tree}${check.failedTests === undefined || check.failedTests.length === 0 ? '' : `: ${listedTests(check.failedTests)}`}`
 
 const joinClauses = (clauses: readonly string[]) =>
   clauses.length <= 1 ? (clauses[0] ?? '') : `${clauses.slice(0, -1).join(', ')} and ${clauses[clauses.length - 1]}`

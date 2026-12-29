@@ -14,6 +14,7 @@ import { processAlive } from './detached-process.test-support'
 import { HarnessAdapters, harnessNetworkHosts, modelHosts } from './harness-adapters'
 import { lfsObject, withLfsObject } from './git-lfs.test-support'
 import { type EngineValue, type EnvironmentNetwork } from './environment/engine'
+import { runFileCapability } from './run-file-capability.test-support'
 import { resolvesKit, unlinkAlways, unlinkedWorkspace, unlinkOnce } from './unlinked-workspace.test-support'
 
 // The scripts are written for the GNU tools of an Environment, and read Linux's /proc.
@@ -595,6 +596,77 @@ until [ -e ${ready} ]; do sleep 0.1; done`
         expect(yield* here.engine.list({})).toEqual([])
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
+
+  it.live('name each host they were refused once, in the output of the check that was refused it', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin(none)
+      let refuse: (host: string) => Effect.Effect<void> = () => Effect.void
+
+      const here = yield* engineRunningHere({
+        before: ({ name }) =>
+          name === 'first' || name === 'second'
+            ? Effect.suspend(() =>
+                Effect.forEach(['same.example', 'same.example', `${name}.example`], host => refuse(host), {
+                  discard: true
+                })
+              )
+            : Effect.void
+      })
+
+      refuse = host => here.memory.refuseHost('environment-1', { host, reason: 'not_allowed' })
+
+      const checks = [
+        { name: 'first', command: 'echo one' },
+        { name: 'quiet', command: 'echo nothing' },
+        { name: 'second', command: 'echo two; exit 1' }
+      ]
+
+      const outcome = yield* verifying({ sandbox: inVm(here.engine) }, checkedWork(repository, checks))
+
+      const refused = (host: string, other: string) =>
+        `network_host_refused: Kitman refused the connection to ${host}: it is not on the list of hosts and ports this work may reach. A person can allow it in the Workspace's or the Team's settings. Refused for the same reason: ${other}.\n`
+
+      expect(outcome.evidence?.head.checks).toMatchObject([
+        { name: 'first', status: 'passed', outputTail: `one\n${refused('same.example', 'first.example')}` },
+        { name: 'quiet', status: 'passed', outputTail: 'nothing\n' },
+        { name: 'second', status: 'failed', outputTail: `two\n${refused('same.example', 'second.example')}` }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('keep what a failed check printed last in its evidence, and every host it was refused in its log', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin(none)
+      const hosts = Array.from({ length: 100 }, (_, nth) => `telemetry-${nth}.example`)
+      const reasons = ['not_allowed', 'blocked_by_workspace', 'blocked_by_team', 'private_address'] as const
+      const { runFiles, storage, body } = runFileCapability()
+      let refuseAll: Effect.Effect<void> = Effect.void
+
+      const here = yield* engineRunningHere({
+        before: ({ name }) => Effect.suspend(() => (name === 'fails' ? refuseAll : Effect.void))
+      })
+
+      refuseAll = Effect.forEach(
+        hosts,
+        (host, nth) => here.memory.refuseHost('environment-1', { host, reason: reasons[nth % 4] ?? 'not_allowed' }),
+        { discard: true }
+      )
+
+      const outcome = yield* verifying(
+        { sandbox: inVm(here.engine), runFiles: { client: runFiles, storage } },
+        checkedWork(repository, [{ name: 'fails', command: "printf 'why it failed %.0s' $(seq 100); exit 1" }])
+      )
+
+      const [check] = outcome.evidence?.head.checks ?? []
+      expect(check?.outputTail?.match(/why it failed/gu)?.length).toBeGreaterThan(90)
+      expect(check?.outputTail?.match(/^network_host_refused: /gmu)).toHaveLength(4)
+
+      const logged = body('fails.log')
+
+      for (const host of hosts)
+        expect(logged).toContain(`network_host_refused: Kitman refused the connection to ${host}: `)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
 
   it.live('keep the results of checks that pass while Egress is down', () =>
     Effect.gen(function* () {

@@ -30,6 +30,8 @@ A train is as large as the line is long, so load sets its size and no setting do
 
 **A failing train is diagnosed before anyone is blamed.** The failed checks run once more, for a flake, then at the target's own head, for a red target, which is waited out and raised as before. Otherwise Conductor halves the train until it has the first ChangeRequest that breaks it. Those before it land, those after it ride the next train, and it gets the evidence as a comment and merges the target in, so that what broke shows in its own pipeline. The same head thrown out twice, or three heads in all, stops for a person.
 
+**A stop reaches someone.** A Conductor that stops for good leaves the landing to the PM that drives its Task. When none does, it asks a person itself, also when another Run called it, because it knows the reason and can try again, while a caller that forgot to ask would leave the landing to nobody. A held or unattended one leaves it to the Loop waiting on it.
+
 ## Consequences
 
 - With eight ready, one passing check lands eight; finding one that breaks them takes three more.

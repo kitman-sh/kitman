@@ -133,6 +133,7 @@ export const pipelineOn = (
     return {
       head: record.sourceSha,
       jobs: checks.map(({ state, ...check }) => ({ ...check, status: jobStatus(state) })),
+      draft: record.draft,
       ...mergeBlockers(client.forge, record),
       ...(behind === undefined ? undefined : { behind })
     }
@@ -355,20 +356,25 @@ const queueRemovalOn = (client: ForgeClient, target: QueueTarget) =>
     return { ...removed, ...(failedChecks.length === 0 ? undefined : { failedChecks }) }
   }).pipe(Effect.catch(error => Effect.as(Effect.logWarning('merge_queue_removal_unread', error.message), undefined)))
 
-/** Whether the ChangeRequest's target lands through the forge's merge queue, whether it is in it, and why it last left. */
+/**
+ * Whether the ChangeRequest's target lands through the forge's merge queue, whether it is in it, why it last left, and if it
+ * is a draft.
+ */
 export const mergeQueueOn = (forge: DeliveryForge, number: string) =>
   Effect.gen(function* () {
     const request = yield* openRequest(forge, number)
+    const open = request.state === 'opened'
+    const draft = open && request.draft
 
-    if (!(yield* forge.client.hasMergeQueue(request.targetBranch))) return { available: false, queued: false }
+    if (!(yield* forge.client.hasMergeQueue(request.targetBranch))) return { available: false, queued: false, draft }
 
-    if (request.state !== 'opened') return { available: true, queued: false }
+    if (!open) return { available: true, queued: false, draft }
     const target = queueTargetOf(request)
 
-    if (yield* forge.client.isQueued(target)) return { available: true, queued: true }
+    if (yield* forge.client.isQueued(target)) return { available: true, queued: true, draft }
     const removed = yield* queueRemovalOn(forge.client, target)
 
-    return { available: true, queued: false, ...(removed === undefined ? undefined : { removed }) }
+    return { available: true, queued: false, draft, ...(removed === undefined ? undefined : { removed }) }
   })
 
 /**

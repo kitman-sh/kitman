@@ -1,10 +1,16 @@
+import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, test } from 'bun:test'
 import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
 import * as Schema from 'effect/Schema'
+import { realVmJobs } from './real-vm-jobs'
+import { wholeRunShards } from './test-pull-request'
 
 const root = `${import.meta.dir}/..`
 
 const Step = Schema.Struct({
+  if: Schema.optional(Schema.String),
+  id: Schema.optional(Schema.String),
   uses: Schema.optional(Schema.String),
   run: Schema.optional(Schema.String)
 })
@@ -14,6 +20,7 @@ const Job = Schema.Struct({
   needs: Schema.optional(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
   uses: Schema.optional(Schema.String),
   with: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+  strategy: Schema.optional(Schema.Struct({ matrix: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)) })),
   steps: Schema.optional(Schema.Array(Step))
 })
 
@@ -174,15 +181,17 @@ describe('the image workflow', () => {
 
 describe('the platform check', () => {
   const passed = {
-    LINT: 'success',
-    TYPECHECK: 'success',
-    WEB_BUILD: 'success',
-    SITE_BUILD: 'success',
+    EVENT_NAME: 'merge_group',
+    STATIC: 'success',
     TEST_REST: 'success',
     TESTS: 'success',
+    TEST_SHARDS: '[]',
+    AFFECTED_TESTS: 'skipped',
     CHANGES: 'success',
     IMAGES_CHANGED: 'false',
-    IMAGES: 'skipped'
+    IMAGES: 'skipped',
+    VM_JOBS: '[]',
+    ENVIRONMENTS: 'skipped'
   }
 
   const platform = (results: Partial<typeof passed>) => {
@@ -194,11 +203,80 @@ describe('the platform check', () => {
     )
   }
 
-  test('waits for the images', () => {
+  test('starts no VMs for a change that touches nothing they cover, and all without a diff', () => {
+    const decide = workflow('ci.yml').jobs.changes?.steps?.find(({ id }) => id === 'filter')?.run ?? ''
+
+    const vmJobs = (base: string) => {
+      const ran = Bun.spawnSync(['bash', '-c', decide], {
+        cwd: root,
+        env: {
+          PATH: Bun.env.PATH,
+          GITHUB_OUTPUT: '/dev/null',
+          EVENT_NAME: 'merge_group',
+          MERGE_BASE_SHA: base,
+          MERGE_HEAD_SHA: 'HEAD'
+        }
+      })
+
+      expect(ran.exitCode, ran.stderr.toString()).toBe(0)
+
+      return /^vm-jobs=(.*)$/mu.exec(ran.stdout.toString())?.[1]
+    }
+
+    expect(vmJobs('HEAD')).toBe('[]')
+    expect(vmJobs('no-such-commit')).toBe(JSON.stringify(realVmJobs))
+  })
+
+  test('asks for fewer jobs with real VMs on a pull request than in the merge queue', () => {
+    const decide = workflow('ci.yml').jobs.changes?.steps?.find(({ id }) => id === 'filter')?.run ?? ''
+
+    const asked = (event: string) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const directory = yield* fs.makeTempDirectoryScoped()
+
+        // Stands in for git, whose diff is one file the tests cover that is no test of theirs.
+        yield* fs.writeFileString(`${directory}/git`, '#!/bin/sh\necho apps/cli/src/runner-engine.ts\n', {
+          mode: 0o755
+        })
+
+        const ran = Bun.spawnSync(['bash', '-c', decide], {
+          cwd: root,
+          env: {
+            PATH: `${directory}:${Bun.env.PATH}`,
+            GITHUB_OUTPUT: '/dev/null',
+            EVENT_NAME: event,
+            BASE_REF: 'master',
+            MERGE_BASE_SHA: 'base',
+            MERGE_HEAD_SHA: 'head'
+          }
+        })
+
+        expect(ran.exitCode, ran.stderr.toString()).toBe(0)
+
+        return /^vm-jobs=(.*)$/mu.exec(ran.stdout.toString())?.[1]
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer), Effect.runPromise)
+
+    return Promise.all([asked('pull_request'), asked('merge_group')]).then(jobs =>
+      expect(jobs).toEqual(['[]', JSON.stringify(realVmJobs)])
+    )
+  })
+
+  test('waits for the images and the tests with real VMs', () => {
     const { jobs } = workflow('ci.yml')
 
     expect(jobs.platform?.needs).toContain('changes')
     expect(jobs.platform?.needs).toContain('images')
+    expect(jobs.platform?.needs).toContain('environments')
+
+    // A command the workflow has no step for would never run.
+    const commands = jobs.environments?.steps?.filter(({ run }) => run?.includes('test:environments')) ?? []
+    expect(commands.map(({ run }) => run)).toEqual(
+      Array.from(
+        { length: Math.max(...realVmJobs.map(job => job.length)) },
+        (_, index) => `bun run test:environments --job '\${{ matrix.files[${index}] }}'`
+      )
+    )
   })
 
   test('passes without images when none were affected, and with them once they are built', () => {
@@ -206,12 +284,63 @@ describe('the platform check', () => {
     expect(platform({ IMAGES_CHANGED: 'true', IMAGES: 'success' })).toBe(true)
   })
 
+  test('passes with the tests with real VMs once they passed', () => {
+    expect(platform({ VM_JOBS: '[["engine","lint"]]', ENVIRONMENTS: 'success' })).toBe(true)
+  })
+
+  test('passes a pull request with the tests its change may affect, or without any when there are none', () => {
+    const pullRequest = { EVENT_NAME: 'pull_request', TESTS: 'skipped' }
+
+    expect(platform({ ...pullRequest, TEST_SHARDS: '[1,2]', AFFECTED_TESTS: 'success' })).toBe(true)
+    expect(platform(pullRequest)).toBe(true)
+    expect(platform({ ...pullRequest, TEST_SHARDS: '[1,2]' })).toBe(false)
+    expect(platform({ ...pullRequest, TEST_SHARDS: '[1,2]', AFFECTED_TESTS: 'failure' })).toBe(false)
+    expect(platform({ ...pullRequest, TEST_SHARDS: '' })).toBe(false)
+  })
+
+  test('has every test run in the merge queue, on as many shards as a pull request that may affect any', () => {
+    const { jobs } = workflow('ci.yml')
+
+    expect(jobs.tests?.if).toBe("github.event_name == 'merge_group'")
+    expect(jobs.tests?.strategy?.matrix?.shard).toEqual(Array.from({ length: wholeRunShards }, (_, index) => index + 1))
+    expect(jobs.tests?.steps?.at(-1)?.run).toBe(
+      'bun run test:vitest --shard=${{ matrix.shard }}/${{ strategy.job-total }}'
+    )
+    expect(jobs.platform?.needs).toEqual(expect.arrayContaining(['static', 'test-rest', 'tests', 'affected-tests']))
+  })
+
+  test('has every static check run in either kind of run, also after one that failed', () => {
+    const steps = workflow('ci.yml').jobs.static?.steps?.filter(({ run }) => run !== undefined) ?? []
+
+    expect(steps.map(({ run }) => run)).toEqual([
+      'bun scripts/verify-container-closure.ts',
+      'bun run lint',
+      'bun run typecheck',
+      'bun --filter @kitman/web build',
+      'bun run check:web-bundle-size',
+      'bun --filter @kitman/site build'
+    ])
+    // The bundle's size means nothing without the build before it, nor anything without the set-up.
+    expect(
+      steps.map(
+        step => /^\$\{\{ !cancelled\(\) && steps\.([\w-]+)\.outcome == 'success' \}\}$/u.exec(step.if ?? '')?.[1]
+      )
+    ).toEqual([undefined, 'set-up', 'set-up', 'set-up', 'web', 'set-up'])
+  })
+
   test.each([
+    { TESTS: 'skipped' },
+    { TESTS: 'skipped', AFFECTED_TESTS: 'success', TEST_SHARDS: '[1]' },
+    { STATIC: 'failure' },
+    { TEST_REST: 'cancelled' },
     { IMAGES_CHANGED: 'true', IMAGES: 'failure' },
     { IMAGES_CHANGED: 'true', IMAGES: 'cancelled' },
     { IMAGES_CHANGED: 'true', IMAGES: 'skipped' },
     { CHANGES: 'failure', IMAGES_CHANGED: '' },
-    { TESTS: 'failure' }
+    { TESTS: 'failure' },
+    { VM_JOBS: '[["engine","lint"]]', ENVIRONMENTS: 'failure' },
+    { VM_JOBS: '[["engine","lint"]]', ENVIRONMENTS: 'skipped' },
+    { VM_JOBS: '', ENVIRONMENTS: 'skipped' }
   ])('fails for %o', results => {
     expect(platform(results)).toBe(false)
   })

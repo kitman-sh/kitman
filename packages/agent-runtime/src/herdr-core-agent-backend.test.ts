@@ -37,7 +37,7 @@ import { AgentBackend, type AgentBackendRequest } from './agent-backend'
 import type { ContainerLabel, ContainerRun, ContainerRunner } from './docker-sandbox'
 import { harnessAdapter } from './harness-adapters'
 import { herdrCoreAgentBackendLayer, paneSettleMs, promptAsked, withMiseTrust } from './herdr-core-agent-backend'
-import { StepProcesses, stepProcessesLayer } from './step-processes'
+import { StepProcesses, stepProcessEnvironment, stepProcessesLayer } from './step-processes'
 import {
   verifyQueueProxiedVariable,
   verifyQueueSocketVariable,
@@ -50,7 +50,7 @@ import { secretFilter } from './srt-step'
 import { proxiedStatus } from './proxied-request.test-support'
 import { unixSocketsAllowed } from './unix-sockets.test-support'
 import { connect } from 'node:net'
-import { processAlive, startDetachedGrandchild } from './detached-process.test-support'
+import { processAlive, startDetachedGrandchild, stopProcess } from './detached-process.test-support'
 import { HerdrCore } from './herdr-core-connection'
 import { expectedKitFiles, instructionsBlock, loadableKitmanSkill, teamKit, workspaceKit } from './kit-setup.fixture'
 import { tomlInline } from './kit-setup-materializer'
@@ -518,9 +518,13 @@ const homeFiles = (home: string) =>
     const fs = yield* FileSystem.FileSystem
     const files: Record<string, Uint8Array> = {}
 
-    // The Step brief is not Kit setup; the launch tests check it.
+    // The Step brief and Claude Code's plugins root are not Kit setup; the launch tests check them.
     for (const entry of yield* fs.readDirectory(home, { recursive: true }))
-      if (entry !== 'kitman-brief.md' && (yield* fs.stat(`${home}/${entry}`)).type === 'File')
+      if (
+        entry !== 'kitman-brief.md' &&
+        !entry.startsWith('claude-plugins/') &&
+        (yield* fs.stat(`${home}/${entry}`)).type === 'File'
+      )
         files[entry] = new Uint8Array(yield* fs.readFile(`${home}/${entry}`))
 
     return files
@@ -1259,6 +1263,20 @@ describe('herdr-core Agent Backend', () => {
       yield* Ref.set(outOfTime, true)
       expect(yield* Fiber.join(attempt)).toMatchObject({ status: 'failed', reason: 'timeout' })
     })
+  )
+
+  it.live('ends the Step at its timeout though a command its agent started never ends, and stops that command', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const input = request({ settled: Effect.succeed(false), executionTimeoutMs: 1_000 })
+      const pid = yield* startDetachedGrandchild(stepProcessEnvironment(input.runnerId, input.attempt.attempt.id))
+
+      yield* Effect.addFinalizer(() => Effect.sync(() => stopProcess(pid)))
+      expect(processAlive(pid)).toBe(true)
+
+      expect(yield* execute(core, input)).toMatchObject({ status: 'failed', reason: 'timeout' })
+      expect(processAlive(pid)).toBe(false)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
   it.live('launches the harness without web search when a policy blocks it for the Step, and with it otherwise', () =>
@@ -2224,6 +2242,7 @@ describe('herdr-core Agent Backend', () => {
           reapAttempt: () => Effect.succeed([]),
           reapRunner: () => Effect.succeed([]),
           attemptRunning: () => Effect.succeed(false),
+          watchCommands: () => () => Effect.succeed(false),
           problems: Effect.succeed([])
         })
       )
@@ -2346,6 +2365,7 @@ describe('herdr-core Agent Backend', () => {
               Effect.succeed({ DOCKER_HOST: `unix:///runs/${runnerId}/${attemptId}/docker.sock` }),
             reapAttempt: (runnerId, attemptId) => Effect.sync(() => (reaped.push(`${runnerId} ${attemptId}`), [])),
             attemptRunning: () => Effect.succeed(false),
+            watchCommands: () => () => Effect.succeed(false),
             reapRunner: () => Effect.succeed([]),
             problems: Effect.succeed([])
           })
@@ -3615,6 +3635,27 @@ describe("a Step's Secrets", () => {
         expect(encodeUnknownJsonStringSync(outcome)).toContain('kitman secret set <name> --host <host>')
         expect(callsTo(core, 'terminal.run')).toEqual([])
       }
+    })
+  )
+
+  it.live('refuse a Secret for a database in a sandbox, before anything starts', () =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+
+      const outcome = yield* execute(
+        core,
+        withLaunch(
+          {
+            secrets: { DB_PASSWORD: planted },
+            secretDestinations: { DB_PASSWORD: { scope: 'team', hosts: ['db.example.com:5432'], version: 'v1' } }
+          },
+          { sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) } }
+        )
+      )
+
+      expect(outcome).toMatchObject({ status: 'failed', reason: 'secret_not_in_header' })
+      expect(encodeUnknownJsonStringSync(outcome)).toContain('DB_PASSWORD may be sent to db.example.com:5432')
+      expect(callsTo(core, 'terminal.run')).toEqual([])
     })
   )
 

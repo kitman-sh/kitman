@@ -1,3 +1,4 @@
+import { NetworkHostRefusal } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
@@ -11,6 +12,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { type EngineRequest, requestEngine } from '../environment/engine-request'
 import { EnvironmentPolicy, VmId } from './policy'
 import type { Policies } from './policy-files'
+import type { RefusedHosts } from './refused-hosts'
+import { EnvironmentSecretRefusal, type SecretRefusals } from './secret-refusals'
 
 /** Egress did not answer on its control socket, so the change may not count. */
 export class EgressUnavailable extends Data.TaggedError('EgressUnavailable')<{ readonly reason: string }> {
@@ -43,7 +46,9 @@ const readableControlVersions: readonly number[] = [unnamedControlVersion, contr
 const EgressVersion = Schema.Struct({
   control: Schema.Int,
   /** The `kitman` it runs; left out by one from a checkout. */
-  kitman: Schema.optionalKey(Schema.String)
+  kitman: Schema.optionalKey(Schema.String),
+  /** Left out by one from before a policy held Secrets, which would take them and swap none. */
+  swapsSecrets: Schema.optionalKey(Schema.Boolean)
 })
 
 export type EgressVersion = typeof EgressVersion.Type
@@ -61,7 +66,18 @@ const policiesPath = '/policies'
 
 const PolicyBody = Schema.fromJsonString(EnvironmentPolicy)
 
-const maxBodyBytes = 1024 * 1024
+const refusedHostsPath = '/refused'
+
+const RefusedHostList = Schema.fromJsonString(
+  Schema.Array(Schema.Struct({ host: Schema.String, reason: NetworkHostRefusal, at: Schema.Finite }))
+)
+
+const secretRefusalsPath = '/secret-refusals'
+
+const SecretRefusalsBody = Schema.fromJsonString(Schema.Array(EnvironmentSecretRefusal))
+
+/** A policy holds the values of its Secrets. */
+const maxBodyBytes = 16 * 1024 * 1024
 
 const EgressStart = Schema.fromJsonString(Schema.String)
 
@@ -89,19 +105,33 @@ export const egressControl = (socket: string) => {
 
   const decoded = <S extends Schema.Constraint>(schema: S, body: Buffer) =>
     Schema.decodeEffect(schema)(body.toString('utf8')).pipe(
-      Effect.mapError(({ message }) => new EgressUnavailable({ reason: `its answer makes no sense: ${message}` }))
+      // The error would quote the answer, which may hold a Secret's value.
+      Effect.mapError(() => new EgressUnavailable({ reason: 'its answer makes no sense' }))
     )
 
   const read = <S extends Schema.Constraint>(schema: S, path: string) =>
     Effect.flatMap(ask({ method: 'GET', path }), ({ body }) => decoded(schema, body))
 
+  const version = Effect.flatMap(ask({ method: 'GET', path: versionPath }), ({ status, body }) =>
+    status === 404
+      ? Effect.succeed<EgressVersion>({ control: unnamedControlVersion })
+      : decoded(Schema.fromJsonString(EgressVersion), body)
+  )
+
+  const swapsSecrets = Effect.flatMap(version, says =>
+    says.swapsSecrets === true
+      ? Effect.void
+      : Effect.fail(
+          new EgressPolicyRefused({
+            reason:
+              'it runs at a version from before it swapped Secrets, so no work that names a Secret can run in `vm` until the Runner has switched it to its own, once no Environment runs.'
+          })
+        )
+  )
+
   return {
     /** An answer also says that Egress runs, also one whose other answers this Runner cannot read. */
-    version: Effect.flatMap(ask({ method: 'GET', path: versionPath }), ({ status, body }) =>
-      status === 404
-        ? Effect.succeed<EgressVersion>({ control: unnamedControlVersion })
-        : decoded(Schema.fromJsonString(EgressVersion), body)
-    ),
+    version,
     /** What a VM is started or resumed with. */
     binding: read(Schema.fromJsonString(EgressBinding), bindingPath),
     /** Names this run of Egress: every restart, which closes all connections, gives another. */
@@ -113,13 +143,26 @@ export const egressControl = (socket: string) => {
       Effect.flatMap(ask({ method: 'GET', path: policyPath(vm) }), ({ status, body }) =>
         status === 404 ? Effect.undefined : decoded(PolicyBody, body)
       ),
+    /** The hosts a VM was refused since it started, once each; none from an Egress that does not keep them. */
+    refusedHosts: (vm: VmId) =>
+      Effect.flatMap(ask({ method: 'GET', path: `${refusedHostsPath}/${vm}` }), ({ status, body }) =>
+        status === 404 ? Effect.succeed([]) : decoded(RefusedHostList, body)
+      ),
     /** Holds a VM to `policy`, through restarts of Egress. Its open connections that `policy` blocks are closed. */
     setPolicy: (vm: VmId, policy: EnvironmentPolicy) =>
-      send({
-        method: 'PUT',
-        path: policyPath(vm),
-        body: { type: 'application/json', content: JSON.stringify(policy) }
-      }),
+      Effect.andThen(
+        Object.keys(policy.secrets ?? {}).length === 0 ? Effect.void : swapsSecrets,
+        send({
+          method: 'PUT',
+          path: policyPath(vm),
+          body: { type: 'application/json', content: JSON.stringify(policy) }
+        })
+      ),
+    /** What it refused a VM because of a Secret since it holds a policy for it, each once. */
+    secretRefusals: (vm: VmId) =>
+      Effect.flatMap(ask({ method: 'GET', path: `${secretRefusalsPath}/${vm}` }), ({ status, body }) =>
+        status === 404 ? Effect.succeed([]) : decoded(SecretRefusalsBody, body)
+      ),
     /** Forgets a VM, which reaches nothing from now on: its open connections are closed. One it does not know is no error. */
     removePolicy: (vm: VmId) => send({ method: 'DELETE', path: policyPath(vm) })
   }
@@ -135,7 +178,7 @@ const bodyOf = (request: IncomingMessage) =>
     request.on('data', (chunk: Buffer) => {
       size += chunk.length
 
-      if (size > maxBodyBytes) resume(Effect.fail(new EgressPolicyRefused({ reason: 'it is over 1 MiB' })))
+      if (size > maxBodyBytes) resume(Effect.fail(new EgressPolicyRefused({ reason: 'it is over 16 MiB' })))
       else chunks.push(chunk)
     })
     request.on('end', () => resume(Effect.succeed(Buffer.concat(chunks).toString('utf8'))))
@@ -144,17 +187,27 @@ const bodyOf = (request: IncomingMessage) =>
 
 type Served = {
   readonly policies: Policies
+  readonly secretRefusals: SecretRefusals
+  readonly refusedHosts: RefusedHosts
   readonly binding: EgressBinding
   /** The `kitman` that serves it; undefined from a checkout. */
   readonly kitman: string | undefined
 }
 
-const answer = ({ policies, binding, kitman }: Served, start: string, request: IncomingMessage) =>
+const answer = (
+  { policies, secretRefusals, refusedHosts, binding, kitman }: Served,
+  start: string,
+  request: IncomingMessage
+) =>
   Effect.gen(function* () {
     if (request.method === 'GET' && request.url === versionPath)
       return {
         status: 200,
-        body: encodeJsonStringSync({ control: controlVersion, ...(kitman === undefined ? undefined : { kitman }) })
+        body: encodeJsonStringSync({
+          control: controlVersion,
+          swapsSecrets: true,
+          ...(kitman === undefined ? undefined : { kitman })
+        })
       }
 
     if (request.method === 'GET' && request.url === bindingPath)
@@ -165,9 +218,18 @@ const answer = ({ policies, binding, kitman }: Served, start: string, request: I
     if (request.method === 'GET' && request.url === policiesPath)
       return { status: 200, body: encodeJsonStringSync(policies.vms()) }
 
-    const vm = Schema.decodeOption(VmId)(/^\/policies\/([^/]+)$/u.exec(request.url ?? '')?.[1] ?? '')
+    const [, path, named = ''] = /^(\/policies|\/refused|\/secret-refusals)\/([^/]+)$/u.exec(request.url ?? '') ?? []
+    const vm = Schema.decodeOption(VmId)(named)
 
     if (Option.isNone(vm)) return { status: 404, body: 'there is no such path' }
+
+    if (path !== policiesPath)
+      return request.method === 'GET'
+        ? {
+            status: 200,
+            body: encodeJsonStringSync((path === refusedHostsPath ? refusedHosts : secretRefusals).of(vm.value))
+          }
+        : { status: 405, body: 'refusals are only read' }
 
     if (request.method === 'GET') {
       const held = policies.get(vm.value)
@@ -177,10 +239,18 @@ const answer = ({ policies, binding, kitman }: Served, start: string, request: I
         : { status: 200, body: yield* Schema.encodeEffect(PolicyBody)(held) }
     }
 
-    if (request.method === 'DELETE') yield* policies.remove(vm.value)
-    else if (request.method === 'PUT')
-      yield* policies.set(vm.value, yield* Schema.decodeEffect(PolicyBody)(yield* bodyOf(request)))
-    else return { status: 405, body: 'a policy is only read, set and removed' }
+    if (request.method === 'DELETE') {
+      yield* policies.remove(vm.value)
+      secretRefusals.forget(vm.value)
+      refusedHosts.forget(vm.value)
+    } else if (request.method === 'PUT') {
+      const policy = yield* Schema.decodeEffect(PolicyBody)(yield* bodyOf(request)).pipe(
+        // The error would quote what does not fit, which may be a Secret's value.
+        Effect.catchTag('SchemaError', () => new EgressPolicyRefused({ reason: 'it makes no sense' }))
+      )
+
+      yield* policies.set(vm.value, policy)
+    } else return { status: 405, body: 'a policy is only read, set and removed' }
 
     return { status: 204, body: undefined }
   }).pipe(

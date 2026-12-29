@@ -1,5 +1,6 @@
 import { ForgeConflictError, ForgeLostResponseError, ForgeProviderError } from '@kitman/application'
 import { ForgeKinds, ForgeLabels } from '@kitman/core'
+import { redactCredentialText } from '@kitman/core/redaction'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import * as Effect from 'effect/Effect'
 import * as Stream from 'effect/Stream'
@@ -46,6 +47,12 @@ export function requireVerb(provider: ForgeProvider, verb: ForgeVerb, operation:
   return fullySupported(provider, verb) ? Effect.void : Effect.fail(refusal(provider.forge, operation))
 }
 
+/** GitHub refuses a GraphQL operation with status 200 and an `errors` list, whose messages `forges` joins in its own. */
+const refusedInWords = (cause: ForgeApiError) =>
+  cause.status === 200
+    ? `: ${redactCredentialText(cause.message.replace(/^GraphQL \S+ failed: /u, '')).slice(0, 400)}`
+    : ''
+
 function translate(forge: string, operation: string, write: boolean, cause: unknown): ForgeCallError {
   const label = forgeLabel(forge)
 
@@ -68,7 +75,7 @@ function translate(forge: string, operation: string, write: boolean, cause: unkn
 
     return new ForgeProviderError(
       `${forge.toUpperCase()}_HTTP_${cause.status}`,
-      `${label} rejected the delivery operation (${cause.status})`
+      `${label} rejected the delivery operation (${cause.status})${refusedInWords(cause)}`
     )
   }
 

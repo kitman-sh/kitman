@@ -58,7 +58,8 @@ describe('Events a PM drives on at Event ingress', () => {
     ['vision.status_changed', 'vision_status_changed:vision-1', 'vision-status-changed:vision-1:2'],
     ['vision.owner_changed', 'vision_owner_changed:vision-1', 'vision-owner-changed:vision-1:2'],
     ['release.finished', 'release_finished:run-1', 'release-finished:run-1:mission-1:1'],
-    ['mission.deploy_finished', 'mission_deploy_finished:run-1', 'mission-deploy-finished:run-1:mission-1:1']
+    ['mission.deploy_finished', 'mission_deploy_finished:run-1', 'mission-deploy-finished:run-1:mission-1:1'],
+    ['mission.land_merged', 'mission_land_merged:run-1', 'mission-land-merged:run-1:1']
   ])('refuses %s from anyone but Kitman, by its name, its deduplication scope or its ID', (eventType, scope, id) => {
     expect(ingest(manual(eventType, 'manual'))).toThrow(`Only Kitman records ${eventType}`)
     expect(ingest(manual('mission.signalled', scope))).toThrow(`Only Kitman records ${eventType}`)
