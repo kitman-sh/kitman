@@ -45,6 +45,7 @@ import { isPmRunIn, pmQuestionRecipientIn, runHiddenFromIn } from '../pm-questio
 import { questionSettledIn, runQuestionAskedIn, runSubjectsIn } from '../run-events'
 import { teamDelivery } from '../team-delivery'
 import { type DeliverySettings, deliverySettingsIn } from '../delivery-settings'
+import { type DeliveryGrantRow, liveDeliveryGrantIn } from '../mission-delivery-grant'
 import { announceQuestionApprovalIn, reviewThroughQuestionIn } from '../approval-questions'
 import { approveDeployThroughQuestionIn } from '../deploy-approvals'
 import { confirmThroughQuestionIn, sendOption } from '../feedback-confirm-questions'
@@ -204,7 +205,23 @@ export type PmQuestionGrounds = {
     readonly targetBranch?: string
   }
   readonly deliverySettings?: readonly DeliverySettings[]
+  /** The Mission's delivery grant that holds as the PM reads it. */
+  readonly deliveryGrant?: {
+    readonly id: string
+    readonly ceiling: DeliveryGrantRow['ceiling']
+    readonly deployTargets: readonly string[]
+    readonly grantedBy: string
+    readonly expiresAt?: string
+  }
 }
+
+const groundsGrant = (grant: DeliveryGrantRow): NonNullable<PmQuestionGrounds['deliveryGrant']> => ({
+  id: grant.id,
+  ceiling: grant.ceiling,
+  deployTargets: grant.deployTargetsJson,
+  grantedBy: grant.grantedByUserId,
+  ...(grant.expiresAt === null ? undefined : { expiresAt: grant.expiresAt.toISOString() })
+})
 
 /** The ChangeRequest a Run's Input names, as a Conductor's does. */
 const changeRequestInput = Schema.decodeUnknownOption(Schema.Struct({ changeRequestId: Schema.String }))
@@ -1050,6 +1067,13 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
 
         const { prompt, options, answerSchema, recommended, recommendationReason } = questionFromRow(question)
 
+        const grant = yield* liveDeliveryGrantIn(tx, {
+          workspaceId: mission.workspaceId,
+          missionId: mission.id,
+          now: yield* currentDate,
+          lock: false
+        })
+
         return {
           question: {
             id: question.id,
@@ -1093,7 +1117,8 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
             releaseTrigger,
             ...(mission.targetBranch === null ? undefined : { targetBranch: mission.targetBranch })
           },
-          deliverySettings: yield* deliverySettingsIn(tx, asking, mission.id)
+          deliverySettings: yield* deliverySettingsIn(tx, asking, mission.id),
+          ...(grant === undefined ? undefined : { deliveryGrant: groundsGrant(grant) })
         }
       })
     ),

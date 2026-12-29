@@ -13,6 +13,7 @@ import { digestSha256 } from '@kitman/core/crypto'
 import { moveTargetDateOption } from '@kitman/core/target-date-answer'
 import { currentDate, toDate, wallClockMillis } from '@kitman/core/time'
 import {
+  missionDeliveryGrants,
   missions,
   members,
   notifications,
@@ -2643,6 +2644,119 @@ contract('ProgramRunStore journal against Postgres', () => {
                 expect(yield* rollback).toBeUndefined()
                 yield* giveInput(work.id, { tag: 'v1.3.0', rollback: true })
                 expect(yield* rollback).toBe(true)
+              })
+            )
+          })
+
+          describe("the Mission's delivery grant the PM delivers under", () => {
+            const expiresAt = '2099-01-01T00:00:00.000Z'
+
+            const granted = (grant: Partial<typeof missionDeliveryGrants.$inferInsert> = {}) =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+                const { question } = yield* run(workQuestion(driven.missionId))
+                const grantId = createId()
+
+                yield* run(
+                  withDb(db =>
+                    db.insert(missionDeliveryGrants).values({
+                      id: grantId,
+                      workspaceId,
+                      missionId: driven.missionId,
+                      ceiling: 'deploy',
+                      deployTargetsJson: ['staging', 'eu/production'],
+                      grantedByUserId: lead,
+                      grantedAt: toDate(wallClockMillis() - 60_000),
+                      ...grant
+                    })
+                  )
+                )
+
+                const read = run(
+                  withStore(store => store.pmQuestionGrounds(driven.childLease, { questionId: question.id }))
+                )
+
+                return { missionId: driven.missionId, grantId, read }
+              })
+
+            it.live('is in the grounds while it is live, and gone once it is revoked', () =>
+              Effect.gen(function* () {
+                const { grantId, read } = yield* granted({ expiresAt: toDate(expiresAt) })
+
+                expect((yield* read).deliveryGrant).toEqual({
+                  id: grantId,
+                  ceiling: 'deploy',
+                  deployTargets: ['staging', 'eu/production'],
+                  grantedBy: lead,
+                  expiresAt
+                })
+
+                yield* run(
+                  withDb(db =>
+                    db
+                      .update(missionDeliveryGrants)
+                      .set({ revokedAt: toDate(wallClockMillis()), revokedReason: 'Changed my mind' })
+                      .where(eq(missionDeliveryGrants.id, grantId))
+                  )
+                )
+
+                expect(yield* read).not.toHaveProperty('deliveryGrant')
+              })
+            )
+
+            it.live('has no expiresAt when it does not expire', () =>
+              Effect.gen(function* () {
+                const { grantId, read } = yield* granted({ ceiling: 'merge', deployTargetsJson: [] })
+
+                expect((yield* read).deliveryGrant).toEqual({
+                  id: grantId,
+                  ceiling: 'merge',
+                  deployTargets: [],
+                  grantedBy: lead
+                })
+              })
+            )
+
+            it.live('is left out once it expired', () =>
+              Effect.gen(function* () {
+                const { read } = yield* granted({ expiresAt: toDate(wallClockMillis() - 1_000) })
+
+                expect(yield* read).not.toHaveProperty('deliveryGrant')
+              })
+            )
+
+            it.live.each(['completed', 'canceled'] as const)('is left out once the Mission is %s', status =>
+              Effect.gen(function* () {
+                const { missionId: ended, read } = yield* granted()
+
+                yield* run(withDb(db => db.update(missions).set({ status }).where(eq(missions.id, ended))))
+
+                expect(yield* read).not.toHaveProperty('deliveryGrant')
+              })
+            )
+
+            it.live('is read without waiting for a change to it under way', () =>
+              Effect.gen(function* () {
+                const { grantId, read } = yield* granted()
+
+                const during = yield* run(
+                  withDb(db =>
+                    db.transaction(tx =>
+                      Effect.gen(function* () {
+                        yield* tx
+                          .update(missionDeliveryGrants)
+                          .set({ revokedAt: toDate(wallClockMillis()) })
+                          .where(eq(missionDeliveryGrants.id, grantId))
+
+                        return yield* read.pipe(Effect.timeout('5 seconds'))
+                      })
+                    )
+                  )
+                )
+
+                expect(during.deliveryGrant?.id).toBe(grantId)
               })
             )
           })

@@ -1461,6 +1461,38 @@ describe('conductor', () => {
     expect(answered.merges).toEqual([{ changeRequestId: 'cr-1', head: 'h1' }])
   })
 
+  // KIT-1491: nothing sends a pipeline Event where the forge runs none.
+  it('runs a pipeline check merged into the target while it waits for a forge that shows no pipeline', async () => {
+    const silent: PipelineStatus = {
+      ...green('h1'),
+      status: 'none',
+      jobs: [],
+      readAt: '2026-12-25T10:00:00Z',
+      targetBranch: 'main'
+    }
+
+    const checked: PipelineStatus = {
+      ...silent,
+      readAt: '2026-12-25T10:05:00Z',
+      runnerChecks: ['platform-quality']
+    }
+
+    const run = await Effect.runPromise(
+      conductorOn([silent, checked, { ...checked, status: 'success', source: 'reported' }], {
+        events: {
+          'looked/green/moved:1': event('change_request.closed', {
+            changeRequestId: 'cr-2',
+            merged: true,
+            targetBranch: 'main'
+          })
+        }
+      })
+    )
+
+    expect(run.verifyLaunches).toContainEqual(expect.objectContaining({ revision: 'h1', checks: ['platform-quality'] }))
+    expect(run.reports).toHaveLength(1)
+  })
+
   // KIT-206: a check that reads the target runs again whenever Conductor verifies, so it sees the target as it is then.
   describe('a target that gains a migration after approval', () => {
     const migration = 'packages/db/drizzle/20261116000000_sessions/migration.sql'
@@ -1562,6 +1594,30 @@ describe('conductor', () => {
       // The head the catch-up pushed is asked about again, not merged by Conductor.
       expect(names).toContain('looked#2/merge')
       expect(run.merges).toEqual([])
+    })
+
+    it('runs the checks that read the target as the merge that moved it left them', async () => {
+      const renamed = { ...readsTarget(green(before), 't1'), targetChecks: ['schema-history'] }
+
+      const run = await Effect.runPromise(
+        conductorOn([readsTarget(green(before)), renamed], {
+          input: { branch: 'main' },
+          events: {
+            ...landed,
+            'looked/targetWatched/targetLooked/watch': mergedIntoMain,
+            'looked/targetWatched/targetLooked#2/watch': event('change_request.closed', {
+              changeRequestId: 'cr-1',
+              merged: true
+            })
+          }
+        })
+      )
+
+      expect(output(run.result)).toMatchObject({ status: 'merged' })
+      expect(run.verifyLaunches.map(launch => [launch.step, launch.checks])).toEqual([
+        ['looked/targetWatched/targetVerified/target-verify', ['migration-history']],
+        ['looked/targetWatched/targetLooked/targetVerified/target-verify', ['schema-history']]
+      ])
     })
 
     it('runs the history test as the watch starts, against a target that moved before Conductor read it', async () => {
