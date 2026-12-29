@@ -193,7 +193,7 @@ const provisionDatabase = (
     yield* query(admin, `DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`)
     yield* query(admin, `CREATE DATABASE "${database}"${template === undefined ? '' : ` TEMPLATE "${template}"`}`)
     // Dropping a database waits on a checkpoint of every dirty buffer on the server, seconds while other suites write;
-    // a rename does not, and `dropTrash` drops the trash together before the next run.
+    // a rename does not, and `dropTrash` drops the trash beside the tests.
     yield* Effect.addFinalizer(() => renameToTrash(admin, database))
 
     return { url: url.toString(), migrations, apply }

@@ -17,8 +17,8 @@ const processIdentity = `identity() {
 /**
  * Runs the command after its directory, its note and its working directory. It keeps in the directory when it began, its
  * output and, once it has ended, when that was, its exit code and how long its output was then. The traps keep it alive
- * through a signal to its whole group; the command does not inherit them, as it would an ignored signal. Only the first
- * wrapper of a command runs it.
+ * through a signal to its whole group; the command does not inherit them, as it would an ignored signal. The programs
+ * that note the command's end must inherit that, or such a signal ends them. Only the first wrapper of a command runs it.
  */
 const wrapper = `${processIdentity}
 ${uptime}
@@ -32,6 +32,7 @@ uptime >"$d/began"
 identity $$ >"$d/id.new" && mv "$d/id.new" "$d/id"
 ( cd -- "$w" && exec "$@" ) >>"$d/output" 2>&1 </dev/null
 s=$?
+trap '' HUP INT QUIT TERM USR1 USR2
 uptime >"$d/ended"
 echo "$s $(wc -c <"$d/output")" >"$d/exit.new" && mv "$d/exit.new" "$d/exit"`
 
