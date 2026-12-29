@@ -357,14 +357,19 @@ describe('a Runner whose checks run in vm', () => {
     }
   }
 
-  const startInVm = (engine: EngineValue, open: (typeof OpenRunnerRpc)['Service'], checkSandbox: 'vm' | 'srt' = 'vm') =>
+  const startInVm = (
+    engine: EngineValue,
+    open: (typeof OpenRunnerRpc)['Service'],
+    checkSandbox: 'vm' | 'srt' = 'vm',
+    kvm: KvmAccess = { kind: 'open' }
+  ) =>
     start(fakeKitman(withSettings(() => ({ checkSandbox }))).fetch, open).pipe(
       onCore(makeFakeHerdrCore()),
       Effect.provideService(RunnerHostPressureReader, idleHost),
       Effect.provideService(OpenRunnerEngine, () => Effect.succeed(engine)),
       Effect.provideService(RunnerEgressProblem, () => Effect.undefined),
       Effect.provideService(EnvironmentImageRelease, environmentImage),
-      Effect.provideService(RunnerKvmDevice, Effect.succeed({ open: Effect.succeed<KvmAccess>({ kind: 'open' }) }))
+      Effect.provideService(RunnerKvmDevice, Effect.succeed({ open: Effect.succeed(kvm) }))
     )
 
   type Client = Effect.Success<ReturnType<(typeof OpenRunnerRpc)['Service']>>
@@ -374,7 +379,8 @@ describe('a Runner whose checks run in vm', () => {
     engine: EngineValue,
     queued: (capacitySlot: string) => WorkUnit | undefined,
     answers: Partial<Client> = {},
-    checkSandbox?: 'vm' | 'srt'
+    checkSandbox?: 'vm' | 'srt',
+    kvm?: KvmAccess
   ) =>
     Effect.gen(function* () {
       yield* storeRunnerCredential
@@ -399,7 +405,7 @@ describe('a Runner whose checks run in vm', () => {
           ...answers
         }))
 
-      const runner = yield* Effect.forkChild(startInVm(engine, open, checkSandbox))
+      const runner = yield* Effect.forkChild(startInVm(engine, open, checkSandbox, kvm))
 
       return { runner, completed: Deferred.await(completed), released: Deferred.await(released) }
     })
@@ -585,11 +591,11 @@ export default defineRepository({
             feature: {}
           })
 
-          const ranIn = (run: string) =>
+          const ranIn = (run: string, kvm?: KvmAccess) =>
             Effect.gen(function* () {
               const here = yield* engineRunningHere()
               const asked: string[] = []
-              const unit = checkedWork(origin, [])
+              const unit = checkedWork({ url: origin.url, feature: origin.main }, [])
               const queued = [{ ...unit, lease: { ...unit.lease, capacitySlot: 'compute-1' }, command: { run } }]
 
               const { runner, completed } = yield* runnerInVm(
@@ -608,7 +614,8 @@ export default defineRepository({
                       }
                     })
                 },
-                'srt'
+                'srt',
+                kvm
               )
 
               const { outcome } = yield* completed
@@ -621,6 +628,11 @@ export default defineRepository({
             outcome: { evidence: { commanded: { status: 'exited', outputTail: 'vm' } } },
             asked: ['images'],
             inEnvironments: true
+          })
+          expect(yield* ranIn('build', { kind: 'missing' })).toMatchObject({
+            outcome: { status: 'failed', failureSummary: expect.stringMatching(/`build`.*no KVM device/u) },
+            asked: [],
+            inEnvironments: false
           })
           expect(yield* ranIn('other')).toMatchObject({
             outcome: { evidence: { commanded: { status: 'exited' } } },

@@ -451,6 +451,10 @@ whatever its sandbox for checks. When the repository names a
 [Registry Connection](../../CONTEXT.md#registry-connection), the Runner asks Kitman for a token to push to
 its one repository, renews it while the build runs, and gives Egress its reference with the VM's policy.
 
+- The Runner looks at KVM, Egress and its disk before it starts the build. It waits up to 30 minutes for Egress, room on
+  the disk, or an update of the Engine or Egress, and refuses the build with the reason when no VM can start.
+- Kitman audits each token it issues, renewals too, as `registry_push_issued` on the Run, and each refusal as
+  `registry_push_refused` on the Runner. Neither holds the token.
 - Docker's config in the Environment holds the reference as `registrytoken`. Neither the credential nor
   the token enters the Environment.
 - The build runs only at a commit merged to the default branch, with that branch's command line, no `env` from

@@ -70,7 +70,7 @@ const runner = (given: { readonly access?: RegistryPush; readonly before?: () =>
       asked,
       allowed,
       options: {
-        imageBuilds: () => inVm(here.engine),
+        imageBuilds: () => Effect.succeed(inVm(here.engine)),
         registryPush: (work, connection) =>
           Effect.suspend(() => {
             asked.push(connection)
@@ -214,10 +214,46 @@ describe.skipIf(process.platform !== 'linux')('a `build` with `platforms`', () =
       const { asked, options } = yield* runner()
       const origin = yield* checkedOrigin({ main: config(pushing), feature: {} })
 
-      expect(yield* verifying({ ...options, imageBuilds: () => undefined }, commanding(origin, 'build'))).toMatchObject(
-        { status: 'failed', failureSummary: expect.stringMatching(/`build`.*`vm`/u) }
-      )
+      expect(
+        yield* verifying({ ...options, imageBuilds: () => Effect.undefined }, commanding(origin, 'build'))
+      ).toMatchObject({ status: 'failed', failureSummary: expect.stringMatching(/`build`.*`vm`/u) })
       expect(asked).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('is refused with the reason a Runner with `vm` can start none now', () =>
+    Effect.gen(function* () {
+      const { asked, options } = yield* runner()
+      const origin = yield* checkedOrigin({ main: config(pushing), feature: {} })
+      const imageBuilds = () => Effect.succeed({ noVmNow: 'This machine has no KVM device.' })
+
+      expect(yield* verifying({ ...options, imageBuilds }, commanding(origin, 'build'))).toMatchObject({
+        status: 'failed',
+        failureSummary: expect.stringMatching(/`build`.*no KVM device/u)
+      })
+      expect(asked).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('starts with a new token when the first one ran out while its Environment opened', () =>
+    Effect.gen(function* () {
+      let given = 0
+
+      const { here, options } = yield* runner({
+        access: () =>
+          Effect.sync(() => {
+            given += 1
+
+            return given === 1
+              ? { ...access, token: `${token}-1`, expiresAt: toIso(wallClockMillis()) }
+              : { ...access, token: `${token}-${given}` }
+          })
+      })
+
+      const origin = yield* checkedOrigin({ main: config(pushing), feature: {} })
+      yield* verifying(options, commanding(origin, 'build'))
+
+      expect(here.memory.secretsGiven[0]?.[reference]?.value).toBe(`${token}-2`)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

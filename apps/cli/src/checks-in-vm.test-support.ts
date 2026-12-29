@@ -101,7 +101,7 @@ export const verifyingOn = Effect.fnUntraced(function* (
       sandbox: backend === 'vm' ? vm : srt,
       postgres: dockerCheckPostgres(runnerId, 'replica-1'),
       docker: dockerCheckDaemon({ runnerId, replicaId: 'replica-1', image, registryImage: image }),
-      ...(imageBuildsInVm ? { imageBuilds: () => vm } : undefined),
+      ...(imageBuildsInVm ? { imageBuilds: () => Effect.succeed(vm) } : undefined),
       ...rest
     })(work)
   }

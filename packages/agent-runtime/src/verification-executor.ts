@@ -334,8 +334,11 @@ const vmOf = (sandbox: VerificationSandbox | EnvironmentSandbox | undefined) =>
 const outsideEnvironment = (sandbox: VerificationSandbox | EnvironmentSandbox | undefined) =>
   sandbox?.backend === 'vm' ? sandbox.otherwise : sandbox
 
-const imageBuildWithoutVm =
-  'The `build` command names `platforms`, so it runs only in an Environment, and this Runner has no `vm`: run it on a Runner that has.'
+const imageBuildWithoutVm = (reason = 'this Runner has no `vm`: run it on a Runner that has.') =>
+  `The \`build\` command names \`platforms\`, so it runs only in an Environment, and ${reason}`
+
+/** Where a `build` with `platforms` runs, or why it cannot; undefined on a Runner without `vm`. */
+type ImageBuildPlace = EnvironmentSandbox | { readonly noVmNow: string } | undefined
 
 /** What a command or check holds its Secrets as: values, or references that its sandbox's proxy or its Egress swaps. */
 type SecretsHeld = 'values' | 'for_proxy' | 'for_egress'
@@ -3487,7 +3490,8 @@ const runApprovedCommand = <E, R>(
               given: { ...(sandboxed ? undefined : commandEnvironment()), ...command.env, ...secretEnv }
             })
 
-      const swapped = { ...referenced?.registry, ...repositories?.registry, ...images?.push?.registry }
+      const pushRegistry = images?.push === undefined ? undefined : yield* images.push.registry
+      const swapped = { ...referenced?.registry, ...repositories?.registry, ...pushRegistry }
 
       const registry =
         held === 'values' || Object.keys(swapped).length === 0
@@ -4051,9 +4055,9 @@ export const verificationExecutor =
     readonly commandRepositories?: CommandRepositories
     /**
      * Where a `build` with `platforms` runs, whatever `sandbox` says; without one, it fails unless that is an
-     * Environment.
+     * Environment. It may wait until a VM can start.
      */
-    readonly imageBuilds?: (projectPlatform: ProjectPlatform | undefined) => EnvironmentSandbox | undefined
+    readonly imageBuilds?: (projectPlatform: ProjectPlatform | undefined) => Effect.Effect<ImageBuildPlace>
     /** Gives a `build` a token for its Registry Connection's repository; without it such a `build` fails. */
     readonly registryPush?: RegistryPush
     /** How often a command's credentials for its further repositories are renewed; before they expire by default. */
@@ -4281,13 +4285,23 @@ export const verificationExecutor =
               const images = 'images' in declared ? declared.images : undefined
 
               // A deploy stays a process of the Runner's user. Credentials for further repositories are swapped as Secrets are.
-              const inEnvironment =
+              const staysOutside =
                 work.command.run === deployCommandName || ('approved' in declared && declared.approved !== undefined)
-                  ? undefined
-                  : (vmOf(chosen) ?? (images === undefined ? undefined : input.imageBuilds?.(declared.platform)))
+
+              const place: ImageBuildPlace = staysOutside
+                ? undefined
+                : (vmOf(chosen) ??
+                  (images === undefined
+                    ? undefined
+                    : yield* input.imageBuilds?.(declared.platform) ?? Effect.undefined))
+
+              if (place !== undefined && 'noVmNow' in place)
+                return notStartedOutcome({ failed: imageBuildWithoutVm(place.noVmNow) })
+
+              const inEnvironment = place
 
               if (images !== undefined && inEnvironment === undefined)
-                return notStartedOutcome({ failed: imageBuildWithoutVm })
+                return notStartedOutcome({ failed: imageBuildWithoutVm() })
 
               yield* givingRoomBack(work.id, chosen, inEnvironment)
 

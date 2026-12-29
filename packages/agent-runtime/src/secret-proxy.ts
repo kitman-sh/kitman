@@ -167,7 +167,8 @@ const swapped = (value: string, registry: SecretRegistry) => {
  * HTTPS, and refuses the whole request otherwise: a reference that is unknown or revoked, sent to another host, sent in
  * the clear, written into the URL, sent to an endpoint that would answer it with a new token, or, for one of an image
  * repository, sent for anything but a push to it or a pull from it, or anywhere but as the Bearer token of
- * `Authorization`. A request with no reference passes untouched. A body is never read or changed, so a reference written there stays a reference.
+ * `Authorization`. A request with no reference passes untouched. A body is never read or changed, so a reference
+ * written there stays a reference.
  */
 export const decideSecretRequest = (
   request: SecretRequest,

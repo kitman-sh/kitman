@@ -216,7 +216,7 @@ import {
 import { LiveEventService, type LiveEventTransactionDb } from './live-event.service'
 import { LiveEventFanoutService, type WorkSignalFanoutNotification } from './live-event-fanout.service'
 import { strictLiveEvent } from './live-event-builder'
-import { recordAuditEvent } from './audit.service'
+import { type AuditEventMetadata, recordAuditEvent } from './audit.service'
 import { RunService } from './run.service'
 import { ForgeContentAccess } from './forge-content-access.service'
 import { ForgeTokens, type ForgeTokenRequest } from './forge-tokens.service'
@@ -3176,10 +3176,15 @@ export const RunnerServiceLive = Layer.effect(
      * Audited in the subject's Workspace when the Runner works there, else in the Runner's own. A failure to audit is
      * only logged: in the refusal's place it would read as an outage, and the Runner would use its own git auth.
      */
-    const auditForgeRefusal = (
+    const auditAccessRefusal = (
       actor: ActorContext,
       runner: RunnerRow,
-      refused: ForgeAccessAsked & { readonly refusal: Error }
+      refused: {
+        readonly action: 'forge_access_refused' | 'registry_push_refused'
+        readonly subject: ForgeAccessSubject
+        readonly asked: AuditEventMetadata
+        readonly refusal: Error
+      }
     ) =>
       Effect.gen(function* () {
         const workspaceId = yield* subjectWorkspaceId(refused.subject)
@@ -3188,7 +3193,7 @@ export const RunnerServiceLive = Layer.effect(
         yield* recordAuditEvent(db, {
           actor: auditActor(actor),
           workspaceId: served ? workspaceId : runner.workspaceId,
-          action: 'forge_access_refused',
+          action: refused.action,
           entityType: 'runner',
           entityId: runner.id,
           metadata: {
@@ -3196,15 +3201,14 @@ export const RunnerServiceLive = Layer.effect(
             ...('workUnitId' in refused.subject
               ? { workUnitId: auditableId(refused.subject.workUnitId) }
               : { repoBindingId: auditableId(refused.subject.repoBindingId) }),
-            purpose: refused.purpose,
-            ...(refused.repository === undefined ? undefined : { repository: auditableId(refused.repository) }),
+            ...refused.asked,
             reason:
               'code' in refused.refusal && RuntimeType.isString(refused.refusal.code) ? refused.refusal.code : 'refused'
           }
         })
       }).pipe(
         Effect.catchCause(cause =>
-          Effect.logError('forge_refusal_audit_failed', runner.id, refused.purpose, loggedFailure(cause))
+          Effect.logError('access_refusal_audit_failed', runner.id, refused.action, loggedFailure(cause))
         )
       )
 
@@ -3243,7 +3247,17 @@ export const RunnerServiceLive = Layer.effect(
               new ApplicationError('capability_denied', `No connection of this Workspace reaches ${asked.repository}`)
           ),
           Effect.tapError(refusal =>
-            errorStatus(refusal) >= 500 ? Effect.void : auditForgeRefusal(actor, runner, { ...asked, refusal })
+            errorStatus(refusal) >= 500
+              ? Effect.void
+              : auditAccessRefusal(actor, runner, {
+                  action: 'forge_access_refused',
+                  subject: asked.subject,
+                  asked: {
+                    purpose: asked.purpose,
+                    ...(asked.repository === undefined ? undefined : { repository: auditableId(asked.repository) })
+                  },
+                  refusal
+                })
           )
         )
       })
@@ -5748,15 +5762,39 @@ export const RunnerServiceLive = Layer.effect(
         }),
       registryPushAccess: (actor, runnerId, { lease, connection }) =>
         Effect.gen(function* () {
-          const { programs, runner } = yield* authorizedVerificationLease(actor, runnerId, lease)
-          const scope = yield* programs.imageBuild({ ...lease, leaseOwnerId: runner.id })
+          const runner = yield* findRunner(runnerId)
 
-          if (registryConnections === undefined)
-            return yield* new BadRequestError('Registry Connections are not available')
+          return yield* Effect.gen(function* () {
+            const { programs, runId, workspaceId } = yield* authorizedVerificationLease(actor, runnerId, lease)
+            const scope = yield* programs.imageBuild({ ...lease, leaseOwnerId: runner.id })
 
-          const { token, expiresAt, ...pushes } = yield* registryConnections.pushToken({ ...scope, name: connection })
+            if (registryConnections === undefined)
+              return yield* new BadRequestError('Registry Connections are not available')
 
-          return { ...pushes, token: Redacted.value(token), expiresAt: expiresAt.toISOString() }
+            const { token, expiresAt, ...pushes } = yield* registryConnections.pushToken({ ...scope, name: connection })
+
+            yield* recordAuditEvent(db, {
+              actor: auditActor(actor),
+              workspaceId,
+              action: 'registry_push_issued',
+              entityType: 'run',
+              entityId: runId,
+              metadata: { runnerId: runner.id, workUnitId: lease.workUnitId, connection, ...pushes }
+            })
+
+            return { ...pushes, token: Redacted.value(token), expiresAt: expiresAt.toISOString() }
+          }).pipe(
+            Effect.tapError(refusal =>
+              errorStatus(refusal) >= 500
+                ? Effect.void
+                : auditAccessRefusal(actor, runner, {
+                    action: 'registry_push_refused',
+                    subject: { workUnitId: lease.workUnitId, leaseId: lease.leaseId },
+                    asked: { connection: auditableId(connection) },
+                    refusal
+                  })
+            )
+          )
         }),
       settledCheckpoints: (actor, runnerId) =>
         Effect.gen(function* () {

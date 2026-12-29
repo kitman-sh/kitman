@@ -44,8 +44,8 @@ export interface RegistryConnectionStoreValue {
     input: SecretScopeRef & { readonly hiddenTeamIds?: ReadonlySet<string> }
   ) => Effect.Effect<readonly RegistryConnectionSummary[], Error>
   /**
-   * A short-lived token that pushes to `repository` alone, or to the one of the connection's path prefix, from the connection of that name of the Team, else of the
-   * Workspace. Never the credential.
+   * A short-lived token, never the credential, that pushes to `repository` alone, by default the path prefix. The
+   * Team's connection of that name comes before the Workspace's.
    */
   readonly pushToken: (
     input: RegistryConnectionRef & { readonly repository?: string }

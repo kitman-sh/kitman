@@ -83,8 +83,8 @@ const dockerConfigHost = (host: string) => (host === 'docker.io' ? 'https://inde
 export type ImagePush = {
   /** The registry, for the Environment to reach. */
   readonly hosts: readonly string[]
-  /** What Egress swaps the reference in Docker's configuration for. */
-  readonly registry: SecretRegistry
+  /** What Egress swaps the reference in Docker's configuration for, with a new token when the last one is ageing. */
+  readonly registry: Effect.Effect<SecretRegistry, Error>
   /** The files of the command's Docker configuration directory, by their path in it. */
   readonly dockerConfig: Readonly<Record<string, string>>
   /** Every token Egress was given, renewed ones too. */
@@ -120,17 +120,38 @@ export const openImagePush = (input: {
       Effect.tap(({ token }) => Effect.sync(() => given.add(token)))
     )
 
-    const first = yield* issue
-    const { host, repository } = first
+    /** An access and when to replace it: halfway to its end. */
+    const dated = (access: RegistryPushAccess) =>
+      Effect.map(Clock.currentTimeMillis, now => ({
+        access,
+        renewAt: now + Math.max(0, Date.parse(access.expiresAt) - now) / 2
+      }))
+
+    let current = yield* Effect.flatMap(issue, dated)
+    const { host, repository } = current.access
     const apiHost = registryApiHost(host)
     const reference = secretReference('registry', connection)
     // With its port, so that a connection to another port of the host is not taken for one to the registry.
     const hosts = [apiHost.includes(':') ? apiHost : `${apiHost}:443`]
     const entryOf = ({ token }: RegistryPushAccess) => ({ value: token, hosts, repository })
 
+    const renew = Effect.gen(function* () {
+      const next = yield* issue
+
+      // Egress goes on swapping only for the repository the work began with.
+      if (next.host !== host || next.repository !== repository)
+        return yield* refused(`the Registry Connection ${connection} is now for another repository`)
+
+      current = yield* dated(next)
+    })
+
     const opened: ImagePush = {
       hosts,
-      registry: { [reference]: entryOf(first) },
+      registry: Effect.gen(function* () {
+        if ((yield* Clock.currentTimeMillis) >= current.renewAt) yield* renew
+
+        return { [reference]: entryOf(current.access) }
+      }),
       dockerConfig: {
         'config.json': encodeUnknownJsonStringSync({
           auths: { [dockerConfigHost(host)]: { registrytoken: reference } }
@@ -144,25 +165,16 @@ export const openImagePush = (input: {
         images.flatMap(image =>
           image.host === apiHost && image.repository === repository ? [{ ...image, host }] : []
         ),
-      renewing: hold => {
-        let expiresAt = Date.parse(first.expiresAt)
-
-        return Effect.gen(function* () {
-          const left = Duration.millis(Math.max(0, expiresAt - (yield* Clock.currentTimeMillis)))
-          yield* Effect.sleep(Duration.max(renewAtMostEvery, Duration.times(left, 0.5)))
-          const next = yield* issue
-
-          // Egress goes on swapping only for the repository the work began with.
-          if (next.host !== host || next.repository !== repository)
-            return yield* refused(`the Registry Connection ${connection} is now for another repository`)
-
-          yield* hold(reference, entryOf(next))
-          expiresAt = Date.parse(next.expiresAt)
+      renewing: hold =>
+        Effect.gen(function* () {
+          const wait = Duration.millis(Math.max(0, current.renewAt - (yield* Clock.currentTimeMillis)))
+          yield* Effect.sleep(Duration.max(renewAtMostEvery, wait))
+          yield* renew
+          yield* hold(reference, entryOf(current.access))
         }).pipe(
           Effect.catch(error => Effect.logWarning('registry_push_not_renewed', work.id, error.message)),
           Effect.forever
         )
-      }
     }
 
     return opened

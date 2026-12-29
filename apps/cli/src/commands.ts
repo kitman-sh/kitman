@@ -251,6 +251,7 @@ import {
   type RunnerSiblings,
   supervisedSiblings
 } from './runner-siblings'
+import { noVmForImageBuild } from './image-build-vm'
 import { runRunnerSupervisor } from './runner-supervisor'
 import { takeWorkerEnvironment, type WorkerHeld } from './runner-supervisor-ipc'
 import { holdsUpdateDrain, RequiredRetryAfter, type RunnerUpdated, runnerUpdater } from './runner-update'
@@ -5076,11 +5077,29 @@ function startCanonicalHerdrRunnerCommand(input: {
           const checkSandboxOrVm = (projectPlatform: ProjectPlatform | undefined) =>
             (checksNow().sandbox === 'vm' ? checkVm(projectPlatform) : undefined) ?? checksOutsideVm(projectPlatform)
 
+          /** Looked at for each `build`: heartbeats look at KVM and Egress only where the settings use `vm`. */
+          const imageBuildHold = Effect.gen(function* () {
+            // Egress may not answer until its switch ends.
+            if (services?.claiming() === false)
+              return { reason: "this Runner's Engine or Egress is being updated.", passes: true }
+            const problem = yield* vmHost.heartbeat(true)
+
+            if (problem !== undefined) return { reason: problem.message, passes: problem.code === 'egress_down' }
+            const full = environmentDisk?.report().problem
+
+            return full === undefined ? undefined : { reason: full.message, passes: true }
+          })
+
           /** Where a `build` with `platforms` runs, whatever its settings say of checks. */
           const imageBuilds = (projectPlatform: ProjectPlatform | undefined) =>
-            environments?.imageMissing !== undefined || kvmReadiness(live.vmProblem) === 'broken'
-              ? undefined
-              : checkVm(projectPlatform)
+            Effect.gen(function* () {
+              const vm = environments?.imageMissing === undefined ? checkVm(projectPlatform) : undefined
+
+              if (vm === undefined) return undefined
+              const noVmNow = yield* noVmForImageBuild(imageBuildHold)
+
+              return noVmNow === undefined ? vm : { noVmNow }
+            })
 
           let preparingSrt = false
 

@@ -5129,6 +5129,26 @@ contract('Runner RPC group against Postgres', () => {
               name: 'images'
             }
           ])
+
+          const audited = yield* mine.change(db =>
+            db
+              .select({ workspaceId: auditEvents.workspaceId, metadata: auditEvents.metadataJson })
+              .from(auditEvents)
+              .where(and(eq(auditEvents.entityType, 'run'), eq(auditEvents.action, 'registry_push_issued')))
+          )
+
+          expect(audited.filter(event => event.workspaceId === mine.runner.workspaceId)).toEqual([
+            {
+              workspaceId: mine.runner.workspaceId,
+              metadata: {
+                runnerId: mine.runner.runnerId,
+                workUnitId: mine.lease.workUnitId,
+                connection: 'images',
+                host: 'registry.example.com',
+                repository: 'acme/app'
+              }
+            }
+          ])
         }).pipe(Effect.scoped),
       30_000
     )
@@ -5156,6 +5176,23 @@ contract('Runner RPC group against Postgres', () => {
           )
           expect(yield* refusedFor(mine.lease)).toMatchObject({ code: 'capability_denied', status: 403 })
           expect(pushTokensAsked).toHaveLength(before)
+
+          const audited = yield* mine.change(db =>
+            db
+              .select({ metadata: auditEvents.metadataJson })
+              .from(auditEvents)
+              .where(
+                and(eq(auditEvents.entityId, mine.runner.runnerId), eq(auditEvents.action, 'registry_push_refused'))
+              )
+          )
+
+          expect(audited).toHaveLength(4)
+          expect(audited.map(event => event.metadata)).toContainEqual({
+            runnerId: mine.runner.runnerId,
+            workUnitId: mine.lease.workUnitId,
+            connection: 'images',
+            reason: 'capability_denied'
+          })
         }).pipe(Effect.scoped),
       30_000
     )
