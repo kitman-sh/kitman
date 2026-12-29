@@ -50,6 +50,7 @@ import {
   GiB
 } from './environment/engine'
 import type { EnvironmentSecrets } from './egress/policy'
+import type { EnvironmentSecretRefusal } from './egress/secret-refusals'
 import type { EngineFiles } from './environment/engine-files'
 import { defaultEnvironmentImage } from './environment/environment-image'
 import { environmentBundle } from './environment/environment-trust'
@@ -69,7 +70,7 @@ import {
 import { forcedInstall, type SetupStep } from './repository-conventions'
 import { verificationBudget, type VerificationBudget } from './resource-budget'
 import { workUnitVariable } from './step-processes'
-import { secretsNotInHeader } from './step-secrets'
+import { secretsNotInHeader, secretsPerhapsNotInHeader } from './step-secrets'
 import { tempDirectoryScoped } from './temp-directory'
 
 export { CheckEnvironmentLost }
@@ -300,6 +301,10 @@ export type LeftChecks = {
 
 /** How often Egress is asked whether a script sent a Secret where it cannot be swapped. */
 const refusalsEvery = '1 second'
+
+/** Whether `refusal` was surely of a connection to its Secret's own host, which stops and fails the work. */
+const isNotInHeader = ({ reason, host }: EnvironmentSecretRefusal) =>
+  reason === 'secret_not_in_header' && host !== undefined
 
 const digestOf = (...parts: readonly unknown[]) => sha256Hex(encodeUnknownJsonStringSync(parts))
 
@@ -1628,7 +1633,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
 
           const stopOnceNotInHeader = (since: number) =>
             refusedSince(environment, since).pipe(
-              Effect.map(refusals => refusals.some(({ reason }) => reason === 'secret_not_in_header')),
+              Effect.map(refusals => refusals.some(isNotInHeader)),
               Effect.repeat({ until: Boolean, schedule: Schedule.spaced(refusalsEvery) }),
               Effect.andThen(own(environment, reap, processesId)),
               Effect.ignore
@@ -1653,8 +1658,10 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
               ? []
               : yield* refusedSince(environment, startedAt, isLast ? undefined : startedAt + (ranMillis ?? 0))
 
-          const notInHeader = secretRefusals.flatMap(({ reason, reference }) =>
-            reason === 'secret_not_in_header' ? [reference] : []
+          const notInHeader = secretRefusals.filter(isNotInHeader).map(({ reference }) => reference)
+
+          const perhapsNotInHeader = secretRefusals.filter(
+            ({ reason, host }) => reason === 'secret_not_in_header' && host === undefined
           )
 
           const ended =
@@ -1675,6 +1682,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
                   ...secretRefusals.flatMap(({ reason, reference, host, detail }) =>
                     reason === 'secret_refused' ? [`secret_refused: ${reference} to ${host}: ${detail}`] : []
                   ),
+                  perhapsNotInHeader.length === 0 ? undefined : secretsPerhapsNotInHeader(perhapsNotInHeader),
                   notInHeader.length === 0 ? undefined : secretsNotInHeader(notInHeader)
                 ].filter(line => line !== undefined)
 

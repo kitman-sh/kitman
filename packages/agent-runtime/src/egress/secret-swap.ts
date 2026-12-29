@@ -6,6 +6,9 @@ import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Semaphore from 'effect/Semaphore'
 import type { LookupFunction, Socket } from 'node:net'
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- it stands between two sockets, which are Node's streams
+import { Transform } from 'node:stream'
+import { type BodyFraming, requestBody } from '../egress-proxy'
 import { authorityWith } from '../runner-authority'
 import { decideSecretRequest, type SecretRefusal, type SecretRegistry } from '../secret-proxy'
 import { secretRequestFilter } from '../srt-step'
@@ -107,14 +110,32 @@ export const swappedConnection = (
 
 const headEnd = '\r\n\r\n'
 
+export const holdsWholeHead = (bytes: Buffer) => bytes.includes(headEnd)
+
+/** Passes on what is left of the body that `framing` finds, and nothing that comes after it. */
+const restOfBody = (framing: BodyFraming, isRead: boolean) => {
+  let isDone = isRead
+
+  return new Transform({
+    transform: (chunk: Buffer, _, passed) => {
+      if (isDone) return passed()
+      const framed = framing(chunk)
+
+      if (framed === 'malformed') return passed(new Error('The body of the request cannot be read.'))
+      isDone = framed.done
+      passed(null, chunk.subarray(0, framed.used))
+    }
+  })
+}
+
 /**
- * What to send on of the plain HTTP request whose whole head is in `bytes`, or why it is refused: it goes in the clear,
- * so no reference in it is swapped. Each connection has one request, for the next is not looked at.
+ * What to send on of the plain HTTP request whose whole head is in `bytes`, that head with what came of its body and
+ * what the `rest` passes through, or why it is refused: it goes in the clear, so no reference in it is swapped. Each connection has one request, for the
+ * next is not looked at.
  */
 export const plainRequest = (bytes: Buffer, { host, port, registry, refused }: SecretRequests) => {
-  const text = bytes.toString('latin1')
-  const end = text.indexOf(headEnd)
-  const [requestLine = '', ...fields] = text.slice(0, end).split('\r\n')
+  const end = bytes.indexOf(headEnd)
+  const [requestLine = '', ...fields] = bytes.toString('latin1', 0, end).split('\r\n')
 
   const headers = fields.map(field => {
     const colon = field.indexOf(':')
@@ -130,18 +151,26 @@ export const plainRequest = (bytes: Buffer, { host, port, registry, refused }: S
   if (decision.action === 'deny') {
     refused(decision.refusals)
 
-    return { refusal: decision.reason, forwarded: undefined }
+    return { refusal: decision.reason }
   }
 
-  if (headers.some(([name]) => name.toLowerCase() === 'upgrade')) return { refusal: undefined, forwarded: bytes }
-  const kept = fields.filter(field => !/^connection:/iu.test(field))
+  const framing = requestBody(fields)
+  const came = bytes.subarray(end + headEnd.length)
+  const framed = framing === 'malformed' ? framing : framing(came)
+
+  if (framing === 'malformed' || framed === 'malformed')
+    return { refusal: 'Kitman refused this request: the length of its body cannot be read.' }
+
+  // An upgraded connection would carry what no one looks at.
+  const kept = fields.filter(field => !/^(?:connection|upgrade):/iu.test(field))
 
   return {
     refusal: undefined,
-    forwarded: Buffer.concat([
+    start: Buffer.concat([
       Buffer.from([requestLine, ...kept, 'Connection: close'].join('\r\n') + headEnd, 'latin1'),
-      bytes.subarray(end + headEnd.length)
-    ])
+      came.subarray(0, framed.used)
+    ]),
+    rest: restOfBody(framing, framed.done)
   }
 }
 

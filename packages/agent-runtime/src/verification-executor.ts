@@ -3108,7 +3108,13 @@ export type CommandRevocations = (
 
 type RevocableSecrets = Pick<StepSecretRegistry, 'revoke'>
 
-/** Each `every`, revokes in `registry` those of the Secrets `values` that Kitman did, which are refused from then on. */
+/** What is waited for Kitman to say what it revoked before work starts all the same. */
+const revocationsWithin = '10 seconds'
+
+/**
+ * Revokes in `registry` those of the Secrets `values` that Kitman did, which are refused from then on: now, so that work
+ * shorter than `every` starts without them, and then each `every` for the scope.
+ */
 const watchRevocations = (
   work: VerificationWorkUnit,
   values: Readonly<Record<string, string>>,
@@ -3120,17 +3126,18 @@ const watchRevocations = (
     values[name] === undefined ? [] : [{ name, version: destination.version }]
   )
 
-  return Effect.forkScoped(
-    Effect.forever(
-      Effect.sleep(revocations.every).pipe(
-        Effect.andThen(revocations.revoked(work, held)),
-        Effect.flatMap(registry.revoke),
-        Effect.tap(revoked =>
-          revoked.length === 0 ? Effect.void : Effect.logWarning('secret_references_revoked', revoked.join(', '))
-        ),
-        Effect.catch(error => Effect.logWarning('secret_revocation_unchecked', error.message))
-      )
-    )
+  const revokeNow = revocations.revoked(work, held).pipe(
+    Effect.timeout(revocationsWithin),
+    Effect.flatMap(registry.revoke),
+    Effect.tap(revoked =>
+      revoked.length === 0 ? Effect.void : Effect.logWarning('secret_references_revoked', revoked.join(', '))
+    ),
+    Effect.catch(error => Effect.logWarning('secret_revocation_unchecked', error.message))
+  )
+
+  return Effect.andThen(
+    revokeNow,
+    Effect.forkScoped(Effect.forever(Effect.andThen(Effect.sleep(revocations.every), revokeNow)))
   )
 }
 

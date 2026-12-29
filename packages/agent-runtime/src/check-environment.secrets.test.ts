@@ -180,12 +180,7 @@ describe.skipIf(process.platform !== 'linux')('checks and commands that name Sec
         {
           sandbox: inVm(here.engine),
           ...holding([says('waits', 'sleep 1')]),
-          revokedSecrets: (_, held) =>
-            Effect.sync(() => {
-              asked.push(held)
-
-              return ['API_TOKEN']
-            }),
+          revokedSecrets: (_, held) => Effect.sync(() => (asked.push(held) === 1 ? [] : ['API_TOKEN'])),
           revocationEvery: '100 millis'
         },
         checkedWork(yield* checkedOrigin(none), [])
@@ -200,6 +195,71 @@ describe.skipIf(process.platform !== 'linux')('checks and commands that name Sec
         // At the baseline it is known from the start.
         { [reference]: { hosts } },
         {}
+      ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('start without a Secret that was replaced since the first of them began, however short they are', () =>
+    Effect.gen(function* () {
+      const here = yield* engineRunningHere()
+      let isReplaced = false
+
+      const outcome = yield* verifying(
+        {
+          sandbox: inVm(here.engine),
+          ...holding([says('first', 'true'), says('second', 'true')]),
+          revokedSecrets: () =>
+            Effect.sync(() => {
+              const revoked = isReplaced ? ['API_TOKEN'] : []
+              isReplaced = true
+
+              return revoked
+            })
+        },
+        checkedWork(yield* checkedOrigin(none), [])
+      )
+
+      expect(outcome.evidence?.head.checks).toMatchObject([{ status: 'passed' }, { status: 'passed' }])
+      expect(here.memory.secretsGiven.slice(0, 4)).toEqual([
+        { [reference]: { value: planted, hosts } },
+        {},
+        { [reference]: { hosts } },
+        {}
+      ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('keep their own outcome after a connection that may have been for another host', () =>
+    Effect.gen(function* () {
+      const here = yield* engineRunningHere()
+
+      const running = yield* Effect.forkChild(
+        verifying(
+          {
+            sandbox: inVm(here.engine),
+            ...holding([says('passes', 'sleep 3'), says('fails', 'sleep 1; exit 3')])
+          },
+          checkedWork(yield* checkedOrigin(none), [])
+        )
+      )
+
+      for (const name of ['passes', 'fails']) {
+        yield* begun(here, name)
+        yield* here.memory.refuse('environment-1', {
+          reason: 'secret_not_in_header',
+          reference,
+          port: 5432,
+          detail: 'it is not HTTP'
+        })
+      }
+
+      expect((yield* Fiber.join(running)).evidence?.head.checks).toMatchObject([
+        { name: 'passes', status: 'passed', outputTail: '' },
+        {
+          name: 'fails',
+          exitCode: 3,
+          outputTail: expect.stringMatching(/port 5432 .* named no host.* the Secret API_TOKEN/u)
+        }
       ])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )

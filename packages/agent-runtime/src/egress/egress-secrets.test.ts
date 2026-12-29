@@ -15,6 +15,7 @@ import { answerTo, clientHello, engineConnection, programConnection } from './fa
 import { type EnvironmentPolicy, type EnvironmentSecrets, VmId } from './policy'
 import type { Refusal } from './refusal'
 import { signedFor, testAuthority } from './signed-for.test-support'
+import { connectedTo } from './upstream'
 import { controlSocketOfVersion } from './version-before.test-support'
 
 const vm = VmId.make('ab'.repeat(16))
@@ -207,6 +208,71 @@ describe.skipIf(!unixSocketsAllowed)("Egress with an Environment's Secrets", () 
     }).pipe(Effect.provide(BunServices.layer))
   )
 
+  it.live('sends on one request of a connection in the clear, and nothing after its body', () =>
+    Effect.gen(function* () {
+      const { port, received } = yield* echo(false)
+      const { control, policy, port: egressPort, to } = yield* startedEgress()
+      yield* control.setPolicy(vm, policy(['api.example'], { [reference]: { value: planted, hosts: ['api.example'] } }))
+      const next = `GET /next HTTP/1.1\r\nHost: api.example\r\n${bearer}\r\n\r\n`
+
+      const sent = (fields: string, body: string) =>
+        Effect.gen(function* () {
+          received.length = 0
+          const request = `POST / HTTP/1.1\r\nHost: api.example\r\n${fields}\r\n\r\n${body}`
+          const socket = yield* programConnection(egressPort, { ...to(port), firstBytes: request + next })
+          socket.write(next)
+          yield* Effect.sleep('200 millis')
+
+          return received.join('')
+        }).pipe(Effect.scoped)
+
+      const counted = yield* sent('Content-Length: 5', 'hello')
+      expect(counted).toMatch(/Connection: close\r\n\r\nhello$/u)
+      const chunked = yield* sent('Transfer-Encoding: chunked', '5\r\nhello\r\n0\r\n\r\n')
+      expect(chunked).toMatch(/\r\n\r\n5\r\nhello\r\n0\r\n\r\n$/u)
+      expect(yield* sent('Transfer-Encoding: chunked', 'no size\r\n')).toBe('')
+
+      const parted = yield* programConnection(egressPort, {
+        ...to(port),
+        firstBytes: 'POST / HTTP/1.1\r\nHost: api.example\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhel'
+      })
+
+      expect(yield* answerTo(parted, 'lo\r\nno size\r\n')).not.toContain('no size')
+      const upgrading = yield* sent('Connection: Upgrade\r\nUpgrade: websocket', '')
+      expect(upgrading).toMatch(/^POST \/ HTTP\/1\.1\r\nHost: api\.example\r\nConnection: close\r\n\r\n$/u)
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('sends nothing of a request in the clear to a Secret host whose head did not come whole', () =>
+    Effect.gen(function* () {
+      const { port, received } = yield* echo(false)
+
+      const {
+        control,
+        policy,
+        port: egressPort,
+        refusals,
+        to
+      } = yield* startedEgress({
+        nameWithin: '300 millis',
+        connect: (_, port) => connectedTo('127.0.0.1', port)
+      })
+
+      yield* control.setPolicy(vm, {
+        ...policy([], { [reference]: { value: planted, hosts: ['10.1.2.3'] } }),
+        privateHosts: [`10.1.2.3:${port}`]
+      })
+
+      const sending = (firstBytes: string) =>
+        engineConnection(egressPort, { ...to(port), to: { address: '10.1.2.3', port }, firstBytes })
+
+      yield* sending('GET / HTTP/1.1\r\nAccept: */*\r\n')
+      yield* sending(`GET / HTTP/1.1\r\nX-Long: ${'a'.repeat(17_000)}`)
+      expect(received).toEqual([])
+      expect(refusals.map(({ host, reason }) => [host, reason])).toEqual([1, 2].map(() => ['10.1.2.3', 'no_name']))
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
   it.live('leaves the TLS to every other host alone, also in an Environment with Secrets', () =>
     Effect.gen(function* () {
       const { port } = yield* echo(true)
@@ -252,10 +318,8 @@ describe.skipIf(!unixSocketsAllowed)("Egress with an Environment's Secrets", () 
       expect(refusals).toEqual([{ vm, host: 'api.example', port, reference, reason: 'secret_not_in_header' }])
 
       // Outside TLS nothing names the host, so its port or its address does.
-      expect(yield* engineConnection(egressPort, { ...to(7000), firstBytes: postgres })).toEqual({
-        answer: 'deny',
-        read: ''
-      })
+      const byName = (port: number) => ({ ...to(port), to: { address: '198.18.0.2', port }, firstBytes: postgres })
+      expect(yield* engineConnection(egressPort, byName(7000))).toEqual({ answer: 'deny', read: '' })
       expect(
         yield* engineConnection(egressPort, {
           ...to(7001),
@@ -268,23 +332,20 @@ describe.skipIf(!unixSocketsAllowed)("Egress with an Environment's Secrets", () 
         { vm, host: 'api.example', port: 7001, reference, reason: 'secret_not_in_header' }
       ])
 
-      // A program that connects by a name dials the address every name has in an Environment.
-      yield* engineConnection(egressPort, {
-        ...to(5432),
-        to: { address: '198.18.0.2', port: 5432 },
-        firstBytes: postgres
-      })
-      expect(refusals.at(-1)).toEqual({
-        vm,
-        host: 'api.example',
-        port: 5432,
-        reference,
-        reason: 'secret_not_in_header'
-      })
+      // Every name has the same address, so one at a database's port may be for the Secret's host or for any other.
+      yield* engineConnection(egressPort, byName(5432))
+      expect(refusals.at(-1)).toEqual({ vm, port: 5432, reason: 'no_name' })
+      const kept = yield* control.secretRefusals(vm)
+      expect(kept.at(-1)).toMatchObject({ port: 5432, reference, reason: 'secret_not_in_header' })
+      expect(kept.map(({ host }) => host)).toEqual(['api.example', 'db.example', 'api.example', undefined])
 
-      // One that is for no Secret's host is refused as any other.
-      yield* engineConnection(egressPort, { ...to(7001), firstBytes: postgres })
-      expect(refusals.at(-1)).toEqual({ vm, port: 7001, reason: 'no_name' })
+      // One that is for no Secret's host is refused as any other, also at a port that a Secret's host names.
+      for (const port of [7000, 7001]) {
+        yield* engineConnection(egressPort, { ...to(port), firstBytes: postgres })
+        expect(refusals.at(-1)).toEqual({ vm, port, reason: 'no_name' })
+      }
+
+      expect(yield* control.secretRefusals(vm)).toHaveLength(4)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

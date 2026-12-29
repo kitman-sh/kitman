@@ -6,7 +6,7 @@ import { SecretRefusalReason } from './refusal'
 export const EnvironmentSecretRefusal = Schema.Struct({
   reason: SecretRefusalReason,
   reference: Schema.String,
-  /** Left out where the connection did not name it. */
+  /** Left out where the connection did not name it, so it may have been for another host than the Secret's. */
   host: Schema.optionalKey(Schema.String),
   port: Schema.Int,
   detail: Schema.String,
@@ -17,12 +17,12 @@ export const EnvironmentSecretRefusal = Schema.Struct({
 
 export type EnvironmentSecretRefusal = typeof EnvironmentSecretRefusal.Type
 
-/** A program can make up references without end. */
-const keptPerVm = 200
+/** A program can make up references without end, which must not crowd out a refusal for another reason. */
+const keptPerReason = 200
 
 const longestReference = 300
 
-/** The refusals of each VM since this Egress started, each kept once however often it happens. */
+/** The refusals of each VM since this Egress started, the latest of each reason, each kept once however often it happens. */
 export const openSecretRefusals = () => {
   const refusals = new Map<VmId, Map<string, EnvironmentSecretRefusal>>()
 
@@ -36,7 +36,12 @@ export const openSecretRefusals = () => {
       const key = [refused.reason, reference, refused.host, refused.port, refused.detail].join('\n')
       const known = own.get(key)
 
-      if (known === undefined && own.size >= keptPerVm) return false
+      // The last in the map is the latest.
+      own.delete(key)
+      const alike = [...own].filter(([, { reason }]) => reason === refused.reason)
+      const [oldest] = alike
+
+      if (alike.length >= keptPerReason && oldest !== undefined) own.delete(oldest[0])
       own.set(key, { ...refused, reference, firstAt: known?.firstAt ?? at, lastAt: at })
       refusals.set(vm, own)
 

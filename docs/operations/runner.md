@@ -373,7 +373,8 @@ Each refusal is one line of JSON, with no content of the connection:
 | `no_authority`                            | Egress has no key of the authority the VM trusts, for a Secret's host     |
 
 The two about a Secret name its `reference` too, and are logged once for each VM, reference,
-host, port and reason.
+host, port and reason. Egress keeps the latest 200 of each reason for a VM, so one it has
+dropped since is logged again.
 
 Inside Kitman's own image every name has the placeholder address `198.18.0.2`, from
 a resolver in the Environment, so looking a name up sends nothing out. A program
@@ -399,15 +400,19 @@ command runs, the Runner gives Egress its references, values and hosts with the 
 - **A reference works only in its own Environment.** Copied to another, it is unknown there. A
   host that no Secret of an Environment is for gets a reference as the text it is.
 - References end with the check or command, and with the Environment. The Runner asks Kitman
-  every 30 seconds which Secrets were deleted or replaced; the next request with one is
-  refused, also on an open connection. What starts afterwards gets the new value.
+  before each check or command, and every 30 seconds while it runs, which Secrets were deleted
+  or replaced; the next request with one is refused, also on an open connection. Later checks
+  of the same Verification are refused it too: a new attempt or Verification gets the new value.
+- A plain HTTP connection to a Secret's host carries one request, without an upgrade.
 - **A Secret whose traffic is not HTTP cannot be used**, such as a database password. When one of
   its hosts names a port that a common database uses, such as `db.example.com:5432`, the check or
   command fails before it starts, with `secret_not_in_header` and the Secret's name. The same
   holds for an agent Step in `srt` or `docker`. Otherwise the check or command is stopped, and
-  fails the same way, at its first connection to the Secret's host that is not HTTP. A
-  connection that names no host is known by the Secret's port, else by the port of a common
-  database. So name the port in `--host` for a service that speaks neither.
+  fails the same way, at its first connection to the Secret's host that is not HTTP. Outside
+  TLS such a connection names no host, and every name has the same address. One made by a name
+  counts as the Secret's when the Secret's host names that very port, so name it in `--host`.
+  Without it, a connection to a common database's port is refused, but may be for another host:
+  the check or command keeps its own outcome, and says so with the Secret's name when it fails.
 - Only HTTP/1.1 reaches a Secret's host. A client that insists on HTTP/2, such as gRPC, and a
   WebSocket do not work there.
 - An Egress from before it could swap Secrets takes none. Work that names one is given back until

@@ -28,7 +28,14 @@ import { openPolicies, type Policies } from './policy-files'
 import { type Refusal, refusalLine, type RefusalReason, type SecretRefusalReason } from './refusal'
 import type { SecretRefusal } from '../secret-proxy'
 import { openSecretRefusals, type SecretRefusals } from './secret-refusals'
-import { answerRefused, plainRequest, signingAuthorities, swapBudget, swappedConnection } from './secret-swap'
+import {
+  answerRefused,
+  holdsWholeHead,
+  plainRequest,
+  signingAuthorities,
+  swapBudget,
+  swappedConnection
+} from './secret-swap'
 import { endWith, readUntil, relay } from './sockets'
 import { addressesOf, type Connect, connectedTo, connectedToFirst, type Lookup, machineLookup } from './upstream'
 
@@ -158,22 +165,28 @@ const decider = (options: EgressOptions, policies: Policies, secretRefusals: Sec
     })
 
   /**
-   * The Secrets of `policy` whose host a connection to `address:port` that names none is for: one listed with that very
-   * port, one with that address or, when the program connected by a name, any at a database's port.
+   * The Secrets of `policy` whose host a connection to `address:port` that names none is for: one with that address or,
+   * when the program connected by a name, one listed with that very port. At a database's port it is `perhaps` for any
+   * listed without one, as every name has the same address.
    */
-  const namelessSecrets = (policy: EnvironmentPolicy, address: string, port: number) =>
-    Effect.filter(secretHostsAt(policy.secrets, port), ({ name, namesPort }) => {
-      if (namesPort && !webPorts.includes(port) && !listedAsPrivate(policy, address, port)) return Effect.succeed(true)
+  const namelessSecrets = (policy: EnvironmentPolicy, address: string, port: number) => {
+    const atPort = secretHostsAt(policy.secrets, port)
 
-      if (address === placeholderAddress) return Effect.succeed(!namesPort && databaseAt(port) !== undefined)
+    if (address === placeholderAddress)
+      return Effect.succeed({
+        meant: atPort.filter(({ namesPort }) => namesPort && !webPorts.includes(port)),
+        perhaps: databaseAt(port) === undefined ? [] : atPort.filter(({ namesPort }) => !namesPort)
+      })
 
-      if (name.startsWith('*.')) return Effect.succeed(false)
-
-      return addressesOf(name, lookup).pipe(
-        inTime(name),
-        Effect.match({ onFailure: () => false, onSuccess: found => found.includes(address) })
-      )
-    })
+    return Effect.filter(atPort, ({ name }) =>
+      name.startsWith('*.')
+        ? Effect.succeed(false)
+        : addressesOf(name, lookup).pipe(
+            inTime(name),
+            Effect.match({ onFailure: () => false, onSuccess: found => found.includes(address) })
+          )
+    ).pipe(Effect.map(meant => ({ meant, perhaps: [] })))
+  }
 
   /**
    * Carries the HTTPS connection of `vm` to a Secret's `host`, each request with its references swapped, or refused.
@@ -316,7 +329,8 @@ const decider = (options: EgressOptions, policies: Policies, secretRefusals: Sec
         const known = policies.get(vm)
 
         if (known === undefined) return yield* refuse('unknown_vm')
-        const within = listedAsPrivate(known, address, port) ? nameToListedWithin : nameWithin
+        const isSecretHost = secretsFor(known.secrets, address, port).length > 0
+        const within = listedAsPrivate(known, address, port) && !isSecretHost ? nameToListedWithin : nameWithin
 
         const read: { readonly found: NameReading; readonly bytes: Buffer; readonly left?: boolean } =
           early === 'more' ? yield* readOn(within) : { found: early, bytes: firstBytes }
@@ -333,13 +347,17 @@ const decider = (options: EgressOptions, policies: Policies, secretRefusals: Sec
           !isHttp(bytes) &&
           !(isSilent && (read.left === true || webPorts.includes(port)))
         ) {
-          const meant = yield* namelessSecrets(policy, address, port)
+          const { meant, perhaps } = yield* namelessSecrets(policy, address, port)
 
           yield* Effect.forEach(meant, ({ reference, name: host }) =>
             noteRefused(vm, { host, port, reference, reason: 'secret_not_in_header', detail: notHttp })
           )
 
           if (meant.length > 0) return yield* new ConnectionRefused({ reason: 'secret_not_in_header', noted: true })
+          const at = yield* Clock.currentTimeMillis
+
+          for (const { reference } of perhaps)
+            secretRefusals.note(vm, { port, reference, reason: 'secret_not_in_header', detail: notHttp }, at)
         }
 
         if (name === 'none' && (policy === undefined || !listedAsPrivate(policy, address, port)))
@@ -353,10 +371,14 @@ const decider = (options: EgressOptions, policies: Policies, secretRefusals: Sec
 
         if (own.length > 0 && isTls(bytes)) return yield* swap({ vm, host, port, policy, own }, socket, bytes, redirect)
 
+        // What it sends later would go on unread.
+        if (own.length > 0 && !holdsWholeHead(bytes) && !(isSilent && read.left === true))
+          return yield* new ConnectionRefused({ host, reason: 'no_name' })
+
         const request =
           own.length > 0 && isHttp(bytes)
             ? plainRequest(bytes, requestsOf({ vm, host, port }, yield* FiberSet.makeRuntime()))
-            : { refusal: undefined, forwarded: bytes }
+            : { refusal: undefined, start: bytes, rest: undefined }
 
         if (request.refusal !== undefined) {
           yield* redirect
@@ -378,8 +400,8 @@ const decider = (options: EgressOptions, policies: Policies, secretRefusals: Sec
           ),
           Effect.gen(function* () {
             yield* redirect
-            upstream.write(request.forwarded)
-            yield* relay(socket, upstream)
+            upstream.write(request.start)
+            yield* relay(socket, upstream, request.rest)
           })
         )
       }).pipe(
