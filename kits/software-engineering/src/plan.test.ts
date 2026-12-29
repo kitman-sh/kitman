@@ -2544,6 +2544,137 @@ describe('plan', () => {
             ])
           })
         ))
+
+      describe('when a retry needs the catch-up too', () => {
+        const again = 'integrationCaughtUp[repo-a:main-2]#2/ticketCaughtUp/conductor'
+        const needsYou = { status: 'needs_you', reason: 'The branches conflict', ...conducted }
+        const resumedBuild = 'retried[api]#2/ticketBuilt[api]/buildTried/build'
+
+        /** `api` failed as the catch-up it needs did, and its steered retry has that catch-up going again. */
+        const retrying = (...others: readonly ReturnType<typeof ticket>[]) =>
+          Effect.gen(function* () {
+            const run = yield* implementing([ticket('api'), ...others], undefined, (taskId, caughtUp) =>
+              taskId === 'task-api' || taskId === 'task-later'
+                ? read(caughtUp ? 'merged_in' : 'behind')
+                : { status: 'none' }
+            )
+
+            yield* run.settle({ [conductor]: needsYou })
+            yield* run.settle(steered)
+            expect(conductors(run)).toEqual([conductor, again])
+
+            return run
+          })
+
+        it('shares it with a ticket that becomes ready meanwhile, and builds both on what it merged', () =>
+          Effect.runPromise(
+            Effect.gen(function* () {
+              const run = yield* retrying(ticket('cli'), ticket('later', ['cli']))
+
+              yield* run.settle(settledBuilds('cli'))
+              expect(conductors(run)).toEqual([conductor, again])
+
+              run.merged.push('final')
+              yield* run.settle({ [again]: { status: 'merged', reason: 'Merged', ...conducted } })
+              expect(conductors(run)).toEqual([conductor, again])
+
+              const builds = run.children.filter(({ step }) => [resumedBuild, buildStep('later')].includes(step))
+
+              expect(builds.map(({ input }) => input)).toEqual([
+                expect.objectContaining({ revision: 'base+cli+final' }),
+                expect.objectContaining({ revision: 'base+cli+final' })
+              ])
+              expect(JSON.stringify(builds.find(({ step }) => step === resumedBuild)?.input)).toContain(
+                'Use the v2 endpoint'
+              )
+
+              yield* run.settle({ [resumedBuild]: buildOutput('api'), ...settledBuilds('later') })
+              expect(yield* run.settle({ [branchCheck()]: passing('all') })).toBe('completed')
+              expect(run.statuses()).toEqual(['api', 'cli', 'later'].map(key => [key, 'merged']))
+            })
+          ))
+
+        it('asks about the ticket again, and about no other meanwhile, when it fails again', () =>
+          Effect.runPromise(
+            Effect.gen(function* () {
+              const run = yield* retrying(ticket('cli'))
+
+              yield* run.fail({ [buildStep('cli')]: 'no flag parser' })
+              expect(run.questions).not.toContain('retried[cli]/failureAnswered/failed')
+
+              yield* run.settle({ [again]: needsYou })
+              expect(run.questions).toContain('retried[api]#2/failureAnswered/failed')
+              expect(run.questions).not.toContain('retried[cli]/failureAnswered/failed')
+
+              yield* run.settle({ 'retried[api]#2/failureAnswered/failed': 'Skip it and its dependents' })
+              expect(run.questions).toContain('retried[cli]/failureAnswered/failed')
+            })
+          ))
+
+        it('stops it and starts no retry once the plan is stopped', () =>
+          Effect.runPromise(
+            Effect.gen(function* () {
+              const run = yield* retrying(ticket('cli'), ticket('docs'), ticket('web', ['api']))
+
+              yield* run.settle(settledBuilds('cli', 'docs'))
+              expect(yield* run.settle(stoppedAsBroken)).toBe('completed')
+              expect(run.stopped).toContain(`call/${again}`)
+              expect(run.children.map(({ step }) => step)).not.toContain(resumedBuild)
+              expect(run.statuses()).toEqual([
+                ['api', 'failed'],
+                ['cli', 'merged'],
+                ['docs', 'merged'],
+                ['web', 'skipped']
+              ])
+            })
+          ))
+      })
+
+      it('verifies a ticket that lands after a catch-up its Build started before', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const run = yield* implementing([ticket('api'), ticket('web')], undefined, (taskId, caughtUp) =>
+              taskId === 'task-api' ? read(caughtUp ? 'merged_in' : 'behind') : { status: 'none' }
+            )
+
+            run.merged.push('final')
+            yield* run.settle({ [conductor]: { status: 'merged', reason: 'Merged', ...conducted } })
+            yield* run.settle(settledBuilds('web'))
+            expect(run.verifications).toEqual([{ step: branchCheck(), revision: 'base+final+web' }])
+          })
+        ))
+
+      it('verifies nothing when the first ticket to land after a catch-up was built on it', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const run = yield* implementing([ticket('api')], undefined, (_, caughtUp) =>
+              read(caughtUp ? 'merged_in' : 'behind')
+            )
+
+            run.merged.push('final')
+            yield* run.settle({ [conductor]: { status: 'merged', reason: 'Merged', ...conducted } })
+            expect(yield* run.settle(settledBuilds('api'))).toBe('completed')
+            expect(run.verifications).toEqual([])
+          })
+        ))
+
+      it('verifies nothing when a ticket that waited lands alone on the head read once its wait ended', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            let state: 'missing' | 'merged_in' = 'missing'
+
+            const run = yield* implementing([ticket('held'), ticket('api')], undefined, taskId =>
+              taskId === 'task-held' ? read(state) : { status: 'none' }
+            )
+
+            yield* run.settle(settledBuilds('api'))
+            state = 'merged_in'
+            yield* run.settle({ [waitOf('held')]: landed })
+            expect(run.started().slice(1)).toEqual([['held', 'base+api']])
+            expect(yield* run.settle(settledBuilds('held'))).toBe('completed')
+            expect(run.verifications).toEqual([])
+          })
+        ))
     })
 
     it('starts no Build of a ticket whose wait ends as it is told to stop', () =>

@@ -282,6 +282,11 @@
       "exported": "steps.failureAnswered"
     },
     {
+      "name": "ticketBased",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.ticketBased"
+    },
+    {
       "name": "ticketBuilt",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.ticketBuilt"
@@ -300,11 +305,6 @@
       "name": "ticketCaughtUp",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.ticketCaughtUp"
-    },
-    {
-      "name": "ticketBased",
-      "from": "@kitman-sh/software-engineering",
-      "exported": "steps.ticketBased"
     },
     {
       "name": "integrationCaughtUp",

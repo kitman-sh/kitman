@@ -1854,10 +1854,11 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 | `ticketKey` | `string` | yes |  |
 | `head` | `{ repoBindingId, branch, revision, created? }` | yes |  |
 | `taskId` | `string` | yes |  |
+| `landings` | `number` | no | How many merges into the integration branch the plan knows of by now. |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `Based` | result | `head` |
+| `Based` | result | `head`, `landings?` |
 | `BaseBehind` | result | `base`, `from`, `blockers` |
 
 ### `integrationCaughtUp`
@@ -1868,10 +1869,11 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 | --- | --- | --- | --- |
 | `head` | `{ repoBindingId, branch, revision, created? }` | yes |  |
 | `from` | `{ branch, revision }` | yes |  |
+| `landings` | `number` | no | How many merges into the integration branch the plan knows of by now. |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `Based` | result | `head` |
+| `Based` | result | `head`, `landings?` |
 | `NotCaughtUp` | result | `reason` |
 
 ### `mergeTried`
@@ -1945,12 +1947,15 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 | `taskId` | `string` | no | The ticket's Task; none when it got none. |
 | `failedOn` | `{ head, landings }` | no | What the failed Build was built on. |
 | `turn` | `'wait' \| 'stopped' \| { head?, landings? }` | no | What a retry is built on, `wait` while there is nothing to build on yet, or `stopped` once the plan starts nothing more; the integration branch as it is, when left out. |
+| `landings` | `number` | no | How many merges into the integration branch the plan knows of by now. |
+| `steer` | `string` | no | A person's words for a retry that waited for the integration branch to be caught up, which is built on `failedOn` without asking again. |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
 | `Merged` | result | `repoBindingId`, `changeRequest?`, `reason?`, `caughtUp?`, `landings?` |
 | `Skipped` | result | `repoBindingId`, `changeRequest?`, `reason`, `failed?` |
 | `Stopped` | result | `repoBindingId`, `changeRequest?`, `reason` |
+| `RetryBehind` | result | `behind`, `failure`, `steer` |
 
 ### `branchChecked`
 

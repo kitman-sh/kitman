@@ -1,7 +1,10 @@
 import { IntegrationBranch } from '@kitman-sh/sdk/loop'
 import * as Schema from 'effect/Schema'
 
-/** An integration head to build on, and how many tickets' merges into its repository were known when it was read. */
+/**
+ * An integration head to build on, and how many merges into its branch it is known to have, of tickets and of the
+ * branch it is made from.
+ */
 export const BuildHead = Schema.Struct({ head: IntegrationBranch, landings: Schema.Int })
 
 export type BuildHead = typeof BuildHead.Type
@@ -112,6 +115,11 @@ export const integrationHeads = () => {
 
     /** How many merges into a repository whose head was read are known. */
     landings: (repoBindingId: string) => known(repoBindingId).landings,
+
+    /** Takes a merge of the branch the integration branch is made from, which the checks of a Build going now lack. */
+    caughtUp: (repoBindingId: string) => {
+      known(repoBindingId).landings += 1
+    },
 
     /** Takes a ticket's merge, whose Build started when `landings` merges were known. */
     landed: (
