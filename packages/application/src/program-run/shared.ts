@@ -52,6 +52,7 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
+import { unrecordedAfterClaim } from './unrecorded-claims'
 import {
   attachedWork,
   leaseHolderServes,
@@ -415,6 +416,7 @@ export const leaseWorkUnit = (tx: Transaction, unit: typeof workUnits.$inferSele
         claimIdempotencyKey: claim.idempotencyKey,
         leaseAttempt: unit.leaseAttempt + 1,
         unrecordedLeases: unit.kind === 'orchestration' ? unit.unrecordedLeases + 1 : 0,
+        ...(unit.kind === 'orchestration' ? yield* unrecordedAfterClaim(tx, unit, now) : undefined),
         claimRank: 0,
         updatedAt: now
       })

@@ -1,0 +1,81 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "6882cc14-236a-4b3b-8612-2360ebd67637",
+  "prevIds": [
+    "3a88d012-620d-4f57-a4a0-a8c0eef6bb07"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "work_units",
+        "unrecorded_claims"
+      ],
+      "writes": [
+        "s|col|public.work_units.unrecorded_claims",
+        "n|col|public.work_units.unrecorded_claims",
+        "e|col|public.work_units.unrecorded_claims"
+      ],
+      "reads": [
+        "n|tbl|public.work_units",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "work_units",
+        "unrecorded_since"
+      ],
+      "writes": [
+        "s|col|public.work_units.unrecorded_since",
+        "n|col|public.work_units.unrecorded_since",
+        "e|col|public.work_units.unrecorded_since"
+      ],
+      "reads": [
+        "n|tbl|public.work_units",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_units",
+        "name": "unrecorded_claims",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_units",
+        "name": "unrecorded_since",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}
