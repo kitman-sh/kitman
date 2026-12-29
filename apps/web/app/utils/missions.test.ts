@@ -1,11 +1,20 @@
-import { describe, expect, test } from 'vitest'
+import { AtomRegistry } from '@effect/atom-vue'
+import { describe, expect, test, vi } from 'vitest'
+import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from './kitman-atoms'
 import {
+  deliveryCeilingLabel,
   draftCard,
+  endOfLocalDay,
   isMissionReleaseRunChange,
   latestUpdateCard,
+  localDay,
+  missionDeliveryGrantActsAtom,
+  missionDeliveryGrantAtom,
   missionFilterChips,
   missionRows,
   missionStatuses,
+  revokeMissionDeliveryGrantAtom,
+  setMissionDeliveryGrantAtom,
   tasksDone,
   moveMilestone,
   progressPercent,
@@ -256,5 +265,69 @@ describe('isMissionReleaseRunChange', () => {
     ['a step of a shown Run', { type: 'dev.kitman.run.step.changed.v1', data: { runId: 'run-7' } }, false]
   ])('%s: %s', (_, event, changes) => {
     expect(isMissionReleaseRunChange(event, ['run-7'])).toBe(changes)
+  })
+})
+
+describe('the Mission delivery grant', () => {
+  const grantPath = '/v1/workspaces/ws-1/missions/mission-1/delivery-grant'
+
+  test('names each ceiling with what it includes', () => {
+    expect(deliveryCeilingLabel('merge')).toBe('Merge only')
+    expect(deliveryCeilingLabel('tag')).toBe('Merge and tag')
+    expect(deliveryCeilingLabel('deploy')).toBe('Merge, tag, and deploy')
+  })
+
+  test('ends with the chosen day where the viewer is, and shows that day again', () => {
+    expect(endOfLocalDay('2027-03-04')).toBe(new Date(2027, 2, 4, 23, 59, 59, 999).toISOString())
+    expect(localDay(endOfLocalDay('2027-03-04'))).toBe('2027-03-04')
+  })
+
+  test('reads the grant and its acts again after it is given and after it is ended', async () => {
+    const requests = new Array<string>()
+
+    const registry = AtomRegistry.make({
+      initialValues: [
+        [
+          kitmanRuntime.layer,
+          kitmanRuntimeLayer(
+            kitmanApiLayer('http://api.test', async (input, init) => {
+              const request = new Request(input, init)
+              const path = new URL(request.url).pathname
+
+              requests.push(`${request.method} ${path}`)
+
+              return Response.json(path.endsWith('/acts') ? { items: [] } : { active: false })
+            })
+          )
+        ]
+      ]
+    })
+
+    const grant = missionDeliveryGrantAtom('ws-1')('mission-1')
+    const acts = missionDeliveryGrantActsAtom('ws-1')('mission-1')
+
+    const settled = () =>
+      vi.waitFor(() => {
+        expect(registry.get(grant)).toMatchObject({ _tag: 'Success', waiting: false })
+        expect(registry.get(acts)).toMatchObject({ _tag: 'Success', waiting: false })
+      })
+
+    const reads = [`GET ${grantPath}`, `GET ${grantPath}/acts`]
+    const mission = { workspaceId: 'ws-1', projectId: 'mission-1' }
+
+    registry.mount(grant)
+    registry.mount(acts)
+    registry.mount(setMissionDeliveryGrantAtom)
+    registry.mount(revokeMissionDeliveryGrantAtom)
+    await settled()
+    requests.length = 0
+
+    registry.set(setMissionDeliveryGrantAtom, { ...mission, grant: { ceiling: 'merge' } })
+    await vi.waitFor(() => expect(requests.toSorted()).toEqual([...reads, `PUT ${grantPath}`]))
+    await settled()
+    requests.length = 0
+
+    registry.set(revokeMissionDeliveryGrantAtom, mission)
+    await vi.waitFor(() => expect(requests.toSorted()).toEqual([`DELETE ${grantPath}`, ...reads]))
   })
 })

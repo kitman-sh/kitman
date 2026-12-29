@@ -1,5 +1,5 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
-import { afterAll, describe, expect, it } from '@effect/vitest'
+import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
 import { createId } from '@kitman/core'
 import { decodeJsonStringSync, encodeJsonStringSync } from '@kitman/core/json'
@@ -213,6 +213,7 @@ const call = (cookie: string, method: 'GET' | 'PUT', path: string, body?: JsonVa
 const targetsOf = (name: string) => `repo-bindings/${id}-${name}-repo/deploy-targets`
 
 contract('Deploy routes', () => {
+  beforeAll(() => Effect.runPromise(Effect.all([app, seeded], { discard: true })))
   afterAll(() => runtime.dispose())
 
   it.live('lists the Deploys of the repositories the reader may see', () =>

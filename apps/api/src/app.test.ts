@@ -22,6 +22,7 @@ import { createLiveWebSocketHandlers } from './live/live-websocket'
 import { inProcessRpcSockets } from './live/rpc-websocket.fixture'
 import { ForbiddenError, NotFoundError } from './http-error'
 import type { AppConfigValue } from './infra/config'
+import { CurrentWork } from './main-thread-watch'
 import { AgentToolService } from './services/agent-tool.service'
 import { TeamService } from './services/team-context.service'
 import { TaskService } from './services/task.service'
@@ -1468,7 +1469,7 @@ describe('Agent Auth capability execution', () => {
         Context.add(
           AgentToolService,
           AgentToolService.of({
-            dispatch: actor => Effect.sync(() => (dispatched.push(actor), { items: [] }))
+            dispatch: actor => Effect.map(CurrentWork, work => (dispatched.push([work, actor]), { items: [] }))
           })
         )
       )
@@ -1492,14 +1493,17 @@ describe('Agent Auth capability execution', () => {
         ).resolves.toEqual({ items: [] })
       )
       expect(dispatched).toEqual([
-        {
-          actorType: 'agent',
-          actorId: 'agent-1',
-          agentId: 'agent-1',
-          credentialType: 'agent_auth',
-          workspaceId: 'ws_bound',
-          activeWorkspaceId: 'ws_bound'
-        }
+        [
+          'agent tool call kitman_get_task',
+          {
+            actorType: 'agent',
+            actorId: 'agent-1',
+            agentId: 'agent-1',
+            credentialType: 'agent_auth',
+            workspaceId: 'ws_bound',
+            activeWorkspaceId: 'ws_bound'
+          }
+        ]
       ])
 
       yield* Effect.promise(() =>

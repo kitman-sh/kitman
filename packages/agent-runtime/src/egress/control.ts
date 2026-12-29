@@ -1,3 +1,4 @@
+import { NetworkHostRefusal } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
@@ -11,6 +12,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { type EngineRequest, requestEngine } from '../environment/engine-request'
 import { EnvironmentPolicy, VmId } from './policy'
 import type { Policies } from './policy-files'
+import type { RefusedHosts } from './refused-hosts'
 
 /** Egress did not answer on its control socket, so the change may not count. */
 export class EgressUnavailable extends Data.TaggedError('EgressUnavailable')<{ readonly reason: string }> {
@@ -60,6 +62,12 @@ const startPath = '/start'
 const policiesPath = '/policies'
 
 const PolicyBody = Schema.fromJsonString(EnvironmentPolicy)
+
+const refusedPath = (vm: VmId) => `/refused/${vm}`
+
+const RefusedHostList = Schema.fromJsonString(
+  Schema.Array(Schema.Struct({ host: Schema.String, reason: NetworkHostRefusal, at: Schema.Finite }))
+)
 
 const maxBodyBytes = 1024 * 1024
 
@@ -113,6 +121,11 @@ export const egressControl = (socket: string) => {
       Effect.flatMap(ask({ method: 'GET', path: policyPath(vm) }), ({ status, body }) =>
         status === 404 ? Effect.undefined : decoded(PolicyBody, body)
       ),
+    /** The hosts a VM was refused since it started, once each; none from an Egress that does not keep them. */
+    refusedHosts: (vm: VmId) =>
+      Effect.flatMap(ask({ method: 'GET', path: refusedPath(vm) }), ({ status, body }) =>
+        status === 404 ? Effect.succeed([]) : decoded(RefusedHostList, body)
+      ),
     /** Holds a VM to `policy`, through restarts of Egress. Its open connections that `policy` blocks are closed. */
     setPolicy: (vm: VmId, policy: EnvironmentPolicy) =>
       send({
@@ -144,12 +157,16 @@ const bodyOf = (request: IncomingMessage) =>
 
 type Served = {
   readonly policies: Policies
+  readonly refusedHosts: RefusedHosts
   readonly binding: EgressBinding
   /** The `kitman` that serves it; undefined from a checkout. */
   readonly kitman: string | undefined
 }
 
-const answer = ({ policies, binding, kitman }: Served, start: string, request: IncomingMessage) =>
+const vmIn = (path: string | undefined, pattern: RegExp) =>
+  Schema.decodeOption(VmId)(pattern.exec(path ?? '')?.[1] ?? '')
+
+const answer = ({ policies, refusedHosts, binding, kitman }: Served, start: string, request: IncomingMessage) =>
   Effect.gen(function* () {
     if (request.method === 'GET' && request.url === versionPath)
       return {
@@ -165,7 +182,12 @@ const answer = ({ policies, binding, kitman }: Served, start: string, request: I
     if (request.method === 'GET' && request.url === policiesPath)
       return { status: 200, body: encodeJsonStringSync(policies.vms()) }
 
-    const vm = Schema.decodeOption(VmId)(/^\/policies\/([^/]+)$/u.exec(request.url ?? '')?.[1] ?? '')
+    const refusedVm = vmIn(request.url, /^\/refused\/([^/]+)$/u)
+
+    if (request.method === 'GET' && Option.isSome(refusedVm))
+      return { status: 200, body: encodeJsonStringSync(refusedHosts.of(refusedVm.value)) }
+
+    const vm = vmIn(request.url, /^\/policies\/([^/]+)$/u)
 
     if (Option.isNone(vm)) return { status: 404, body: 'there is no such path' }
 
@@ -177,8 +199,10 @@ const answer = ({ policies, binding, kitman }: Served, start: string, request: I
         : { status: 200, body: yield* Schema.encodeEffect(PolicyBody)(held) }
     }
 
-    if (request.method === 'DELETE') yield* policies.remove(vm.value)
-    else if (request.method === 'PUT')
+    if (request.method === 'DELETE') {
+      yield* policies.remove(vm.value)
+      refusedHosts.forget(vm.value)
+    } else if (request.method === 'PUT')
       yield* policies.set(vm.value, yield* Schema.decodeEffect(PolicyBody)(yield* bodyOf(request)))
     else return { status: 405, body: 'a policy is only read, set and removed' }
 

@@ -56,6 +56,24 @@ export const missionPmJournal = [
   ])
 ].slice(0, journalSize)
 
+/**
+ * The journal of the Mission's PM that stopped the API on 2026-12-26 (KIT-1513), as long as it was then. That PM had
+ * moved from Kit to Kit since it started, so its journal holds Steps of theirs its Loop's outline places nowhere.
+ */
+export const movedMissionPmJournal = [
+  'get_mission/mission',
+  'mission_catch_up/catch_up',
+  ...Array.from({ length: 381 }, (_, index) => index + 1).flatMap(round => [
+    `action/event:${round}`,
+    `action/loop_moved:${round}`,
+    `get_mission/mission:${round}`,
+    `open_question/ask_partial:run-${round}:1`,
+    `action/asked_partial:run-${round}:1`,
+    `failure_standing/standing_partial:run-${round}:1`,
+    `recover_run/recover:run-${round}:1`
+  ])
+].slice(0, 381)
+
 export const recordedAt = (index: number) => toDate(Date.parse('2026-12-27T10:00:00Z') + index * 60_000)
 
 /** The journal of a PM Run as Postgres keeps it; each action is about `subject`. */

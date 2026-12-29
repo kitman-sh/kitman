@@ -4,6 +4,8 @@ import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
 import MyTasks from './MyTasks.vue'
+// Loads the async pane outside the tests' waits.
+import './TaskPage.vue'
 
 const notFound = () => Response.json({ error: { code: 'NotFound', message: 'Not here' } }, { status: 404 })
 

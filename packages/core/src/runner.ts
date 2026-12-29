@@ -14,6 +14,7 @@ import { NetworkHost } from './network-host'
 import { PinnedImage } from './pinned-image'
 import { ProjectPlatform } from './project-platform'
 import type { ResourcePool } from './resource-class'
+import { defaultSizes } from './runner-size'
 import { TaskKey } from './task-key'
 import { RunnerRepoBindingCapability } from './repo-binding'
 import {
@@ -60,6 +61,7 @@ export const RunnerProblemCodes = [
   'processes_uncontained',
   'full_access_refused',
   'cli_session_expired',
+  'ssh_agent_unusable',
   'disk_nearly_full',
   'disk_low',
   'service_outside_slice',
@@ -70,6 +72,13 @@ export const RunnerProblemCodes = [
   'no_kvm',
   'egress_down'
 ] as const
+
+export const SshAgentStates = ['not_set', 'ready', 'empty', 'unreachable'] as const
+
+/** What the SSH agent a Runner's `SSH_AUTH_SOCK` names can do: `empty` holds no keys, and `unreachable` does not answer. */
+export const SshAgentState = Schema.Literals(SshAgentStates)
+
+export type SshAgentState = (typeof SshAgentState)['Type']
 
 const RunnerProblemText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))
 
@@ -442,6 +451,8 @@ export const RunnerCapabilities = Schema.Struct({
   projectPlatforms: Schema.optionalKey(Schema.Array(ProjectPlatform).check(Schema.isMaxLength(10))),
   /** Which Harnesses start in `srt`, reported by a Runner of macOS projects, whose Steps always run there. */
   harnessesInSrt: Schema.optionalKey(Schema.Array(RuntimeImplementationId).check(Schema.isMaxLength(20))),
+  /** The state of its machine's SSH agent; a Runner from before it checked reports none. */
+  sshAgent: Schema.optionalKey(SshAgentState),
   /** Namespaced native extension identities (id@version) the runner supports. */
   nativeExtensions: Schema.optionalKey(
     Schema.Array(Schema.String.check(Schema.isMinLength(3), Schema.isMaxLength(128))).check(Schema.isMaxLength(50))
@@ -501,21 +512,22 @@ export const RunnerCapabilities = Schema.Struct({
   applyChange: Schema.optionalKey(Schema.Boolean)
 })
 
-const gibBytes = 1024 ** 3
+const mibBytes = 1024 ** 2
 
 /** How many `io` Work Units a Runner runs at once with `auto`: they mostly wait, so its machine's size does not matter. */
 export const autoIoConcurrency = 12
 
 /**
- * How many `compute` Work Units a Runner runs at once with `auto`. About 3 cores for each kept 24 cores busy without
- * flooding them, faster than no cap (KIT-597). When host RAM is known, also caps by ~4 GiB for each, of 80% of it.
+ * How many `compute` Work Units a Runner runs at once with `auto`: as many as the checks measured on one Runner
+ * (`defaultSizes.check`) fit in 85% of its machine's cores and, when known, 80% of its RAM, at least one.
  */
 export const autoComputeConcurrency = (cores: number, totalMemoryBytes?: number) => {
-  const byCores = Math.max(1, Math.ceil(cores / 3))
+  const check = defaultSizes.check
+  const byCores = Math.max(1, Math.floor((cores * 0.85) / check.cores))
 
   if (totalMemoryBytes === undefined || !Number.isFinite(totalMemoryBytes) || totalMemoryBytes <= 0) return byCores
 
-  const byMemory = Math.max(1, Math.floor((totalMemoryBytes * 0.8) / (4 * gibBytes)))
+  const byMemory = Math.max(1, Math.floor((totalMemoryBytes * 0.8) / (check.memoryMib * mibBytes)))
 
   return Math.max(1, Math.min(byCores, byMemory))
 }

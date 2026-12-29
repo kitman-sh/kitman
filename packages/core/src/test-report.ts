@@ -89,6 +89,8 @@ export const CheckTests = Schema.Struct({
   ranDigests: Schema.Array(Schema.String.check(Schema.isMaxLength(16))).check(Schema.isMaxLength(maxRanDigests)),
   /** The failed tests its reports and its output name, the first `maxFailedTests`; left out when they name none. */
   failedTests: Schema.optionalKey(FailedTests),
+  /** Every failed test, or a hook of it, ran past its time limit, and nothing else in the check was seen to fail. */
+  timedOut: Schema.optionalKey(Schema.Literal(true)),
   environmentFailure: Schema.optionalKey(EnvironmentFailure),
   /** What a rerun found for tests that skipped on the head after running on the baseline. */
   skippedRerun: Schema.optionalKey(SkippedRerun),
@@ -128,9 +130,15 @@ const attribute = (attributes: string, name: string) => {
   return found === null ? undefined : decoded(found[1] ?? found[2] ?? '')
 }
 
+const testCaseElements = (xml: string) =>
+  [...xml.matchAll(/<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/gu)].map(([, attributes = '', body = '']) => ({
+    attributes,
+    body
+  }))
+
 /** Each `<testcase>` of a JUnit XML report, as vitest's and `bun test`'s junit reporters write them. */
 export const junitTestCases = (xml: string): readonly TestCase[] =>
-  [...xml.matchAll(/<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/gu)].map(([, attributes = '', body = '']) => {
+  testCaseElements(xml).map(({ attributes, body }) => {
     const id = [attribute(attributes, 'file'), attribute(attributes, 'classname'), attribute(attributes, 'name')]
       .filter(part => part !== undefined && part !== '')
       .join(' > ')
@@ -140,6 +148,12 @@ export const junitTestCases = (xml: string): readonly TestCase[] =>
       status: /<(?:failure|error)\b/u.test(body) ? 'failed' : /<skipped\b/u.test(body) ? 'skipped' : 'passed'
     }
   })
+
+/** Whether every failure in a JUnit XML report is a test or hook that vitest or bun stopped at its time limit. */
+const failsOnlyOnTime = (xml: string) =>
+  testCaseElements(xml)
+    .flatMap(({ body }) => [...body.matchAll(/<(?:failure|error)\b([^>]*)>/gu)])
+    .every(([, attributes = '']) => /^(?:test|hook) timed out\b/iu.test(attribute(attributes, 'message') ?? ''))
 
 const fnv1a = (text: string, seed: number) => {
   let hash = seed
@@ -197,6 +211,9 @@ const failedTestLines = [
   /^not ok \d+ (?:- )?(?!.*# (?:TODO|SKIP)\b)(.+)$/isu
 ]
 
+/** The time TAP gives after a test's name, and the brace that opens its subtests. */
+const tapTime = / # (?:time=|duration_ms )[\d.]+ ?(?:m?s)?(?: \{)?$/iu
+
 const failedFileStart = String.raw`FAIL +(?:\|[^|]+\| *)?(?! )(?!\S*:\/\/)`
 
 /** What may follow a path in a vitest line: the test's suites and name, or the file's path again. */
@@ -243,14 +260,22 @@ const maxLineLength = 1_000
 // oxlint-disable-next-line no-control-regex -- terminal colours start with ESC
 const ansiColours = /\u001B\[[\d;]*m/gu
 
+/** `line` trimmed, as printed and without the one or two prefixes task runners may have put before it. */
+export const unprefixedForms = (line: string): readonly string[] => {
+  const unprefixed = line.replace(scriptPrefix, '')
+
+  return [line, unprefixed, unprefixed.replace(scriptPrefix, '')].map(text => text.trim())
+}
+
 /** The failed test a line of a check's output names, as vitest, bun, jest, pytest, go, cargo and TAP print it. */
 export const failedTestOfLine = (line: string): string | undefined => {
   const printed = line.slice(0, maxLineLength).replaceAll(ansiColours, '')
-  const unprefixed = printed.replace(scriptPrefix, '')
 
-  return [printed, unprefixed, unprefixed.replace(scriptPrefix, '')]
-    .map(text => text.trim())
-    .flatMap(text => [failedFileTest(text), ...failedTestLines.map(pattern => pattern.exec(text)?.[1]?.trim())])
+  return unprefixedForms(printed)
+    .flatMap(text => [
+      failedFileTest(text),
+      ...failedTestLines.map(pattern => pattern.exec(text)?.[1]?.replace(tapTime, '').trim())
+    ])
     .find(name => name !== undefined && name !== '')
 }
 
@@ -349,6 +374,61 @@ const unreportedPrints = (reported: readonly string[], printed: readonly string[
 export const printedNotReported = (reported: readonly string[], printed: readonly string[]): readonly string[] =>
   unreportedPrints(reported, printed).unreported.map(test => test.name)
 
+const absolutePath = /^(?:[A-Za-z]:)?[\\/]/u
+
+const segments = (path: string) => path.split(/[\\/]/u)
+
+/** Whether two absolute paths are one file of two checkouts, whose directories differ in one segment. */
+const isFileOfOtherCheckout = (one: string, other: string) => {
+  if (![one, other].every(file => absolutePath.test(file) && /\.\w+$/u.test(file))) return false
+  const [these, those] = [segments(one), segments(other)]
+  const root = these.findIndex((segment, index) => segment !== those[index])
+
+  return root !== -1 && root < these.length - 1 && these.slice(root + 1).join('/') === those.slice(root + 1).join('/')
+}
+
+/** What a run may put in a test's name that another run would not: a path of its machine, an id, a time or a port. */
+const perRunValues = [
+  /(?:file:\/\/)?(?<![\w.])\/(?:tmp|var|private|home|Users|root|run|dev\/shm|mnt|opt|work|workspace)\/[^\s'"`()[\],]+/gu,
+  /\b[A-Za-z]:[\\/][^\s'"`()[\],]+/gu,
+  /\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b/giu,
+  /\b\d{4}-\d\d-\d\d(?:[T ][\d:.]+(?:Z|[+-]\d\d:?\d\d)?)?/gu,
+  /\b\d+\.\d+ ?m?s\b|(?<=[([])\d+ ?m?s(?=[)\]])/gu,
+  /\b(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[\dA-Za-z]{7,}\b/gu,
+  /\b\d{4,}\b/gu
+]
+
+const leadingDirectories = /^(?:[A-Za-z]:)?[\\/](?:[^\\/[\]]+[\\/])+/u
+
+const withoutPerRunValues = (name: string) =>
+  perRunValues.reduce((text, value) => text.replaceAll(value, '…'), name.replace(leadingDirectories, ''))
+
+/** Whether one of two names was cut at the length kept, and the other may be the same test's. */
+const mayBeCut = (one: string, other: string) => {
+  const [these, those] = [namedTest(one).path, namedTest(other).path]
+
+  return (
+    (one.length >= maxFailedTestLength && those.startsWith(these)) ||
+    (other.length >= maxFailedTestLength && these.startsWith(those))
+  )
+}
+
+/**
+ * Whether two runs of a check, each in its own checkout, name the same failed test. Undefined when the names cannot tell:
+ * they differ only in what may change between runs, or one was cut.
+ */
+export const isSameFailedTest = (one: string, other: string): boolean | undefined => {
+  const [first, again] = [one.replace(tapTime, ''), other.replace(tapTime, '')]
+
+  if (printedNotReported([first], [again]).length === 0 || printedNotReported([again], [first]).length === 0)
+    return true
+  const [these, those] = [namedTest(first), namedTest(again)]
+
+  if (these.path !== '' && these.path === those.path && isFileOfOtherCheckout(these.file, those.file)) return true
+
+  return withoutPerRunValues(first) === withoutPerRunValues(again) || mayBeCut(one, other) ? undefined : false
+}
+
 /**
  * The failed tests a check's JUnit reports and its output name, each once, with credentials redacted; a reported name is
  * kept over a printed one. A printed name with no file, or as jest or pytest print it, is a reported test's only if the
@@ -405,22 +485,34 @@ export const testOutcomes = (reports: readonly string[]): ReadonlyMap<string, Te
 
 /**
  * A check's tests from the JUnit reports it left; a test reported twice counts once, failed over skipped over passed.
- * `printed` are the failed tests its output names.
+ * `printed` are the failed tests its output names, and `failedBesidesTests` says it shows something else failing.
  */
-export const checkTests = (reports: readonly string[], printed: readonly string[] = []): CheckTests => {
+export const checkTests = (
+  reports: readonly string[],
+  printed: readonly string[] = [],
+  failedBesidesTests = false
+): CheckTests => {
   const tests = testOutcomes(reports)
   const of = (status: TestCase['status']) => [...tests].flatMap(([id, is]) => (is === status ? [id] : []))
   const skipped = of('skipped').sort()
-  const failedTests = failedTestsOf(of('failed'), printed)
+  const failed = of('failed')
+  const failedTests = failedTestsOf(failed, printed)
+
+  const timedOut =
+    !failedBesidesTests &&
+    failed.length > 0 &&
+    reports.every(failsOnlyOnTime) &&
+    printedNotReported(failed, printed).length === 0
 
   return {
     reports: reports.length,
     passed: of('passed').length,
-    failed: of('failed').length,
+    failed: failed.length,
     skipped: skipped.length,
     skippedTests: skipped.slice(0, maxSkippedTests),
-    ranDigests: [...of('passed'), ...of('failed')].map(testDigest).sort().slice(0, maxRanDigests),
-    ...(failedTests.length === 0 ? undefined : { failedTests })
+    ranDigests: [...of('passed'), ...failed].map(testDigest).sort().slice(0, maxRanDigests),
+    ...(failedTests.length === 0 ? undefined : { failedTests }),
+    ...(timedOut ? { timedOut } : undefined)
   }
 }
 

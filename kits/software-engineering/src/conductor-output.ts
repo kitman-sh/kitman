@@ -2,6 +2,7 @@ import { LiveBranchSource, MergedFinding, ResolvedDeliveryTarget, ResolvedReleas
 import * as Schema from 'effect/Schema'
 import { OutOfScopeFinding } from './out-of-scope'
 import { ReviewedScope } from './reviewed-scope'
+import { Unrequired } from './unrequired'
 
 /** What a hand-back gives the Build its offer starts. */
 export const HandBack = Schema.Struct({
@@ -54,6 +55,10 @@ export const ConductorOutput = Schema.Struct({
   reused: Schema.optional(Schema.Array(Schema.Struct({ review: Schema.String, head: Schema.String }))).annotate({
     description:
       'Each passed Review another Run recorded that Conductor used for a head instead of reviewing that head again.'
+  }),
+  unrequired: Schema.optional(Schema.Array(Unrequired)).annotate({
+    description:
+      'The checks that failed though the target branch does not require them, so they held nothing up: at the last head it read, and at the head of the train it landed with; with a sign-off check, the commits without a sign-off.'
   }),
   unsettled: Schema.optional(Schema.Array(Schema.String)).annotate({
     description:
