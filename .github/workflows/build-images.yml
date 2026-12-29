@@ -262,11 +262,6 @@ jobs:
       - name: Set up a native builder
         run: docker buildx create --name kitman --driver docker-container --use --bootstrap
 
-      - name: Log in to ghcr.io
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-
       - name: Build Runner binaries
         env:
           VERSION: ${{ inputs.version }}
