@@ -397,6 +397,12 @@ type CommandFlags = {
   gate?: string
   /** `mission update --status`: planned, active, paused, completed or canceled. */
   missionStatus?: string
+  /** `mission delivery-grant set --ceiling`: merge, tag or deploy. */
+  ceiling?: string
+  /** `mission delivery-grant set --target`: every Deploy Target given, in order. */
+  grantTargets?: string[]
+  /** `mission delivery-grant set --expires`: a date or a time. */
+  expires?: string
   clear?: boolean
   /** `loop input --when <name> --off|--on`: turns that When Clause off or back on for the layer. */
   whenOff?: boolean
@@ -846,6 +852,18 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
       if (arg === '--promise') flags.promise = value
       else if (arg === '--gate') flags.gate = value
       else flags.missionStatus = value
+    } else if (
+      group === missionNoun.command &&
+      action === 'delivery-grant' &&
+      (arg === '--ceiling' || arg === '--target' || arg === '--expires')
+    ) {
+      const value = args[++index]
+
+      if (!value || value.startsWith('--')) throw new Error(`${arg} requires a value`)
+
+      if (arg === '--ceiling') flags.ceiling = value
+      else if (arg === '--target') flags.grantTargets = [...(flags.grantTargets ?? []), value]
+      else flags.expires = value
     } else if (group === 'loop' && action === 'input' && (arg === missionNoun.flag || arg === '--when')) {
       const value = args[++index]
 
