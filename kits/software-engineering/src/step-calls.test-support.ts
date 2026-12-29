@@ -23,9 +23,9 @@ type Module = {
   /** What each name at the top of the file declares, and `default`. */
   readonly declarations: ReadonlyMap<string, Node>
   readonly imports: ReadonlyMap<string, { readonly from: string; readonly name: string }>
-  /** The names, inner ones too, that hold an agent. */
-  readonly agents: ReadonlySet<string>
 }
+
+type Hidden = ReadonlyMap<string, Node>
 
 type Found = { readonly module: Module; readonly name: string; readonly node: Node } | { readonly sdk: string }
 
@@ -73,14 +73,17 @@ const declaredBy = (node: Node): readonly (readonly [string, Node])[] => {
     : []
 }
 
-/** The names `fn` itself binds, which hide those at the top of the file. */
+/** What `fn` itself binds by name, which hides the top of the file; a parameter is its pattern. */
 const boundIn = (fn: Function | ArrowFunctionExpression) => {
-  const within = (node: Node): readonly string[] => [
-    ...declaredBy(node).map(([name]) => name),
+  const within = (node: Node): readonly (readonly [string, Node])[] => [
+    ...declaredBy(node),
     ...(isFunction(node) ? [] : childrenOf(node).flatMap(within))
   ]
 
-  return [...fn.params.flatMap(namesIn), ...(fn.body === null ? [] : within(fn.body))]
+  return [
+    ...fn.params.flatMap(param => namesIn(param).map(name => [name, param] as const)),
+    ...(fn.body === null ? [] : within(fn.body))
+  ]
 }
 
 const calls = (node: Node | null | undefined, name: string): node is CallExpression =>
@@ -90,7 +93,6 @@ const moduleOf = (file: string, source: string): Module => {
   const { program } = parseSync(file, source)
   const declarations = new Map<string, Node>()
   const imports = new Map<string, { from: string; name: string }>()
-  const agents = new Set<string>()
 
   for (const statement of program.body) {
     if (statement.type === 'ImportDeclaration')
@@ -100,7 +102,9 @@ const moduleOf = (file: string, source: string): Module => {
           name:
             specifier.type === 'ImportSpecifier' && specifier.imported.type === 'Identifier'
               ? specifier.imported.name
-              : 'default'
+              : specifier.type === 'ImportNamespaceSpecifier'
+                ? '*'
+                : 'default'
         })
 
     // `export { a as b }` gives this file's own `a` another name, and `export { a } from './c'` that of `c`.
@@ -122,15 +126,7 @@ const moduleOf = (file: string, source: string): Module => {
     if (declaration !== null) for (const [name, node] of declaredBy(declaration)) declarations.set(name, node)
   }
 
-  const findAgents = (node: Node): void => {
-    if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier' && calls(node.init, sdk.agent.name))
-      agents.add(node.id.name)
-    childrenOf(node).forEach(findAgents)
-  }
-
-  findAgents(program)
-
-  return { file, source, program, declarations, imports, agents }
+  return { file, source, program, declarations, imports }
 }
 
 /** The SDK's functions that ask for a Step: those a journal can name, which the SDK's own tests hold to its code. */
@@ -161,9 +157,10 @@ export const readStepCalls = async (root: string) => {
 
     if (imported === undefined) return undefined
 
-    if (imported.from === '@kitman-sh/sdk/loop') return { sdk: imported.name }
+    // Following `import * as` would take reading its members, so one is lost until this does.
+    if (imported.from === '@kitman-sh/sdk/loop' && imported.name !== '*') return { sdk: imported.name }
 
-    if (!imported.from.startsWith('.')) return undefined
+    if (!imported.from.startsWith('.') && imported.from !== '@kitman-sh/sdk/loop') return undefined
     const from = modules.get(path.posix.join('src', `${imported.from}.ts`))
 
     if (from !== undefined && (from.declarations.has(imported.name) || from.imports.has(imported.name)))
@@ -188,15 +185,13 @@ export const readStepCalls = async (root: string) => {
     isSdk(found.module, found.node.init.callee, maker)
 
   /** What a call that asks for a Step calls, or nothing. */
-  const asked = (module: Module, { callee }: CallExpression, hidden: ReadonlySet<string>) => {
+  const asked = (module: Module, { callee }: CallExpression, hidden: Hidden) => {
     if (callee.type === 'CallExpression') return isSdk(module, callee.callee, 'agent') ? 'agent' : undefined
 
     if (callee.type !== 'Identifier') return undefined
 
-    if (module.agents.has(callee.name)) return callee.name
-
-    if (hidden.has(callee.name)) return undefined
-    const found = find(module, callee.name)
+    const local = hidden.get(callee.name)
+    const found = local === undefined ? find(module, callee.name) : { module, name: callee.name, node: local }
 
     return (found !== undefined && 'sdk' in found && asksFromSdk(found.sdk)) ||
       isMade(found, 'step') ||
@@ -210,7 +205,7 @@ export const readStepCalls = async (root: string) => {
     const found = new Map<string, StepCall>()
     const seen = new Set<Node>()
 
-    const read = (at: Module, within: string, node: Node, hidden: ReadonlySet<string>): void => {
+    const read = (at: Module, within: string, node: Node, hidden: Hidden): void => {
       if (node !== loop && calls(node, 'defineLoop')) return
 
       // A type runs nothing, but `a as T`, `a satisfies T` and `a!` hold code.
@@ -221,7 +216,7 @@ export const readStepCalls = async (root: string) => {
 
         if (next === undefined || !('node' in next) || seen.has(next.node)) return
         seen.add(next.node)
-        read(next.module, next.name, next.node, new Set())
+        read(next.module, next.name, next.node, new Map())
 
         return
       }
@@ -242,13 +237,13 @@ export const readStepCalls = async (root: string) => {
         return
       }
 
-      const inner = isFunction(node) ? new Set([...hidden, ...boundIn(node)]) : hidden
+      const inner = isFunction(node) ? new Map([...hidden, ...boundIn(node)]) : hidden
 
       for (const child of node.type === 'Property' && !node.computed ? [node.value] : childrenOf(node))
         read(at, within, child, inner)
     }
 
-    read(module, 'defineLoop', loop, new Set())
+    read(module, 'defineLoop', loop, new Map())
 
     return [...found.values()]
   }
