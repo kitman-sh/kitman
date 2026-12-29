@@ -55,7 +55,8 @@ const chosenScriptTag = ({ inputJson, inputSourcesJson, triggerJson }: RunRow) =
     : Effect.succeed(tag)
 }
 
-const deployedTag = ({ deployJson, commandJson }: Pick<Verification, 'deployJson' | 'commandJson'>) =>
+/** The tag a deploy's verification deploys. */
+export const deployedTag = ({ deployJson, commandJson }: Pick<Verification, 'deployJson' | 'commandJson'>) =>
   (deployJson?.tag ?? commandJson?.args?.[0])?.trim()
 
 /**
@@ -118,23 +119,27 @@ export const releasedDeployOf = (tx: Transaction, verification: Verification) =>
     return { deployed, script: yield* releasedAt(script) } satisfies ReleasedDeploy
   })
 
-/** The released tag whose script the Run's latest deploy to `target` ran; undefined when none did, or a branch's. */
-export const scriptTagOf = (
+/** What the Run's latest deploy to `target` ran from and came to. */
+export const latestDeployOf = (
   tx: Transaction,
   { runId, repoBindingId, target }: { readonly runId: string; readonly repoBindingId: string; readonly target: string }
 ) =>
-  Effect.gen(function* () {
-    const [latest] = yield* tx
+  Effect.map(
+    tx
       .select({ released: runVerifications.releasedJson, result: runVerifications.resultJson })
       .from(runVerifications)
       .where(
         and(eq(runVerifications.runId, runId), eq(runVerifications.repoBindingId, repoBindingId), deploysTo(target))
       )
       .orderBy(desc(runVerifications.createdAt), desc(runVerifications.id))
-      .limit(1)
+      .limit(1),
+    ([latest]) => latest
+  )
 
-    const status = RuntimeType.isJsonObject(latest?.result) ? latest.result.status : undefined
+/** The released tag whose script a deploy ran; undefined when none did, or a branch's. */
+export const scriptTagOf = (deploy: Effect.Success<ReturnType<typeof latestDeployOf>>) => {
+  const status = RuntimeType.isJsonObject(deploy?.result) ? deploy.result.status : undefined
 
-    // A refused deploy has no result.
-    return status === undefined || status === 'missing' || status === 'none' ? undefined : latest?.released?.script.tag
-  })
+  // A refused deploy has no result.
+  return status === undefined || status === 'missing' || status === 'none' ? undefined : deploy?.released?.script.tag
+}

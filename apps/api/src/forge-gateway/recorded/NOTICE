@@ -6,6 +6,9 @@ with email addresses redacted. They are used under the licence below.
 gitlab-tokens.json is not theirs: Kitman recorded it against gitlab.com on 2026-12-24, with names, ids and tokens
 replaced and project bodies shortened.
 
+github-refusals.json is not theirs either: Kitman recorded it against github.com on 2026-12-29, sending the merge
+queue's mutation for a pull request that does not exist, with the response headers left out.
+
 MIT License
 
 Copyright (c) 2026 Daniel Roe

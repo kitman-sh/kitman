@@ -11,6 +11,7 @@ import {
   type ProjectPlatform,
   projectPlatformsOf,
   windowsRunRefusal,
+  isCommandTimedOut,
   isTestFilesCommand,
   tierOf,
   wholeCheck,
@@ -91,13 +92,15 @@ import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import * as Struct from 'effect/Struct'
 import type { KitmanDbValue } from '../db'
-import { ApplicationError, ApplicationNotFoundError } from '../errors'
+import { ApplicationError, ApplicationNotFoundError, DeliveryGrantRequired } from '../errors'
+import { authorizeDeliveryActIn, settleGrantActIn } from '../mission-delivery-grant'
 import { rootRunCreatedAt, settleDeferred, settleWorkUnit, type Transaction } from '../program-journal'
 import { boundaryReachedIn } from '../oversight'
 import { deliveryOwnerOf, deployWaitCause, notify, resolveDeployWait } from '../notifications'
 import { platformAmong, verificationPlatform } from '../project-platform'
 import { claimableRun, existsPerRow, resolvesRevisions, unpausedRun } from '../runner-eligibility'
-import { judgeDeployFilesIn, readDeployFilesAt } from '../deploy-approvals'
+import { commandedDeployEnd, type DeployActEnd, scriptedDeployEnd } from '../deploy-act-outcomes'
+import { deployTargetOf, judgeDeployFilesIn, readDeployFilesAt } from '../deploy-approvals'
 import {
   approvedDeploy,
   awaitsDeployApproval,
@@ -109,7 +112,7 @@ import {
   namedDeployClaimLock,
   servesDeployRepository
 } from '../named-deploys'
-import { releasedDeployOf } from '../released-deploys'
+import { deployedTag, releasedDeployOf } from '../released-deploys'
 import { workspaceAdminsOf } from '../runner-people'
 import { anyRunnerOnline, personalDeployRunnerOnline } from '../run-displays'
 import {
@@ -586,6 +589,9 @@ const deployLost = (now: Date) => lte(workUnits.leaseExpiresAt, deployLostBefore
 
 const isDeployCommandJson = (verification: Pick<Verification, 'commandJson'>) =>
   verification.commandJson?.run === deployCommandName
+
+const deploysTag = (verification: Pick<Verification, 'commandJson' | 'deployJson'>) =>
+  verification.deployJson !== null || isDeployCommandJson(verification)
 
 export const offeredVerification = (
   q: Pick<Transaction, 'select'>,
@@ -1105,6 +1111,8 @@ export const verificationsStore = ({
               )
                 return undefined
 
+              if (held === undefined && !(yield* deployAllowed(tx, verification, now))) return undefined
+
               const claimed =
                 held ??
                 (yield* Effect.gen(function* () {
@@ -1451,7 +1459,7 @@ export const verificationsStore = ({
 
         if (
           outcome.status === 'completed' &&
-          (verification.deployJson !== null || isDeployCommandJson(verification)) &&
+          deploysTag(verification) &&
           outcome.evidence.deployed === undefined &&
           outcome.evidence.commanded === undefined &&
           outcome.evidence.deployScriptFound === true
@@ -1511,7 +1519,7 @@ export const verificationsStore = ({
             })
             .where(eq(runVerifications.id, verification.id))
 
-          return yield* settleDeferred(
+          yield* settleDeferred(
             tx,
             verification.runId,
             verification.deferredName,
@@ -1524,6 +1532,13 @@ export const verificationsStore = ({
             ),
             now
           )
+
+          return yield* settleDeployAct(tx, verification, {
+            outcome: isCommandTimedOut(deployCommandName, outcome.failureSummary)
+              ? 'timed_out'
+              : failedOutcome(outcome.failureClass),
+            detail: failureSummary
+          })
         }
 
         if (verification.deployJson !== null) {
@@ -1536,8 +1551,9 @@ export const verificationsStore = ({
             .update(runVerifications)
             .set({ status: 'completed', resultJson: deployed, completedAt: now, updatedAt: now })
             .where(eq(runVerifications.id, verification.id))
+          yield* settleDeferred(tx, verification.runId, verification.deferredName, journalSuccess(deployed), now)
 
-          return yield* settleDeferred(tx, verification.runId, verification.deferredName, journalSuccess(deployed), now)
+          return yield* settleDeployAct(tx, verification, scriptedDeployEnd(verification, deployed))
         }
 
         if (verification.commandJson !== null) {
@@ -1851,10 +1867,28 @@ const redactedTreeEvidence = (redact: Redact, evidence: TreeEvidence): TreeEvide
 
 const interrupted: CommandResult = { status: 'interrupted' }
 
+const settleDeployAct = (
+  tx: Transaction,
+  verification: Pick<Verification, 'runId' | 'step' | 'commandJson' | 'deployJson'>,
+  end: DeployActEnd | undefined
+) =>
+  end !== undefined && deploysTag(verification)
+    ? settleGrantActIn(tx, { runId: verification.runId, stepKey: verification.step, act: 'deploy', ...end })
+    : Effect.void
+
+/** The codes of a deploy that ended before anything ran. */
+const refusedBeforeRunning = new Set<string | undefined>([
+  'DeployRefused',
+  'DeployNotApproved',
+  'DeliveryGrantRequired'
+] satisfies WorkUnitFailureClass[])
+
+const failedOutcome = (code: string | undefined) => (refusedBeforeRunning.has(code) ? 'refused' : 'failed')
+
 /** Settles a `command` Step with what it came to; its Work Unit is done already when `settled` says so. */
 const settleCommand = (
   tx: Transaction,
-  verification: Pick<Verification, 'id' | 'runId' | 'deferredName'>,
+  verification: Pick<Verification, 'id' | 'runId' | 'step' | 'deferredName' | 'commandJson' | 'deployJson'>,
   result: CommandResult,
   now: Date,
   settled = false
@@ -1868,6 +1902,8 @@ const settleCommand = (
       .where(eq(runVerifications.id, verification.id))
 
     yield* settleDeferred(tx, verification.runId, verification.deferredName, journalSuccess(result), now)
+
+    yield* settleDeployAct(tx, verification, commandedDeployEnd(verification, result))
   })
 
 /**
@@ -2019,7 +2055,7 @@ export const giveBackUnfetched = (
  * fails, and is undefined.
  */
 const pinReleased = (tx: Transaction, verification: Verification, now: Date) =>
-  verification.deployJson === null && !isDeployCommandJson(verification)
+  !deploysTag(verification)
     ? Effect.succeed(verification)
     : Effect.gen(function* () {
         const released = (yield* releasedDeployOf(tx, verification)) ?? null
@@ -2036,6 +2072,35 @@ const pinReleased = (tx: Transaction, verification: Verification, now: Date) =>
           Effect.as(failUnrun(tx, verification, refusal.message, now, 'DeployRefused'), undefined)
         )
       )
+
+/**
+ * Whether the deploy may be offered to a Runner: any verification but a deploy may. In a Mission a deploy needs full
+ * auto, a person's approval or a live delivery grant, whose act this records; without one it fails unrun.
+ */
+const deployAllowed = (tx: Transaction, verification: Verification, now: Date) =>
+  deploysTag(verification)
+    ? Effect.gen(function* () {
+        const [run] = yield* tx.select().from(runs).where(eq(runs.id, verification.runId)).limit(1)
+
+        if (run === undefined) return false
+
+        yield* authorizeDeliveryActIn(tx, {
+          run,
+          act: 'deploy',
+          stepKey: verification.step,
+          repoBindingId: verification.repoBindingId,
+          target: deployTargetOf(verification),
+          tag: deployedTag(verification)
+        })
+
+        return true
+      }).pipe(
+        Effect.catchIf(
+          error => error instanceof DeliveryGrantRequired,
+          refusal => Effect.as(failUnrun(tx, verification, refusal.message, now, 'DeliveryGrantRequired'), false)
+        )
+      )
+    : Effect.succeed(true)
 
 type DeployFilesContext = Pick<StoreContext, 'db' | 'noticed' | 'deployFiles'>
 
@@ -2181,6 +2246,7 @@ const failUnrun = (
       ),
       now
     )
+    yield* settleDeployAct(tx, verification, { outcome: failedOutcome(code), detail: reason })
   })
 
 /** Locks the verification and then its Work Unit. */
