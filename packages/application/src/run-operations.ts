@@ -718,7 +718,7 @@ const resumeRunIn = (
       .select({
         id: runVerifications.id,
         deferredName: runVerifications.deferredName,
-        runsOnce: sql<boolean>`${runVerifications.commandJson} is not null or ${runVerifications.deployJson} is not null`
+        runsOnce: sql<boolean>`(${runVerifications.commandJson} is not null and ${runVerifications.heldWorkJson} is null) or ${runVerifications.deployJson} is not null`
       })
       .from(runVerifications)
       .innerJoin(workUnits, eq(workUnits.id, runVerifications.id))
@@ -920,10 +920,13 @@ const resumeRunIn = (
     }
 
     // A failed verification is offered to a Runner again under its own id, which its Step looks it up by.
+    const offeredAgain: string[] = []
+
     for (const verification of failedVerifications) {
       if (!unfinished(verification.deferredName)) continue
 
-      // A command or deploy runs once for its Step name, so its failure is replayed; its host may be fixed since.
+      // A command or deploy runs once for its Step name, so its failure is replayed; its host may be fixed since. A
+      // command whose finished work is held is only pushed again.
       if (verification.runsOnce) {
         yield* tx
           .update(workUnits)
@@ -933,6 +936,7 @@ const resumeRunIn = (
       }
 
       retried.push(verification.deferredName)
+      offeredAgain.push(verification.id)
 
       yield* tx
         .update(runVerifications)
@@ -975,6 +979,7 @@ const resumeRunIn = (
           eq(questions.runId, runId),
           eq(questions.status, 'cancelled'),
           isNotNull(questions.deferredName),
+          or(isNull(questions.heldVerificationId), inArray(questions.heldVerificationId, offeredAgain)),
           stopped.size === 0 ? undefined : notInArray(questions.deferredName, [...stopped])
         )
       )

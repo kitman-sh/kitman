@@ -419,15 +419,15 @@ export const subagentFiles = (
     )
   })
 
-/** How far a session has got, counting the subagents that write beside it. */
+/** How far a session has got, and the subagents that write beside it. */
 export const sessionExtent = (
   file: SessionPlace & { readonly subagents?: string }
-): Effect.Effect<number, Error, FileSystem.FileSystem | Path.Path> =>
+): Effect.Effect<{ readonly own: number; readonly subagents: number }, Error, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function* () {
     const own = yield* sessionFileSize(file)
     const subagents = yield* subagentFiles(file)
 
-    return subagents.reduce((total, { size }) => total + size, own)
+    return { own, subagents: subagents.reduce((total, { size }) => total + size, 0) }
   })
 
 export type SessionStamp = {

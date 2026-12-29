@@ -659,6 +659,45 @@ describe('forgeProviderAccess', () => {
     })
   )
 
+  it.effect('asks for the workflows permission where it is wanted, and pushes without it until GitHub grants it', () =>
+    Effect.gen(function* () {
+      const credentials = { privateKey: yield* privateKey }
+      const row = connection('integration-workflows', 'iv-1')
+      const asked: string[] = []
+      let granted = false
+
+      const fetcher = withFakeFetch((_url, init) => {
+        const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : ''
+        const wanted = body.includes('"workflows":"write"')
+        asked.push(wanted ? 'workflows' : 'contents')
+
+        return wanted && !granted
+          ? new Response('The permissions requested are not granted to this installation.', { status: 422 })
+          : Response.json({
+              token: wanted ? 'with-workflows' : 'contents-only',
+              permissions: { contents: 'write', ...(wanted ? { workflows: 'write' } : undefined) },
+              repositories: [{ full_name: 'acme/platform' }],
+              expires_at: '1970-01-01T01:00:00Z'
+            })
+      })
+
+      const pushToken = forgeProviderAccess(row, credentials, {
+        owner: 'acme',
+        name: 'platform',
+        contents: 'write',
+        workflows: true
+      }).pipe(
+        fetcher.provide,
+        Effect.map(access => access.token)
+      )
+
+      expect(yield* pushToken).toBe('contents-only')
+      granted = true
+      expect([yield* pushToken, yield* pushToken]).toEqual(['with-workflows', 'with-workflows'])
+      expect(asked).toEqual(['workflows', 'contents', 'workflows'])
+    })
+  )
+
   it.effect('refuses a token that is not for exactly the repository asked for', () =>
     Effect.gen(function* () {
       const credentials = { privateKey: yield* privateKey }

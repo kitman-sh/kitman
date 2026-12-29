@@ -644,6 +644,20 @@ export const runnerRpcLayer = Effect.gen(function* () {
 
         return yield* call(save(runner.actor, runner.runnerId, input))
       }),
+    AskAboutRefusedPush: (input, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const ask = yield* required(runners.askAboutRefusedPush)
+
+        return yield* call(ask(runner.actor, runner.runnerId, input))
+      }),
+    HoldRefusedPush: (input, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const hold = yield* required(runners.holdRefusedPush)
+
+        return yield* call(hold(runner.actor, runner.runnerId, input))
+      }),
     ResumeCheckpoint: ({ lease }, { client }) =>
       Effect.gen(function* () {
         const runner = yield* caller(client.id)

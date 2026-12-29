@@ -609,7 +609,7 @@ export function registerStepTools(
     'ask',
     {
       description:
-        "Ask the person who started this Run one question and wait for the answer. It reaches them in their Inbox, the CLI and the Run page. Ask one question at a time. Recommend an answer and say why: a Question without a recommendation is refused, unless it purely asks for information you cannot guess and sets informationOnly. Keep the prompt to the context and the decision, and put each trade-off in its option's description.",
+        "Ask the person who started this Run one question and wait for the answer. It reaches them in their Inbox, the CLI and the Run page. Ask one question at a time. Recommend an answer and say why: a Question without a recommendation is refused, unless it purely asks for information you cannot guess and sets informationOnly. Keep the prompt to the context and the decision, and put each trade-off in its option's description. To wait, await this call and nothing else: Kitman may stop you meanwhile, and starts you again in this conversation with the answer. If the call moves to the background, first do the work that does not depend on the answer, then only sleep, in calls that do nothing else and last as long as one call allows, until you are told the answer. Do not poll for it, and do not end your turn.",
       inputSchema: adapt(AskArguments),
       outputSchema: adapt(AnyResult),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false }

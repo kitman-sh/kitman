@@ -510,7 +510,12 @@ export const RunnerCapabilities = Schema.Struct({
    */
   isolate: Schema.optionalKey(Schema.Boolean),
   /** It cherry-picks or reverts a merged change for an `applyChange` Step; a Runner without it is offered none. */
-  applyChange: Schema.optionalKey(Schema.Boolean)
+  applyChange: Schema.optionalKey(Schema.Boolean),
+  /**
+   * It pushes finished work held for a person without running the Step's agent again; a Runner without it is offered
+   * none, since it would do the work over and complete the Step with the earlier Output.
+   */
+  finishedWork: Schema.optionalKey(Schema.Boolean)
 })
 
 const mibBytes = 1024 ** 2

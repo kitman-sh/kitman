@@ -36,9 +36,11 @@ import {
   type CommandResult,
   type CommandWork,
   type HeldConstraints,
+  type HeldVerification,
   type ProfileChecks,
   type ProfileConstraints,
   type ProjectPlatform,
+  type RefusedPush,
   type ReleasedDeploy,
   type RepositoryCheck,
   type SelectedCheck,
@@ -93,11 +95,15 @@ import {
   runChange,
   runCheckouts,
   holdProfileConstraints,
+  holdRefusedWork,
   inClone,
+  takeLanded,
+  targetHead,
   type AfterMergeRun,
   type ForgeAccess,
   type RunCheckouts
 } from './agent-step-executor'
+import { WorkflowPushRefused, type BundledSince } from './refused-push'
 import { requireSecretHosts, secretReferences, stepSecretRegistry, type StepSecretRegistry } from './step-secrets'
 import { preparing, type ChecksUnderWay } from './checks-under-way'
 import {
@@ -2854,11 +2860,77 @@ const compareRevisions = (work: VerificationWorkUnit, spec: CompareSpec, checkou
     return yield* completed({ history: read.history })
   })
 
+/** A verification given back while a person is asked about its push: Kitman offers it again once they answer. */
+export type HeldBack = { readonly status: 'deferred' } & {
+  readonly [Field in Exclude<keyof WorkUnitOutcome, 'status'>]?: never
+}
+
+/**
+ * Records in Kitman where the commit of a finished command or train is kept, with what it reports once pushed, and asks a
+ * person about the push the forge refused.
+ */
+export type HoldRefusedPush = (
+  work: VerificationWorkUnit,
+  held: HeldVerification & RefusedPush & { readonly commit: string }
+) => Effect.Effect<void, Error>
+
+/** Keeps the worktree's HEAD, whose push the forge refused for a workflow file, and gives the verification back. */
+const holdPush = (
+  work: VerificationWorkUnit,
+  worktree: string,
+  refused: WorkflowPushRefused,
+  evidence: VerificationEvidence,
+  base: BundledSince['base'],
+  checkouts: RunCheckouts,
+  holdRefusedPush: HoldRefusedPush | undefined
+) =>
+  holdRefusedWork({
+    worktree,
+    work,
+    refused,
+    pushAccess: checkouts.transferAccess(work.repoBinding, 'push'),
+    bundle: { since: targetHead(work), base },
+    record:
+      holdRefusedPush === undefined
+        ? undefined
+        : kept => holdRefusedPush(work, { ...kept, file: refused.file, missing: refused.missing, evidence })
+  }).pipe(
+    Effect.map((failureSummary): WorkUnitOutcome | HeldBack =>
+      failureSummary === undefined ? { status: 'deferred' } : { status: 'failed', failureSummary }
+    )
+  )
+
+/** Pushes the train the checkout is at as its branch, which is Kitman's alone, and reports it. */
+const deliverTrain = (
+  work: VerificationWorkUnit,
+  spec: TrainSpec,
+  checkout: string,
+  evidence: VerificationEvidence,
+  checkouts: RunCheckouts,
+  holdRefusedPush: HoldRefusedPush | undefined
+) =>
+  Effect.gen(function* () {
+    yield* replaceBranch(checkout, spec.branch, yield* checkouts.transferAccess(work.repoBinding, 'push'))
+
+    const built: WorkUnitOutcome | HeldBack = { status: 'completed', evidence }
+
+    return built
+  }).pipe(
+    Effect.catchTag('WorkflowPushRefused', refused =>
+      holdPush(work, checkout, refused, evidence, `origin/${spec.target}`, checkouts, holdRefusedPush)
+    )
+  )
+
 /**
  * Merges the train's heads onto its target's head and pushes them as its branch, in a detached checkout of the target.
  * A head another branch no longer holds is asked of origin by its SHA, which GitHub and GitLab serve.
  */
-const buildTrain = (work: VerificationWorkUnit, spec: TrainSpec, checkouts: ReturnType<typeof runCheckouts>) =>
+const buildTrain = (
+  work: VerificationWorkUnit,
+  spec: TrainSpec,
+  checkouts: RunCheckouts,
+  holdRefusedPush: HoldRefusedPush | undefined
+) =>
   Effect.gen(function* () {
     const checkout = yield* checkouts.checkout(
       { runId: work.runId, id: work.id, baseRevision: `origin/${spec.target}` },
@@ -2909,18 +2981,14 @@ const buildTrain = (work: VerificationWorkUnit, spec: TrainSpec, checkouts: Retu
 
     const revision = yield* at
 
-    if (cars.length > 0)
-      yield* replaceBranch(checkout, spec.branch, yield* checkouts.transferAccess(work.repoBinding, 'push'))
-
-    const built: WorkUnitOutcome = {
-      status: 'completed',
-      evidence: {
-        head: { revision, tree: yield* treeOf(checkout), checks: [] },
-        train: { target, revision, cars, left }
-      }
+    const evidence: VerificationEvidence = {
+      head: { revision, tree: yield* treeOf(checkout), checks: [] },
+      train: { target, revision, cars, left }
     }
 
-    return built
+    const unmoved: WorkUnitOutcome = { status: 'completed', evidence }
+
+    return cars.length === 0 ? unmoved : yield* deliverTrain(work, spec, checkout, evidence, checkouts, holdRefusedPush)
   })
 
 const redactionMarker = '[REDACTED:secret]'
@@ -3419,10 +3487,31 @@ const keepCommandLog = (
 const commandPushRetries = 5
 
 /**
- * Commits what a command changed and pushes it to the Run's branch, never by force: commits pushed meanwhile are merged
- * in. Undefined when it changed nothing. While the branch cannot be fetched only the push is tried again, after
- * `retryWait` and then twice as long each time: the command itself may not run twice.
+ * Commits what a command left in the worktree and pushes it to the Run's branch, never by force: commits pushed meanwhile
+ * are merged in. While the branch cannot be fetched only the push is tried again, after `retryWait` and then twice as
+ * long each time: the command itself may not run twice.
  */
+const pushChange = (
+  checkouts: RunCheckouts,
+  work: VerificationWorkUnit,
+  worktree: string,
+  branch: string,
+  signOff: boolean,
+  retryWait: Duration.Input
+) =>
+  preparing(
+    pushWork(worktree, branch, work.stepKey, true, signOff, purpose =>
+      checkouts.transferAccess(work.repoBinding, purpose)
+    ).pipe(
+      Effect.retry({
+        schedule: Schedule.exponential(retryWait),
+        times: commandPushRetries,
+        while: error => error instanceof ForgeUnreachable
+      })
+    )
+  )
+
+/** Pushes what a command changed as `pushChange` does; undefined when it changed nothing. */
 const pushCommandChange = (
   checkouts: RunCheckouts,
   work: VerificationWorkUnit,
@@ -3436,16 +3525,110 @@ const pushCommandChange = (
 
     if (yield* nothingStaged(gitAt(worktree))) return undefined
 
-    return yield* preparing(
-      pushWork(worktree, branch, work.stepKey, true, signOff, purpose =>
-        checkouts.transferAccess(work.repoBinding, purpose)
-      ).pipe(
-        Effect.retry({
-          schedule: Schedule.exponential(retryWait),
-          times: commandPushRetries,
-          while: error => error instanceof ForgeUnreachable
-        })
-      )
+    return yield* pushChange(checkouts, work, worktree, branch, signOff, retryWait)
+  })
+
+/** Runs `push` for a command that ended as `evidence` says, and reports what came of it. */
+const deliverChange = <R>(
+  work: VerificationWorkUnit,
+  command: Pick<CommandWork, 'run' | 'runBase'> & { readonly branch: string },
+  worktree: string,
+  evidence: VerificationEvidence,
+  push: Effect.Effect<string | undefined, Error, R>,
+  checkouts: RunCheckouts,
+  holdRefusedPush: HoldRefusedPush | undefined,
+  heldAt?: string
+) =>
+  Effect.gen(function* () {
+    const pushed = yield* Effect.result(push)
+
+    if (Result.isFailure(pushed)) {
+      const { failure } = pushed
+
+      if (failure instanceof CheckEnvironmentLost) return yield* failure
+
+      if (failure instanceof WorkflowPushRefused)
+        return yield* holdPush(work, worktree, failure, evidence, command.runBase, checkouts, holdRefusedPush)
+
+      const conflicts = failure instanceof BranchConflict
+
+      const whereabouts = (conflict: BranchConflict) =>
+        heldAt === undefined ? unfetchable(conflict) : `Its commit is kept as a git bundle at ${heldAt}.`
+
+      const unpushed: WorkUnitOutcome = {
+        status: 'failed',
+        failureSummary: redactCredentials(
+          `What ${command.run} changed could not be pushed to ${command.branch}: ${failure.message}${conflicts ? ` ${whereabouts(failure)} The command starts again from the same base, so it conflicts again until the branch is settled.` : ''}`
+        ),
+        ...(conflicts ? { failureClass: 'BranchConflict' } : undefined)
+      }
+
+      return unpushed
+    }
+
+    // Without it Kitman records the boundary's rules as unchecked, never as passing.
+    const boundary =
+      pushed.success === undefined || command.runBase === undefined
+        ? undefined
+        : yield* runChange(worktree, command.runBase).pipe(
+            Effect.catch(error => Effect.as(Effect.logWarning('runner_boundary_unread', error.message), undefined))
+          )
+
+    const delivered: WorkUnitOutcome = {
+      status: 'completed',
+      evidence: {
+        ...evidence,
+        ...(pushed.success === undefined ? undefined : { pushed: pushed.success }),
+        ...(boundary === undefined ? undefined : { boundary })
+      }
+    }
+
+    return delivered
+  })
+
+/** Pushes the commit an earlier claim held for a person, or finds that they pushed it. The command or train runs no more. */
+const deliverHeld = (
+  work: VerificationWorkUnit,
+  { ref, revision, evidence }: HeldVerification,
+  checkouts: RunCheckouts,
+  holdRefusedPush: HoldRefusedPush | undefined,
+  retryWait: Duration.Input
+) =>
+  Effect.gen(function* () {
+    const worktree = yield* checkouts.checkout(
+      { runId: work.runId, id: work.id },
+      work.repoBinding,
+      { ref, revision },
+      { finished: true, seed: false, removeOnClose: true }
+    )
+
+    if (work.train !== undefined)
+      return yield* deliverTrain(work, work.train, worktree, evidence, checkouts, holdRefusedPush)
+
+    const { command } = work
+
+    if (command?.branch === undefined) {
+      const nowhere: WorkUnitOutcome = {
+        status: 'failed',
+        failureSummary: `Kitman holds finished work of this Step at ${ref}, but the Step pushes to no branch`
+      }
+
+      return nowhere
+    }
+
+    const { run, runBase, branch } = command
+    yield* takeLanded(checkouts, work, worktree, branch)
+
+    return yield* deliverChange(
+      work,
+      { run, branch, ...(runBase === undefined ? undefined : { runBase }) },
+      worktree,
+      evidence,
+      // It was committed, and signed off where the repository asks for it, before it was held.
+      pushChange(checkouts, work, worktree, branch, false, retryWait),
+      checkouts,
+      holdRefusedPush,
+      ref
     )
   })
 
@@ -3713,6 +3896,8 @@ export const verificationExecutor =
     readonly projectPlatforms?: readonly ProjectPlatform[]
     readonly runFiles?: { readonly client: CheckRunFiles; readonly storage: HttpClient.HttpClient }
     readonly forgeAccess?: ForgeAccess
+    /** Without it, a command or train whose push the forge refuses for a workflow file fails. */
+    readonly holdRefusedPush?: HoldRefusedPush
     /** Gives a command the further repositories its Repository Profile lists for it; without it such a command fails. */
     readonly commandRepositories?: CommandRepositories
     /** How often a command's credentials for its further repositories are renewed; before they expire by default. */
@@ -3834,13 +4019,18 @@ export const verificationExecutor =
               kind
             )
 
+      const commandPushRetryWait = input.commandPushRetryWait ?? '1 minute'
+
+      if (work.heldWork !== undefined)
+        return yield* deliverHeld(work, work.heldWork, checkouts, input.holdRefusedPush, commandPushRetryWait)
+
       if (work.resolve !== undefined) return yield* resolveRevisions(work, work.resolve.revisions, checkouts)
 
       if (work.versions !== undefined) return yield* readVersions(work, work.versions, checkouts)
 
       if (work.compare !== undefined) return yield* compareRevisions(work, work.compare, checkouts)
 
-      if (work.train !== undefined) return yield* buildTrain(work, work.train, checkouts)
+      if (work.train !== undefined) return yield* buildTrain(work, work.train, checkouts, input.holdRefusedPush)
 
       if (work.deploy !== undefined) {
         const { deploy } = work
@@ -4052,57 +4242,25 @@ export const verificationExecutor =
 
               if ('failed' in commanded) return notStartedOutcome(commanded)
 
+              const evidence: VerificationEvidence = { head: ranAt, commanded: commanded.result }
+              const { branch } = command
+
               // A command that failed leaves the Run's branch as it was.
-              const pushed =
-                command.branch === undefined || commanded.result.status !== 'exited' || commanded.result.exitCode !== 0
-                  ? undefined
-                  : yield* Effect.result(
-                      Effect.andThen(
-                        opened?.environment.bringChange(head) ?? Effect.void,
-                        pushCommandChange(
-                          checkouts,
-                          work,
-                          head,
-                          command.branch,
-                          declared.signOff,
-                          input.commandPushRetryWait ?? '1 minute'
-                        )
-                      )
-                    )
+              if (branch === undefined || commanded.result.status !== 'exited' || commanded.result.exitCode !== 0)
+                return { status: 'completed', evidence } satisfies WorkUnitOutcome
 
-              if (pushed !== undefined && Result.isFailure(pushed) && pushed.failure instanceof CheckEnvironmentLost)
-                return yield* pushed.failure
-
-              if (pushed !== undefined && Result.isFailure(pushed))
-                return {
-                  status: 'failed',
-                  failureSummary: redactCredentials(
-                    `What ${command.run} changed could not be pushed to ${command.branch}: ${pushed.failure.message}${pushed.failure instanceof BranchConflict ? ` ${unfetchable(pushed.failure)} The command starts again from the same base, so it conflicts again until the branch is settled.` : ''}`
-                  ),
-                  ...(pushed.failure instanceof BranchConflict
-                    ? { failureClass: 'BranchConflict' as const }
-                    : undefined)
-                } satisfies WorkUnitOutcome
-
-              // Without it Kitman records the boundary's rules as unchecked, never as passing.
-              const boundary =
-                pushed?.success === undefined || command.runBase === undefined
-                  ? undefined
-                  : yield* runChange(head, command.runBase).pipe(
-                      Effect.catch(error =>
-                        Effect.as(Effect.logWarning('runner_boundary_unread', error.message), undefined)
-                      )
-                    )
-
-              return {
-                status: 'completed',
-                evidence: {
-                  head: ranAt,
-                  commanded: commanded.result,
-                  ...(pushed?.success === undefined ? undefined : { pushed: pushed.success }),
-                  ...(boundary === undefined ? undefined : { boundary })
-                }
-              } satisfies WorkUnitOutcome
+              return yield* deliverChange(
+                work,
+                { ...command, branch },
+                head,
+                evidence,
+                Effect.andThen(
+                  opened?.environment.bringChange(head) ?? Effect.void,
+                  pushCommandChange(checkouts, work, head, branch, declared.signOff, commandPushRetryWait)
+                ),
+                checkouts,
+                input.holdRefusedPush
+              )
             }
 
             if (work.measure !== undefined) {
@@ -5123,8 +5281,10 @@ export const verificationExecutor =
           ...(hostCause === undefined ? undefined : { hostCause })
         })
       }),
-      Effect.flatMap((outcome: WorkUnitOutcome) =>
-        Effect.map(input.disks ?? Effect.succeed([]), disks => verifiedOnHost(outcome, disks))
+      Effect.flatMap((outcome: WorkUnitOutcome | HeldBack) =>
+        Effect.map(input.disks ?? Effect.succeed([]), disks =>
+          outcome.status === 'deferred' ? outcome : verifiedOnHost(outcome, disks)
+        )
       ),
       Effect.scoped
     )
@@ -5141,3 +5301,9 @@ export const rpcResolveChecks =
 export const rpcKnownEvidence =
   (rpc: RunnerRpcClient) => (work: VerificationWorkUnit, trees: readonly string[], at: EvidenceAt) =>
     rpc.knownEvidence({ lease: programLease(work), trees: [...trees], ...at })
+
+/** Asks Kitman over the Runner RPC channel, under the verification's lease. */
+export const rpcHoldRefusedPush =
+  (rpc: Pick<RunnerRpcClient, 'holdRefusedPush'>): HoldRefusedPush =>
+  (work, held) =>
+    rpc.holdRefusedPush({ lease: programLease(work), ...held })
