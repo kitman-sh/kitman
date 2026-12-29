@@ -72,6 +72,7 @@ export const projectEnvironments = Effect.fnUntraced(function* (type: ProjectTyp
 
   const egress = yield* startEgress({
     files: egressFiles,
+    authorities: `${egressFiles.directory}/authorities`,
     port: yield* freePort(source),
     lookup: host => {
       contacted.add(host)

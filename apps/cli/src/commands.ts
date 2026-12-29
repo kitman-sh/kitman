@@ -103,6 +103,7 @@ import {
   defaultRunnerSettings,
   vmWorkOf,
   type ResourceClass,
+  type SshAgentState,
   resourcePool,
   type ResourcePool,
   MaxCarriedOnWorkUnits,
@@ -125,6 +126,7 @@ import {
   loopInputFields,
   noWebSearchLine,
   privateHostsIgnoredLine,
+  refusedNetworkHostText,
   type PolicyBlockSummary,
   policyLevelNames,
   PolicyName,
@@ -395,6 +397,12 @@ type CommandFlags = {
   gate?: string
   /** `mission update --status`: planned, active, paused, completed or canceled. */
   missionStatus?: string
+  /** `mission delivery-grant set --ceiling`: merge, tag or deploy. */
+  ceiling?: string
+  /** `mission delivery-grant set --target`: every Deploy Target given, in order. */
+  grantTargets?: string[]
+  /** `mission delivery-grant set --expires`: a date or a time. */
+  expires?: string
   clear?: boolean
   /** `loop input --when <name> --off|--on`: turns that When Clause off or back on for the layer. */
   whenOff?: boolean
@@ -844,6 +852,18 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
       if (arg === '--promise') flags.promise = value
       else if (arg === '--gate') flags.gate = value
       else flags.missionStatus = value
+    } else if (
+      group === missionNoun.command &&
+      action === 'delivery-grant' &&
+      (arg === '--ceiling' || arg === '--target' || arg === '--expires')
+    ) {
+      const value = args[++index]
+
+      if (!value || value.startsWith('--')) throw new Error(`${arg} requires a value`)
+
+      if (arg === '--ceiling') flags.ceiling = value
+      else if (arg === '--target') flags.grantTargets = [...(flags.grantTargets ?? []), value]
+      else flags.expires = value
     } else if (group === 'loop' && action === 'input' && (arg === missionNoun.flag || arg === '--when')) {
       const value = args[++index]
 
@@ -3306,7 +3326,7 @@ export const runnerHostSettings = Effect.gen(function* () {
 
   return {
     fullAccess: environment['KITMAN_RUNNER_FULL_ACCESS'] === '1',
-    sshAgentAvailable: environment['SSH_AUTH_SOCK'] !== undefined,
+    sshAuthSock: environment['SSH_AUTH_SOCK'],
     fullAccessAllowed: fullAccessAllowed(environment),
     environment: environmentSettings(environment)
   }
@@ -3588,6 +3608,8 @@ function startCanonicalHerdrRunnerCommand(input: {
       checkPostgresSweepInterval,
       herdrRunnerCapabilities,
       herdrRunnerCapabilitiesForRepoBinding,
+      readSshAgent,
+      sshAgentProblem,
       harnessesInSrt,
       hostProjectPlatforms,
       runnerProjectPlatforms,
@@ -3686,7 +3708,7 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     const openRunnerRpc = yield* OpenRunnerRpc
     const hostSettings = yield* runnerHostSettings
-    const { fullAccess, sshAgentAvailable } = hostSettings
+    const { fullAccess, sshAuthSock } = hostSettings
     const fs = yield* FileSystem.FileSystem
 
     const container = yield* runsInContainer(input.credential !== undefined)
@@ -4196,6 +4218,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     let teamReach: Pick<Runner, 'ownership' | 'teamGrantIds'> = runner
     const repositoryProbeInterval = '5 minutes'
     const repositoryRetryInterval = '30 seconds'
+    const sshAgentInterval = '30 seconds'
     const ownerLoginInterval = '5 minutes'
     // An expired login is looked for in the auth store alone, so the problem closes soon after `kitman login`.
     const ownerLoginRetryInterval = '30 seconds'
@@ -4230,6 +4253,12 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     yield* readAcceptedDeploys
 
+    let sshAgent: SshAgentState = 'not_set'
+
+    const checkSshAgent = Effect.map(readSshAgent(sshAuthSock), state => void (sshAgent = state))
+
+    yield* checkSshAgent
+
     const capabilitiesNow = () => {
       const harnesses = live.sandbox === 'srt' && live.inSrt !== undefined ? live.inSrt.detection : detected
 
@@ -4237,6 +4266,7 @@ function startCanonicalHerdrRunnerCommand(input: {
         harnesses,
         reached,
         fullAccess,
+        sshAgent,
         // A deploy runs on the machine itself, whatever sandboxes it has.
         ...(deploysOnly ? undefined : { sandbox: hostNow('agents') }),
         ...(deploysOnly || accepted.length > 0 ? { acceptedDeploys: accepted } : undefined),
@@ -4249,7 +4279,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       const advertised =
         repoBinding === undefined
           ? herdrRunnerCapabilities(profile)
-          : herdrRunnerCapabilitiesForRepoBinding(repoBinding, { ...profile, sshAgentAvailable })
+          : herdrRunnerCapabilitiesForRepoBinding(repoBinding, profile)
 
       return {
         ...advertised,
@@ -4267,14 +4297,21 @@ function startCanonicalHerdrRunnerCommand(input: {
     yield* checkOwnerLogin
 
     const problemsNow = (): readonly RunnerProblemReport[] => {
-      if (deploysOnly) return outsideSlice === undefined ? [] : [outsideSlice]
+      const agentProblem = sshAgentProblem(sshAgent)
+
+      const machineProblems = [
+        ...(outsideSlice === undefined ? [] : [outsideSlice]),
+        ...(agentProblem === undefined ? [] : [agentProblem])
+      ]
+
+      if (deploysOnly) return machineProblems
 
       const uncontained = stepProcessesUncontained({ sandbox: live.sandbox, scoped: stepProcesses.scoped })
 
       return [
         ...coreProblems,
         ...(uncontained === undefined ? [] : [uncontained]),
-        ...(outsideSlice === undefined ? [] : [outsideSlice]),
+        ...machineProblems,
         ...joinedProblems(live.sandboxProblem, checksNow().problem),
         ...(live.vmProblem === undefined ? [] : [live.vmProblem]),
         ...(live.sandbox === 'host' && ownerLogin.expired() ? [cliSessionExpired] : [])
@@ -4663,6 +4700,9 @@ function startCanonicalHerdrRunnerCommand(input: {
             Effect.forever,
             Effect.forkScoped
           )
+
+          if (sshAgent !== 'not_set')
+            yield* Effect.sleep(sshAgentInterval).pipe(Effect.andThen(checkSshAgent), Effect.forever, Effect.forkScoped)
 
           yield* Effect.suspend(() =>
             Effect.sleep(ownerLogin.expired() ? ownerLoginRetryInterval : ownerLoginInterval)
@@ -7140,7 +7180,7 @@ const runShowLines = (shown: RunShow) => [
     waiting.kind === 'queue'
       ? waiting.quotaUntil !== undefined
         ? `${waiting.name}: ${queueWords(waiting)}`
-        : `${waiting.unrunnable !== undefined ? 'Waiting for a Runner that can run' : waiting.updating !== undefined ? 'Waiting for a Runner to update for' : 'Waiting for a Runner slot for'} ${waiting.name}: ${queueWords(waiting)}`
+        : `${waiting.unrunnable !== undefined ? 'Waiting for a Runner that can run' : waiting.updating !== undefined ? 'Waiting for a Runner to update for' : waiting.givenBack !== undefined ? 'Waiting for a Runner that finishes' : 'Waiting for a Runner slot for'} ${waiting.name}: ${queueWords(waiting)}`
       : `Waiting on ${waiting.kind} ${waiting.name}`
   )
 ]
@@ -7319,6 +7359,8 @@ const transcriptEventLine = (event: AgentEvent) => {
       return `${event.kind}: ${event.text}`
     case 'secret_refused':
       return `refused ${event.reference ?? 'a tunnel'} for ${event.host}: ${event.reason}`
+    case 'network_host_refused':
+      return refusedNetworkHostText(event)
     case 'no_web_search':
       return noWebSearchLine(event)
     case 'private_hosts_ignored':
@@ -9809,13 +9851,25 @@ const printDiagnoses = (
   json: boolean | undefined
 ) =>
   Effect.gen(function* () {
+    const { sshAgentProblem } = yield* agentRuntime
+
+    const sshAgentRow = ({ capabilities: { sshAgent } }: Runner, json: boolean | undefined) => {
+      const problem = json === true ? sshAgentProblem(sshAgent) : undefined
+
+      return {
+        sshAgent: sshAgent ?? '',
+        ...(problem === undefined ? undefined : { sshAgentMessage: problem.message, sshAgentFix: problem.fix })
+      }
+    }
+
     yield* printRows(
-      diagnoses.map(({ row, vms }) => ({
+      diagnoses.map(({ runner, row, vms }) => ({
         ...row,
         vms: vms?.status ?? '',
         ...(json === true && vms?.problem !== undefined
           ? { vmsMessage: vms.problem.message, vmsFix: vms.problem.fix }
-          : undefined)
+          : undefined),
+        ...sshAgentRow(runner, json)
       })),
       json
     )
@@ -9823,10 +9877,11 @@ const printDiagnoses = (
     if (json === true) return
 
     for (const { runner, vms } of diagnoses)
-      if (vms?.problem !== undefined)
-        yield* Console.log(
-          `${runner.name} (${runner.id}): ${vms.problem.code}: ${vms.problem.message}\n  fix: ${vms.problem.fix}`
-        )
+      for (const problem of [vms?.problem, sshAgentProblem(runner.capabilities.sshAgent)])
+        if (problem !== undefined)
+          yield* Console.log(
+            `${runner.name} (${runner.id}): ${problem.code}: ${problem.message}\n  fix: ${problem.fix}`
+          )
   })
 
 function taskRow(task: Task) {

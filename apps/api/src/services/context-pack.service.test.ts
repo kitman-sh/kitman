@@ -134,6 +134,7 @@ const repoBindingRow = (
   runnerPushTokenRefusedAt: null,
   deployTargetsJson: [],
   deployTargetRunnersJson: {},
+  deployNeedsSshAgent: false,
   projectPlatform: null,
   createdAt: toDate(0),
   updatedAt: toDate(0),

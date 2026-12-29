@@ -3,6 +3,7 @@ import {
   reportedModelName,
   tokensSpent,
   type AttemptTokens,
+  type RefusedNetworkHost,
   type TranscriptAppendEntry,
   type TokenUsage
 } from '@kitman/core'
@@ -1068,6 +1069,7 @@ export const transcriptRelay = (input: {
   let calledTool = false
   /** When the last look that found no tool call began, or the attempt before any look. */
   let uncalledAt = input.startedAt
+  const refusedHosts = new Set<string>()
   /** OpenCode's scripts still running, which may wait on a person inside; only Kitman knows whether one does. */
   const scripts = new Set<string>()
   let loginLost: string | undefined
@@ -1133,6 +1135,19 @@ export const transcriptRelay = (input: {
         unsentChars += chars
       }
     })
+
+  /** Records each host the session's Environment was refused, the first time it is given. */
+  const recordRefusedHosts = (refused: readonly RefusedNetworkHost[]) =>
+    Effect.suspend(() =>
+      record(
+        refused.flatMap(({ host, reason }) => {
+          if (refusedHosts.has(host)) return []
+          refusedHosts.add(host)
+
+          return [{ kind: 'network_host_refused' as const, host, reason }]
+        })
+      )
+    )
 
   /** The next entries to send, always at least one. */
   const nextBatch = () => {
@@ -1565,6 +1580,7 @@ export const transcriptRelay = (input: {
 
   return {
     record,
+    recordRefusedHosts,
     /** Whether the session gained nothing for `millis` while no `ask` waits on a person. */
     stalledFor: (millis: number) =>
       Effect.map(

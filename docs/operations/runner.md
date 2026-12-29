@@ -300,6 +300,13 @@ What it decides:
   even where it is also allowed. Egress looks an
   allowed name up on this machine and connects to what it finds, at the port the
   program dialled. The address the program dialled is ignored where there is a name.
+- **A refused program is told why.** Where it named a host over TLS or HTTP that is not
+  listed, is blocked or has an address it may not reach, Egress answers its request with a 403 and
+  sends nothing on. The text names the host, says whether it is not listed or which level
+  blocks it, and where a person can allow it; the header `Kitman-Blocked-Host` has the
+  host. Over TLS, Egress presents a certificate for that host from the Runner's
+  authority, the one the Environment was given to trust. A program with a trust store of
+  its own sees a certificate error instead. Every other refusal closes the connection.
 - **It decides once for each connection**, by the first name in it. A later request
   on the same connection, or a `Host` inside TLS, is not seen.
 - **A changed policy decides the connections after it.** An open connection goes on
@@ -341,7 +348,10 @@ only the Runner's user can open:
   and whose work is in it. A VM without a policy reaches nothing. It names its own version at `/version`,
   so a Runner and an Egress of neighbouring releases work together; one that names none is
   version 1. A Runner that does not know the version leaves that Egress to the Environments that
-  run, starts no new one and reports `egress_down` until it has switched it.
+  run, starts no new one and reports `egress_down` until it has switched it. At
+  `/refused/<vm>` it gives the hosts it refused a VM, each once with its reason and when it
+  last refused it, never with a path or query. It holds the newest 100 in memory, so a
+  restart of Egress forgets them.
 - `policies/<vm>.json`: those policies, which a restart reads again. One it cannot
   read is logged as `egress_policy_unreadable`, and its VM reaches nothing. The Runner
   removes those of Environments deleted while Egress was down when it starts, and when
@@ -353,6 +363,14 @@ only the Runner's user can open:
   port, because another program took its own, it makes a new token too.
 - `versions/<version>/kitman`: the program it runs.
 
+A check's whole output ends with a `network_host_refused:` line for each host its Environment
+was refused while it ran. The tail kept in its evidence has one line for each reason, which
+names the first hosts and counts the rest, so it still shows why the check failed. A measure,
+a command, or a `docker` command that starts the checks' Postgres gets that summary only when
+it fails, since what it prints is its result, and a command's `lastLine` stays the last line it
+printed itself. A Transcript shows a refused host as a `network_host_refused` entry. Nothing
+writes that entry yet: it comes when agent Steps run in Environments.
+
 Each refusal is one line of JSON, with no content of the connection:
 
 ```json
@@ -363,7 +381,7 @@ Each refusal is one line of JSON, with no content of the connection:
 | ----------------------------------------- | ------------------------------------------------------------------------- |
 | `not_allowed`                             | the host is not listed, or not at that port                               |
 | `blocked_by_workspace`, `blocked_by_team` | that level blocks the host, or the address it has                         |
-| `no_name`                                 | the connection named no host, or named it in a way servers may read apart |
+| `no_name`                                 | the connection named no host, one too long, or one servers may read apart |
 | `private_address`                         | every address of the host is one of those above, and not listed           |
 | `not_found`, `unreachable`                | the host has no address, or none that answers                             |
 | `unknown_vm`                              | the VM has no policy                                                      |
@@ -465,7 +483,7 @@ and new value: `kitman runner settings history <runner>`, `runners.settingsHisto
 | `checkRegistryImage`    | The `registry:3` image a pipeline check pulls Docker Hub through, pinned by digest; does nothing in `vm`                                                                                      | When the Runner starts                                                         |
 | `memoryGib`, `cpuCores` | How much of its machine the Runner may use: `auto` (default) or a number from 1; see [Memory and processor](#memory-and-processor)                                                            | Nothing starts by them yet; it reports what they come to in each heartbeat     |
 | `previousHarnesses`     | The Harnesses an Environment gets at their previous pinned version (default none); see [Harnesses in Environments](#harnesses-in-environments)                                                | For the next Environment; one that exists keeps its own                        |
-| `environmentDiskGib` | The GiB of disk its Environments may keep: `auto` (default), a third of the disk, or a number from 20; see [Disk for Environments](#disk-for-environments) | At once when it hears of it; the next heartbeat reports what it comes to |
+| `environmentDiskGib`    | The GiB of disk its Environments may keep: `auto` (default), a third of the disk, or a number from 20; see [Disk for Environments](#disk-for-environments)                                    | At once when it hears of it; the next heartbeat reports what it comes to       |
 
 ### Disk for Environments
 
@@ -1134,6 +1152,12 @@ Mode gives each sandbox sidecar a temp directory of its own, `kitman-code-mode-s
 sidecar. One a killed process left is removed by the next Code Mode process on the machine once it is 6 hours old.
 The check Postgres and docker sandbox containers are removed with their anonymous volumes.
 
+A Claude Code Step loads no plugin from a Claude Code marketplace, so Claude Code cannot stop it to recommend one.
+`CLAUDE_CODE_PLUGIN_CACHE_DIR` names a plugins root in the attempt's config directory where no marketplace can be
+registered. Plugins the operator installed, and marketplace plugins that repository, local or managed settings enable,
+do not load in the Step, nor do their hooks, language servers and MCP servers. The Kit's plugins still load. The
+operator's own Claude Code settings and plugins are unchanged, and a `kitman run attach` session keeps their plugins root.
+
 A check Postgres names the process that started it in its `kitman.check-postgres-process` label: the machine's boot, the
 PID namespace, the pid and when it started. When that process was killed, as a `kitman verify run` can be, the container
 is removed by the next check Postgres started on the machine, or by a Runner there at its start and every 2 minutes. One
@@ -1167,6 +1191,15 @@ Kitman grants (`runner_claim_granted`), counts full (`runner_claim_replica_full`
 (`runner_claim_slow`) or leaves unanswered for a minute (`runner_claim_unanswered`); Kitman logs a claim
 still open after 10 seconds (`runner_claim_open`), and how and after how long every claim ended, interrupted ones
 included (`runner_claim_ended`).
+
+A slot that lets claimed work go without reporting an outcome logs `runner_work_let_go`, with the Work Unit, its lease,
+the slot and the `reason`: `lease_lost` when Kitman refused the lease, `lease_revoked` when Kitman pushed that it ended,
+`claimed_again` when another slot of the replica claimed the work since, `settled` when Kitman already had its outcome,
+`checks_gone`, `deploy_cut_off`, `deferred` such as for a Step parked on a Question, `runner_stopping`, `failed` or
+`claim_answered_late`. A `detail` gives the error, if any. A pushed stop names the lease it is about, so one for a lost
+lease never stops the same work claimed again. An attempt starts only once every earlier attempt at its Work Unit in the
+replica has ended. A check Runners gave back three times in a row says so on its Run instead of its
+place in the queue.
 
 ### SandboxBackend
 
