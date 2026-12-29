@@ -2700,6 +2700,10 @@ export const stepAttempts = pgTable(
   },
   table => [
     index('step_attempts_task_created_idx').on(table.taskId, table.createdAt, table.id),
+    // A claim reads the waiting attempts of the Workspaces its Runner serves, not of every Workspace.
+    index('step_attempts_workspace_waiting_idx')
+      .on(table.workspaceId)
+      .where(sql`${table.status} = 'waiting'`),
     index('step_attempts_waiting_deadline_idx')
       .on(table.deadlineAt)
       .where(sql`${table.deadlineAt} IS NOT NULL AND ${table.status} = 'waiting'`),
