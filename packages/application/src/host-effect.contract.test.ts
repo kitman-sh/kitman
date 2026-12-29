@@ -78,7 +78,7 @@ import { EventService, EventServiceLive } from './event.service'
 import { ProgramEventsLive } from './program-events'
 import { reportedPipelineIngress } from './reported-pipeline'
 import { ProgramRunStore, ProgramRunStoreLive, type ClaimedOrchestration, type ProgramLease } from './program-run.store'
-import { recordReleaseIn } from './release-records'
+import { recordReleaseIn, ReleaseHistories } from './release-records'
 import { renewEffectWindows } from './run-operations'
 import { runHeaderOf } from './run-header'
 
@@ -828,7 +828,15 @@ contract('Host effects through the external-effect ledger against Postgres', () 
     Layer.mergeAll(
       Layer.provideMerge(
         HostEffectsLive,
-        Layer.mergeAll(programs, ExternalEffectLedgerLive.pipe(Layer.provide(database)), host.layer, events)
+        Layer.mergeAll(
+          programs,
+          ExternalEffectLedgerLive.pipe(Layer.provide(database)),
+          host.layer,
+          events,
+          Layer.succeed(ReleaseHistories)({
+            of: () => Effect.fail(new TestFailure({ message: 'No history is read here' }))
+          })
+        )
       ),
       events
     )

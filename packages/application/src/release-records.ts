@@ -96,12 +96,11 @@ export type ReleaseFacts = {
   readonly url?: string | undefined
   readonly runId?: string | undefined
   /**
-   * When false, a Release a forge webhook already recorded stands and only missing facts are filled; defaults to true
-   * when `runId` is given so a Run's own publish takes over a racing webhook record.
+   * False for a tag already on the repository, whose publisher Kitman does not know, as Release's `adopt` Step records:
+   * the Release is marked adopted, and one a forge webhook already recorded stands with only missing facts filled.
+   * Defaults to true when `runId` is given so a Run's own publish takes over a racing webhook record.
    */
   readonly takeOver?: boolean | undefined
-  /** Recorded by Release's `adopt` Step from a tag already on the repository, whose publisher Kitman does not know. */
-  readonly adopted?: boolean | undefined
   readonly publishedAt: Date
 }
 
@@ -287,7 +286,7 @@ export const recordReleaseIn = (tx: Transaction, facts: ReleaseFacts) =>
         url: facts.url ?? null,
         runId: facts.runId ?? null,
         source: fromRun ? 'run' : 'forge',
-        adopted: facts.adopted === true,
+        adopted: facts.takeOver === false,
         publishedAt: facts.publishedAt,
         createdAt: now,
         updatedAt: now
@@ -317,7 +316,7 @@ export const recordReleaseIn = (tx: Transaction, facts: ReleaseFacts) =>
           branch: existing.branch ?? facts.branch ?? null,
           url: existing.url ?? facts.url ?? null,
           // A Release a Run published stays Kitman's own when its tag is adopted again.
-          adopted: existing.adopted || (facts.adopted === true && existing.source === 'forge'),
+          adopted: !takesOver && (existing.adopted || (facts.takeOver === false && existing.source === 'forge')),
           ...(previous === undefined ? undefined : { previousTag: previous, previousKnown: true }),
           ...(takesOver
             ? {
@@ -389,6 +388,25 @@ const reachedTag = (history: ReleaseHistory, revision: string, candidates: reado
     return null
   })
 
+/** The newest earlier full version of `tag` that `revision` reaches; null when it reaches none. */
+const previousReached = (
+  db: Transaction,
+  history: ReleaseHistory,
+  { repoBindingId, tag, prerelease }: Pick<ReleaseRow, 'repoBindingId' | 'tag' | 'prerelease'>,
+  revision: string
+) =>
+  Effect.gen(function* () {
+    const commits = new Map((yield* history.tags()).map(found => [found.name, found.commit]))
+    const earlier = earlierFullTags(tag, [...commits.keys()])
+    const prereleases = yield* prereleasesOf(db, repoBindingId)
+
+    const candidates = earlier
+      .filter(name => prerelease || !prereleases.has(name))
+      .map(name => [name, commits.get(name) ?? name] as const)
+
+    return yield* reachedTag(history, revision, candidates)
+  })
+
 /** A `pending` Release's revision and previous full version, as its forge says. */
 const settledFromForge = (db: Transaction, release: ReleaseRow, history: ReleaseHistory) =>
   Effect.gen(function* () {
@@ -399,17 +417,34 @@ const settledFromForge = (db: Transaction, release: ReleaseRow, history: Release
 
     if (release.previousKnown) return { revision, previousTag: release.previousTag }
 
-    const commits = new Map((yield* history.tags()).map(tag => [tag.name, tag.commit]))
-
-    const earlier = earlierFullTags(release.tag, [...commits.keys()])
-    const prereleases = yield* prereleasesOf(db, release.repoBindingId)
-
-    const candidates = earlier
-      .filter(tag => release.prerelease || !prereleases.has(tag))
-      .map(tag => [tag, commits.get(tag) ?? tag] as const)
-
-    return { revision, previousTag: yield* reachedTag(history, revision, candidates) }
+    return { revision, previousTag: yield* previousReached(db, history, release, revision) }
   })
+
+/**
+ * The commits a Release not yet tagged would ship, read from its forge, and the revision they were read at: `revision`,
+ * else the head `ref` names now.
+ */
+export const readUntaggedRelease = (
+  repository: ChangeRequestRepository,
+  release: Pick<ReleaseFacts, 'tag' | 'previousTag' | 'revision'> & {
+    readonly prerelease: boolean
+    readonly ref: string
+  }
+) =>
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+    const history = yield* (yield* ReleaseHistories).of(repository)
+    const named = { ...release, repoBindingId: repository.repoBindingId }
+    const revision = release.revision ?? (yield* history.resolve(release.ref))
+
+    if (revision === null)
+      return yield* new ApplicationError('release_unreadable', `The forge names no commit for ${release.ref}`)
+
+    const known = yield* previousFrom(db, named, release.prerelease)
+    const previousTag = known === undefined ? yield* previousReached(db, history, named, revision) : known
+
+    return { revision, ...(yield* history.commits(previousTag ?? undefined, revision)) }
+  }).pipe(Effect.timeout('3 minutes'))
 
 /** Leaves a Release `unreadable`, announcing it with what Kitman knows if it never was. */
 const leaveUnreadable = (db: KitmanDbValue, releaseId: string, now: Date) =>

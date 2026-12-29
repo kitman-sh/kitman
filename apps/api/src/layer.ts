@@ -423,18 +423,25 @@ const ProgramEventsAppLive = ProgramEventsLive.pipe(Layer.provide(NotifyingDbLiv
 
 const EventServiceAppLive = EventServiceLive.pipe(Layer.provide(Layer.mergeAll(NotifyingDbLive, ProgramEventsAppLive)))
 
+const ReleaseHistoriesAppLive = ReleaseHistoriesLive.pipe(
+  Layer.provide(Layer.mergeAll(InfraLive, ForgeConnectionServiceAppLive))
+)
+
 const HostEffectsAppLive = HostEffectsLive.pipe(
-  Layer.provide(Layer.mergeAll(ProgramRunStoreAppLive, ExternalEffectLedgerAppLive, EventServiceAppLive))
+  Layer.provide(
+    Layer.mergeAll(
+      ProgramRunStoreAppLive,
+      ExternalEffectLedgerAppLive,
+      EventServiceAppLive,
+      ApplicationDbLive,
+      TasksAppLive,
+      ReleaseHistoriesAppLive
+    )
+  )
 )
 
 const ReleaseRecordsAppLive = ReleaseRecordsLive.pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      ApplicationDbLive,
-      TasksAppLive,
-      ReleaseHistoriesLive.pipe(Layer.provide(Layer.mergeAll(InfraLive, ForgeConnectionServiceAppLive)))
-    )
-  )
+  Layer.provide(Layer.mergeAll(ApplicationDbLive, TasksAppLive, ReleaseHistoriesAppLive))
 )
 
 const RunFileStoreProvidedLive = RunFileStoreAppLive.pipe(
