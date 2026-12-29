@@ -1,5 +1,5 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
-import { afterAll, describe, expect, it } from '@effect/vitest'
+import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
 import { createId, mintStepCredential } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
@@ -329,6 +329,8 @@ const leaseOf = (attemptId: string, set: Partial<typeof workUnits.$inferInsert>)
   inApp(Effect.flatMap(KitmanDb, db => db.update(workUnits).set(set).where(eq(workUnits.id, attemptId))))
 
 afterAll(() => runtime.dispose())
+
+beforeAll(() => Effect.runPromise(Effect.all([app, seeded], { discard: true })))
 
 contract('Run Files from a Step’s agent', () => {
   it.live(

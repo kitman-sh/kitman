@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@effect/vitest'
+import { beforeAll, describe, expect, it } from '@effect/vitest'
 import { createId, journalSuccess } from '@kitman/core'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { digestSha256 } from '@kitman/core/crypto'
@@ -422,6 +422,8 @@ const show = (subject: PmSubject, reader?: string, page: { readonly cursor?: str
   )
 
 contract("a PM's state, actions and spend, against Postgres", () => {
+  beforeAll(() => Effect.runPromise(Effect.asVoid(seedOnce)))
+
   it.live(
     'sums tokens across two PM Runs of one Vision and their Child Runs, but no Plan, Build or take-over Run, per Task released while either was on',
     () =>
