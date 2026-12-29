@@ -1054,6 +1054,46 @@ contract('ProgramRunStore journal against Postgres', () => {
               })
           )
 
+          it.live(
+            'tells a Run whether a PM drives its Mission as it stands now, and drives none a paused, ended or absent PM would',
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+                const work = yield* run(admitWith({ missionId: driven.missionId }))
+                const lease = yield* pmLease(work.id)
+                const standing = run(withStore(store => store.pmStanding(lease)))
+
+                const pausing = (runId: string, pausedAt: Date | null) =>
+                  run(withDb(db => db.update(runs).set({ pausedAt }).where(eq(runs.id, runId))))
+
+                expect(yield* standing).toEqual({ driven: true })
+
+                for (const runId of [driven.pm.id, driven.child.id]) {
+                  yield* pausing(runId, toDate(wallClockMillis()))
+                  expect(yield* standing).toEqual({ driven: false })
+                  yield* pausing(runId, null)
+                  expect(yield* standing).toEqual({ driven: true })
+                }
+
+                // A Child Run, as the Conductor a Build calls, works for its parent's Mission.
+                const called = yield* run(admitWith({}))
+                yield* run(withDb(db => db.update(runs).set({ parentRunId: work.id }).where(eq(runs.id, called.id))))
+                const calledLease = yield* pmLease(called.id)
+
+                expect(yield* run(withStore(store => store.pmStanding(calledLease)))).toEqual({ driven: true })
+
+                yield* run(failChild(driven.childLease))
+                expect(yield* standing).toEqual({ driven: false })
+
+                const alone = yield* run(admitWith({}))
+                const aloneLease = yield* pmLease(alone.id)
+
+                expect(yield* run(withStore(store => store.pmStanding(aloneLease)))).toEqual({ driven: false })
+              })
+          )
+
           /** A PM whose pm-mission Child Run waits on its Mission's Questions, with no `steered`, as `released` is deployed. */
           const waitingThroughRelease = (versions: {
             readonly startedOn: JsonObject

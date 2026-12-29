@@ -12,6 +12,7 @@ import {
   defineLoop,
   enqueueChangeRequest,
   EpicDelivery,
+  first,
   green,
   isBlocking,
   isUnansweredQuestion,
@@ -32,6 +33,7 @@ import {
   PipelineNotRun,
   PipelineStatus,
   pipelineStatus,
+  pmStanding,
   ReleaseTrigger,
   releasesOn,
   reportPipeline,
@@ -152,6 +154,13 @@ const ciFixRunLimit = 3
 type RoundKind = keyof typeof roundLimits
 
 const handBackAnswer = 'Hand back to Build'
+
+const tryAgainAnswer = 'Try again'
+
+const stopAnswer = 'Stop here'
+
+/** How long a stop waits for a person before it asks them anew. */
+const stopLook = '30 days' as const
 
 const Input = Schema.Struct({
   changeRequestId: Schema.String.annotate({
@@ -588,11 +597,15 @@ export class Again extends Schema.TaggedClass<Again>()('Again', {
 /** The look goes on from `at`. */
 export class Onward extends Schema.TaggedClass<Onward>()('Onward', { at: Conducting }) {}
 
+/** A person made the Run stop, as by closing the ChangeRequest or answering so, and is not asked about it. */
+const ByPerson = { byPerson: Schema.optionalKey(Schema.Literal(true)) }
+
 /** The Run stops for a person, for `reason`; held, with the files a catch-up could not settle in `conflicts`. */
 export class NeedsYou extends Schema.TaggedClass<NeedsYou>()('NeedsYou', {
   at: Conducting,
   reason: Schema.String,
-  conflicts: Schema.optional(Schema.Array(Schema.String))
+  conflicts: Schema.optional(Schema.Array(Schema.String)),
+  ...ByPerson
 }) {}
 
 /** The ChangeRequest is ready: held, or left for a person to merge. */
@@ -608,7 +621,8 @@ export class MergedElsewhere extends Schema.TaggedClass<MergedElsewhere>()('Merg
 export class HandedBack extends Schema.TaggedClass<HandedBack>()('HandedBack', {
   at: Conducting,
   reason: Schema.String,
-  handBack: HandBack
+  handBack: HandBack,
+  ...ByPerson
 }) {}
 
 /** Each way the Run stops short of its own merge. */
@@ -677,7 +691,16 @@ export class Left extends Schema.TaggedClass<Left>()('Left', { at: Conducting })
 export class RoundTaken extends Schema.TaggedClass<RoundTaken>()('RoundTaken', { limit: Schema.Int }) {}
 
 /** The rounds ran out, and nobody allowed another. */
-export class RoundsSpent extends Schema.TaggedClass<RoundsSpent>()('RoundsSpent', {}) {}
+export class RoundsSpent extends Schema.TaggedClass<RoundsSpent>()('RoundsSpent', ByPerson) {}
+
+/** A person has the stopped Run look at the ChangeRequest afresh. */
+export class TryAgain extends Schema.TaggedClass<TryAgain>()('TryAgain', {}) {}
+
+/** A person leaves the Run stopped. */
+export class LeftStopped extends Schema.TaggedClass<LeftStopped>()('LeftStopped', {}) {}
+
+/** Nobody has answered yet whether a stopped Run tries again. */
+export class Unanswered extends Schema.TaggedClass<Unanswered>()('Unanswered', {}) {}
 
 /** The checks that read the target passed against it. */
 export class TargetPassed extends Schema.TaggedClass<TargetPassed>()('TargetPassed', { at: Conducting }) {}
@@ -851,23 +874,131 @@ const redTargetWait = (charge: Charge, repository: string | undefined, since: st
   return { ...merged, or: [...merged.or, { ...steered, ...(since === undefined ? undefined : { since }) }] }
 }
 
+const closedByPerson = (at: Conducting) => new NeedsYou({ at, reason: 'The ChangeRequest was closed', byPerson: true })
+
 /** How a wait for the target ended this ChangeRequest, when the Event that woke it closed this one. */
 const closedBy = (charge: Charge, at: Conducting, woke: LoopEvent | undefined, mergedBy: string) =>
   woke?.payload.changeRequestId !== charge.changeRequestId
     ? undefined
     : woke.payload.merged === true
       ? new MergedElsewhere({ at, reason: `${mergedBy} merged the ChangeRequest` })
-      : new NeedsYou({ at, reason: 'The ChangeRequest was closed' })
+      : closedByPerson(at)
+
+/**
+ * Whether only a person can take this Run's stop on: no PM drives its Task, and no Loop waits on the Run to hear of it,
+ * as one does that holds it or runs it unattended. When Kitman cannot tell, a person is asked.
+ */
+export const stopLeftToPerson = step('stopLeftToPerson', {
+  payload: { charge: Charge },
+  success: Schema.Boolean,
+  run: ({ charge }) =>
+    charge.hold || charge.unattended === true
+      ? Effect.succeed(false)
+      : pmStanding('pm').pipe(
+          Effect.map(({ driven }) => !driven),
+          Effect.catchTag('StepFailed', () => Effect.succeed(true))
+        )
+})
+
+/** Asks a person how a Run that stopped for `reason` goes on, until they answer or the ChangeRequest closes. */
+export const stopAsked = step('stopAsked', {
+  payload: { charge: Charge, at: Conducting, reason: Schema.String, handsBack: Schema.Boolean },
+  success: Schema.Union([TryAgain, LeftStopped, Unanswered, NeedsYou, MergedElsewhere]),
+  run: ({ charge, at, reason, handsBack }) =>
+    Effect.gen(function* () {
+      const { changeRequestId } = charge
+
+      const answered = ask('stopped', {
+        prompt: `Conductor stopped on this ChangeRequest: ${reason}\n\nNo PM drives its Task, so nothing goes on until you say how.`,
+        options: [
+          { value: tryAgainAnswer, description: 'Looks at the ChangeRequest afresh, with new fix rounds.' },
+          {
+            value: stopAnswer,
+            description: handsBack
+              ? 'Ends the Run; the ChangeRequest stays open, with a Build offer that carries what is open.'
+              : 'Ends the Run; the ChangeRequest stays open.'
+          }
+        ],
+        recommended: handsBack ? stopAnswer : tryAgainAnswer,
+        recommendationReason: handsBack
+          ? 'Conductor could not settle it here, and Build fixes and reviews the change as a whole.'
+          : 'Once what stopped it is settled, a new look takes the ChangeRequest on to merge.',
+        // No default: one is taken at once in a Run nobody attends, so nobody would be asked.
+        default: null
+      })
+
+      const closed = waitFor('closed', {
+        event: 'change_request.closed',
+        filter: { changeRequestId },
+        timeout: stopLook
+      }).pipe(Effect.catchTag('WaitTimedOut', () => Effect.undefined))
+
+      const settled = yield* first('answeredOrClosed', { answered, closed })
+
+      if (settled._tag === 'closed') return closedBy(charge, at, settled.value, 'Someone else') ?? new Unanswered()
+
+      return settled.value === tryAgainAnswer ? new TryAgain() : new LeftStopped()
+    })
+})
+
+/**
+ * What a Run a person has try again starts from: what it learned of the ChangeRequest's reviews, threads and heads,
+ * without the counts and heads that made it give up.
+ */
+const startedAfresh = (at: Conducting): Conducting => ({
+  ...unconducted,
+  repository: at.repository,
+  answered: at.answered,
+  replies: at.replies,
+  headFindings: at.headFindings,
+  headFindingsAt: at.headFindingsAt,
+  headScope: at.headScope,
+  outOfScopeFindings: at.outOfScopeFindings,
+  unranAt: at.unranAt,
+  unreviewed: at.unreviewed,
+  reviewedHeads: at.reviewedHeads,
+  reused: at.reused,
+  approvalOf: at.approvalOf,
+  ...(at.freshMergeDue === undefined ? undefined : { freshMergeDue: at.freshMergeDue }),
+  ...(at.caughtUpFrom === undefined ? undefined : { caughtUpFrom: at.caughtUpFrom }),
+  ...(at.redRaised === undefined ? undefined : { redRaised: at.redRaised })
+})
+
+/**
+ * How a stop goes on: asked of a person when only a person can take it on, it looks at the ChangeRequest again when they
+ * say so. Any other stop, and one a person made, stands. The turn goes to the next Run before a person is asked.
+ */
+const stopSettled = (charge: Charge, end: NeedsYou | HandedBack) =>
+  Effect.gen(function* () {
+    if (end.byPerson === true) return end
+
+    let { at } = end
+
+    while (yield* stopLeftToPerson({ charge })) {
+      at = yield* passTurn(at)
+
+      const answer = yield* stopAsked({ charge, at, reason: end.reason, handsBack: end._tag === 'HandedBack' })
+
+      if (answer._tag === 'LeftStopped') return end
+
+      if (answer._tag === 'TryAgain') return new Again({ at: startedAfresh(at) })
+
+      if (answer._tag !== 'Unanswered') return answer
+    }
+
+    return end
+  })
 
 /** Stops the Run with what still stands, for Build to fix forward: the hand-back. */
 export const handedBack = step('handedBack', {
-  payload: { charge: Charge, at: Conducting, ...Standing.fields },
+  payload: { charge: Charge, at: Conducting, ...Standing.fields, ...ByPerson },
   success: HandedBack,
-  run: ({ charge, at, reason, open, review: reviewed }) =>
+  run: ({ charge, at, reason, open, review: reviewed, byPerson }) =>
     Effect.succeed(
       new HandedBack({
         at,
         reason,
+        ...(byPerson === undefined ? undefined : { byPerson }),
         handBack: {
           changeRequestId: charge.changeRequestId,
           words: `Conductor handed ChangeRequest ${charge.changeRequestId} back: ${reason}. Fix it forward on its branch:\n${open}`,
@@ -922,7 +1053,7 @@ const endedOn =
           return Effect.succeed(
             error.merged
               ? new MergedElsewhere({ at, reason: 'Someone else merged the ChangeRequest' })
-              : new NeedsYou({ at, reason: 'The ChangeRequest was closed' })
+              : closedByPerson(at)
           )
 
         return Effect.fail(error)
@@ -936,10 +1067,12 @@ export const roundAllowed = step('roundAllowed', {
     taken: Schema.Int,
     limit: Schema.Int,
     /** What still stands, as the Question names it. */
-    standing: Schema.String
+    standing: Schema.String,
+    /** Nobody but a person takes a hand-back on, so the Question waits for one. */
+    waits: Schema.optional(Schema.Boolean)
   },
   success: Schema.Union([RoundTaken, RoundsSpent]),
-  run: ({ kind, taken, limit, standing }) =>
+  run: ({ kind, taken, limit, standing, waits = false }) =>
     Effect.gen(function* () {
       if (taken < limit) return new RoundTaken({ limit })
 
@@ -955,13 +1088,13 @@ export const roundAllowed = step('roundAllowed', {
         recommended: handBackAnswer,
         recommendationReason:
           'More rounds here have not settled it, and Build fixes and reviews the change as a whole.',
-        default: handBackAnswer,
         // A full-auto Team stops the loop rather than going round again.
-        auto: handBackAnswer,
-        timeout: '1 hour'
+        ...(waits ? { default: null } : { default: handBackAnswer, auto: handBackAnswer, timeout: '1 hour' })
       })
 
-      return answer === handBackAnswer ? new RoundsSpent() : new RoundTaken({ limit: limit + 1 })
+      return answer === handBackAnswer
+        ? new RoundsSpent(waits ? { byPerson: true } : {})
+        : new RoundTaken({ limit: limit + 1 })
     })
 })
 
@@ -2988,7 +3121,7 @@ export const queueLanded = step('queueLanded', {
               : new Landed({ at, revision: found.revision, review })
 
           case 'closed':
-            return new NeedsYou({ at, reason: 'The ChangeRequest was closed' })
+            return closedByPerson(at)
 
           case 'removed':
             return new NeedsYou({ at, reason: `Someone took it out of the merge queue of ${target}` })
@@ -3336,6 +3469,7 @@ export const looked = step('looked', {
       const pastLimit = cycle > charge.maxCycles
       // A person answers whether to go on, which can take an hour: the next Run takes the turn meanwhile.
       const begun = pastLimit ? yield* passTurn(looking) : looking
+      const waits = pastLimit && (yield* stopLeftToPerson({ charge }))
 
       const goOn = pastLimit
         ? yield* ask('continue', {
@@ -3343,12 +3477,16 @@ export const looked = step('looked', {
             options: ['Keep going', 'Stop'],
             recommended: 'Stop',
             recommendationReason: `${looks} looks have not ${hold ? 'held it ready' : 'landed it'}, so something needs a person rather than another look.`,
-            default: 'Stop',
-            timeout: '1 hour'
+            ...(waits ? { default: null } : { default: 'Stop', timeout: '1 hour' })
           })
         : undefined
 
-      if (goOn === 'Stop') return new NeedsYou({ at: begun, reason: stoppedReason(charge, looks) })
+      if (goOn === 'Stop')
+        return new NeedsYou({
+          at: begun,
+          reason: stoppedReason(charge, looks),
+          ...(waits ? { byPerson: true } : undefined)
+        })
 
       // The answer can come an hour later, so the look reads again.
       const carried = goOn === undefined ? read : undefined
@@ -3747,11 +3885,12 @@ const headFixedAt = (wanted: Wanted, changed: boolean): Conducting => {
  * each its `backportTo` names. A Team can turn on starting it when the forge fails the pipeline of a ChangeRequest that
  * delivers a Task. With `hold` it does all of this but merge: it catches up a ChangeRequest that is only behind too,
  * and stops as `ready` once level, green and approved, with no merge Question; a conflict it cannot settle stops it as
- * needs you rather than going back to Build.
+ * needs you rather than going back to Build. When it stops as needs you or handed back, not held or unattended, and no
+ * PM drives its Task, it asks a person, naming why, whether to look afresh or stop there.
  */
 export default defineLoop({
   id: 'conductor',
-  version: '3.2.0',
+  version: '3.3.0',
   intent: {
     goal: 'See its ChangeRequest through to merge, or stop and say what a person must do.',
     doneWhen: [
@@ -3824,7 +3963,27 @@ export default defineLoop({
         at: input.freshMerge === true ? { ...unconducted, freshMergeDue: true } : unconducted
       })
 
-      for (let cycle = 1; next._tag === 'Again'; cycle++) {
+      // What the looks before a person had it try again came to.
+      let roundsBefore = 0
+      let looksBefore = 0
+
+      for (let cycle = 1; ; cycle++) {
+        if (next._tag === 'NeedsYou' || next._tag === 'HandedBack') {
+          next = yield* stopSettled(charge, next)
+
+          if (next._tag === 'Again') {
+            roundsBefore += rounds['ci-fix'] + rounds['head-fix']
+            looksBefore = passes
+            rounds = noRounds
+            limits = roundLimits
+            ciFixRuns = 0
+            recheckedHeads.clear()
+            cycle = 1
+          }
+        }
+
+        if (next._tag !== 'Again') break
+
         const look: Again | Landed | CiFixDue | Wanted | Ended = yield* looked({
           charge,
           at: next.at,
@@ -3833,7 +3992,7 @@ export default defineLoop({
         })
 
         // A look a person stopped read nothing.
-        if (look._tag !== 'NeedsYou' || look.reason !== stoppedReason(charge, cycle - 1)) passes = cycle
+        if (look._tag !== 'NeedsYou' || look.reason !== stoppedReason(charge, cycle - 1)) passes = looksBefore + cycle
 
         if (look._tag !== 'CiFixDue' && look._tag !== 'Wanted') {
           next = look
@@ -3876,6 +4035,8 @@ export default defineLoop({
 
         const ciFixesSpent: boolean = look._tag === 'CiFixDue' && ciFixRuns >= ciFixRunLimit
 
+        const waits: boolean = !ciFixesSpent && rounds[kind] >= limits[kind] && (yield* stopLeftToPerson({ charge }))
+
         const round: RoundTaken | RoundsSpent = ciFixesSpent
           ? new RoundsSpent()
           : yield* roundAllowed({
@@ -3888,7 +4049,8 @@ export default defineLoop({
                   : look.findings
                       .filter(isBlocking)
                       .map(finding => finding.id)
-                      .join(', ')
+                      .join(', '),
+              ...(waits ? { waits } : undefined)
             })
 
         if (round._tag === 'RoundsSpent') {
@@ -3896,7 +4058,8 @@ export default defineLoop({
             charge,
             at: look.at,
             ...look.handBack,
-            reason: `${look.handBack.reason} after ${ciFixesSpent ? ciFixRuns : rounds[kind]} ${kind} rounds`
+            reason: `${look.handBack.reason} after ${ciFixesSpent ? ciFixRuns : rounds[kind]} ${kind} rounds`,
+            ...(round.byPerson === undefined ? undefined : { byPerson: round.byPerson })
           })
           continue
         }
@@ -3973,7 +4136,7 @@ export default defineLoop({
               }).pipe(endedOn(charge, at))
       }
 
-      const fixRounds = rounds['ci-fix'] + rounds['head-fix']
+      const fixRounds = roundsBefore + rounds['ci-fix'] + rounds['head-fix']
 
       const { target } = charge
       const epic = epicOf(input)

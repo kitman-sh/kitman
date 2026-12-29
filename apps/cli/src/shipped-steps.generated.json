@@ -442,6 +442,16 @@
   "revert": [],
   "conductor": [
     {
+      "name": "stopLeftToPerson",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.stopLeftToPerson"
+    },
+    {
+      "name": "stopAsked",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.stopAsked"
+    },
+    {
       "name": "looked",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.looked"

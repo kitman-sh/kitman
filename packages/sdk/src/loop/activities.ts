@@ -2195,6 +2195,20 @@ export const TaskSplitStep = defineStep({
   double: () => Effect.succeed({})
 })
 
+/** Whether a PM drives the Run's work now. */
+export const PmStanding = Schema.Struct({ driven: Schema.Boolean })
+
+export type PmStanding = typeof PmStanding.Type
+
+export const PmStandingStep = defineStep({
+  id: 'pmStanding',
+  kind: 'pm_standing',
+  capability: undefined,
+  request: Schema.Struct({}),
+  result: PmStanding,
+  double: () => Effect.succeed({ driven: false })
+})
+
 /** Every Step Kitman performs for a Loop; a Runner and `testLoop` provide each one's service. */
 export const hostSteps = [
   ChangeRequestStep,
@@ -2240,6 +2254,7 @@ export const hostSteps = [
   RecordRevertStep,
   TaskCriteriaStep,
   TaskSplitStep,
+  PmStandingStep,
   ProposalStep,
   ReadEventsStep,
   ListMissionsStep,
@@ -2555,6 +2570,13 @@ export const taskCriteria = (name: string) => TaskCriteriaStep.step(name, {})
 
 /** Reads what splits did to the Run's Task's acceptance criteria now, with any a person approved since the Run started. */
 export const taskSplit = (name: string) => TaskSplitStep.step(name, {})
+
+/**
+ * Whether a PM drives the Mission of the Run's Task, or of the nearest Run above it that has one, read when the Step
+ * runs: a person can turn a PM on, pause it or end it while the Run goes on. A driving PM follows up on a Run that ends
+ * partial or failed; with none, only a person does.
+ */
+export const pmStanding = (name: string) => PmStandingStep.step(name, {})
 
 /**
  * The Missions of a Vision, or the one Mission, that the Run's Delivery Owner may see, read when the Step runs, with

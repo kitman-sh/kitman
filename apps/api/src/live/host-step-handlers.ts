@@ -417,6 +417,7 @@ export const hostStepHandlersFor = ({
     taskCriteria: (_request, { lease, options }) =>
       journal(options.clientId, lease, store => store.taskCriteria(lease)),
     taskSplit: (_request, { lease, options }) => journal(options.clientId, lease, store => store.taskSplit(lease)),
+    pmStanding: (_request, { lease, options }) => journal(options.clientId, lease, store => store.pmStanding(lease)),
     listMissions: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.listMissions(lease, request)),
     getMission: (request, { lease, options }) =>

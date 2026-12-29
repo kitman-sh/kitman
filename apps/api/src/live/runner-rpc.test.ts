@@ -1013,6 +1013,7 @@ describe('Runner RPC group', () => {
               taskSplitAsked: []
             }
           },
+          pmStanding: { request: {}, reaches: ['pmStanding'], answer: { driven: true }, result: { driven: true } },
           proposal: {
             request: { proposalId: 'proposal-1', revision: 2 },
             reaches: ['missionProposal', { proposalId: 'proposal-1', revision: 2 }],
