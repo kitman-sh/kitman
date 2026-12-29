@@ -17,7 +17,7 @@ export const sizedWork = ({
 
   if (name !== undefined) return { kind: 'check', check: name }
 
-  return work.kind === 'check' || work.kind === 'other' ? undefined : { kind: work.kind }
+  return work.kind === 'check' || work.kind === 'other' || work.kind === 'spare' ? undefined : { kind: work.kind }
 }
 
 /** A size as Kitman takes it; none for work it does not size, as a whole Environment of checks. */

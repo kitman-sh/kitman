@@ -174,7 +174,7 @@ const workNeed = (
 ): WorkNeed => {
   switch (row.kind) {
     case 'orchestration':
-      return { kind: 'orchestration', openNetwork: row.openNetwork }
+      return { kind: 'orchestration', openNetwork: row.openNetwork, environment: 'programs' }
     case 'agent_step':
       return {
         kind: 'agent_step',

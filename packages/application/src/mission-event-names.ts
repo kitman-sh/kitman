@@ -14,8 +14,11 @@ export const missionGateReadyScope = 'mission_gate_ready:'
 
 export const missionGateReadyIdPrefix = 'mission-gate-ready:'
 
-/** Who records an Event a PM drives on: Task Management, or Kitman's record of Releases and Deploys. */
-export type PmEventProducer = 'task_management' | 'release_records' | 'kitman_feedback'
+/** Recorded as a Conductor Run of a Mission ends merged into the default branch. */
+export const missionLandMergedEvent = 'mission.land_merged'
+
+/** Who records an Event a PM drives on: Task Management, or Kitman's record of Releases and Deploys, or of Runs. */
+export type PmEventProducer = 'task_management' | 'release_records' | 'run_records' | 'kitman_feedback'
 
 type KitmanRecorded = {
   readonly producer: PmEventProducer
@@ -47,6 +50,7 @@ export const kitmanRecordedPmEvents: ReadonlyMap<string, KitmanRecorded> = new M
   recordedBy('vision.shape_requested', 'task_management'),
   recordedBy('release.finished', 'release_records'),
   recordedBy('mission.deploy_finished', 'release_records'),
+  recordedBy(missionLandMergedEvent, 'run_records'),
   recordedBy('feedback.fixed', 'kitman_feedback')
 ])
 

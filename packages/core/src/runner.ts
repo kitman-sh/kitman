@@ -767,10 +767,17 @@ export type RunnerAppliedSettings = (typeof RunnerAppliedSettings)['Type']
 /** What one replica reports it applies: its own container report, which the control plane keeps beside its other live replicas'. */
 export const RunnerAppliedSettingsReport = Schema.Struct({
   ...RunnerAppliedSettings.fields,
+  /** Its Loop programs run in Environments; a personal Runner's never do. */
+  programsInVm: Schema.optionalKey(Schema.Boolean),
   containersOutsideSlice: Schema.optionalKey(
     Schema.Array(RunnerReplicaContainersOutsideSlice).check(Schema.isMaxLength(1))
   )
 })
+
+export type RunnerAppliedSettingsReport = (typeof RunnerAppliedSettingsReport)['Type']
+
+/** What the control plane keeps of the reports of a Runner's replicas; `programsInVm` is for its claims alone. */
+export type StoredRunnerAppliedSettings = RunnerAppliedSettings & Pick<RunnerAppliedSettingsReport, 'programsInVm'>
 
 /** The settings of a Runner nobody has set any of: srt for a personal Runner, docker for a shared one. */
 export const defaultRunnerSettings = (personal: boolean): RunnerSettings => ({
@@ -791,9 +798,9 @@ export const defaultRunnerSettings = (personal: boolean): RunnerSettings => ({
 })
 
 /** The kinds of work a Runner can run in VMs. */
-export type RunnerVmWork = 'agents' | 'checks'
+export type RunnerVmWork = 'agents' | 'checks' | 'programs'
 
-/** The work a Runner's settings run in VMs. */
+/** The agents and checks a Runner's settings run in VMs. */
 export const vmWorkOf = (settings: Pick<RunnerSettings, 'sandbox' | 'checkSandbox'>): readonly RunnerVmWork[] => [
   ...(settings.sandbox === 'vm' ? ['agents' as const] : []),
   ...((settings.checkSandbox ?? settings.sandbox) === 'vm' ? ['checks' as const] : [])
@@ -802,15 +809,18 @@ export const vmWorkOf = (settings: Pick<RunnerSettings, 'sandbox' | 'checkSandbo
 /** The work a Runner runs in Environments now, by what it last reported it applies and, for its checks, else its settings. */
 export const environmentWorkOf = (runner: {
   readonly settings: Pick<RunnerSettings, 'sandbox' | 'checkSandbox'>
-  readonly appliedSettings?: Pick<RunnerAppliedSettings, 'sandbox' | 'checkSandbox'> | undefined
+  readonly appliedSettings?: Pick<StoredRunnerAppliedSettings, 'sandbox' | 'checkSandbox' | 'programsInVm'> | undefined
 }): readonly RunnerVmWork[] => {
   const { settings, appliedSettings: applied } = runner
 
-  return vmWorkOf({
-    // Agents run elsewhere until the Runner says otherwise: its kitman may run only checks in `vm`.
-    sandbox: applied?.sandbox ?? 'srt',
-    checkSandbox: applied?.checkSandbox ?? settings.checkSandbox ?? settings.sandbox
-  })
+  return [
+    ...vmWorkOf({
+      // Agents run elsewhere until the Runner says otherwise: its kitman may run only checks in `vm`.
+      sandbox: applied?.sandbox ?? 'srt',
+      checkSandbox: applied?.checkSandbox ?? settings.checkSandbox ?? settings.sandbox
+    }),
+    ...(applied?.programsInVm === true ? ['programs' as const] : [])
+  ]
 }
 
 const RunnerSettingValue = Schema.Union([Schema.Finite, Schema.String, Schema.Array(Schema.String), Schema.Null])
@@ -935,7 +945,7 @@ export const Runner = Schema.Struct({
 })
 
 /** `applied` without what the Runner may use of its machine and what others use, which it measures at each heartbeat. */
-export const withoutMeasuredRoom = (applied: RunnerAppliedSettings): RunnerAppliedSettings => {
+export const withoutMeasuredRoom = (applied: StoredRunnerAppliedSettings): StoredRunnerAppliedSettings => {
   const { memoryGib: _memory, cpuCores: _cores, othersUse: _others, ...rest } = applied
 
   return rest

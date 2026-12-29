@@ -316,6 +316,8 @@ export type RunnerLack =
   | { readonly kind: 'sandbox'; readonly sandbox: string }
   /** It gives an Environment no more memory than the work ran out of. */
   | { readonly kind: 'memory'; readonly ranOutAtMib: number }
+  /** The Loop opens the network, and the Runner runs its programs in `vm`. */
+  | { readonly kind: 'open_network_in_vm' }
 
 /** An online Runner that reaches a Work Unit and cannot run it, with the kitman it last reported. */
 export interface LackingRunner {
@@ -404,6 +406,8 @@ const lackWords = (runner: LackingRunner) => {
       return `has no ${runner.lack.sandbox} sandbox`
     case 'memory':
       return `gives an Environment no more than the ${inGib(runner.lack.ranOutAtMib)} of memory it ran out of`
+    case 'open_network_in_vm':
+      return 'runs Loop programs in vm, where none opens the network'
   }
 }
 

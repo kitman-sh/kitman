@@ -17,7 +17,7 @@ export const GiB = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1024
 export type GiB = typeof GiB.Type
 
 /**
- * What an Environment is for. `preparation` makes a snapshot or an image, and `other` is work that may have no
+ * What an Environment is for. `preparation` makes a snapshot or an image, `spare` waits unused for a program, and `other` is work that may have no
  * repository, Run or Work Unit, such as a KVM check.
  */
 export const EnvironmentKind = Schema.Literals([
@@ -27,6 +27,7 @@ export const EnvironmentKind = Schema.Literals([
   'command',
   'after_merge',
   'program',
+  'spare',
   'preparation',
   'other'
 ])
@@ -46,7 +47,7 @@ export type EnvironmentImage = typeof EnvironmentImage.Type
 /** The Work Unit an Environment serves, and what for. */
 export type EnvironmentWork =
   | {
-      readonly kind: Exclude<EnvironmentKind, 'other' | 'preparation'>
+      readonly kind: Exclude<EnvironmentKind, 'other' | 'preparation' | 'spare'>
       readonly runId: string
       readonly workUnitId: string
       /** `undefined` only for a Run without a repository. */
@@ -58,6 +59,12 @@ export type EnvironmentWork =
       readonly runId?: string
       readonly workUnitId?: string
       readonly repoBindingId?: string
+    }
+  | {
+      readonly kind: 'spare'
+      readonly runId?: undefined
+      readonly workUnitId?: undefined
+      readonly repoBindingId?: undefined
     }
 
 /**

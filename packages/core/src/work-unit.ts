@@ -855,7 +855,8 @@ const MemoryMib = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
 export const HeldBackWork = Schema.Struct({
   workUnitId: Id,
   runId: Id,
-  step: Schema.String,
+  /** Left out for the Run's own program. */
+  step: Schema.optionalKey(Schema.String),
   /** What it is expected to need. */
   neededMemoryMib: MemoryMib,
   freeMemoryMib: MemoryMib
@@ -901,6 +902,8 @@ export const WorkUnitClaimInput = Schema.Struct({
   unnamedDeployOnly: Schema.optionalKey(Schema.Boolean),
   /** `true` to be offered no verify Step, measure or command but `deploy`, as while the Runner can start no Environment. */
   withoutChecks: Schema.optionalKey(Schema.Boolean),
+  /** `true` to be offered no Loop program, as while the Runner runs them in Environments and can start none. */
+  withoutPrograms: Schema.optionalKey(Schema.Boolean),
   /** Verify Steps whose checks run on in an Environment of this Runner, which a claim `withoutChecks` is offered too. */
   carriesOn: Schema.optionalKey(Schema.Array(Id).check(Schema.isMaxLength(MaxCarriedOnWorkUnits))),
   /** The memory the Runner has for one more Environment; no limit when left out, as while it runs none. */

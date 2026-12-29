@@ -188,7 +188,7 @@ export interface ClaimOrderStore {
    * is a `resolveRevisions` Step, with `deployOnly` a deploy to a target that names the Runner, and with
    * `unnamedDeployOnly` one to a target that names none. With `withoutChecks` no verify Step, measure or command but
    * `deploy` and those of `carriesOn` is among it, and with `withoutEnvironments` nothing else that needs an Environment
-   * either. Claim by it with `claimInOrder`.
+   * either. With `withoutPrograms` no Run's program is among it. Claim by it with `claimInOrder`.
    */
   readonly claimOrder: (
     input: Claimant &
@@ -200,6 +200,7 @@ export interface ClaimOrderStore {
         readonly deployOnly?: boolean | undefined
         readonly unnamedDeployOnly?: boolean | undefined
         readonly withoutChecks?: boolean | undefined
+        readonly withoutPrograms?: boolean | undefined
         readonly carriesOn?: readonly string[] | undefined
         readonly capacitySlot?: string | undefined
       }
@@ -281,13 +282,16 @@ const liveHeads = (
   input: Claimant & {
     readonly pool: ResourcePool
     readonly withoutChecks?: boolean | undefined
+    readonly withoutPrograms?: boolean | undefined
     readonly carriesOn?: readonly string[] | undefined
   },
   now: Date,
   turn: ClaimTurn
 ) =>
   Effect.all([
-    input.pool === 'io' ? oldest(q, input, now, turn, offeredOrchestration(q, input, now)) : Effect.succeed([]),
+    input.pool === 'io' && input.withoutPrograms !== true
+      ? oldest(q, input, now, turn, offeredOrchestration(q, input, now))
+      : Effect.succeed([]),
     oldestStep(q, input, now, turn, offeredStep(q, input, now)),
     oldest(q, input, now, turn, offeredVerification(q, input, now))
   ])

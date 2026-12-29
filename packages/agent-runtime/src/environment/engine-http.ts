@@ -211,6 +211,8 @@ const environmentOf = ({ name, state, labels, memoryMb, mounts = [] }: Machine):
     ...(mounts.length === 0 ? undefined : { mounts })
   }
 
+  if (kind === 'spare') return { ...own, work: { kind } }
+
   if (kind === 'other' || kind === 'preparation')
     return {
       ...own,
@@ -610,7 +612,8 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
         allowed,
         ...(privateHosts === undefined ? undefined : { privateHosts }),
         blocked,
-        work: workOf(work)
+        // An Egress from before spares knows none.
+        work: work.kind === 'spare' ? { kind: 'other' } : workOf(work)
       }
 
       const asked = send(

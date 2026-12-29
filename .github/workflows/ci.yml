@@ -1,5 +1,6 @@
 # The checks every change must pass: the platform's lint, types, build and tests, the desktop app's, and, for a change
-# that can affect them, the release images' and the tests that start real VMs.
+# that can affect them, the release images' and the tests that start real VMs. A pull request runs only the Vitest tests
+# its change may affect, and the merge queue every one: the organization runs 20 jobs at once.
 #
 # Pull requests from forks never run here. Only kitman-sh members can push branches to this repository, so a pull
 # request whose branch lives here is a member's; one from a fork is skipped. To check an outside contribution, a
@@ -33,6 +34,7 @@ jobs:
       desktop: ${{ steps.filter.outputs.desktop }}
       images: ${{ steps.filter.outputs.images }}
       vm-jobs: ${{ steps.filter.outputs.vm-jobs }}
+      test-shards: ${{ steps.tests.outputs.test-shards || '[]' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,9 +89,25 @@ jobs:
           echo "desktop=${desktop}" | tee -a "$GITHUB_OUTPUT"
           echo "images=${images}" | tee -a "$GITHUB_OUTPUT"
           echo "vm-jobs=${vm_jobs}" | tee -a "$GITHUB_OUTPUT"
+      # The choice of a pull request's tests follows imports between workspaces, which needs the packages installed.
+      - if: github.event_name == 'pull_request'
+        uses: ./.github/actions/platform
+        with:
+          postgres: 'false'
+          herdr-core: 'false'
+      - id: tests
+        name: Count the shards for the tests the change may affect
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          shards="$(bun scripts/test-pull-request.ts --shards)"
+          echo "test-shards=${shards}" | tee -a "$GITHUB_OUTPUT"
+        env:
+          KITMAN_BASE_REVISION: origin/${{ github.base_ref }}
 
-  # Static checks, builds, and non-Vitest suites run beside the Vitest shards.
-  lint:
+  # Lint, types and builds take one job together: each takes under a minute, and a job of its own would hold one of the
+  # 20 places and set up again for it. A failing one leaves the others running, so one round shows every failure.
+  static:
     if: github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -103,58 +121,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/platform
+      - id: set-up
+        uses: ./.github/actions/platform
         with:
           postgres: 'false'
           herdr-core: 'false'
       - run: bun scripts/verify-container-closure.ts
-      - run: bun run lint
-
-  typecheck:
-    if: github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env: *platform-env
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/platform
-        with:
-          postgres: 'false'
-          herdr-core: 'false'
-      - run: bun run typecheck
-
-  web-build:
-    if: github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env: *platform-env
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/platform
-        with:
-          postgres: 'false'
-          herdr-core: 'false'
-      - run: bun --filter @kitman/web build
-      - run: bun run check:web-bundle-size
-
-  site-build:
-    if: github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env: *platform-env
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/platform
-        with:
-          postgres: 'false'
-          herdr-core: 'false'
-      - run: bun --filter @kitman/site build
+      - if: ${{ !cancelled() && steps.set-up.outcome == 'success' }}
+        run: bun run lint
+      - if: ${{ !cancelled() && steps.set-up.outcome == 'success' }}
+        run: bun run typecheck
+      - id: web
+        if: ${{ !cancelled() && steps.set-up.outcome == 'success' }}
+        run: bun --filter @kitman/web build
+      - if: ${{ !cancelled() && steps.web.outcome == 'success' }}
+        run: bun run check:web-bundle-size
+      - if: ${{ !cancelled() && steps.set-up.outcome == 'success' }}
+        run: bun --filter @kitman/site build
 
   test-rest:
     if: github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
@@ -172,8 +155,9 @@ jobs:
       - run: bun run test:rest
       - run: bun scripts/code-mode-smoke.ts
 
+  # Every Vitest test, in the merge queue alone. This is what a Release takes as its proof.
   tests:
-    if: github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'merge_group'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -192,6 +176,31 @@ jobs:
         with:
           save-cache: ${{ matrix.shard == 1 && 'true' || 'false' }}
       - run: bun run test:vitest --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+
+  # On a pull request, only the Vitest tests its change may affect, the nearest first, on at most 4 shards. A change that
+  # may affect any test, such as one to the dependencies or to this workflow, runs them all.
+  affected-tests:
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.test-shards != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.changes.outputs.test-shards) }}
+    env: *platform-env
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: ./.github/actions/platform
+        with:
+          save-cache: ${{ matrix.shard == 1 && 'true' || 'false' }}
+      - run: bun run test:pull-request --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+        env:
+          KITMAN_BASE_REVISION: origin/${{ github.base_ref }}
 
   # The tests that start real VMs, on Engines run as services. An ordinary test run leaves them out.
   environments:
@@ -261,19 +270,27 @@ jobs:
   # GitHub skips a job whose `needs` failed.
   platform:
     if: always() && (github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository)
-    needs: [lint, typecheck, web-build, site-build, test-rest, tests, changes, images, environments]
+    needs: [static, test-rest, tests, affected-tests, changes, images, environments]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Every part passed
-        run: test "$LINT $TYPECHECK $WEB_BUILD $SITE_BUILD $TEST_REST $TESTS" = 'success success success success success success'
+        run: test "$STATIC $TEST_REST" = 'success success'
         env:
-          LINT: ${{ needs.lint.result }}
-          TYPECHECK: ${{ needs.typecheck.result }}
-          WEB_BUILD: ${{ needs.web-build.result }}
-          SITE_BUILD: ${{ needs.site-build.result }}
+          STATIC: ${{ needs.static.result }}
           TEST_REST: ${{ needs.test-rest.result }}
+      - name: Every test passed, or on a pull request those its change may affect
+        run: |
+          if [ "$EVENT_NAME" = 'pull_request' ]; then
+            test "$AFFECTED_TESTS" = 'success' || { test "$TEST_SHARDS" = '[]' && test "$AFFECTED_TESTS" = 'skipped'; }
+          else
+            test "$TESTS" = 'success'
+          fi
+        env:
+          EVENT_NAME: ${{ github.event_name }}
           TESTS: ${{ needs.tests.result }}
+          TEST_SHARDS: ${{ needs.changes.outputs.test-shards }}
+          AFFECTED_TESTS: ${{ needs.affected-tests.result }}
       - name: The release images were built or are unaffected
         run: test "$CHANGES" = 'success' && { test "$IMAGES_CHANGED" != 'true' || test "$IMAGES" = 'success'; }
         env:
