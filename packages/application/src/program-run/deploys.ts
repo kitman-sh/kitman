@@ -1,9 +1,10 @@
-import type { Deploy, DeployStatus, DeployTargetRunning } from '@kitman/core'
+import type { Deploy, DeployStatus, DeployTargetRunning, UnusableSshAgent } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
 import { repoBindings, type runs } from '@kitman/db'
 import { and, eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { recordDeployIn, runningOn } from '../deploy-records'
+import { unusableDeploySshAgents } from '../deploy-ssh-agents'
 import { ApplicationError } from '../errors'
 import { scriptTagOf } from '../released-deploys'
 import { intakeIn } from '../program-events'
@@ -27,14 +28,19 @@ export interface DeploysStore {
     }
   ) => Effect.Effect<Deploy, Error>
   /**
-   * Checks the lease, and reads what `target` runs on the Run's repository, nothing before its first Deploy, and the
-   * repository's ordered list of Deploy Targets.
+   * Checks the lease, and reads what `target` runs on the Run's repository, nothing before its first Deploy, the
+   * repository's ordered list of Deploy Targets, and the Runners whose SSH agent a deploy to `target` needs and cannot use.
    */
   readonly deployTarget: (
     lease: ProgramLease,
     target: string
   ) => Effect.Effect<
-    { readonly target: string; readonly running?: DeployTargetRunning; readonly order: readonly string[] },
+    {
+      readonly target: string
+      readonly running?: DeployTargetRunning
+      readonly order: readonly string[]
+      readonly unusableSshAgents?: readonly UnusableSshAgent[]
+    },
     Error
   >
 }
@@ -96,7 +102,14 @@ export const deploysStore = ({ db, noticed, redactorFor }: StoreContext): Deploy
         const binding = yield* runRepository(tx, run)
         const running = yield* runningOn(tx, binding.id, target)
 
-        return { target, ...(running === undefined ? undefined : { running }), order: binding.deployTargetsJson }
+        const unusableSshAgents = yield* unusableDeploySshAgents(tx, run, binding, target)
+
+        return {
+          target,
+          ...(running === undefined ? undefined : { running }),
+          order: binding.deployTargetsJson,
+          ...(unusableSshAgents.length === 0 ? undefined : { unusableSshAgents })
+        }
       })
     )
 })

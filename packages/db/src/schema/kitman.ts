@@ -286,6 +286,8 @@ export const repoBindings = pgTable(
       .notNull(),
     /** The platform of the Repository Profile last read at the default target branch's head; null until one is. */
     projectPlatform: text('project_platform').$type<ProjectPlatform>(),
+    /** Its `deploy` command needs its Runner's SSH agent, as last read there too. */
+    deployNeedsSshAgent: boolean('deploy_needs_ssh_agent').default(false).notNull(),
     ...timestamps
   },
   table => [

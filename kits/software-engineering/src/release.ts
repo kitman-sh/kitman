@@ -18,7 +18,9 @@ import {
   type ComparedSide,
   type Comparison,
   defineLoop,
+  deployTarget,
   DeployTargetName,
+  type DeployTargetResult,
   letGo,
   recordRelease,
   release,
@@ -217,7 +219,8 @@ type Notes = typeof Notes.Type
 const Output = Schema.Struct({
   ...ReleaseRoleOutput.fields,
   status: ReleaseRoleStatus.annotate({
-    description: 'How the Release ended, such as deployed, published, gate_failed, services_not_started or not_due.'
+    description:
+      'How the Release ended, such as deployed, published, gate_failed, services_not_started, deploy_not_ready or not_due.'
   }),
   reason: Schema.String.annotate({ description: 'Why it stopped, or what happened, in a line.' }),
   tag: Schema.optional(Schema.String).annotate({ description: 'The tag it released, when it got that far.' }),
@@ -357,6 +360,11 @@ export class NotLanded extends Schema.TaggedError<NotLanded>()('NotLanded', {
   reason: Schema.String,
   changeRequest: Schema.optionalKey(ChangeRequestResult)
 }) {}
+
+/** No online Runner that may take the deploy has an unusable SSH agent that the deploy needs. */
+export class DeployReady extends Schema.TaggedClass<DeployReady>()('DeployReady', {}) {}
+
+export class DeployNotReady extends Schema.TaggedError<DeployNotReady>()('DeployNotReady', { reason: Schema.String }) {}
 
 export class Published extends Schema.TaggedClass<Published>()('Published', {
   tag: Schema.String,
@@ -1042,6 +1050,45 @@ export const landStep = step('land', {
     })
 })
 
+const agentWords = {
+  empty: 'holds no keys: load one into it with `ssh-add`',
+  unreachable:
+    'does not answer: start one that holds a key at its SSH_AUTH_SOCK, or restart the Runner with SSH_AUTH_SOCK naming one that runs'
+} as const
+
+const notReadyWords = (states: readonly DeployTargetResult[]) => {
+  const byRunner = new Map(
+    states.flatMap(state => (state.unusableSshAgents ?? []).map(agent => [agent.runner, agent.state] as const))
+  )
+
+  return [...byRunner].map(([runner, state]) => `the SSH agent of Runner ${runner} ${agentWords[state]}`).join('; ')
+}
+
+/**
+ * Whether the deploy can start once the tag is out: it fails when a Runner that may take the deploy to `target`, or with
+ * `promote` to a target on the way, has an unusable SSH agent and the repository's `deploy` command needs one.
+ */
+export const deployReady = step('ready', {
+  payload: { target: Schema.String, promote: Schema.optional(Schema.Boolean) },
+  success: DeployReady,
+  error: DeployNotReady,
+  run: ({ target, promote }) =>
+    Effect.gen(function* () {
+      const last = yield* deployTarget('target', { target })
+      const order = promote === true ? (last.order ?? []) : []
+      const before = order.slice(0, Math.max(order.indexOf(target), 0))
+      const states = yield* Effect.forEach(before, passed => deployTarget(`target:${passed}`, { target: passed }))
+      const unusable = notReadyWords([...states, last])
+
+      if (unusable !== '')
+        return yield* new DeployNotReady({
+          reason: `The deploy to ${target} needs its Runner's SSH agent, so nothing was tagged: ${unusable}. Then start the Release again.`
+        })
+
+      return new DeployReady()
+    })
+})
+
 /** Tags `revision` and publishes the release once; its own release of the tag at the same revision counts as done. */
 export const publish = step('publish', {
   payload: {
@@ -1168,6 +1215,7 @@ const landTarget = (input: Input, defaultBranch: () => string | undefined) =>
 /**
  * Releases a revision as Steps a fork can replace with a Layer. It holds the repository's release claim from before
  * `cut` until `publish` tagged, so no other Release of it cuts or tags meanwhile, whichever `cut` a fork provides.
+ * `ready` stops it before anyone is asked, and again right before it tags, while the deploy could not start.
  * With `deployPromote`, `deploy` promotes the tag along the repository's Deploy Targets up to `deployTarget`.
  * With `continues`, naming a tag an earlier Release published and failed after, it only deploys that tag.
  *
@@ -1182,11 +1230,11 @@ const landTarget = (input: Input, defaultBranch: () => string | undefined) =>
 export const releaseWith = (versioning: ReleaseVersioning = {}) =>
   defineLoop({
     id: 'release',
-    version: '5.9.0',
+    version: '5.10.0',
     intent: {
       goal: "Release the merged work it was started for: cut the next version, publish it, and deploy it where the repository's Deploy Targets say, or say why it stopped.",
       doneWhen: [
-        "The Output's `status` is one of `drafted`, `gate_failed`, `services_not_started`, `not_mergeable`, `rejected`, `deployed`, `published`, `already_released`, `rolled_back`, `deploy_failed`, `rollback_failed`, `export_failed`, `timed_out`, `not_deployed`, `not_due`, `nothing_to_release` and `version_taken`, and its `reason` says why the Run ended there.",
+        "The Output's `status` is one of `drafted`, `gate_failed`, `services_not_started`, `deploy_not_ready`, `not_mergeable`, `rejected`, `deployed`, `published`, `already_released`, `rolled_back`, `deploy_failed`, `rollback_failed`, `export_failed`, `timed_out`, `not_deployed`, `not_due`, `nothing_to_release` and `version_taken`, and its `reason` says why the Run ended there.",
         "When `status` is `deployed`, `published` or `already_released`, the Output's `tag` names the version. When `status` is `drafted`, the Output has `drafted`."
       ]
     },
@@ -1276,6 +1324,17 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
         takeOverOwnLoop: true,
         keep: 'run'
       })
+
+      /** Why the deploy could not start; undefined when it can, or when the Input deploys nothing. */
+      const deployHindrance = deploys
+        ? deployReady({
+            target: input.deployTarget ?? defaultTarget,
+            ...(input.deployPromote === undefined ? undefined : { promote: input.deployPromote })
+          }).pipe(
+            Effect.as(undefined),
+            Effect.catchTag('DeployNotReady', hindered => Effect.succeed(hindered))
+          )
+        : Effect.undefined
 
       /** Deploys a published tag, unless the Input says not to, and ends as that Deploy ended. */
       const deployPublished = (
@@ -1519,6 +1578,10 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
           } satisfies Output
 
         const gated = proved.revision
+        const hindered = yield* deployHindrance
+
+        if (hindered !== undefined)
+          return { status: 'deploy_not_ready', reason: hindered.reason, revision: gated } satisfies Output
 
         yield* claim('repository', { resource: releaseResource(input, context), takeOverOwnLoop: true, keep: 'run' })
 
@@ -1760,17 +1823,24 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
         // A claim a dead Release kept is taken over, since a Release always deploys what is newest.
         if (deploys) yield* claimDeployTarget
 
+        // An approval or a landing can take days, so the agent is looked at again right before each tag.
         const publishing = () =>
-          publish({
-            tag,
-            revision,
-            title: drafted.title,
-            notes: drafted.notes,
-            ...(input.prerelease === undefined ? undefined : { prerelease: true }),
-            ...(recordedPrevious === undefined ? undefined : { previousTag: recordedPrevious }),
-            ...(lands === undefined ? undefined : { branch: lands.target }),
-            ...(squashed ? { squashed: true } : undefined)
-          }).pipe(Effect.catchTag('TagTaken', taken => Effect.succeed(taken)))
+          Effect.gen(function* () {
+            const hinderedSince = yield* deployHindrance
+
+            if (hinderedSince !== undefined) return hinderedSince
+
+            return yield* publish({
+              tag,
+              revision,
+              title: drafted.title,
+              notes: drafted.notes,
+              ...(input.prerelease === undefined ? undefined : { prerelease: true }),
+              ...(recordedPrevious === undefined ? undefined : { previousTag: recordedPrevious }),
+              ...(lands === undefined ? undefined : { branch: lands.target }),
+              ...(squashed ? { squashed: true } : undefined)
+            }).pipe(Effect.catchTag('TagTaken', taken => Effect.succeed(taken)))
+          })
 
         // The forge holds the tag at another revision, and the Version Scheme gives no other to take.
         const versionTaken = (taken: TagTaken) =>
@@ -1874,6 +1944,15 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
           notesRecord = yield* recordNotes(`release-notes:${round}`, drafted)
           released = yield* publishing()
         }
+
+        if (released._tag === 'DeployNotReady')
+          return {
+            status: 'deploy_not_ready',
+            reason: released.reason,
+            notesArtifactId: notesRecord.artifactId,
+            revision,
+            ...landed
+          } satisfies Output
 
         const published = released
 

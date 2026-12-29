@@ -77,6 +77,7 @@ import {
   claimQueued,
   claimServed
 } from './program-run/shared'
+import { recordDeployNeedsSshAgent, unusableDeploySshAgents } from './deploy-ssh-agents'
 import { recordProjectPlatform } from './project-platform'
 import { runDisplays } from './run-displays'
 import { runHeaderOf } from './run-header'
@@ -1051,6 +1052,7 @@ const secondRunner = (
     readonly deployBesideSlots?: boolean
     readonly deployFromRelease?: boolean
     readonly deploySecrets?: boolean
+    readonly sshAgent?: NonNullable<RunnerCapabilities['sshAgent']>
     readonly harnesses?: readonly string[]
     readonly projectPlatforms?: readonly ProjectPlatform[]
     readonly harnessProviders?: HarnessProviders
@@ -4905,6 +4907,80 @@ contract('Claiming the oldest Run first', () => {
         expect((yield* run(headerOf(started))).isolationNotice).toContain('weaker isolation than a VM')
       })
   )
+
+  describe("the SSH agents a repository's deploy needs", () => {
+    const deployCapabilities = {
+      command: true,
+      deployBesideSlots: true,
+      deployFromRelease: true,
+      deploySecrets: true
+    } as const
+
+    const unusableFor = (space: Workspace, target: string) =>
+      Effect.gen(function* () {
+        const db = yield* KitmanDb
+        const runId = yield* openRun(space, hoursAgo(1))
+        const [asking] = yield* db.select().from(runs).where(eq(runs.id, runId))
+        const [binding] = yield* db.select().from(repoBindings).where(eq(repoBindings.id, space.repoBindingId))
+
+        if (asking === undefined || binding === undefined) return yield* Effect.die('no Run in a repository')
+
+        return yield* db.transaction(tx => unusableDeploySshAgents(tx, asking, binding, target))
+      })
+
+    const readAs = (space: Workspace, branch: string, needed: boolean) =>
+      Effect.flatMap(KitmanDb, db =>
+        recordDeployNeedsSshAgent(db, { repoBindingId: space.repoBindingId, branch, needed })
+      )
+
+    it.live(
+      "lists the requester's personal Runner while its agent is unusable, and only where a deploy needs one",
+      () =>
+        Effect.gen(function* () {
+          const space = yield* run(workspace)
+          yield* run(sharePersonalRunner(space, yield* run(workspace)))
+          yield* run(reports(space, { ...deployCapabilities, sshAgent: 'empty' }))
+
+          expect(yield* run(unusableFor(space, 'production'))).toEqual([])
+
+          yield* run(readAs(space, 'release/next', true))
+          expect(yield* run(unusableFor(space, 'production'))).toEqual([])
+
+          yield* run(readAs(space, 'main', true))
+          expect(yield* run(unusableFor(space, 'production'))).toEqual([{ runner: 'One-slot runner', state: 'empty' }])
+
+          yield* run(reports(space, { sshAgent: 'unreachable' }))
+          expect(yield* run(unusableFor(space, 'production'))).toEqual([
+            { runner: 'One-slot runner', state: 'unreachable' }
+          ])
+
+          for (const sshAgent of ['ready', 'not_set'] as const) {
+            yield* run(reports(space, { sshAgent }))
+            expect(yield* run(unusableFor(space, 'production'))).toEqual([])
+          }
+
+          yield* run(reports(space, { sshAgent: 'empty' }))
+          yield* run(readAs(space, 'main', false))
+          expect(yield* run(unusableFor(space, 'production'))).toEqual([])
+        })
+    )
+
+    it.live('leaves out a shared Runner, which runs no deploy script unless the target names it', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        yield* run(reports(space, { ...deployCapabilities, sshAgent: 'ready' }))
+        yield* run(secondRunner(space, { ...deployCapabilities, sshAgent: 'empty' }))
+        yield* run(readAs(space, 'main', true))
+
+        expect(yield* run(unusableFor(space, 'production'))).toEqual([])
+
+        yield* run(namesRunners(space, { production: [`${space.id}-runner-2`], staging: [`${space.id}-runner`] }))
+
+        expect(yield* run(unusableFor(space, 'production'))).toEqual([{ runner: 'Second runner', state: 'empty' }])
+        expect(yield* run(unusableFor(space, 'staging'))).toEqual([])
+      })
+    )
+  })
 
   it.live("refuses a Windows project's Run at its start, naming the platform", () =>
     Effect.gen(function* () {

@@ -13,6 +13,7 @@ mkdir -p "$DIR/deployer" "$DIR/checkout/.kitman"
 printf '#!/bin/sh\\n%s\\n' "$DEPLOYS" >"$DIR/deployer/deploy"
 chmod +x "$DIR/deployer/deploy"
 cp "$SCRIPT" "$DIR/checkout/.kitman/deploy"
+if [ -n "$REPO" ]; then git config --global kitman.deployRepo "$REPO"; fi
 for repo in deployer checkout; do
   git init --quiet "$DIR/$repo"
   git -C "$DIR/$repo" add .
@@ -23,12 +24,27 @@ git -C "$DIR/checkout" remote add origin "file://$DIR/checkout"
 exec "$DIR/checkout/.kitman/deploy" 0.14.0 0.13.1
 `
 
-const run = (options: { readonly configured: boolean; readonly deploys: string }) => {
+const run = (options: {
+  readonly configured: boolean
+  readonly deploys: string
+  /** The deploy repository's URL in place of the fixture's own. */
+  readonly repo?: string
+  /** What stands in for `ssh`. */
+  readonly ssh?: string
+}) => {
   const dir = Bun.spawnSync(['mktemp', '-d']).stdout.toString().trim()
 
   try {
     const ran = Bun.spawnSync(['bash', '-c', fixture], {
-      env: { ...Bun.env, DIR: dir, SCRIPT: script, CONFIGURED: String(options.configured), DEPLOYS: options.deploys }
+      env: {
+        ...Bun.env,
+        DIR: dir,
+        SCRIPT: script,
+        CONFIGURED: String(options.configured),
+        DEPLOYS: options.deploys,
+        REPO: options.repo ?? '',
+        ...(options.ssh === undefined ? undefined : { GIT_SSH_COMMAND: options.ssh })
+      }
     })
 
     return { exitCode: ran.exitCode, last: ran.stdout.toString().trimEnd().split('\n').at(-1) }
@@ -49,4 +65,29 @@ test('fails before anything changes on a Runner that names no deploy repository'
     exitCode: 1,
     last: "kitman-deploy: failed this Runner's git config has no kitman.deployRepo"
   })
+})
+
+test("fails with git's reason when the SSH agent gives it no key", () => {
+  const { exitCode, last } = run({
+    configured: false,
+    deploys: 'exit 0',
+    repo: 'ssh://git@deploys.example/acme/deployer.git',
+    ssh: 'echo "git@deploys.example: Permission denied (publickey)." >&2; exit 255;'
+  })
+
+  expect(exitCode).toBe(1)
+  expect(last).toBe(
+    'kitman-deploy: failed could not clone kitman.deployRepo: git@deploys.example: Permission denied (publickey). fatal: Could not read from remote repository.'
+  )
+})
+
+test("names neither the repository's URL nor its credentials when git's reason holds them", () => {
+  const { last } = run({
+    configured: false,
+    deploys: 'exit 0',
+    repo: 'https://bot:hunter2@127.0.0.1:1/acme/deployer.git'
+  })
+
+  expect(last).toStartWith('kitman-deploy: failed could not clone kitman.deployRepo: fatal: unable to access')
+  expect(last).not.toContain('hunter2')
 })

@@ -2683,6 +2683,23 @@
             "items": {
               "type": "string"
             }
+          },
+          "unusableSshAgents": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "runner": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string",
+                  "enum": ["empty", "unreachable"]
+                }
+              },
+              "required": ["runner", "state"],
+              "additionalProperties": true
+            }
           }
         },
         "required": ["target"],
