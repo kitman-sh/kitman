@@ -3,6 +3,7 @@ import { makeCompression } from '@kitman/core/compression'
 import { digestSha256 } from '@kitman/core/crypto'
 import { decodeJsonStringSync } from '@kitman/core/json'
 import { macosIsolationNotice } from '@kitman/core/project-platform'
+import { shownRunStatus } from '@kitman/core/run-status.test-support'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
@@ -292,6 +293,7 @@ describe('kitman run', () => {
             Response.json({
               run: teamlessRun,
               display: { state: 'running', retried: false },
+              projectedStatus: shownRunStatus('running'),
               header: { loopTitle: 'Build' },
               graph: { columns: [], needs: [] },
               steps: [],
@@ -330,6 +332,7 @@ describe('kitman run', () => {
             Response.json({
               run: teamlessRun,
               display: { state: 'running', retried: false },
+              projectedStatus: shownRunStatus('running'),
               header: { loopTitle: 'Build' },
               graph: {
                 columns: [],
@@ -393,6 +396,7 @@ describe('kitman run', () => {
             Response.json({
               run: teamlessRun,
               display: { state: 'running', retried: false },
+              projectedStatus: shownRunStatus('running'),
               header: {
                 loopTitle: 'Release',
                 inputSources: [
@@ -437,6 +441,7 @@ describe('kitman run', () => {
             Response.json({
               run: teamlessRun,
               display: { state: 'running', retried: false },
+              projectedStatus: shownRunStatus('running'),
               header: { loopTitle: 'Build', isolationNotice: macosIsolationNotice },
               graph: { columns: [], needs: [] },
               steps: [],
@@ -472,6 +477,7 @@ describe('kitman run', () => {
             Response.json({
               run: teamlessRun,
               display: { state: 'running', retried: false },
+              projectedStatus: shownRunStatus('running'),
               header: { loopTitle: 'Build', baseBranch: { branch: 'release/next', layer: 'mission' } },
               graph: { columns: [], needs: [] },
               steps: [],
@@ -1016,7 +1022,7 @@ describe('kitman run', () => {
     )
   )
 
-  it.live("lists the Workspace's Runs by state and Team, each with its label, mini graph and what now", () =>
+  it.live("lists the Workspace's Runs by state and Team, each with its projected status and mini graph", () =>
     cliTest(() =>
       Effect.gen(function* () {
         yield* loggedIn
@@ -1031,6 +1037,10 @@ describe('kitman run', () => {
                   loop: { id: 'build', title: 'Build' },
                   task: { id: 'task-1', key: 'KIT-7', title: 'Retry webhook deliveries' },
                   display: { state: 'failed', retried: true, summary: 'test: 1 of 3 checks failed' },
+                  projectedStatus: shownRunStatus('failed', {
+                    reason: '1 of 3 checks failed',
+                    facts: { retries: 2 }
+                  }),
                   miniGraph: ['succeeded', 'succeeded', 'failed'],
                   steps: ['succeeded', 'succeeded', 'failed']
                 },
@@ -1038,6 +1048,7 @@ describe('kitman run', () => {
                   run: { ...run, id: 'run-2', status: 'failed' },
                   loop: { id: 'research', title: 'Research' },
                   display: { state: 'failed', retried: false },
+                  projectedStatus: shownRunStatus('failed'),
                   miniGraph: ['failed'],
                   steps: ['failed']
                 },
@@ -1045,8 +1056,21 @@ describe('kitman run', () => {
                   run: { ...run, id: 'run-3', status: 'completed' },
                   loop: { id: 'errand', title: 'Errand' },
                   display: { state: 'partial', retried: false, summary: `f1:\n${'x'.repeat(2_000)}` },
+                  projectedStatus: shownRunStatus('partial', {
+                    reason: '1 part missing',
+                    facts: { retries: 0, missing: 1 }
+                  }),
                   miniGraph: ['succeeded'],
                   steps: ['succeeded']
+                },
+                {
+                  run: { ...run, id: 'run-4' },
+                  loop: { id: 'build', title: 'Build' },
+                  display: { state: 'running', retried: true, summary: 'In implement/agentWork' },
+                  projectedStatus: shownRunStatus('running', { facts: { retries: 1 } }),
+                  miniGraph: ['running'],
+                  steps: ['running'],
+                  stepTitle: 'Implement'
                 }
               ]
             })
@@ -1062,9 +1086,10 @@ describe('kitman run', () => {
           teamId: 'p1'
         })
         expect((yield* logged).split('\n')).toEqual([
-          'Failed · Retried  ✓✓✗  KIT-7 Retry webhook deliveries  test: 1 of 3 checks failed  run-1',
+          'Failed · 1 of 3 checks failed · 2 retries  ✓✓✗  KIT-7 Retry webhook deliveries  run-1',
           'Failed  ✗  Research  run-2',
-          `Partial  ✓  Errand  f1: ${'x'.repeat(116)}…  run-3`
+          'Partial · 1 part missing  ✓  Errand  run-3',
+          'Running · 1 retry  ◐  Build  Implement  run-4'
         ])
       })
     )
@@ -1079,7 +1104,8 @@ describe('kitman run', () => {
         const item = {
           run: { ...run, status: 'completed' },
           loop: { id: 'build', title: 'Build' },
-          display: { state: 'succeeded', retried: false }
+          display: { state: 'succeeded', retried: false },
+          projectedStatus: shownRunStatus('succeeded')
         }
 
         const api = fakeApi({ 'GET /v1/workspaces/workspace-1/runs': () => Response.json({ items: [item] }) })
@@ -1139,6 +1165,7 @@ describe('kitman run show', () => {
             Response.json({
               run,
               display: { state: 'running', retried: false },
+              projectedStatus: shownRunStatus('running'),
               header: { loopTitle: 'Build' },
               graph: { columns: [], needs: [] },
               steps: [
@@ -1223,6 +1250,7 @@ describe('kitman run show', () => {
             Response.json({
               run,
               display: { state: 'running', retried: false },
+              projectedStatus: shownRunStatus('running'),
               header: { loopTitle: 'Build' },
               graph: { columns: [], needs: [] },
               steps: [
@@ -1309,6 +1337,7 @@ describe('kitman run show', () => {
             Response.json({
               run,
               display: { state: 'running', retried: false },
+              projectedStatus: shownRunStatus('running'),
               header: { loopTitle: 'Build' },
               graph: { columns: [], needs: [] },
               steps: [
@@ -1358,6 +1387,7 @@ describe('kitman run show', () => {
             Response.json({
               run,
               display: { state: 'running', retried: false },
+              projectedStatus: shownRunStatus('running'),
               header: { loopTitle: 'Build' },
               graph: { columns: [], needs: [] },
               steps: [],
@@ -1399,6 +1429,7 @@ describe('kitman run show', () => {
             Response.json({
               run,
               display: { state: 'running', retried: false },
+              projectedStatus: shownRunStatus('running'),
               header: { loopTitle: 'Build' },
               graph: { columns: [], needs: [] },
               steps: [],
@@ -1445,6 +1476,7 @@ describe('kitman run show', () => {
                 }
               },
               display: { state: 'succeeded', retried: false },
+              projectedStatus: shownRunStatus('succeeded'),
               header: { loopTitle: 'Build' },
               graph: { columns: [], needs: [] },
               steps: [],
@@ -1472,7 +1504,7 @@ describe('kitman run show', () => {
 })
 
 describe('kitman run show display', () => {
-  it.live('prints the display state, the Retried marker and what now for a failed Run with a retried Step', () =>
+  it.live('prints the projected status and what now for a failed Run with a retried Step', () =>
     cliTest(() =>
       Effect.gen(function* () {
         yield* loggedIn
@@ -1484,6 +1516,7 @@ describe('kitman run show display', () => {
             Response.json({
               run: { ...run, status: 'failed', failureSummary: 'verify:2 failed: test' },
               display: { state: 'failed', retried: true, summary: 'verify:2 failed: test' },
+              projectedStatus: shownRunStatus('failed', { reason: 'A check failed: test', facts: { retries: 1 } }),
               header: { loopTitle: 'Build' },
               graph: { columns: [], needs: [] },
               steps: [
@@ -1512,7 +1545,59 @@ describe('kitman run show display', () => {
 
         yield* kitman(['run', 'show', 'run-1'], api.fetch)
 
-        expect(yield* logged).toContain(['Run run-1: Failed · Retried', 'Now: verify:2 failed: test'].join('\n'))
+        expect(yield* logged).toContain(
+          ['Run run-1: Failed · A check failed: test · 1 retry', 'Now: verify:2 failed: test'].join('\n')
+        )
+      })
+    )
+  )
+
+  it.live('list and show give a succeeded Run with one retry as Succeeded and "1 retry", once', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const succeeded = {
+          run: { ...run, status: 'completed' },
+          display: { state: 'succeeded', retried: true },
+          projectedStatus: shownRunStatus('succeeded', { reason: '1 retry', facts: { retries: 1 } })
+        }
+
+        const api = fakeApi({
+          'GET /v1/workspaces/workspace-1/runs': () =>
+            Response.json({
+              items: [
+                { ...succeeded, loop: { id: 'build', title: 'Build' }, miniGraph: ['succeeded'], steps: ['succeeded'] }
+              ]
+            }),
+          'GET /v1/runs/run-1/intent': noIntent,
+          'GET /v1/runs/run-1/drift': noDrift,
+          'GET /v1/runs/run-1/overview': () =>
+            Response.json({
+              ...succeeded,
+              header: { loopTitle: 'Build' },
+              graph: { columns: [], needs: [] },
+              steps: [],
+              questions: [],
+              children: [],
+              activities: [],
+              artifacts: [],
+              findings: [],
+              events: [],
+              evidence: [],
+              steers: [],
+              waiting: [],
+              closures: []
+            })
+        })
+
+        yield* kitman(['run', 'list'], api.fetch)
+        yield* kitman(['run', 'show', 'run-1'], api.fetch)
+
+        const lines = (yield* logged).split('\n')
+
+        expect(lines[0]).toBe('Succeeded · 1 retry  ✓  Build  run-1')
+        expect(lines[1]).toBe('Run run-1: Succeeded · 1 retry')
       })
     )
   )
@@ -1532,6 +1617,7 @@ describe('kitman run show display', () => {
             Response.json({
               run: { ...run, status: 'running', attempt: 2, retriedBy: { runId: 'pm-1', reason } },
               display: { state: 'running', retried: true },
+              projectedStatus: shownRunStatus('running'),
               header: { loopTitle: 'Build' },
               graph: { columns: [], needs: [] },
               steps: [],
@@ -1587,6 +1673,7 @@ describe('kitman run show display', () => {
               run,
               header: { loopTitle: 'Build' },
               display: { state: 'running', retried: true, summary: 'In fix:1' },
+              projectedStatus: shownRunStatus('running', { facts: { retries: 1 } }),
               graph: {
                 columns: [
                   [node('implement', 'agent', 'succeeded', ['failed', 'succeeded'])],
@@ -1620,7 +1707,7 @@ describe('kitman run show display', () => {
 
         expect(yield* logged).toContain(
           [
-            'Run run-1: Running · Retried',
+            'Run run-1: Running · 1 retry',
             'Now: In fix:1',
             '1. implement agent Succeeded, 2 attempts',
             '2. review:correctness agent Succeeded · review:security agent Succeeded',
@@ -1648,6 +1735,7 @@ describe('kitman run show on a Plan Run', () => {
               run,
               header: { loopTitle: 'Plan' },
               display: { state: 'running', retried: false },
+              projectedStatus: shownRunStatus('running'),
               graph: {
                 columns: [
                   [
@@ -1723,6 +1811,7 @@ describe('kitman run close', () => {
             Response.json({
               run: { ...run, status: 'canceled', closure: complete },
               display: { state: 'stopped', retried: false },
+              projectedStatus: shownRunStatus('stopped'),
               header: { loopTitle: 'Build' },
               graph: { columns: [], needs: [] },
               steps: [],
@@ -2072,7 +2161,7 @@ describe('kitman inbox', () => {
     )
   )
 
-  it.live('prints a My Teams card’s latest Run by its display state', () =>
+  it.live('prints a My Teams card’s latest Run by its projected status', () =>
     cliTest(() =>
       Effect.gen(function* () {
         yield* loggedIn
@@ -2088,7 +2177,13 @@ describe('kitman inbox', () => {
             team: { id: 'team-1', key: 'ENG', name: 'Engineering' },
             state: { name: 'Todo', category: 'unstarted' }
           },
-          runs: [{ ...run, display: { state: 'blocked', retried: false, summary: 'No eligible Runner is online' } }],
+          runs: [
+            {
+              ...run,
+              display: { state: 'blocked', retried: false, summary: 'No eligible Runner is online' },
+              projectedStatus: shownRunStatus('blocked', { reason: 'No eligible Runner is online' })
+            }
+          ],
           questions: [],
           changeRequests: [],
           proposals: [],
