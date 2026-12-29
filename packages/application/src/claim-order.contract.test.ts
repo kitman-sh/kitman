@@ -5595,6 +5595,41 @@ contract('Claiming the oldest Run first', () => {
     })
   )
 
+  it.live(
+    'says that a check keeps being given back once its lease was lost several times in a row, until it runs',
+    () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const checking = yield* run(verifying(space, hoursAgo(1), { resourceClass: 'compute' }))
+        const { claim } = runner(space)
+
+        const loseLease = Effect.gen(function* () {
+          const claimed = yield* run(claim(createId(), undefined, { pool: 'compute' }))
+          expect(claimed?.runId).toBe(checking)
+
+          yield* run(
+            Effect.flatMap(KitmanDb, db =>
+              db
+                .update(workUnits)
+                .set({ leaseExpiresAt: hoursAgo(1) })
+                .where(eq(workUnits.id, claimed?.id ?? ''))
+            )
+          )
+        })
+
+        yield* loseLease
+        yield* loseLease
+        expect((yield* run(queuedOf(checking)))[0]).not.toHaveProperty('givenBack')
+
+        yield* loseLease
+        const [place] = yield* run(queuedOf(checking))
+        expect(place?.givenBack).toBe('Runners claimed it 3 times in a row and gave it back unfinished each time')
+
+        yield* run(claim(createId(), undefined, { pool: 'compute' }))
+        expect(yield* run(queuedOf(checking))).toEqual([])
+      })
+  )
+
   it.live('gives the slot of a Run that waits back, and queues it again for a slot once it has work', () =>
     Effect.gen(function* () {
       const space = yield* run(workspace)

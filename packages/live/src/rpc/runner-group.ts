@@ -96,14 +96,20 @@ const EventFilterValue = Schema.Union([Schema.String, Schema.Finite, Schema.Bool
 /** Work may be claimable: a hint, since the claim stays authoritative. */
 export const WorkAvailable = Schema.TaggedStruct('WorkAvailable', {})
 
+/**
+ * The Work Unit, and the lease of it the signal is about, as the replica may hold the Work Unit again under a newer one
+ * when the signal arrives. An older API leaves the lease out.
+ */
+const heldWork = { workUnitId: Schema.String, leaseId: Schema.optionalKey(Schema.String) }
+
 /** The replica no longer holds this Work Unit's lease; stop it and report nothing. */
-export const LeaseRevoked = Schema.TaggedStruct('LeaseRevoked', { workUnitId: Schema.String })
+export const LeaseRevoked = Schema.TaggedStruct('LeaseRevoked', heldWork)
 
 /** The Work Unit's outcome is already recorded; stop it and report nothing. */
-export const Settled = Schema.TaggedStruct('Settled', { workUnitId: Schema.String })
+export const Settled = Schema.TaggedStruct('Settled', heldWork)
 
 /** A cancellation was accepted for this Work Unit; stop it and report it canceled. */
-export const Canceled = Schema.TaggedStruct('Canceled', { workUnitId: Schema.String })
+export const Canceled = Schema.TaggedStruct('Canceled', heldWork)
 
 /** The Run settled; drop its checkouts. */
 export const RunSettled = Schema.TaggedStruct('RunSettled', { runId: Schema.String })

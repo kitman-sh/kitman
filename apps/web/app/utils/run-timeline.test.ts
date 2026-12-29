@@ -328,6 +328,25 @@ describe('runWaitingReasons', () => {
     ])
     expect(runWaitingLine(waiting)).toBe('waiting: Runner "build-box" paused claiming work because its disk is low')
   })
+
+  test('says that Runners keep giving a check back instead of its place in the queue', () => {
+    const waiting = {
+      kind: 'queue',
+      name: 'verify',
+      workUnitId: 'unit-1',
+      rank: 'in_progress',
+      position: 1,
+      reason: 'next in line for a free Runner slot',
+      givenBack: 'Runners claimed it 9 times in a row and gave it back unfinished each time'
+    } as const
+
+    expect(runWaitingReasons({ ...shown, waiting: [waiting] })).toEqual([
+      'A Runner that finishes verify: Runners claimed it 9 times in a row and gave it back unfinished each time'
+    ])
+    expect(runWaitingLine(waiting)).toBe(
+      'waiting: Runners claimed it 9 times in a row and gave it back unfinished each time'
+    )
+  })
 })
 
 describe('evidenceByStep', () => {

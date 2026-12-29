@@ -1154,6 +1154,15 @@ Kitman grants (`runner_claim_granted`), counts full (`runner_claim_replica_full`
 still open after 10 seconds (`runner_claim_open`), and how and after how long every claim ended, interrupted ones
 included (`runner_claim_ended`).
 
+A slot that lets claimed work go without reporting an outcome logs `runner_work_let_go`, with the Work Unit, its lease,
+the slot and the `reason`: `lease_lost` when Kitman refused the lease, `lease_revoked` when Kitman pushed that it ended,
+`claimed_again` when another slot of the replica claimed the work since, `settled` when Kitman already had its outcome,
+`checks_gone`, `deploy_cut_off`, `deferred` such as for a Step parked on a Question, `runner_stopping`, `failed` or
+`claim_answered_late`. A `detail` gives the error, if any. A pushed stop names the lease it is about, so one for a lost
+lease never stops the same work claimed again. An attempt whose predecessor still winds down in another slot of the
+replica starts once that one has ended. A check Runners gave back three times in a row says so on its Run instead of its
+place in the queue.
+
 ### SandboxBackend
 
 The Runner runs every agent through its Agent Backend, herdr, inside a SandboxBackend. herdr refuses a
