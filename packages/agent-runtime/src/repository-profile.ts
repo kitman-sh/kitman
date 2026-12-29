@@ -399,8 +399,15 @@ export const profileAtHead = (read: Option.Option<ReadRepository>, branch: strin
     file: config?.file ?? repositoryConfigFile,
     constraints: config === undefined ? [] : profileConstraints(config.profile),
     platform: config === undefined ? 'linux' : profilePlatform(config.profile),
-    branch
+    branch,
+    ...(config !== undefined && deployNeedsSshAgent(config.profile) ? { deployNeedsSshAgent: true } : undefined)
   }
+}
+
+const deployNeedsSshAgent = ({ commands }: RepositoryProfile) => {
+  const deploy = commands?.deploy
+
+  return deploy !== undefined && !Predicate.isString(deploy) && deploy.sshAgent === true
 }
 
 /** The platform a Profile's project needs. */
