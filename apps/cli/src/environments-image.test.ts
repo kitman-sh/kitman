@@ -284,7 +284,9 @@ realEngineTests(it => {
           {
             name: 'unlisted',
             status: 'failed',
-            outputTail: expect.stringMatching(/connection reset by peer.*Docker was refused mirror\.gcr\.io/su)
+            outputTail: expect.stringMatching(
+              /request to https:\/\/mirror\.gcr\.io\S+ 403 Forbidden\nDocker was refused mirror\.gcr\.io/su
+            )
           }
         ]
 
