@@ -285,6 +285,115 @@ describe('build', () => {
       })
     ))
 
+  describe('a Task whose blocker another plan delivered', () => {
+    const read = (state: 'landed' | 'missing') => ({
+      status: 'read',
+      repoBindingId: 'repo-a',
+      base: { branch: 'main', revision: 'main-1' },
+      blockers: [{ key: 'KIT-7', integration: 'kitman/OTHER-1/integration', state }],
+      readAt: '2026-12-28T10:00:00.000Z'
+    })
+
+    const tasked = (input: { readonly revision?: string }, script: Partial<TestLoopScript>) => {
+      const hosted = host()
+
+      return Effect.map(
+        testLoop(build, {
+          context: buildContext,
+          input: { ...words, taskId: 'task-1', ...input },
+          outputs: { ...synced, 'implemented/implement': { ...implemented, criteria: [] } },
+          verifications: { 'rallied/reviewed/verify': passing('r1') },
+          children: { 'rallied/reviewed/review': review([]) },
+          activities: hosted.activities,
+          ...script
+        }),
+        run => ({ ...hosted, run })
+      )
+    }
+
+    const merge = {
+      type: 'change_request.closed',
+      payload: { merged: true, targetBranch: 'main', repository: 'repo-a' }
+    } as const
+
+    it('starts nothing until the change landed on its base, and says both', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run } = yield* tasked(
+            {},
+            {
+              hostSteps: {
+                'blockersAwaited/baseLooked/read': read('missing'),
+                'blockersAwaited/baseLooked#2/read': read('missing'),
+                'blockersAwaited/baseLooked#3/read': read('landed')
+              },
+              // Another change merged first; then nobody told the Run of the one it waits for.
+              events: { 'blockersAwaited/baseLooked/landed': merge }
+            }
+          )
+
+          expect(run.steps.map(({ name }) => name).slice(0, 8)).toEqual([
+            'blockersAwaited/baseLooked/read',
+            'blockersAwaited/baseLooked/waiting',
+            'blockersAwaited/baseLooked/landed',
+            'blockersAwaited/baseLooked#2/read',
+            'blockersAwaited/baseLooked#2/landed',
+            'blockersAwaited/baseLooked#3/read',
+            'blockersAwaited/baseLooked#3/held',
+            'write-back:started'
+          ])
+          expect(run.hostRequests.filter(({ kind }) => kind === 'artifact')).toMatchObject([
+            { request: { title: 'Waiting for KIT-7', text: expect.stringContaining('kitman/OTHER-1/integration') } },
+            { request: { title: 'main has KIT-7', text: expect.stringContaining('landed on `main`') } }
+          ])
+          expect(Exit.isSuccess(run.result)).toBe(true)
+        })
+      ))
+
+    it("waits on another plan's branch it is given until that branch has the change, not the one it is made from", () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const onPlan = (state: 'behind' | 'merged_in') => ({
+            status: 'read',
+            repoBindingId: 'repo-a',
+            base: { branch: 'kitman/PLAN-1/integration', revision: 'head-1' },
+            madeFrom: { branch: 'main', revision: 'main-1' },
+            blockers: [{ key: 'KIT-7', integration: 'kitman/OTHER-1/integration', state }],
+            readAt: '2026-12-28T10:00:00.000Z'
+          })
+
+          const { run } = yield* tasked(
+            {},
+            {
+              hostSteps: {
+                'blockersAwaited/baseLooked/read': onPlan('behind'),
+                'blockersAwaited/baseLooked#2/read': onPlan('merged_in')
+              }
+            }
+          )
+
+          expect(run.waits).toHaveLength(1)
+          expect(run.hostRequests.find(({ kind }) => kind === 'artifact')?.request).toMatchObject({
+            text: expect.stringContaining('This starts once `kitman/PLAN-1/integration` has it.')
+          })
+          expect(Exit.isSuccess(run.result)).toBe(true)
+        })
+      ))
+
+    it('does not wait on a revision its plan chose', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run } = yield* tasked(
+            { revision: 'c'.repeat(40) },
+            { hostSteps: { 'blockersAwaited/baseLooked/read': read('missing') } }
+          )
+
+          expect(run.waits).toEqual([])
+          expect(Exit.isSuccess(run.result)).toBe(true)
+        })
+      ))
+  })
+
   it('makes its epic branch first under epic delivery, and reviews the sub-task against it', () =>
     Effect.runPromise(
       Effect.gen(function* () {
@@ -2690,7 +2799,8 @@ describe('build', () => {
           activities
         })
 
-        expect(run.steps.map(step => step.name).slice(0, 5)).toEqual([
+        expect(run.steps.map(step => step.name).slice(0, 6)).toEqual([
+          'blockersAwaited/baseLooked/read',
           'write-back:started',
           'criteria:start',
           'implemented/implement',
@@ -6503,7 +6613,7 @@ describe('build, of a Task whose criteria serve more than one promise', () => {
           }
         })
 
-        expect(run.visits[0]).toMatchObject({ name: 'reproduced', outcome: 'Reproduced' })
+        expect(run.visits.find(({ name }) => name === 'reproduced')).toMatchObject({ outcome: 'Reproduced' })
         expect(promptOf(run)).toContain(asks)
         expect(requests).toEqual([{ criteria: [movedText], body: entry.body, outcome: 'bug' }])
         expect(output(run)).toMatchObject({

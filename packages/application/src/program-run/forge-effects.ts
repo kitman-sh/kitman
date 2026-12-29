@@ -1895,7 +1895,7 @@ const forgeTarget = (row: typeof repoBindings.$inferSelect): ChangeRequestReposi
 }
 
 /** The Run's repository, as a forge target. */
-const runRepository = (
+export const runRepository = (
   tx: Transaction,
   run: typeof runs.$inferSelect,
   repoBindingId: string | null = run.repoBindingId
@@ -2098,16 +2098,20 @@ const taskKeyOf = (tx: Transaction, run: typeof runs.$inferSelect) =>
  * from its target branch when the Run starts from one, made first from the layers beneath it and that repository's
  * default branch.
  */
-const integrationTargetIn = (tx: Transaction, run: typeof runs.$inferSelect, repoBindingId: string | null) =>
+export const integrationTargetIn = (tx: Transaction, run: typeof runs.$inferSelect, repoBindingId: string | null) =>
   Effect.gen(function* () {
     const { row, target } = yield* runRepository(tx, run, repoBindingId)
     const onTarget = isTargetLayer(run.baseBranchLayer) ? run.baseBranchLayer : undefined
     const base = runBaseOn(run, row)
 
     const beneath =
-      row.id === run.repoBindingId || onTarget === undefined || run.taskId === null
+      row.id === run.repoBindingId || onTarget === undefined
         ? undefined
-        : madeFrom(yield* taskBranchLayers(tx, run.workspaceId, run.taskId), row.defaultTargetBranch, onTarget)
+        : madeFrom(
+            run.taskId === null ? {} : yield* taskBranchLayers(tx, run.workspaceId, run.taskId),
+            row.defaultTargetBranch,
+            onTarget
+          )
 
     const madeFirst =
       beneath === undefined

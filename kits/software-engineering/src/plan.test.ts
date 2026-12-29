@@ -715,6 +715,163 @@ describe('plan', () => {
       })
     ))
 
+  it("says why it leaves the Mission's target branch", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* planLoop({
+          input: {
+            words: 'add SSO',
+            missionId: 'mission-1',
+            branch: 'develop',
+            missionBranchUnused: { branch: 'integration/inbox', layer: 'input' }
+          },
+          outputs: { ...planned, 'drafted/plan': drafted([ticket('web')]) },
+          answers: { 'chosen/next': 'Finish' },
+          activities: host().activities
+        })
+
+        expect(run.hostRequests.filter(({ kind }) => kind === 'artifact')).toContainEqual(
+          expect.objectContaining({
+            request: {
+              kind: 'delivery',
+              title: "Not delivered to the Mission's branch integration/inbox",
+              text: expect.stringContaining('this Run was given a branch of its own')
+            }
+          })
+        )
+      })
+    ))
+
+  describe('a ticket whose blocker another plan delivered', () => {
+    const integration = 'kitman/PLAN-1/integration'
+    const elsewhere = 'kitman/OTHER-1/integration'
+
+    const read = (state: 'landed' | 'merged_in' | 'behind' | 'missing', mainAt = 'main-2') => ({
+      status: 'read',
+      repoBindingId: 'repo-a',
+      base: { branch: integration, revision: 'head-0' },
+      madeFrom: { branch: 'main', revision: mainAt },
+      blockers: [{ key: 'KIT-7', integration: elsewhere, state }],
+      readAt: '2026-12-28T10:00:00.000Z'
+    })
+
+    const landed = {
+      type: 'change_request.closed',
+      payload: { merged: true, targetBranch: 'main', repository: 'repo-a' }
+    } as const
+
+    const scripted = (hosted: ReturnType<typeof host>, script: Partial<TestLoopScript>): TestLoopScript => ({
+      input: { words: 'add SSO to the admin app' },
+      outputs: { ...planned, 'drafted/plan': drafted([ticket('web')]) },
+      answers: { 'chosen/next': 'Implement now' },
+      children: { 'ticketBuilt[web]/buildTried/build': buildOutput('web') },
+      activities: hosted.activities,
+      ...script
+    })
+
+    const based = 'ticketBuilt[web]/ticketBased'
+
+    it('waits for the landing, then merges its base into the integration branch before the Build starts', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const hosted = host()
+
+          const run = yield* planLoop(
+            scripted(hosted, {
+              hostSteps: {
+                [`${based}/blockersAwaited/baseLooked/read`]: read('missing'),
+                [`${based}/blockersAwaited/baseLooked#2/read`]: read('behind')
+              },
+              events: { [`${based}/blockersAwaited/baseLooked/landed`]: landed }
+            })
+          )
+
+          expect(run.waits).toMatchObject([
+            {
+              event: 'change_request.closed',
+              filter: { merged: true, targetBranch: integration, repository: 'repo-a' },
+              since: '2026-12-28T10:00:00.000Z',
+              or: [
+                {
+                  event: 'change_request.closed',
+                  filter: { merged: true, targetBranch: 'main', repository: 'repo-a' }
+                },
+                { event: 'run.steered' }
+              ]
+            }
+          ])
+          expect(run.hostRequests.find(({ kind }) => kind === 'blockers_in_base')?.request).toEqual({
+            ticket: { taskId: 'task-web', repoBindingId: 'repo-a' }
+          })
+          expect(hosted.opened[0]).toMatchObject({
+            source: `${integration}-base/main-2`,
+            target: integration,
+            repoBindingId: 'repo-a'
+          })
+          // The catch-up merged first, so the Build starts from the head that has the blocker's change.
+          expect(hosted.merging.map(({ changeRequestId }) => changeRequestId)).toEqual(['cr-final-1', 'cr-web'])
+          expect(builds(run).map(([, input]) => input)).toMatchObject([{ taskId: 'task-web', revision: 'head-1' }])
+          expect(Exit.isSuccess(run.result) && run.result.value.tickets.map(entry => entry.status)).toEqual(['merged'])
+
+          const said = run.hostRequests
+            .filter(({ step, kind }) => kind === 'artifact' && step.startsWith(based))
+            .map(({ request }) => request)
+
+          expect(said).toMatchObject([
+            { title: 'Waiting for KIT-7', text: expect.stringContaining(elsewhere) },
+            { title: `${integration} has KIT-7`, text: expect.stringContaining('landed on `main`') }
+          ])
+        })
+      ))
+
+    it('builds at once, saying so, when the integration branch has the change already', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const hosted = host()
+
+          const run = yield* planLoop(
+            scripted(hosted, { hostSteps: { [`${based}/blockersAwaited/baseLooked/read`]: read('merged_in') } })
+          )
+
+          expect(run.waits).toEqual([])
+          expect(hosted.merging.map(({ changeRequestId }) => changeRequestId)).toEqual(['cr-web'])
+          expect(
+            run.hostRequests.filter(({ step, kind }) => kind === 'artifact' && step.startsWith(based))
+          ).toMatchObject([{ request: { text: expect.stringContaining(`merged into \`${integration}\``) } }])
+          expect(Exit.isSuccess(run.result) && run.result.value.tickets.map(entry => entry.status)).toEqual(['merged'])
+        })
+      ))
+
+    it('has Conductor settle a conflict between the two, and builds nothing when it cannot', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const hosted = host(['cr-final-1'])
+
+          const run = yield* planLoop(
+            scripted(hosted, {
+              hostSteps: { [`${based}/blockersAwaited/baseLooked/read`]: read('behind') },
+              children: {
+                [`${based}/ticketCaughtUp/conductor`]: {
+                  status: 'needs_you',
+                  reason: 'The branches conflict',
+                  unsettled: []
+                }
+              },
+              answers: {
+                'chosen/next': 'Implement now',
+                'retried[web]/failureAnswered/failed': 'Skip it and its dependents'
+              }
+            })
+          )
+
+          expect(builds(run).map(([step]) => step)).toEqual([`${based}/ticketCaughtUp/conductor`])
+          expect(Exit.isSuccess(run.result) && run.result.value.tickets).toMatchObject([
+            { key: 'web', status: 'failed', reason: expect.stringContaining('main could not be merged into') }
+          ])
+        })
+      ))
+  })
+
   describe('verifying what merged together', () => {
     const checkedAt = (revision: string, status: 'passed' | 'failed') => ({
       revision,
@@ -2927,10 +3084,16 @@ describe('plan', () => {
         expect(
           run.visits.filter(visit => /ticketBuilt|retried/.test(visit.name)).map(visit => [visit.name, visit.outcome])
         ).toEqual([
+          ['ticketBuilt[api]/ticketBased/blockersAwaited/baseLooked', 'NoneElsewhere'],
+          ['ticketBuilt[api]/ticketBased/blockersAwaited', 'NoneElsewhere'],
+          ['ticketBuilt[api]/ticketBased', 'Based'],
           ['ticketBuilt[api]/buildTried', 'Failed'],
           ['ticketBuilt[api]', 'Failed'],
           ['retried[api]/failureAnswered', 'Steer'],
           ['retried[api]/integrated[default]', 'succeeded'],
+          ['retried[api]/ticketBuilt[api]/ticketBased/blockersAwaited/baseLooked', 'NoneElsewhere'],
+          ['retried[api]/ticketBuilt[api]/ticketBased/blockersAwaited', 'NoneElsewhere'],
+          ['retried[api]/ticketBuilt[api]/ticketBased', 'Based'],
           ['retried[api]/ticketBuilt[api]/buildTried', 'Failed'],
           ['retried[api]/ticketBuilt[api]', 'Failed'],
           ['retried[api]/failureAnswered#2', 'SkipIt'],

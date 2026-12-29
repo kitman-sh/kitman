@@ -3,6 +3,7 @@ import {
   artifact,
   ask,
   askingNobody,
+  branch,
   needsDecisionOf,
   type StepFailed,
   call,
@@ -58,6 +59,7 @@ import {
   type DisputedConcern
 } from './plan-review'
 import conductor from './conductor'
+import { blockersAwaited } from './blockers'
 import { UiWork, uiWorkChange, uiWorkLevels, uiWorkText } from './ui-work'
 
 const planner = agent('planner')
@@ -65,6 +67,22 @@ const planner = agent('planner')
 const Scope = Schema.Struct({
   in: Schema.Array(Schema.String).annotate({ description: 'What the plan must cover, one item each.' }),
   out: Schema.Array(Schema.String).annotate({ description: 'What the plan leaves out, one item each.' })
+})
+
+/** Why a plan for a Mission delivers to another branch than the Mission's, by the layer its own came from. */
+const missionBranchUnusedWords = {
+  input: 'this Run was given a branch of its own',
+  change_request: 'this Run continues a ChangeRequest, whose target it keeps',
+  epic: "its Task delivers to its epic's branch",
+  task: 'its Task names a target branch of its own',
+  milestone: "its Task's Milestone names a target branch of its own",
+  mission: 'its Task is in another Mission, which names a target branch of its own',
+  default: "Kitman cannot make branches on this repository's plain git remote"
+} as const
+
+const MissionBranchUnused = Schema.Struct({
+  branch: Schema.String,
+  layer: Schema.Literals(['input', 'change_request', 'epic', 'task', 'milestone', 'mission', 'default'])
 })
 
 const Input = Schema.Struct({
@@ -91,9 +109,13 @@ const Input = Schema.Struct({
     description: "The Team's default RepoBinding when left out."
   }),
   branch: Schema.optional(Schema.String).annotate({
-    description: "The branch the plan is delivered to; each repository's default branch when left out."
+    description:
+      "The branch the plan is delivered to; its Task's or Mission's target branch when left out, else each repository's default branch."
   }),
   missionId: Schema.optional(Schema.String).annotate({ description: "The Mission the plan's Tasks land in." }),
+  missionBranchUnused: Schema.optional(MissionBranchUnused).annotate({
+    description: "The Mission's target branch when the Run starts elsewhere; Kitman sets it when the Run starts."
+  }),
   implement: Schema.optional(Schema.Boolean).annotate({
     description:
       'Approves each revision and implements it when nobody answers within an hour, unless the plan reviewer still disputes it; files it as Tasks otherwise.'
@@ -912,6 +934,73 @@ export const ticketCaughtUp = step('ticketCaughtUp', {
     )
 })
 
+/** The integration branch has every change the ticket needs from Tasks that block it. */
+export class Based extends Schema.TaggedClass<Based>()('Based', { head: IntegrationBranch }) {}
+
+/**
+ * Waits until the ticket's integration branch has what another plan delivered of the Tasks that block it, merging the
+ * branch it is made from into it once their changes landed there.
+ */
+export const ticketBased = step('ticketBased', {
+  payload: { head: IntegrationBranch, taskId: Schema.String },
+  success: Schema.Union([Based, Failed]),
+  run: ({ head, taskId }) =>
+    Effect.gen(function* () {
+      const { repoBindingId } = head
+      const awaited = yield* blockersAwaited({ ticket: { taskId, repoBindingId } })
+
+      if (awaited._tag === 'NoneElsewhere') return new Based({ head })
+
+      if (awaited._tag === 'BaseBehind') {
+        const { from, blockers } = awaited
+        const names = blockers.join(', ')
+
+        // A branch of its own, since Conductor may push to a ChangeRequest's branch to settle a conflict. Kitman links
+        // the Tasks a branch or title seems to name, so neither may look like a key.
+        const taken = yield* branch('base', {
+          branch: `${head.branch}-base/${from.revision.slice(0, 12)}`,
+          from: from.branch,
+          repoBindingId
+        })
+
+        const opened = yield* changeRequest('base-into-integration', {
+          title: "Bring a plan's integration branch up to date",
+          body: `Brings in what ${names} landed on \`${from.branch}\`, which the plan's next tickets build on.`,
+          source: taken.branch,
+          target: head.branch,
+          repoBindingId
+        })
+
+        const failed = (reason: string) =>
+          new Failed({
+            repoBindingId,
+            reason: `${from.branch} could not be merged into ${head.branch}, which lacks ${names}: ${reason}`
+          })
+
+        if (opened.status === 'elsewhere') return failed(`${opened.team} holds the ChangeRequest between them`)
+
+        if (opened.status === 'open') {
+          const { id, number, url } = opened
+          const merged = yield* mergeChangeRequest('merge-base', { changeRequestId: id, head: taken.revision })
+
+          if (merged.status !== 'merged') {
+            const settled = yield* ticketCaughtUp({ head, changeRequest: { id, number, url } })
+
+            if (settled._tag === 'NotCaughtUp') return failed(settled.reason)
+          }
+        }
+
+        yield* artifact('caught-up', {
+          kind: 'blockers',
+          title: `${head.branch} has ${names}`,
+          text: `What ${names} changed landed on \`${from.branch}\`, which is now merged into \`${head.branch}\`.`
+        })
+      }
+
+      return new Based({ head: yield* integrated({ repoBindingId }) })
+    })
+})
+
 /** How often a merge the forge holds back is tried again with nobody answering, an hour apart. */
 const heldRetries = 3
 
@@ -1015,7 +1104,11 @@ export const ticketBuilt = step('ticketBuilt', {
   key: ({ ticket }) => ticket.key,
   run: ({ ticket, head: start, taskId, steer, retried: retriedOutput }) =>
     Effect.gen(function* () {
-      let head = start
+      const based = taskId === undefined ? new Based({ head: start }) : yield* ticketBased({ head: start, taskId })
+
+      if (based._tag === 'Failed') return based
+
+      let { head } = based
       let retried = retriedOutput
       let rebuilt = false
 
@@ -1817,7 +1910,7 @@ const filedUnattended = (input: typeof Input.Type) =>
  */
 export default defineLoop({
   id: 'plan',
-  version: '5.10.0',
+  version: '5.11.0',
   intent: {
     goal: 'Plan the goal it was given into reviewed tickets, then build them, file them as Tasks or leave them, as the person chose.',
     doneWhen: [
@@ -1863,6 +1956,16 @@ export default defineLoop({
         return yield* new PlanInputRefused({ reason: `${fileModeFields.join(', ')} only apply in mode file` })
 
       if (words === undefined) return yield* new PlanInputRefused({ reason: 'words is required unless mode is file' })
+
+      if (input.missionBranchUnused !== undefined) {
+        const { branch: unused, layer } = input.missionBranchUnused
+
+        yield* artifact('mission-branch', {
+          kind: 'delivery',
+          title: `Not delivered to the Mission's branch ${unused}`,
+          text: `The Mission's target branch is \`${unused}\`. This plan neither builds on it nor delivers to it, because ${missionBranchUnusedWords[layer]}.`
+        })
+      }
 
       const first = yield* drafted({ words })
       const { docs } = first

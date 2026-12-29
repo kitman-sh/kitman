@@ -17,6 +17,7 @@ import { claimsStore, type ClaimsStore } from './program-run/claims'
 import { claimOrderStore, type ClaimOrderStore } from './program-run/claim-order'
 import { deploysStore, type DeploysStore } from './program-run/deploys'
 import { mergedChangesStore, type MergedChangesStore } from './program-run/merged-changes'
+import { blockerDeliveriesStore, type BlockerDeliveriesStore } from './program-run/blocker-deliveries'
 import { revertsStore, type RevertsStore } from './program-run/reverts'
 import { taskCriteriaStore, type TaskCriteriaStore } from './program-run/task-criteria'
 import { missionProposalStore, type MissionProposalStore } from './program-run/mission-proposal'
@@ -136,6 +137,7 @@ export type ProgramRunStoreValue = AdmissionStore &
   ClaimOrderStore &
   DeploysStore &
   MergedChangesStore &
+  BlockerDeliveriesStore &
   RevertsStore &
   TaskCriteriaStore &
   MissionProposalStore &
@@ -180,6 +182,7 @@ export const ProgramRunStoreLive = Layer.effect(
       ...claimsStore(context),
       ...deploysStore(context),
       ...mergedChangesStore(context),
+      ...blockerDeliveriesStore(context),
       ...revertsStore(context),
       ...taskCriteriaStore(context),
       ...missionProposalStore(context),

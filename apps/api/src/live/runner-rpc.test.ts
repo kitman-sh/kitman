@@ -1013,6 +1013,12 @@ describe('Runner RPC group', () => {
               taskSplitAsked: []
             }
           },
+          blockersInBase: {
+            request: { ticket: { taskId: 'task-1', repoBindingId: 'repo-2' } },
+            reaches: ['blockersInBase', { ticket: { taskId: 'task-1', repoBindingId: 'repo-2' } }],
+            answer: { status: 'none' },
+            result: { status: 'none' }
+          },
           proposal: {
             request: { proposalId: 'proposal-1', revision: 2 },
             reaches: ['missionProposal', { proposalId: 'proposal-1', revision: 2 }],
