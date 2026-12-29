@@ -32,7 +32,7 @@ export const inVm = (
     files = engineFiles('/nowhere', 'runner-1'),
     environments = makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' }),
     ...given
-  }: Partial<Pick<EnvironmentSandbox, 'files' | 'environments' | 'snapshots' | 'room' | 'certificate'>> = {}
+  }: Partial<Pick<EnvironmentSandbox, 'files' | 'environments' | 'snapshots' | 'room' | 'reports' | 'certificate'>> = {}
 ): EnvironmentSandbox => ({
   backend: 'vm',
   apiUrl: 'https://kitman.test',

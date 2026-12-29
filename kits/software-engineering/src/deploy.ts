@@ -420,10 +420,18 @@ const recovery = (previous: string | undefined) =>
     ? (['Retry the deploy', 'Leave it'] as const)
     : (['Retry the deploy', `Roll back to ${previous}`, 'Leave it'] as const)
 
+/** Why a rerun did not start, or `undefined` once it did. */
+const whyNotStarted = (rerun: ReturnType<typeof rerunPipeline>) =>
+  rerun.pipe(
+    Effect.as(undefined),
+    Effect.catchTag('StepFailed', error => Effect.succeed(error.reason))
+  )
+
 /**
  * Asks, with no default, what to do about a deploy that failed or did not report in time: retry it (it runs the tag's
  * failed pipeline jobs again and waits), roll back to what the target ran (it runs that tag's pipeline again in full and
- * waits for its deploy), or leave it.
+ * waits for its deploy), or leave it. When the forge does not run either again, it says why and
+ * asks again.
  */
 export const recovered = step('recover', {
   payload: {
@@ -437,14 +445,22 @@ export const recovered = step('recover', {
   run: ({ tag, target, previous, status: first, ...wait }) =>
     Effect.gen(function* () {
       let status: 'failed' | 'timed_out' = first
+      let refused: string | undefined
 
       for (let round = 1; ; round++) {
         const answer = yield* ask(`ask:${round}`, {
-          prompt: `${tag} ${status === 'timed_out' ? 'did not report a deploy in time' : 'failed to deploy'}. What now?`,
+          prompt: `${tag} ${status === 'timed_out' ? 'did not report a deploy in time' : 'failed to deploy'}. ${refused === undefined ? '' : `${refused}. `}What now?`,
           options: recovery(previous),
-          recommended: 'Retry the deploy',
-          recommendationReason:
-            'A failed or late deploy is often passing, and a retry runs only the failed jobs of the same tag.',
+          ...(refused === undefined
+            ? {
+                recommended: 'Retry the deploy' as const,
+                recommendationReason:
+                  'A failed or late deploy is often passing, and a retry runs only the failed jobs of the same tag.'
+              }
+            : {
+                recommended: 'Leave it' as const,
+                recommendationReason: 'The forge would not run it again before what stopped it is put right.'
+              }),
           // Waits for a person, so Leave it is always their choice.
           default: null
         })
@@ -452,10 +468,18 @@ export const recovered = step('recover', {
         const settled = status === 'failed' ? 'deploy_failed' : 'timed_out'
 
         if (answer === 'Leave it')
-          return new Recovered({ status: settled, reason: `${tag} was left undeployed`, left: true })
+          return new Recovered({
+            status: settled,
+            reason: `${tag} was left undeployed${refused === undefined ? '' : `. ${refused}`}`,
+            left: true
+          })
 
         if (answer === 'Retry the deploy') {
-          yield* rerunPipeline(`rerun:${round}`, { ref: tag })
+          const notRetried = yield* rerunPipeline(`rerun:${round}`, { ref: tag }).pipe(whyNotStarted)
+
+          refused = notRetried === undefined ? undefined : `The retry did not start: ${notRetried}`
+
+          if (refused !== undefined) continue
           const again = yield* reported(`retry:${round}`, tag, target, wait)
 
           // A `rolled_back` Event of `tag` leaves the target running `tag`, as on the first wait.
@@ -479,7 +503,11 @@ export const recovered = step('recover', {
 
         const to = previous ?? tag
 
-        yield* rerunPipeline(`redeploy:${round}`, { ref: to, all: true })
+        const notRolledBack = yield* rerunPipeline(`redeploy:${round}`, { ref: to, all: true }).pipe(whyNotStarted)
+
+        refused = notRolledBack === undefined ? undefined : `The rollback to ${to} did not start: ${notRolledBack}`
+
+        if (refused !== undefined) continue
         const back = yield* reported(`rollback:${round}`, to, target, wait)
 
         if (back.status === 'deployed' || back.status === 'rolled_back')

@@ -1,6 +1,7 @@
 import * as Schema from 'effect/Schema'
 import * as Struct from 'effect/Struct'
 import { Id, Timestamp } from './common'
+import { RunnerRepository } from './runner-size'
 
 /** Why work lost its Environment, as far as its Runner can tell. */
 export const EnvironmentLosses = ['engine', 'vm_exited', 'out_of_memory', 'machine_restarted', 'unknown'] as const
@@ -62,3 +63,51 @@ export type RunnerEnvironments = (typeof RunnerEnvironments)['Type']
 export const RunnerEnvironmentsQuery = Schema.Struct(Struct.pick(RunnerEnvironments.fields, ['since']))
 
 export type RunnerEnvironmentsQuery = (typeof RunnerEnvironmentsQuery)['Type']
+
+/**
+ * What a Runner makes an Environment for without a claim that asks for it: the `after-merge` of an agent Step, or a
+ * preparation, which makes a snapshot or an image.
+ */
+export const UnclaimedEnvironmentKind = Schema.Literals(['after_merge', 'preparation'])
+
+export type UnclaimedEnvironmentKind = (typeof UnclaimedEnvironmentKind)['Type']
+
+const unclaimed = {
+  /** Given by the Runner when it first wants the Environment, and sent again with each retry. */
+  id: Id,
+  kind: UnclaimedEnvironmentKind,
+  repoBindingId: Id,
+  /** The agent Step's, for `after_merge` alone. */
+  workUnitId: Schema.optionalKey(Id),
+  /** When it came to this state, by the Runner's clock. */
+  at: Timestamp
+}
+
+/** The state an Environment without a claim came to, as its Runner reports it. */
+export const ReportedUnclaimedEnvironment = Schema.Union([
+  Schema.Struct({ ...unclaimed, state: Schema.Literal('wanted') }),
+  /** Its Engine's id, which its sizes name too. */
+  Schema.Struct({ ...unclaimed, state: Schema.Literal('started'), environment: Schema.String }),
+  /** Also of one that was given up before it started. */
+  Schema.Struct({ ...unclaimed, state: Schema.Literal('ended') })
+])
+
+export type ReportedUnclaimedEnvironment = (typeof ReportedUnclaimedEnvironment)['Type']
+
+export const unclaimedEnvironmentRetentionDays = 30
+
+/** The Environments a Runner wants or runs now that no claim asked for. */
+export const UnclaimedEnvironments = Schema.Struct({
+  items: Schema.Array(
+    Schema.Struct({
+      kind: UnclaimedEnvironmentKind,
+      repository: RunnerRepository,
+      state: Schema.Literals(['wanted', 'running']),
+      since: Timestamp
+    })
+  ),
+  /** How many more there are in repositories the reader may not see. */
+  hidden: Count
+})
+
+export type UnclaimedEnvironments = (typeof UnclaimedEnvironments)['Type']

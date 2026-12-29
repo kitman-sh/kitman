@@ -10,10 +10,10 @@ import {
 } from '@kitman/core/runner-size'
 import { currentDate, parseDate, toDate } from '@kitman/core/time'
 import { repoBindings, runnerSizes } from '@kitman/db'
-import { readableTeam, TeamReader } from '@kitman/db/team-reader'
 import { and, asc, count, eq, gte, inArray, isNull, lte, max, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from './program-journal'
+import { readableRepositories } from './readable-repositories'
 
 /** How many of a key's latest sizes say what its work needs. */
 const latestSizes = 20
@@ -215,25 +215,7 @@ export const sizesOf = (
   { runnerId, workspaceIds }: { readonly runnerId: string; readonly workspaceIds: readonly string[] }
 ) =>
   Effect.gen(function* () {
-    const reader = yield* TeamReader
-
-    const repositories = new Map(
-      (yield* db
-        .select({
-          repoBindingId: repoBindings.id,
-          host: repoBindings.host,
-          owner: repoBindings.owner,
-          name: repoBindings.name,
-          pathPrefix: repoBindings.pathPrefix
-        })
-        .from(repoBindings)
-        .where(and(inArray(repoBindings.workspaceId, workspaceIds), readableTeam(repoBindings.teamId, reader)))).map(
-        ({ pathPrefix, ...repository }) => [
-          repository.repoBindingId,
-          { ...repository, ...(pathPrefix === null ? undefined : { pathPrefix }) }
-        ]
-      )
-    )
+    const repositories = yield* readableRepositories(db, workspaceIds)
 
     const readable = and(
       eq(runnerSizes.runnerId, runnerId),

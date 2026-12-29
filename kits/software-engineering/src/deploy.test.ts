@@ -87,6 +87,40 @@ const deployRun = (script: Partial<TestLoopScript> & Pick<TestLoopScript, 'input
   testLoop(deploy, { context, ...script })
 
 describe('deploy', () => {
+  it('asks again, saying why, when the forge refuses to run a retry or a rollback', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const refusal = 'The forge did not run it again: no permission actions=write'
+
+        const run = yield* deployRun({
+          input: { tag: 'v1.4.0' },
+          hostSteps: {
+            ...runs('v1.3.2'),
+            'recover/rerun:1': scriptedFailure(refusal, 'step_refused'),
+            'recover/redeploy:2': scriptedFailure(refusal, 'step_refused')
+          },
+          comparisons: { 'guard/compare': comparison() },
+          answers: {
+            'recover/ask:1': 'Retry the deploy',
+            'recover/ask:2': 'Roll back to v1.3.2',
+            'recover/ask:3': 'Leave it'
+          },
+          events: { 'run/event': { type: 'deploy', payload: { tag: 'v1.4.0', status: 'failed' } } }
+        })
+
+        expect(run.questions.map(({ step }) => step)).toEqual(['recover/ask:1', 'recover/ask:2', 'recover/ask:3'])
+        expect(run.questions[0]?.prompt).not.toContain(refusal)
+        expect(run.questions[1]?.prompt).toContain(`The retry did not start: ${refusal}`)
+        expect(run.questions[2]?.prompt).toContain(`The rollback to v1.3.2 did not start: ${refusal}`)
+        expect(value(run.result)).toMatchObject({
+          status: 'deploy_failed',
+          leftUndeployed: true,
+          reason: expect.stringContaining(refusal)
+        })
+        expect(run.waits.map(({ step }) => step)).toEqual(['run/event'])
+      })
+    ))
+
   it("deploys a released tag with the repository's deploy command, the previous tag and the target, and records it", () =>
     Effect.runPromise(
       Effect.gen(function* () {

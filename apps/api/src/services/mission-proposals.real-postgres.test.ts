@@ -15,8 +15,9 @@ import {
 } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
-import { TaskCommands } from '@kitman/tasks/application'
-import { NotificationsPgLive } from '@kitman/tasks/infrastructure'
+import { TaskCommands, VisionCommands, VisionMeasures } from '@kitman/tasks/application'
+import { UserId } from '@kitman/tasks/domain'
+import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
 import { and, eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -71,9 +72,9 @@ const service = ProposalServiceLive.pipe(
   )
 )
 
-const runtime = ManagedRuntime.make(Layer.merge(database, service))
+const runtime = ManagedRuntime.make(Layer.mergeAll(database, service, TasksLive.pipe(Layer.provide(client))))
 
-const run = <A, E>(effect: Effect.Effect<A, E, Db | ProposalService>) =>
+const run = <A, E>(effect: Effect.Effect<A, E, ManagedRuntime.ManagedRuntime.Services<typeof runtime>>) =>
   Effect.promise(() => runtime.runPromise(effect))
 
 const person = (userId: string): ActorContext => ({ actorType: 'human', actorId: userId, userId })
@@ -192,6 +193,42 @@ contract('mission Proposals on PostgreSQL', () => {
             correlation: { visionId, missionId: applied.missionId }
           }
         ])
+      })
+    )
+  )
+
+  it.live('records open_bugs and released_tasks when a mission Proposal is accepted into an empty active Vision', () =>
+    run(
+      Effect.gen(function* () {
+        const { workspaceId, owner, member, diff } = yield* workspace()
+        const visions = yield* VisionCommands
+        const measures = yield* VisionMeasures
+        const proposalService = yield* ProposalService
+        const actor = { type: 'human', id: UserId.make(owner) } as const
+        const vision = yield* visions.create({ workspaceId, name: 'Quality', actor })
+        const inVision = { workspaceId, visionId: vision.id }
+
+        const added = yield* Effect.forEach(['open_bugs', 'released_tasks'] as const, source =>
+          measures.add({ ...inVision, actor, name: source, target: 1, source })
+        )
+
+        yield* visions.update({ ...inVision, actor, status: 'active' })
+
+        const proposal = yield* proposalService.proposeMission(person(member), vision.id, {
+          ...diff,
+          measureIds: added.map(measure => measure.id)
+        })
+
+        const revisionId = yield* latestRevisionId(proposal.id)
+
+        yield* proposalService.approve(person(owner), proposal.id, { revisionId })
+        yield* proposalService.applyMission(person(owner), proposal.id, { revisionId })
+
+        const { items } = yield* measures.list(inVision)
+
+        expect(
+          Object.fromEntries(items.map(measure => [measure.source, measure.values.map(({ value }) => value)]))
+        ).toEqual({ open_bugs: [0], released_tasks: [0] })
       })
     )
   )
