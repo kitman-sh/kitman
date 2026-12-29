@@ -15,6 +15,7 @@ import * as Layer from 'effect/Layer'
 import * as Scope from 'effect/Scope'
 import { describe, expect, onTestFinished, vi, it } from '@effect/vitest'
 import type { ActorContext } from '../auth/actor-context'
+import { CurrentWork } from '../main-thread-watch'
 import { BadRequestError, ForbiddenError, InternalError, NotFoundError, toApiError } from '../http-error'
 import { Db } from '../infra/db'
 import {
@@ -2046,6 +2047,58 @@ describe('LiveEventServiceLive', () => {
     })
   )
 
+  it.live('names the delivery of events, and catching up on them, as the work it does', () =>
+    Effect.gen(function* () {
+      vi.useFakeTimers()
+
+      const scopeRelease = Deferred.makeUnsafe<void>()
+      const baseDb = createDb({ insertedLiveEvents: [] })
+      const works: (string | undefined)[] = []
+
+      yield* Effect.gen(function* () {
+        const service = yield* createService({
+          db: {
+            ...baseDb,
+            select: (...args: Parameters<typeof baseDb.select>) => {
+              works.push(Fiber.getCurrent()?.getRef(CurrentWork))
+
+              return baseDb.select(...args)
+            }
+          },
+          workspaceRole: 'owner',
+          keepAlive: scopeRelease
+        })
+
+        const scope = { kind: 'workspace' as const, workspaceId: 'ws_1' }
+        const subscription = yield* requireSubscribeWeb(service)(actor, { scope }, { deliverFrame: () => undefined })
+        const replayComplete = subscription.frames.at(-1)
+
+        if (replayComplete?.kind !== 'replay_complete' || service.ackWeb === undefined)
+          return yield* new TestFailure({ message: 'Expected an acknowledgeable replay_complete frame' })
+
+        yield* service.ackWeb(actor, {
+          scope,
+          subscriptionId: subscription.subscriptionId,
+          cursor: replayComplete.scannedThrough,
+          frameSequence: replayComplete.sequence
+        })
+        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(0))
+        expect(works).toContain('delivering live events to a browser')
+
+        works.length = 0
+        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(31_000))
+        expect(new Set(works)).toEqual(new Set(['catching up on live events']))
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            Deferred.doneUnsafe(scopeRelease, Exit.void)
+            vi.useRealTimers()
+          })
+        )
+      )
+    })
+  )
+
   it.live('serializes concurrent live publishes in commit order with watermark pairs', () =>
     Effect.gen(function* () {
       const insertedLiveEvents: (typeof liveEvents.$inferInsert)[] = []
@@ -2981,6 +3034,39 @@ describe('LiveEventServiceLive', () => {
         )
       )
     })
+  )
+
+  it.live('names the expiry of presence as the work it does', () =>
+    Effect.gen(function* () {
+      vi.useFakeTimers()
+
+      const removals: string[] = []
+
+      const service = yield* createService({
+        db: createDb({ teams: [teamRow()], tasks: [taskRow()] }),
+        fanout: {
+          presenceHandlers: [
+            message =>
+              Effect.map(CurrentWork, work => {
+                if (message.type === 'remove') removals.push(work)
+              })
+          ]
+        }
+      })
+
+      yield* requirePublishPresence(service)(
+        actor,
+        { clientKind: 'web', clientInstanceId: 'web-client-1' },
+        {
+          scope: { kind: 'task', workspaceId: 'ws_1', teamId: 'team-1', taskId: 'task-1' },
+          state: 'online',
+          ttlSeconds: 5
+        }
+      )
+      yield* Effect.promise(() => vi.advanceTimersByTimeAsync(6000))
+
+      expect(removals).toEqual(['expiring live presence'])
+    }).pipe(Effect.ensuring(Effect.sync(() => vi.useRealTimers())))
   )
 
   it.effect('clears only the disconnected session presence in the authenticated workspace', () =>
