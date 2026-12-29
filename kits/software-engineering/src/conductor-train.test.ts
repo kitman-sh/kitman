@@ -388,7 +388,12 @@ const conducting = async (
     readonly line?: readonly Car[]
     readonly merge?: MergeResult
     readonly reads?: readonly PipelineStatus[]
-    readonly input?: { readonly level?: boolean }
+    readonly input?: {
+      readonly level?: boolean
+      readonly merge?: boolean
+      readonly hold?: boolean
+      readonly unattended?: boolean
+    }
   } = {}
 ) => {
   const merges: unknown[] = []
@@ -518,6 +523,61 @@ describe('Conductor in line for its target', () => {
 
     expect(run.trainLaunches).toHaveLength(1)
     expect(run.output).toMatchObject({ status: 'merged' })
+  })
+
+  const draftLeft = 'The ChangeRequest is a draft, so it was not merged. A person marks it ready'
+
+  it('leaves one made a draft during the checks of its train alone, and hands no train on', async () => {
+    const run = await conducting(one, {
+      line: [two],
+      reads: [readyAt(one.head), { ...readyAt(one.head), draft: true }],
+      trains: { [`${inLine}/trainTested/build`]: built([one, two]) },
+      verifications: { [`${inLine}/trainTested/trainChecked/trainVerified/verify`]: verified(upTo(2), []) }
+    })
+
+    expect(run.trainLaunches).toHaveLength(1)
+    expect(run.output).toMatchObject({ status: 'needs_you', reason: draftLeft })
+    expect(run.merges).toEqual([])
+    expect(run.hands).toEqual([undefined])
+  })
+
+  it('leaves one made a draft during the checks that read its target alone', async () => {
+    const run = await conducting(one, {
+      reads: [{ ...readyAt(one.head), targetChecks: ['quality'] }],
+      hostSteps: { 'looked/mergedOnTurn/draft': { available: false, queued: false, draft: true } }
+    })
+
+    expect(run.verifyLaunches).toHaveLength(1)
+    expect(run.output).toMatchObject({ status: 'needs_you', reason: draftLeft })
+    expect(run.merges).toEqual([])
+    expect(names(run)).toContain('looked/mergedOnTurn/pass-turn')
+  })
+
+  it.each([undefined, true])(
+    'asks nothing about one made a draft since its read (unattended: %p)',
+    async unattended => {
+      const run = await conducting(one, {
+        input: { merge: false, ...(unattended === undefined ? undefined : { unattended }) },
+        hostSteps: { 'looked/draft': { available: false, queued: false, draft: true } }
+      })
+
+      expect(run.output).toMatchObject({ status: 'needs_you', reason: draftLeft })
+      expect(run.questions).toEqual([])
+      expect(run.offers).toEqual([])
+    }
+  )
+
+  it('says that one it holds is a draft', async () => {
+    const run = await conducting(one, {
+      input: { merge: false, hold: true },
+      reads: [{ ...readyAt(one.head), behind: false, draft: true }]
+    })
+
+    expect(run.output).toMatchObject({
+      status: 'ready',
+      reason: expect.stringContaining('The ChangeRequest is a draft; a person marks it ready')
+    })
+    expect(run.merges).toEqual([])
   })
 
   it('hands on no train once one of it did not go in, as the rest were checked on top of it', async () => {
@@ -737,6 +797,33 @@ describe("Conductor where the target lands through the forge's merge queue", () 
     expect(run.trainLaunches).toEqual([])
     expect(order).not.toContain(`${landing}/enqueue`)
     expect(order).toContain('looked/mergedOnTurn/pass-turn')
+  })
+
+  it.each([
+    ['evicted', dequeued('CI_FAILURE')],
+    ['conflicted', dequeued('MERGE_CONFLICT')],
+    ['removed', dequeued('MANUAL')]
+  ])('leaves a draft alone once the merge queue took it out as %s, catching nothing up', async (_, moved) => {
+    const run = await conducting(own, {
+      hostSteps: { [queue]: available, [`${landing}/draft`]: { ...available, draft: true } },
+      events: { [`${landing}/queueLooked/moved`]: moved }
+    })
+
+    expect(run.output).toMatchObject({ status: 'needs_you', reason: draftLeft })
+    expect(run.agentLaunches).toEqual([])
+  })
+
+  it('asks the merge queue once for one made a draft as it was queued', async () => {
+    const run = await conducting(own, {
+      hostSteps: {
+        [queue]: available,
+        [`${landing}/enqueue`]: { status: 'refused', reason: refused },
+        [`${landing}/draft`]: { ...available, draft: true }
+      }
+    })
+
+    expect(run.output).toMatchObject({ status: 'needs_you', reason: draftLeft })
+    expect(names(run).filter(name => name.endsWith('/enqueue'))).toHaveLength(1)
   })
 
   it('takes no turn for a draft', async () => {

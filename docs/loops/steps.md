@@ -1132,6 +1132,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | Outcome | Kind | Carries |
 | --- | --- | --- |
 | `Again` | result | `at`, `read?` |
+| `NeedsYou` | result | `at`, `reason`, `conflicts?` |
 | `Landed` | result | `at`, `revision`, `review?` |
 
 ### `landedInLine`
