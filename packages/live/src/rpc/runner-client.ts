@@ -110,6 +110,10 @@ export const makeRunnerRpcClient = (options: ConnectionOptions) =>
       saveCheckpoint: (input: Parameters<typeof client.SaveCheckpoint>[0]) => authorized(client.SaveCheckpoint(input)),
       resumeCheckpoint: (input: Parameters<typeof client.ResumeCheckpoint>[0]) =>
         authorized(client.ResumeCheckpoint(input)),
+      askAboutRefusedPush: (input: Parameters<typeof client.AskAboutRefusedPush>[0]) =>
+        authorized(client.AskAboutRefusedPush(input)),
+      holdRefusedPush: (input: Parameters<typeof client.HoldRefusedPush>[0]) =>
+        authorized(client.HoldRefusedPush(input)),
       settledCheckpoints: authorized(client.SettledCheckpoints()),
       forgetCheckpoints: (stepAttemptIds: readonly string[]) =>
         authorized(client.ForgetCheckpoints({ stepAttemptIds })),

@@ -70,6 +70,7 @@ import { settleAgentStep, type Transaction } from './program-journal'
 import { humanOnlyClass } from './program-run/human-only'
 import { pmTurnLapseReason } from './program-run/pm-turn'
 import { isPmRunIn } from './pm-questions'
+import { stepWaitsOnQuestion } from './program-run/refused-push'
 import { announceQuestionWithPmTurnIn, attended, defaultDueAt, fullAuto, takeDueDefault } from './program-run/questions'
 import { uncheckedFailureSummary } from './program-run/shared'
 import { leaseHolderServes } from './runner-eligibility'
@@ -595,7 +596,7 @@ export const RunServiceLive = Layer.effect(
               resolvedAt: now,
               updatedAt: now
             })
-            .where(and(eq(questions.stepAttemptId, row.id), eq(questions.status, 'open')))
+            .where(and(eq(questions.stepAttemptId, row.id), eq(questions.status, 'open'), stepWaitsOnQuestion))
 
         const [stored] = yield* tx
           .insert(questions)
