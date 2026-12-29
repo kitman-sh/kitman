@@ -475,6 +475,38 @@ describe('failedInBoth', () => {
     expect(failedInBoth(of('suite > adds'), of('a.test.ts > suite > adds'))).toHaveLength(1)
   })
 
+  it('knows a test whose file each run names from the root of its own checkout', () => {
+    const inCheckout = (root: string, file = 'tests/FooTest.php') => of(`${root}/${file} > FooTest > testAdds`)
+
+    expect(failedInBoth(inCheckout('/w/a'), inCheckout('/w/b'))).toEqual([
+      '/w/b/tests/FooTest.php > FooTest > testAdds'
+    ])
+    expect(failedInBoth(inCheckout('/w/a'), inCheckout('/w/b', 'tests/BarTest.php'))).toEqual([])
+    expect(failedInBoth(inCheckout('/w/a'), of('/w/b/tests/FooTest.php > FooTest > testTakes'))).toEqual([])
+  })
+
+  it('knows a test by its name without the time TAP gives after it', () => {
+    expect(failedInBoth(of('adds # time=12.1ms'), of('adds # time=15ms'))).toHaveLength(1)
+    expect(failedInBoth(of('adds # time=12.1ms'), of('takes # time=12.1ms'))).toEqual([])
+  })
+
+  it.each([
+    ['a temp path', 'a.test.ts > reads /tmp/kitman-Xa1/in.json', 'a.test.ts > reads /tmp/kitman-Yb2/in.json'],
+    ['an id', 'a.py::test_a[1f0c9a7e2b]', 'a.py::test_a[77ab01c3de]'],
+    ['a port', 'a.test.ts > asks localhost:41233', 'a.test.ts > asks localhost:52881'],
+    ['a time', 'a.test.ts > waits (5.2 s)', 'a.test.ts > waits (6.1 s)'],
+    ['a deeper checkout', '/w/1/x/a.test.ts > adds', '/w/2/y/a.test.ts > adds'],
+    ['a cut', `src/a.test.ts > ${'x'.repeat(284)}`, `packages/core/src/a.test.ts > ${'x'.repeat(270)}`]
+  ])('cannot tell tests apart whose names differ only by %s', (_, first, again) => {
+    expect(failedInBoth(of(first), of(again))).toBeUndefined()
+    expect(failedInBoth(of(first, 'b.test.ts > reads'), of(again, 'b.test.ts > reads'))).toEqual(['b.test.ts > reads'])
+  })
+
+  it('tells apart the cases of one test', () => {
+    expect(failedInBoth(of('a.test.ts > adds 1 and 2'), of('a.test.ts > adds 2 and 2'))).toEqual([])
+    expect(failedInBoth(of('a.test.ts > GET /api/runs'), of('a.test.ts > GET /api/tasks'))).toEqual([])
+  })
+
   it('cannot tell when a run names no failed test', () => {
     expect(failedInBoth({}, of('a.test.ts > adds'))).toBeUndefined()
     expect(failedInBoth(of('a.test.ts > adds'), of())).toBeUndefined()

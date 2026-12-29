@@ -1,4 +1,4 @@
-import { maxFailedTests, printedNotReported } from '@kitman/core/test-report'
+import { isSameFailedTest, maxFailedTests } from '@kitman/core/test-report'
 import { GateProof, VerificationEnvironment } from '@kitman/core/work-unit'
 import * as Schema from 'effect/Schema'
 import type { LoopOutcome } from './define'
@@ -137,12 +137,9 @@ const codeSpan = (name: string) => {
 /** Failed tests as a reason names them: the first 10 as code, and how many more. */
 export const listedTests = (tests: readonly string[]) => testList(tests.map(codeSpan))
 
-const sameTest = (one: string, other: string) =>
-  printedNotReported([one], [other]).length === 0 || printedNotReported([other], [one]).length === 0
-
 /**
- * The failed tests both runs of one check name. Undefined when they cannot tell: a run names none, or they share none
- * and a list is long enough to have left some out.
+ * The failed tests both runs of one check name, as the second names them. Undefined when they cannot tell: a run names
+ * none, or they share none for sure and either two names may be one test's or a list is long enough to have left some out.
  */
 export const failedInBoth = (
   first: Pick<EvidenceCheck, 'failedTests'>,
@@ -152,10 +149,14 @@ export const failedInBoth = (
   const after = again.failedTests ?? []
 
   if (before.length === 0 || after.length === 0) return undefined
-  const both = after.filter(test => before.some(other => sameTest(other, test)))
+  const compared = after.map(test => ({ test, same: before.map(other => isSameFailedTest(other, test)) }))
+  const both = compared.filter(({ same }) => same.includes(true)).map(({ test }) => test)
+
+  if (both.length > 0) return both
+  const mayShareOne = compared.some(({ same }) => same.includes(undefined))
   const mayLackSome = [before, after].some(tests => tests.length >= maxFailedTests)
 
-  return both.length === 0 && mayLackSome ? undefined : both
+  return mayShareOne || mayLackSome ? undefined : []
 }
 
 export const failsOn = (

@@ -648,6 +648,14 @@ const failedTwice = (first: VerifyResult, retry: VerifyResult, name: string): Fa
   }
 }
 
+/** A charged check with the tests that failed both times or, where the runs cannot tell, those the retry names. */
+const chargedCheck = ({ name, both, again }: FailedTwice) => {
+  if (both !== undefined) return `${name} (failed both times: ${listedTests(both)})`
+  const named = again?.failedTests ?? []
+
+  return named.length === 0 ? name : `${name} (failed in the retry: ${listedTests(named)})`
+}
+
 const failedOnOtherTests = ({ both }: FailedTwice) => both?.length === 0
 
 const namesOf = (checks: readonly FailedTwice[]) => checks.map(check => check.name).join(', ')
@@ -668,7 +676,7 @@ const unrepeatedReason = (first: VerifyResult, retry: VerifyResult, checks: read
       `${check.name} (first run: ${listedTests(check.first?.failedTests ?? [])}, retry: ${listedTests(check.again?.failedTests ?? [])})`
   )
 
-  return `These checks failed at ${retry.revision}, and again in a fresh checkout of it, but no single test failed both times, so the code is not shown to fail them: ${listed.join(', ')}. ${hostLoad('first run', first)} ${hostLoad('retry', retry)}`
+  return `These checks failed at ${retry.revision}, and again in a fresh checkout of it, but no test they name failed both times, so their named tests do not show that the code fails them: ${listed.join(', ')}. A failure that names no test, such as a coverage threshold, would show only in their output. ${hostLoad('first run', first)} ${hostLoad('retry', retry)}`
 }
 
 const serviceTries = 3
@@ -799,9 +807,7 @@ export const gate = step('gate', {
 
         const names = namesOf(charged)
 
-        const listed = charged
-          .map(({ name, both }) => (both === undefined ? name : `${name} (failed both times: ${listedTests(both)})`))
-          .join(', ')
+        const listed = charged.map(chargedCheck).join(', ')
 
         const reasonWith = (reason: string) => (notCharged === undefined ? reason : `${reason}. ${notCharged}`)
 

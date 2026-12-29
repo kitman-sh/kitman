@@ -550,7 +550,7 @@ describe('release', () => {
         { ...failingTests(failingAlone, [vision, outline]), environment: environment(true, 0, 95) }
       )
 
-      const said = `These checks failed at abc123, and again in a fresh checkout of it, but no single test failed both times, so the code is not shown to fail them: test (first run: \`${engine}\`, retry: \`${vision}\`; \`${outline}\`). The first run's host had a load of 40.1 when it started and 40.1 when it finished, on 8 cores. The retry's host had a load of 95 when it started and 95 when it finished, on 8 cores.`
+      const said = `These checks failed at abc123, and again in a fresh checkout of it, but no test they name failed both times, so their named tests do not show that the code fails them: test (first run: \`${engine}\`, retry: \`${vision}\`; \`${outline}\`). A failure that names no test, such as a coverage threshold, would show only in their output. The first run's host had a load of 40.1 when it started and 40.1 when it finished, on 8 cores. The retry's host had a load of 95 when it started and 95 when it finished, on 8 cores.`
 
       expect(reason).toBe(said)
       expect(stored).toEqual([
@@ -611,7 +611,7 @@ describe('release', () => {
       ])
       expect(reason).toContain(`web (failed both times: \`${vision}\`)`)
       expect(reason).toContain(
-        `no single test failed both times, so the code is not shown to fail them: unit (first run: \`${engine}\`, retry: \`${outline}\`)`
+        `no test they name failed both times, so their named tests do not show that the code fails them: unit (first run: \`${engine}\`, retry: \`${outline}\`)`
       )
     })
 
@@ -631,6 +631,16 @@ describe('release', () => {
       expect(reason).toContain(
         "The first run's Runner did not report its load. The retry's Runner did not report its load."
       )
+    })
+
+    it('charges the code, naming the retry’s tests, when the names cannot tell whether one failed twice', async () => {
+      const { stored, reason } = await gatedOn(
+        failingTests(failingBusy, ['a.test.ts > reads /tmp/x-1a/in.json']),
+        failingTests(failingAlone, ['a.test.ts > reads /tmp/x-2b/in.json'])
+      )
+
+      expect(stored.map(artifact => artifact.kind)).toEqual(['gate_code_failure'])
+      expect(reason).toContain('test (failed in the retry: `a.test.ts > reads /tmp/x-2b/in.json`)')
     })
 
     it('charges the check as before when one run names no failed test', async () => {
