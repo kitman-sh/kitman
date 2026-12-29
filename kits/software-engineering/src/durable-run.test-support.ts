@@ -1,4 +1,4 @@
-import type { LoopDefinition } from '@kitman-sh/sdk/loop'
+import { retriedChildStep, type LoopDefinition } from '@kitman-sh/sdk/loop'
 import { runProgram, type ProgramPorts } from '@kitman-sh/sdk/program'
 import { JournalChildFailed, journalFailure, journalSuccess } from '@kitman/core/run-journal'
 import * as BunServices from '@effect/platform-bun/BunServices'
@@ -29,6 +29,7 @@ export const durableRun = <In, Out, E>(
   const launches = new Map<string, string>()
   const questions: string[] = []
   const children: { readonly step: string; readonly input: Schema.Json }[] = []
+  const stopped: string[] = []
   const verifications: { readonly step: string; readonly revision: string | undefined }[] = []
   let output: Schema.Json | undefined
   let failure: string | undefined
@@ -79,7 +80,10 @@ export const durableRun = <In, Out, E>(
       },
       awaitEvent: () => Effect.void,
       claimResource: () => Effect.void,
-      stopLaunches: () => Effect.void,
+      stopLaunches: ({ deferredNames }) =>
+        Effect.sync(() => {
+          stopped.push(...deferredNames)
+        }),
       runHostStep: request => Effect.sync(() => options.hostStep(request)),
       createRunFile: () => unused('Run Files'),
       runFileParts: () => unused('Run Files'),
@@ -148,11 +152,21 @@ export const durableRun = <In, Out, E>(
   return {
     questions,
     children,
+    /** The journal entries of the Questions withdrawn and the Child Runs canceled, such as `ask/<step>`. */
+    stopped,
     verifications,
     output: () => output,
     failure: () => failure,
     /** Settles these Steps, at once or when they launch, and runs until the Run ends or waits on others. */
     settle: (results: Results) => resume(each(results, journalSuccess)),
+    /** Completes the retry a person started of this failed Child Run, as `settle` settles a Step. */
+    settleRetry: (step: string, output: Schema.Json) => {
+      const retry = retriedChildStep(step, `run-${step}`)
+
+      launches.set(retry, `call/${retry}`)
+
+      return resume({ [retry]: journalSuccess(output) })
+    },
     /** Fails these Child Runs, each with its reason, as `settle` settles them. */
     fail: (reasons: { readonly [step: string]: string }) =>
       resume(

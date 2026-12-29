@@ -232,6 +232,16 @@
       "exported": "integrated"
     },
     {
+      "name": "retried",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.retried"
+    },
+    {
+      "name": "failureAnswered",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.failureAnswered"
+    },
+    {
       "name": "ticketBuilt",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.ticketBuilt"
@@ -250,16 +260,6 @@
       "name": "ticketCaughtUp",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.ticketCaughtUp"
-    },
-    {
-      "name": "retried",
-      "from": "@kitman-sh/software-engineering",
-      "exported": "steps.retried"
-    },
-    {
-      "name": "failureAnswered",
-      "from": "@kitman-sh/software-engineering",
-      "exported": "steps.failureAnswered"
     },
     {
       "name": "branchVerified",

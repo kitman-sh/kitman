@@ -38,8 +38,9 @@ import {
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
+import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
-import { Activity } from 'effect/workflow'
+import { Activity, DurableDeferred } from 'effect/workflow'
 import { reviewer } from './agents'
 import build from './build'
 import { isNothingToDo } from './build-schemas'
@@ -59,7 +60,7 @@ import {
   type DisputedConcern
 } from './plan-review'
 import conductor from './conductor'
-import { integrationHeads, type BuildHead, type MergedBatch } from './plan-integration'
+import { BuildHead, integrationHeads, type MergedBatch } from './plan-integration'
 import { UiWork, uiWorkChange, uiWorkLevels, uiWorkText } from './ui-work'
 
 const planner = agent('planner')
@@ -702,7 +703,9 @@ export class Merged extends Schema.TaggedClass<Merged>()('Merged', {
   changeRequest: Schema.optionalKey(ChangeRequestResult),
   reason: Schema.optionalKey(Schema.String),
   /** Its checks ran on top of what had merged before it, so its merge broke nothing they cover. */
-  caughtUp: Schema.optionalKey(Schema.Literal(true))
+  caughtUp: Schema.optionalKey(Schema.Literal(true)),
+  /** Of a retry: how many merges into the repository were known when the head it was built on was read. */
+  landings: Schema.optionalKey(Schema.Int)
 }) {}
 
 /** A failed Build's Child Run, which a person may retry for the plan to follow. */
@@ -1107,26 +1110,41 @@ const settledRetry = (name: string, failed: typeof FailedBuild.Type) =>
     )
   )
 
+/** Waits for the next round of the plan's schedule, which runs what waits again with what has changed. */
+const nextRound = DurableDeferred.await(DurableDeferred.make('plan/next-round', { success: Schema.Never }))
+
 const followedChild = ['pending', 'running', 'blocked', 'completed']
 
 export const failureAnswered = step('failureAnswered', {
-  payload: { ticketKey: Schema.String, reason: Schema.String, retries: Schema.optional(FailedBuild) },
+  payload: {
+    ticketKey: Schema.String,
+    reason: Schema.String,
+    retries: Schema.optional(FailedBuild),
+    stopped: Schema.optional(Schema.Boolean).annotate({
+      description: 'The plan was stopped, so the ticket is skipped without an answer, but for a retry still building.'
+    })
+  },
   success: Schema.Union([Steer, SkipIt, StopHere, RetryBuilt, RetryFailed]),
-  run: ({ ticketKey, reason, retries }) =>
+  run: ({ ticketKey, reason, retries, stopped = false }) =>
     Effect.gen(function* () {
-      if (retries === undefined) return yield* answered(ticketKey, reason)
+      const asked = {
+        stopped: stopped ? Effect.succeed(new SkipIt({})) : nextRound,
+        answered: answered(ticketKey, reason)
+      }
+
+      if (retries === undefined) return (yield* first('answeredOrStopped', asked)).value
 
       // A person may retry the failed Build itself rather than answer; the plan follows that retry.
       const settled = yield* first(
         'answeredOrRetried',
-        { answered: answered(ticketKey, reason), retried: settledRetry('retried', retries) },
+        { ...asked, retried: settledRetry('retried', retries) },
         { keep: ['retried'] }
       )
 
       if (settled._tag === 'retried') return settled.value
 
       if (settled.value._tag === 'SkipIt') {
-        // The Question's default skips after an hour, while a retry a person started may still be building.
+        // The Question's default and a stopped plan skip it, while a retry a person started may still be building.
         const { children } = yield* childRuns('children')
         const retry = retriedChildStep(retries.step, retries.runId)
 
@@ -1141,6 +1159,14 @@ export const failureAnswered = step('failureAnswered', {
     })
 })
 
+/** When a failed ticket may be built again, and on what: the branch as it is then, when no `head` is given. */
+const RetryTurn = Schema.Union([
+  Schema.Literals(['wait', 'stopped']),
+  Schema.Struct({ head: Schema.optional(IntegrationBranch), landings: Schema.optional(Schema.Int) })
+])
+
+type RetryTurn = typeof RetryTurn.Type
+
 export const retried = step('retried', {
   payload: {
     ticket: PlanTicket,
@@ -1148,19 +1174,26 @@ export const retried = step('retried', {
     repoBindingId: Schema.optional(Schema.String).annotate({
       description: "The ticket's RepoBinding; the Team's default when left out."
     }),
-    taskId: buildOf.taskId
+    taskId: buildOf.taskId,
+    failedOn: Schema.optional(BuildHead).annotate({ description: 'What the failed Build was built on.' }),
+    turn: Schema.optional(RetryTurn).annotate({
+      description:
+        'What a retry is built on, `wait` while there is nothing to build on yet, or `stopped` once the plan starts nothing more; the integration branch as it is, when left out.'
+    })
   },
   success: Schema.Union([Merged, Skipped, Stopped]),
   key: ({ ticket }) => ticket.key,
-  run: ({ ticket, failure: failed, repoBindingId, taskId }) =>
+  run: ({ ticket, failure: failed, repoBindingId, taskId, failedOn, turn = {} }) =>
     Effect.gen(function* () {
       let failure = failed
+      let builtOn: { readonly head: IntegrationBranch; readonly landings?: number | undefined } | undefined = failedOn
 
-      for (;;) {
+      for (let retry = 1; ; retry++) {
         const answer = yield* failureAnswered({
           ticketKey: ticket.key,
           reason: failure.reason,
-          ...(failure.retries === undefined ? undefined : { retries: failure.retries })
+          ...(failure.retries === undefined ? undefined : { retries: failure.retries }),
+          stopped: turn === 'stopped'
         })
 
         if (answer._tag === 'SkipIt') return new Skipped({ ...unmergedOf(failure), failed: true })
@@ -1176,7 +1209,20 @@ export const retried = step('retried', {
           continue
         }
 
-        const head = yield* integrated({ repoBindingId })
+        if (answer._tag === 'Steer' || builtOn === undefined) {
+          // Journaled, so a retry that started keeps its head whatever later rounds of the schedule offer.
+          const taken = yield* Activity.make({
+            name: `turn:${retry}`,
+            success: RetryTurn,
+            execute: turn === 'wait' ? nextRound : Effect.succeed(turn)
+          })
+
+          if (Predicate.isString(taken)) return new Skipped({ ...unmergedOf(failure), failed: true })
+
+          builtOn = { head: taken.head ?? (yield* integrated({ repoBindingId })), landings: taken.landings }
+        }
+
+        const { head, landings } = builtOn
 
         const again = yield* ticketBuilt({
           ticket,
@@ -1184,6 +1230,18 @@ export const retried = step('retried', {
           taskId,
           ...(answer._tag === 'Steer' ? { steer: answer.words } : { retried: answer.output })
         })
+
+        if (again._tag === 'Merged' && landings !== undefined) {
+          const { repoBindingId, changeRequest: landed, reason, caughtUp } = again
+
+          return new Merged({
+            repoBindingId,
+            landings,
+            ...(landed === undefined ? undefined : { changeRequest: landed }),
+            ...(reason === undefined ? undefined : { reason }),
+            ...(caughtUp === undefined ? undefined : { caughtUp })
+          })
+        }
 
         if (again._tag !== 'Failed') return again
         failure = again
@@ -1482,6 +1540,12 @@ const builtOnceUnblocked = (input: typeof Input.Type, plan: Plan, tasks: Filed['
     const results = new Map<string, TicketResult>()
     // Each after its blockers, so one pass over them skips a ticket's every dependent.
     let waiting: readonly PlanTicket[] = (yield* planWaves(plan.tickets)).flat()
+    /** Each ticket's blockers, direct and transitive. */
+    const blockersOf = new Map<string, readonly string[]>()
+
+    for (const { key, blockedBy } of waiting)
+      blockersOf.set(key, [...new Set(blockedBy.flatMap(blocker => [blocker, ...(blockersOf.get(blocker) ?? [])]))])
+
     const building = new Map<string, BuildStart>()
     const verifying = new Map<string, MergedBatch>()
     let failed: readonly FailedTicket[] = []
@@ -1491,8 +1555,14 @@ const builtOnceUnblocked = (input: typeof Input.Type, plan: Plan, tasks: Filed['
     const end = ({ ticket, landings }: BuildStart, outcome: Merged | Failed | Skipped | Stopped) => {
       results.set(ticket.key, resultOf(ticket, outcome))
 
-      if (outcome._tag === 'Merged' && outcome.changeRequest !== undefined) heads.landed(ticket.key, outcome, landings)
+      if (outcome._tag !== 'Merged') return
+
+      if (outcome.changeRequest === undefined) heads.foundUnchanged(ticket.key, outcome.repoBindingId)
+      else heads.landed(ticket.key, outcome, outcome.landings ?? landings)
     }
+
+    const headFor = (build: 'first' | 'retry', ticket: PlanTicket, repoBindingId: string | undefined) =>
+      heads.headFor(build, repoBindingId, blockersOf.get(ticket.key) ?? [])
 
     /** Skips what can no longer be built, and gives the tickets whose blockers are all merged. */
     const unblocked = () => {
@@ -1520,11 +1590,16 @@ const builtOnceUnblocked = (input: typeof Input.Type, plan: Plan, tasks: Filed['
 
       for (const ticket of unblocked()) {
         const repoBindingId = repoOf(ticket)
-        let from = heads.headFor(repoBindingId, ticket.blockedBy)
+        let from = headFor('first', ticket, repoBindingId)
 
         if (from === 'fresh') {
-          from = fresh.get(repoBindingId) ?? heads.read(repoBindingId, yield* integrated({ repoBindingId }))
-          fresh.set(repoBindingId, from)
+          const read = fresh.get(repoBindingId) ?? heads.read(repoBindingId, yield* integrated({ repoBindingId }))
+
+          fresh.set(repoBindingId, read)
+          // Reading the default repository's says which it is, and it may have merges to verify.
+          const known = headFor('first', ticket, repoBindingId)
+
+          from = known === 'fresh' ? read : known
         }
 
         if (from !== undefined) building.set(ticket.key, { ticket, taskId: taskOf.get(ticket.key), ...from })
@@ -1537,28 +1612,41 @@ const builtOnceUnblocked = (input: typeof Input.Type, plan: Plan, tasks: Filed['
         failed = []
       }
 
-      const next = failed.find(({ start }) => heads.headFor(start.head.repoBindingId, start.ticket.blockedBy))
-
-      if (retrying === undefined && next !== undefined) {
-        retrying = { ...next, start: { ...next.start, landings: heads.landings(next.start.head.repoBindingId) } }
-        failed = failed.filter(entry => entry !== next)
+      if (retrying === undefined) {
+        retrying = failed.find(({ start }) => headFor('retry', start.ticket, start.head.repoBindingId))
+        failed = failed.filter(entry => entry !== retrying)
       }
     })
 
+    const turnOf = ({ ticket, head: { repoBindingId } }: BuildStart): RetryTurn => {
+      if (stopped !== undefined) return 'stopped'
+      const from = headFor('retry', ticket, repoBindingId) ?? 'wait'
+
+      return from === 'fresh' ? { landings: heads.landings(repoBindingId) } : from
+    }
+
     const retriedOf = ({ start, failure }: FailedTicket) =>
       Effect.map(
-        retried({ ticket: start.ticket, failure, repoBindingId: repoOf(start.ticket), taskId: start.taskId }),
+        retried({
+          ticket: start.ticket,
+          failure,
+          repoBindingId: repoOf(start.ticket),
+          taskId: start.taskId,
+          failedOn: { head: start.head, landings: start.landings },
+          turn: turnOf(start)
+        }),
         (outcome): Settlement => ({ work: 'retried', start, outcome })
       )
 
     const going = () => ({
+      // First, so it reads its head before a Build that settles in the same pass merges into it.
+      ...(retrying === undefined ? undefined : { [`retried[${retrying.start.ticket.key}]`]: retriedOf(retrying) }),
       ...Object.fromEntries(
         [...building.values()].map(start => [
           `ticketBuilt[${start.ticket.key}]`,
           Effect.map(ticketBuilt(start), (outcome): Settlement => ({ work: 'built', start, outcome }))
         ])
       ),
-      ...(retrying === undefined ? undefined : { [`retried[${retrying.start.ticket.key}]`]: retriedOf(retrying) }),
       ...Object.fromEntries(
         [...verifying.values()].map(batch => [
           `branchVerified[${batch.repoBindingId}]`,

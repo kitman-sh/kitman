@@ -1,7 +1,10 @@
-import type { IntegrationBranch } from '@kitman-sh/sdk/loop'
+import { IntegrationBranch } from '@kitman-sh/sdk/loop'
+import * as Schema from 'effect/Schema'
 
 /** An integration head to build on, and how many tickets' merges into its repository were known when it was read. */
-export type BuildHead = { readonly head: IntegrationBranch; readonly landings: number }
+export const BuildHead = Schema.Struct({ head: IntegrationBranch, landings: Schema.Int })
+
+export type BuildHead = typeof BuildHead.Type
 
 /** The tickets merged into one repository since its last verified head, for one run of the checks to cover. */
 export type MergedBatch = {
@@ -24,7 +27,13 @@ type Repository = {
   /** A person stopped the plan at checks that fail, so they are not run again. */
   broken: boolean
   verified: BuildHead | undefined
+  /** Its head before any ticket merged. */
+  readonly initial: BuildHead
 }
+
+const isVerifying = ({ due, checking }: Repository) => due || checking !== undefined
+
+const unverifiedOf = ({ checking, merged }: Repository) => [...(checking?.merged ?? []), ...merged]
 
 /**
  * What the plan knows of each repository's integration branch: what merged there, which merges are still to be verified
@@ -34,6 +43,8 @@ export const integrationHeads = () => {
   const repositories = new Map<string, Repository>()
   /** The Team's default RepoBinding, which a ticket that names none builds in. */
   let byDefault: string | undefined
+  /** The merges known in a repository when a ticket was found to need no change there, which may be what it needed. */
+  const unchanged = new Map<string, { readonly repoBindingId: string; readonly landings: number }>()
 
   const repositoryOf = (repoBindingId: string | undefined) => repositories.get(repoBindingId ?? byDefault ?? '')
 
@@ -61,7 +72,8 @@ export const integrationHeads = () => {
           due: false,
           unchecked: false,
           broken: false,
-          verified: undefined
+          verified: undefined,
+          initial: { head, landings: 0 }
         })
       else repository.branch = head.branch
 
@@ -69,16 +81,33 @@ export const integrationHeads = () => {
     },
 
     /**
-     * The head a ticket with these blockers, all merged, may build on now: the branch's own, read afresh, while nothing
-     * there waits to be verified; otherwise the last verified one, when it has the blockers' changes; otherwise none yet.
+     * The head a ticket with these blockers, direct and transitive and all merged, may build on now. None while the merge
+     * of one waits to be verified, in whichever repository. Otherwise the branch's own, read afresh, while nothing there
+     * waits to be verified, or else the last verified one, once it has what the blockers need. Before the first is
+     * verified, a `first` Build may start from the head before any ticket merged, while a retry waits for it.
      */
-    headFor: (repoBindingId: string | undefined, blockedBy: readonly string[]): BuildHead | 'fresh' | undefined => {
+    headFor: (
+      build: 'first' | 'retry',
+      repoBindingId: string | undefined,
+      blockedBy: readonly string[]
+    ): BuildHead | 'fresh' | undefined => {
+      const awaited = [...repositories.values()].filter(isVerifying).flatMap(unverifiedOf)
+
+      if (blockedBy.some(key => awaited.includes(key))) return undefined
       const repository = repositoryOf(repoBindingId)
 
-      if (repository === undefined || (!repository.due && repository.checking === undefined)) return 'fresh'
-      const unverified = [...(repository.checking?.merged ?? []), ...repository.merged]
+      if (repository === undefined || !isVerifying(repository)) return 'fresh'
+      const earlier = repository.verified ?? (build === 'first' ? repository.initial : undefined)
 
-      return blockedBy.some(key => unverified.includes(key)) ? undefined : repository.verified
+      if (earlier === undefined) return undefined
+
+      const isBehind = blockedBy.some(key => {
+        const found = unchanged.get(key)
+
+        return found?.repoBindingId === earlier.head.repoBindingId && found.landings > earlier.landings
+      })
+
+      return isBehind ? undefined : earlier
     },
 
     /** How many merges into a repository whose head was read are known. */
@@ -97,6 +126,11 @@ export const integrationHeads = () => {
       repository.landings += 1
       repository.merged = [...repository.merged, key]
       repository.due ||= !repository.broken && (repository.unchecked || !isCovered)
+    },
+
+    /** Takes a ticket whose Build found the branch already had its change. */
+    foundUnchanged: (key: string, repoBindingId: string) => {
+      unchanged.set(key, { repoBindingId, landings: known(repoBindingId).landings })
     },
 
     /** The merges to verify now, at most one batch a repository at a time, each taken as being verified. */
