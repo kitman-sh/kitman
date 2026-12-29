@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "f9958b94-2e92-4a39-8da4-f9673873d0a2",
+  "prevIds": [
+    "f8c8ccc3-c444-4a1d-9f3e-c48caf82ac34"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "repo_bindings",
+        "deploy_needs_ssh_agent"
+      ],
+      "writes": [
+        "s|col|public.repo_bindings.deploy_needs_ssh_agent",
+        "n|col|public.repo_bindings.deploy_needs_ssh_agent",
+        "e|col|public.repo_bindings.deploy_needs_ssh_agent"
+      ],
+      "reads": [
+        "n|tbl|public.repo_bindings",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_bindings",
+        "name": "deploy_needs_ssh_agent",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

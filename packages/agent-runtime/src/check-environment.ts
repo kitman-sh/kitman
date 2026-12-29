@@ -28,7 +28,8 @@ import {
 import type { StallBound } from './check-stall'
 import { applyPatch, type Git, gitAlone, gitAt, gitIn, lfsObjectsOf, packCommits } from './checkout-git'
 import { preparing } from './checks-under-way'
-import { type OutputSink, type ProcessResult, timedOut, timedOutAfter } from './command'
+import { type OutputSink, type ProcessResult, timedOut, timedOutAfter, withNotes } from './command'
+import { refusedHostLine, refusedHostsSummary } from './egress/refusal'
 import {
   CheckEnvironmentLost,
   endedBy,
@@ -253,6 +254,8 @@ const StepNote = Schema.Struct({
   checkout: Schema.Int,
   processesId: Schema.optionalKey(Schema.String),
   reaped: Schema.optionalKey(Schema.Boolean),
+  /** When a script began, in milliseconds since the epoch. */
+  startedAt: Schema.optionalKey(Schema.Finite),
   /** The run of Egress a script began under; none when no Egress answered. */
   egressStart: Schema.optionalKey(Schema.String),
   /** What the Environment's Docker held as a script that uses it began. */
@@ -654,11 +657,17 @@ const networkRetries = Schedule.min([Schedule.exponential('200 millis'), Schedul
 /** Go's words for a connection that Egress closed, by the host it was for. */
 const refusedConnection = /"https?:\/\/([^/"\s:]+)[^"\s]*": (?:read tcp \S+: read: connection reset by peer|EOF)/gu
 
+/** Docker's words around the answer Egress gave it in a registry's place. */
+const answeredRefusal =
+  /(?:denied: |403 response body.*)Kitman refused the connection to ([^\s:]+): |unexpected status from [A-Z]+ request to https?:\/\/([^/"\s:]+)\S*: 403 Forbidden/gu
+
 /** Names the registries Docker could not pull from because they are not among `hosts`; `undefined` without any. */
 export const refusedPull = (output: string, hosts: readonly string[]) => {
-  const refused = [...new Set([...output.matchAll(refusedConnection)].flatMap(([, host]) => host ?? []))].filter(
-    host => !hosts.some(listed => networkHostsOverlap(listed, host))
+  const named = [...output.matchAll(refusedConnection), ...output.matchAll(answeredRefusal)].flatMap(
+    ([, host, requested]) => host ?? requested ?? []
   )
+
+  const refused = [...new Set(named)].filter(host => !hosts.some(listed => networkHostsOverlap(listed, host)))
 
   return refused.length === 0
     ? undefined
@@ -924,6 +933,15 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
 
     const refusedPullNow = (output: string) =>
       Effect.map(network, ({ allowed, privateHosts = [] }) => refusedPull(output, [...allowed, ...privateHosts]))
+
+    /** The hosts the Environment was refused since `startedAt`. */
+    const refusedHostsSince = (environment: string, startedAt: number) =>
+      engine.refusedHosts(environment).pipe(
+        Effect.map(refused => refused.filter(({ at }) => at >= startedAt)),
+        Effect.catch(({ message }) =>
+          Effect.as(Effect.logWarning('refused_hosts_unread', { environment, reason: message }), [])
+        )
+      )
 
     /** Holds the Environment, which has `applied`, to each new list, trying the newest again until it is taken. */
     const followNetwork = (environment: string, applied: EnvironmentNetwork) => {
@@ -1334,25 +1352,22 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         )
 
         const inside = (args: readonly string[], timeout: Duration.Input) =>
-          docker(environment, args, timeout).pipe(
-            unlessEgressStopped,
-            Effect.flatMap(({ exitCode, output }) =>
-              exitCode === 0
-                ? Effect.succeed(output)
-                : Effect.flatMap(refusedPullNow(output), refused =>
-                    Effect.fail(
-                      new CheckPostgresUnavailable({
-                        reason: [
-                          `docker ${args[0]} failed${exitCode === undefined ? '' : ` with exit code ${exitCode}`}: ${output.trim().slice(-500)}`,
-                          refused
-                        ]
-                          .filter(Boolean)
-                          .join('\n')
-                      })
-                    )
-                  )
-            )
-          )
+          Effect.gen(function* () {
+            const startedAt = yield* Clock.currentTimeMillis
+            const { exitCode, output } = yield* docker(environment, args, timeout).pipe(unlessEgressStopped)
+
+            if (exitCode === 0) return output
+
+            return yield* new CheckPostgresUnavailable({
+              reason: [
+                `docker ${args[0]} failed${exitCode === undefined ? '' : ` with exit code ${exitCode}`}: ${output.trim().slice(-500)}`,
+                yield* refusedPullNow(output),
+                ...refusedHostsSummary(yield* refusedHostsSince(environment, startedAt))
+              ]
+                .filter(Boolean)
+                .join('\n')
+            })
+          })
 
         const startedNow = Effect.gen(function* () {
           yield* dockerReady(environment)
@@ -1518,7 +1533,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
               Object.entries(call.inputs).toSorted(([a], [b]) => a.localeCompare(b))
             ),
             Effect.gen(function* () {
-              const noted = yield* prepared
+              const noted = { ...(yield* prepared), startedAt: yield* Clock.currentTimeMillis }
               const start = yield* egressStart
 
               return start === undefined ? noted : { ...noted, egressStart: start }
@@ -1598,10 +1613,26 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
               ? undefined
               : { ranMillis: ranMillis + (started.ended ? 0 : (yield* Clock.currentTimeMillis) - takenUpAt) }
 
-          const refused = ended.exitCode === 0 ? undefined : yield* refusedPullNow(ended.output)
-          const ran = refused === undefined ? ended : { ...ended, output: `${ended.output.trimEnd()}\n${refused}\n` }
+          const refusedPulls = ended.exitCode === 0 ? undefined : yield* refusedPullNow(ended.output)
 
-          if (refused !== undefined) yield* call.onOutput?.(new TextEncoder().encode(`\n${refused}\n`)) ?? Effect.void
+          // What a measure or command that ended well prints is its result.
+          const refusedHosts =
+            started.startedAt === undefined || (spec.work.kind !== 'check' && ended.exitCode === 0)
+              ? []
+              : yield* refusedHostsSince(environment, started.startedAt)
+
+          const withRefusals = (hostLines: readonly string[]) =>
+            [...(refusedPulls === undefined ? [] : [refusedPulls]), ...hostLines].join('\n')
+
+          const summary = withRefusals(refusedHostsSummary(refusedHosts))
+          const ran = summary === '' ? ended : withNotes(ended, summary)
+
+          // The whole output is kept beside its tail, so it has room for every host.
+          if (summary !== '')
+            yield* (
+              call.onOutput?.(new TextEncoder().encode(`\n${withRefusals(refusedHosts.map(refusedHostLine))}\n`)) ??
+                Effect.void
+            )
 
           if (call.reaped) {
             yield* own(environment, reap, processesId)
