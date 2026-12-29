@@ -1467,7 +1467,7 @@ export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
       response: { 200: standard(MeasureList) },
       detail: {
         description:
-          "The Vision's measures, each with its latest value and its values since the Vision first became active."
+          "The Vision's measures, each with its latest value, or why it has none, and its values since the Vision first became active. A catalog measure also says what it counts."
       }
     }
   )

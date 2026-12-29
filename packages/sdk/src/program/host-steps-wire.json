@@ -4483,9 +4483,15 @@
                         "additionalProperties": true
                       }
                     },
+                    "counts": {
+                      "type": "string"
+                    },
                     "noValue": {
                       "type": "string",
                       "enum": ["unrecorded", "no_change", "awaiting_schedule", "overdue", "hidden"]
+                    },
+                    "overdueReason": {
+                      "type": "string"
                     }
                   },
                   "required": ["id", "name", "unit", "direction", "target", "values"],
@@ -5499,9 +5505,15 @@
                     "additionalProperties": true
                   }
                 },
+                "counts": {
+                  "type": "string"
+                },
                 "noValue": {
                   "type": "string",
                   "enum": ["unrecorded", "no_change", "awaiting_schedule", "overdue", "hidden"]
+                },
+                "overdueReason": {
+                  "type": "string"
                 }
               },
               "required": ["id", "name", "unit", "direction", "target", "values"],

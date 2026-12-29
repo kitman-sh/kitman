@@ -1,3 +1,4 @@
+import { MeasureNoValue } from '@kitman/core'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -36,12 +37,14 @@ import {
 import { currentDate } from './clock'
 import {
   AuditLog,
+  CatalogMeasures,
   Ids,
   MeasureRepository,
   MeasureSchedules,
   TeamDirectory,
   VisionEventAdmission,
   WorkTransaction,
+  type CatalogAwait,
   type DecisionThroughAgent,
   type MeasuredVision,
   type MeasureHistory,
@@ -69,10 +72,16 @@ export const MeasureView = Schema.Struct({
   target: MeasureNumber,
   baseline: Schema.optionalKey(MeasureNumber),
   source: MeasureSource,
+  /** What a catalog measure counts. */
+  counts: Schema.optionalKey(Schema.String),
   window: Schema.optionalKey(MeasureWindow),
   record: Schema.optionalKey(MeasureRecordingView),
   /** The newest value, by `at` and then by when it was recorded. */
   latest: Schema.optionalKey(MeasureValueView),
+  /** Why it has no `latest`. */
+  noValue: Schema.optionalKey(MeasureNoValue),
+  /** Why an `overdue` measure should have a value. */
+  overdueReason: Schema.optionalKey(Schema.String),
   /** Its values since the Vision first became active, oldest first; all of them when it never was. */
   values: Schema.Array(MeasureValueView)
 })
@@ -184,7 +193,26 @@ const valueView = (value: MeasureValue): MeasureValueView => ({
   recorder: value.recorder
 })
 
-const measureView = (measure: Measure, history: MeasureHistory | undefined): MeasureView => ({
+/** Why a measure without a value its Vision's readers may see has none; `awaited` is what `CatalogMeasures` says of it. */
+export const noValueOf = (
+  source: MeasureSource,
+  hasValues: boolean,
+  awaited: CatalogAwait | undefined
+): Pick<MeasureView, 'noValue' | 'overdueReason'> => {
+  if (hasValues) return { noValue: 'hidden' }
+
+  if (source === 'recorded') return { noValue: 'unrecorded' }
+
+  return awaited?.reason === 'overdue'
+    ? { noValue: 'overdue', overdueReason: awaited.overdueReason }
+    : { noValue: awaited?.reason ?? 'no_change' }
+}
+
+const measureView = (
+  measure: Measure,
+  history: MeasureHistory | undefined,
+  awaited: CatalogAwait | undefined
+): MeasureView => ({
   id: measure.id,
   visionId: measure.visionId,
   name: measure.name,
@@ -196,10 +224,13 @@ const measureView = (measure: Measure, history: MeasureHistory | undefined): Mea
   ...(measure.source === 'recorded'
     ? undefined
     : {
+        counts: catalogMeasures[measure.source].counts,
         window: measure.windowSeconds === undefined ? 'auto' : { seconds: measure.windowSeconds },
         record: measure.recordScheduleId === undefined ? 'auto' : { scheduleId: measure.recordScheduleId }
       }),
-  ...(history?.latest === undefined ? undefined : { latest: valueView(history.latest) }),
+  ...(history?.latest === undefined
+    ? noValueOf(measure.source, history?.hasValues ?? false, awaited)
+    : { latest: valueView(history.latest) }),
   values: (history?.values ?? []).map(valueView)
 })
 
@@ -213,6 +244,7 @@ export const VisionMeasuresLive = Layer.effect(
     const audit = yield* AuditLog
     const admission = yield* VisionEventAdmission
     const schedules = yield* MeasureSchedules
+    const catalog = yield* CatalogMeasures
 
     const heldVision = (input: OfVision) =>
       measures.holdVision(input.workspaceId, input.visionId).pipe(
@@ -250,9 +282,24 @@ export const VisionMeasuresLive = Layer.effect(
           })
         : Effect.void
 
+    const viewsOf = (found: readonly Measure[], vision: MeasuredVision) =>
+      Effect.gen(function* () {
+        // Asked before the histories, so a value recorded meanwhile shows instead of a reason.
+        const awaited = found.some(measure => measure.source !== 'recorded')
+          ? yield* catalog.awaited(vision.id)
+          : new Map<string, CatalogAwait>()
+
+        const histories = yield* measures.histories(
+          found.map(measure => measure.id),
+          vision.activatedAt
+        )
+
+        return found.map(measure => measureView(measure, histories.get(measure.id), awaited.get(measure.id)))
+      })
+
     const viewOf = (measure: Measure, vision: MeasuredVision) =>
-      Effect.map(measures.histories([measure.id], vision.activatedAt), histories =>
-        measureView(measure, histories.get(measure.id))
+      Effect.flatMap(viewsOf([measure], vision), ([view]) =>
+        view === undefined ? Effect.die(new Error(`Measure ${measure.id} has no view`)) : Effect.succeed(view)
       )
 
     return VisionMeasures.of({
@@ -260,14 +307,8 @@ export const VisionMeasuresLive = Layer.effect(
         return yield* transaction.run(
           Effect.gen(function* () {
             const vision = yield* heldVision(input)
-            const found = yield* measures.ofVision(vision.id)
 
-            const histories = yield* measures.histories(
-              found.map(measure => measure.id),
-              vision.activatedAt
-            )
-
-            return { items: found.map(measure => measureView(measure, histories.get(measure.id))) }
+            return { items: yield* viewsOf(yield* measures.ofVision(vision.id), vision) }
           })
         )
       }),
@@ -300,7 +341,7 @@ export const VisionMeasuresLive = Layer.effect(
 
             yield* recorded(input, vision, 'added', measure)
 
-            return measureView(measure, undefined)
+            return yield* viewOf(measure, vision)
           })
         )
       }),
