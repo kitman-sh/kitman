@@ -1,4 +1,5 @@
 import { runCommand } from '@kitman/agent-runtime/command'
+import type { EngineFiles } from '@kitman/agent-runtime/environment/engine-files'
 import type { PinnedHarnessId } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import * as Effect from 'effect/Effect'
@@ -73,6 +74,20 @@ wire_api = "responses"
     args: 'run --standalone --auto --model fake/fake-model'
   }
 ]
+
+/** Builds the `kitman` program that Environments get in a checkout, once for each Engine. */
+export const compiledKitman = ({ harnesses }: Pick<EngineFiles, 'harnesses'>) =>
+  Effect.gen(function* () {
+    const kitman = `${harnesses}/kitman-build`
+    const root = `${import.meta.dirname}/../../..`
+
+    if (yield* (yield* FileSystem.FileSystem).exists(kitman)) return
+    yield* runCommand(
+      'bun',
+      [`${root}/scripts/compile-kitman.ts`, `${root}/apps/cli/src/index.ts`, `bun-linux-${process.arch}`, kitman],
+      { timeout: '10 minutes' }
+    )
+  })
 
 /** A `fetch` that downloads each URL once into `directory`, and gives that file from then on. */
 export const keptDownloads = (directory: string) =>

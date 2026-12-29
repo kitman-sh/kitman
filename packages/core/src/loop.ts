@@ -1,6 +1,7 @@
 import { ReleaseScope, ResolvedReleaseTrigger } from './release-trigger'
 import { EpicDelivery, ResolvedDeliveryTarget } from './delivery-target'
 import { BaseBranchLayer } from './target-branch'
+import { RunCheckStall } from './check-stall'
 import { InputSource } from './input-defaults'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -1882,6 +1883,8 @@ export const RunShow = Schema.Struct({
   ),
   /** What Runners proved for the Run's `verify` Steps; Step Outputs stay claims. */
   evidence: Schema.Array(RunEvidence),
+  /** The checks of the Run's `verify` Steps a Runner ended as stalled, oldest first; missing when none stalled. */
+  stalledChecks: Schema.optionalKey(Schema.Array(RunCheckStall)),
   steers: Schema.Array(RunSteer),
   waiting: Schema.Array(RunWaiting),
   /** Every Closure, newest first; the first is the Run's. */

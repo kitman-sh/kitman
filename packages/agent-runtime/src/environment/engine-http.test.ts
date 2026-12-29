@@ -404,13 +404,13 @@ const servedStub = (prefix: string) =>
     stub => Effect.sync(stub.stop)
   )
 
-const spec: EnvironmentSpec = {
+const spec = {
   runnerId: 'runner-1',
   work: { kind: 'agent', runId: 'run-1', workUnitId: 'unit-1', repoBindingId: 'binding-1' },
   image: testImage('image'),
   cpus: 2,
   memory: GiB.make(3)
-}
+} satisfies EnvironmentSpec
 
 engineSuite(
   'the Engine over its socket',

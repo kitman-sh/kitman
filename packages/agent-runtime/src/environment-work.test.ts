@@ -683,7 +683,7 @@ it.live('a Runner that starts deletes every kind of Environment it left of its o
   Effect.gen(function* () {
     const { engine } = yield* engineRunningHere()
 
-    const made = (runnerId: string, kind: EnvironmentKind) =>
+    const made = (runnerId: string, kind: Exclude<EnvironmentKind, 'spare'>) =>
       engine.create({
         runnerId,
         work: { kind, runId: 'run-1', workUnitId: 'unit-1', repoBindingId: 'repo-1' },
