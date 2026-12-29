@@ -74,7 +74,6 @@ import * as Option from 'effect/Option'
 import * as Result from 'effect/Result'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
-import * as Semaphore from 'effect/Semaphore'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
 import * as Predicate from 'effect/Predicate'
@@ -192,6 +191,7 @@ import {
   snapshotKey,
   SnapshotNotMade
 } from './environment-snapshots'
+import type { EnvironmentReports, UnclaimedWork, WantedEnvironment } from './environment-reports'
 import type { EnvironmentRoom } from './environment-room'
 import { blockedHostNames, runnerStateSandboxPolicy, type RunnerStatePaths } from './herdr-executor'
 import { runSandboxCommand, type SandboxCommand, type SandboxSecretRegistry } from './sandbox-command'
@@ -208,7 +208,6 @@ import {
 import { openWorkspacePackageCache, runnerPackageCacheEnvironment } from './package-cache'
 import { programLease, rpcRunFiles, uploadRunFile } from '@kitman-sh/sdk/program'
 import { tempDirectoryScoped } from './temp-directory'
-import * as Deferred from 'effect/Deferred'
 import * as Fiber from 'effect/Fiber'
 import type * as Scope from 'effect/Scope'
 import {
@@ -312,6 +311,8 @@ export type EnvironmentSandbox = {
   readonly snapshots?: EnvironmentSnapshots
   /** The Runner's own. Without it, an Environment that no claim is for starts whatever memory is free. */
   readonly room?: Pick<EnvironmentRoom, 'reserve' | 'startsNone'>
+  /** The Runner's own. Without them Kitman is not told of an Environment that no claim is for. */
+  readonly reports?: EnvironmentReports
   /** How long the Environment's Docker may take to answer; 60 seconds by default. */
   readonly dockerReadyWithin?: Duration.Input
   readonly otherwise: VerificationSandbox | undefined
@@ -326,6 +327,15 @@ const outsideEnvironment = (sandbox: VerificationSandbox | EnvironmentSandbox | 
 
 /** What a command or check holds its Secrets as: values, or references that its sandbox's proxy or its Egress swaps. */
 type SecretsHeld = 'values' | 'for_proxy' | 'for_egress'
+
+/** Tells Kitman that an Environment for `work` is wanted, then waits until the Runner has room for it. */
+const wantedWithRoom = ({ reports, room }: EnvironmentSandbox, work: UnclaimedWork) =>
+  Effect.gen(function* () {
+    const wanted = yield* reports?.want(work) ?? Effect.undefined
+    yield* room?.reserve(work) ?? Effect.void
+
+    return wanted
+  })
 
 /** Gives back the memory the claim of `workUnitId` was given when it has no Environment after all. */
 const givingRoomBack = (
@@ -611,7 +621,7 @@ const openEnvironment = (
   followHosts: FollowNetworkHosts = hostsAtClaim,
   budget: VerificationBudget | undefined,
   repository: Parameters<typeof checkRepository>[0],
-  options?: Pick<CheckEnvironmentSpec, 'revisions' | 'left' | 'project' | 'startsFrom'>
+  options?: Pick<CheckEnvironmentSpec, 'revisions' | 'left' | 'project' | 'startsFrom' | 'onStarted'>
 ) =>
   Effect.gen(function* () {
     const environment = yield* checkEnvironment({
@@ -683,18 +693,19 @@ const offeredSnapshots = (
   kind: 'check' | 'measure' | 'command'
 ) =>
   Effect.gen(function* () {
-    const { snapshots, engine, environments, runnerId, room } = sandbox
+    const { snapshots, engine, environments, runnerId, reports } = sandbox
     const { read, at, network } = source
     const { revision } = at
 
     if (snapshots === undefined || revision === undefined) return undefined
     const { setup, directories, services, secrets, ownImage } = yield* snapshotParts(read)
     const repoBindingId = work.repoBinding.id
+    const preparation = { kind: 'preparation', repoBindingId } as const
     const owner = { workspaceId: work.workspaceId, repoBindingId }
     const base = yield* snapshotBase({ clone, revision, setup, directories, services, secrets })
     const builds = at.branch === work.repoBinding.defaultTargetBranch && (kind === 'check' || !ownImage)
 
-    const prepare = (image: EnvironmentImage, file: string) =>
+    const prepare = (image: EnvironmentImage, file: string, wanted: WantedEnvironment | undefined) =>
       Effect.gen(function* () {
         const path = yield* Path.Path
         const worktree = yield* checkoutOfNoRun(clone, revision, path.dirname(file))
@@ -709,7 +720,8 @@ const offeredSnapshots = (
         const environment = yield* checkEnvironment({
           ...sandbox,
           image,
-          work: { kind: 'preparation', repoBindingId },
+          onStarted: wanted?.started,
+          work: preparation,
           network: environmentNetwork(sandbox, work, network),
           listed: yield* hostsAtClaim(work),
           budget,
@@ -739,21 +751,29 @@ const offeredSnapshots = (
 
     /** Starts one from it, which has the Engine unpack it before the first check needs it. */
     const tried = (file: string) =>
-      environments
-        .using(
+      Effect.gen(function* () {
+        const wanted = yield* reports?.want(preparation) ?? Effect.undefined
+
+        const environment = yield* environments.using(
           { workUnitId: undefined, kind: 'preparation' },
-          Effect.map(engine.restore(file, { runnerId, work: { kind: 'preparation', repoBindingId } }), ({ id }) => id)
+          Effect.map(engine.restore(file, { runnerId, work: preparation }), ({ id }) => id)
         )
-        .pipe(Effect.flatMap(engine.start), Effect.scoped)
+
+        yield* engine.start(environment)
+        yield* wanted?.started(environment) ?? Effect.void
+      }).pipe(Effect.scoped)
 
     const built = (key: string, image: EnvironmentImage) =>
       builds
         ? snapshots.build(owner, key, revision, file =>
-            (room?.reserve({ kind: 'preparation', repoBindingId }) ?? Effect.void).pipe(
-              Effect.andThen(prepare(image, file)),
-              Effect.tap(() => tried(file)),
-              Effect.scoped
-            )
+            Effect.gen(function* () {
+              const wanted = yield* wantedWithRoom(sandbox, preparation)
+              const content = yield* prepare(image, file, wanted)
+              yield* wanted?.ended ?? Effect.void
+              yield* tried(file)
+
+              return content
+            }).pipe(Effect.scoped)
           )
         : Effect.void
 
@@ -1584,8 +1604,7 @@ const withFinished = (output: string, { passed, failed, skipped }: Omit<CheckTes
  */
 const ranOutOfTime = ({ evidence }: RanCheck) => evidence.status === 'failed' && evidence.exitCode === undefined
 
-/** Runs `check`'s command; `kept` then keeps its files and gives what it came to, within the same scope. */
-const endedCheck = <E, R>(
+const runCheck = <E, R>(
   worktree: string,
   check: VerificationWorkUnit['checks'][number],
   run: (call: CheckCall) => Effect.Effect<EnvironmentResult, E, R>,
@@ -1663,39 +1682,30 @@ const endedCheck = <E, R>(
     const failedBesidesTests = ran.exitCode !== 0 && (yield* failuresBesidesTests(output))
     const { tests: checked, statuses } = yield* checkedTests(filesDir, printed, failedBesidesTests)
     const { failedTests, ...tests } = checked
+
+    const fileIds =
+      keeper === undefined
+        ? undefined
+        : yield* keeper.keep({ check: check.name, prefix: keeper.prefix, output, filesDir })
+
     const saidLast = ran.exitCode === undefined ? withFinished(ran.output, tests) : ran.output
 
-    const kept = Effect.gen(function* () {
-      const fileIds =
-        keeper === undefined
-          ? undefined
-          : yield* keeper.keep({ check: check.name, prefix: keeper.prefix, output, filesDir })
-
-      return {
-        evidence: {
-          name: check.name,
-          command: check.command,
-          status: ran.exitCode === 0 ? 'passed' : 'failed',
-          ...(ran.exitCode === undefined ? undefined : { exitCode: ran.exitCode }),
-          durationMs,
-          outputTail: outputTailWithParallelFailures(failedInParallel, saidLast),
-          ...(fileIds === undefined ? undefined : { fileIds }),
-          tests: { ...tests, ...(ran.exitCode === 0 || failedTests === undefined ? undefined : { failedTests }) }
-        },
-        statuses,
-        printed,
-        onPostgres: database !== undefined
-      } satisfies RanCheck
-    })
-
-    return { kept }
-  })
-
-const runCheck = <E, R>(...input: Parameters<typeof endedCheck<E, R>>) =>
-  endedCheck(...input).pipe(
-    Effect.flatMap(({ kept }) => kept),
-    Effect.scoped
-  )
+    return {
+      evidence: {
+        name: check.name,
+        command: check.command,
+        status: ran.exitCode === 0 ? 'passed' : 'failed',
+        ...(ran.exitCode === undefined ? undefined : { exitCode: ran.exitCode }),
+        durationMs,
+        outputTail: outputTailWithParallelFailures(failedInParallel, saidLast),
+        ...(fileIds === undefined ? undefined : { fileIds }),
+        tests: { ...tests, ...(ran.exitCode === 0 || failedTests === undefined ? undefined : { failedTests }) }
+      },
+      statuses,
+      printed,
+      onPostgres: database !== undefined
+    } satisfies RanCheck
+  }).pipe(Effect.scoped)
 
 /** Rewrites `file` with the Secret `values` it holds replaced, decoded as `text` does. */
 const redactSecretsIn = (file: string, values: readonly string[], text: TextDecoder) =>
@@ -1840,7 +1850,6 @@ const runChecks = <E, R>(
   services: CheckServices,
   setup: SetupStep | undefined,
   warmBase?: WarmBaseSource,
-  concurrency = 1,
   finished: (ran: RanCheck) => Effect.Effect<void> = () => Effect.void
 ) =>
   Effect.gen(function* () {
@@ -1887,59 +1896,14 @@ const runChecks = <E, R>(
 
     const postgres = yield* startedCheckPostgres(worktree, services, run, due)
 
-    const postgresDueCount =
-      postgres === undefined ? 0 : due.filter(check => services.postgresChecks?.includes(check.name) === true).length
-
-    const usesPipelineDocker = due.some(check => check.pipeline === true)
-
-    const checkConcurrency =
-      due.length > 1 && postgresDueCount <= 1 && !usesPipelineDocker && services.environment === undefined
-        ? Math.max(1, concurrency)
-        : 1
-
-    const stalled = yield* Deferred.make<never, CheckStalled>()
-    const slots = yield* Semaphore.make(checkConcurrency)
-    const turns = due.map(check => ({ check, over: Deferred.makeUnsafe<void>() }))
-
-    // A stall ends the commands beside it, but a check whose command has ended still keeps its files and its result.
-    const runUntilStall = (call: CheckCall) => Effect.raceFirst(run(call), Deferred.await(stalled))
-
-    const ranBeforeStall = ({ check, over }: (typeof turns)[number], index: number) =>
-      Effect.gen(function* () {
-        const { kept } = yield* slots.withPermit(
-          Effect.gen(function* () {
-            if (yield* Deferred.isDone(stalled)) return yield* Deferred.await(stalled)
-
-            return yield* endedCheck(worktree, check, runUntilStall, keeper, services, postgres)
-          })
-        )
-
-        // Files are kept in the checks' order, which decides whose are left out when the Run has no room for all.
-        const previous = turns[index - 1]
-
-        if (previous !== undefined) yield* Deferred.await(previous.over)
-        const ran = yield* kept
-        yield* finished(ran)
-
-        return [ran]
-      }).pipe(
-        Effect.scoped,
-        Effect.catchIf(
-          error => error instanceof CheckStalled,
-          error => Effect.as(Deferred.fail(stalled, error), [])
-        ),
-        Effect.ensuring(Deferred.succeed(over, undefined))
-      )
-
-    const results = yield* Effect.forEach(turns, ranBeforeStall, {
-      concurrency: checkConcurrency === 1 ? 1 : 'unbounded'
-    })
-
-    if (yield* Deferred.isDone(stalled)) return yield* Deferred.await(stalled)
+    // One at a time: a check cannot take on more workers once the one beside it ends.
+    const results = yield* Effect.forEach(due, check =>
+      runCheck(worktree, check, run, keeper, services, postgres).pipe(Effect.tap(finished))
+    )
 
     if (trunkBaseFiber !== undefined) yield* Fiber.await(trunkBaseFiber)
 
-    return results.flat()
+    return results
   })
 
 /**
@@ -3182,13 +3146,14 @@ export const afterMergeRunner =
         ...(work.blockedHosts === undefined ? undefined : { blockedHosts: work.blockedHosts })
       }
 
-      yield* (
-        inEnvironment?.room?.reserve({
-          kind: 'after_merge',
-          workUnitId: work.id,
-          repoBindingId: repoBinding.id
-        }) ?? Effect.void
-      )
+      const wanted =
+        inEnvironment === undefined
+          ? undefined
+          : yield* wantedWithRoom(inEnvironment, {
+              kind: 'after_merge',
+              workUnitId: work.id,
+              repoBindingId: repoBinding.id
+            })
 
       const opened =
         inEnvironment === undefined
@@ -3207,7 +3172,8 @@ export const afterMergeRunner =
                   repoBinding.defaultTargetBranch,
                   ...(work.mergeTarget === undefined ? [] : [work.mergeTarget])
                 ]
-              }
+              },
+              { onStarted: wanted?.started }
             )
 
       const run = checkRunner(
@@ -4044,29 +4010,11 @@ export const verificationExecutor =
 
       const checkouts = runCheckouts(input.rootDir, workUnitCredentials(input.forgeAccess, work))
 
-      const splitBudget = (budget: VerificationBudget | undefined, ways: number): VerificationBudget | undefined =>
-        budget === undefined || ways <= 1
-          ? budget
-          : {
-              cpuCores: Math.max(1, Math.floor(budget.cpuCores / ways)),
-              cpuQuotaPercent: Math.max(100, Math.floor(budget.cpuQuotaPercent / ways)),
-              workers: Math.max(1, Math.floor(budget.workers / ways)),
-              memoryHighBytes: Math.max(256 * 1024 * 1024, Math.floor(budget.memoryHighBytes / ways)),
-              memoryMaxBytes: Math.max(512 * 1024 * 1024, Math.floor(budget.memoryMaxBytes / ways)),
-              nodeMaxOldSpaceMb: Math.max(256, Math.floor(budget.nodeMaxOldSpaceMb / ways)),
-              containerNanoCpus: Math.max(1_000_000_000, Math.floor(budget.containerNanoCpus / ways)),
-              containerMemoryBytes: Math.max(512 * 1024 * 1024, Math.floor(budget.containerMemoryBytes / ways))
-            }
-
-      const splitThreadBudget = (threads: number | undefined, ways: number) =>
-        threads === undefined || ways <= 1 ? threads : Math.max(1, Math.floor(threads / ways))
-
       // A check or command may also reach the hosts the base branch's Repository Profile names.
       const hostedRunner = (
         network: RepositoryNetwork,
         sandbox: RunnableSandbox | OpenedEnvironment | undefined,
-        sharesPackages = true,
-        concurrency = 1
+        sharesPackages = true
       ) =>
         checkRunner(
           withHosts(work, network),
@@ -4074,9 +4022,9 @@ export const verificationExecutor =
           sandbox,
           cache,
           inherited,
-          splitThreadBudget(threadBudget, concurrency),
+          threadBudget,
           input.hostDocker,
-          splitBudget(sandbox?.backend === 'vm' ? environmentBudget : input.budget, concurrency),
+          sandbox?.backend === 'vm' ? environmentBudget : input.budget,
           input.systemdScope,
           sharesPackages ? packageCache : undefined,
           input.checksUnderWay
@@ -4624,17 +4572,8 @@ export const verificationExecutor =
                     }
                   )
 
-            const isolated = work.resourceClass === 'exclusive'
             const environment = opened?.environment
-            const checkConcurrency = isolated || environment !== undefined ? 1 : 2
             const runChecksIn = hostedRunner(atBase.network ?? noRepositoryNetwork, opened ?? sandbox)
-
-            const runParallelChecksIn = hostedRunner(
-              atBase.network ?? noRepositoryNetwork,
-              opened ?? sandbox,
-              true,
-              checkConcurrency
-            )
 
             const headTree = yield* treeOf(head)
             const baselineTree = yield* treeOf(baseline)
@@ -4707,14 +4646,12 @@ export const verificationExecutor =
                 : check
             })
 
-            const runHeadChecksIn =
-              (worktree: string, runner = runChecksIn) =>
-              (call: CheckCall) =>
-                runner(worktree)(
-                  baselineRevision === undefined
-                    ? call
-                    : { ...call, env: { KITMAN_BASE_REVISION: baselineRevision, ...call.env } }
-                )
+            const runHeadChecksIn = (worktree: string) => (call: CheckCall) =>
+              runChecksIn(worktree)(
+                baselineRevision === undefined
+                  ? call
+                  : { ...call, env: { KITMAN_BASE_REVISION: baselineRevision, ...call.env } }
+              )
 
             const machineWarmBase: WarmBaseSource = {
               repository: repositoryClone(input.rootDir, work.repoBinding.id),
@@ -4742,26 +4679,16 @@ export const verificationExecutor =
 
             const warmBaseContext = seed ? machineWarmBase : undefined
 
-            const headDueCount = checks.filter(
-              check =>
-                !headKnown.some(
-                  entry => entry.tree === headTree && entry.name === check.name && entry.command === check.command
-                )
-            ).length
-
-            const headConcurrency = headDueCount > 1 ? checkConcurrency : 1
-
             const firstHead = yield* runChecks(
               head,
               checks,
               headTree,
               headKnown,
-              runHeadChecksIn(head, headConcurrency > 1 ? runParallelChecksIn : runChecksIn),
+              runHeadChecksIn(head),
               keeper(''),
               services(work.id),
               atBase.setup,
               warmBaseContext,
-              headConcurrency,
               ran => noteAtHead(ran.evidence)
             ).pipe(Effect.scoped)
 
@@ -4905,16 +4832,14 @@ export const verificationExecutor =
                   return ran
                 })
 
-            const runBaselineChecks =
-              (runner = runChecksIn) =>
-              (call: CheckCall) =>
-                Effect.gen(function* () {
-                  const run = runner(baseline)
+            const runBaselineChecks = (call: CheckCall) =>
+              Effect.gen(function* () {
+                const run = runChecksIn(baseline)
 
-                  const ask = narrowed.find(({ check }) => check.name === call.name && check.command === call.command)
+                const ask = narrowed.find(({ check }) => check.name === call.name && check.command === call.command)
 
-                  return yield* ask === undefined ? run(call) : runFilesIn(baseline, run, ask)(call)
-                })
+                return yield* ask === undefined ? run(call) : runFilesIn(baseline, run, ask)(call)
+              })
 
             const baselineKnown = known.filter(entry => !rejudged(entry) && !saysNothing(entry))
 
@@ -4928,32 +4853,19 @@ export const verificationExecutor =
             const isUntoldRun = (ran: RanCheck) =>
               narrowed.some(ask => sameCheck(ask.check)(ran.evidence) && !ask.toldBy(ran))
 
-            const runAtBaseline = (due: readonly SelectedCheck[], name: string, stored = baselineKnown) => {
-              const dueCount = due.filter(
-                check =>
-                  !stored.some(
-                    entry => entry.tree === baselineTree && entry.name === check.name && entry.command === check.command
-                  )
-              ).length
-
-              // A narrowed check rewrites the checkout's history while it runs.
-              const rewritesHistory = due.some(check => narrowed.some(ask => sameCheck(ask.check)(check)))
-              const baselineConcurrency = dueCount > 1 && !rewritesHistory ? checkConcurrency : 1
-
-              return runChecks(
+            const runAtBaseline = (due: readonly SelectedCheck[], name: string, stored = baselineKnown) =>
+              runChecks(
                 baseline,
                 due,
                 baselineTree,
                 stored,
-                runBaselineChecks(baselineConcurrency > 1 ? runParallelChecksIn : runChecksIn),
+                runBaselineChecks,
                 keeper(`${name}-`),
                 services(`${work.id}-${name}`),
                 atBase.setup,
                 warmBaseContext,
-                baselineConcurrency,
                 ran => (isUntoldRun(ran) ? Effect.void : noteAtBaseline(ran.evidence))
               ).pipe(Effect.scoped)
-            }
 
             const firstAtBaseline = comparable ? yield* runAtBaseline(atBaselineToo, 'baseline') : []
 
@@ -5284,29 +5196,23 @@ export const verificationExecutor =
             const withComparison = (first: RanCheck, evidence: RanCheck['evidence']) =>
               withFailuresSince(first, withSkipsSince(first, evidence))
 
-            const ranHeadChecks = yield* Effect.forEach(
-              firstHead,
-              (ran, index) =>
-                settledHead(ran, index + 1).pipe(
-                  Effect.map(settled => withComparison(ran, settled)),
-                  Effect.tap(noteAtHead)
-                ),
-              { concurrency: checkConcurrency }
+            const ranHeadChecks = yield* Effect.forEach(firstHead, (ran, index) =>
+              settledHead(ran, index + 1).pipe(
+                Effect.map(settled => withComparison(ran, settled)),
+                Effect.tap(noteAtHead)
+              )
             )
 
-            const recheckedHeadChecks = yield* Effect.forEach(
-              heldHead,
-              (held, index) =>
-                Effect.gen(function* () {
-                  const evidence = withComparison(held, yield* settledHead(held, firstHead.length + index + 1))
+            const recheckedHeadChecks = yield* Effect.forEach(heldHead, (held, index) =>
+              Effect.gen(function* () {
+                const evidence = withComparison(held, yield* settledHead(held, firstHead.length + index + 1))
 
-                  if (evidence === held.evidence) return []
-                  const rechecked = { ...evidence, rechecked: true }
-                  yield* noteAtHead(rechecked)
+                if (evidence === held.evidence) return []
+                const rechecked = { ...evidence, rechecked: true }
+                yield* noteAtHead(rechecked)
 
-                  return [rechecked]
-                }),
-              { concurrency: checkConcurrency }
+                return [rechecked]
+              })
             )
 
             const headChecks = [...ranHeadChecks, ...recheckedHeadChecks.flat()]

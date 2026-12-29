@@ -319,7 +319,7 @@ import {
   serviceUpdates
 } from './runner-engine'
 import { joinedUpdateFailures, servicesUpdater } from './services-update'
-import { environmentsRow } from './runner-environments'
+import { environmentsRow, unclaimedEnvironmentsRow } from './runner-environments'
 import { sizeRows } from './runner-sizes'
 import type { EgressLook, KvmDevice } from '@kitman/agent-runtime/kvm-host'
 import type { EnvironmentDisk } from '@kitman/agent-runtime/environment/environment-disk'
@@ -2929,7 +2929,16 @@ function runnerCommand(args: readonly string[]) {
       )
 
       yield* printRows(
-        [{ ...runnerRow(shown), ...room, ...(environments === undefined ? undefined : environmentsRow(environments)) }],
+        [
+          {
+            ...runnerRow(shown),
+            ...room,
+            ...(environments === undefined ? undefined : environmentsRow(environments)),
+            ...(shown.unclaimedEnvironments === undefined
+              ? undefined
+              : unclaimedEnvironmentsRow(shown.unclaimedEnvironments))
+          }
+        ],
         command.flags.json
       )
 
@@ -3660,6 +3669,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       makeVmHost,
       checkEnvironmentsSweepInterval,
       makeCheckEnvironments,
+      makeEnvironmentReports,
       makeEnvironmentRoom,
       makeEnvironmentSnapshots,
       environmentDiskHost,
@@ -4637,6 +4647,17 @@ function startCanonicalHerdrRunnerCommand(input: {
                     Effect.catchCause(cause => Effect.logWarning('environment_ends_not_taken', cause))
                   )
 
+          const environmentReports = yield* makeEnvironmentReports({
+            directory: `${layout.environmentReports}/${input.runnerId}`,
+            report: rpc.reportUnclaimedEnvironment,
+            isAlone: aloneHere,
+            wasNotRemoved: environment => checkEnvironments?.wasNotRemoved(environment) === true,
+            running:
+              runnerEngine === undefined
+                ? Effect.succeed([])
+                : Effect.map(runnerEngine.list({ runnerId: input.runnerId }), listed => listed.map(({ id }) => id))
+          })
+
           const snapshots =
             environments === undefined
               ? undefined
@@ -5072,6 +5093,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                   ),
                   ...(snapshots === undefined ? undefined : { snapshots }),
                   ...(room === undefined ? undefined : { room }),
+                  reports: environmentReports,
                   otherwise
                 }
           }

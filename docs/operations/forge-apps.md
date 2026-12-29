@@ -60,16 +60,22 @@ settings → GitHub Apps**, installable on any account:
 - **Webhook:** active, URL `<api>/v1/github-app/events`, with a generated
   secret.
 - **Repository permissions:**
+  - Actions: read and write, to read the logs of failed jobs and run jobs again;
   - Administration: read-only, to read branch protection;
-  - Checks: read and write;
-  - Contents: read and write, to create and delete branches and merge;
-  - Metadata: read-only;
-  - Pull requests: read and write.
-  - Workflows: read and write, only if Kitman may change files under
-    `.github/workflows/`. It lets agents change a repository's CI, which can read
-    its secrets. Without it, Kitman asks a person when GitHub refuses such a
-    push, and keeps the work until they answer. With it, Kitman uses it only for
-    a Run whose person answered that Question with **Permission granted**.
+  - Checks: read and write, to read a pipeline's checks and publish Kitman's own;
+  - Commit statuses: read-only, to read the checks that report as statuses;
+  - Contents: read and write, to fetch and push code, create and delete
+    branches, merge and publish Releases;
+  - Metadata: read-only, which GitHub requires of every App, to find
+    repositories and read their branch rules;
+  - Pull requests: read and write, to open, update, comment on and review pull
+    requests;
+  - Workflows: read and write, to push and merge changes to files under
+    `.github/workflows/`, only if Kitman may change them. It lets agents change a
+    repository's CI, which can read its secrets. Without it, Kitman asks a person
+    when GitHub refuses such a push, and keeps the work until they answer. With
+    it, Kitman pushes such changes only for a Run whose person answered that
+    Question with **Permission granted**.
 - **Events:** Check run, Check suite, Pull request, Pull request review,
   Pull request review comment and Release. GitHub sends installation Events without being
   subscribed; uninstalling the App degrades its connection until it is connected

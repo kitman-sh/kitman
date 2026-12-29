@@ -15,6 +15,7 @@ import {
   kitmanImage,
   realEngineTests
 } from './environments.test-support'
+import { pullImage } from './shared-images.test-support'
 
 /** Waits for the image's own Docker, makes an image from files the Environment has, and runs it on Docker's network. */
 const dockerRun = `i=0
@@ -29,7 +30,7 @@ const environmentWithArm64Image = Effect.gen(function* () {
   const loaded = { alpine: images.alpine, arm64: images.alpineArm64, binfmt: images.binfmt }
 
   for (const [name, image] of Object.entries(loaded)) {
-    yield* runCommand('docker', ['pull', '--quiet', image])
+    yield* pullImage(image)
     yield* runCommand('docker', ['save', '--output', `${directory}/${name}.tar`, image])
   }
 

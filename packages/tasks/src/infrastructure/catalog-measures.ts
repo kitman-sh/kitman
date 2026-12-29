@@ -13,7 +13,7 @@ import {
 import { gatherBeforeCommit, type Gathering } from '@kitman/db/pg'
 import { missingPartsWhere } from '@kitman/db/runs-below'
 import { TeamReader } from '@kitman/db/team-reader'
-import { and, desc, eq, gt, inArray, isNull, ne, sql, type SQL } from 'drizzle-orm'
+import { and, desc, eq, gt, inArray, isNull, ne, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -59,6 +59,14 @@ import { makeMeasureRepository } from './measure-repository'
 import { epoch, taskMovesOf } from './task-moves'
 
 const kitman = { type: 'system', id: 'kitman' } as const
+
+// How vision_measure_triggers keys start: a Schedule fire, one that recorded nothing as it could not read its
+// population, and a change no fire before it can read past. A skipped key also starts as a fire's does.
+const firedPrefix = 'schedule-'
+
+const skippedPrefix = 'schedule-skipped-'
+
+const unreadablePrefix = 'unreadable-'
 
 type Reach = { readonly visionId: string; readonly measures?: readonly CatalogMeasureKey[] }
 
@@ -499,19 +507,31 @@ export const makeCatalogMeasures = Effect.gen(function* () {
       return { population, sourcesOf }
     })
 
-  /** Whether the measure had not yet been recomputed for the trigger, marking it so. */
-  const firstHandling = (measureId: string, key: string) =>
+  /** Whether the measure had not yet handled the key, marking it handled at `handledAt`. */
+  const firstHandling = (measureId: string, key: string, handledAt: Date) =>
     Effect.gen(function* () {
       const handled = yield* db
         .insert(visionMeasureTriggers)
-        .values({ measureId, triggerKey: key, handledAt: yield* currentDate })
+        .values({ measureId, triggerKey: key, handledAt })
         .onConflictDoNothing()
         .returning({ measureId: visionMeasureTriggers.measureId })
 
       return handled.length > 0
     })
 
-  const unreadableKey = (trigger: CatalogTrigger) => `unreadable-${trigger.key}`
+  const handledAny = (measureId: string, keys: readonly string[]) =>
+    Effect.map(
+      db
+        .select({ measureId: visionMeasureTriggers.measureId })
+        .from(visionMeasureTriggers)
+        .where(
+          and(eq(visionMeasureTriggers.measureId, measureId), inArray(visionMeasureTriggers.triggerKey, [...keys]))
+        )
+        .limit(1),
+      rows => rows.length > 0
+    )
+
+  const unreadableKey = (trigger: CatalogTrigger) => `${unreadablePrefix}${trigger.key}`
 
   /** Whether a change the population cannot read as of an earlier time reached the measure after `at`. */
   const changedSince = (measureId: string, at: Date) =>
@@ -522,7 +542,7 @@ export const makeCatalogMeasures = Effect.gen(function* () {
         .where(
           and(
             eq(visionMeasureTriggers.measureId, measureId),
-            sql`starts_with(${visionMeasureTriggers.triggerKey}, 'unreadable-')`,
+            sql`starts_with(${visionMeasureTriggers.triggerKey}, ${unreadablePrefix})`,
             gt(visionMeasureTriggers.handledAt, at)
           )
         )
@@ -530,48 +550,50 @@ export const makeCatalogMeasures = Effect.gen(function* () {
       rows => rows.length > 0
     )
 
-  /**
-   * Records each locked measure's value that differs from its newest, read after the locks. A Schedule `fire` records
-   * none for a measure a change reached since its time, asked after the read.
-   */
-  const recordLocked = (visionId: string, locked: readonly Measure[], trigger: CatalogTrigger, fire?: 'scheduled') =>
+  /** The Vision and its population for the measures at `at`; none when it has no Mission every reader of it sees. */
+  const readFor = (visionId: string, locked: readonly Measure[], at: Date) =>
     Effect.gen(function* () {
-      if (locked.length === 0) return
-
       const vision = yield* visionOf(visionId)
 
-      if (vision === undefined) return
+      if (vision === undefined) return undefined
 
       const keys = new Set(locked.flatMap(measure => (measure.source === 'recorded' ? [] : [measure.source])))
-      const read = yield* populationOf(vision, keys, trigger.at)
+      const read = yield* populationOf(vision, keys, at)
 
-      if (read === undefined) return
+      return read === undefined ? undefined : { vision, ...read }
+    })
 
-      for (const measure of locked) {
-        if (measure.source === 'recorded' || (fire === 'scheduled' && (yield* changedSince(measure.id, trigger.at))))
-          continue
+  type VisionRead = NonNullable<Effect.Success<ReturnType<typeof readFor>>>
 
-        const value = catalogValue(measure.source, read.population, {
-          window: measure.windowSeconds === undefined ? 'auto' : { seconds: measure.windowSeconds },
-          lastActivatedAt: vision.lastActivatedAt ?? undefined,
-          at: trigger.at
-        })
+  /** Records the locked measure's value when it differs from its newest, from what was read after the lock. */
+  const recordLocked = (
+    { vision, population, sourcesOf }: VisionRead,
+    measure: Measure,
+    trigger: Pick<CatalogTrigger, 'key' | 'at'>
+  ) =>
+    Effect.gen(function* () {
+      if (measure.source === 'recorded') return
 
-        if (value === undefined) continue
+      const value = catalogValue(measure.source, population, {
+        window: measure.windowSeconds === undefined ? 'auto' : { seconds: measure.windowSeconds },
+        lastActivatedAt: vision.lastActivatedAt ?? undefined,
+        at: trigger.at
+      })
 
-        const newestKept = Option.getOrUndefined(yield* measures.newest(measure.id))
+      if (value === undefined) return
 
-        if (newestKept?.value === value) continue
+      const newestKept = Option.getOrUndefined(yield* measures.newest(measure.id))
 
-        yield* keepValue(measures, admission, {
-          workspaceId: vision.workspaceId,
-          measure,
-          valueId: `catalog-${measure.id}-${trigger.key}`,
-          newestKept,
-          value: { value, at: trigger.at, recordedAt: yield* currentDate, recorder: kitman },
-          sources: read.sourcesOf(measure.source)
-        })
-      }
+      if (newestKept?.value === value) return
+
+      yield* keepValue(measures, admission, {
+        workspaceId: vision.workspaceId,
+        measure,
+        valueId: `catalog-${measure.id}-${trigger.key}`,
+        newestKept,
+        value: { value, at: trigger.at, recordedAt: yield* currentDate, recorder: kitman },
+        sources: sourcesOf(measure.source)
+      })
     })
 
   const recordedAutomatically = (measure: Measure, keys: ReadonlySet<CatalogMeasureKey>) =>
@@ -587,7 +609,7 @@ export const makeCatalogMeasures = Effect.gen(function* () {
       if (trigger.readAsOf !== true)
         for (const measure of ofVision)
           if (measure.source !== 'recorded' && keys.has(measure.source) && measure.recordScheduleId !== undefined)
-            yield* firstHandling(measure.id, unreadableKey(trigger))
+            yield* firstHandling(measure.id, unreadableKey(trigger), yield* currentDate)
 
       const chosen = ofVision
         .filter(measure => recordedAutomatically(measure, keys))
@@ -598,23 +620,26 @@ export const makeCatalogMeasures = Effect.gen(function* () {
       for (const found of chosen) {
         const measure = Option.getOrUndefined(yield* measures.lock(found.visionId, found.id))
 
-        if (
-          measure !== undefined &&
-          recordedAutomatically(measure, keys) &&
-          (yield* firstHandling(measure.id, trigger.key))
-        )
-          locked.push(measure)
+        if (measure !== undefined && recordedAutomatically(measure, keys)) locked.push(measure)
       }
 
-      yield* recordLocked(visionId, locked, trigger)
+      if (locked.length === 0) return
+
+      const read = yield* readFor(visionId, locked, trigger.at)
+
+      // Marked handled, a trigger that found nothing to count would later read as a value Kitman missed.
+      if (read === undefined) return
+
+      for (const measure of locked)
+        if (yield* firstHandling(measure.id, trigger.key, yield* currentDate))
+          yield* recordLocked(read, measure, trigger)
     })
 
   const awaited = (visionId: string) =>
     Effect.gen(function* () {
       const vision = yield* visionOf(visionId)
 
-      const handled = (key: SQL) =>
-        sql<boolean>`EXISTS (SELECT 1 FROM vision_measure_triggers AS handled WHERE handled.measure_id = ${visionMeasures.id} AND ${key})`
+      const handled = sql`FROM vision_measure_triggers AS handled WHERE handled.measure_id = ${visionMeasures.id} AND NOT starts_with(handled.trigger_key, ${skippedPrefix})`
 
       const rows = yield* db
         .select({
@@ -623,8 +648,10 @@ export const makeCatalogMeasures = Effect.gen(function* () {
           windowSeconds: visionMeasures.windowSeconds,
           recordScheduleId: visionMeasures.recordScheduleId,
           addedAt: sql<number>`extract(epoch FROM ${visionMeasures.createdAt})::float8`,
-          fired: handled(sql`starts_with(handled.trigger_key, 'schedule-')`),
-          recomputed: handled(sql`NOT starts_with(handled.trigger_key, 'unreadable-')`)
+          lastFiredAt: sql<
+            number | null
+          >`(SELECT extract(epoch FROM max(handled.handled_at))::float8 ${handled} AND starts_with(handled.trigger_key, ${firedPrefix}))`,
+          recomputed: sql<boolean>`EXISTS (SELECT 1 ${handled} AND NOT starts_with(handled.trigger_key, ${unreadablePrefix}))`
         })
         .from(visionMeasures)
         .where(and(eq(visionMeasures.visionId, visionId), eq(visionMeasures.valueCount, 0)))
@@ -637,26 +664,47 @@ export const makeCatalogMeasures = Effect.gen(function* () {
 
       if (vision === undefined || valueless.length === 0) return new Map<string, CatalogAwait>()
 
-      const at = yield* currentDate
-      const read = yield* populationOf(vision, new Set(valueless.map(({ key }) => key)), at)
+      type Valueless = (typeof valueless)[number]
 
-      const reasonOf = (measure: (typeof valueless)[number]): CatalogAwait => {
-        if (measure.recordScheduleId !== null && !measure.fired) return 'awaiting_schedule'
+      const now = yield* currentDate
+      const current = yield* populationOf(vision, new Set(valueless.map(({ key }) => key)), now)
 
-        const due =
-          read !== undefined &&
-          catalogValueDue(measure.key, read.population, {
-            window: measure.windowSeconds === null ? 'auto' : { seconds: measure.windowSeconds },
-            lastActivatedAt: vision.lastActivatedAt ?? undefined,
-            addedAt: epoch(measure.addedAt),
-            at,
-            recomputed: measure.recomputed
-          })
+      const dueAt = (measure: Valueless, read: typeof current, at: Date) =>
+        read !== undefined &&
+        catalogValueDue(measure.key, read.population, {
+          window: measure.windowSeconds === null ? 'auto' : { seconds: measure.windowSeconds },
+          lastActivatedAt: vision.lastActivatedAt ?? undefined,
+          addedAt: epoch(measure.addedAt),
+          at,
+          recomputed: measure.recomputed
+        })
 
-        return due ? 'overdue' : 'no_change'
-      }
+      /** Whether the fire should have recorded a value; unknown, so not, once a change hides the population it had. */
+      const missedAt = (measure: Valueless, firedAt: Date) =>
+        Effect.gen(function* () {
+          if (yield* changedSince(measure.id, firedAt)) return false
 
-      return new Map(valueless.map(measure => [measure.id, reasonOf(measure)]))
+          return dueAt(measure, yield* populationOf(vision, new Set([measure.key]), firedAt), firedAt)
+        })
+
+      const reasonOf = (measure: Valueless) =>
+        Effect.gen(function* () {
+          const due = dueAt(measure, current, now)
+
+          if (measure.recordScheduleId === null) return due ? 'overdue' : 'no_change'
+
+          if (measure.lastFiredAt === null) return 'awaiting_schedule'
+
+          if (yield* missedAt(measure, epoch(measure.lastFiredAt))) return 'overdue'
+
+          return due ? 'awaiting_schedule' : 'no_change'
+        })
+
+      const reasons = new Map<string, CatalogAwait>()
+
+      for (const measure of valueless) reasons.set(measure.id, yield* reasonOf(measure))
+
+      return reasons
     }).pipe(Effect.orDie)
 
   return CatalogMeasures.of({
@@ -719,11 +767,22 @@ export const makeCatalogMeasures = Effect.gen(function* () {
 
         if (current?.id !== input.versionId || current.status !== 'published') return
 
-        const key = `schedule-${input.fireKey}`
+        const key = `${firedPrefix}${input.fireKey}`
+        const skippedKey = `${skippedPrefix}${input.fireKey}`
 
-        if (!(yield* firstHandling(measure.id, key))) return
+        if (yield* handledAny(measure.id, [key, skippedKey])) return
 
-        yield* recordLocked(found.visionId, [measure], { key, at: input.at, measures: [measure.source] }, 'scheduled')
+        const read = yield* readFor(found.visionId, [measure], input.at)
+
+        // Asked after the read, so a change that reached it is seen.
+        if (read === undefined || (yield* changedSince(measure.id, input.at))) {
+          yield* firstHandling(measure.id, skippedKey, input.at)
+
+          return
+        }
+
+        yield* firstHandling(measure.id, key, input.at)
+        yield* recordLocked(read, measure, { key, at: input.at })
       }).pipe(Effect.provideService(TeamReader, undefined), Effect.orDie)
   })
 })

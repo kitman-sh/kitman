@@ -1,13 +1,10 @@
 import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
-import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
-import * as Path from 'effect/Path'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
-import * as Semaphore from 'effect/Semaphore'
 import * as Stream from 'effect/Stream'
 import {
   type Command,
@@ -18,6 +15,7 @@ import {
   type Environment,
   type EnvironmentUsage
 } from './engine'
+import { keepIn, readKept } from '../kept-file'
 import { type Sighting, SizeRecord, SizeReports, sizesFrom } from './environment-sizes'
 
 const sampleInterval = '1 second'
@@ -36,34 +34,9 @@ const SizeFile = Schema.fromJsonString(SizeRecord)
 /** Reads and replaces the file that keeps the sizes. Neither ever fails: work goes on without its sizes. */
 const sizeFile = (file: string) =>
   Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-    const path = yield* Path.Path
-    const writing = Semaphore.makeUnsafe(1)
-
-    const kept = yield* fs.readFileString(file).pipe(
-      Effect.catchReason('PlatformError', 'NotFound', () => Effect.undefined),
-      Effect.flatMap(text => (text === undefined ? Effect.undefined : Schema.decodeEffect(SizeFile)(text))),
-      Effect.catch(error =>
-        Effect.logWarning('environment_sizes_unreadable', { file, reason: error.message }).pipe(
-          Effect.andThen(Effect.ignore(fs.rename(file, `${file}.unreadable`))),
-          Effect.as(undefined)
-        )
-      )
-    )
-
+    const kept = yield* readKept({ file, schema: SizeFile, unreadable: 'environment_sizes_unreadable' })
     // Without anything to keep, there is no file to make.
-    let written = yield* Effect.orDie(Schema.encodeEffect(SizeFile)(kept ?? { environments: [], finished: [] }))
-
-    const save = (record: () => SizeRecord) =>
-      Effect.gen(function* () {
-        const text = yield* Schema.encodeEffect(SizeFile)(record())
-
-        if (text === written) return
-        yield* fs.makeDirectory(path.dirname(file), { recursive: true })
-        yield* fs.writeFileString(`${file}.next`, text, { mode: 0o600 })
-        yield* fs.rename(`${file}.next`, file)
-        written = text
-      }).pipe(writing.withPermits(1), Effect.uninterruptible, Effect.ignoreCause({ log: 'Warn' }))
+    const save = yield* keepIn({ file, schema: SizeFile, written: kept ?? { environments: [], finished: [] } })
 
     return { kept, save }
   })

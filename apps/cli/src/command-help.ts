@@ -221,7 +221,7 @@ const moreUsage: readonly (readonly [heading: string, lines: readonly string[]])
     'Runners:',
     [
       '  kitman runner list',
-      '  kitman runner show <runner> [--since <iso>]   (its state, how many Environments its last 200 Runs that used `vm` lost and to what, or with --since all such Runs that began after that time, how much memory and processor it may use now and what others on its machine use, and while it drains to update: since when, until when, and the Runs it waits on)',
+      '  kitman runner show <runner> [--since <iso>]   (its state, how many Environments its last 200 Runs that used `vm` lost and to what, or with --since all such Runs that began after that time, how much memory and processor it may use now and what others on its machine use, the Environments it wants or runs without a claim, for `after-merge` or to prepare a snapshot or image, and while it drains to update: since when, until when, and the Runs it waits on)',
       '  kitman runner status|logs|restart|remove <runner> [--follow]   (--follow keeps printing logs)',
       "  kitman runner install [<runner>]   (moves this machine's service for the Runner into its slice, keeping the rest of it, and restarts it)",
       "  kitman runner engine install|status|remove [<runner>]   (the Engine, which runs the Runner's Environments, and Egress, which decides their connections, each a service of its own; Linux only)",

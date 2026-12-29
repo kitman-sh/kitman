@@ -2,6 +2,8 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
 import type { VerificationWorkUnit } from '@kitman/core'
 import { Compression } from '@kitman/core/compression'
+import { toEpochMillis } from '@kitman/core/time'
+import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
@@ -20,6 +22,8 @@ import {
   GiB
 } from './environment/engine'
 import { engineFiles } from './environment/engine-files'
+import { reportsHere } from './environment-reports.test-support'
+import { makeEnvironmentRoom } from './environment-room'
 import { type FollowNetworkHosts, makeNetworkHostWatch } from './network-host-watch'
 import { afterMergeRunner, type EnvironmentSandbox, verificationExecutor } from './verification-executor'
 
@@ -520,7 +524,8 @@ describe.skipIf(process.platform !== 'linux')("a base sync's after-merge in an E
       network = [],
       hosts = [],
       followHosts,
-      room
+      room,
+      reports
     }: {
       readonly setup?: string
       /** The hosts its repository allows. */
@@ -529,6 +534,7 @@ describe.skipIf(process.platform !== 'linux')("a base sync's after-merge in an E
       readonly hosts?: readonly string[]
       readonly followHosts?: FollowNetworkHosts
       readonly room?: NonNullable<EnvironmentSandbox['room']>
+      readonly reports?: NonNullable<EnvironmentSandbox['reports']>
     } = {}
   ) {
     const fs = yield* FileSystem.FileSystem
@@ -554,7 +560,11 @@ describe.skipIf(process.platform !== 'linux')("a base sync's after-merge in an E
           { status: 'finished' as const }
         ),
       runAfterMerge: afterMergeRunner(
-        { ...inVm(engine), ...(room === undefined ? undefined : { room }) },
+        {
+          ...inVm(engine),
+          ...(room === undefined ? undefined : { room }),
+          ...(reports === undefined ? undefined : { reports })
+        },
         undefined,
         undefined,
         undefined,
@@ -620,6 +630,64 @@ echo more >>left.txt; ${changesFiles}; true`,
 
       expect(yield* synced).toMatchObject({ status: 'completed' })
       expect(seen).toEqual(['room for after_merge', 'created', 'removed', 'room back'])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('is told to Kitman as wanted while it waits for memory, then as started and ended', () =>
+    Effect.gen(function* () {
+      const { told, toldOf, start } = yield* reportsHere({ list: () => Effect.succeed([]) })
+      const created: string[] = []
+      const gib = 1024 ** 3
+      const running = { memoryMib: 6144, cores: 1, durationMillis: 1000 }
+
+      const room = yield* makeEnvironmentRoom({
+        engine: {
+          list: () => Effect.succeed([]),
+          sample: () => Effect.succeed({ cpuMillis: 0, pausedCpuMillis: 0, memoryMib: 0 })
+        },
+        runnerId: 'runner-1',
+        readMemory: () => ({ totalBytes: 16 * gib, availableBytes: 10 * gib, swapTotalBytes: 0, swapFreeBytes: 0 }),
+        pressure: () => ({ memorySaturated: false, memoryThrottled: false, cpuSaturated: false }),
+        expectedSize: () => Effect.succeed(running),
+        claimAgain: Effect.void
+      })
+
+      const { synced } = yield* syncing(
+        'true',
+        engine => ({
+          ...engine,
+          create: spec => Effect.tap(engine.create(spec), ({ id }) => Effect.sync(() => void created.push(id)))
+        }),
+        { room, reports: yield* start }
+      )
+
+      // SAFETY: the room reads only the claimed Work Unit's id and lease.
+      const claimed = { id: 'claimed', lease: { leaseId: 'lease-1' } } as VerificationWorkUnit
+      yield* room.claiming({ pool: 'compute', idempotencyKey: 'claim-1', heldOnly: false }, () =>
+        Effect.succeed({ answer: { workUnit: claimed, expected: running }, sought: true })
+      )
+
+      const sync = yield* Effect.forkChild(synced)
+      yield* toldOf(1)
+      yield* Effect.sleep('200 millis')
+      expect(told).toHaveLength(1)
+      expect(created).toEqual([])
+      const roomAt = yield* Clock.currentTimeMillis
+      yield* room.finished('lease-1')
+
+      expect(yield* Fiber.join(sync)).toMatchObject({ status: 'completed' })
+      yield* toldOf(3)
+
+      const [wantedAt = 0, startedAt = 0, endedAt = 0] = told.map(({ at }) => toEpochMillis(at))
+      const unit = { id: told[0]?.id, kind: 'after_merge', repoBindingId: 'repo-1', workUnitId: 'attempt-1' }
+      expect(told).toMatchObject([
+        { ...unit, state: 'wanted' },
+        { ...unit, state: 'started', environment: created[0] },
+        { ...unit, state: 'ended' }
+      ])
+      expect(wantedAt).toBeLessThan(roomAt)
+      expect(startedAt).toBeGreaterThanOrEqual(roomAt)
+      expect(endedAt).toBeGreaterThanOrEqual(startedAt)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
