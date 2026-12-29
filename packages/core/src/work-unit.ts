@@ -735,6 +735,14 @@ export const commandTimeoutMillisLimit = 3 * 60 * 60 * 1000
 /** How long a `command` Step runs when it names no timeout. */
 export const commandTimeoutMillisDefault = 30 * 60 * 1000
 
+const noExitWithin = (run: string) => `${run} did not exit within `
+
+/** The failure of a `command` Step whose command `run` ran past `limit`, such as `3h`. */
+export const commandTimedOutSummary = (run: string, limit: string) => `${noExitWithin(run)}${limit}`
+
+/** Whether a failure is that of the command `run` running past its limit, as no failure class says so. */
+export const isCommandTimedOut = (run: string, failureSummary: string) => failureSummary.startsWith(noExitWithin(run))
+
 const CommandEnvName = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/u))
 
 /** A `command` Step's request: the repository's command `run` with `args` appended, each one argument, never through a shell. */

@@ -19,7 +19,7 @@ export const measuringFiles = ['measurements', 'snapshot-starts']
  * same lines. An entry is for a file that must run with, before or apart from another, or that is short enough to share.
  */
 const arranged: readonly (readonly string[])[] = [
-  ['snapshots', 'snapshot-starts'],
+  ['snapshots', 'snapshot-starts', 'secrets'],
   ['certificate-snapshot', 'certificate-snapshot-starts check-pipeline-container'],
   ['check-restarts check-engine-restart', 'check-endings check-containers'],
   ['measurements', 'checks', 'project-image-builds'],

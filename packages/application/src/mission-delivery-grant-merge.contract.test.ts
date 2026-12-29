@@ -244,7 +244,7 @@ const forge = (seen: Effect.Effect<void, Error>) => {
 
         return behaviour.loseResponse ? yield* lost : behaviour.enqueue
       }),
-    mergeQueue: ({ number }) => Effect.sync(() => ({ available: true, queued: queued.has(number) })),
+    mergeQueue: ({ number }) => Effect.sync(() => ({ available: true, queued: queued.has(number), draft: false })),
     pipeline: () => Effect.succeed({ head, jobs: [] }),
     parents: () => Effect.succeed([]),
     contains: () => Effect.succeed(false),

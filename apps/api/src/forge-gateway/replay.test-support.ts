@@ -2,6 +2,7 @@ import { decodeJsonStringSync, encodeJsonStringSync } from '@kitman/core/json'
 import { isString, type JsonValue } from '@kitman/core/runtime-type'
 import type { FetchLike } from 'forges'
 import github from './recorded/github.json' with { type: 'json' }
+import githubRefusals from './recorded/github-refusals.json' with { type: 'json' }
 import forgejo from './recorded/forgejo.json' with { type: 'json' }
 import gitlab from './recorded/gitlab.json' with { type: 'json' }
 import gitlabTokens from './recorded/gitlab-tokens.json' with { type: 'json' }
@@ -41,6 +42,15 @@ export function recordedTokenCall(step: keyof typeof gitlabTokens): Exchange {
   const [exchange] = gitlabTokens[step]
 
   if (exchange === undefined) throw new Error(`No token recording named ${step}`)
+
+  return exchange
+}
+
+/** GitHub's answer to a GraphQL mutation it refused: HTTP 200 with an `errors` list. */
+export function recordedRefusal(step: keyof typeof githubRefusals): Exchange {
+  const [exchange] = githubRefusals[step]
+
+  if (exchange === undefined) throw new Error(`No refusal recording named ${step}`)
 
   return exchange
 }

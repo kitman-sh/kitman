@@ -30,6 +30,7 @@ import {
   type ParallelFailure,
   type ParallelFailureOutput,
   type MeasureSpec,
+  commandTimedOutSummary,
   commandTimeoutMillisDefault,
   commandTextLimit,
   deployCommandName,
@@ -78,6 +79,7 @@ import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
 import * as Predicate from 'effect/Predicate'
 import * as Stream from 'effect/Stream'
+import type * as SubscriptionRef from 'effect/SubscriptionRef'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import * as HttpClient from 'effect/http/HttpClient'
 import type { RunnerRpcClient } from '@kitman/live/rpc/runner-client'
@@ -105,8 +107,17 @@ import {
   type ForgeAccess,
   type RunCheckouts
 } from './agent-step-executor'
+import type { EnvironmentSecrets } from './egress/policy'
 import { WorkflowPushRefused, type BundledSince } from './refused-push'
-import { requireSecretHosts, secretReferences, stepSecretRegistry, type StepSecretRegistry } from './step-secrets'
+import type { SecretRegistry } from './secret-proxy'
+import {
+  environmentSecretRegistry,
+  requireSecretHosts,
+  requireSecretsInHeaders,
+  secretReferences,
+  stepSecretRegistry,
+  type StepSecretRegistry
+} from './step-secrets'
 import { preparing, type ChecksUnderWay } from './checks-under-way'
 import {
   CheckStalled,
@@ -305,15 +316,15 @@ export type EnvironmentSandbox = {
   readonly otherwise: VerificationSandbox | undefined
 }
 
+const vmOf = (sandbox: VerificationSandbox | EnvironmentSandbox | undefined) =>
+  sandbox?.backend === 'vm' ? sandbox : undefined
+
 /** Where what cannot run in an Environment runs. */
 const outsideEnvironment = (sandbox: VerificationSandbox | EnvironmentSandbox | undefined) =>
   sandbox?.backend === 'vm' ? sandbox.otherwise : sandbox
 
-/** Where work that names `secrets` has an Environment; none for any that does, until one can swap references for them. */
-const environmentFor = (
-  sandbox: VerificationSandbox | EnvironmentSandbox | undefined,
-  secrets: readonly string[]
-): EnvironmentSandbox | undefined => (sandbox?.backend === 'vm' && secrets.length === 0 ? sandbox : undefined)
+/** What a command or check holds its Secrets as: values, or references that its sandbox's proxy or its Egress swaps. */
+type SecretsHeld = 'values' | 'for_proxy' | 'for_egress'
 
 /** Gives back the memory the claim of `workUnitId` was given when it has no Environment after all. */
 const givingRoomBack = (
@@ -364,6 +375,8 @@ type CheckCall = {
   readonly timeout?: Duration.Input
   /** The Secret references `env` holds; a sandbox's proxy swaps them for values. */
   readonly secretRegistry?: SandboxSecretRegistry
+  /** As `secretRegistry`, for a script in an Environment, whose Egress swaps them. */
+  readonly environmentSecrets?: SubscriptionRef.SubscriptionRef<EnvironmentSecrets>
   readonly onOutput?: OutputSink
   /** How long the check may go with no output and no CPU time before it is ended as stalled. */
   readonly stallAfter?: Duration.Input
@@ -810,6 +823,7 @@ const checkRunner =
     env: added,
     timeout = checkTimeout,
     secretRegistry,
+    environmentSecrets,
     onOutput,
     stallAfter,
     postgres,
@@ -890,7 +904,8 @@ const checkRunner =
             filesDir,
             timeout,
             onOutput,
-            stall
+            stall,
+            secrets: environmentSecrets
           })
 
         const asCheck = checksUnderWay?.running ?? (process => process)
@@ -1204,14 +1219,18 @@ type CheckServices = {
 }
 
 /**
- * The Secrets of a verification's checks: held as references when `sandboxed`, else as values; or the values of a
+ * The Secrets of a verification's checks, and what tells the registry of each which were revoked; or the values of a
  * person's own environment variables, which name no host.
  */
 type CheckSecrets =
   | {
       readonly values: Readonly<Record<string, string>>
       readonly destinations: Readonly<Record<string, SecretDestination>>
-      readonly sandboxed: boolean
+      readonly held: SecretsHeld
+      readonly watch: (
+        values: Readonly<Record<string, string>>,
+        registry: RevocableSecrets
+      ) => Effect.Effect<void, never, Scope.Scope>
     }
   | { readonly values: Readonly<Record<string, string>>; readonly fromEnvironment: true }
 
@@ -1608,7 +1627,7 @@ const endedCheck = <E, R>(
               cwd,
               filesDir,
               ...(held.env === undefined ? undefined : { env: held.env }),
-              ...(held.secretRegistry === undefined ? undefined : { secretRegistry: held.secretRegistry }),
+              ...held.registry,
               ...(database === undefined ? undefined : { postgres: database }),
               ...(check.pipeline !== true
                 ? undefined
@@ -1718,8 +1737,6 @@ const heldSecrets = (check: RepositoryCheck, secrets: CheckSecrets | undefined) 
 
     if (reserved !== undefined) return { failed: reserved }
 
-    const fs = yield* FileSystem.FileSystem
-    const path = yield* Path.Path
     const missing = names.filter(name => secrets?.values[name] === undefined)
 
     if (secrets === undefined || missing.length > 0)
@@ -1738,19 +1755,41 @@ const heldSecrets = (check: RepositoryCheck, secrets: CheckSecrets | undefined) 
 
     if (Result.isFailure(bound)) return { failed: bound.failure.summary }
 
-    if (!secrets.sandboxed) return { env: values, exposed: Object.values(values) }
+    if (secrets.held === 'values') return { env: values, exposed: Object.values(values) }
 
-    const referenced = secretReferences(values, secrets.destinations)
+    const inHeaders = yield* Effect.result(requireSecretsInHeaders(values, secrets.destinations))
 
-    const registry = yield* stepSecretRegistry(
-      path.join(yield* tempDirectoryScoped(fs, { prefix: 'kitman-check-secrets-' }), 'registry'),
-      referenced.registry,
-      referenced.references
-    )
+    if (Result.isFailure(inHeaders)) return { failed: inHeaders.failure.summary }
+
+    const { references, registry } = secretReferences(values, secrets.destinations)
+    const opened = yield* openSecretRegistry(secrets.held, 'kitman-check-secrets-', registry, references)
+    yield* secrets.watch(values, opened)
+
+    return { env: references, registry: opened.given }
+  })
+
+/** Has `registry` swapped for a command or check, where it runs, for the scope; `given` is what its call takes. */
+const openSecretRegistry = (
+  held: Exclude<SecretsHeld, 'values'>,
+  prefix: string,
+  registry: SecretRegistry,
+  references: Readonly<Record<string, string>>
+) =>
+  Effect.gen(function* () {
+    if (held === 'for_egress') {
+      const opened = yield* environmentSecretRegistry(registry, references)
+
+      return { hold: opened.hold, revoke: opened.revoke, given: { environmentSecrets: opened.held } }
+    }
+
+    const path = yield* Path.Path
+    const directory = yield* tempDirectoryScoped(yield* FileSystem.FileSystem, { prefix })
+    const opened = yield* stepSecretRegistry(path.join(directory, 'registry'), registry, references)
 
     return {
-      env: referenced.references,
-      secretRegistry: { file: registry.file, directory: registry.directory }
+      hold: opened.hold,
+      revoke: opened.revoke,
+      given: { secretRegistry: { file: opened.file, directory: opened.directory } }
     }
   })
 
@@ -3118,7 +3157,7 @@ export const afterMergeRunner =
 
       if (repoBinding === undefined) return yield* new AfterMergeUnrun({ message: 'The Step has no repository' })
 
-      const inEnvironment = environmentFor(chosen, [])
+      const inEnvironment = vmOf(chosen)
       const sandbox = inEnvironment === undefined ? outsideEnvironment(chosen) : undefined
 
       if (sandbox !== undefined && sandbox.backend === undefined)
@@ -3262,34 +3301,44 @@ export const commandFile = (command: string) => {
   return operand === undefined || inline.includes(operand) || !/[/.]/u.test(operand) ? undefined : operand
 }
 
-/** The Secrets a command holds, by name and version, that Kitman says were deleted or replaced since. */
+/** The Secrets a command or check holds, by name and version, that Kitman says were deleted or replaced since. */
 export type CommandRevocations = (
   work: VerificationWorkUnit,
   held: readonly { readonly name: string; readonly version: string }[]
 ) => Effect.Effect<readonly string[], Error>
 
-/** Each `every`, removes the Secrets Kitman revoked from the command's registry, so its proxy refuses them from then on. */
+type RevocableSecrets = Pick<StepSecretRegistry, 'revoke'>
+
+/** What is waited for Kitman to say what it revoked before work starts all the same. */
+const revocationsWithin = '10 seconds'
+
+/**
+ * Revokes in `registry` those of the Secrets `values` that Kitman did, which are refused from then on: now, so that work
+ * shorter than `every` starts without them, and then each `every` for the scope.
+ */
 const watchRevocations = (
   work: VerificationWorkUnit,
-  command: CommandWork,
-  registry: StepSecretRegistry,
+  values: Readonly<Record<string, string>>,
+  destinations: Readonly<Record<string, SecretDestination>> | undefined,
+  registry: RevocableSecrets,
   revocations: { readonly revoked: CommandRevocations; readonly every: Duration.Input }
 ) => {
-  const held = Object.entries(command.secretDestinations ?? {}).flatMap(([name, destination]) =>
-    command.secretValues?.[name] === undefined ? [] : [{ name, version: destination.version }]
+  const held = Object.entries(destinations ?? {}).flatMap(([name, destination]) =>
+    values[name] === undefined ? [] : [{ name, version: destination.version }]
   )
 
-  return Effect.forkScoped(
-    Effect.forever(
-      Effect.sleep(revocations.every).pipe(
-        Effect.andThen(revocations.revoked(work, held)),
-        Effect.flatMap(registry.revoke),
-        Effect.tap(revoked =>
-          revoked.length === 0 ? Effect.void : Effect.logWarning('secret_references_revoked', revoked.join(', '))
-        ),
-        Effect.catch(error => Effect.logWarning('secret_revocation_unchecked', error.message))
-      )
-    )
+  const revokeNow = revocations.revoked(work, held).pipe(
+    Effect.timeout(revocationsWithin),
+    Effect.flatMap(registry.revoke),
+    Effect.tap(revoked =>
+      revoked.length === 0 ? Effect.void : Effect.logWarning('secret_references_revoked', revoked.join(', '))
+    ),
+    Effect.catch(error => Effect.logWarning('secret_revocation_unchecked', error.message))
+  )
+
+  return Effect.andThen(
+    revokeNow,
+    Effect.forkScoped(Effect.forever(Effect.andThen(Effect.sleep(revocations.every), revokeNow)))
   )
 }
 
@@ -3331,14 +3380,14 @@ const notStarted = (run: string, released?: ReleasedDeploy) =>
 /**
  * Runs a `command` Step's Repository Command once in the checkout, with its arguments, environment and Secrets, and keeps
  * its redacted log as a Run File. Missing, running nothing, when the file it runs is not in the checkout. In a sandbox
- * the command holds its Secrets, and the credentials of its further repositories, as references, which the sandbox's
- * proxy swaps for values toward their hosts only.
+ * or an Environment the command holds its Secrets, and the credentials of its further repositories, as references, which
+ * are swapped for values toward their hosts only.
  */
 const runApprovedCommand = <E, R>(
   work: VerificationWorkUnit,
   command: RunnableCommand,
   checkout: string,
-  sandboxed: boolean,
+  held: SecretsHeld,
   /** Runs a call that may also reach `hosts`. */
   run: (hosts: readonly string[]) => (call: CheckCall) => Effect.Effect<ProcessResult, E, R>,
   runFiles: { readonly client: CheckRunFiles; readonly storage: HttpClient.HttpClient } | undefined,
@@ -3368,6 +3417,14 @@ const runApprovedCommand = <E, R>(
 
       if (Result.isFailure(bound)) return commandRan({ failed: bound.failure.summary })
 
+      const sandboxed = held !== 'values'
+
+      if (sandboxed) {
+        const inHeaders = yield* Effect.result(requireSecretsInHeaders(secretValues, command.secretDestinations))
+
+        if (Result.isFailure(inHeaders)) return commandRan({ failed: inHeaders.failure.summary })
+      }
+
       const referenced = sandboxed ? secretReferences(secretValues, command.secretDestinations ?? {}) : undefined
 
       const filesDir = yield* tempDirectoryScoped(fs, { prefix: 'kitman-command-files-' })
@@ -3395,16 +3452,12 @@ const runApprovedCommand = <E, R>(
       const swapped = { ...referenced?.registry, ...repositories?.registry }
 
       const registry =
-        Object.keys(swapped).length === 0
+        held === 'values' || Object.keys(swapped).length === 0
           ? undefined
-          : yield* stepSecretRegistry(
-              path.join(yield* tempDirectoryScoped(fs, { prefix: 'kitman-command-secrets-' }), 'registry'),
-              swapped,
-              referenced?.references ?? {}
-            )
+          : yield* openSecretRegistry(held, 'kitman-command-secrets-', swapped, referenced?.references ?? {})
 
       if (registry !== undefined && revocations !== undefined && Object.keys(secretValues).length > 0)
-        yield* watchRevocations(work, command, registry, revocations)
+        yield* watchRevocations(work, secretValues, command.secretDestinations, registry, revocations)
 
       if (repositories !== undefined)
         yield* Effect.forkScoped(repositories.renewing(registry?.hold ?? (() => Effect.void)))
@@ -3418,15 +3471,13 @@ const runApprovedCommand = <E, R>(
         sink: yield* fs.open(output, { flag: 'w' }),
         repositories,
         env: { ...command.env, ...secretEnv, ...repositories?.env },
-        ...(registry === undefined
-          ? undefined
-          : { secretRegistry: { file: registry.file, directory: registry.directory } })
+        registry: registry?.given
       }
     }).pipe(Effect.catch(notStarted(command.run, command.released)))
 
     if ('result' in prepared || 'failed' in prepared) return prepared
 
-    const { cwd, filesDir, output, sink, repositories, secretRegistry } = prepared
+    const { cwd, filesDir, output, sink, repositories, registry } = prepared
     const { script, env } = commandScript(command.command, command.args ?? [])
     const timeoutMillis = command.timeoutMillis ?? commandTimeoutMillisDefault
     yield* ready
@@ -3438,7 +3489,7 @@ const runApprovedCommand = <E, R>(
       filesDir,
       env: { ...prepared.env, ...env },
       timeout: Duration.millis(timeoutMillis),
-      ...(secretRegistry === undefined ? undefined : { secretRegistry }),
+      ...registry,
       onOutput: chunk => sink.writeAll(chunk)
     })
 
@@ -3454,7 +3505,7 @@ const runApprovedCommand = <E, R>(
 
     if (ran.exitCode === undefined)
       return commandRan({
-        failed: `${command.run} did not exit within ${Duration.format(Duration.millis(timeoutMillis))}`
+        failed: commandTimedOutSummary(command.run, Duration.format(Duration.millis(timeoutMillis)))
       })
 
     const redacted = redactedWith(hidden)
@@ -3938,9 +3989,9 @@ export const verificationExecutor =
     readonly checkTimeout?: Duration.Input
     /** How long a deploy script may run; `deployTimeout` by default. */
     readonly deployTimeout?: Duration.Input
-    /** Which of the Secrets a command holds were deleted or replaced since they were delivered, as its heartbeat asks. */
+    /** Which of the Secrets a command or check holds were deleted or replaced since they were delivered, as its heartbeat asks. */
     readonly revokedSecrets?: CommandRevocations
-    /** How often a command's Secrets are checked for revocation; every 30 seconds by default. */
+    /** How often their Secrets are checked for revocation; every 30 seconds by default. */
     readonly revocationEvery?: Duration.Input
     /** The first wait before what a command changed is pushed again when its branch cannot be fetched; a minute by default. */
     readonly commandPushRetryWait?: Duration.Input
@@ -4115,6 +4166,11 @@ export const verificationExecutor =
         } satisfies WorkUnitOutcome
       }
 
+      const revocations =
+        input.revokedSecrets === undefined
+          ? undefined
+          : { revoked: input.revokedSecrets, every: input.revocationEvery ?? '30 seconds' }
+
       // Only a Verification that runs a command, a measure or checks is watched: the modes above run no check process.
       const watched = input.checksUnderWay?.watching(work.id) ?? (execution => execution)
       const finished = finishedChecks()
@@ -4145,10 +4201,7 @@ export const verificationExecutor =
               const inEnvironment =
                 work.command.run === deployCommandName || ('approved' in declared && declared.approved !== undefined)
                   ? undefined
-                  : environmentFor(chosen, [
-                      ...(work.command.secrets ?? []),
-                      ...Object.keys(work.command.secretValues ?? {})
-                    ])
+                  : vmOf(chosen)
 
               yield* givingRoomBack(work.id, chosen, inEnvironment)
 
@@ -4220,13 +4273,6 @@ export const verificationExecutor =
                     )
 
               const sandbox = opened ?? (yield* runnableSandbox(outsideEnvironment(chosen)))
-              const sandboxed = sandbox !== undefined
-
-              const revocations =
-                input.revokedSecrets === undefined
-                  ? undefined
-                  : { revoked: input.revokedSecrets, every: input.revocationEvery ?? '30 seconds' }
-
               // The API hands a full deploy command only to a Runner its Deploy Target names, or the Run owner's personal one.
               const deploysAsOwner = input.runsDeployScripts === true && command.run === deployCommandName
 
@@ -4241,7 +4287,7 @@ export const verificationExecutor =
                 work,
                 command,
                 head,
-                sandboxed,
+                opened === undefined ? (sandbox === undefined ? 'values' : 'for_proxy') : 'for_egress',
                 deploysAsOwner ? hosts => (call: CheckCall) => run(hosts)({ ...call, runnerGitConfig: true }) : run,
                 input.runFiles,
                 revocations,
@@ -4303,7 +4349,7 @@ export const verificationExecutor =
 
               const { measure } = work
               const chosen = sandboxFor(atBase.constraints.platform)
-              const inEnvironment = environmentFor(chosen, [])
+              const inEnvironment = vmOf(chosen)
 
               const outside =
                 inEnvironment === undefined ? yield* runnableSandbox(outsideEnvironment(chosen)) : undefined
@@ -4375,22 +4421,33 @@ export const verificationExecutor =
             const checkedWork = withHosts(work, atBase.network ?? noRepositoryNetwork)
             const chosen = sandboxFor(atBase.constraints.platform)
 
-            const inEnvironment = environmentFor(
-              chosen,
-              given.flatMap(check => check.secrets ?? [])
-            )
-
-            yield* givingRoomBack(work.id, chosen, inEnvironment)
+            const inEnvironment = vmOf(chosen)
 
             const sandbox = inEnvironment === undefined ? yield* runnableSandbox(outsideEnvironment(chosen)) : undefined
 
             // A warm base holds what an install left on this machine.
             const seed = inEnvironment === undefined
 
+            /** Those Kitman revoked since it delivered them, for the checks that start later. */
+            const revoked = new Set<string>()
+
             const checkSecrets: CheckSecrets = {
               values: resolved.secretValues ?? {},
               destinations: resolved.secretDestinations ?? {},
-              sandboxed: sandbox !== undefined
+              held: inEnvironment === undefined ? (sandbox === undefined ? 'values' : 'for_proxy') : 'for_egress',
+              watch: (values, registry) =>
+                revocations === undefined
+                  ? Effect.void
+                  : Effect.gen(function* () {
+                      yield* Effect.ignore(registry.revoke([...revoked]))
+                      yield* watchRevocations(work, values, resolved.secretDestinations, registry, {
+                        ...revocations,
+                        revoked: (asked, held) =>
+                          Effect.tap(revocations.revoked(asked, held), names =>
+                            Effect.sync(() => names.forEach(name => revoked.add(name)))
+                          )
+                      })
+                    })
             }
 
             const keep =

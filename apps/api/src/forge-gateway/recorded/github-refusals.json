@@ -1,0 +1,39 @@
+{
+  "enqueue-refused": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "body": {
+          "query": "mutation($pullRequestId:ID!,$expectedHeadOid:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$pullRequestId,expectedHeadOid:$expectedHeadOid}){mergeQueueEntry{id}}}",
+          "variables": {
+            "pullRequestId": "PR_doesnotexist",
+            "expectedHeadOid": "0000000000000000000000000000000000000000"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {},
+        "body": {
+          "data": {
+            "enqueuePullRequest": null
+          },
+          "errors": [
+            {
+              "type": "NOT_FOUND",
+              "path": ["enqueuePullRequest"],
+              "locations": [
+                {
+                  "line": 1,
+                  "column": 60
+                }
+              ],
+              "message": "Could not resolve to a node with the global id of 'PR_doesnotexist'"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
