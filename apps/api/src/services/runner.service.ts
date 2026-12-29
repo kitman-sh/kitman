@@ -54,6 +54,7 @@ import {
   type RunnerSizes,
   type ReportedEnvironmentEnd,
   type ReportedUnclaimedEnvironment,
+  type UnclaimedEnvironments,
   type ReportedSize,
   type RunnerSettingChange,
   environmentWorkOf,
@@ -447,6 +448,11 @@ export interface RunnerServiceValue {
   readonly rescope?: (actor: ActorContext, runnerId: string, input: RunnerRescope) => Effect.Effect<Runner, Error>
   /** One Runner, for its operators or the Runner itself. */
   readonly get?: (actor: ActorContext, runnerId: string) => Effect.Effect<Runner, Error>
+  /** The Environments a Runner made without a claim that are wanted or running, for those who may read the Runner. */
+  readonly unclaimedEnvironments?: (
+    actor: ActorContext,
+    runnerId: string
+  ) => Effect.Effect<UnclaimedEnvironments, Error>
   /** Signals the Runner's replicas to update to the version this control plane serves: its owner or a Workspace admin. */
   readonly requestUpdate?: (actor: ActorContext, runnerId: string) => Effect.Effect<RunnerUpdateRequested, Error>
   /** Offers each of the Workspace's Runners the release its channel now makes due, after the channel changed. */
@@ -3688,10 +3694,17 @@ export const RunnerServiceLive = Layer.effect(
           const runner = yield* findRunner(runnerId)
           yield* requireOperatorOrRunner(actor, runner)
 
-          const view = yield* runnerView(db, runner, yield* teamGrantIdsForRunner(runner.id, runner.workspaceId))
-          const workspaceIds = yield* servedWorkspacesReadBy(actor, runner)
+          return yield* runnerView(db, runner, yield* teamGrantIdsForRunner(runner.id, runner.workspaceId))
+        }),
+      unclaimedEnvironments: (actor, runnerId) =>
+        Effect.gen(function* () {
+          const runner = yield* findRunner(runnerId)
+          yield* requireOperatorOrRunner(actor, runner)
 
-          return { ...view, unclaimedEnvironments: yield* unclaimedEnvironmentsOf(db, { runnerId, workspaceIds }) }
+          return yield* unclaimedEnvironmentsOf(db, {
+            runnerId,
+            workspaceIds: yield* servedWorkspacesReadBy(actor, runner)
+          })
         }),
       requestUpdate: (actor, runnerId) =>
         Effect.gen(function* () {

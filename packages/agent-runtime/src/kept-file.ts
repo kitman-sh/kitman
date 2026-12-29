@@ -27,7 +27,10 @@ export const readKept = <Value>({ file, schema, unreadable }: KeptFile<Value> & 
     )
   })
 
-/** Replaces `file`, which holds `written` or is not there, with each other value it is given. It never fails. */
+/**
+ * Replaces `file`, which holds `written` or is not there, with each other value it is given. It never fails, and answers
+ * whether what it was given is kept.
+ */
 export const keepIn = <Value>({ file, schema, written }: KeptFile<Value> & { readonly written: Value }) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
@@ -39,10 +42,16 @@ export const keepIn = <Value>({ file, schema, written }: KeptFile<Value> & { rea
       Effect.gen(function* () {
         const text = yield* Schema.encodeEffect(schema)(value())
 
-        if (text === writtenText) return
+        if (text === writtenText) return true
         yield* fs.makeDirectory(path.dirname(file), { recursive: true })
         yield* fs.writeFileString(`${file}.next`, text, { mode: 0o600 })
         yield* fs.rename(`${file}.next`, file)
         writtenText = text
-      }).pipe(writing.withPermits(1), Effect.uninterruptible, Effect.ignoreCause({ log: 'Warn' }))
+
+        return true
+      }).pipe(
+        writing.withPermits(1),
+        Effect.uninterruptible,
+        Effect.catchCause(cause => Effect.as(Effect.logWarning('file_not_kept', { file }, cause), false))
+      )
   })

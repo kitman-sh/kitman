@@ -161,7 +161,8 @@ began after it.
 No claim asks for the Environment of an `after-merge`, nor for those of a preparation,
 which makes a snapshot or a project's image. The Runner tells Kitman when it wants each
 one, before it waits for memory, when it started, and when it ended or was given up. The
-work never waits for this. What Kitman does not take stays in
+work never waits for this. One the Engine did not delete is reported ended once it is
+gone. What Kitman does not take stays in
 `environment-reports/<runner-id>/` of the data directory and is sent again in order, with
 its own time. A Runner that starts reports the end of those that a killed process left.
 Kitman keeps them for 30 days. `kitman runner show <runner>`, or `unclaimedEnvironments`

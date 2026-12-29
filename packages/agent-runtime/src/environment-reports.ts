@@ -54,7 +54,7 @@ const isSame = (one: ReportedUnclaimedEnvironment) => (other: ReportedUnclaimedE
 const isExpired = ({ at }: ReportedUnclaimedEnvironment, now: number) =>
   now - toEpochMillis(at) > Duration.toMillis(Duration.days(unclaimedEnvironmentRetentionDays))
 
-/** An Environment that is wanted, whose end is reported when the scope that wanted it closes. */
+/** An Environment that is wanted, whose end is reported when the scope that wanted it closes, or once it is gone. */
 export type WantedEnvironment = {
   /** It started, as `environment`. */
   readonly started: (environment: string) => Effect.Effect<void>
@@ -77,6 +77,8 @@ export const makeEnvironmentReports = (options: {
   readonly report: (reported: ReportedUnclaimedEnvironment) => Effect.Effect<void, Error>
   /** Whether no other process of the Runner uses `directory`. */
   readonly isAlone: () => boolean
+  /** Whether an Environment this process is done with may still run, as its Engine did not delete it. */
+  readonly wasNotRemoved: (environment: string) => boolean
   /** The ids of the Environments the Runner's Engine has now. */
   readonly running: Effect.Effect<readonly string[], Error>
 }): Effect.Effect<EnvironmentReports, never, FileSystem.FileSystem | Path.Path | Scope.Scope> =>
@@ -88,8 +90,10 @@ export const makeEnvironmentReports = (options: {
     const ownName = `${createId()}.json`
     let unsent: readonly ReportedUnclaimedEnvironment[] = []
     const open = new Map<string, ReportedUnclaimedEnvironment>()
-    /** Those of `open` whose process is gone. */
+    /** Those of `open` that end once the Engine no longer has them: nothing else will say so. */
     const left = new Set<string>()
+    /** The files of other processes whose reports are here too, until they are removed. */
+    const takenOver = new Set<string>()
     const waiting = yield* Queue.sliding<void>(1)
     let isRefused = false
     const keep = yield* keepIn({ file: path.join(directory, ownName), schema: Kept, written: nothing })
@@ -126,6 +130,16 @@ export const makeEnvironmentReports = (options: {
         })
       })
 
+    /** Its work is over, and it ended unless its Environment may still run. */
+    const done = (id: string) =>
+      Effect.suspend(() => {
+        const last = open.get(id)
+
+        if (last?.state !== 'started' || !options.wasNotRemoved(last.environment)) return endOf(id)
+
+        return Effect.sync(() => void left.add(id))
+      })
+
     /** Fails with what Kitman did not take, which stays first in line. */
     const send = Effect.gen(function* () {
       while (true) {
@@ -133,30 +147,40 @@ export const makeEnvironmentReports = (options: {
 
         if (next === undefined) return
 
-        if (!isExpired(next, yield* Clock.currentTimeMillis))
+        if (!isExpired(next, yield* Clock.currentTimeMillis)) {
           yield* options.report(next).pipe(Effect.timeout(answerTime))
-        isRefused = false
+          isRefused = false
+        }
+
         unsent = unsent.filter(reported => reported !== next)
         yield* save
       }
     })
 
-    /** Takes over what a process that is gone left in its file. */
+    /** Takes over what a process that is gone left in its file, which stays until this process has kept that itself. */
     const takeOver = (name: string) =>
       Effect.gen(function* () {
         const file = path.join(directory, name)
-        const kept = (yield* readKept({ file, schema: Kept, unreadable: 'environment_reports_unreadable' })) ?? nothing
-        // It is in two files when an earlier take-over was cut off.
-        unsent = [...unsent, ...kept.unsent.filter(reported => !unsent.some(isSame(reported)))]
 
-        for (const reported of kept.open) {
-          open.set(reported.id, reported)
-          left.add(reported.id)
+        if (!takenOver.has(name)) {
+          const kept =
+            (yield* readKept({ file, schema: Kept, unreadable: 'environment_reports_unreadable' })) ?? nothing
+
+          // It is in two files when an earlier take-over was cut off.
+          unsent = [...unsent, ...kept.unsent.filter(reported => !unsent.some(isSame(reported)))]
+
+          for (const reported of kept.open) {
+            open.set(reported.id, reported)
+            left.add(reported.id)
+          }
+
+          takenOver.add(name)
+          yield* Queue.offer(waiting, undefined)
         }
 
-        yield* save
+        if (!(yield* save)) return
         yield* fs.remove(file, { force: true })
-        yield* Queue.offer(waiting, undefined)
+        takenOver.delete(name)
       }).pipe(Effect.uninterruptible)
 
     const lookForEnded = Effect.gen(function* () {
@@ -210,12 +234,12 @@ export const makeEnvironmentReports = (options: {
 
           yield* Effect.acquireRelease(
             Effect.flatMap(now, at => note({ ...made, state: 'wanted', at })),
-            () => endOf(made.id)
+            () => done(made.id)
           )
 
           return {
             started: environment => Effect.flatMap(now, at => note({ ...made, state: 'started', environment, at })),
-            ended: endOf(made.id)
+            ended: done(made.id)
           }
         })
     }

@@ -22,6 +22,7 @@ export const reportsHere = (engine: Pick<EngineValue, 'list'>) =>
       start: makeEnvironmentReports({
         directory,
         isAlone: () => true,
+        wasNotRemoved: () => false,
         running: Effect.map(engine.list({ runnerId: 'runner-1' }), listed => listed.map(({ id }) => id)),
         report: reported => Effect.sync(() => void told.push(reported))
       })

@@ -4528,6 +4528,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             directory: `${layout.environmentReports}/${input.runnerId}`,
             report: rpc.reportUnclaimedEnvironment,
             isAlone: aloneHere,
+            wasNotRemoved: environment => checkEnvironments?.wasNotRemoved(environment) === true,
             running:
               runnerEngine === undefined
                 ? Effect.succeed([])

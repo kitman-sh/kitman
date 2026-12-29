@@ -8,7 +8,7 @@ import {
   syncWork
 } from '@kitman/agent-runtime/checked-origin.test-support'
 import { runCommand } from '@kitman/agent-runtime/command'
-import { type EngineValue, EnvironmentImage, GiB } from '@kitman/agent-runtime/environment/engine'
+import { EngineRefused, type EngineValue, EnvironmentImage, GiB } from '@kitman/agent-runtime/environment/engine'
 import { engineFiles } from '@kitman/agent-runtime/environment/engine-files'
 import { EngineRelease } from '@kitman/agent-runtime/environment/engine-release'
 import { EnvironmentImageRelease } from '@kitman/agent-runtime/environment/environment-image'
@@ -943,6 +943,79 @@ describe('a Runner whose checks run in vm', () => {
           expect(told.map(({ workUnitId, state }) => [workUnitId, state])).toEqual(
             ['kept', 'lost'].flatMap(id => ['wanted', 'started', 'ended'].map(state => [id, state]))
           )
+        })
+      ),
+    60_000
+  )
+
+  it.live(
+    'has Kitman told, once it starts again after it was killed, that the Environment of its preparation ended, and not before',
+    () =>
+      cliTest(home =>
+        Effect.gen(function* () {
+          const origin = yield* checkedOrigin({
+            main: declaringCommands({ setup: 'mkdir -p node_modules' }),
+            feature: {}
+          })
+
+          const here = yield* engineRunningHere()
+          const saving = yield* Deferred.make<string>()
+          const told: ReportedUnclaimedEnvironment[] = []
+          const reports = `${home}/.kitman/runner/data/environment-reports/runner-1`
+          const fs = yield* FileSystem.FileSystem
+
+          // As for a killed process, nothing is deleted and nothing more is told as the first one stops.
+          let isKilled = false
+
+          const engine: EngineValue = {
+            ...here.engine,
+            save: environment => Effect.andThen(Deferred.succeed(saving, environment), Effect.never),
+            remove: environment =>
+              isKilled
+                ? Effect.fail(new EngineRefused({ operation: 'delete an Environment', reason: 'its Runner is gone' }))
+                : here.engine.remove(environment)
+          }
+
+          const unit = checkedWork(origin, [{ name: 'check', command: 'true' }])
+          const queued: WorkUnit[] = [{ ...unit, lease: { ...unit.lease, capacitySlot: 'compute-1' } }]
+
+          const first = yield* runnerInVm(engine, slot => (slot === 'compute-1' ? queued.shift() : undefined), {
+            resolveChecks: () => Effect.succeed({ checks: unit.checks }),
+            reportUnclaimedEnvironment: reported =>
+              isKilled
+                ? Effect.fail(new RunnerRpcError({ code: 'unavailable', message: 'its Runner is gone', status: 503 }))
+                : Effect.sync(() => void told.push(reported))
+          })
+
+          const environment = yield* Deferred.await(saving)
+          yield* Effect.sleep('20 millis').pipe(Effect.repeat({ until: () => told.length >= 2 }))
+          expect(told).toMatchObject([
+            { kind: 'preparation', state: 'wanted' },
+            { kind: 'preparation', state: 'started', environment }
+          ])
+          const [left = ''] = yield* fs.readDirectory(reports)
+          const kept = yield* fs.readFileString(`${reports}/${left}`)
+          isKilled = true
+          yield* Fiber.interrupt(first.runner)
+          yield* fs.writeFileString(`${reports}/${left}`, kept)
+
+          const next = yield* runnerInVm(engine, () => undefined, {
+            reportUnclaimedEnvironment: reported => Effect.sync(() => void told.push(reported))
+          })
+
+          yield* Effect.sleep('20 millis').pipe(
+            Effect.andThen(fs.exists(`${reports}/${left}`)),
+            Effect.repeat({ until: isThere => !isThere })
+          )
+          yield* Effect.sleep('500 millis')
+          expect(told).toHaveLength(2)
+
+          yield* here.engine.remove(environment)
+          yield* Effect.sleep('20 millis').pipe(Effect.repeat({ until: () => told.length >= 3 }))
+          yield* Fiber.interrupt(next.runner)
+
+          expect(told).toHaveLength(3)
+          expect(told[2]).toMatchObject({ id: told[0]?.id, kind: 'preparation', state: 'ended' })
         })
       ),
     60_000

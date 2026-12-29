@@ -119,6 +119,7 @@ describe('runReplica', () => {
         const { want } = yield* makeEnvironmentReports({
           directory,
           isAlone: () => true,
+          wasNotRemoved: () => false,
           running: Effect.succeed([]),
           report: reported =>
             Effect.suspend(() => {
