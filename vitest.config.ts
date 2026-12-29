@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { defineConfig } from 'vitest/config'
 import { threadBudget } from './scripts/thread-budget.ts'
+import { KeptJUnitReporter } from './scripts/vitest-kept-report.ts'
 import { WeightedShardSequencer } from './scripts/vitest-shard-sequencer.ts'
 
 // `vitest` alone starts under `node`, which is Bun in the CI image and real Node on a Runner, so a test could pass one and fail the other.
@@ -10,7 +11,8 @@ import { WeightedShardSequencer } from './scripts/vitest-shard-sequencer.ts'
 if (!('Bun' in globalThis) || !process.env.BUN_OPTIONS?.includes('--no-env-file'))
   throw new Error('Run the tests as CI does: bun run test:vitest')
 
-// Under a Kitman check, a JUnit report tells Kitman which tests ran, so a skipped new test is not read as passing.
+// Under a Kitman check, a JUnit report tells Kitman which tests ran, so a skipped new test is not read as passing. A run
+// that is stopped at its time limit leaves the results of each test file it finished.
 const runFiles = process.env.KITMAN_RUN_FILES_DIR
 
 // Keep the transform cache outside the shared node_modules so concurrent worktrees never clear each other's cache.
@@ -43,12 +45,12 @@ export default defineConfig({
         extends: false,
         test: {
           name: 'scripts',
-          include: ['scripts/vitest-shard-sequencer.test.ts']
+          include: ['scripts/vitest-*.test.ts']
         }
       }
     ],
     ...(runFiles === undefined || runFiles === ''
       ? undefined
-      : { reporters: ['default', 'junit'], outputFile: { junit: `${runFiles}/vitest-junit.xml` } })
+      : { reporters: ['default', new KeptJUnitReporter(`${runFiles}/vitest-junit.xml`)] })
   }
 })
