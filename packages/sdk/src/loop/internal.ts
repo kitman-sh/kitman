@@ -43,6 +43,8 @@ export {
 
 export { conversationDeferred, OpenConversationStep } from './converse'
 
+export { fitActivity } from './fit-activity'
+
 export { definedSteps, outsideVisits, stepDefinedTwice, stepManifests } from './step'
 
 export { authorsHostSteps, followUpStepNameMaxBytes, followUpStepNameRefusal, hostSteps } from './activities'

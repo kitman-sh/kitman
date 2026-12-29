@@ -23,6 +23,7 @@ import {
   type SkippedChoice,
   type StepRestart,
   type WorkDomain,
+  type WorkSize,
   type WorkUnitFailureClass
 } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
@@ -109,6 +110,7 @@ import {
   type TeamReach
 } from './shared'
 import { manifestOf } from './admission'
+import { type EnvironmentClaim, holdUnlessItFits, leavesOut, sizeInEnvironment } from './environment-room'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { resolveRunStepRouting, routedThatCanRun, runnerMeetsFleetBestForAttempt } from './model-routing'
 import {
@@ -153,6 +155,8 @@ export type ClaimedAgentStep = LeasedAgentStep & {
   readonly baselineBranch?: string | null
   /** The platform its repository's project needs, once known. */
   readonly projectPlatform?: ProjectPlatform
+  /** What it is expected to need, when it runs in an Environment. */
+  readonly expected?: WorkSize
 }
 
 const projectPlatformOf = (tx: Transaction, attempt: Pick<StepAttempt, 'runId' | 'repoBindingId' | 'checkout'>) =>
@@ -194,49 +198,54 @@ export interface AgentStepsStore {
       readonly resourceClass?: ResourceClass
     }
   ) => Effect.Effect<{ readonly stepAttemptId: string }, Error>
-  /** Claims the oldest agent Step this Runner can run. An attempt whose Runner died is retried as a new attempt. */
-  readonly claimAgentStep: (input: {
-    readonly workspaceId: string
-    readonly teamIds: readonly string[]
-    /** The Runner reaches every Team of the Workspace, so `teamIds` need not list them. */
-    readonly everyTeam?: boolean
-    /** The personal Runner also serves its owner's work in Workspaces they attached it to. */
-    readonly attached?: boolean
-    readonly wholeWorkspace?: boolean
-    readonly runnerId: string
-    readonly runnerReplicaId: string
-    /** The pool of the slot that claims. */
-    readonly pool: ResourcePool
-    readonly capacitySlot: string
-    readonly idempotencyKey: string
-    /** Harnesses the Runner has; a Step whose Agent needs another is left for a Runner that has it. */
-    readonly harnesses: readonly string[]
-    /** Where a Step whose Agent names no Harness launches; without it such Steps are left for another Runner. */
-    readonly defaultHarness?: string
-    /** Which of them start in `srt`, where the Runner reports it: a macOS project's Step launches on no other. */
-    readonly harnessesInSrt?: readonly string[]
-    /** The providers its Harnesses are signed in to; a choice whose provider is missing is skipped. */
-    readonly harnessProviders?: HarnessProviders
-    /** Models opted out on this Runner; choices naming them are skipped. */
-    readonly disabledModels?: readonly string[]
-    /** SandboxBackends the Runner advertises; a Step whose Agent requires another is left for one that has it. */
-    readonly sandboxBackends: readonly string[]
-    /** The Runner reports it applies a merged change; otherwise it is offered no `applyChange` Step. */
-    readonly appliesChanges?: boolean
-    /** The Runner reads the base's Repository Profile; otherwise it is offered no Step in a repository. */
-    readonly readsProfiles?: boolean
-    /** The platforms whose projects the Runner runs; Linux alone when it reports none. */
-    readonly projectPlatforms?: readonly ProjectPlatform[]
-    readonly personalOwnerUserId?: string
-    readonly leaseDurationSeconds?: number
-    /** Claims a completed Run's Judgement instead of a Step that moves a Run forward. */
-    readonly finishedJudgement?: boolean
-    /** Takes back only a lease this claim already holds, never offered work. */
-    readonly heldOnly?: boolean
-    /** The turn the claim's order was read on: it fails with `ClaimTurnPassed` once the replica is on another. */
-    readonly turn?: ClaimTurn | undefined
-    readonly now?: Date
-  }) => Effect.Effect<ClaimedAgentStep | undefined, Error>
+  /**
+   * Claims the oldest agent Step this Runner can run. An attempt whose Runner died is retried as a new attempt. Fails
+   * with `WorkHeldBack` when that Step needs an Environment larger than `freeMemoryMib`.
+   */
+  readonly claimAgentStep: (
+    input: EnvironmentClaim & {
+      readonly workspaceId: string
+      readonly teamIds: readonly string[]
+      /** The Runner reaches every Team of the Workspace, so `teamIds` need not list them. */
+      readonly everyTeam?: boolean
+      /** The personal Runner also serves its owner's work in Workspaces they attached it to. */
+      readonly attached?: boolean
+      readonly wholeWorkspace?: boolean
+      readonly runnerId: string
+      readonly runnerReplicaId: string
+      /** The pool of the slot that claims. */
+      readonly pool: ResourcePool
+      readonly capacitySlot: string
+      readonly idempotencyKey: string
+      /** Harnesses the Runner has; a Step whose Agent needs another is left for a Runner that has it. */
+      readonly harnesses: readonly string[]
+      /** Where a Step whose Agent names no Harness launches; without it such Steps are left for another Runner. */
+      readonly defaultHarness?: string
+      /** Which of them start in `srt`, where the Runner reports it: a macOS project's Step launches on no other. */
+      readonly harnessesInSrt?: readonly string[]
+      /** The providers its Harnesses are signed in to; a choice whose provider is missing is skipped. */
+      readonly harnessProviders?: HarnessProviders
+      /** Models opted out on this Runner; choices naming them are skipped. */
+      readonly disabledModels?: readonly string[]
+      /** SandboxBackends the Runner advertises; a Step whose Agent requires another is left for one that has it. */
+      readonly sandboxBackends: readonly string[]
+      /** The Runner reports it applies a merged change; otherwise it is offered no `applyChange` Step. */
+      readonly appliesChanges?: boolean
+      /** The Runner reads the base's Repository Profile; otherwise it is offered no Step in a repository. */
+      readonly readsProfiles?: boolean
+      /** The platforms whose projects the Runner runs; Linux alone when it reports none. */
+      readonly projectPlatforms?: readonly ProjectPlatform[]
+      readonly personalOwnerUserId?: string
+      readonly leaseDurationSeconds?: number
+      /** Claims a completed Run's Judgement instead of a Step that moves a Run forward. */
+      readonly finishedJudgement?: boolean
+      /** Takes back only a lease this claim already holds, never offered work. */
+      readonly heldOnly?: boolean
+      /** The turn the claim's order was read on: it fails with `ClaimTurnPassed` once the replica is on another. */
+      readonly turn?: ClaimTurn | undefined
+      readonly now?: Date
+    }
+  ) => Effect.Effect<ClaimedAgentStep | undefined, Error>
   readonly heartbeatAgentStep: (
     lease: ProgramLease,
     leaseDurationSeconds?: number,
@@ -323,23 +332,24 @@ export interface AgentStepsStore {
   ) => Effect.Effect<void, Error>
 }
 
-type StepClaimant = TeamReach & {
-  readonly pool?: ResourcePool | undefined
-  readonly runnerId: string
-  readonly personalOwnerUserId?: string | undefined
-  readonly harnesses: readonly string[]
-  readonly defaultHarness?: string | undefined
-  readonly harnessesInSrt?: readonly string[] | undefined
-  readonly harnessProviders?: HarnessProviders | undefined
-  readonly disabledModels?: readonly string[] | undefined
-  readonly sandboxBackends: readonly string[]
-  /** The Runner applies a merged change; otherwise it is offered no `applyChange` Step. */
-  readonly appliesChanges?: boolean | undefined
-  /** The Runner reads the base's Repository Profile; otherwise it is offered no Step in a repository. */
-  readonly readsProfiles?: boolean | undefined
-  /** The platforms whose projects the Runner runs; Linux alone when it reports none. */
-  readonly projectPlatforms?: readonly ProjectPlatform[] | undefined
-}
+type StepClaimant = TeamReach &
+  EnvironmentClaim & {
+    readonly pool?: ResourcePool | undefined
+    readonly runnerId: string
+    readonly personalOwnerUserId?: string | undefined
+    readonly harnesses: readonly string[]
+    readonly defaultHarness?: string | undefined
+    readonly harnessesInSrt?: readonly string[] | undefined
+    readonly harnessProviders?: HarnessProviders | undefined
+    readonly disabledModels?: readonly string[] | undefined
+    readonly sandboxBackends: readonly string[]
+    /** The Runner applies a merged change; otherwise it is offered no `applyChange` Step. */
+    readonly appliesChanges?: boolean | undefined
+    /** The Runner reads the base's Repository Profile; otherwise it is offered no Step in a repository. */
+    readonly readsProfiles?: boolean | undefined
+    /** The platforms whose projects the Runner runs; Linux alone when it reports none. */
+    readonly projectPlatforms?: readonly ProjectPlatform[] | undefined
+  }
 
 /**
  * The Run's base branch, or, when that is a work branch Kitman made for an earlier Run, as for an offered Loop, that
@@ -436,6 +446,10 @@ const launchableOn = (runner: Pick<StepClaimant, 'harnesses' | 'defaultHarness'>
 
   return launchable.length === 0 ? sql`false` : inArray(sql`launch.harness`, launchable)
 }
+
+/** A Step of an Agent that requires `docker` runs there whatever the Runner's own sandbox; `applyChange` runs no agent. */
+const needsEnvironment = (launch: ProgramStepLaunch | null) =>
+  launch?.sandbox === undefined && launch?.applyChange === undefined
 
 const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now: Date) => {
   const toolless = sql`${stepAttempts.launchJson}->'untrustedEvidence' IS NOT NULL`
@@ -534,6 +548,10 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
         ? sql`false`
         : inArray(sql`${stepAttempts.launchJson}->>'sandbox'`, [...input.sandboxBackends])
     ),
+    // As `needsEnvironment` has it.
+    leavesOut(input, 'agents')
+      ? sql`(${stepAttempts.launchJson}->>'sandbox' IS NOT NULL OR ${stepAttempts.launchJson}->'applyChange' IS NOT NULL)`
+      : undefined,
     // A Runner from before applyChange would run it as agent work, and push what the agent left.
     input.appliesChanges === true ? undefined : sql`${stepAttempts.launchJson}->'applyChange' IS NULL`,
     // A Runner from before Repository Profiles would run it without the repository's constraints, hosts and after-merge.
@@ -738,6 +756,14 @@ export const agentStepsStore = ({
               .from(stepAttempts)
               .innerJoin(workUnits, eq(workUnits.id, stepAttempts.id))
 
+          const sizeOf = (attempt: StepAttempt) =>
+            needsEnvironment(attempt.launchJson)
+              ? sizeInEnvironment(tx, input, 'agents', {
+                  work: { kind: 'agent' },
+                  repoBindingId: attempt.repoBindingId
+                })
+              : Effect.undefined
+
           let ownHolds: Effect.Success<ReturnType<typeof liveHolds>> = []
           let effectiveDisabledModels = input.disabledModels
 
@@ -817,6 +843,11 @@ export const agentStepsStore = ({
 
           // A hold committed after the select above: the attempt waits for its next claim.
           if (choosing && offer === undefined && held === undefined) return undefined
+
+          if (offered !== undefined) {
+            const { id: workUnitId, runId, stepKey: step } = offered.attempt
+            yield* holdUnlessItFits(input, { workUnitId, runId, step }, yield* sizeOf(offered.attempt))
+          }
 
           const timeoutMillis = launchJson?.timeoutMillis
 
@@ -907,6 +938,7 @@ export const agentStepsStore = ({
               : yield* baselineBranchIn(tx, { runId: run.id, repoBindingId: repoBinding.id })
 
           const claimedPlatform = yield* projectPlatformOf(tx, attempt)
+          const expected = yield* sizeOf(attempt)
 
           return {
             attempt,
@@ -932,7 +964,8 @@ export const agentStepsStore = ({
             ...(intent === undefined ? undefined : { intent }),
             ...(runBaseRevision === undefined ? undefined : { runBaseRevision }),
             ...(baselineBranch === undefined ? undefined : { baselineBranch }),
-            ...(claimedPlatform === null ? undefined : { projectPlatform: claimedPlatform })
+            ...(claimedPlatform === null ? undefined : { projectPlatform: claimedPlatform }),
+            ...(expected === undefined ? undefined : { expected })
           }
         })
       )

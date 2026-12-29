@@ -46,7 +46,9 @@ import {
   WorkUnitNetworkHosts,
   WorkUnitReleaseInput,
   WorkUnitRepoBinding,
-  WorkUnitHold
+  WorkUnitHold,
+  WorkSize,
+  WorkToExpect
 } from '@kitman/core'
 import { ResourceClass } from '@kitman/core/resource-class'
 import * as Schema from 'effect/Schema'
@@ -258,6 +260,12 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
   Rpc.make('ReportSizes', {
     payload: { sizes: Schema.Array(ReportedSize).check(Schema.isMaxLength(reportedSizesMax)) },
     success: Schema.Void,
+    error: RunnerRpcError
+  }),
+  /** What work the Runner starts in an Environment without a claim, or finds running there, is expected to need. */
+  Rpc.make('ExpectedSize', {
+    payload: { repoBindingId: Schema.optionalKey(Schema.String), work: WorkToExpect },
+    success: WorkSize,
     error: RunnerRpcError
   }),
   /**

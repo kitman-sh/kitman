@@ -575,6 +575,19 @@ describe('which online Runners hold work back under host pressure', () => {
     expect(heldBackByHostPressure([{ ...older, takesNamedDeploys: true }], work, deploy)).toEqual([])
   })
 
+  test('short of memory for the first in line it holds back only what it would run in an Environment', () => {
+    const memoryShort = [{ code: 'memory_short', reading: '9 GiB needed, 4 GiB free' }] as const
+    const short = { ...personal('ada'), hostPressure: memoryShort, inEnvironments: ['checks'] } as const
+    const inTeam = { ...work, teamId: 'team-1' }
+    const checks = { kind: 'verification', pool: 'compute', environment: 'checks' } as const
+
+    expect(heldBackByHostPressure([short], inTeam, checks)).toEqual([short])
+    expect(heldBackByHostPressure([short], inTeam, check)).toEqual([])
+    expect(heldBackByHostPressure([short], work, { ...step, environment: 'agents' })).toEqual([])
+    expect(heldBackByHostPressure([short, { ...personal('ada'), id: 'ada-desktop' }], inTeam, checks)).toEqual([])
+    expect(heldBackByHostPressure([{ ...short, takesCompute: false, takesWork: false }], inTeam, checks)).toEqual([])
+  })
+
   test('none while another Runner that could run the work takes it, or for one that takes no work for another reason', () => {
     expect(heldBackByHostPressure([draining, { ...personal('ada'), id: 'ada-desktop' }], work, step)).toEqual([])
     expect(heldBackByHostPressure([{ ...personal('ada'), takesWork: false }], work, step)).toEqual([])
