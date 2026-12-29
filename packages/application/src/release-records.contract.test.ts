@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
+import { afterAll, beforeEach, describe, expect, it } from '@effect/vitest'
 import { createId, LiveEventTypes } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { toDate, wallClockMillis } from '@kitman/core/time'
@@ -47,8 +47,6 @@ import { TaskEventAdmissionLive } from './task-events'
 import { settleTaskReleasesIn } from './task-releases'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
-
-const id = `release-records-${process.pid}-${wallClockMillis()}-${createId()}`
 
 const client = scratchDatabase('release-records')
 
@@ -119,11 +117,11 @@ const runtime = ManagedRuntime.make(
 )
 
 const run = <A, E, R extends ManagedRuntime.ManagedRuntime.Services<typeof runtime>>(effect: Effect.Effect<A, E, R>) =>
-  Effect.promise(() => runtime.runPromise(effect))
+  Effect.promise(signal => runtime.runPromise(effect, { signal }))
 
 const seed = Effect.gen(function* () {
   const db = yield* KitmanDb
-  const workspaceId = id
+  const workspaceId = `release-records-${createId()}`
   const ada = UserId.make(`${workspaceId}-ada`)
   const now = toDate(wallClockMillis())
 
@@ -236,14 +234,30 @@ const seed = Effect.gen(function* () {
   return { workspaceId, ada, actor, team, hidden, repoBindingId, newTask, merged, bind }
 })
 
-let seeded: Promise<Effect.Success<typeof seed>> | undefined
+/** Leaves nothing an earlier test recorded for `readPendingReleases`, which reads every Workspace's Releases. */
+const leaveNonePending = Effect.flatMap(KitmanDb, db =>
+  db.update(releases).set({ state: 'unreadable' }).where(eq(releases.state, 'pending'))
+)
 
-const setUp = Effect.promise(() => (seeded ??= runtime.runPromise(seed)))
+let seeded: Effect.Success<typeof seed> | undefined
+
+/** The running test's own Workspace. */
+const setUp = Effect.suspend(() =>
+  seeded === undefined ? Effect.die('no Workspace was seeded') : Effect.succeed(seeded)
+)
 
 contract('Release records', () => {
-  // Outside the first test, whose timeout is too short for a first database under full-suite load, and whose failure
-  // would fail the tests that read what it recorded.
-  beforeAll(() => Effect.runPromise(Effect.asVoid(setUp)))
+  // In a hook, as a test's timeout is too short for the first one's database under full-suite load.
+  beforeEach(() =>
+    runtime.runPromise(
+      Effect.gen(function* () {
+        commitsAnswer = 'full'
+        duringTagSearch = undefined
+        yield* leaveNonePending
+        seeded = yield* seed
+      })
+    )
+  )
   afterAll(() => runtime.dispose())
 
   const record = (facts: Omit<Parameters<typeof recordReleaseIn>[1], 'workspaceId' | 'repoBindingId'>) =>
@@ -397,6 +411,7 @@ contract('Release records', () => {
       const { workspaceId, team, hidden } = yield* setUp
       const publishedAt = toDate(wallClockMillis())
 
+      yield* record({ teamId: team.id, tag: 'v1.1.0', notes: '', publishedAt })
       yield* record({ teamId: team.id, tag: 'v2.0.0', notes: 'From the forge', publishedAt })
 
       const taken = yield* record({
@@ -471,8 +486,6 @@ contract('Release records', () => {
   it.effect('has Tasks read again as a Release is recorded, read, or left unreadable', () =>
     Effect.gen(function* () {
       const { workspaceId, team } = yield* setUp
-      // The Releases other tests left to read.
-      yield* run(readPendingReleases)
       const before = (yield* deliveriesAnnounced).length
       const facts = { teamId: team.id, tag: 'v6.0.0', revision: 'c9', previousTag: 'v1.1.0', notes: '' }
       const publishedAt = toDate(wallClockMillis())
