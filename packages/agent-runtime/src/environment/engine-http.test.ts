@@ -28,6 +28,7 @@ import { dirname } from 'node:path'
 import { temporaryDirectories } from '../temporary-directory.test-support'
 import { EgressUnavailable } from '../egress/control'
 import { makeInMemoryEgress } from '../egress/in-memory-egress.test-support'
+import { certificateId } from '../runner-authority'
 import { unixSocketsAllowed } from '../unix-sockets.test-support'
 import {
   Engine,
@@ -39,6 +40,7 @@ import {
   GiB
 } from './engine'
 import { engineLayer } from './engine-http'
+import { environmentBundle } from './environment-trust'
 import type { VmHost } from './vm-host'
 import { EngineUnderTest, engineSuite, readCommandOutput } from './engine-suite.test-support'
 
@@ -149,6 +151,10 @@ const stubEngine = (directory: string) => {
   }
 
   const exec = (machine: Machine, given: { command: string[]; env: Record<string, string>; user?: string }) => {
+    // It writes to this host's certificate stores.
+    if (given.command.some(word => word.includes(environmentBundle)))
+      return { status: 200, json: { exitCode: 0, stderr: '', stdoutB64: '' } }
+
     const command = given.command.map(word => inMachine(machine, word))
     chmodSync(`${machine.directory}/sys-vm/overcommit_memory`, given.user === '0' ? 0o644 : 0o444)
 
@@ -762,6 +768,31 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
         yield* engine.remove(id)
         expect((yield* Effect.flip(engine.setNetwork(id, network)))._tag).toBe('EnvironmentLost')
         expect(egress.policies.size).toBe(0)
+      }).pipe(Effect.provide(engineLayer(stub.socket, egress.control)))
+    })
+  )
+
+  it.live('tells Egress which certificate an Environment trusts, and gives the hosts Egress refused it', () =>
+    Effect.gen(function* () {
+      const stub = yield* servedStub('keng-')
+      const egress = makeInMemoryEgress()
+
+      yield* Effect.gen(function* () {
+        const engine = yield* Engine
+        const { id } = yield* engine.create({ ...spec, network })
+        yield* engine.start(id)
+        yield* engine.trust(id, 'certificate')
+        const trusts = certificateId('certificate')
+        expect([...egress.policies.values()]).toEqual([{ ...network, work: spec.work, trusts }])
+
+        yield* engine.setNetwork(id, { allowed: [], blocked: [] })
+        expect([...egress.policies.values()]).toEqual([{ allowed: [], blocked: [], work: spec.work, trusts }])
+
+        expect(yield* engine.refusedHosts(id)).toEqual([])
+        const refused = [{ host: 'unlisted.example', reason: 'not_allowed', at: 1 }] as const
+
+        for (const vm of egress.policies.keys()) egress.refusedHosts.set(vm, refused)
+        expect(yield* engine.refusedHosts(id)).toEqual(refused)
       }).pipe(Effect.provide(engineLayer(stub.socket, egress.control)))
     })
   )

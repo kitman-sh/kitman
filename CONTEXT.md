@@ -210,6 +210,12 @@ The word on how a Mission is going: a health of `on_track`, `at_risk` or `off_tr
 
 _Avoid_: Project Update, status update, check-in
 
+## Mission Delivery Grant
+
+A person's leave for a Mission's [PM](#pm) to deliver that Mission's work without asking, up to a ceiling: `merge`, `tag` or `deploy`, each including those before it. A grant up to `deploy` names the Deploy targets it covers, and any grant may expire. The Mission's lead, or a Workspace admin who can see it, gives, changes or ends it, themselves or [through their own agent](#delegatedtoolcredential); every other agent is refused, the PM above all. A Mission has at most one at a time. It ends when the Mission completes or is canceled, and when its lead changes or leaves. A merge, or an entry in a forge's merge queue, that no person approved and the Team's delivery settings do not allow is refused without one. Each merge, tag or deploy done or refused under it is recorded as one of its acts, which stay, like past grants, once it ends. It bounds Kitman's own merge, tag publish and `deploy` command steps, not external CI pipelines that a merge or tag push triggers automatically.
+
+_Avoid_: auto-merge setting, delivery policy (a Team's or repository's, not a Mission's)
+
 ## Saved View
 
 A named, shareable way of looking at Tasks: a typed filter, a grouping, an ordering and a layout (list or board). A Saved View belongs to one person, one Team or the Workspace; one of a Private Team is Private with it. A Saved View stores a query, never the placement of a Task.
@@ -240,7 +246,7 @@ The kind of result a Run has to prove, and the evidence that closes it. A featur
 
 A `blocks` Task Relation read as build order. A plan's ticket's `Blocked by` line becomes one when the plan files its tickets. `blocks` edges never form a cycle.
 
-A dependency is satisfied only when the blocking Task is in a completed state; a finished Run, an open ChangeRequest or a canceled blocker satisfies nothing. A Task with an open blocker does not start: pickup holds it in its state, showing what it waits on, and starts it when its last blocker completes or its edge is removed. A manual start is refused, naming the blockers, unless a person or their delegated agent overrides for that one start, which leaves the edge in place and is recorded on the Run and in the audit trail. A plan's Child Runs are not held: its fan-out starts each ticket once its own blockers are merged into an integration branch ([ADR-0086](docs/adr/0086-hold-blocked-tasks-at-pickup-and-release-them-when-their-blockers-finish.md)). A Build that has opened no ChangeRequest yet pauses when its Task gets a blocker or sees one reopen, and resumes once no blocker holds it but those it was started over; one with a ChangeRequest goes on, for its reviewers to judge.
+A dependency is satisfied only when the blocking Task is in a completed state; a finished Run, an open ChangeRequest or a canceled blocker satisfies nothing. A Task with an open blocker does not start: pickup holds it in its state, showing what it waits on, and starts it when its last blocker completes or its edge is removed. A manual start is refused, naming the blockers, unless a person or their delegated agent overrides for that one start, which leaves the edge in place and is recorded on the Run and in the audit trail. A plan's Child Runs are not held: its fan-out starts each ticket once its own blockers are merged into an integration branch ([ADR-0086](docs/adr/0086-hold-blocked-tasks-at-pickup-and-release-them-when-their-blockers-finish.md)). A completed blocker's change may be only on another plan's integration branch; the Run of a Task it blocked then waits, before any work, until its own base has that change, and says which. A Build that has opened no ChangeRequest yet pauses when its Task gets a blocker or sees one reopen, and resumes once no blocker holds it but those it was started over; one with a ChangeRequest goes on, for its reviewers to judge.
 
 ## RepoBinding
 
@@ -956,7 +962,7 @@ Autonomous credentials cannot grant Mission access, approve their own grants, or
 
 A human-scoped credential for a local tool such as OpenCode acting as the delegating human across every Workspace and Mission the human can access, while preserving tool attribution in audit and Session records.
 
-Used outside any Run it is the person's own agent, and may carry out some decisions the person made in its conversation: accepting or rejecting a Mission Proposal, turning a PM on or off, asking it to shape, and changing a Vision's measures. It sends what the person said, which Kitman keeps and shows as "<person>, through <agent>" ([ADR-0139](docs/adr/0139-let-a-persons-own-agent-carry-out-what-they-decided.md)). Every other agent is refused.
+Used outside any Run it is the person's own agent, and may carry out some decisions the person made in its conversation: accepting or rejecting a Mission Proposal, turning a PM on or off, asking it to shape, changing a Vision's measures, and giving, changing or ending a Mission's delivery grant. It sends what the person said, which Kitman keeps and shows as "<person>, through <agent>" ([ADR-0139](docs/adr/0139-let-a-persons-own-agent-carry-out-what-they-decided.md)). Every other agent is refused.
 
 Agent capabilities can be standard or admin_capable. Standard grants cannot perform admin actions. Admin-capable delegated grants can perform admin actions only while the delegating human is still a Workspace owner/admin. Autonomous credentials receive only the bounded authority required by the selected Runner and Loop policy.
 

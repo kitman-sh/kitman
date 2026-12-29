@@ -78,7 +78,7 @@ export const durableRun = <In, Out, E>(
 
         return launched(child, { runId: `run-${child.step}` })
       },
-      awaitEvent: () => Effect.void,
+      awaitEvent: wait => launched(wait, undefined),
       claimResource: () => Effect.void,
       stopLaunches: ({ deferredNames }) =>
         Effect.sync(() => {
@@ -111,6 +111,11 @@ export const durableRun = <In, Out, E>(
           capacitySlot: 'slot-1',
           leaseExpiresAt: '2999-01-01T00:00:00.000Z',
           lastHeartbeatAt: '2999-01-01T00:00:00.000Z'
+        },
+        context: {
+          branch: 'kitman/plan/run-1',
+          startedBy: { kind: 'person', userId: 'user-1', attended: true },
+          releaseTrigger: { trigger: 'milestone', layer: 'mission' }
         },
         journal: { activities: { ...activities }, deferreds: { ...deferreds } }
       },

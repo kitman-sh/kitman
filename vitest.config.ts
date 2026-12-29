@@ -45,7 +45,7 @@ export default defineConfig({
         extends: false,
         test: {
           name: 'scripts',
-          include: ['scripts/vitest-*.test.ts']
+          include: ['scripts/vitest-*.test.ts', 'scripts/test-proven.test.ts']
         }
       }
     ],

@@ -3,9 +3,10 @@ import { describe, expect, it } from '@effect/vitest'
 import { testOutcomes } from '../packages/core/src/test-report'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import * as Option from 'effect/Option'
 import * as Schedule from 'effect/Schedule'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
-import { KeptJUnitReporter } from './vitest-kept-report'
+import { failedTestsFile, KeptJUnitReporter } from './vitest-kept-report'
 
 const root = `${import.meta.dirname}/..`
 
@@ -51,7 +52,12 @@ export default { test: {
     })
   )
 
-  return { run, report: fs.readFileString(report), started: fs.exists(`${directory}/started`) }
+  return {
+    run,
+    report: fs.readFileString(report),
+    failed: Effect.option(fs.readFileString(failedTestsFile(report))),
+    started: fs.exists(`${directory}/started`)
+  }
 })
 
 const passes = "it('passes', () => {})"
@@ -59,14 +65,20 @@ const passes = "it('passes', () => {})"
 describe('the JUnit report of a Vitest run', () => {
   it.live('has the results of every file that finished when the run is killed', () =>
     Effect.gen(function* () {
-      const { run, report, started } = yield* vitestOf({
+      const { run, report, failed, started } = yield* vitestOf({
         'a.test.ts': `describe('suite', () => { ${passes}; it.skip('skips', () => {}) })`,
         'b.test.ts': "it('fails <&> \\u00E6', () => { expect(1).toBe(2) })",
         'c.test.ts':
-          "import { writeFileSync } from 'node:fs'\nit('hangs', async () => { writeFileSync('started', ''); await new Promise(() => {}) }, 600_000)"
+          "import { writeFileSync } from 'node:fs'\nit('fails first', () => { expect(1).toBe(2) })\nit('hangs', async () => { writeFileSync('started', ''); await new Promise(() => {}) }, 600_000)"
       })
 
       yield* started.pipe(Effect.repeat({ until: exists => exists, schedule: Schedule.spaced('50 millis') }))
+      yield* failed.pipe(
+        Effect.repeat({
+          until: tests => Option.exists(tests, text => text.includes('c.test.ts')),
+          schedule: Schedule.spaced('50 millis')
+        })
+      )
       yield* run.kill({ killSignal: 'SIGKILL' })
 
       const kept = yield* report
@@ -76,6 +88,7 @@ describe('the JUnit report of a Vitest run', () => {
         ['a.test.ts > suite > skips', 'skipped'],
         ['b.test.ts > fails <&> \u00E6', 'failed']
       ])
+      expect(yield* failed).toEqual(Option.some('b.test.ts > fails <&> \u00E6\nc.test.ts > fails first\n'))
       expect(kept.match(/<testsuites /gu)).toHaveLength(1)
       expect(kept.endsWith('    </testsuite>\n</testsuites>\n')).toBe(true)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
@@ -91,9 +104,10 @@ describe('the JUnit report of a Vitest run', () => {
 
       const reportOf = (stock: boolean) =>
         Effect.gen(function* () {
-          const { run, report } = yield* vitestOf(files, stock)
+          const { run, report, failed } = yield* vitestOf(files, stock)
 
           expect(yield* run.exitCode).toBe(1)
+          expect(yield* failed).toEqual(Option.none())
 
           return untimed(yield* report)
         })

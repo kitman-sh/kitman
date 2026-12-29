@@ -43,7 +43,7 @@ kitman run start plan "single sign-on for the admin app"
 | --- | --- |
 | `words` | What to plan; required unless mode is file. |
 | `missionId` | The Mission the plan's Tasks land in. |
-| `branch` | The branch the plan is delivered to; each repository's default branch when left out. |
+| `branch` | The branch the plan is delivered to; its Task's or Mission's target branch when left out, else each repository's default branch. |
 | `implement` | Approves each revision and implements it when nobody answers within an hour, unless the plan reviewer still disputes it; files it as Tasks otherwise. |
 
 In a terminal, each is `--input <name>=<value>`. `kitman loop input plan` sets one for every Run.
@@ -74,6 +74,7 @@ Most of these are for other Loops, or set by Kitman.
 | `reviewRevisions` | In file mode, how often plan review may have the plan revised: auto (the default) stops once a revision leaves no fewer concerns, or changes nothing about one still held; a number caps it. |
 | `fromPlanRunId` | In file mode, an earlier Plan Run that filed nothing: this Run goes on from the last plan it kept and the concerns still open on it, or from what the Run before it kept, and plans anew when it finds none it can read. Refused when that plan is for another Mission, goal or scope. |
 | `repoBindingId` | The Team's default RepoBinding when left out. |
+| `missionBranchUnused` | The Mission's target branch when the Run starts elsewhere; Kitman sets it when the Run starts. |
 
 ::
 
