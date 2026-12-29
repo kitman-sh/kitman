@@ -113,6 +113,7 @@ import {
   stepNode,
   type Transaction
 } from './program-journal'
+import { failedCheck } from './runs-below'
 import { recoverIn } from './run-idle'
 import { conversationOperations, type ConversationOperations } from './run-conversations'
 import { isJudgement } from './oversight'
@@ -2503,7 +2504,7 @@ export const RunOperationsLive = Layer.effect(
               failedChecks: db
                 .select({ step: runVerifications.step })
                 .from(runVerifications)
-                .where(and(eq(runVerifications.runId, runId), eq(runVerifications.status, 'failed')))
+                .where(and(eq(runVerifications.runId, runId), failedCheck))
                 .orderBy(asc(runVerifications.createdAt)),
               closures: db
                 .select()
