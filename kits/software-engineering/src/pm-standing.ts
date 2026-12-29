@@ -1,4 +1,5 @@
 import { failureStanding, type FailureStanding } from '@kitman-sh/sdk/loop'
+import type { PmCause } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 
 /** Whether stalled work still needs the PM; needed when Kitman cannot tell. */
@@ -9,20 +10,21 @@ export const standingOf = (name: string, failure: Parameters<typeof failureStand
 
 export const taskClosed = ({ why }: FailureStanding) => why === 'task_done' || why === 'task_canceled'
 
-export const settledWords = ({
+/** Why stalled work needs nothing of the PM any more. */
+export const settledCause = ({
   why,
   byRunId
-}: Pick<FailureStanding, 'why'> & { readonly byRunId?: string | undefined }) => {
+}: Pick<FailureStanding, 'why'> & { readonly byRunId?: string | undefined }): PmCause => {
+  if (why === undefined) return { kind: 'nothing-needed' }
+
   switch (why) {
     case 'task_done':
-      return 'its Task is Done'
+      return { kind: 'task-done' }
     case 'task_canceled':
-      return 'its Task is canceled'
+      return { kind: 'task-canceled' }
     case 'superseded':
-      return `a later Run${byRunId === undefined ? '' : ` ${byRunId}`} took its work on`
+      return { kind: 'superseded', ...(byRunId === undefined ? undefined : { byRunId }) }
     case 'before_version':
-      return 'it failed before this PM moved to its Loop version, and the version before had read it'
-    case undefined:
-      return 'it needs nothing'
+      return { kind: 'before-version' }
   }
 }

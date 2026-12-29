@@ -1,8 +1,9 @@
-import { action, getMission, type MissionWithPermissions, type RecordedEvent, startRun } from '@kitman-sh/sdk/loop'
+import { getMission, type MissionWithPermissions, type RecordedEvent, startRun } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { deriveGrantDeployPlan, type GrantDeployPlan } from './delivery-grant-plan'
+import { action, refusedCause } from './pm-action'
 import { clipped } from './pm-reason'
 import { grantWords } from './pm-reserved'
 import release from './release'
@@ -65,15 +66,6 @@ export const releaseLanded = (missionId: string, event: RecordedEvent, released:
     const order = repositoryDeployTargets.find(repository => repository.repoBindingId === repoBindingId)?.deployTargets
     const { input, words } = deployOf(deliveryGrant, order)
 
-    const record = (kind: 'release_started' | 'release_not_started', reason: string) =>
-      action(`${kind}:${event.sequence}`, {
-        v: 1,
-        at: event.occurredAt,
-        kind,
-        subject: { type: 'mission', id: missionId },
-        reason: clipped(reason)
-      })
-
     yield* startRun(
       `landed_release:${event.sequence}`,
       release,
@@ -86,13 +78,33 @@ export const releaseLanded = (missionId: string, event: RecordedEvent, released:
     ).pipe(
       Effect.tap(() => Effect.sync(() => released.add(key))),
       Effect.andThen(started =>
-        record(
-          'release_started',
-          `Started Release ${started.runId} of ${revision}, as ${grantWords(deliveryGrant)}; ${words}`
-        )
+        action(`release_started:${event.sequence}`, {
+          v: 1,
+          at: event.occurredAt,
+          kind: 'release_started',
+          subject: { type: 'mission', id: missionId },
+          fact: {
+            kind: 'release_started',
+            missionId,
+            startedRunId: started.runId,
+            revision,
+            detail: clipped(`As ${grantWords(deliveryGrant)}; ${words}`)
+          }
+        })
       ),
       Effect.catchTag('StepFailed', refused =>
-        record('release_not_started', `Not started a Release of ${revision}: Kitman refused it: ${refused.reason}`)
+        action(`release_not_started:${event.sequence}`, {
+          v: 1,
+          at: event.occurredAt,
+          kind: 'release_not_started',
+          subject: { type: 'mission', id: missionId },
+          fact: {
+            kind: 'release_not_started',
+            missionId,
+            revision,
+            cause: refusedCause(refused)
+          }
+        })
       )
     )
   })

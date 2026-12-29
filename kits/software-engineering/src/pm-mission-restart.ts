@@ -1,9 +1,10 @@
-import { action, type RecordedEvent, type RunResult, type StepFailed } from '@kitman-sh/sdk/loop'
+import { type RecordedEvent, type RunResult, type StepFailed } from '@kitman-sh/sdk/loop'
 import * as DateTime from 'effect/DateTime'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { Activity } from 'effect/workflow'
+import { action } from './pm-action'
 import { pmAsk } from './pm-ask'
 import { clipped } from './pm-reason'
 
@@ -125,7 +126,13 @@ export const failedDriverOf = (
  * Tells the Mission's person that its PM is not started again and why, with a Question whose answer starts it, journaling
  * `child_given_up`. `key` names its Steps. Returns when that was, and the Question's id unless Kitman refused it.
  */
-export const giveUpOnDriver = (missionId: string, name: string, { cause }: FailedDriver, why: string, key: string) =>
+export const giveUpOnDriver = (
+  missionId: string,
+  name: string,
+  { runId, cause }: FailedDriver,
+  why: string,
+  key: string
+) =>
   Effect.gen(function* () {
     const subject = { type: 'mission' as const, id: missionId }
 
@@ -133,7 +140,7 @@ export const giveUpOnDriver = (missionId: string, name: string, { cause }: Faile
       v: 1,
       kind: 'child_given_up',
       subject,
-      reason: clipped(`Not started again until a newer version of its Loop is released: ${why}: ${cause}`)
+      fact: { kind: 'child_given_up', missionId, runId, detail: clipped(`${why}: ${cause}`) }
     })
 
     const refusedAs = (reason: string) =>
@@ -142,7 +149,7 @@ export const giveUpOnDriver = (missionId: string, name: string, { cause }: Faile
           v: 1,
           kind: 'not_asked',
           subject,
-          reason: clipped(`Not asked: Kitman refused its Question about Mission ${name} having no PM: ${reason}`)
+          fact: { kind: 'child_not_asked', missionId, detail: clipped(reason) }
         }),
         undefined
       )
