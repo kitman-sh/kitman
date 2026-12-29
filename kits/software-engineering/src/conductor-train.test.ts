@@ -138,6 +138,29 @@ describe('a train', () => {
     expect(names(run)).toContain('trainTested/trainRechecked/rerun')
   })
 
+  it('lands past a failing check the target of its ChangeRequests does not require', async () => {
+    const read = (status: 'running' | 'success') => ({
+      head: upTo(2),
+      status: 'failed' as const,
+      jobs: [...jobs(status), ...jobs('failed', 'e2e')]
+    })
+
+    const run = await testing(
+      eight.slice(0, 2),
+      { ...onForge, unrequired: ['e2e'] },
+      {
+        hostSteps: {
+          'trainTested/trainChecked/trainWatched/read:1': read('running'),
+          'trainTested/trainChecked/trainWatched/read:2': read('success')
+        },
+        events: { 'trainTested/trainChecked/trainWatched/ended:1': branchEnded(upTo(2)) }
+      }
+    )
+
+    expect(run.tested).toMatchObject({ _tag: 'TrainTested', riders: eight.slice(0, 2) })
+    expect(names(run)).not.toContain('trainTested/trainRechecked/rerun')
+  })
+
   it('runs only the checks that read the target on a Runner beside forge CI, less one the forge ran', async () => {
     const run = await testing(
       eight.slice(0, 2),

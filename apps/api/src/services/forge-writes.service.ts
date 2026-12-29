@@ -143,6 +143,23 @@ export const checksRequiredOn = (client: ForgeClient, branch: string) =>
     requiredChecks.length > 0 || requiresAllChecks === true ? true : warnings.length > 0 ? undefined : false
   )
 
+/** A required check's name on Forgejo and Gitea can be a glob, which names no one check. */
+const isGlob = (client: ForgeClient, name: string) =>
+  (client.forge === 'forgejo' || client.forge === 'gitea') && /[*?[{]/u.test(name)
+
+/**
+ * The checks the forge holds a merge into `branch` for, by name; undefined where it names none, or asks for the whole
+ * pipeline. Names hold even beside a warning: only the approvals are kept from a credential that may read the branch.
+ */
+export const requiredChecksOn = (client: ForgeClient, branch: string) =>
+  Effect.map(client.branchRules(branch), ({ requiredChecks, requiresAllChecks }) => {
+    const names = requiredChecks.map(check => check.name)
+
+    return requiresAllChecks === true || names.length === 0 || names.some(name => isGlob(client, name))
+      ? undefined
+      : names
+  })
+
 /** `forges` calls a canceled check a failure; GitHub and GitLab spell the word differently. */
 const wasCanceled = ({ state, stateRaw, conclusionRaw }: CheckRecord) =>
   state === 'failure' && ['cancelled', 'canceled'].includes(conclusionRaw ?? stateRaw)
@@ -496,6 +513,8 @@ export const ForgeWritesLive = Layer.effect(
             enqueue: ({ number, head }) => enqueueOn(forge, number, head),
             pipeline: request => pipelineOn(client, request),
             checksRequired: ({ branch }) => checksRequiredOn(client, branch),
+            requiredChecks: ({ branch }) => requiredChecksOn(client, branch),
+            unsignedCommits: ({ branch, head }) => client.unsignedCommits(branch, head),
             checksAt: ({ revision }) => checksOn(client, revision),
             pipelineAt: ({ branch }) =>
               Effect.gen(function* () {

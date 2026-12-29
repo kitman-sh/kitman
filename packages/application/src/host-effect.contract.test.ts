@@ -318,6 +318,10 @@ const forge = () => {
   /** Whether each branch requires the forge's checks, for one whose rules the forge gives. */
   const requiresChecks = new Map<string, boolean>()
 
+  /** The checks each branch requires by name, and the commits without a sign-off at each head. */
+  const requiredChecks = new Map<string, readonly string[]>()
+  const unsignedCommits = new Map<string, readonly string[]>()
+
   /** The forge's checks on a commit, by its SHA. */
   const commitChecks = new Map<string, CommitCheck[]>()
 
@@ -534,6 +538,8 @@ const forge = () => {
           ? Effect.fail(new TestFailure({ message: 'GitHub did not answer the branch rules read' }))
           : Effect.succeed(requiresChecks.get(input.branch))
       ),
+    requiredChecks: input => Effect.sync(() => requiredChecks.get(input.branch)),
+    unsignedCommits: input => Effect.sync(() => unsignedCommits.get(input.head) ?? []),
     checksAt: input =>
       Effect.suspend(() =>
         input.revision === behaviour.unreadRevision
@@ -626,6 +632,8 @@ const forge = () => {
     enqueued,
     pipelines,
     requiresChecks,
+    requiredChecks,
+    unsignedCommits,
     commitChecks,
     reviews,
     byAuthor,
@@ -4451,6 +4459,33 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         host.requiresChecks.set('main', false)
         expect(yield* read).toMatchObject({ forgeChecksRequired: false })
         host.requiresChecks.clear()
+      })
+  )
+
+  it.effect(
+    "says which of a failing pipeline's checks the target does not require and which commits lack a sign-off",
+    () =>
+      Effect.gen(function* () {
+        const { lease } = yield* run(orchestrate(conductor))
+        const read = run(Effect.flatMap(HostEffects, effects => effects.pipelineStatus(lease, { changeRequestId })))
+        const platform = { name: 'platform', status: 'success' } as const
+
+        host.requiredChecks.set('main', ['platform'])
+        host.unsignedCommits.set('aaa0004', ['c0c0f63d5'])
+        host.pipelines.set('123', { head: 'aaa0004', jobs: [platform, { name: 'DCO', status: 'failed' }] })
+
+        expect(yield* read).toMatchObject({
+          status: 'failed',
+          unrequired: { checks: ['DCO'], status: 'success' },
+          missingSignOff: { checks: ['DCO'], commits: ['c0c0f63d5'] }
+        })
+
+        host.pipelines.set('123', { head: 'aaa0004', jobs: [platform] })
+        const passing = yield* read
+        expect(passing).not.toHaveProperty('unrequired')
+        expect(passing).not.toHaveProperty('missingSignOff')
+        host.requiredChecks.clear()
+        host.unsignedCommits.clear()
       })
   )
 

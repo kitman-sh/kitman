@@ -40,6 +40,7 @@ import {
   type DraftTarget,
   type QueueTarget
 } from './raw'
+import { isSignedOff } from './sign-off'
 
 /** A ChangeRequest as the forge reports it, in Kitman's terms. */
 export interface ChangeRequestRecord {
@@ -334,6 +335,20 @@ export class ForgeClient {
             }))
             .toSorted((left, right) => left.path.localeCompare(right.path))
         }))
+      )
+    )
+  }
+
+  /** The commits `head` has from where it forked off `base`, oldest first, that neither author nor committer signed off. */
+  unsignedCommits(base: string, head: string) {
+    return Effect.andThen(requireVerb(this.provider, 'contents.compare', 'comparing commits'), () =>
+      forgeCall(this.provider, 'compare', false, () => this.provider.contents.compare(this.repo, base, head)).pipe(
+        Effect.map(comparison =>
+          comparison.commits
+            .filter(commit => !isSignedOff(commit))
+            .map(commit => commit.sha)
+            .toReversed()
+        )
       )
     )
   }

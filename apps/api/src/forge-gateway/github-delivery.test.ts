@@ -11,7 +11,8 @@ import {
   checksRequiredOn,
   enqueueOn,
   mergeOn,
-  mergeQueueOn
+  mergeQueueOn,
+  requiredChecksOn
 } from '../services/forge-writes.service'
 import { ForgeClient } from './client'
 import { DeliveryForge } from './forge'
@@ -893,6 +894,71 @@ describe('DeliveryForge on GitHub', () => {
         expect(yield* requires({}, [{ type: 'deletion' }])).toBe(false)
         expect(yield* requires(classic([]), [])).toBeUndefined()
       })
+  )
+
+  it.effect('names the checks a branch requires, though its classic protection hides its approvals', () =>
+    Effect.gen(function* () {
+      const required = (contexts: readonly string[]) =>
+        requiredChecksOn(
+          github(request =>
+            ends(request, '/rules/branches/main')
+              ? []
+              : ends(request, '/branches/main')
+                ? {
+                    name: 'main',
+                    commit: { sha: A },
+                    protected: true,
+                    protection: {
+                      enabled: true,
+                      required_status_checks: { enforcement_level: 'everyone', contexts, checks: [] }
+                    }
+                  }
+                : ends(request, '/branches/main/protection')
+                  ? new Response('{"message":"Resource not accessible by integration"}', { status: 403 })
+                  : undefined
+          ).client,
+          'main'
+        )
+
+      expect(yield* required(['platform', 'desktop'])).toEqual(['platform', 'desktop'])
+      expect(yield* required([])).toBeUndefined()
+    })
+  )
+
+  it.effect('finds the commits without a sign-off by their author or committer, leaving merges out', () =>
+    Effect.gen(function* () {
+      const ada = { name: 'Ada', email: 'ada@example.test' }
+      const kitman = { name: 'Kitman', email: 'runner@kitman.invalid' }
+
+      const commit = (sha: string, message: string, parents: readonly string[] = [D], committer = ada) => ({
+        sha,
+        commit: { message, author: ada, committer },
+        parents: parents.map(parent => ({ sha: parent }))
+      })
+
+      const unsigned = '1'.repeat(40)
+      const bySomeoneElse = '2'.repeat(40)
+
+      const { client } = github(request =>
+        request.url.pathname.includes('/compare/')
+          ? {
+              behind_by: 0,
+              ahead_by: 6,
+              merge_base_commit: { sha: A },
+              files: [],
+              commits: [
+                commit(unsigned, 'Fix the cache\n\nSays Signed-off-by in passing'),
+                commit('3'.repeat(40), 'Fix it\n\nSigned-off-by: Ada <ADA@example.test>'),
+                commit(bySomeoneElse, 'Fix it again\n\nSigned-off-by: Bob <bob@example.test>'),
+                commit('4'.repeat(40), 'Step\n\nsigned-off-by: Kitman <runner@kitman.invalid>\r\n', [D], kitman),
+                commit('5'.repeat(40), 'Merge main', [C, D])
+              ]
+            }
+          : undefined
+      )
+
+      expect(yield* client.unsignedCommits('main', B)).toEqual([unsigned, bySomeoneElse])
+    })
   )
 
   const rulesets = (body: readonly JsonValue[]) => (request: Sent) => (ends(request, '/rulesets') ? body : undefined)

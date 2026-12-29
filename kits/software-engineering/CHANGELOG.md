@@ -34,6 +34,8 @@ What changes for a Kit that forks or imports these Loops.
 
 - **`conductor` takes `freshMerge`**, as Conductor 3.2.0. It merges its target in once before anything else, also when the ChangeRequest is only behind.
 
+- **`conductor` spends no ci-fix on a failure no fix can mend**, as Conductor 3.3.0. It judges a forge's pipeline by the checks the target branch requires: one that fails only others lands, and the Output names them in `reason` and the new `unrequired`, with the commits without a sign-off. A missing sign-off the target requires, or may require, stops as `needs_you` naming the check and the commits; beside another failure, the ci-fix leaves it out. A branch that requires no check by name, or whose rules Kitman cannot read, has every failure count as before. `pipelineStatus` gives `unrequired` and `missingSignOff` while the forge's pipeline fails. In a train, `TrainGate` and `Offer` take `unrequired` too. A fork that replaces `looked` reads them itself.
+
 ### Changed
 
 - **`projectActivity` gives a Mission's activity newest first and in short.** Runs, their entries and Task changes come newest first, where entries and Task changes came oldest first, and `newestFirst: true` says so. The whole read is at most 64 KiB, with long texts cut, and `omitted` counts the older Runs, entries and Task changes left out. A fork that reads it, or `read` of `mission-update`, no longer relies on the old order or on having all of it.

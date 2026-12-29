@@ -694,6 +694,24 @@ export const PipelineStatus = Schema.Struct({
    */
   forgeChecksRequired: Schema.optionalKey(Schema.Boolean),
   /**
+   * While the forge's pipeline fails: the failing checks its target branch does not require, and the pipeline's status
+   * without them, `running` until every required check has a result. Left out when it requires every failing check,
+   * names no required checks, or Kitman cannot tell.
+   */
+  unrequired: Schema.optionalKey(
+    Schema.Struct({
+      checks: Schema.Array(Schema.String),
+      status: Schema.Literals(['running', 'success', 'failed'])
+    })
+  ),
+  /**
+   * While a sign-off check such as DCO fails on the forge: its name, and the commits without a sign-off, oldest first,
+   * left out where they could not be read. Only their authors can sign them off; no change to the code does.
+   */
+  missingSignOff: Schema.optionalKey(
+    Schema.Struct({ checks: Schema.Array(Schema.String), commits: Schema.optionalKey(Schema.Array(Schema.String)) })
+  ),
+  /**
    * While the pipeline fails, the branch is behind, or the forge says the ChangeRequest conflicts or needs rebase: the
    * head of its target branch and the forge's checks on it, none where the forge runs no pipeline. Left out when the forge could not say.
    */

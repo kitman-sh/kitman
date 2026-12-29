@@ -95,7 +95,7 @@ export default defineRepository({
 })
 ```
 
-If the repository requires a `Signed-off-by` line on every commit, such as one with a DCO check, set `signOff: true`. Kitman then signs off its own commits there as `Kitman <runner@kitman.invalid>`, from the first Step after the change is on the base branch. Without it, Kitman's commits have no such line.
+If the repository requires a `Signed-off-by` line on every commit, such as one with a DCO check, set `signOff: true`. Kitman then signs off its own commits there as `Kitman <runner@kitman.invalid>`, from the first Step after the change is on the base branch. Without it, Kitman's commits have no such line. Conductor spends no fix on a sign-off check that fails: it names the commits without one, and lands past the check where the target branch does not require it.
 
 A command that works in another repository, such as one that exports this one to a public copy, needs that repository named for it in `repositories`, with `read` or `push`:
 
