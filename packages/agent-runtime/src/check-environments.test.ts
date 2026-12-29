@@ -43,7 +43,7 @@ const left = Effect.gen(function* () {
 describe("a Runner's check Environments", () => {
   it.effect('are deleted once no Runner will carry on in them', () =>
     Effect.gen(function* () {
-      const { make, environments, units } = yield* left
+      const { create, make, environments, units } = yield* left
 
       const holds: readonly WorkUnitHold[] = [
         { workUnitId: 'settled', state: 'settled' },
@@ -55,10 +55,21 @@ describe("a Runner's check Environments", () => {
 
       yield* Effect.forEach([...holds.map(({ workUnitId }) => workUnitId), 'gone'], unit => make(unit))
       yield* make('of-another', 'runner-2')
-      yield* make('an-agent', 'runner-1', 'agent')
+      yield* create({ kind: 'other' })
       yield* environments.sweep(() => Effect.succeed(holds))
 
-      expect(yield* units).toEqual(['waiting', 'held', 'of-another', 'an-agent'])
+      expect(yield* units).toEqual(['waiting', 'held', 'of-another', undefined])
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect('are deleted when an agent was left in them, since no Step carries on in one', () =>
+    Effect.gen(function* () {
+      const { make, environments, units } = yield* left
+      yield* environments.using({ workUnitId: 'working', kind: 'agent' }, make('working', 'runner-1', 'agent'))
+      yield* make('an-agent', 'runner-1', 'agent')
+      yield* environments.sweep(() => Effect.succeed([{ workUnitId: 'an-agent', state: 'held' }]))
+
+      expect(yield* units).toEqual(['working'])
     }).pipe(Effect.scoped)
   )
 

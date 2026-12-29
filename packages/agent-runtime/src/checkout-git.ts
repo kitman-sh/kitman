@@ -340,6 +340,53 @@ export const stageAll = (worktree: string, scratchIndex?: string) =>
     })
   )
 
+/** Whether git may run in `worktree`, as in a checkout this Runner made. */
+export const isCheckout = (worktree: string) => Effect.sync(() => settled.has(worktree))
+
+/** The tree of what `stageAll` would stage, without a change to the checkout's index. */
+export const checkoutTree = (worktree: string) =>
+  withScratchIndex(worktree, 'copy', (scratch, index) =>
+    Effect.andThen(
+      stageAll(worktree, index),
+      Effect.map(scratch('write-tree'), tree => tree.trim())
+    )
+  )
+
+/** The tree that `base` with `patch` is; it fails for a patch that does not fit, and writes to no checkout. */
+const patchedTree = (worktree: string, base: string, patch: Uint8Array) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const file = `${yield* tempDirectoryScoped(fs, { prefix: 'kitman-patch-' })}/patch`
+      yield* fs.writeFile(file, patch)
+
+      return yield* withScratchIndex(worktree, 'empty', scratch =>
+        Effect.gen(function* () {
+          yield* scratch('read-tree', base)
+          yield* scratch('apply', '--cached', '--whitespace=nowarn', '--no-ignore-whitespace', file)
+
+          return (yield* scratch('write-tree')).trim()
+        })
+      )
+    })
+  )
+
+/**
+ * Gives a checkout the change in `patch`, made to its files as they are now, and leaves its index and an open merge
+ * alone. The patch may be anyone's, as for `applyPatch`.
+ */
+export const applyPatchOver = (worktree: string, patch: Uint8Array) =>
+  withScratchIndex(worktree, 'copy', (scratch, index) =>
+    Effect.gen(function* () {
+      yield* stageAll(worktree, index)
+      const before = (yield* scratch('write-tree')).trim()
+      const after = yield* patchedTree(worktree, before, patch)
+      const git = scratch.with({ env: { GIT_LFS_SKIP_SMUDGE: '1' } })
+      yield* git('update-index', '-q', '--ignore-submodules', '--refresh')
+      yield* git('read-tree', '-m', '-u', before, after)
+    })
+  )
+
 /**
  * Gives a checkout that is as its HEAD has it the change in `patch`, uncommitted. The patch may be anyone's: git applies
  * it to an index first, so one that does not fit HEAD, or names a path outside the checkout, writes nothing.
@@ -347,18 +394,7 @@ export const stageAll = (worktree: string, scratchIndex?: string) =>
 export const applyPatch = (worktree: string, patch: Uint8Array) =>
   Effect.scoped(
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem
-      const file = `${yield* tempDirectoryScoped(fs, { prefix: 'kitman-patch-' })}/patch`
-      yield* fs.writeFile(file, patch)
-
-      const tree = yield* withScratchIndex(worktree, 'empty', scratch =>
-        Effect.gen(function* () {
-          yield* scratch('read-tree', 'HEAD')
-          yield* scratch('apply', '--cached', '--whitespace=nowarn', '--no-ignore-whitespace', file)
-
-          return (yield* scratch('write-tree')).trim()
-        })
-      )
+      const tree = yield* patchedTree(worktree, 'HEAD', patch)
 
       // The Git LFS objects of new pointers are not in this repository.
       const git = gitAt(worktree).with({ env: { GIT_LFS_SKIP_SMUDGE: '1' } })

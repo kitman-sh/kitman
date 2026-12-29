@@ -15,6 +15,7 @@ import * as Effect from 'effect/Effect'
 import { agentCredentialForApi, readAuthStore, storeAgentCredential, writeAuthStore } from './auth'
 import { readUserConfig, writeUserConfig } from './config'
 import {
+  agentStepRan,
   agentStepRunOutcome,
   deferredStalledVerification,
   deferredUnfetchedVerification,
@@ -27,10 +28,13 @@ import {
 } from './commands'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import * as ConfigProvider from 'effect/ConfigProvider'
+import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import { CheckStalled, herdrRunnerCapabilities } from '@kitman/agent-runtime'
 import { Engine, EngineRefused, type EngineValue } from '@kitman/agent-runtime/environment/engine'
 import { makeInMemoryEngine } from '@kitman/agent-runtime/environment/in-memory-engine.test-support'
+import { environmentLostOutcome } from '@kitman/agent-runtime/environment/step-environment'
+import { CheckEnvironmentLost } from '@kitman/agent-runtime/environment-shell'
 import type { KvmAccess } from '@kitman/agent-runtime/kvm-host'
 import { HerdrCore, HerdrCoreIncompatible, HerdrCoreMissing } from '@kitman/agent-runtime/herdr-core-connection'
 import { makeFakeHerdrCore } from '@kitman/agent-runtime/herdr-core-connection.test-support'
@@ -4968,6 +4972,18 @@ describe('herdrRunnerRootDir', () => {
       expect(yield* root({ HOME: '/home/me' })).toBe('/home/me/.kitman/runner/data')
     })
   )
+})
+
+describe('agentStepRan', () => {
+  const inVm = { sandbox: 'vm', lacksLoginSecret: false } as const
+
+  test('gives back the Step of an attempt that lost its Environment, and settles any other', () => {
+    const lost = new CheckEnvironmentLost({ reason: 'its VM ended' })
+    const failed = { status: 'failed', reason: 'step_timeout', summary: 'It took too long.' } as const
+
+    expect(Effect.runSyncExit(agentStepRan(environmentLostOutcome(lost), inVm))).toEqual(Exit.fail(lost))
+    expect(Effect.runSyncExit(agentStepRan(failed, inVm))).toEqual(Exit.succeed(agentStepRunOutcome(failed, inVm)))
+  })
 })
 
 describe('agentStepRunOutcome', () => {

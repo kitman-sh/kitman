@@ -1,0 +1,394 @@
+import type { PinnedHarnessId } from '@kitman/core'
+import { NetworkHost } from '@kitman/core'
+import type { AgentSandboxNetwork } from '@kitman/core'
+import { secretPlaceholder, secretReference } from '@kitman/core/secret'
+import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
+import type * as Path from 'effect/Path'
+import * as Schema from 'effect/Schema'
+import type { ChildProcessSpawner } from 'effect/process'
+import { type AgentStepLaunch, AgentStepFailure, attemptTempDirectory } from '../agent-step-attempt'
+import { certificateVariables } from '../certificate-trust'
+import type { OfferedSnapshots, RunnerCertificate } from '../check-environment'
+import type { CheckEnvironments } from '../check-environments'
+import { forgetCheckouts } from '../checkout-git'
+import { dockerHome } from '../docker-sandbox'
+import { CheckEnvironmentLost, endedBy, environmentRoot, environmentShell, lost } from '../environment-shell'
+import type { Snapshot } from '../environment-snapshots'
+import type { HarnessLaunch } from '../harness-adapters'
+import { herdrCoreThrough } from '../herdr-core-connection'
+import type { ContainerResourceBudget } from '../resource-budget'
+import { runnerSecretOwner } from '../step-secrets'
+import { type EngineValue, type EnvironmentImage, type EnvironmentNetwork, type EnvironmentWork, GiB } from './engine'
+import type { EngineFiles } from './engine-files'
+import { environmentExec } from './environment-exec'
+import { defaultEnvironmentImage } from './environment-image'
+import { environmentBundle } from './environment-trust'
+import { type EnvironmentHarnesses, HarnessArchiveChanged, HarnessUnavailable } from './harnesses'
+import { herdrCoreProgram } from './herdr-core-program'
+import { stepCheckout, stepCheckoutIn } from './step-checkout'
+import { followSessions } from './step-sessions'
+
+type HostServices = FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
+
+/** What a Runner has to run agents in Environments of its own. */
+export type StepEnvironments = {
+  readonly engine: EngineValue
+  readonly files: EngineFiles
+  readonly environments: CheckEnvironments
+  readonly certificate: RunnerCertificate
+  /** `forEnvironment` of the Runner's Harnesses. */
+  readonly harnesses: (
+    harnesses: readonly PinnedHarnessId[]
+  ) => Effect.Effect<EnvironmentHarnesses, Error, HostServices>
+  /** What one agent Step may use, from `stepContainerBudget`. */
+  readonly budget: Effect.Effect<Pick<ContainerResourceBudget, 'nanoCpus' | 'memoryBytes'>>
+  /** Kitman's own by default. */
+  readonly image?: EnvironmentImage
+  /** The snapshots of a repository that a Step may start from; none are made for it. */
+  readonly snapshots?: (repoBindingId: string) => OfferedSnapshots | undefined
+}
+
+const nanoCpus = 1e9
+
+const gibibyte = 1024 ** 3
+
+/** The Engine takes whole processors and whole GiB. */
+export const stepEnvironmentSize = (budget: Pick<ContainerResourceBudget, 'nanoCpus' | 'memoryBytes'>) => ({
+  cpus: Math.max(1, Math.ceil(budget.nanoCpus / nanoCpus)),
+  memory: GiB.make(Math.min(1024, Math.max(2, Math.ceil(budget.memoryBytes / gibibyte))))
+})
+
+const isNetworkHost = Schema.is(NetworkHost)
+
+/** Egress takes no host that is none, such as a name without a dot, and refuses what is blocked by itself. */
+const environmentNetwork = (hosts: readonly string[], blockedHosts: readonly string[]): EnvironmentNetwork => ({
+  allowed: hosts.filter(isNetworkHost),
+  blocked: blockedHosts.flatMap(host => (isNetworkHost(host) ? [{ host, level: 'workspace' as const }] : []))
+})
+
+/** Where the Step's config directory is in the Environment. */
+const guestConfigDir = `${environmentRoot}/step`
+
+const guestPrograms = `${environmentRoot}/bin`
+
+const guestHarnesses = 'harnesses'
+
+const lossPrefix = 'environment_lost: '
+
+/** How the backend reports an attempt that lost its Environment, which says nothing about the Step. */
+export const environmentLostOutcome = ({ reason }: CheckEnvironmentLost) =>
+  ({ status: 'unreported', reason: `${lossPrefix}${reason}` }) as const
+
+/** The loss that `environmentLostOutcome` reported, for the Runner to give the Step back. */
+export const environmentLostIn = (outcome: { readonly status: string; readonly reason?: string }) =>
+  outcome.status === 'unreported' && outcome.reason?.startsWith(lossPrefix) === true
+    ? new CheckEnvironmentLost({ reason: outcome.reason.slice(lossPrefix.length) })
+    : undefined
+
+/** What cannot run in an Environment yet, by name. */
+const refusal = ({ brief, apiUrl, secrets = {} }: AgentStepLaunch) => {
+  if (brief.harness !== 'claude')
+    return new AgentStepFailure({
+      reason: 'harness_unsupported_in_sandbox',
+      summary: `${brief.harness} cannot run in vm yet; only Claude Code can. Run this Step with Claude Code, or in another sandbox.`
+    })
+
+  if (Object.keys(secrets).length > 0)
+    return new AgentStepFailure({
+      reason: 'secrets_unsupported_in_sandbox',
+      summary: 'A Step with Secrets cannot run in vm yet. Run it in another sandbox.'
+    })
+
+  if (!apiUrl.startsWith('https://'))
+    return new AgentStepFailure({
+      reason: 'sandbox_unavailable',
+      summary:
+        "A Step in vm reaches Kitman with a reference to its credential, which is swapped only over HTTPS, and this Runner's Kitman is not served over HTTPS."
+    })
+
+  return undefined
+}
+
+/** Prints the home directory and PATH that commands of the Environment have, and makes the directories Kitman adds. */
+const prepare = `mkdir -p "$1/bin" && printf '%s\\n%s\\n' "$HOME" "$PATH"`
+
+/** Puts the home directory that came with the config directory $1 in the place of the user's own. */
+const settle = `set -e
+mkdir -p "$2" "$1/home"
+cp -a "$1/home/." "$HOME/"
+rm -rf "$1/home"`
+
+const isCommand = 'p=$(command -v -- "$1") && [ -f "$p" ] && [ -x "$p" ]'
+
+/** The loss that `error` is or stands for. */
+const losing = (error: Error) => (error instanceof CheckEnvironmentLost ? error : endedBy(error))
+
+const underAny = (directories: readonly string[], value: string) =>
+  directories.some(directory => value === directory || value.startsWith(`${directory}/`))
+
+/**
+ * An Environment of its own for one agent Step, with its workspace, Claude Code, `kitman` and a herdr-core that runs the
+ * Harness's terminal. It ends with the scope, and what the agent changed is in the workspace by then, however the
+ * attempt ends. Whatever keeps it from starting, or ends it, is a `CheckEnvironmentLost`.
+ */
+export const openStepEnvironment = (
+  { engine, files, environments, certificate, harnesses, budget, image, snapshots }: StepEnvironments,
+  step: {
+    readonly runnerId: string
+    readonly attemptId: string
+    readonly runId: string
+    readonly repoBindingId: string | undefined
+    readonly worktree: string
+    /** The Step's config directory on this machine, whose home directory the Transcript is read from. */
+    readonly configDir: string
+    readonly network: AgentSandboxNetwork
+    readonly blockedHosts: readonly string[]
+    /** Directories of the Runner that its other sandboxes share with the Step, and an Environment does not have. */
+    readonly sharedPaths: readonly string[]
+    readonly launch: AgentStepLaunch
+  }
+) =>
+  Effect.gen(function* () {
+    const refused = refusal(step.launch)
+
+    if (refused !== undefined) return yield* refused
+
+    const fs = yield* FileSystem.FileSystem
+    const shell = environmentShell(engine)
+    const { own, bringDirectory, executed } = shell
+    const hosts = step.network === 'open' ? [] : step.network.hosts
+    const network = environmentNetwork(hosts, step.blockedHosts)
+
+    const given = yield* harnesses(['claude']).pipe(
+      Effect.mapError(error =>
+        error instanceof HarnessUnavailable || error instanceof HarnessArchiveChanged
+          ? new AgentStepFailure({ reason: 'harness_launch_failed', summary: error.message })
+          : endedBy(error)
+      )
+    )
+
+    const claude = given.harnesses.claude
+    const [mounted] = given.mounts
+
+    if (claude === undefined || mounted === undefined)
+      return yield* Effect.die('the Harnesses of an Environment lack Claude Code')
+
+    const { runnerId } = step
+
+    const work: EnvironmentWork = {
+      kind: 'agent',
+      runId: step.runId,
+      workUnitId: step.attemptId,
+      repoBindingId: step.repoBindingId
+    }
+
+    const like = {
+      image: image ?? (yield* lost(defaultEnvironmentImage(files))),
+      ...stepEnvironmentSize(yield* budget)
+    }
+
+    const using = <E, R>(made: Effect.Effect<{ readonly id: string }, E, R>) =>
+      environments.using(
+        { workUnitId: step.attemptId, kind: 'agent' },
+        Effect.map(made, ({ id }) => id)
+      )
+
+    /** Readies a started Environment, which has the Harnesses in `harnessRoot` then. */
+    const readied = (environment: string, from?: Snapshot, keepsCheckout = false) =>
+      Effect.gen(function* () {
+        yield* lost(engine.trust(environment, yield* lost(certificate)))
+
+        if (!keepsCheckout) yield* own(environment, 'rm -rf "$1"', stepCheckout)
+
+        const { bringBack } = yield* stepCheckoutIn(engine, shell, environment, step.worktree).bring(from)
+
+        // The Engine adds no mount to what it restores.
+        if (from !== undefined) yield* bringDirectory(environment, mounted.source, guestHarnesses)
+
+        return {
+          environment,
+          bringBack,
+          harnessRoot: from === undefined ? mounted.target : `${environmentRoot}/${guestHarnesses}`
+        }
+      })
+
+    const fromImage = Effect.gen(function* () {
+      const environment = yield* using(
+        lost(engine.create({ runnerId, work, ...like, mounts: given.mounts, env: given.env, network }))
+      )
+
+      yield* lost(engine.start(environment))
+
+      return yield* readied(environment)
+    })
+
+    /** Undefined for a snapshot that the Step cannot start from. */
+    const fromSnapshot = (snapshot: Snapshot, offered: OfferedSnapshots) => {
+      let restored: string | undefined
+      let isStarted = false
+
+      return Effect.gen(function* () {
+        restored = yield* using(lost(engine.restore(snapshot.file, { runnerId, work, network })))
+        yield* lost(engine.start(restored))
+        isStarted = true
+        const ready = yield* readied(restored, snapshot, offered.withCheckout)
+        yield* offered.used(snapshot)
+
+        return ready
+      }).pipe(
+        Effect.catchTag('CheckEnvironmentLost', error =>
+          Effect.gen(function* () {
+            if (error.engineAway === true || (yield* shell.egressStart) === undefined) return yield* error
+
+            if (restored !== undefined) yield* environments.discard(restored)
+            yield* (isStarted ? offered.unusable : offered.refused)(snapshot, like, error.reason)
+
+            return undefined
+          })
+        )
+      )
+    }
+
+    const offered = step.repoBindingId === undefined ? undefined : snapshots?.(step.repoBindingId)
+    const snapshot = yield* offered?.find(like) ?? Effect.undefined
+
+    const { environment, bringBack, harnessRoot } =
+      (snapshot === undefined || offered === undefined ? undefined : yield* fromSnapshot(snapshot, offered)) ??
+      (yield* fromImage)
+
+    const [guestHome = '', guestPath = ''] = (yield* own(environment, prepare, environmentRoot)).split('\n')
+    const inHarnesses = (program: string) => `${harnessRoot}${program.slice(mounted.target.length)}`
+    const kitman = inHarnesses(given.kitman)
+    const herdrCore = `${guestPrograms}/herdr-core` as const
+    yield* own(environment, 'ln -sfn "$1" "$2/kitman"', kitman, guestPrograms)
+    yield* lost(engine.writeFile(environment, herdrCore, yield* fs.readFile(yield* herdrCoreProgram)))
+    yield* own(environment, 'chmod 755 "$1"', herdrCore)
+    // The core has to outlive each connection to it, so none of them may be what starts it.
+    yield* own(environment, '"$1" ls --json >/dev/null 2>&1', herdrCore)
+
+    const credential = secretReference(runnerSecretOwner, `step-${step.attemptId}`)
+    const kitmanHost = new URL(step.launch.apiUrl)
+
+    yield* lost(
+      engine.setSecrets(environment, {
+        [credential]: { value: step.launch.stepCredential, hosts: [kitmanHost.host] }
+      })
+    )
+
+    /** What every program of the Step needs in an Environment, over what the Step sets. */
+    const ownVariables = {
+      ...given.env,
+      ...certificateVariables(environmentBundle),
+      PATH: `${guestPath}:${guestPrograms}`
+    }
+
+    const throughExec = (argv: readonly string[]) => environmentExec(files, environment, argv)
+
+    /** `path` of the Step's config directory in the Environment, on this machine. */
+    const here = (path: string) =>
+      underAny([guestConfigDir], path) ? `${step.configDir}${path.slice(guestConfigDir.length)}` : path
+
+    const homeHere = dockerHome(step.configDir)
+    const transcript = step.launch.session?.transcript
+
+    const launch: AgentStepLaunch = {
+      ...step.launch,
+      stepCredential: secretPlaceholder(step.launch.stepCredential, credential),
+      kitmanMcp: { command: kitman, args: ['mcp', 'run'] },
+      preflight: mcp => {
+        const variables = Object.entries({ ...ownVariables, ...mcp.env }).map(([name, value]) => `${name}=${value}`)
+        const [command, args] = throughExec(['env', ...variables, mcp.command, ...mcp.args])
+
+        return step.launch.preflight({ command, args, env: {} })
+      },
+      ...(step.launch.session === undefined
+        ? undefined
+        : {
+            session: {
+              ...step.launch.session,
+              ...(transcript === undefined || !underAny([homeHere], transcript)
+                ? undefined
+                : { transcript: `${guestHome}${transcript.slice(homeHere.length)}` })
+            }
+          })
+    }
+
+    const connection = yield* herdrCoreThrough(...throughExec([herdrCore, 'connect']))
+    let updateSessions: Effect.Effect<void, never, HostServices> = Effect.void
+
+    const finished = yield* Effect.cached(
+      Effect.andThen(
+        Effect.suspend(() => updateSessions),
+        bringBack
+      )
+    )
+
+    // An attempt that is stopped may have its Output in, and its workspace delivered.
+    yield* Effect.addFinalizer(() =>
+      finished.pipe(
+        Effect.catch(error =>
+          Effect.andThen(
+            Effect.logWarning('environment_change_not_brought_back', {
+              attempt: step.attemptId,
+              reason: error.message
+            }),
+            // Without the change nothing may push this workspace as the Step's.
+            forgetCheckouts(step.worktree)
+          )
+        )
+      )
+    )
+
+    return {
+      workspace: stepCheckout,
+      configDir: guestConfigDir,
+      /** Claude Code as its maker ships it. */
+      harness: inHarnesses(claude.program),
+      launch,
+      core: connection,
+      setHosts: (allowed: readonly string[]) =>
+        allowed.every(host => hosts.includes(host))
+          ? Effect.void
+          : lost(engine.setNetwork(environment, environmentNetwork(allowed, step.blockedHosts))),
+      /** Whether `command` runs in the Environment. */
+      runs: (command: string) =>
+        executed(environment, {
+          command: ['sh', '-c', isCommand, 'sh', command],
+          env: { PATH: ownVariables.PATH }
+        }).pipe(
+          Effect.map(({ exitCode }) => exitCode === 0),
+          Effect.mapError(losing)
+        ),
+      /** `launch` with its files where this machine writes them, to be brought in with `bringConfig`. */
+      hosted: (launch: HarnessLaunch): HarnessLaunch => ({
+        ...launch,
+        files: launch.files.map(file => ({ ...file, path: here(file.path) }))
+      }),
+      /** Brings the Step's config directory and its home in, and has the Harness's sessions followed from then on. */
+      bringConfig: Effect.gen(function* () {
+        yield* bringDirectory(environment, step.configDir, guestConfigDir.slice(environmentRoot.length + 1))
+        yield* own(environment, settle, guestConfigDir, attemptTempDirectory(guestConfigDir))
+        updateSessions = (yield* followSessions({ files, environment, guestHome, home: homeHere })).lastUpdate
+      }).pipe(Effect.mapError(losing)),
+      /** The variables of the Harness's terminal, from those of the Step. */
+      variables: (variables: Readonly<Record<string, string>>) => ({
+        ...Object.fromEntries(Object.entries(variables).filter(([, value]) => !underAny(step.sharedPaths, value))),
+        ...ownVariables
+      }),
+      /** Fails when the Environment's VM has ended. */
+      requireRunning: lost(engine.lossOf(environment)).pipe(
+        Effect.flatMap(loss =>
+          loss === undefined ? Effect.void : new CheckEnvironmentLost({ reason: `its VM ended: ${loss}` })
+        )
+      ),
+      /** Brings what the agent wrote and changed to this machine, once; nothing of the Step may run in it any more. */
+      finish: Effect.uninterruptible(finished)
+    }
+  }).pipe(
+    Effect.mapError((error): CheckEnvironmentLost | AgentStepFailure =>
+      error instanceof AgentStepFailure ? error : losing(error)
+    )
+  )
+
+export type StepEnvironment = Effect.Success<ReturnType<typeof openStepEnvironment>>

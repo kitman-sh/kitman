@@ -82,10 +82,10 @@ export const refuseAgentRequest = (
       summary: 'A shared Runner runs agents only in `srt` or `docker`, never on `host`.'
     })
 
-  if (backend === 'srt' && request.sandbox.policy.network === 'open')
+  if ((backend === 'srt' || backend === 'vm') && request.sandbox.policy.network === 'open')
     return new AgentBackendRefusal({
       reason: 'sandbox_network_unsupported',
-      summary: 'The Agent opens the network, which `srt` cannot do; it needs `docker`.'
+      summary: `The Agent opens the network, which \`${backend}\` cannot do; it needs \`docker\`.`
     })
 
   if (attempt.step.implementation.kind !== 'agent')
