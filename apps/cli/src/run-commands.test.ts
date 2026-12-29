@@ -2624,6 +2624,7 @@ describe('kitman run file read, search, and test-failures', () => {
                     runId: 'run-1',
                     name: 'platform-quality.log',
                     step: 'verify:1',
+                    verificationAttempt: 2,
                     madeBy: 'check',
                     contentType: 'text/x-log',
                     byteSize: 1024,
@@ -2673,7 +2674,7 @@ describe('kitman run file read, search, and test-failures', () => {
 
         const out = yield* logged
 
-        expect(out).toContain('platform-quality.log:77')
+        expect(out).toContain('platform-quality.log:77  try 2  ')
         expect(out).toContain('FAIL: timeout waiting for server')
         expect(out).toContain('/runs/run-1?tab=files&file=file-1&line=77&offset=4096')
       })

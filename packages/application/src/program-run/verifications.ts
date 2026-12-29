@@ -1324,8 +1324,8 @@ export const verificationsStore = ({
         // A pipeline can fail on its network or services, so its failure is run again rather than reused.
         // Evidence of a check of this name and command from another directory is not this check's.
         // A check that could not start may start once the checkout is set up, so it runs again, as one an agent named
-        // does at the head when it ran no test: its `partOf` may give it the service that test skipped for. None of
-        // these runs again only because another check of its verification stalled after it finished.
+        // does at the head when it ran no test: its `partOf` may give it the service that test skipped for. A
+        // result this verification already got since it last resumed is not run again.
         const held = known.flatMap(({ environmentJudged, ...stored }) => {
           const entry = { tree: stored.tree, name: stored.name, command: stored.command }
 

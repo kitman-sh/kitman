@@ -348,6 +348,7 @@ export const RunFileSearchFile = Schema.Struct({
   runId: Schema.String,
   name: Schema.String,
   step: Schema.String,
+  verificationAttempt: RunFileView.fields.verificationAttempt,
   madeBy: Schema.Literals(RunFileMakers),
   contentType: Schema.String,
   byteSize: Schema.Int,

@@ -69,6 +69,7 @@ import * as Option from 'effect/Option'
 import * as Result from 'effect/Result'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
+import * as Semaphore from 'effect/Semaphore'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
 import * as Predicate from 'effect/Predicate'
@@ -1525,14 +1526,14 @@ const startedCheckPostgres = <E, R>(
     return started === undefined ? undefined : yield* reachCheckPostgres(started, services, worktree, run)
   })
 
-const runCheck = <E, R>(
+/** Runs `check`'s command; `kept` then keeps its files and gives what it came to, within the same scope. */
+const endedCheck = <E, R>(
   worktree: string,
   check: VerificationWorkUnit['checks'][number],
   run: (call: CheckCall) => Effect.Effect<EnvironmentResult, E, R>,
   keeper: { readonly keep: CheckFileKeeper; readonly prefix: string } | undefined,
   services: CheckServices,
-  postgres: CheckDatabase | undefined,
-  keepGate?: { readonly wait?: Effect.Effect<void> | undefined; readonly done?: Effect.Effect<void> | undefined }
+  postgres: CheckDatabase | undefined
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
@@ -1604,29 +1605,37 @@ const runCheck = <E, R>(
     const { tests: checked, statuses } = yield* checkedTests(filesDir, printed)
     const { failedTests, ...tests } = checked
 
-    if (keepGate?.wait !== undefined) yield* keepGate.wait
+    const kept = Effect.gen(function* () {
+      const fileIds =
+        keeper === undefined
+          ? undefined
+          : yield* keeper.keep({ check: check.name, prefix: keeper.prefix, output, filesDir })
 
-    const fileIds =
-      keeper === undefined
-        ? undefined
-        : yield* keeper.keep({ check: check.name, prefix: keeper.prefix, output, filesDir })
+      return {
+        evidence: {
+          name: check.name,
+          command: check.command,
+          status: ran.exitCode === 0 ? 'passed' : 'failed',
+          ...(ran.exitCode === undefined ? undefined : { exitCode: ran.exitCode }),
+          durationMs,
+          outputTail: outputTailWithParallelFailures(failedInParallel, ran.output),
+          ...(fileIds === undefined ? undefined : { fileIds }),
+          tests: { ...tests, ...(ran.exitCode === 0 || failedTests === undefined ? undefined : { failedTests }) }
+        },
+        statuses,
+        printed,
+        onPostgres: database !== undefined
+      } satisfies RanCheck
+    })
 
-    return {
-      evidence: {
-        name: check.name,
-        command: check.command,
-        status: ran.exitCode === 0 ? 'passed' : 'failed',
-        ...(ran.exitCode === undefined ? undefined : { exitCode: ran.exitCode }),
-        durationMs,
-        outputTail: outputTailWithParallelFailures(failedInParallel, ran.output),
-        ...(fileIds === undefined ? undefined : { fileIds }),
-        tests: { ...tests, ...(ran.exitCode === 0 || failedTests === undefined ? undefined : { failedTests }) }
-      },
-      statuses,
-      printed,
-      onPostgres: database !== undefined
-    } satisfies RanCheck
-  }).pipe(Effect.ensuring(keepGate?.done ?? Effect.void), Effect.scoped)
+    return { kept }
+  })
+
+const runCheck = <E, R>(...input: Parameters<typeof endedCheck<E, R>>) =>
+  endedCheck(...input).pipe(
+    Effect.flatMap(({ kept }) => kept),
+    Effect.scoped
+  )
 
 /** Rewrites `file` with the Secret `values` it holds replaced, decoded as `text` does. */
 const redactSecretsIn = (file: string, values: readonly string[], text: TextDecoder) =>
@@ -1808,31 +1817,49 @@ const runChecks = <E, R>(
         ? Math.max(1, concurrency)
         : 1
 
-    const keptGates =
-      checkConcurrency > 1 && keeper !== undefined ? due.map(() => Deferred.makeUnsafe<void>()) : undefined
+    const stalled = yield* Deferred.make<never, CheckStalled>()
+    const slots = yield* Semaphore.make(checkConcurrency)
+    const turns = due.map(check => ({ check, over: Deferred.makeUnsafe<void>() }))
 
-    const results = yield* Effect.forEach(
-      due,
-      (check, index) => {
-        const previousGate = keptGates?.[index - 1]
-        const ownGate = keptGates?.[index]
+    // A stall ends the commands beside it, but a check whose command has ended still keeps its files and its result.
+    const runUntilStall = (call: CheckCall) => Effect.raceFirst(run(call), Deferred.await(stalled))
 
-        const keepGate =
-          ownGate === undefined
-            ? undefined
-            : {
-                wait: previousGate === undefined ? undefined : Deferred.await(previousGate),
-                done: Deferred.succeed(ownGate, undefined)
-              }
+    const ranBeforeStall = ({ check, over }: (typeof turns)[number], index: number) =>
+      Effect.gen(function* () {
+        const { kept } = yield* slots.withPermit(
+          Effect.gen(function* () {
+            if (yield* Deferred.isDone(stalled)) return yield* Deferred.await(stalled)
 
-        return Effect.tap(runCheck(worktree, check, run, keeper, services, postgres, keepGate), finished)
-      },
-      { concurrency: checkConcurrency }
-    )
+            return yield* endedCheck(worktree, check, runUntilStall, keeper, services, postgres)
+          })
+        )
+
+        // Files are kept in the checks' order, which decides whose are left out when the Run has no room for all.
+        const previous = turns[index - 1]
+
+        if (previous !== undefined) yield* Deferred.await(previous.over)
+        const ran = yield* kept
+        yield* finished(ran)
+
+        return [ran]
+      }).pipe(
+        Effect.scoped,
+        Effect.catchIf(
+          error => error instanceof CheckStalled,
+          error => Effect.as(Deferred.fail(stalled, error), [])
+        ),
+        Effect.ensuring(Deferred.succeed(over, undefined))
+      )
+
+    const results = yield* Effect.forEach(turns, ranBeforeStall, {
+      concurrency: checkConcurrency === 1 ? 1 : 'unbounded'
+    })
+
+    if (yield* Deferred.isDone(stalled)) return yield* Deferred.await(stalled)
 
     if (trunkBaseFiber !== undefined) yield* Fiber.await(trunkBaseFiber)
 
-    return results
+    return results.flat()
   })
 
 /**

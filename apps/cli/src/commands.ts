@@ -7601,7 +7601,9 @@ function runCommand(args: readonly string[]): CliEffect {
         return yield* print(result, value => [
           ...(value.matches.length === 0
             ? [`No matches across ${value.filesScanned} file${value.filesScanned === 1 ? '' : 's'}`]
-            : value.matches.map(hit => `${hit.file.name}:${hit.lineNumber}  ${hit.link}  ${hit.line}`)),
+            : value.matches.map(hit =>
+                [`${hit.file.name}:${hit.lineNumber}`, ...runFileTryWords(hit.file), hit.link, hit.line].join('  ')
+              )),
           ...(value.stoppedBy === undefined
             ? []
             : ['Stopped: this search read as much as one request may, and goes on with the cursor below.']),

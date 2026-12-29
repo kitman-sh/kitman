@@ -13,6 +13,7 @@ import {
   type RunFileRecord,
   type RunFileUpload,
   runFileContentBytes,
+  runFileTryWords,
   type StepBrief,
   type StepCheckOutput,
   type StepFailedCheck,
@@ -730,7 +731,10 @@ export function registerStepTools(
           const summary = [
             ...(result.matches.length === 0
               ? [`No matches across ${result.filesScanned} file${result.filesScanned === 1 ? '' : 's'}.`]
-              : result.matches.map(hit => `${hit.file.name}:${hit.lineNumber} (${hit.link}): ${hit.line}`)),
+              : result.matches.map(
+                  hit =>
+                    `${[`${hit.file.name}:${hit.lineNumber}`, ...runFileTryWords(hit.file)].join(', ')} (${hit.link}): ${hit.line}`
+                )),
             ...(result.stoppedBy === undefined
               ? []
               : ['This search stopped after reading as much as one request may; more files remain.']),
