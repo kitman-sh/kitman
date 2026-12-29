@@ -220,6 +220,7 @@ describe('why no online Runner can run a Work Unit', () => {
     compare: false,
     command: false,
     profile: false,
+    heldWork: false,
     profileOnly: false,
     resourceClass: 'compute' as const,
     requestedByUserId: null,
@@ -264,6 +265,20 @@ describe('why no online Runner can run a Work Unit', () => {
     }
   )
 
+  test('a finished command waits for a Runner that pushes held work, which needs no Environment', () => {
+    const command = { ...verification, deploy: false, deployScriptFound: false, command: true }
+    const need = verificationNeed({ ...command, heldWork: true })
+    const inTeam = { ...teamless, teamId: 'team-1' }
+    const able = { command: true, profile: true }
+
+    expect(unrunnable([personal('ada', able)], inTeam, need)?.lacking.map(({ lack }) => lack)).toEqual([
+      { kind: 'capability', capability: 'finishedWork' }
+    ])
+    expect(unrunnable([personal('ada', { ...able, finishedWork: true })], inTeam, need)).toBeUndefined()
+    expect(verificationNeed(command)).toHaveProperty('environment', 'checks')
+    expect(need).not.toHaveProperty('environment')
+  })
+
   test.each(['deploy', 'measure', 'command'] as const)(
     'an exclusive %s waits for a Runner that runs it alone',
     kind => {
@@ -284,7 +299,7 @@ describe('why no online Runner can run a Work Unit', () => {
   test('an agent Step in a repository waits for a Runner that reads the Repository Profile', () => {
     const need = (inRepository: boolean) => ({
       ...codexStep,
-      capabilities: agentStepCapabilities({ appliesChange: false, inRepository })
+      capabilities: agentStepCapabilities({ appliesChange: false, finishedWork: false, inRepository })
     })
 
     const older = personal('ada', { harnesses: ['codex'] })
@@ -406,6 +421,7 @@ describe('which work a Runner claims beside its slots', () => {
     compare: false,
     command: false,
     profile: false,
+    heldWork: false,
     profileOnly: false,
     resourceClass: 'compute' as const,
     requestedByUserId: 'ada',
