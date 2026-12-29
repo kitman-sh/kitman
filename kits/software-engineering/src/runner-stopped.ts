@@ -106,6 +106,8 @@ export const stoppedAmong = (revision: string, logs: readonly FailedLog[]) => {
   )
 }
 
+type Check = VerifyResult['checks'][number]
+
 type Verified = Pick<VerifyResult, 'revision' | 'environment'>
 
 /** The 1 minute load for each core from which a Runner is overloaded: tests then wait for a processor, not on the code. */
@@ -126,29 +128,27 @@ const overloadOf = ({ environment }: Verified) => {
 }
 
 /** The checks of `failed` that show the Runner's overload rather than the code: their tests did nothing but time out. */
-const slowedByOverload = (verified: Verified, failed: VerifyResult['checks']) =>
+const slowedByOverload = (verified: Verified, failed: readonly Check[]) =>
   overloadOf(verified) === undefined ? [] : failed.filter(check => check.timedOut === true)
 
-type Check = VerifyResult['checks'][number]
-
-/** A failure the baseline lacks. */
-const isNew = (check: Check) => !check.preExisting
+/** The failures the baseline lacks. */
+export const newFailures = (failed: readonly Check[]) => failed.filter(check => !check.preExisting)
 
 /**
  * `verify`, which verifies again when all that counts against the change is checks that did nothing but time out on an
  * overloaded Runner: once, as `<name>-alone`, with no other compute work beside it. Kitman reuses there what passed
- * and runs what failed. `counts` tells the failures the caller judges. Gives the result that stands and the Step that
+ * and runs what failed. `judged` picks the failures the caller judges. Gives the result that stands and the Step that
  * found it, which holds every check.
  */
 export const settledPastOverload = (
   name: string,
   request: Parameters<typeof verify>[1],
-  counts: (check: Check) => boolean = isNew
+  judged: (failed: readonly Check[]) => readonly Check[] = newFailures
 ) =>
   Effect.gen(function* () {
     const first = { step: name, result: yield* verify(name, request) }
 
-    const failed = first.result.checks.filter(check => check.status === 'failed' && counts(check))
+    const failed = judged(first.result.checks.filter(check => check.status === 'failed'))
 
     if (failed.length === 0 || slowedByOverload(first.result, failed).length < failed.length) return first
     const step = `${name}-alone`

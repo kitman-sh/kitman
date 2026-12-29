@@ -53,7 +53,8 @@ import {
   WaitTimedOut,
   type LoopServices,
   type ReviewThreads,
-  type StepError
+  type StepError,
+  type VerifyResult
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
@@ -73,6 +74,7 @@ import { BackportOffer, BackportStarted, HandBack, ConductorOutput } from './con
 import {
   failuresJudged,
   infrastructureReason,
+  newFailures,
   RunnerStopped,
   settledPastOverload,
   stoppedAmong,
@@ -1629,13 +1631,13 @@ const recorded = (name: string, changeRequestId: string, text: string) =>
     )
   )
 
+const failingAgain = 'failing-again'
+
 /**
  * Runs a ci-fix's failing Runner checks again at the head before any round is spent on it: `Onward` when they pass
  * there now, so the failure was stale, `NeedsYou` when the Runner stopped every one that failed, or `FailedAgain` with
  * what still fails.
  */
-const failingAgain = 'failing-again'
-
 /** What `failureRechecked` found when it ran failing checks again at the head: `Onward` when stale. */
 export const failureRechecked = step('failureRechecked', {
   payload: {
@@ -1659,16 +1661,20 @@ export const failureRechecked = step('failureRechecked', {
       const failing = failingJobs(pipeline)
       const isFailing = ({ name }: { readonly name: string }) => failing.includes(name)
 
+      // Once the pipeline's own failures pass, any other new failure is what keeps the head from passing.
+      const judged = (failed: VerifyResult['checks']) =>
+        failed.some(isFailing) ? failed.filter(isFailing) : newFailures(failed)
+
       const settled = yield* settledPastOverload(
         failingAgain,
         { revision: pipeline.head, checks: pipeline.runnerChecks ?? [], rerunFailed: true },
-        isFailing
+        judged
       ).pipe(Effect.catchTag('StepFailed', () => Effect.undefined))
 
       const again = settled?.result
       const passedIn = settled?.step ?? failingAgain
 
-      const failedAgain = (again?.checks ?? []).filter(check => isFailing(check) && check.status === 'failed')
+      const failedAgain = judged((again?.checks ?? []).filter(check => check.status === 'failed'))
 
       const { own, stopped, summary } = yield* failuresJudged(again ?? { revision: pipeline.head }, failedAgain)
 
@@ -1676,7 +1682,7 @@ export const failureRechecked = step('failureRechecked', {
 
       if (again?.passed !== true || failedAgain.length > 0)
         return new FailedAgain({
-          checks: own.map(check => ({ name: check.name, failedTests: check.failedTests ?? [] })),
+          checks: own.filter(isFailing).map(check => ({ name: check.name, failedTests: check.failedTests ?? [] })),
           ...(stopped.length === 0 ? undefined : { stopped: { stopped, summary } })
         })
 

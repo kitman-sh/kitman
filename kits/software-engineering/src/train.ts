@@ -224,7 +224,7 @@ export const trainVerified = step('trainVerified', {
           ...(tier === undefined ? undefined : { tier }),
           ...(again === true ? { rerunFailed: true } : undefined)
         },
-        () => true
+        failed => failed
       )
 
       const failed = result.checks.filter(check => check.status === 'failed')
