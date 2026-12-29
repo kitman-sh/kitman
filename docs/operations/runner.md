@@ -364,8 +364,9 @@ A check's whole output ends with a `network_host_refused:` line for each host it
 was refused while it ran. The tail kept in its evidence has one line for each reason, which
 names the first hosts and counts the rest, so it still shows why the check failed. A measure,
 a command, or a `docker` command that starts the checks' Postgres gets that summary only when
-it fails, since what it prints is its result. A Transcript has a `network_host_refused` entry
-for this, beside `secret_refused`, which nothing writes until agent Steps run in Environments.
+it fails, since what it prints is its result, and a command's `lastLine` stays the last line it
+printed itself. A Transcript shows a refused host as a `network_host_refused` entry. Nothing
+writes that entry yet: it comes when agent Steps run in Environments.
 
 Each refusal is one line of JSON, with no content of the connection:
 

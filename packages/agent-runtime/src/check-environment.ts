@@ -28,7 +28,7 @@ import {
 import type { StallBound } from './check-stall'
 import { applyPatch, type Git, gitAlone, gitAt, gitIn, lfsObjectsOf, packCommits } from './checkout-git'
 import { preparing } from './checks-under-way'
-import { type OutputSink, type ProcessResult, timedOut } from './command'
+import { type OutputSink, type ProcessResult, timedOut, withNotes } from './command'
 import { refusedHostLine, refusedHostsSummary } from './egress/refusal'
 import {
   CheckEnvironmentLost,
@@ -1587,7 +1587,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
             [...(refusedPulls === undefined ? [] : [refusedPulls]), ...hostLines].join('\n')
 
           const summary = withRefusals(refusedHostsSummary(refusedHosts))
-          const ran = summary === '' ? ended : { ...ended, output: `${ended.output.trimEnd()}\n${summary}\n` }
+          const ran = summary === '' ? ended : withNotes(ended, summary)
 
           // The whole output is kept beside its tail, so it has room for every host.
           if (summary !== '')
