@@ -245,7 +245,7 @@ jobs:
       - run: bun run test:environments --job '${{ matrix.files[0] }}'
         env:
           KITMAN_TEST_SHARED_IMAGES: /tmp/kitman-shared-images
-      - if: '!cancelled()'
+      - if: ${{ !cancelled() && matrix.files[1] }}
         run: bun run test:environments --job '${{ matrix.files[1] }}'
         env:
           KITMAN_TEST_SHARED_IMAGES: /tmp/kitman-shared-images
