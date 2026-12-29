@@ -19,7 +19,7 @@ const others = [
   ...separate.flat().map(dir => `--ignore-pattern=${dir}`)
 ]
 
-/** Small enough that two at once hold no more memory than one of the three before them did. The longest start first. */
+/** Small enough that two at once hold about as much memory as one of three did, in the order that was measured. */
 const defaultShards = [...separate.slice(0, 2), others, ...separate.slice(2)]
 
 /** Each at once holds more memory: two held 3.8 GB, three up to 5.1. */
@@ -32,12 +32,10 @@ const mostAtOnce = 3
  * --threads, and they take most of its time, so a shard needs 2 of the budget: 1 thread and that one. Its helper gets
  * 1 too while others run, which takes 40% less processor time in all than one shard at a time with every thread.
  */
-export const lintPlan = (requested: readonly string[], budget: number | undefined) => {
+export const lintPlan = (requested: readonly string[], budget: number) => {
   const shards = requested.length > 0 ? [requested] : defaultShards
-  const plan = shardPlan(Math.min(shards.length, mostAtOnce), budget, 2)
-  const concurrency = plan.concurrency === 'unbounded' ? mostAtOnce : plan.concurrency
-  const share = plan.threadsPerShard
-  const tight = share !== undefined && share < 3
+  const { concurrency, threadsPerShard: share } = shardPlan(Math.min(shards.length, mostAtOnce), budget, 2)
+  const tight = share < 3
   const helperThreads = tight && concurrency > 1 ? 1 : share
   const oxlintThreads = tight ? 1 : share
 
