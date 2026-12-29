@@ -595,20 +595,25 @@ describe('the further repositories of a command', () => {
   it.live('renews the tokens while the command runs, and hides every one of them in its output', () =>
     Effect.gen(function* () {
       const kitman = kitmanOf({ host: 'github.com' })
-      const second = basic('x-access-token', 'site-push-1').slice('Basic '.length)
 
+      // Any later token will do: each is there for a moment only, which a busy machine misses.
       const origin = yield* originOf({
         commands: {
-          export: `for _ in $(seq 100); do grep -q ${second} "$GIT_CONFIG_VALUE_0" && cat "$GIT_CONFIG_VALUE_0" && exit 0; sleep 0.02; done; exit 1`
+          export: `first="$(cat "$GIT_CONFIG_VALUE_0")"; for _ in $(seq 500); do now="$(cat "$GIT_CONFIG_VALUE_0")"; [ "$now" != "$first" ] && echo "$first" && echo "$now" && exit 0; sleep 0.02; done; exit 1`
         },
         repositories: [pushTo('acme/site')]
       })
 
       const outcome = yield* executing(origin, { source: kitman.source, renewEvery: '50 millis' })
 
+      const tokens = kitman.asked.map((_, index) =>
+        basic('x-access-token', `site-push-${index}`).slice('Basic '.length)
+      )
+
       expect(outcome.evidence?.commanded).toMatchObject({ status: 'exited', exitCode: 0 })
-      expect(outputOf(outcome)).toContain('extraHeader = Authorization: Basic [REDACTED')
-      expect(outputOf(outcome)).not.toContain(second)
+      expect(outputOf(outcome).split('extraHeader = Authorization: Basic [REDACTED')).toHaveLength(3)
+      expect(tokens.length).toBeGreaterThan(1)
+      expect(tokens.filter(token => outputOf(outcome).includes(token))).toEqual([])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
