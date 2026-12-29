@@ -651,7 +651,33 @@ contract('ProgramRunStore journal against Postgres', () => {
             )
           })
 
-        expect(yield* put('gated')).toMatchObject({ status: 'open', default: 'Wait' })
+        const evidenceOf = (questionId: string) =>
+          run(
+            Effect.map(
+              withDb(db =>
+                db.select({ evidence: questions.evidenceJson }).from(questions).where(eq(questions.id, questionId))
+              ),
+              ([row]) => row?.evidence
+            )
+          )
+
+        const gated = yield* put('gated')
+
+        expect(gated).toMatchObject({ status: 'open', default: 'Wait' })
+
+        const byPerson = yield* run(
+          withStore(store =>
+            store.answerQuestion({
+              questionId: gated.id,
+              value: 'Merge',
+              answeredByUserId: 'user-1',
+              idempotencyKey: createId()
+            })
+          )
+        )
+
+        expect(byPerson).toMatchObject({ status: 'answered', answer: { value: 'Merge', answeredByUserId: 'user-1' } })
+        expect(yield* evidenceOf(gated.id)).toEqual({ review: 'review-1', head: 'abc123' })
 
         yield* run(
           Effect.flatMap(KitmanDb, db =>
@@ -684,6 +710,7 @@ contract('ProgramRunStore journal against Postgres', () => {
           answer: { value: 'Merge', byAuto: true, evidence: { review: 'review-1', head: 'abc123' } }
         })
         expect(auto.answer).not.toHaveProperty('byDefault')
+        expect(yield* evidenceOf(auto.id)).toEqual({ review: 'review-1', head: 'abc123' })
 
         const late = yield* run(
           Effect.flip(
