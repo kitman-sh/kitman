@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@effect/vitest'
+import { beforeAll, describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
 import { createId } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
@@ -113,6 +113,8 @@ const adasLaptop = () =>
     .pipe(Effect.map(list => list.items.find(runner => runner.id === laptop)))
 
 contract('Runner access over HTTP on real PostgreSQL', () => {
+  beforeAll(() => Effect.runPromise(Effect.asVoid(started)))
+
   it.effect('the owner of a personal Runner narrows it to selected Teams and grants and revokes them', () =>
     Effect.gen(function* () {
       yield* insert(db =>

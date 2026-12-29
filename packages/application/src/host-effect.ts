@@ -17,6 +17,8 @@ import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
+import { Notifications } from '@kitman/tasks/application'
+import { KitmanDb } from './db'
 import { ApplicationError, DeliveryGrantRequired } from './errors'
 import { EventService } from './event.service'
 import { branchFailureRead, failureRead, pipelineOf, type Unrequired } from './failed-pipeline'
@@ -43,6 +45,8 @@ import {
   type IntegrationTarget,
   type OwnChangeRequest
 } from './program-run/forge-effects'
+import type { DeliveryAuthorization } from './mission-delivery-grant'
+import { readPendingRelease, readUntaggedRelease, ReleaseHistories } from './release-records'
 import type { BlockersInBase, PlannedTicket } from './program-run/blocker-deliveries'
 import type { LandingGroundsRequest, LandingTarget } from './program-run/pm-nonconvergence'
 import {
@@ -297,6 +301,8 @@ export type PipelineState = {
   readonly runnerChecks?: readonly string[]
   /** The checks that read the target branch, which a Loop runs again when the target moves. */
   readonly targetChecks?: readonly string[]
+  /** The target branch's head, while no Runner has read the Repository Profile there. */
+  readonly profileUnread?: string
   /** The newest head of the ChangeRequest an approval covers, with no request for changes on it since. */
   readonly approved?: string
   /** While nothing approves `head`: a Review, whichever Run called it, that passed the whole change at `head`. */
@@ -1145,6 +1151,16 @@ export const HostEffectsLive = Layer.effect(
     const events = yield* EventService
     const ledger = yield* ExternalEffectLedger
     const forges = yield* ForgeWrites
+    const db = yield* KitmanDb
+    const histories = yield* ReleaseHistories
+    const notifications = yield* Notifications
+
+    const withHistories = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      effect.pipe(
+        Effect.provideService(KitmanDb, db),
+        Effect.provideService(ReleaseHistories, histories),
+        Effect.provideService(Notifications, notifications)
+      )
 
     const postComment = (
       lease: ProgramLease,
@@ -1475,20 +1491,18 @@ export const HostEffectsLive = Layer.effect(
       )
 
     /**
-     * Holds a merge in a Mission to its delivery grant, and gives how to settle the act this attempt or an earlier one
-     * recorded, which does nothing when there is none. A refused retry of an attempt that may have acted passes when
-     * `landed` finds that it did, since nothing is left to refuse.
+     * Holds a merge or tag in a Mission to its delivery grant, and gives `settle`, which settles the act this attempt or
+     * an earlier one recorded and does nothing when there is none. A refused retry of an attempt that may have acted
+     * passes when `landed` finds that it did, since nothing is left to refuse.
      */
-    const mergeAllowed = (
-      lease: ProgramLease,
-      { runId }: { readonly runId: string },
-      request: { readonly step: string; readonly changeRequestId: string; readonly head: string | undefined },
+    const heldToGrant = <Settled>(
+      authorized: Effect.Effect<DeliveryAuthorization, Error>,
+      settle: (
+        settled: Settled | { readonly outcome: 'refused'; readonly detail: string }
+      ) => Effect.Effect<void, Error>,
       landed: () => Effect.Effect<boolean, Error>
-    ) => {
-      const settle = (settled: Omit<Parameters<typeof programs.settleMerge>[0], 'runId' | 'stepKey'>) =>
-        programs.settleMerge({ runId, stepKey: request.step, ...settled })
-
-      return programs.authorizeMerge(lease, request).pipe(
+    ) =>
+      authorized.pipe(
         Effect.as(settle),
         Effect.catchIf(
           error => error instanceof DeliveryGrantRequired,
@@ -1504,7 +1518,19 @@ export const HostEffectsLive = Layer.effect(
             })
         )
       )
-    }
+
+    const mergeAllowed = (
+      lease: ProgramLease,
+      { runId }: { readonly runId: string },
+      request: { readonly step: string; readonly changeRequestId: string; readonly head: string | undefined },
+      landed: () => Effect.Effect<boolean, Error>
+    ) =>
+      heldToGrant(
+        programs.authorizeMerge(lease, request),
+        (settled: Omit<Parameters<typeof programs.settleMerge>[0], 'runId' | 'stepKey'>) =>
+          programs.settleMerge({ runId, stepKey: request.step, ...settled }),
+        landed
+      )
 
     const merge = (
       lease: ProgramLease,
@@ -1606,6 +1632,20 @@ export const HostEffectsLive = Layer.effect(
         return result
       }).pipe(waitingOnForge('merge_change_request'))
 
+    /** What a tag a live grant may cover ships, and the revision that was read; undefined when it cannot be read. */
+    const untagged = (...[repository, release]: Parameters<typeof readUntaggedRelease>) =>
+      withHistories(readUntaggedRelease(repository, release)).pipe(
+        Effect.catch(error => Effect.as(Effect.logWarning('release_commits_unread', error.message), undefined))
+      )
+
+    /** Reads the Release's commits now; one it cannot read in time stays `pending` for the periodic read. */
+    const readReleased = (releaseId: string) =>
+      withHistories(readPendingRelease(releaseId)).pipe(
+        Effect.timeout('1 minute'),
+        Effect.asVoid,
+        Effect.catch(error => Effect.logWarning('release_unread', error.message))
+      )
+
     const release = (
       lease: ProgramLease,
       request: Parameters<HostEffects['Service']['release']>[1]
@@ -1613,10 +1653,36 @@ export const HostEffectsLive = Layer.effect(
       Effect.gen(function* () {
         const target = yield* programs.repositoryTarget(lease, 'publish_release')
         const writer = yield* forges.releases(target.repository)
-        const now = yield* currentDate
         const marker = markerOf(target.runId, request.step)
         const ref = request.revision ?? target.baseBranch
         const prerelease = request.prerelease ?? tagVersion(request.tag).prerelease
+        const lookup = writer.find({ tag: request.tag, effectMarker: marker })
+        const { step, tag, revision, branch } = request
+
+        const ships = (yield* programs.tagNeedsCommits(lease, { step, tag, revision, branch }))
+          ? yield* untagged(target.repository, {
+              tag,
+              previousTag: request.previousTag,
+              ref,
+              ...(fullRevision.test(ref.toLowerCase()) ? { revision: ref } : undefined)
+            })
+          : undefined
+
+        const settle = yield* heldToGrant(
+          programs.authorizeTag(lease, { step, tag, revision, branch, ships }),
+          (settled: Omit<Parameters<typeof programs.settleTag>[0], 'runId' | 'stepKey'>) =>
+            programs.settleTag({ runId: target.runId, stepKey: step, ...settled }),
+          () =>
+            Effect.map(lookup, found => found !== null).pipe(
+              // The tag is there without this Step's marker, so the Step did not make it.
+              Effect.catchIf(
+                error => !uncertainForgeAnswer(error),
+                () => Effect.succeed(false)
+              )
+            )
+        )
+
+        const now = yield* currentDate
 
         const prepared = yield* prepareIn(ledger, {
           workUnitId: lease.workUnitId,
@@ -1634,7 +1700,6 @@ export const HostEffectsLive = Layer.effect(
         })
 
         let published: RunRelease | undefined
-        const lookup = writer.find({ tag: request.tag, effectMarker: marker })
 
         const performed = yield* throughLedger(ledger, {
           prepared,
@@ -1643,7 +1708,8 @@ export const HostEffectsLive = Layer.effect(
           execute: Effect.map(
             writer.publish({
               tag: request.tag,
-              ref,
+              // A branch's head may have moved since the grant was checked against its commits.
+              ref: ships?.revision ?? ref,
               title: request.title,
               notes: request.notes,
               prerelease,
@@ -1658,13 +1724,31 @@ export const HostEffectsLive = Layer.effect(
           lookup: Effect.map(lookup, found => (found === null ? null : { id: found.tag }))
         })
 
-        if (performed !== 'applied') return yield* notPerformed('publish_release', `tag "${request.tag}"`, performed)
+        const where = `tag "${request.tag}"`
+
+        if (performed !== 'applied') {
+          const failure = notPerformed('publish_release', where, performed)
+
+          // An unconfirmed tag may be there: its retry looks it up, and settles it then.
+          if (!(failure instanceof EffectUnconfirmedError))
+            yield* settle({ outcome: 'failed', detail: failure.message })
+
+          return yield* failure
+        }
 
         const released = published ?? (yield* lookup)
 
-        if (released === null) return yield* vanished('publish_release', `tag "${request.tag}"`)
+        if (released === null) {
+          const failure = vanished('publish_release', where)
 
-        yield* programs.recordReleased(lease, {
+          yield* settle({ outcome: 'failed', detail: failure.message })
+
+          return yield* failure
+        }
+
+        yield* settle({ outcome: 'tagged', revision: released.revision })
+
+        const releaseId = yield* programs.recordReleased(lease, {
           tag: released.tag,
           revision: released.revision,
           url: released.url,
@@ -1675,6 +1759,8 @@ export const HostEffectsLive = Layer.effect(
           ...(request.branch === undefined ? undefined : { branch: request.branch }),
           ...(request.squashed === true ? { squashed: true } : undefined)
         })
+
+        if (releaseId !== undefined) yield* readReleased(releaseId)
 
         return released
       }).pipe(waitingOnForge('publish_release'))
@@ -1706,8 +1792,7 @@ export const HostEffectsLive = Layer.effect(
           prerelease: found.prerelease === true || tagVersion(request.tag).prerelease,
           ...(request.previousTag === undefined ? undefined : { previousTag: request.previousTag }),
           ...(request.branch === undefined ? undefined : { branch: request.branch }),
-          takeOver: false,
-          adopted: true
+          takeOver: false
         })
 
         return {
@@ -1971,10 +2056,17 @@ export const HostEffectsLive = Layer.effect(
 
           const approved = yield* programs.approvedHead({ workspaceId: target.workspaceId, changeRequestId })
 
-          const targetChecks = yield* programs.targetChecks({
+          const targetHead = yield* reader
+            .branchHead({ branch: target.targetBranch })
+            .pipe(Effect.catch(error => Effect.as(Effect.logWarning('target_head_unread', error.message), null)))
+
+          const profile = yield* programs.targetProfile({
             repoBindingId: target.repository.repoBindingId,
-            branch: target.targetBranch
+            branch: target.targetBranch,
+            ...(targetHead === null ? undefined : { head: targetHead })
           })
+
+          const targetChecks = profile.readsTarget
 
           const forgeChecksRequired =
             readsRequired === true
@@ -2000,6 +2092,7 @@ export const HostEffectsLive = Layer.effect(
             ...(approved === undefined ? undefined : { approved }),
             ...(reviewed === undefined ? undefined : { reviewed }),
             ...(targetChecks.length === 0 ? undefined : { targetChecks }),
+            ...(profile.unread && targetHead !== null ? { profileUnread: targetHead } : undefined),
             ...(conflicts === undefined ? undefined : { conflicts }),
             ...(needsRebase === undefined ? undefined : { needsRebase }),
             ...(behind === undefined ? undefined : { behind }),
@@ -2045,12 +2138,7 @@ export const HostEffectsLive = Layer.effect(
             head
           })
 
-          const runnerChecks = yield* programs.runnerPipeline({
-            repoBindingId: target.repository.repoBindingId,
-            branch: target.targetBranch
-          })
-
-          const onRunner = runnerChecks.length === 0 ? undefined : { runnerChecks }
+          const onRunner = profile.pipeline.length === 0 ? undefined : { runnerChecks: profile.pipeline }
 
           if (reported !== undefined)
             return {

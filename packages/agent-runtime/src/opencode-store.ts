@@ -48,6 +48,9 @@ export const decodedOption = Option.liftThrowable((text: string): JsonValue => J
 
 export const decoded = (text: string) => Option.getOrUndefined(decodedOption(text))
 
+/** A cut string can share the memory of the whole line it came from, so what outlives a line is kept as its own copy. */
+export const ownText = (text: string) => new TextDecoder().decode(new TextEncoder().encode(text))
+
 /** The agent's data, which `decoded` already parsed, and which `Schema.Json` would walk on the Runner's thread. */
 const Parsed = Schema.declare((_value: unknown): _value is JsonValue => true)
 

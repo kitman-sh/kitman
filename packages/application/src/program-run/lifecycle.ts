@@ -8,6 +8,7 @@ import {
   type RunClosure,
   type RunCloseInput,
   type RunWaiting,
+  type WorkSize,
   type WorkUnitHold
 } from '@kitman/core'
 import { storableText } from '@kitman/core/json'
@@ -35,9 +36,11 @@ import {
   workUnits,
   type WorkUnitKind
 } from '@kitman/db'
+import { afterCommit } from '@kitman/db/pg'
 import { readableRun, TeamReader } from '@kitman/db/team-reader'
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, not, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
+import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import { buildEndedIn } from '../catalog-measures'
 import { deployFinishedIn, releaseFinishedIn } from '../release-events'
@@ -52,10 +55,11 @@ import { runFromRow } from '../run.service'
 import { runSettledIn } from '../oversight'
 import { runSettledEventIn } from '../run-events'
 import { claimsSettledIn, dropClaimWaitsIn } from './claims'
+import { type EnvironmentClaim, holdUnlessItFits, leavesOut, sizeInEnvironment } from './environment-room'
 import { discardUploads } from '../run-file-uploads'
 import { claimableRun, leaseHolderServes, unpausedRun } from '../runner-eligibility'
 import { failPendingSteers, failRunSteers } from '../steering'
-import type { Notifications, TaskProgress } from '@kitman/tasks/application'
+import { Notifications, type TaskProgress } from '@kitman/tasks/application'
 import {
   type ProgramLease,
   type StoreContext,
@@ -83,6 +87,7 @@ import {
   type TeamReach,
   unsettledStatuses
 } from './shared'
+import { maxUnrecordedClaims } from './unrecorded-claims'
 import { endRunIn, readJournal } from './journal'
 import { cancelOpenQuestionsIn } from './questions'
 import { queuedWork } from './queue'
@@ -93,33 +98,44 @@ import { expireVerificationLease, giveBackUnfetched, lockExpiredVerifications } 
 export type ClaimedOrchestration = Omit<OrchestrationWorkUnit, 'program' | 'blockedHosts'> & {
   readonly kitLoop: string
   readonly workspaceId: string
+  /** What it is expected to need, where the Runner runs it in an Environment. */
+  readonly expected?: WorkSize
 }
 
 export interface LifecycleStore {
-  readonly claimOrchestration: (input: {
-    readonly workspaceId: string
-    readonly teamIds: readonly string[]
-    /** The Runner reaches every Team of the Workspace, so `teamIds` need not list them. */
-    readonly everyTeam?: boolean
-    /** The personal Runner also serves its owner's work in Workspaces they attached it to. */
-    readonly attached?: boolean
-    /** The Runner serves the whole Workspace, so it also takes Runs without a Team. */
-    readonly wholeWorkspace?: boolean
-    readonly runnerId: string
-    readonly runnerReplicaId: string
-    readonly capacitySlot: string
-    readonly idempotencyKey: string
-    /** The claiming Runner's owner when it is a personal Runner. */
-    readonly personalOwnerUserId?: string
-    /** SandboxBackends the Runner advertises, none when absent; a shared Runner takes an `open` Loop only in docker. */
-    readonly sandboxBackends?: readonly string[]
-    readonly leaseDurationSeconds?: number
-    /** Takes back only a lease this claim already holds, never offered work. */
-    readonly heldOnly?: boolean
-    /** The turn the claim's order was read on: it fails with `ClaimTurnPassed` once the replica is on another. */
-    readonly turn?: ClaimTurn | undefined
-    readonly now?: Date
-  }) => Effect.Effect<ClaimedOrchestration | undefined, Error>
+  /**
+   * The first program in line, or the one the claim already holds. Fails with `WorkHeldBack` when it needs an
+   * Environment larger than `freeMemoryMib`.
+   */
+  readonly claimOrchestration: (
+    input: EnvironmentClaim & {
+      readonly workspaceId: string
+      readonly teamIds: readonly string[]
+      /** The Runner reaches every Team of the Workspace, so `teamIds` need not list them. */
+      readonly everyTeam?: boolean
+      /** The Workspaces its owner attached the personal Runner to, where it also serves their work. */
+      readonly attachedWorkspaceIds?: readonly string[]
+      /** The Runner serves the whole Workspace, so it also takes Runs without a Team. */
+      readonly wholeWorkspace?: boolean
+      readonly runnerId: string
+      readonly runnerReplicaId: string
+      readonly capacitySlot: string
+      readonly idempotencyKey: string
+      /** The claiming Runner's owner when it is a personal Runner. */
+      readonly personalOwnerUserId?: string
+      /**
+       * SandboxBackends the Runner advertises, none when absent; a shared Runner takes an `open` Loop only in docker, and
+       * none while it runs programs in Environments.
+       */
+      readonly sandboxBackends?: readonly string[]
+      readonly leaseDurationSeconds?: number
+      /** Takes back only a lease this claim already holds, never offered work. */
+      readonly heldOnly?: boolean
+      /** The turn the claim's order was read on: it fails with `ClaimTurnPassed` once the replica is on another. */
+      readonly turn?: ClaimTurn | undefined
+      readonly now?: Date
+    }
+  ) => Effect.Effect<ClaimedOrchestration | undefined, Error>
   readonly workUnit: (workUnitId: string) => Effect.Effect<
     | {
         readonly runId: string
@@ -208,14 +224,18 @@ export interface LifecycleStore {
   readonly waitingOf: (runIds: readonly string[]) => Effect.Effect<ReadonlyMap<string, readonly RunWaiting[]>, Error>
 }
 
-/** A Run's orchestration this Runner may take; a shared Runner takes an `open` Loop only in docker. */
+/**
+ * A Run's orchestration this Runner may take; a shared Runner takes an `open` Loop only in docker, and none while it runs
+ * programs in Environments.
+ */
 export const offeredOrchestration = (
   q: Pick<Transaction, 'select'>,
-  input: TeamReach & {
-    readonly runnerId: string
-    readonly personalOwnerUserId?: string | undefined
-    readonly sandboxBackends?: readonly string[] | undefined
-  },
+  input: TeamReach &
+    EnvironmentClaim & {
+      readonly runnerId: string
+      readonly personalOwnerUserId?: string | undefined
+      readonly sandboxBackends?: readonly string[] | undefined
+    },
   now: Date
 ) =>
   and(
@@ -226,7 +246,9 @@ export const offeredOrchestration = (
     unpausedRun(workUnits.runId),
     // One stuck on its last lease is left for the sweep, which fails its Run.
     or(isNull(workUnits.leaseExpiresAt), and(lte(workUnits.leaseExpiresAt, now), not(onLastLease))),
-    input.personalOwnerUserId !== undefined || (input.sandboxBackends ?? []).includes('docker')
+    leavesOut(input, 'programs') ? sql`false` : undefined,
+    input.personalOwnerUserId !== undefined ||
+      ((input.sandboxBackends ?? []).includes('docker') && input.inEnvironments?.includes('programs') !== true)
       ? undefined
       : sql`NOT EXISTS (SELECT 1 FROM ${runs} JOIN ${kitVersions} ON ${kitVersions.id} = ${runs.kitVersionId} WHERE ${runs.id} = ${workUnits.runId} AND jsonb_path_exists(${kitVersions.declarationsJson}, '$.loops[*] ? (@.id == $loop && @.network == "open")', jsonb_build_object('loop', ${runs.loopId}::text)))`
   )
@@ -322,6 +344,17 @@ export const lifecycleStore = ({
 
       if (failed) yield* Effect.logWarning('run_stuck', { runId: stuck.runId, workUnitId: stuck.id })
     }).pipe(Effect.catch(error => Effect.logWarning('run_stuck_not_failed', { runId: stuck.runId }, error.message)))
+
+  /** Reports a Run whose program is claimed again and again without progress; a failure to never costs the claim. */
+  const reportStalled = (runId: string) =>
+    Effect.map(Notifications, notifications =>
+      db
+        .transaction(tx => Effect.flatMap(currentDate, now => occupationEnded(tx, runId, now)))
+        .pipe(
+          Effect.catchCause(cause => Effect.logWarning('run_stalled_not_reported', { runId }, Cause.pretty(cause))),
+          Effect.provideService(Notifications, notifications)
+        )
+    )
 
   const waitingOf = (runIds: readonly string[]) =>
     Effect.gen(function* () {
@@ -547,13 +580,30 @@ export const lifecycleStore = ({
                     )
                 })
 
+                const candidate = held ?? offered
+
+                if (candidate === undefined) return undefined
+
+                const expected = yield* sizeInEnvironment(tx, input, 'programs', {
+                  work: { kind: 'program' },
+                  repoBindingId: null
+                })
+
+                if (held === undefined)
+                  yield* holdUnlessItFits(input, { workUnitId: candidate.id, runId: candidate.runId }, expected)
+
                 const unit =
                   held ??
                   (offered === undefined ? undefined : yield* leaseWorkUnit(tx, offered, { ...input, pool: 'io' }, now))
 
                 if (unit === undefined) return undefined
 
-                if (held === undefined) yield* resolveRun(unit.runId, ['no_runner'])
+                if (held === undefined) {
+                  yield* resolveRun(unit.runId, ['no_runner'])
+
+                  // After the claim commits: the Run's lock comes before its orchestration Work Unit's.
+                  if (unit.unrecordedClaims >= maxUnrecordedClaims) yield* afterCommit(yield* reportStalled(unit.runId))
+                }
 
                 const [run] = yield* tx.select().from(runs).where(eq(runs.id, unit.runId)).limit(1)
                 const digest = run?.kitBundleDigest
@@ -596,7 +646,8 @@ export const lifecycleStore = ({
                     lastHeartbeatAt: unit.lastHeartbeatAt.toISOString()
                   },
                   journal: yield* readJournal(tx, unit.runId),
-                  ...(network === undefined ? undefined : { network })
+                  ...(network === undefined ? undefined : { network }),
+                  ...(expected === undefined ? undefined : { expected })
                 }
               })
             )
@@ -1005,7 +1056,8 @@ const stopLaunchesIn = (
               questions.stepAttemptId,
               attempts.map(row => row.id)
             ),
-            inArray(questions.approvesDeployId, verificationIds)
+            inArray(questions.approvesDeployId, verificationIds),
+            inArray(questions.heldVerificationId, verificationIds)
           )
         )
       )

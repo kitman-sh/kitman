@@ -5,13 +5,12 @@ import {
   rerunPipeline,
   step,
   trainBranchPrefix,
-  verify,
   VerifyTier,
   waitFor
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
-import { failuresJudged, infrastructureReason } from './runner-stopped'
+import { failuresJudged, infrastructureReason, verifyPastOverload } from './runner-stopped'
 import { requiredPart, Unrequired } from './unrequired'
 
 /** The most ChangeRequests one train checks together. */
@@ -220,16 +219,20 @@ export const trainVerified = step('trainVerified', {
   success: Schema.Union([TrainGreen, TrainFailing, TrainOff]),
   run: ({ revision, checks, tier, again }) =>
     Effect.gen(function* () {
-      const result = yield* verify('verify', {
-        revision,
-        checks,
-        ...(tier === undefined ? undefined : { tier }),
-        ...(again === true ? { rerunFailed: true } : undefined)
-      })
-
       // A failure the baseline shares still fails the train; whether the target is to blame is asked at its own head.
+      const result = yield* verifyPastOverload(
+        'verify',
+        {
+          revision,
+          checks,
+          ...(tier === undefined ? undefined : { tier }),
+          ...(again === true ? { rerunFailed: true } : undefined)
+        },
+        failed => failed
+      )
+
       const failed = result.checks.filter(check => check.status === 'failed')
-      const { stopped, summary } = yield* failuresJudged(revision, failed)
+      const { stopped, summary } = yield* failuresJudged(result, failed)
 
       if (stopped.length > 0) return new TrainOff({ reason: infrastructureReason(summary) })
 

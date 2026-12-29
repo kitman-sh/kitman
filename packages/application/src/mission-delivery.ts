@@ -903,6 +903,7 @@ export const releaseMission = (
             input: start.own,
             actor: request.actor,
             requestedByUserId: request.requestedByUserId,
+            releaseNowByHuman: request.actor.actorType === 'human',
             automatic: { event: stored, when: start.when },
             resolved: start.matching.resolved
           })

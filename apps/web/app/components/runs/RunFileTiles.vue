@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { formatBytes } from '@kitman/core/browser'
+import { formatBytes, runFileTryWords } from '@kitman/core/browser'
 import type { RunFileLinks } from '~/utils/run-file-links'
 import { runFileMakers, type ShownFile } from '~/utils/run-files'
 
@@ -56,6 +56,7 @@ const stateIcons = { uploading: 'i-lucide-upload', 'not-kept': 'i-lucide-triangl
             <span class="kitman-file-tile-sub">
               <span :class="['kitman-file-maker', `is-${file.madeBy}`]">{{ runFileMakers[file.madeBy].short }}</span>
               <span>{{ formatBytes(file.byteSize) }}</span>
+              <span v-for="words in runFileTryWords(file)" :key="words">{{ words }}</span>
             </span>
           </span>
         </button>

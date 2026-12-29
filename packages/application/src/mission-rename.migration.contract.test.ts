@@ -129,10 +129,15 @@ const deployTargetRunnersMigration = '20261226104920_deploy_target_runners'
 
 const unrecordedLeasesMigration = await Effect.runPromise(migrationNamed('unrecorded_leases'))
 
+const unrecordedClaimsMigration = await Effect.runPromise(migrationNamed('unrecorded_claims'))
+
 const deployNeedsSshAgentMigration = await Effect.runPromise(migrationNamed('deploy_needs_ssh_agent'))
 
 /** Adds the repository columns an admission reads. */
 const repoTokensMigration = await Effect.runPromise(migrationNamed('repo_tokens'))
+
+/** Adds the Verification column a retry reads. */
+const heldRefusedPushesMigration = await Effect.runPromise(migrationNamed('held_refused_pushes'))
 
 /** Adds the Release column the Mission's delivery reads. */
 const missionDeliveryGrantsMigration = await Effect.runPromise(migrationNamed('mission_delivery_grants'))
@@ -259,7 +264,7 @@ contract('the Mission rename migration', () => {
 
   it.live('refuses to retry a failed Run started before the cutover', () =>
     Effect.gen(function* () {
-      // The Run the retry reads has the columns later migrations add.
+      // The Run and Verifications the retry reads have the columns later migrations add.
       yield* run(
         Effect.flatMap(Migrations, migrations =>
           Effect.forEach(
@@ -268,7 +273,8 @@ contract('the Mission rename migration', () => {
               idleReportedMigration,
               runStartedByMigration,
               runRetriesMigration,
-              projectPlatformMigration
+              projectPlatformMigration,
+              heldRefusedPushesMigration
             ],
             name => migrations.apply(name)
           )
@@ -359,7 +365,8 @@ contract('the Mission rename runbook', () => {
     repoTokensMigration,
     deployTargetRunnersMigration,
     deployNeedsSshAgentMigration,
-    unrecordedLeasesMigration
+    unrecordedLeasesMigration,
+    unrecordedClaimsMigration
   ]
 
   const check = run(missionCutoverCheck([]))

@@ -70,8 +70,12 @@ settings → GitHub Apps**, installable on any account:
     repositories and read their branch rules;
   - Pull requests: read and write, to open, update, comment on and review pull
     requests;
-  - Workflows: read and write, to push and merge changes to
-    `.github/workflows`.
+  - Workflows: read and write, to push and merge changes to files under
+    `.github/workflows/`, only if Kitman may change them. It lets agents change a
+    repository's CI, which can read its secrets. Without it, Kitman asks a person
+    when GitHub refuses such a push, and keeps the work until they answer. With
+    it, Kitman pushes such changes only for a Run whose person answered that
+    Question with **Permission granted**.
 - **Events:** Check run, Check suite, Pull request, Pull request review,
   Pull request review comment and Release. GitHub sends installation Events without being
   subscribed; uninstalling the App degrades its connection until it is connected

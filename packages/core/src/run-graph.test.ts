@@ -210,6 +210,29 @@ describe('a Plan Run’s tickets', () => {
     ])
   })
 
+  test('show one whose retry waits for its integration branch to be caught up as going on, with those it blocks', () => {
+    const visits = [
+      ...implementing(ticket('cli'), ticket('web', ['cli'])),
+      visit('ticketBuilt[cli]', 7, 'Failed'),
+      visit('retried[cli]', 9, 'RetryBehind')
+    ]
+
+    const answered = question('retried[cli]/failureAnswered/failed', 8, 9)
+
+    const statesAfter = (steps: readonly RunGraphStep[], ...more: readonly RunVisit[]) =>
+      states(runGraph(running, [answered, ...steps], [], [...visits, ...more]))
+
+    expect(statesAfter([])).toEqual([[['cli', 'running', 'open']], [['web', 'queued', 'open']]])
+    expect(statesAfter([child('retried[cli]#2/ticketBuilt[cli]/buildTried/build', 10)])).toEqual([
+      [['cli', 'running', 'open']],
+      [['web', 'queued', 'open']]
+    ])
+    expect(statesAfter([], visit('retried[cli]#2', 12, 'Merged'))).toEqual([
+      [['cli', 'succeeded', 'merged']],
+      [['web', 'queued', 'open']]
+    ])
+  })
+
   test('show a failed ticket as failed, a skipped one as skipped with those it blocks, and all that is left once stopped', () => {
     const visits = [
       ...implementing(ticket('api'), ticket('cli'), ticket('docs'), ticket('web', ['docs']), ticket('e2e', ['web'])),

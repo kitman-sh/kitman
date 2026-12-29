@@ -49,6 +49,7 @@ import {
   runningCheck,
   setUpWith
 } from './reproducing-test'
+import { verifyPastOverload } from './runner-stopped'
 import { SuggestedCheck } from './suggested-check'
 import { ChangeRequestSummary, OneSentence, Reason, ShortStatement } from './text-limits'
 
@@ -453,7 +454,7 @@ export const reviewed = step('reviewed', {
           }
         })
 
-      const verifying = verify('verify', {
+      const verifying = verifyPastOverload('verify', {
         tier: 'inner',
         ...(synced?.head === undefined ? undefined : { revision: synced.head }),
         suggested,

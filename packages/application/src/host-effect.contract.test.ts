@@ -78,7 +78,7 @@ import { EventService, EventServiceLive } from './event.service'
 import { ProgramEventsLive } from './program-events'
 import { reportedPipelineIngress } from './reported-pipeline'
 import { ProgramRunStore, ProgramRunStoreLive, type ClaimedOrchestration, type ProgramLease } from './program-run.store'
-import { recordReleaseIn } from './release-records'
+import { recordReleaseIn, ReleaseHistories } from './release-records'
 import { renewEffectWindows } from './run-operations'
 import { runHeaderOf } from './run-header'
 
@@ -833,7 +833,15 @@ contract('Host effects through the external-effect ledger against Postgres', () 
     Layer.mergeAll(
       Layer.provideMerge(
         HostEffectsLive,
-        Layer.mergeAll(programs, ExternalEffectLedgerLive.pipe(Layer.provide(database)), host.layer, events)
+        Layer.mergeAll(
+          programs,
+          ExternalEffectLedgerLive.pipe(Layer.provide(database)),
+          host.layer,
+          events,
+          Layer.succeed(ReleaseHistories)({
+            of: () => Effect.fail(new TestFailure({ message: 'No history is read here' }))
+          })
+        )
       ),
       events
     )
@@ -911,7 +919,12 @@ contract('Host effects through the external-effect ledger against Postgres', () 
     })
 
   /** Records the checks a Runner read from the repository's `kitman.config.ts` for a verification of the Run. */
-  const profileRead = (runId: string, profileChecksJson: readonly RepositoryCheck[], profileBranch = 'main') =>
+  const profileRead = (
+    runId: string,
+    profileChecksJson: readonly RepositoryCheck[],
+    profileBranch = 'main',
+    profileRevision = host.branches.get(profileBranch) ?? 'abcdef1'
+  ) =>
     Effect.flatMap(KitmanDb, db =>
       db.insert(runVerifications).values({
         id: createId(),
@@ -925,7 +938,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         checksJson: [],
         profileChecksJson: [...profileChecksJson],
         profileBranch,
-        profileRevision: 'abcdef1',
+        profileRevision,
         status: 'completed'
       })
     )
@@ -4758,10 +4771,11 @@ contract('Host effects through the external-effect ledger against Postgres', () 
     "reads a ChangeRequest's pipeline with failed jobs' log tails, else a reported result, and its open threads",
     () =>
       Effect.gen(function* () {
-        const { lease } = yield* run(orchestrate(conductor))
+        const { runId, lease } = yield* run(orchestrate(conductor))
 
         const read = Effect.flatMap(HostEffects, effects => effects.pipelineStatus(lease, { changeRequestId }))
 
+        yield* run(profileRead(runId, []))
         host.pipelines.set('123', {
           head: 'abc1234',
           jobs: [
@@ -5040,6 +5054,42 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       const without = yield* run(read)
       expect(without).not.toHaveProperty('targetChecks')
       expect(without).not.toHaveProperty('target')
+    })
+  )
+
+  it.effect("says which target head no Runner has read the repository's checks at, until one has", () =>
+    Effect.gen(function* () {
+      const { runId, lease } = yield* run(orchestrate(conductor))
+      const read = run(Effect.flatMap(HostEffects, effects => effects.pipelineStatus(lease, { changeRequestId })))
+      const before = host.branches.get('main') ?? ''
+      const pipeline = { name: 'platform-quality', command: 'scripts/check.sh', pipeline: true }
+      const history = { name: 'history', command: 'bun run test:history', readsTarget: true }
+
+      host.pipelines.set('123', { head: 'aaa0003', jobs: [] })
+      yield* run(profileRead(runId, []))
+      const known = yield* read
+
+      host.branches.set('main', 'feed0002')
+      const merged = yield* read
+
+      yield* run(profileRead(runId, [pipeline, history]))
+      const reread = yield* read
+
+      host.branches.set('main', before)
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .update(runVerifications)
+            .set({ profileChecksJson: null })
+            .where(eq(runVerifications.repoBindingId, repoBindingId))
+        )
+      )
+
+      expect(known).not.toHaveProperty('profileUnread')
+      expect(known).not.toHaveProperty('runnerChecks')
+      expect(merged).toMatchObject({ profileUnread: 'feed0002' })
+      expect(reread).toMatchObject({ runnerChecks: ['platform-quality'], targetChecks: ['history'] })
+      expect(reread).not.toHaveProperty('profileUnread')
     })
   )
 

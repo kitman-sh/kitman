@@ -2047,6 +2047,9 @@
               "type": "string"
             }
           },
+          "profileUnread": {
+            "type": "string"
+          },
           "approved": {
             "type": "string"
           },
@@ -3726,6 +3729,42 @@
                 }
               },
               "required": ["repoBindingId"],
+              "additionalProperties": true
+            }
+          },
+          "deliveryGrant": {
+            "type": "object",
+            "properties": {
+              "ceiling": {
+                "type": "string",
+                "enum": ["merge", "tag", "deploy"]
+              },
+              "deployTargets": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": ["ceiling", "deployTargets"],
+            "additionalProperties": true
+          },
+          "repositoryDeployTargets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "repoBindingId": {
+                  "type": "string"
+                },
+                "deployTargets": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": ["repoBindingId", "deployTargets"],
               "additionalProperties": true
             }
           },
@@ -6441,6 +6480,32 @@
               "required": ["releaseTrigger"],
               "additionalProperties": true
             }
+          },
+          "deliveryGrant": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "ceiling": {
+                "type": "string",
+                "enum": ["merge", "tag", "deploy"]
+              },
+              "deployTargets": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "grantedBy": {
+                "type": "string"
+              },
+              "expiresAt": {
+                "type": "string"
+              }
+            },
+            "required": ["id", "ceiling", "deployTargets", "grantedBy"],
+            "additionalProperties": true
           }
         },
         "required": ["question", "run", "mission"],
@@ -7362,6 +7427,31 @@
           }
         },
         "required": ["questionId", "withdrawn"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "pmStanding": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "not": {
+          "type": "null"
+        }
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "driven": {
+            "type": "boolean"
+          }
+        },
+        "required": ["driven"],
         "additionalProperties": true
       },
       "definitions": {}

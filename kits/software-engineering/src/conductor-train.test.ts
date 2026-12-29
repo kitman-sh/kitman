@@ -5,13 +5,15 @@ import {
   type MergeResult,
   type PipelineStatus,
   scriptedFailure,
+  StepFailed,
   testLoop,
   type VerifyResult
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Schema from 'effect/Schema'
-import conductor from './conductor'
+import conductor, { stopLeftToPerson } from './conductor'
+import { timedOutAt } from './overload.test-support'
 import { type Baton, Car, TrainGate, trainTested, TrainTested, TrainOff, TrainTargetRed } from './train'
 
 const sha = (digit: string) => digit.repeat(40)
@@ -90,6 +92,9 @@ const testing = async (
 
   return { ...run, tested: run.result.value.tested }
 }
+
+/** A PM drives the Task, so it takes on a stop and no person is asked. */
+const pmDrives = { stopLeftToPerson: stopLeftToPerson.succeeded(false) }
 
 const names = (run: { readonly steps: readonly { readonly name: string }[] }) => run.steps.map(step => step.name)
 
@@ -312,8 +317,93 @@ describe('a train', () => {
   const infrastructure = {
     _tag: 'TrainOff',
     reason:
-      'The failing job could not run on the Runner, an infrastructure failure: Docker failed to start or keep the job container running'
+      'The Runner kept the failing job from judging the code, an infrastructure failure: Docker failed to start or keep the job container running'
   }
+
+  const quality = 'trainTested/trainChecked/trainVerified/verify'
+
+  it('checks a train again alone, on its turn, when it only timed out on an overloaded Runner', async () => {
+    const run = await testing(eight, onRunner, {
+      verifications: {
+        [quality]: timedOutAt(60, verified(upTo(8), ['quality'])),
+        [`${quality}-alone`]: verified(upTo(8), [])
+      }
+    })
+
+    expect(run.tested).toMatchObject({ _tag: 'TrainTested', riders: eight })
+    expect(run.tested).not.toHaveProperty('evicted')
+    expect(run.verifyLaunches).toMatchObject([
+      { step: quality },
+      {
+        step: `${quality}-alone`,
+        revision: upTo(8),
+        checks: ['quality'],
+        rerunFailed: true,
+        resourceClass: 'exclusive'
+      }
+    ])
+  })
+
+  it('names the overload, blaming nobody, when the train times out alone on a Runner that stays overloaded', async () => {
+    const slow = timedOutAt(60, verified(upTo(8), ['quality']))
+    const run = await testing(eight, onRunner, { verifications: { [quality]: slow, [`${quality}-alone`]: slow } })
+
+    expect(run.tested).toMatchObject({
+      _tag: 'TrainOff',
+      reason:
+        'The Runner kept the failing job from judging the code, an infrastructure failure: its tests only ran past their time limits, likely because the Runner was overloaded, at a load of 60 on 24 cores'
+    })
+    expect(run.verifyLaunches).toHaveLength(2)
+  })
+
+  it('blames a ChangeRequest that times out alone, whatever load the work before it left', async () => {
+    const recheck = 'trainTested/trainRechecked/trainVerified/verify'
+    const slowAlone = timedOutAt(60, verified(upTo(2), ['quality']), { aloneAt: 12 })
+
+    const run = await testing(eight.slice(0, 2), onRunner, {
+      verifications: {
+        [quality]: timedOutAt(60, verified(upTo(2), ['quality'])),
+        [`${quality}-alone`]: slowAlone,
+        [recheck]: slowAlone,
+        'trainTested/trainTargetChecked/trainVerified/verify': verified(targetHead, []),
+        'trainTested/prefixChecked/trainVerified/verify': verified(upTo(1), [])
+      }
+    })
+
+    expect(run.tested).toMatchObject({ _tag: 'TrainTested', evicted: car('2') })
+  })
+
+  it('checks a train again alone when the target times out there too, as that fails a train as well', async () => {
+    const slow = timedOutAt(60, verified(upTo(8), ['quality']))
+    const shared = { ...slow, passed: true, checks: slow.checks.map(check => ({ ...check, preExisting: true })) }
+
+    const run = await testing(eight, onRunner, {
+      verifications: { [quality]: shared, [`${quality}-alone`]: verified(upTo(8), []) }
+    })
+
+    expect(run.tested).toMatchObject({ _tag: 'TrainTested', riders: eight })
+  })
+
+  it('takes a time-out for the change where the Runner had cores to spare, or another check failed too', async () => {
+    const idle = timedOutAt(12, verified(upTo(8), ['quality']))
+
+    const mixed = timedOutAt(60, verified(upTo(8), ['quality', 'lint'], ['quality', 'lint']))
+
+    const lintFails = {
+      ...mixed,
+      checks: mixed.checks.map(({ timedOut, ...check }) =>
+        check.name === 'lint' || timedOut === undefined ? check : { ...check, timedOut }
+      )
+    }
+
+    const onBusyHost = timedOutAt(60, verified(upTo(8), ['quality']), { machineCores: 64 })
+
+    for (const result of [idle, lintFails, onBusyHost]) {
+      const run = await testing(eight, onRunner, { verifications: { [quality]: result } })
+
+      expect(run.verifyLaunches.map(({ step }) => step)).not.toContain(`${quality}-alone`)
+    }
+  })
 
   it('goes on without a train the Runner stopped the checks of, blaming nobody', async () => {
     const run = await testing(eight, onRunner, {
@@ -474,7 +564,8 @@ const conducting = async (
   }: Omit<Script, 'input'> & {
     readonly handed?: Baton | undefined
     readonly line?: readonly Car[]
-    readonly merge?: MergeResult
+    /** Each merge's result in turn, the last one repeating. */
+    readonly merge?: MergeResult | readonly (MergeResult | StepFailed)[]
     readonly reads?: readonly PipelineStatus[]
     readonly input?: { readonly level?: boolean }
   } = {}
@@ -488,6 +579,7 @@ const conducting = async (
 
   const run = await Effect.runPromise(
     testLoop(conductor, {
+      steps: pmDrives,
       ...script,
       input: { changeRequestId: own.changeRequestId, branch: 'main', merge: true, offersBackports: false, ...input },
       context: { continuing: undefined, team: undefined, releaseTrigger: { trigger: 'manual', layer: 'workspace' } },
@@ -542,10 +634,12 @@ const conducting = async (
         },
         mergeChangeRequest: {
           run: request =>
-            Effect.sync(() => {
+            Effect.suspend((): Effect.Effect<MergeResult, StepFailed> => {
               merges.push(request)
+              const results = [merge].flat()
+              const result = results[Math.min(merges.length, results.length) - 1] ?? { status: 'conflict' }
 
-              return merge
+              return result instanceof StepFailed ? Effect.fail(result) : Effect.succeed(result)
             })
         }
       }
@@ -681,6 +775,52 @@ describe('Conductor in line for its target', () => {
     expect(run.trainLaunches).toEqual([])
     expect(run.verifyLaunches).toEqual([])
     expect(run.hands).toEqual([{ riders: [three], targetHead: sha('a'), evicted: [] }])
+  })
+
+  describe("when the Mission's delivery grant does not cover it", () => {
+    const fallback = `${inLine}/carLanded/merge-grant-fallback`
+    const handed = { riders: [two, three], targetHead, evicted: [] }
+
+    const refusedThen = (answer: 'Merge' | 'Wait') =>
+      conducting(two, {
+        handed,
+        merge: [
+          new StepFailed({ step: 'merge', reason: 'The grant was revoked', code: 'DeliveryGrantRequired' }),
+          { status: 'merged', revision: sha('a') }
+        ],
+        answers: { [fallback]: answer }
+      })
+
+    it('passes the turn with no train, asks a person alone, and merges the head alone once they say Merge', async () => {
+      const run = await refusedThen('Merge')
+      const order = names(run)
+
+      expect(run.questions).toEqual([
+        {
+          step: fallback,
+          prompt: expect.stringContaining('The grant was revoked'),
+          default: 'Wait',
+          humanOnly: true,
+          evidence: { head: two.head }
+        }
+      ])
+      expect(run.hands[0]).toBeUndefined()
+      expect(order.indexOf(`${inLine}/carLanded/pass-turn`)).toBeGreaterThan(-1)
+      expect(order.indexOf(`${inLine}/carLanded/pass-turn`)).toBeLessThan(order.indexOf(fallback))
+      expect(run.merges).toEqual([
+        { changeRequestId: 'cr-2', head: two.head, rebase: true },
+        { changeRequestId: 'cr-2', head: two.head }
+      ])
+      expect(run.output).toMatchObject({ status: 'merged' })
+    })
+
+    it('leaves it to a person on Wait, and merges nothing', async () => {
+      const run = await refusedThen('Wait')
+
+      expect(run.merges).toHaveLength(1)
+      expect(run.visits.map(({ name }) => name)).toContain(`${inLine}/carLanded/targetWatched`)
+      expect(run.output).toMatchObject({ status: 'ready', reason: expect.stringContaining('delivery grant') })
+    })
   })
 
   it('checks again rather than land a train on a target that moved under it', async () => {
@@ -880,6 +1020,54 @@ describe("Conductor where the target lands through the forge's merge queue", () 
     expect(run.trainLaunches).toEqual([])
     expect(run.verifyLaunches).toEqual([])
     expect(order).toContain('write-back')
+  })
+
+  describe("when the Mission's delivery grant does not cover it", () => {
+    const fallback = `${landing}/merge-grant-fallback`
+    const again = 'looked#2/mergedOnTurn'
+
+    const refusedThen = (answer: 'Merge' | 'Wait') =>
+      conducting(own, {
+        hostSteps: {
+          [queue]: available,
+          [`${landing}/enqueue`]: scriptedFailure('The grant was revoked', 'DeliveryGrantRequired'),
+          [`${again}/queue`]: available
+        },
+        events: { [`${again}/queueLanded/queueLooked/moved`]: closed },
+        answers: { [fallback]: answer }
+      })
+
+    const enqueued = (run: Awaited<ReturnType<typeof conducting>>) =>
+      run.hostRequests.flatMap(({ kind, request }) => (kind === 'enqueue_change_request' ? [request] : []))
+
+    const entry = { changeRequestId: own.changeRequestId, head: own.head }
+
+    it('passes the turn, asks a person alone, and queues the head once they say Merge', async () => {
+      const run = await refusedThen('Merge')
+      const order = names(run)
+
+      expect(run.questions).toEqual([
+        {
+          step: fallback,
+          prompt: expect.stringContaining('The grant was revoked'),
+          default: 'Wait',
+          humanOnly: true,
+          evidence: { head: own.head }
+        }
+      ])
+      expect(order.indexOf(`${landing}/pass-turn`)).toBeGreaterThan(-1)
+      expect(order.indexOf(`${landing}/pass-turn`)).toBeLessThan(order.indexOf(fallback))
+      expect(enqueued(run)).toEqual([entry, entry])
+      expect(run.output).toMatchObject({ status: 'merged', revision: sha('9') })
+    })
+
+    it('leaves it to a person on Wait, and queues nothing', async () => {
+      const run = await refusedThen('Wait')
+
+      expect(enqueued(run)).toEqual([entry])
+      expect(run.visits.map(({ name }) => name)).toContain(`${landing}/targetWatched`)
+      expect(run.output).toMatchObject({ status: 'ready', reason: expect.stringContaining('delivery grant') })
+    })
   })
 
   it('watches one already queued, and keeps watching while it stays there', async () => {
@@ -1165,6 +1353,7 @@ describe("Conductor where the target lands through the forge's merge queue", () 
   ) => {
     const run = await Effect.runPromise(
       testLoop(conductor, {
+        steps: pmDrives,
         input: { changeRequestId: own.changeRequestId, branch: 'main', merge: true, offersBackports: false },
         context: { continuing: undefined, team: undefined, releaseTrigger: { trigger: 'manual', layer: 'workspace' } },
         hostSteps: scriptedBy(step => {
