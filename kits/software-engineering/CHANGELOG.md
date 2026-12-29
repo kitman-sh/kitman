@@ -76,6 +76,8 @@ What changes for a Kit that forks or imports these Loops.
 
 ### Fixed
 
+- **Conductor tells time waited on a person from time its agent worked**, as Conductor 3.2.1. When a fix runs past its budget after its agent asked a Question, the reason and the Task's note give both, such as `an agent fixing it for 3 minutes and waiting on a person for 42 minutes`. A human-only Question stops the budget's clock, so it stays open until a person answers it. A `testLoop` script gives such a failure with `scriptedOverrun`.
+
 - **`pm` reads the data it ranks Missions by.** Its shape prompt told the agent to read Runs and Builds, Bug Tasks, Firewatch Runs, Releases, Tasks in no Mission and the Inbox, which no tool of its Step served. The prompt now names the reads of the Kitman MCP tool `vision_record`, and carries the Vision's description, when it became active, why a measure has no value and what its record holds, within 60,000 characters. A shape Kitman refuses its grounds, such as when the PM's Delivery Owner can no longer see the Vision, is journaled as `shape_failed` and leaves the PM driving its Missions. A Kit with its own shape prompt can name the same reads, listed in the SDK's `VisionRecordKinds`.
 
 ## 0.15.0

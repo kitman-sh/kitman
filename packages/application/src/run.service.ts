@@ -68,6 +68,7 @@ import { isJudgement } from './oversight'
 import type { RunFileScope } from './run-file.store'
 import { settleAgentStep, type Transaction } from './program-journal'
 import { humanOnlyClass } from './program-run/human-only'
+import { startBudgetClock, stopBudgetClock } from './program-run/step-budget'
 import { pmTurnLapseReason } from './program-run/pm-turn'
 import { isPmRunIn } from './pm-questions'
 import { announceQuestionWithPmTurnIn, attended, defaultDueAt, fullAuto, takeDueDefault } from './program-run/questions'
@@ -556,19 +557,20 @@ export const RunServiceLive = Layer.effect(
         const endsStep =
           !personOnly && defaultValue === undefined && (yield* fullAuto(tx, run)) && !(yield* attended(tx, run))
 
+        // The attempt before its Run, the order settling it takes them in.
+        const [attempt] = yield* tx
+          .select()
+          .from(stepAttempts)
+          .where(eq(stepAttempts.id, row.id))
+          .for('update')
+          .limit(1)
+
+        if (attempt?.status !== 'waiting')
+          return yield* new ApplicationError('stale_lease', 'StepAttempt is no longer running')
+
         if (endsStep) {
           // Before the reason is clipped to fit, so a clipped Secret value still matches.
           const reason = unansweredQuestionReason(yield* withoutSecretsOf(run.id, input.prompt))
-
-          const [attempt] = yield* tx
-            .select()
-            .from(stepAttempts)
-            .where(eq(stepAttempts.id, row.id))
-            .for('update')
-            .limit(1)
-
-          if (attempt?.status !== 'waiting')
-            return yield* new ApplicationError('stale_lease', 'StepAttempt is no longer running')
 
           yield* settleAgentStep(tx, attempt, { status: 'failed', reason }, now)
         } else {
@@ -627,6 +629,11 @@ export const RunServiceLive = Layer.effect(
         if (stored === undefined) return yield* new ApplicationNotFoundError('Question not found')
 
         if (endsStep) return questionFromRow(stored)
+        // This Question replaced any that had stopped the clock.
+        yield* stored.humanOnly
+          ? stopBudgetClock(tx, attempt, now)
+          : startBudgetClock(tx, attempt.id, now, { answered: false })
+
         const taken = yield* takeDueDefault(tx, stored, now)
 
         const askedRow = taken === undefined ? yield* announceQuestionWithPmTurnIn(tx, run, stored, now) : undefined
@@ -706,6 +713,7 @@ export const RunServiceLive = Layer.effect(
                   updatedAt: now
                 })
                 .where(and(eq(questions.stepAttemptId, row.id), eq(questions.status, 'open')))
+              yield* startBudgetClock(tx, row.id, now, { answered: false })
             } else yield* settleAgentStep(tx, row, { status: 'completed', output }, now)
 
             return { status: 'accepted' } as const

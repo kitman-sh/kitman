@@ -218,6 +218,8 @@ export type ProgramStepLaunch = {
   readonly outputSchema: JsonValue
   /** The Step's time budget, which starts when a Runner first claims it. */
   readonly timeoutMillis?: number
+  /** What was left of the budget when its clock last stopped; the claim after that starts it with this. */
+  readonly remainingMillis?: number
   /** The branch whose head the Runner merges into the checkout before the agent starts. */
   readonly mergeTarget?: string
   /** The merged ChangeRequest's change the Runner applies to the checkout, or reverts, before any agent starts. */
@@ -2587,7 +2589,10 @@ export const stepAttempts = pgTable(
     terminalIdempotencyKey: text('terminal_idempotency_key'),
     startedAt: timestamp('started_at'),
     completedAt: timestamp('completed_at'),
-    /** When a program's agent Step runs out of its time budget, across every attempt; none before its first claim. */
+    /**
+     * When a program's agent Step runs out of its time budget, across every attempt; none before its first claim, nor
+     * while the budget's clock stands still for a human-only Question.
+     */
     deadlineAt: timestamp('deadline_at'),
     /** Whether the attempt's Harness reported the tokens below; null when no Runner reported on it. */
     tokensReported: boolean('tokens_reported'),

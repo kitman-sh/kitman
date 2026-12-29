@@ -903,6 +903,11 @@ export const WorkUnitHeartbeatResult = Schema.Struct({
   outputMerged: Schema.optionalKey(Schema.Boolean),
   /** An agent Step's agent waits on a Question: the Runner parks the Step rather than hold its slot. */
   questionOpen: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Whether an agent Step with a time budget has spent it; left out for a Step with none. The `deadlineAt` its Runner
+   * claimed it with moves when a human-only Question stops the budget's clock.
+   */
+  budgetSpent: Schema.optionalKey(Schema.Boolean),
   /** Those of the heartbeat's `secrets` deleted or replaced since they were delivered: their references stop working. */
   revokedSecrets: Schema.optionalKey(Schema.Array(SecretName)),
   /** The `revision` of the Work Unit's `WorkUnitNetworkHosts`; a Runner that applied another reads them again. */
