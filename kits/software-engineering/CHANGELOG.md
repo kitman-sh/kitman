@@ -108,6 +108,10 @@ What changes for a Kit that forks or imports these Loops.
 
 ### Fixed
 
+- **Conductor tells time waited on a person from time its agent worked**, as Conductor 3.4.1. When a fix runs past its budget after its agent asked a Question, the reason and the Task's note give both, such as `an agent fixing it for 3 minutes and waiting on a person for 42 minutes`, and time it waited on answers from no person, such as the PM's, on its own. A human-only Question stops the budget's clock, so it stays open until a person answers it. A `testLoop` script gives such a failure with `scriptedOverrun`.
+
+- **Errand no longer calls work a feature because it waited on an answer**, as Errand 2.2.1. An errand that runs past its hour with its agent at work for less than half of it ends `blocked`, saying how long it worked and how long it waited; any other still ends `too_big`, and gives these times when it waited.
+
 - **A landing stops for a person when the forge refuses to run failed jobs again**, as Conductor 3.4.1. The Run asked the same again without end. `reran` now ends as `needs_you`, and its reason names the ChangeRequest and, when that is the cause, the permission the connection lacks. A train whose failed checks cannot run again is left, its ChangeRequests land one at a time, and Conductor notes why on the Task, or on the ChangeRequest when it has none. Deploy 1.5.1 asks its recovery Question again, saying why, when the forge does not start a retry or a rollback. For any Loop, `rerunPipeline` now fails with `step_refused` when the forge refuses, and waits and asks again, for about three hours, when the forge does not answer or the CI run has not ended.
 
 - **`conductor` records the head its `looked/merge` Question shows, also when tests were not run.** Kitman lets a person's `Merge` stand for a merge in a Mission only at the head they were shown. Full auto still leaves that Question to a person. A fork that asks before it merges gives its `ask` the `evidence: { head }`.

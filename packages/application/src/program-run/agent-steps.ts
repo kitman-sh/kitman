@@ -32,6 +32,7 @@ import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import type { ResourceClass, ResourcePool } from '@kitman/core/resource-class'
 import type { ClaimTurn } from '@kitman/core/run-queue'
+import { overranReason } from '@kitman/core/step-time'
 import { currentDate, toDate } from '@kitman/core/time'
 import {
   changeRequests,
@@ -83,6 +84,7 @@ import {
   type StepCheckpoint
 } from '../step-checkpoints'
 import { failedRunner, recordLoss } from './lost-runners'
+import { budgetAtClaim, carriedBudget, spentTime, stopBudgetClockOnPark } from './step-budget'
 import { intentBriefIn, isBaseSync, isChangeApply, isJudgement, judgementPrefix } from '../oversight'
 import { platformAmong, runPlatform, stepPlatform, worksInProject } from '../project-platform'
 import { claimableRun, existsPerRow, launchesModel, unpausedRun } from '../runner-eligibility'
@@ -97,7 +99,7 @@ import {
   heldOrOffered,
   claimOf,
   lockWorkUnit,
-  releaseLease,
+  releaseLeaseIn,
   releaseUnstartedLease,
   requireLease,
   requireGranted,
@@ -263,6 +265,8 @@ export interface AgentStepsStore {
       readonly outputSubmitted: boolean
       readonly outputMerged: boolean
       readonly questionOpen: boolean
+      /** Whether a Step with a time budget has spent it; left out for one with none. */
+      readonly budgetSpent?: boolean
     },
     Error
   >
@@ -720,7 +724,9 @@ export const agentStepsStore = ({
             prompt: agent?.instructions === undefined ? launch.prompt : `${agent.instructions}\n\n${launch.prompt}`,
             ...(launch.skill === undefined ? undefined : { skill: launch.skill }),
             outputSchema: launch.outputSchema,
-            ...(launch.timeoutMillis === undefined ? undefined : { timeoutMillis: launch.timeoutMillis }),
+            ...(launch.timeoutMillis === undefined
+              ? undefined
+              : { timeoutMillis: launch.timeoutMillis, ...carriedBudget(earlier?.launchJson ?? null) }),
             ...(launch.mergeTarget === undefined ? undefined : { mergeTarget: launch.mergeTarget }),
             ...(applyChange === undefined ? undefined : { applyChange })
           },
@@ -866,7 +872,7 @@ export const agentStepsStore = ({
             yield* holdUnlessItFits(input, { workUnitId, runId, step }, yield* sizeOf(offered.attempt))
           }
 
-          const timeoutMillis = launchJson?.timeoutMillis
+          const budgetMillis = budgetAtClaim(launchJson)
 
           const claimed =
             held ??
@@ -879,9 +885,9 @@ export const agentStepsStore = ({
                     : { launchJson: launchedOn(launchJson, offer, placed, runnable.defaultHarness) }),
                   startedAt: candidate.attempt.startedAt ?? now,
                   // The budget is for running: a Step queued behind older Runs has spent none of it.
-                  ...(candidate.attempt.deadlineAt !== null || timeoutMillis === undefined
+                  ...(candidate.attempt.deadlineAt !== null || budgetMillis === undefined
                     ? undefined
-                    : { deadlineAt: toDate(now.getTime() + timeoutMillis) }),
+                    : { deadlineAt: toDate(now.getTime() + budgetMillis) }),
                   updatedAt: now
                 })
                 .where(eq(stepAttempts.id, candidate.attempt.id))
@@ -1028,17 +1034,24 @@ export const agentStepsStore = ({
         .select({
           outputSubmitted: sql<boolean>`${stepAttempts.submittedOutputJson} IS NOT NULL`,
           outputMerged: sql<boolean>`COALESCE(${stepAttempts.submittedOutputJson} ->> 'status' = CASE WHEN ${stepAttempts.launchJson} -> 'applyChange' IS NULL THEN 'merged' ELSE 'applied' END, false)`,
+          deadlineAt: stepAttempts.deadlineAt,
+          hasBudget: sql<boolean>`COALESCE(${stepAttempts.launchJson} ? 'timeoutMillis', false)`,
           questionOpen: sql<boolean>`EXISTS (SELECT 1 FROM ${questions} WHERE ${questions.runId} = ${stepAttempts.runId} AND ${questions.stepAttemptId} = ${stepAttempts.id} AND ${questions.status} = 'open' AND ${stepWaitsOnQuestion})`
         })
         .from(stepAttempts)
         .where(eq(stepAttempts.id, lease.workUnitId))
         .limit(1)
 
+      const beatAt = yield* currentDate
+
       return {
         settled: false,
         outputSubmitted: attempt?.outputSubmitted ?? false,
         outputMerged: attempt?.outputMerged ?? false,
-        questionOpen: attempt?.questionOpen ?? false
+        questionOpen: attempt?.questionOpen ?? false,
+        ...(attempt?.hasBudget === true
+          ? { budgetSpent: attempt.deadlineAt !== null && attempt.deadlineAt <= beatAt }
+          : undefined)
       }
     }),
   releaseAgentStep: (lease, tokens, ranModel) =>
@@ -1046,7 +1059,19 @@ export const agentStepsStore = ({
       tokens === undefined && ranModel === undefined
         ? Effect.void
         : db.transaction(tx => recordTokens(tx, lease, tokens, ranModel, redactorFor)),
-      Effect.asVoid(releaseLease(db, lease, 'agent_step'))
+      db.transaction(tx =>
+        Effect.gen(function* () {
+          const [attempt] = yield* tx
+            .select()
+            .from(stepAttempts)
+            .where(eq(stepAttempts.id, lease.workUnitId))
+            .for('update')
+            .limit(1)
+
+          if (attempt?.status === 'waiting') yield* stopBudgetClockOnPark(tx, attempt, yield* currentDate)
+          yield* releaseLeaseIn(tx, lease, 'agent_step')
+        })
+      )
     ),
   recordCheckpoint: (lease, checkpoint) =>
     db.transaction(tx =>
@@ -1261,6 +1286,17 @@ export const agentStepsStore = ({
           if (outcome.status !== 'completed') {
             yield* recordHostCause
             const code = outcome.failureClass ?? plan?.exhausted.code
+
+            // Its Runner saw the budget spent before Kitman's own clock did.
+            if (
+              outcome.status === 'failed' &&
+              code === undefined &&
+              hostCause === undefined &&
+              harnessHold === undefined &&
+              attempt.deadlineAt !== null &&
+              attempt.deadlineAt <= now
+            )
+              return yield* settleOverrun(tx, attempt, now)
 
             return yield* settleAgentStep(
               tx,
@@ -1681,11 +1717,12 @@ export const releaseUnstartedStep = (tx: Transaction, lease: ProgramLease) =>
     // Never renewed, the lease still shows when it was granted.
     const claimedAt = unit.lastHeartbeatAt?.getTime()
     const launch = attempt.launchJson
+    const budgetMillis = budgetAtClaim(launch)
 
     const budgeted =
       claimedAt !== undefined &&
-      launch?.timeoutMillis !== undefined &&
-      attempt.deadlineAt?.getTime() === claimedAt + launch.timeoutMillis
+      budgetMillis !== undefined &&
+      attempt.deadlineAt?.getTime() === claimedAt + budgetMillis
 
     const firstClaim = claimedAt !== undefined && attempt.startedAt?.getTime() === claimedAt
 
@@ -1711,6 +1748,16 @@ export const releaseUnstartedStep = (tx: Transaction, lease: ProgramLease) =>
 export const overdueAgentStepWhere = (now: Date) =>
   and(sql`${stepAttempts.status} = 'waiting'`, isNotNull(stepAttempts.deadlineAt), lte(stepAttempts.deadlineAt, now))
 
+const settleOverrun = (tx: Transaction, attempt: StepAttempt, now: Date) =>
+  Effect.flatMap(spentTime(tx, attempt, now), time =>
+    settleAgentStep(
+      tx,
+      attempt,
+      { status: 'failed', reason: overranReason(time), ...(time === undefined ? undefined : { time }) },
+      now
+    )
+  )
+
 /** Fails each agent Step that ran past its time budget, ending its attempt so its Runner stops the agent. */
 export const expireOverdueAgentSteps = (tx: Transaction, now: Date) =>
   Effect.gen(function* () {
@@ -1722,11 +1769,7 @@ export const expireOverdueAgentSteps = (tx: Transaction, now: Date) =>
       .for('update', { skipLocked: true })
       .limit(100)
 
-    yield* Effect.forEach(
-      overdue,
-      attempt => settleAgentStep(tx, attempt, { status: 'failed', reason: 'The Step ran past its time budget' }, now),
-      { discard: true }
-    )
+    yield* Effect.forEach(overdue, attempt => settleOverrun(tx, attempt, now), { discard: true })
 
     return overdue.length
   })

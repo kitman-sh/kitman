@@ -82,6 +82,7 @@ import { agentRoundOf } from '@kitman/core/agent-round'
 import { needsDecisionCode, needsDecisionReason } from '@kitman/core/needs-decision'
 import type { ResourceClass } from '@kitman/core/resource-class'
 import * as RuntimeType from '@kitman/core/runtime-type'
+import { overranReason, type StepTime } from '@kitman/core/step-time'
 import type { MeasureEvidence } from '@kitman/core/work-unit'
 import type { AnswerSchema } from '@kitman/core/question-answer'
 import type { VerifyResult } from './evidence'
@@ -139,6 +140,7 @@ export type LoopJournal = typeof LoopJournal.Type
 export class ScriptedFailure extends Data.TaggedClass('ScriptedFailure')<{
   readonly reason: string
   readonly code?: string
+  readonly time?: StepTime
 }> {}
 
 /** Scripts an agent Step whose agent asks `decision` with the Kitman MCP ask tool, instead of submitting an Output. */
@@ -159,6 +161,10 @@ const askedOrScripted = (scripted: ScriptedRound | undefined, launch: Pick<Agent
 
 /** The id a test Run gives the Child Run a `call` Step started, which names its Loop and the Step. */
 export const testCalledRunId = (loop: string, step: string) => `test-call:${loop}:${encodeURIComponent(step)}`
+
+/** Scripts an agent Step that ran past its time budget; `time` when it waited on an answer meanwhile. */
+export const scriptedOverrun = (time?: StepTime) =>
+  new ScriptedFailure({ reason: overranReason(time), ...(time === undefined ? undefined : { time }) })
 
 /** Scripts a failed agent Step or Child Run, or a verify, command, runDeploy or host Step Kitman refused with its `code`. */
 export const scriptedFailure = (reason: string, code?: string) =>
@@ -628,11 +634,11 @@ const journaled = (
     })
 })
 
-const scriptedExit = <E>(scripted: Scripted | undefined, failure: (reason: string) => E) =>
+const scriptedExit = <E>(scripted: Scripted | undefined, failure: (reason: string, time?: StepTime) => E) =>
   scripted === undefined
     ? Exit.fail(failure('nothing was scripted for this Step'))
     : scripted instanceof ScriptedFailure
-      ? Exit.fail(failure(scripted.reason))
+      ? Exit.fail(failure(scripted.reason, scripted.time))
       : Exit.succeed(scripted)
 
 const refusedStep = (step: string, { reason, code }: ScriptedFailure) =>
@@ -709,7 +715,8 @@ const scriptedHost = (
           launch.token,
           scriptedExit(
             askedOrScripted(scriptedOutput(script, launch), launch),
-            reason => new StepFailed({ step: launch.step, reason })
+            (reason, time) =>
+              new StepFailed({ step: launch.step, reason, ...(time === undefined ? undefined : { time }) })
           )
         )
       ),

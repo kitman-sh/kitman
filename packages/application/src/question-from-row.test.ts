@@ -45,6 +45,7 @@ const row: typeof questions.$inferSelect = {
   pmTurnRunId: null,
   pmTurnReadAt: null,
   pmTurnLapsedAt: null,
+  pmTurnEndedAt: null,
   answeredByRunId: null,
   handedOnByRunId: null,
   pmRatedMine: null,
