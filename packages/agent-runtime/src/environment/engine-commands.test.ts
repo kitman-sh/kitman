@@ -110,8 +110,15 @@ describe.skipIf(process.platform !== 'linux')('a command in an Environment', () 
       killedNow,
       'kill -9 $PPID; kill -9 $$',
       { exitCode: 137, signal: 'SIGKILL', outOfMemory: true }
+    ],
+    [
+      'fails once the kernel ended a process of the VM for memory, in an image without dmesg',
+      killedNow,
+      'exit 3',
+      { exitCode: 3, outOfMemory: true },
+      '/dev/kmsg'
     ]
-  ] as const)('says how a command ended that %s', ([, kernelSays, ending, exit]) =>
+  ] as const)('says how a command ended that %s', ([, kernelSays, ending, exit, from]) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const bin = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-programs-' })
@@ -121,6 +128,15 @@ describe.skipIf(process.platform !== 'linux')('a command in an Environment', () 
 
       const id = SecureRandom.uuidV4Unsafe()
       yield* Effect.addFinalizer(() => Effect.ignore(fs.remove(`/var/tmp/kitman-${id}`, { recursive: true })))
+
+      if (from === '/dev/kmsg') {
+        yield* fs.writeFileString(`${bin}/dmesg`, '#!/bin/sh\nexit 127\n')
+        yield* fs.writeFileString(
+          `${bin}/dd`,
+          `#!/bin/sh\n[ "$1" = if=/dev/kmsg ] || exec /usr/bin/dd "$@"\ncat ${log}\nexit 1\n`,
+          { mode: 0o755 }
+        )
+      }
 
       const execute = ({ command }: { readonly command: readonly string[] }, redirected = '') =>
         runCommand('sh', ['-c', `exec "$@"${redirected}`, 'sh', ...command], {

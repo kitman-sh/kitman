@@ -342,6 +342,25 @@ contract('Expected sizes against Postgres', () => {
       })
   )
 
+  it.live.each(['measure', 'command'] as const)(
+    'expects a %s to need twice the memory its setup ran out of, and nothing else of its setup',
+    kind =>
+      Effect.gen(function* () {
+        const runnerId = yield* run(makeRunner)
+        const setup = { work: { kind: 'setup' }, peakMemoryMib: 5000 } as const
+        yield* report(runnerId, [
+          ...Array.from({ length: 3 }, () => size({ work: { kind } })),
+          ...Array.from({ length: 3 }, () => size(setup))
+        ])
+
+        expect(yield* expected(runnerId, { kind })).toMatchObject({ memoryMib: 1000, durationMillis: minute })
+
+        yield* report(runnerId, [size({ ...setup, partial: true, outOfMemoryMib: 6000 })])
+
+        expect(yield* expected(runnerId, { kind })).toMatchObject({ memoryMib: 12_000, durationMillis: minute })
+      })
+  )
+
   it.live('expects setup and one check of a Verification whose checks are not known and none was recorded', () =>
     Effect.gen(function* () {
       const runnerId = yield* run(makeRunner)

@@ -1990,7 +1990,8 @@ export const RunnerServiceLive = Layer.effect(
           readsVersions,
           compares,
           runsCommands,
-          readsProfiles
+          readsProfiles,
+          environments
         } = yield* claimantOf(runnerRow, undefined)
 
         if (
@@ -2009,6 +2010,7 @@ export const RunnerServiceLive = Layer.effect(
         const waiting = yield* programs.workWaitingOnRunner({
           ...reach,
           ...capabilities,
+          ...environments,
           runnerId: runnerRow.id,
           measures,
           resolves,
@@ -3063,10 +3065,13 @@ export const RunnerServiceLive = Layer.effect(
           compares: runner.capabilities.compare === true,
           runsCommands: runner.capabilities.command === true,
           readsProfiles: runner.capabilities.profile === true,
-          inEnvironments: environmentWorkOf({
-            settings: runnerSettingsOf(runnerRow),
-            appliedSettings: runnerRow.appliedSettingsJson ?? undefined
-          })
+          environments: {
+            inEnvironments: environmentWorkOf({
+              settings: runnerSettingsOf(runnerRow),
+              appliedSettings: runnerRow.appliedSettingsJson ?? undefined
+            }),
+            environmentMemoryMib: runner.capabilities.environmentMemoryMib
+          }
         }
       })
 
@@ -5039,7 +5044,7 @@ export const RunnerServiceLive = Layer.effect(
             compares,
             runsCommands,
             readsProfiles,
-            inEnvironments
+            environments
           } = yield* claimantOf(runnerRow, input.teamId)
 
           const resolveOnly = input.resolveOnly === true
@@ -5068,10 +5073,7 @@ export const RunnerServiceLive = Layer.effect(
               ...(unnamedDeployOnly ? { unnamedDeployOnly } : undefined),
               ...(input.withoutChecks === true ? { withoutChecks: true } : undefined),
               ...(input.carriesOn === undefined ? undefined : { carriesOn: input.carriesOn }),
-              inEnvironments,
-              ...(runner.capabilities.environmentMemoryMib === undefined
-                ? undefined
-                : { environmentMemoryMib: runner.capabilities.environmentMemoryMib }),
+              ...environments,
               ...(input.freeMemoryMib === undefined ? undefined : { freeMemoryMib: input.freeMemoryMib }),
               ...(input.leaseDurationSeconds === undefined
                 ? undefined

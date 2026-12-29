@@ -15,11 +15,12 @@ const processIdentity = `identity() {
 }`
 
 /**
- * `ran_out_of_memory` prints the last process the kernel ended because the whole VM had no memory left, and
- * `memory_mark` marks what ended a command of directory $1 that failed when that is another than as it began. The kernel
- * words a kill at a container's own limit differently.
+ * `kernel_log` prints the kernel's log, also in an image without `dmesg`. `ran_out_of_memory` prints the last process
+ * the kernel ended because the whole VM had no memory left, and `memory_mark` marks what ended a command of directory $1
+ * that failed when that is another than as it began. The kernel words a kill at a container's own limit differently.
  */
-const outOfMemory = `ran_out_of_memory() { { dmesg | grep 'Out of memory: Killed process' | tail -n 1; } 2>/dev/null; }
+const outOfMemory = `kernel_log() { dmesg || dd if=/dev/kmsg iflag=nonblock bs=8192; }
+ran_out_of_memory() { { kernel_log | grep 'Out of memory: Killed process' | tail -n 1; } 2>/dev/null; }
 memory_mark() {
   [ -e "$1/memory" ] || return 0
   last=$(ran_out_of_memory)

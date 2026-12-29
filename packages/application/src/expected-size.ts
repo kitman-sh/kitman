@@ -116,8 +116,8 @@ export type WorkToSize = {
 
 /**
  * What work is expected to need: of each value, the 90th percentile of the last 20 sizes of its kind, or its check, in
- * that repository on that Runner, and at least twice the memory any of them ran out of. A Verification runs its setup, if
- * it has one, and its checks in turn.
+ * that repository on that Runner, and at least twice the memory any of them ran out of, as did the setup of a measure or
+ * command. A Verification runs its setup, if it has one, and its checks in turn.
  */
 export const expectedSize = (
   db: Pick<Transaction, 'select' | 'selectDistinct'>,
@@ -133,15 +133,23 @@ export const expectedSize = (
     const repository = repoBindingId ?? null
 
     if (work.kind !== 'verification') {
+      const runsSetup = work.kind === 'measure' || work.kind === 'command'
+
       const latest = yield* latestByKey(
         db,
         and(
           ofRepository,
-          work.kind === 'check' ? and(isCheck, eq(runnerSizes.checkName, work.check)) : eq(runnerSizes.kind, work.kind)
+          work.kind === 'check'
+            ? and(isCheck, eq(runnerSizes.checkName, work.check))
+            : inArray(runnerSizes.kind, runsSetup ? [work.kind, 'setup'] : [work.kind])
         )
       )
 
-      return expectedFrom(work.kind, latest({ repoBindingId: repository, ...keyOf(work) }))
+      const expected = expectedFrom(work.kind, latest({ repoBindingId: repository, ...keyOf(work) }))
+
+      return runsSetup
+        ? afterOutOfMemory(expected, latest({ repoBindingId: repository, ...keyOf({ kind: 'setup' }) }).ranOutAtMib)
+        : expected
     }
 
     const recorded =
