@@ -42,6 +42,7 @@ import {
   teams,
   workUnits
 } from '@kitman/db'
+import { onlyReadsProfile } from '@kitman/db/runs-below'
 import { readableRun, TeamReader } from '@kitman/db/team-reader'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { toDate } from '@kitman/core/time'
@@ -393,6 +394,7 @@ export const verificationNeedColumns = {
   command: sql<boolean>`${runVerifications.commandJson} IS NOT NULL`,
   profile: sql<boolean>`${runVerifications.requestJson} IS NOT NULL`,
   heldWork: sql<boolean>`${runVerifications.heldWorkJson} IS NOT NULL`,
+  profileOnly: onlyReadsProfile,
   namesSecrets,
   resourceClass: workUnits.resourceClass,
   requestedByUserId: runRequester,
@@ -411,6 +413,7 @@ type VerificationNeeds = {
   readonly command: boolean
   readonly profile: boolean
   readonly heldWork: boolean
+  readonly profileOnly: boolean
   readonly namesSecrets: boolean
   readonly resourceClass: ResourceClass
   readonly requestedByUserId: string | null
@@ -448,7 +451,9 @@ export const verificationNeed = (verification: VerificationNeeds): WorkNeed & { 
   projectPlatform: verification.verificationPlatform,
   ...(!verification.namesSecrets &&
   !verification.heldWork &&
-  (verification.profile || verification.measure || (verification.command && !verification.deployCommand))
+  ((verification.profile && !verification.profileOnly) ||
+    verification.measure ||
+    (verification.command && !verification.deployCommand))
     ? { environment: 'checks' }
     : undefined),
   ...((verification.deploy || verification.deployCommand) && verification.namedDeploy === null

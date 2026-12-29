@@ -20,6 +20,7 @@ import {
   reportedEnvironmentEndsMax,
   ReportedSize,
   reportedSizesMax,
+  ProfileSpec,
   ResolveSpec,
   ResourceName,
   RunFilePartUrl,
@@ -620,6 +621,8 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
           calibrate: Schema.Boolean
         })
       ),
+      /** Only reads the Repository Profile at the head of a branch, in place of checks. */
+      profile: Schema.optionalKey(ProfileSpec),
       /** Revisions to resolve to commits in place of checks. */
       resolve: Schema.optionalKey(ResolveSpec),
       /** A release tag to deploy with the repository's `deploy` command, in place of checks. */

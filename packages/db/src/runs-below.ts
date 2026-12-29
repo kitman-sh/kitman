@@ -68,12 +68,18 @@ export const attemptRanAgent = sql<boolean>`coalesce(${stepAttempts.launchJson} 
 /** The StepAttempt is a judge whose agent never ran, such as one no Harness could start: it did none of the Run's work. */
 export const unstartedJudge = sql<boolean>`(${stepAttempts.deferredName} like ${`${judgementPrefix}%`} and not (${attemptRanAgent}))`
 
+/** The verification only has a Runner read a Repository Profile. */
+export const onlyReadsProfile = sql<boolean>`${runVerifications.requestJson}->>'profileOf' IS NOT NULL`
+
+/** The verification failed and left the Run's work short. A Loop goes on without a Repository Profile it could not read. */
+export const failedCheck = sql<boolean>`(${runVerifications.status} = 'failed' and not (${onlyReadsProfile}))`
+
 /** As `missingParts`, reading only the Child Runs whose Team `reader` holds for. */
 export const missingPartsWhere = (reader: ReadableTeam) => {
   // A Step's latest attempt failed: its attempts ordered as `stepsOf` orders them.
   const stepFailed = sql`exists (select 1 from ${stepAttempts} where ${stepAttempts.runId} = ${runs.id} and ${stepAttempts.deferredName} is not null and not ${unstartedJudge} and ${stepAttempts.status} = 'failed' and not exists (select 1 from ${stepAttempts} as ${sql.identifier(laterName)} where ${later.runId} = ${stepAttempts.runId} and ${later.stepKey} = ${stepAttempts.stepKey} and ${later.deferredName} is not null and (${later.createdAt}, ${later.attempt}) > (${stepAttempts.createdAt}, ${stepAttempts.attempt})) and ${startedBeforeSettled})`
 
-  const checkFailed = sql`exists (select 1 from ${runVerifications} where ${runVerifications.runId} = ${runs.id} and ${runVerifications.status} = 'failed')`
+  const checkFailed = sql`exists (select 1 from ${runVerifications} where ${runVerifications.runId} = ${runs.id} and ${failedCheck})`
 
   const childUnfinished = sql`exists (select 1 from ${runs} as child_runs where child_runs.parent_run_id = ${runs.id} and child_runs.status <> 'completed' and ${readableAs('child_runs', reader)})`
 

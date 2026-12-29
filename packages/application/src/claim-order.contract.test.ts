@@ -239,7 +239,7 @@ const openRun = (
       kitVersionId: options.kitVersionId ?? space.kitVersionId,
       kitBundleDigest: digestSha256(space.id, 'hex'),
       repoBindingId: space.repoBindingId,
-      grantedCapabilities: ['verify', 'measure', 'ask', 'run_command', 'publish_release'],
+      grantedCapabilities: ['verify', 'measure', 'ask', 'run_command', 'publish_release', 'read_change_request'],
       ...(options.parent === undefined ? undefined : { parentRunId: options.parent, parentDeferredName: runId }),
       ...(options.taskId === undefined ? undefined : { taskId: options.taskId }),
       ...(options.input === undefined ? undefined : { inputJson: options.input }),
@@ -812,6 +812,8 @@ const verifying = (
   options: {
     readonly measure?: true
     readonly resolve?: true
+    /** The branch it only reads the Repository Profile of. */
+    readonly profileOf?: string
     readonly parent?: string
     /** `io` when left out, so it competes with the other work these tests queue. */
     readonly resourceClass?: ResourceClass
@@ -829,13 +831,15 @@ const verifying = (
         step: name,
         deferredName: `verify/${name}`,
         resourceClass: options.resourceClass ?? 'io',
-        ...(options.resolve === true
-          ? { resolve: { revisions: ['origin/main'] } }
-          : options.measure === undefined
-            ? options.check === undefined
-              ? { suggested: [{ name: 'unit-tests', command: 'bun test' }] }
-              : { checks: [options.check] }
-            : { measure: { plan, samples: 3, calibrate: true } })
+        ...(options.profileOf !== undefined
+          ? { profile: { branch: options.profileOf } }
+          : options.resolve === true
+            ? { resolve: { revisions: ['origin/main'] } }
+            : options.measure === undefined
+              ? options.check === undefined
+                ? { suggested: [{ name: 'unit-tests', command: 'bun test' }] }
+                : { checks: [options.check] }
+              : { measure: { plan, samples: 3, calibrate: true } })
       })
     )
 
@@ -4970,6 +4974,28 @@ contract('Claiming the oldest Run first', () => {
     })
   )
 
+  it.live(
+    "offers a read of the default branch's Profile by the repository's platform, and another's by the Run's",
+    () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        yield* run(repositoryIs(space, 'macos'))
+
+        const mac = { projectPlatforms: ['macos'] } as const
+        const atDefault = yield* run(verifying(space, hoursAgo(2), { projectPlatform: 'linux', profileOf: 'main' }))
+
+        const atOther = yield* run(
+          verifying(space, hoursAgo(1), { projectPlatform: 'linux', profileOf: 'release/next' })
+        )
+
+        expect(yield* run(runner(space).claim())).toMatchObject({ runId: atOther, unit: { projectPlatform: 'linux' } })
+        expect(yield* run(runner(space, mac).claim())).toMatchObject({
+          runId: atDefault,
+          unit: { projectPlatform: 'macos' }
+        })
+      })
+  )
+
   it.live("offers a Linux project's Step, and one of a platform not known yet, to a Runner that reports none", () =>
     Effect.gen(function* () {
       const space = yield* run(workspace)
@@ -5019,6 +5045,13 @@ contract('Claiming the oldest Run first', () => {
 
         expect(yield* run(read('release/next', 'macos'))).toEqual({ run: 'macos', repository: null })
         expect(yield* run(read('main', 'macos'))).toEqual({ run: 'macos', repository: 'macos' })
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            recordProjectPlatform(db, { repoBindingId, branch: 'main', platform: 'linux' })
+          )
+        )
+        expect(yield* run(read('release/next', 'macos'))).toEqual({ run: 'macos', repository: 'linux' })
+        yield* run(repositoryIs(space, 'macos'))
 
         const started = yield* run(startedRun(space, yield* run(readingLoop(space))))
 
