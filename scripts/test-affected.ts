@@ -26,6 +26,8 @@ type Suite = {
 
 const vitestSuite = 'bun run test:vitest'
 
+const isVitest = (command: string) => command.startsWith(vitestSuite)
+
 export const suites: readonly Suite[] = [
   { run: vitestSuite, reads: [] },
   {
@@ -148,6 +150,9 @@ export const isDocOnlyChange = (changed: readonly string[]) =>
 export const needsDbMigrate = (changed: readonly string[]) =>
   changed.some(file => !file.endsWith('.md') && !nonDbPrefixes.some(prefix => file.startsWith(prefix)))
 
+/** Files that change what a suite's tests run on, which no test imports: with one of them, the other suites run whole. */
+const everySuiteReads = ['bun.lock', '**/package.json', 'tsconfig.base.json', 'vitest.config.ts']
+
 const bunTestPrefix = 'bun test --timeout=60000 '
 
 /** The commands that run `vitestFiles` and the other suites' tests that `changed` affects. */
@@ -158,12 +163,13 @@ export const affectedCommands = (
 ): readonly string[] => {
   if (changed.length === 0 || isDocOnlyChange(changed)) return []
 
+  const everySuite = anyMatches(changed, everySuiteReads)
   const commands: string[] = []
   const wholeScriptTests: string[] = []
   const changedScriptTests: string[] = []
 
   for (const { run, reads, whole, scriptTest } of suites) {
-    const matchesReads = anyMatches(changed, reads)
+    const matchesReads = everySuite || anyMatches(changed, reads)
 
     if (scriptTest !== undefined) {
       if (matchesReads) wholeScriptTests.push(scriptTest)
@@ -319,7 +325,11 @@ export const endedEarly = (options: {
   const slowest = options.results.toSorted((one, other) => other.seconds - one.seconds).slice(0, 5)
 
   return {
-    passed: changed.length === 0 && options.suites.length === 0 && options.results.every(({ passed }) => passed),
+    passed:
+      changed.length === 0 &&
+      options.suites.length === 0 &&
+      (options.files.length === 0 || options.results.length > 0) &&
+      options.results.every(({ passed }) => passed),
     lines: [
       `Stopped after ${Duration.toSeconds(timeLimit)} s, within the two minutes a check may take. The results so far count.`,
       ...(slowest.length === 0
@@ -328,6 +338,9 @@ export const endedEarly = (options: {
       ...(unfinished.length === 0
         ? []
         : [`Not finished, so left to CI, which runs every test before the merge: ${unfinished.join(', ')}`]),
+      ...(options.files.length > 0 && options.results.length === 0
+        ? ['This fails, because no test file finished.']
+        : []),
       ...(changed.length === 0
         ? []
         : [`This fails, because these changed tests did not finish: ${changed.join(', ')}`]),
@@ -342,18 +355,45 @@ const repositoryAt = Effect.fnUntraced(function* (root: string) {
   const listed = yield* git(root, 'ls-files', '--cached', '--others', '--exclude-standard', '-z')
   const files = [...new Set(listed.split('\0').filter(file => file !== ''))]
 
+  // A file deleted since the last commit is still listed.
+  const deleted = new Set((yield* git(root, 'ls-files', '--deleted', '-z')).split('\0'))
+  const present = files.filter(file => !deleted.has(file))
+
   const texts = yield* Effect.forEach(
-    files.filter(isCode),
-    file =>
-      // A deleted file is still listed until its deletion is committed.
-      Effect.map(
-        Effect.orElseSucceed(fs.readFileString(`${root}/${file}`), () => ''),
-        text => [file, text] as const
-      ),
+    present.filter(isCode),
+    file => Effect.map(fs.readFileString(`${root}/${file}`), text => [file, text] as const),
     { concurrency: 32 }
   )
 
-  return { files, texts: new Map(texts) }
+  return { files: present, texts: new Map(texts) }
+})
+
+/**
+ * Runs `commands` side by side and gives those that had not ended within `limit`, which end then with all they started.
+ */
+export const runWithin = Effect.fnUntraced(function* (
+  commands: readonly string[],
+  options: { readonly limit: Duration.Duration; readonly runFiles: string; readonly budget: number | undefined }
+) {
+  const running = new Set(commands)
+
+  // Vitest starts beside the others, but on one processor after them: it can end early and still count.
+  const inOrder =
+    options.budget === 1 ? commands.toSorted((one, other) => Number(isVitest(one)) - Number(isVitest(other))) : commands
+
+  yield* Effect.forEach(
+    inOrder,
+    command => {
+      const [executable = '', ...args] = commandArgv(command, Option.some(options.runFiles), options.budget)
+
+      return Effect.tap(exitAs(executable, args, { KITMAN_RUN_FILES_DIR: options.runFiles }), () =>
+        Effect.sync(() => running.delete(command))
+      )
+    },
+    { concurrency: options.budget ?? 'unbounded', discard: true }
+  ).pipe(Effect.timeoutOption(options.limit))
+
+  return inOrder.filter(command => running.has(command))
 })
 
 const realVmTestFiles = new Bun.Glob(`apps/cli/${realVmTests}`)
@@ -422,29 +462,20 @@ const main = Effect.gen(function* () {
     () => fs.makeTempDirectoryScoped({ prefix: 'kitman-test-affected-' })
   )
 
-  const running = new Set(commands)
+  const running = yield* runWithin(commands, {
+    limit: Duration.subtract(timeLimit, Duration.millis(performance.now())),
+    runFiles,
+    budget
+  })
 
-  const ended = yield* Effect.forEach(
-    commands,
-    command => {
-      const [executable = '', ...args] = commandArgv(command, Option.some(runFiles), budget)
-
-      return Effect.tap(exitAs(executable, args, { KITMAN_RUN_FILES_DIR: runFiles }), () =>
-        Effect.sync(() => running.delete(command))
-      )
-    },
-    { concurrency: budget ?? 'unbounded' }
-  ).pipe(Effect.timeoutOption(Duration.subtract(timeLimit, Duration.millis(performance.now()))))
-
-  if (Option.isNone(ended)) {
+  if (running.length > 0) {
     const report = yield* Effect.orElseSucceed(fs.readFileString(`${runFiles}/vitest-junit.xml`), () => '')
-    const vitestRuns = commands.some(command => running.has(command) && command.startsWith(vitestSuite))
 
     const { passed, lines } = endedEarly({
-      files: vitestRuns ? choice.run : [],
+      files: running.some(isVitest) ? choice.run : [],
       changed,
       results: resultsIn(report),
-      suites: [...running].filter(command => !command.startsWith(vitestSuite))
+      suites: running.filter(command => !isVitest(command))
     })
 
     yield* Effect.forEach(lines, line => Console.log(line), { discard: true })

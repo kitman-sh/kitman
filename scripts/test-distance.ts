@@ -11,7 +11,8 @@ export const isTest = (file: string) => /\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(f
 export const isCode = (file: string) => /\.(?:[cm]?tsx?|vue)$/u.test(file)
 
 /** The workspace directory of `file`, such as `packages/core`; `scripts` and the like are one of their own. */
-export const packageOf = (file: string) => /^(?:apps|packages|kits)\/[^/]+/u.exec(file)?.[0] ?? file.split('/')[0] ?? ''
+export const packageOf = (file: string) =>
+  /^(?:apps|packages|kits)\/[^/]+/u.exec(file)?.[0] ?? (file.includes('/') ? file.slice(0, file.indexOf('/')) : '')
 
 /**
  * How far a package's tests are from a file of it that nothing imports, such as its manifest or a migration: behind the
@@ -69,7 +70,7 @@ export const importsIn = (root: string, files: readonly string[], texts: Readonl
   const resolved = new Map<string, string | undefined>()
 
   const resolve = (from: string, path: string) => {
-    const home = path.startsWith('.') ? from.slice(0, from.lastIndexOf('/')) : packageOf(from)
+    const home = path.startsWith('.') ? from.slice(0, Math.max(0, from.lastIndexOf('/'))) : packageOf(from)
     const alias = unaliased(from, path)
     const key = `${home} ${path}`
 

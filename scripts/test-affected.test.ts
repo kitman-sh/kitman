@@ -1,5 +1,6 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, test } from 'bun:test'
+import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
@@ -18,7 +19,9 @@ import {
   mergeBase,
   needsDbMigrate,
   resultsIn,
-  suites
+  runWithin,
+  suites,
+  vitestFilesOf
 } from './test-affected'
 import { chooseTests } from './test-distance'
 
@@ -172,9 +175,34 @@ describe('affectedCommands', () => {
     expect(needsDbMigrate(['apps/web/app/pages/index.vue'])).toBe(true)
   })
 
+  test('runs each other suite whole for a change to the dependencies or a manifest, which `bun test` cannot follow', () => {
+    for (const file of ['bun.lock', 'package.json', 'packages/core/package.json']) {
+      const commands = affectedCommands('abc', [file], [])
+
+      expect(commands).toContain('bun run --filter @kitman-sh/software-engineering test')
+      expect(commands.join(' ')).toContain('./scripts/test-affected.test.ts')
+      expect(commands.join(' ')).not.toContain('--changed')
+    }
+  })
+
   test('runs nothing for no change', () => {
     expect(affectedCommands('abc', [], [])).toEqual([])
   })
+})
+
+test('chooses among the files Vitest runs', () => {
+  const run = ['apps/web/app/a.nuxt.test.ts', 'packages/core/src/a.test.ts', 'scripts/vitest-shard-sequencer.test.ts']
+
+  const others = [
+    'apps/cli/src/environments-engine.test.ts',
+    'apps/cli/src/environments.test-support.ts',
+    'kits/software-engineering/src/plan.test.ts',
+    'packages/loop-docs/src/a.test.ts',
+    'packages/npm-release/src/a.test.ts',
+    'scripts/test-rest.test.ts'
+  ]
+
+  expect(vitestFilesOf([...run, ...others])).toEqual(run)
 })
 
 describe('chooseTests', () => {
@@ -249,6 +277,44 @@ describe('a run its time limit ended', () => {
     expect(lines.join('\n')).toContain('packages/a/a.test.ts (12 s)')
     expect(lines.join('\n')).toContain('the merge: packages/a/b.test.ts')
   })
+
+  test('fails when no test file finished', () => {
+    const { passed, lines } = endedEarly({
+      files: ['packages/a/a.test.ts'],
+      changed: ['packages/a/a.ts'],
+      results: [],
+      suites: []
+    })
+
+    expect(passed).toBe(false)
+    expect(lines.join('\n')).toContain('no test file finished')
+  })
+
+  test('ends with all it started, and says which commands had not ended', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-test-affected-' })
+      const script = `${directory}/long.sh`
+      yield* fs.writeFileString(
+        script,
+        `echo $$ >>"${directory}/pids"\nsleep 60 &\necho $! >>"${directory}/pids"\nwait\n`
+      )
+
+      const running = yield* runWithin(['true', `sh ${script}`], {
+        limit: Duration.seconds(2),
+        runFiles: directory,
+        budget: undefined
+      })
+
+      expect(running).toEqual([`sh ${script}`])
+
+      const pids = (yield* fs.readFileString(`${directory}/pids`)).trim().split('\n')
+      expect(pids).toHaveLength(2)
+
+      // One killed may stay a zombie until its new parent collects it.
+      for (const pid of pids)
+        expect(Bun.spawnSync(['ps', '-o', 'stat=', '-p', pid]).stdout.toString()).not.toMatch(/^[^Z\s]/u)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer), Effect.runPromise))
 
   test('fails when a changed test or another suite did not finish, or a finished one failed', () => {
     const given = { files: ['packages/a/a.test.ts'], changed: ['packages/a/a.test.ts'], results, suites: [] }
@@ -362,6 +428,16 @@ describe('a change on a branch', () => {
           'apps/web/other.test.ts',
           'apps/web/page.test.ts'
         ])
+      })
+    ))
+
+  test('leaves out a test deleted since the last commit', () =>
+    inFixture(({ repo, write, ran }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        yield* write({ 'packages/core/a.ts': 'export const value = 3\n' })
+        yield* fs.remove(`${repo}/packages/core/a.test.ts`)
+        expect(yield* ran).toEqual(['apps/web/page.test.ts'])
       })
     ))
 
