@@ -91,6 +91,27 @@ describe('vitest-shard-sequencer', () => {
     ])
   })
 
+  it('starts the files of no recorded time before the short ones, the largest first, as a new one may be long', () => {
+    const weights = { 'long.test.ts': 30, 'middling.test.ts': 5, 'short.test.ts': 4.9, 'shorter.test.ts': 2 }
+
+    const sizes = new Map([
+      ['new-large.test.ts', 40_000],
+      ['new-small.test.ts', 900],
+      ['short.test.ts', 90_000]
+    ])
+
+    const inOrder = [
+      'long.test.ts',
+      'middling.test.ts',
+      'new-large.test.ts',
+      'new-small.test.ts',
+      'short.test.ts',
+      'shorter.test.ts'
+    ]
+
+    expect(inOrder.toReversed().toSorted(compareToRun([], weights, path => sizes.get(path) ?? 0))).toEqual(inOrder)
+  })
+
   it('handles zero-weight files and sorts heaviest files first with path tie-breaking', () => {
     const weights = {
       'z.test.ts': 0,

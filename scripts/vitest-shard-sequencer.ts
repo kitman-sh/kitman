@@ -45,6 +45,7 @@ export const FILE_DURATION_SECONDS = {
   'apps/cli/src/engine-suite-teardown.test.ts': 18.8,
   'packages/agent-runtime/src/project-image.test.ts': 18.3,
   'apps/api/src/routes/hosted-mcp.test.ts': 17.8,
+  'packages/agent-runtime/src/check-environment.secrets.test.ts': 17.7,
   'packages/application/src/program-run.store.missions.contract.test.ts': 17.2,
   'packages/application/src/program-run.store.steps-choices.contract.test.ts': 17.1,
   'packages/agent-runtime/src/agent-step-executor.transcript.test.ts': 16.5,
@@ -62,6 +63,7 @@ export const FILE_DURATION_SECONDS = {
   'packages/application/src/program-run.store.steps.contract.test.ts': 13.2,
   'packages/agent-runtime/src/agent-step-executor.runtime.test.ts': 12,
   'packages/agent-runtime/src/agent-step-executor.opencode.test.ts': 11,
+  'packages/application/src/mission-delivery-grant-deploy.contract.test.ts': 11,
   'packages/sdk/src/repository/evaluate.test.ts': 10.6,
   'apps/api/src/main-thread-watch.test.ts': 10.5,
   'apps/web/app/components/missions/MissionPage.nuxt.test.ts': 10.4,
@@ -132,6 +134,7 @@ export const FILE_DURATION_SECONDS = {
   'packages/db/src/mission-rename-migration.test.ts': 4.6,
   'packages/tasks/src/catalog-measures.contract.test.ts': 4.6,
   'packages/application/src/catalog-measures.contract.test.ts': 4.5,
+  'packages/application/src/mission-delivery-grant-tag.contract.test.ts': 4.5,
   'packages/application/src/program-run/kitman-faults.contract.test.ts': 4.5,
   'packages/live/src/client-connection.test.ts': 4.5,
   'apps/api/src/routes/step-attempt-files.real-postgres.test.ts': 4.4,
@@ -153,6 +156,7 @@ export const FILE_DURATION_SECONDS = {
   'apps/api/src/team-tasks.scenario.real-postgres.test.ts': 4,
   'apps/mcp/src/server-code-mode.test.ts': 4,
   'apps/web/app/components/settings/AuditLog.nuxt.test.ts': 4,
+  'packages/agent-runtime/src/egress/egress-secrets.test.ts': 4,
   'packages/agent-runtime/src/egress/egress.test.ts': 4,
   'packages/agent-runtime/src/materialization-plan.test.ts': 4,
   'packages/agent-runtime/src/runner-authority.test.ts': 4,
@@ -211,6 +215,7 @@ export const FILE_DURATION_SECONDS = {
   'packages/application/src/intent-follows-task.contract.test.ts': 3,
   'packages/application/src/loop-secrets.contract.test.ts': 3,
   'packages/application/src/pm-show.contract.test.ts': 3,
+  'packages/db/src/delete-kit-taxonomy-migration.test.ts': 3,
   'packages/tasks/src/saved-views.contract.test.ts': 3,
   'apps/web/app/components/pm/PmPanel.nuxt.test.ts': 2.9,
   'apps/web/app/components/tasks/mobile-width.nuxt.test.ts': 2.9,
@@ -222,8 +227,10 @@ export const FILE_DURATION_SECONDS = {
   'packages/db/src/runs-without-a-project-migration.test.ts': 2.9,
   'apps/api/src/auth/auth-routes.real-postgres.test.ts': 2.8,
   'apps/mcp/src/code-mode-sidecar.test.ts': 2.8,
+  'apps/web/app/pages/knowledge/docs/guide.nuxt.test.ts': 2.8,
   'packages/application/src/released-deploys.contract.test.ts': 2.8,
   'packages/core/scripts/error-classes.test.ts': 2.8,
+  'packages/db/src/deleted-task-keys-migration.test.ts': 2.8,
   'packages/sdk/src/build/config-keys.test.ts': 2.8,
   'apps/api/src/runner-settings.real-postgres.test.ts': 2.7,
   'apps/cli/src/converse-attach.test.ts': 2.7,
@@ -235,6 +242,9 @@ export const FILE_DURATION_SECONDS = {
   'packages/agent-runtime/src/environment/harnesses.test.ts': 2.7,
   'packages/agent-runtime/src/step-processes.test.ts': 2.7,
   'packages/application/src/mission-gate.contract.test.ts': 2.7,
+  'packages/application/src/program-run.refused-push.contract.test.ts': 2.7,
+  'packages/db/src/mission-cutover-fixture.real-postgres.test.ts': 2.7,
+  'packages/db/src/shipped-runs-migration.test.ts': 2.7,
   'apps/api/src/kitman-feedback-intake.real-postgres.test.ts': 2.6,
   'apps/api/src/pairing.real-postgres.test.ts': 2.6,
   'apps/api/src/services/live-event.service.real-postgres.test.ts': 2.6,
@@ -244,9 +254,12 @@ export const FILE_DURATION_SECONDS = {
   'packages/application/src/release-drain.contract.test.ts': 2.6,
   'packages/application/src/run-context.contract.test.ts': 2.6,
   'packages/application/src/task-agent.contract.test.ts': 2.6,
+  'packages/db/src/carry-kits-to-installs-migration.test.ts': 2.6,
+  'packages/db/src/claim-rank-migration.test.ts': 2.6,
   'packages/db/src/mission-version-migration.test.ts': 2.6,
   'apps/api/src/repo-tokens.real-postgres.test.ts': 2.5,
   'apps/api/src/routes/run-files.real-postgres.test.ts': 2.5,
+  'apps/api/src/routes/teams.test.ts': 2.5,
   'apps/web/app/components/runs/RunList.nuxt.test.ts': 2.5,
   'apps/web/app/components/settings/GitlabRunnerAccess.nuxt.test.ts': 2.5,
   'apps/web/app/components/settings/NetworkHosts.nuxt.test.ts': 2.5,
@@ -423,16 +436,35 @@ export const RUN_FIRST = 'VITEST_RUN_FIRST'
 
 const runFirst = (env: NodeJS.ProcessEnv = process.env) => env[RUN_FIRST]?.split('\n') ?? []
 
-/** The order to start test files in: those of `first` as it has them, then the others, the longest first. */
+/** Recorded files that take less than this fill the end of a run, where a longer one would outlast the others. */
+const shortSeconds = 5
+
+/**
+ * The order to start test files in: those of `first` as it has them, then the others, the longest first. One of no
+ * recorded time may be new and long, so those go before the short ones, the largest file first: of the files that take
+ * 10 s or more, nine in ten are larger than two thirds of the unrecorded ones.
+ */
 export const compareToRun = (
   first: readonly string[],
-  weights: Readonly<Record<string, number>> = FILE_DURATION_SECONDS
+  weights: Readonly<Record<string, number>> = FILE_DURATION_SECONDS,
+  sizeOf: (path: string) => number = () => 0
 ) => {
-  const at = (path: string) => ({ path, weight: weightOf(path, weights) })
   const places = new Map(first.map((path, place) => [path, place]))
   const place = (path: string) => places.get(path) ?? first.length
 
-  return (left: string, right: string) => place(left) - place(right) || compareByWeightThenPath(at(left), at(right))
+  const at = (path: string) => {
+    const weight = weightOf(path, weights)
+
+    return Object.hasOwn(weights, path)
+      ? { path, weight, group: weight < shortSeconds ? 2 : 0 }
+      : { path, weight: sizeOf(path), group: 1 }
+  }
+
+  return (left: string, right: string) => {
+    const [one, other] = [at(left), at(right)]
+
+    return place(left) - place(right) || one.group - other.group || compareByWeightThenPath(one, other)
+  }
 }
 
 /**
@@ -456,7 +488,8 @@ export class WeightedShardSequencer extends BaseSequencer {
   }
 
   override sort(files: TestSpecification[]): Promise<TestSpecification[]> {
-    const compare = compareToRun(runFirst())
+    const sizes = new Map(files.map(spec => [this.specPath(spec), Bun.file(spec.moduleId).size]))
+    const compare = compareToRun(runFirst(), FILE_DURATION_SECONDS, path => sizes.get(path) ?? 0)
 
     return Promise.resolve(
       [...files].toSorted((left, right) => {
