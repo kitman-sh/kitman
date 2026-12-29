@@ -37,17 +37,19 @@ const Report = Schema.fromJsonString(
 )
 
 /**
- * What the real-VM tests cover: themselves and their support files, what those name of the CLI and the Runner, and the
- * files they read. A change elsewhere, such as in `@kitman/core`, is only held to them by a Release's gate.
+ * What the real-VM tests cover: themselves and their support files, the CLI's and the Runner's code they reach, and the
+ * files they read. No landing holds a change elsewhere, such as in
+ * `@kitman/core`, to them, and no Release does until CI runs them.
  */
 export const realVmTestInputs = [
   `apps/cli/${realVmTests}`,
   'apps/cli/{real-vm-tests,vitest.config}.ts',
   'apps/cli/src/{checkout,checks-in-vm,docker-build,egress-decider,engine-downloads,engine-service,environment-checks,environments,fake-model-server,fake-sign-in,harnesses,lookup-recorder,mediated-machines,own-herdr-core,own-network,runner-service,runner-start,secret-proxy-decider,trusted-host}.test-support.ts',
   'apps/cli/src/{egress-for-tests,engine-service.fixture,runner-process.fixture,shared-images.test-global-setup}.ts',
-  'apps/cli/src/{runner-egress,runner-engine,runner-settings,runner-startup,user-unit}.ts',
+  'apps/cli/src/{runner-egress,runner-engine,runner-settings,runner-startup,service-switch,user-unit}.ts',
   'packages/agent-runtime/src/{egress,environment}/*',
-  'packages/agent-runtime/src/{agent-step-executor,check-docker,check-environments,check-postgres,check-postgres-container,check-stall,command,docker-secret-proxy,environment-snapshots,herdr-core-connection,kvm-host,project-image,resource-budget,runner-authority,runner-slice,secret-proxy,step-processes,verification-executor}.ts',
+  'packages/agent-runtime/src/{agent-step-executor,certificate-trust,check-docker,check-environment,check-environments,check-files,check-postgres,check-postgres-container,check-stall,checkout-files,checkout-git,checks-under-way,command,docker-command,docker-sandbox,docker-secret-proxy,egress-proxy,environment-shell,environment-snapshots}.ts',
+  'packages/agent-runtime/src/{half-close-relay,helper-scripts,herdr-core-connection,kvm-host,loopback-tunnel,package-cache,process-identity,project-image,resource-budget,runner-authority,runner-slice,runner-storage,secret-proxy,srt-sandbox,srt-step,step-containers,step-herdr-core,step-processes,tag-versions,temp-directory,thread-budget,verification-executor,warm-bases}.ts',
   'packages/agent-runtime/src/{checked-origin,client-hello,detached-process,half-close,real-work,unix-sockets,unlinked-workspace}.test-support.ts',
   'docker/environment/*',
   'docs/research/environments/project-types/*.json',
@@ -59,8 +61,6 @@ const covered = realVmTestInputs.map(glob => new Bun.Glob(glob))
 /** The files of `changed` that the real-VM tests cover. */
 export const coveredByRealVmTests = (changed: readonly string[]) =>
   changed.filter(file => covered.some(glob => glob.match(file)))
-
-const notRecorded = (reason: string) => new ScriptError({ message: `${reason}. Nothing was recorded.` })
 
 /**
  * Runs the Vitest tests each of `suites` names, one suite after another, and writes `record`, when given one, if all of
@@ -79,9 +79,13 @@ export const testEnvironments = <E, R>(options: {
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+
+    const failed = (reason: string) =>
+      new ScriptError({ message: options.record === undefined ? reason : `${reason}. Nothing was recorded.` })
+
     const obstacle = yield* options.obstacle
 
-    if (obstacle !== undefined) return yield* notRecorded(`The environment suite cannot run: ${obstacle}`)
+    if (obstacle !== undefined) return yield* failed(`The environment suite cannot run: ${obstacle}`)
 
     const report = `${yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-environments-' })}/report.json`
 
@@ -115,7 +119,7 @@ export const testEnvironments = <E, R>(options: {
         )
       )
 
-      if ((yield* vitest.exitCode) !== 0) return yield* notRecorded('The environment suite failed')
+      if ((yield* vitest.exitCode) !== 0) return yield* failed('The environment suite failed')
 
       const { testResults } = yield* Schema.decodeEffect(Report)(yield* fs.readFileString(report))
 
@@ -125,11 +129,11 @@ export const testEnvironments = <E, R>(options: {
     const results = (yield* Effect.forEach(options.suites, resultsOf)).flat()
     const unproven = results.filter(({ status }) => status !== 'passed').map(({ title }) => title)
 
-    if (unproven.length > 0) return yield* notRecorded(`These cases did not run: ${unproven.join(', ')}`)
+    if (unproven.length > 0) return yield* failed(`These cases did not run: ${unproven.join(', ')}`)
 
     const cases = results.map(({ title }) => title)
 
-    if (!Arr.isArrayNonEmpty(cases)) return yield* notRecorded('The environment suite has no cases')
+    if (!Arr.isArrayNonEmpty(cases)) return yield* failed('The environment suite has no cases')
 
     if (options.record === undefined) return yield* Console.log(`${cases.length} cases passed with real VMs`)
 
@@ -153,10 +157,14 @@ const measurements = 'environments-measurements.test.ts'
  */
 const checkWorkers = 2
 
-/** Whether a change since the merge base touches what the cases cover, which it says. Without a merge base, it may. */
-const isAffected = Effect.gen(function* () {
-  const root = yield* runCommand('git', ['rev-parse', '--show-toplevel'])
-  const base = yield* mergeBase(root, yield* Config.option(Config.String('KITMAN_BASE_REVISION')))
+export const workersFor = (budget: number | undefined) => Math.min(budget ?? checkWorkers, checkWorkers)
+
+/**
+ * Whether the change in the checkout at `root` since its merge base with `given`, or with origin's default branch,
+ * touches what the cases cover, which it says. Without a merge base, it may.
+ */
+export const isAffected = Effect.fnUntraced(function* (root: string, given: Option.Option<string>) {
+  const base = yield* mergeBase(root, given)
 
   if (Option.isNone(base)) {
     yield* Console.log('No merge base to compare with, so the real-VM tests run.')
@@ -169,7 +177,7 @@ const isAffected = Effect.gen(function* () {
 
   yield* Console.log(
     first === undefined
-      ? `Not run: the real-VM tests. None of the ${changed.length} files changed since ${base.value} is one they cover. A Release's gate runs them.`
+      ? `Not run: the real-VM tests. None of the ${changed.length} files changed since ${base.value} is one they cover.`
       : `The real-VM tests run, as they cover ${first}${others.length === 0 ? '' : ` and ${others.length} more`} of the files changed since ${base.value}.`
   )
 
@@ -182,7 +190,14 @@ const main = Effect.gen(function* () {
   if (rest.length > 0 || (mode !== undefined && mode !== '--check' && mode !== '--affected'))
     return yield* new ScriptError({ message: 'usage: bun scripts/test-environments.ts [--check | --affected]' })
 
-  if (mode === '--affected' && !(yield* isAffected)) return
+  if (
+    mode === '--affected' &&
+    !(yield* isAffected(
+      yield* runCommand('git', ['rev-parse', '--show-toplevel']),
+      yield* Config.option(Config.String('KITMAN_BASE_REVISION'))
+    ))
+  )
+    return
 
   const runFiles = yield* Config.option(Config.String('KITMAN_RUN_FILES_DIR'))
   const budget = threadBudget(Option.getOrUndefined(yield* Config.option(Config.String('VITEST_MAX_WORKERS'))))
@@ -190,9 +205,7 @@ const main = Effect.gen(function* () {
   yield* testEnvironments({
     obstacle: environmentObstacle(),
     suites: [['apps/cli/src/environments-', '--exclude', `**/${measurements}`], [`apps/cli/src/${measurements}`]],
-    ...(mode === undefined
-      ? { record: environmentSuiteRecordFile }
-      : { workers: Math.min(budget ?? checkWorkers, checkWorkers) }),
+    ...(mode === undefined ? { record: environmentSuiteRecordFile } : { workers: workersFor(budget) }),
     ...(Option.isSome(runFiles) && runFiles.value !== '' ? { runFiles: runFiles.value } : undefined)
   })
 })
