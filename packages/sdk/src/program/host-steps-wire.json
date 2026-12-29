@@ -2047,6 +2047,9 @@
               "type": "string"
             }
           },
+          "profileUnread": {
+            "type": "string"
+          },
           "approved": {
             "type": "string"
           },

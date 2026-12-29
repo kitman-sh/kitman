@@ -26,6 +26,7 @@ import {
   noteInBranches,
   OutputInvalid,
   QuestionRefused,
+  recordByName,
   scopedName,
   ScriptedToLose,
   StepFailed,
@@ -387,7 +388,7 @@ export const step = <
           Activity.make({ name: `step/${visit}`, success: VisitEntry, execute: Effect.succeed(journaled.entry) })
         )
 
-        run.visits.push(visitRecord(visit, name, entry, scripted !== undefined))
+        recordByName(run.visits, visitRecord(visit, name, entry, scripted !== undefined))
 
         return yield* exit
       }).pipe(

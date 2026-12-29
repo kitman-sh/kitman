@@ -5,7 +5,8 @@ import {
   RunDisplayStates,
   type LatestLoopRuns,
   type RunDisplayState,
-  type RunStatus
+  type RunStatus,
+  type VerifyRequest
 } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
@@ -33,6 +34,7 @@ import {
   runnerReplicas,
   runners,
   runs,
+  runVerifications,
   stepAttempts,
   taskRelations,
   workUnits
@@ -661,6 +663,80 @@ contract('The Workspace Runs read against Postgres', () => {
         expect(idsOf(partial)).toEqual([`${id}-renumbered-parent`, `${id}-parent`])
         expect(idsOf(succeeded)).toEqual([`${id}-rebuilt-parent`, `${id}-settled-parent`])
       })
+  )
+
+  it.live('shows a Run partial for a check that failed, but not for a Repository Profile it could not read', () =>
+    Effect.gen(function* () {
+      const loopId = `${id}-verified`
+      const repoBindingId = `${id}-verified-repo`
+      const [unread, unchecked] = [`${id}-unread`, `${id}-unchecked`]
+
+      const failed = (runId: string, step: string, requestJson: VerifyRequest) => ({
+        id: createId(),
+        workspaceId: otherWorkspaceId,
+        runId,
+        repoBindingId,
+        step,
+        deferredName: step,
+        revision: 'origin/main',
+        checksJson: [],
+        requestJson,
+        status: 'failed' as const
+      })
+
+      yield* Effect.promise(() =>
+        runtime.runPromise(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+            const now = toDate(wallClockMillis())
+
+            yield* db.insert(repoBindings).values({
+              id: repoBindingId,
+              workspaceId: otherWorkspaceId,
+              provider: 'gitlab',
+              host: 'gitlab.com',
+              owner: `acme-${id}`,
+              name: 'verified',
+              defaultTargetBranch: 'main',
+              createdAt: now,
+              updatedAt: now
+            })
+            yield* db.insert(runs).values(
+              [unread, unchecked].map((runId, index) =>
+                runRow({
+                  id: runId,
+                  workspaceId: otherWorkspaceId,
+                  status: 'completed',
+                  loopId,
+                  createdAt: createdAtOf(200 + index)
+                })
+              )
+            )
+            yield* db
+              .insert(runVerifications)
+              .values([
+                failed(unread, 'pipeline:profile', { profileOf: 'main' }),
+                failed(unchecked, 'verify', { checks: ['test'] })
+              ])
+          })
+        )
+      )
+
+      const scope = { workspaceId: otherWorkspaceId, loop: loopId }
+      const shown = yield* list(scope)
+
+      const overview = yield* Effect.promise(() =>
+        runtime.runPromise(Effect.flatMap(RunOperations, operations => operations.show(unread)))
+      )
+
+      expect(shown.items.map(item => [item.run.id, item.display.state, item.display.summary])).toEqual([
+        [unchecked, 'partial', 'verify failed'],
+        [unread, 'succeeded', undefined]
+      ])
+      expect(idsOf(yield* list({ ...scope, states: ['partial'] }))).toEqual([unchecked])
+      expect(idsOf(yield* list({ ...scope, states: ['succeeded'] }))).toEqual([unread])
+      expect(overview.display.state).toBe('succeeded')
+    })
   )
 
   it.live("lists the Workspace's top-level Runs newest first, each labelled, with its Loop, Task and mini graph", () =>
