@@ -1037,7 +1037,10 @@ export const RunnerLoad = Schema.Struct({
 
 /** The Runner a verification ran on, as it was when the verification started and finished. */
 export const VerificationEnvironment = Schema.Struct({
+  /** The cores its Runner may use. */
   cores: Count,
+  /** All the cores of its machine, which its load is on; absent from older Runners. */
+  machineCores: Schema.optionalKey(Count),
   totalMemoryMb: Count,
   /** Its resource class was `exclusive`, so no other compute ran beside it. */
   isolated: Schema.Boolean,

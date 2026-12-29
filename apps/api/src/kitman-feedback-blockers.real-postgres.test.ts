@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@effect/vitest'
+import { beforeAll, describe, expect, it } from '@effect/vitest'
 import { feedbackFixedEvent, KitmanDb, reconcileFeedbackFixes } from '@kitman/application'
 import { createId } from '@kitman/core'
 import { toDate, wallClockMillis } from '@kitman/core/time'
@@ -206,6 +206,8 @@ const categoryOf = (taskId: string) =>
   )
 
 contract('blocking a Mission on Kitman Feedback on real PostgreSQL', () => {
+  beforeAll(() => Effect.runPromise(Effect.all([started, seeded], { discard: true })))
+
   it.effect('records feedback.fixed at link time for a Feedback whose fix already runs, with no poll or restart', () =>
     Effect.gen(function* () {
       const { missionId, taskId } = yield* missionTask('Link time')

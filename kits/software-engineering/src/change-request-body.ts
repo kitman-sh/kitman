@@ -2,7 +2,6 @@ import {
   isBlocking,
   pipelineStatus,
   testsNotRunReasons,
-  verify,
   type MergedFinding,
   type ScopeJudgement,
   type SettledRound,
@@ -13,6 +12,7 @@ import * as Effect from 'effect/Effect'
 import * as Struct from 'effect/Struct'
 import { type Conclusion, conclusionSection } from './conclusion'
 import { outOfScopeSection } from './out-of-scope'
+import { verifyPastOverload } from './runner-stopped'
 
 /** Each part of the Task the reviewer found not done, as a blocker the implementer fixes or rebuts like any other. */
 export const scopeFindings = (scope: ScopeJudgement | undefined): readonly MergedFinding[] =>
@@ -62,7 +62,7 @@ export const landingTier = (name: string, changeRequestId: string) =>
  * to run has no skips to compare; a head Kitman otherwise could not verify ran none.
  */
 export const verifyHead = (name: string, revision: string, tier?: VerifyTier) =>
-  verify(name, { revision, ...(tier === undefined ? undefined : { tier }) }).pipe(
+  verifyPastOverload(name, { revision, ...(tier === undefined ? undefined : { tier }) }).pipe(
     Effect.map(head => ({ failing: brokenChecks(head).map(check => check.name), notRun: testsNotRunReasons(head) })),
     Effect.catchTag('StepFailed', failed =>
       Effect.succeed({

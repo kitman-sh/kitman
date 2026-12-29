@@ -35,9 +35,11 @@ import {
   workUnits,
   type WorkUnitKind
 } from '@kitman/db'
+import { afterCommit } from '@kitman/db/pg'
 import { readableRun, TeamReader } from '@kitman/db/team-reader'
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, not, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
+import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import { buildEndedIn } from '../catalog-measures'
 import { deployFinishedIn, releaseFinishedIn } from '../release-events'
@@ -55,7 +57,7 @@ import { claimsSettledIn, dropClaimWaitsIn } from './claims'
 import { discardUploads } from '../run-file-uploads'
 import { claimableRun, leaseHolderServes, unpausedRun } from '../runner-eligibility'
 import { failPendingSteers, failRunSteers } from '../steering'
-import type { Notifications, TaskProgress } from '@kitman/tasks/application'
+import { Notifications, type TaskProgress } from '@kitman/tasks/application'
 import {
   type ProgramLease,
   type StoreContext,
@@ -83,6 +85,7 @@ import {
   type TeamReach,
   unsettledStatuses
 } from './shared'
+import { maxUnrecordedClaims } from './unrecorded-claims'
 import { endRunIn, readJournal } from './journal'
 import { cancelOpenQuestionsIn } from './questions'
 import { queuedWork } from './queue'
@@ -101,8 +104,8 @@ export interface LifecycleStore {
     readonly teamIds: readonly string[]
     /** The Runner reaches every Team of the Workspace, so `teamIds` need not list them. */
     readonly everyTeam?: boolean
-    /** The personal Runner also serves its owner's work in Workspaces they attached it to. */
-    readonly attached?: boolean
+    /** The Workspaces its owner attached the personal Runner to, where it also serves their work. */
+    readonly attachedWorkspaceIds?: readonly string[]
     /** The Runner serves the whole Workspace, so it also takes Runs without a Team. */
     readonly wholeWorkspace?: boolean
     readonly runnerId: string
@@ -322,6 +325,17 @@ export const lifecycleStore = ({
 
       if (failed) yield* Effect.logWarning('run_stuck', { runId: stuck.runId, workUnitId: stuck.id })
     }).pipe(Effect.catch(error => Effect.logWarning('run_stuck_not_failed', { runId: stuck.runId }, error.message)))
+
+  /** Reports a Run whose program is claimed again and again without progress; a failure to never costs the claim. */
+  const reportStalled = (runId: string) =>
+    Effect.map(Notifications, notifications =>
+      db
+        .transaction(tx => Effect.flatMap(currentDate, now => occupationEnded(tx, runId, now)))
+        .pipe(
+          Effect.catchCause(cause => Effect.logWarning('run_stalled_not_reported', { runId }, Cause.pretty(cause))),
+          Effect.provideService(Notifications, notifications)
+        )
+    )
 
   const waitingOf = (runIds: readonly string[]) =>
     Effect.gen(function* () {
@@ -553,7 +567,12 @@ export const lifecycleStore = ({
 
                 if (unit === undefined) return undefined
 
-                if (held === undefined) yield* resolveRun(unit.runId, ['no_runner'])
+                if (held === undefined) {
+                  yield* resolveRun(unit.runId, ['no_runner'])
+
+                  // After the claim commits: the Run's lock comes before its orchestration Work Unit's.
+                  if (unit.unrecordedClaims >= maxUnrecordedClaims) yield* afterCommit(yield* reportStalled(unit.runId))
+                }
 
                 const [run] = yield* tx.select().from(runs).where(eq(runs.id, unit.runId)).limit(1)
                 const digest = run?.kitBundleDigest

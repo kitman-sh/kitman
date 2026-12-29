@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@effect/vitest'
+import { beforeAll, describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
 import { newTestKey } from '@kitman/application/secret-keyring-fixture'
 import { createId, type RepoTokenPurpose } from '@kitman/core'
@@ -263,6 +263,8 @@ const workspaceOn = (name: string, host: string) =>
   })
 
 contract('Tokens people enter for GitLab repositories, over the API', () => {
+  beforeAll(() => Effect.runPromise(Effect.asVoid(started)))
+
   it.live(
     'keeps a token a member enters, lists it without the token, and never answers with it',
     () =>
