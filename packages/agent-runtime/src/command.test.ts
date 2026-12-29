@@ -27,6 +27,18 @@ describe('runShell', () => {
     }).pipe(Effect.provide(BunServices.layer))
   )
 
+  it.live('keeps what a command printed before it ran out of time', () =>
+    Effect.gen(function* () {
+      const ran = (command: string) => runShell(command, { cwd: '.', timeout: '1 second' })
+
+      expect(yield* ran('echo one; echo two >&2; exec sleep 60')).toEqual({
+        exitCode: undefined,
+        output: expect.stringMatching(/^(one\ntwo|two\none)\nTimed out$/u)
+      })
+      expect(yield* ran('exec sleep 60')).toEqual({ exitCode: undefined, output: 'Timed out' })
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
   it.live(
     'drains stderr past a socket buffer while keeping its output log stalls',
     () =>

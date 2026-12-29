@@ -250,7 +250,11 @@ export default defineRepository({ network: ${encodeUnknownJsonStringSync(['plain
   it.live('ask the baseline only of the files of the tests a passing check skipped', () =>
     Effect.gen(function* () {
       const file = "it's.test.ts"
-      const repository = yield* checkedOrigin({ main: { [file]: 'reads', 'other.test.ts': '' }, feature: {} })
+      const repository = yield* checkedOrigin({
+        main: { [file]: 'reads', 'other.test.ts': '' },
+        feature: { 'feature.txt': '' }
+      })
+
       const here = yield* engineRunningHere()
 
       const junit = (body: string) =>
@@ -261,7 +265,7 @@ export default defineRepository({ network: ${encodeUnknownJsonStringSync(['plain
         checkedWork(repository, [
           {
             name: 'test',
-            command: `if test "$(git rev-parse HEAD)" = ${repository.feature}; then ${junit('<skipped/>')}; else ${junit('')}; git status --porcelain; git diff --name-only "$KITMAN_BASE_REVISION" HEAD; fi`,
+            command: `if test -f feature.txt; then ${junit('<skipped/>')}; else ${junit('')}; git status --porcelain; git diff --name-only "$KITMAN_BASE_REVISION" HEAD; fi`,
             fullCommand: 'echo whole'
           }
         ])
@@ -276,7 +280,7 @@ export default defineRepository({ network: ${encodeUnknownJsonStringSync(['plain
         checkedWork(repository, [
           {
             name: 'test',
-            command: `if test "$(git rev-parse HEAD)" = ${repository.feature}; then ${junit('<skipped/>')}; fi`,
+            command: `if test -f feature.txt; then ${junit('<skipped/>')}; fi`,
             fullCommand: 'git rev-parse HEAD'
           }
         ])
@@ -444,11 +448,11 @@ setsid sleep 300 >/dev/null 2>&1 & echo $! >/tmp/${repository.feature}`
 
       const outcome = yield* verifying(
         { sandbox: inVm(here.engine), checkTimeout: '1 second' },
-        checkedWork(repository, [{ name: 'slow', command: 'sleep 60' }, passing])
+        checkedWork(repository, [{ name: 'slow', command: 'echo started; sleep 60' }, passing])
       )
 
       expect(outcome.evidence?.head.checks).toMatchObject([
-        { name: 'slow', status: 'failed', outputTail: 'Timed out' },
+        { name: 'slow', status: 'failed', outputTail: 'started\nTimed out' },
         { name: 'test', status: 'passed' }
       ])
       expect(outcome.evidence?.head.checks[0]).not.toHaveProperty('exitCode')

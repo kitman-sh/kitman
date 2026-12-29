@@ -2,6 +2,7 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import { decodeJsonString } from '@kitman/core/json'
 import { checkTests, testDigest, testsNotRun, type CheckTests } from '@kitman/core'
 import { describe, expect, it } from '@effect/vitest'
+import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
@@ -209,6 +210,7 @@ describe('verificationExecutor', () => {
         readonly checks?: readonly { readonly name: string; readonly command: string }[]
         readonly manifest?: Readonly<Record<string, string>>
         readonly refuses?: string
+        readonly checkTimeout?: Duration.Input
         readonly known?: (trees: { readonly tree: string; readonly baselineTree: string }) => readonly KnownEvidence[]
       } = {}
     ) =>
@@ -222,7 +224,8 @@ describe('verificationExecutor', () => {
           rootDir,
           resolveChecks: givenChecks,
           known: () => Effect.succeed(options.known?.(host) ?? []),
-          postgres: fake.postgres
+          postgres: fake.postgres,
+          ...(options.checkTimeout === undefined ? undefined : { checkTimeout: options.checkTimeout })
         })({ ...work(host.origin, host.revision), checks: [...(options.checks ?? [check])] })
 
         return { outcome, fake }
@@ -417,6 +420,49 @@ describe('verificationExecutor', () => {
         }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
       )
 
+      it.live(
+        'runs only the files of its failed tests on the fresh one, and the whole check when they tell of none',
+        () =>
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem
+            const runs = `${yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-runs-' })}/runs`
+            const failing = { [`${reads} > a`]: 'failed', [`${writes} > b`]: 'passed' } as const
+            const changedFiles = 'git diff --name-only "$KITMAN_BASE_REVISION" HEAD'
+
+            /** Notes at the head which files it was asked of after its first run. */
+            const checkThat = (reports: Outcomes) => {
+              const check = affected({ head: failing, rerun: reports, files: { [`${reads} > a`]: 'passed' } })
+
+              return {
+                ...check,
+                command: `if test -f feature.txt; then (echo "on $(${changedFiles} | tr '\\n' ' ')") >> '${runs}'; fi\n${check.command}`
+              }
+            }
+
+            const told = yield* verifyWith(checkThat({ [`${reads} > a`]: 'passed' }), { manifest })
+
+            expect(told.outcome.evidence?.head.checks).toMatchObject([
+              {
+                name: 'db',
+                command: expect.stringContaining('on $('),
+                status: 'passed',
+                tests: { passed: 2, failed: 0, environmentFailure: { failedTests: [`${reads} > a`] } }
+              }
+            ])
+            expect(told.fake.started).toEqual(['verification-1', 'verification-1-baseline', 'verification-1-rerun-1'])
+            expect((yield* fs.readFileString(runs)).trimEnd().split('\n').slice(1)).toEqual([`on ${reads} `.trimEnd()])
+
+            const untold = yield* verifyWith(checkThat({}), { manifest })
+
+            expect(untold.fake.started).toEqual([
+              'verification-1',
+              'verification-1-baseline',
+              'verification-1-rerun-1',
+              'verification-1-rerun-1-whole'
+            ])
+          }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
       it.live('says the tests passed at the baseline when a fresh one fails them too', () =>
         Effect.gen(function* () {
           const { outcome } = yield* verifyWith(
@@ -579,6 +625,53 @@ describe('verificationExecutor', () => {
               tests: { failuresSince: { baselineTree: moved.outcome.evidence?.baseline?.tree, atBaseline: 'failed' } }
             }
           ])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+    })
+
+    describe('for a check that ran out of time', () => {
+      const report = (cases: string) => `printf '%s' '${cases}' > "$KITMAN_RUN_FILES_DIR/junit.xml"`
+
+      const slow = {
+        name: 'db',
+        command: `if test -f feature.txt; then echo half; ${report('<testcase classname="a.test.ts" name="passes"/><testcase classname="a.test.ts" name="fails"><failure/></testcase>')}; exec sleep 60; fi`,
+        fullCommand: 'echo whole'
+      }
+
+      it.live('keeps what it printed and says how far it came, and runs it nowhere again', () =>
+        Effect.gen(function* () {
+          const { outcome, fake } = yield* verifyWith(slow, { checkTimeout: '3 seconds' })
+          const [check] = outcome.evidence?.head.checks ?? []
+
+          expect(check).toMatchObject({
+            status: 'failed',
+            outputTail: 'half\nTimed out after 2 tests: 1 passed, 1 failed, 0 skipped',
+            tests: { failedTests: ['a.test.ts > fails'] }
+          })
+          expect(check).not.toHaveProperty('exitCode')
+          expect(outcome.evidence?.baseline?.checks).toEqual([])
+          expect(fake.started).toEqual(['verification-1'])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.live('leaves what Kitman holds of the whole check at the baseline to judge it', () =>
+        Effect.gen(function* () {
+          const { outcome, fake } = yield* verifyWith(slow, {
+            checkTimeout: '3 seconds',
+            known: ({ baselineTree }) => [
+              {
+                tree: baselineTree,
+                name: slow.name,
+                command: slow.fullCommand,
+                passed: true,
+                skippedTests: [],
+                ranDigests: []
+              }
+            ]
+          })
+
+          expect(outcome.evidence).toMatchObject({ head: { checks: [{ status: 'failed' }] }, baseline: { checks: [] } })
+          expect(fake.started).toEqual(['verification-1'])
         }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
       )
     })

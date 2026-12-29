@@ -226,13 +226,22 @@ export const stalledNote = (after: Duration.Duration) =>
 /** How a command that ran out of time reads. */
 export const timedOut = { exitCode: undefined, output: 'Timed out' }
 
+/** How one reads that printed `output` first. */
+export const timedOutAfter = (output: string) =>
+  output === '' ? timedOut : { exitCode: undefined, output: `${output.trimEnd()}\n${timedOut.output}` }
+
 /**
  * Reports how the command that `run` follows exited, with the last `shellOutputTailChars` of the output it drains.
- * With `stall`, a command that makes no progress is left, and its result says `stalled`.
+ * With `stall`, a command that makes no progress is left, and its result says `stalled`; with `timeout`, one that runs
+ * longer is, and its output ends as `timedOut` reads.
  */
 export const observeCommand = <E, R>(
   command: string,
-  options: { readonly onOutput?: OutputSink | undefined; readonly stall?: ProgressWatch | undefined },
+  options: {
+    readonly onOutput?: OutputSink | undefined
+    readonly stall?: ProgressWatch | undefined
+    readonly timeout?: Duration.Input | undefined
+  },
   run: (
     drain: <E, R>(output: Stream.Stream<Uint8Array, E, R>) => Effect.Effect<void, E, R>
   ) => Effect.Effect<number, E, R>
@@ -257,29 +266,48 @@ export const observeCommand = <E, R>(
     const exited = Effect.map(run(drain), exitCode => ({ exitCode }))
     const { stall } = options
 
-    const outcome: { readonly exitCode: number | undefined; readonly stalled?: Duration.Duration } = yield* stall ===
-    undefined
-      ? exited
-      : Effect.raceFirst(
-          exited,
-          Effect.map(
-            stalled(stall, () => lastOutputAt),
-            after => ({ exitCode: undefined, stalled: after })
+    const watched: Effect.Effect<
+      { readonly exitCode: number | undefined; readonly stalled?: Duration.Duration },
+      E,
+      R
+    > =
+      stall === undefined
+        ? exited
+        : Effect.raceFirst(
+            exited,
+            Effect.map(
+              stalled(stall, () => lastOutputAt),
+              after => ({ exitCode: undefined, stalled: after })
+            )
           )
-        )
+
+    const outcome = yield* options.timeout === undefined
+      ? watched
+      : Effect.timeoutOrElse(watched, {
+          duration: options.timeout,
+          orElse: () => Effect.succeed({ exitCode: undefined })
+        })
 
     if (log !== undefined) yield* log.flush
 
-    return outcome.stalled === undefined
-      ? { exitCode: outcome.exitCode, output: tail.text() }
-      : { exitCode: undefined, output: `${tail.text()}\n${stalledNote(outcome.stalled)}\n`, stalled: outcome.stalled }
+    if ('stalled' in outcome && outcome.stalled !== undefined)
+      return {
+        exitCode: undefined,
+        output: `${tail.text()}\n${stalledNote(outcome.stalled)}\n`,
+        stalled: outcome.stalled
+      }
+
+    return outcome.exitCode === undefined
+      ? timedOutAfter(tail.text())
+      : { exitCode: outcome.exitCode, output: tail.text() }
   }).pipe(Effect.scoped)
 
 /**
  * Runs `argv` and reports how it exited, with the last `shellOutputTailChars` of stdout and stderr interleaved as one
  * output. Both are read to their end whatever `onOutput` does, so the process never blocks on a full pipe. `env` adds
  * to `commandEnvironment`, or with `extendEnv: false` is the whole
- * environment. With `stall`, a process that makes no progress is ended, and its result says `stalled`.
+ * environment. A process that runs longer than `timeout` is ended and has no exit code, and its output says so last. With
+ * `stall`, a process that makes no progress is ended, and its result says `stalled`.
  */
 export const runProcess = (
   argv: readonly [string, ...string[]],
@@ -312,7 +340,8 @@ export const runProcess = (
       command,
       {
         onOutput: options.onOutput,
-        stall: stall === undefined ? undefined : { ...stall, cpuTime: stall.cpuTime(handle.pid) }
+        stall: stall === undefined ? undefined : { ...stall, cpuTime: stall.cpuTime(handle.pid) },
+        timeout: options.timeout
       },
       drain =>
         Effect.map(
@@ -320,13 +349,7 @@ export const runProcess = (
           ([, , exitCode]) => Number(exitCode)
         )
     )
-  }).pipe(
-    Effect.scoped,
-    Effect.timeoutOrElse({
-      duration: options.timeout,
-      orElse: () => Effect.succeed(timedOut)
-    })
-  )
+  }).pipe(Effect.scoped)
 
 export type ProcessResult = Effect.Success<ReturnType<typeof runProcess>>
 
