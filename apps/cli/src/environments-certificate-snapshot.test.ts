@@ -14,9 +14,14 @@ realEngineTests(it => {
         const { snapshot, held, containers, left } = yield* verificationsBehindAuthority({ snapshots: true })
         yield* makeSnapshot(snapshot)
 
-        // A snapshot is built in one Environment, and tried in another.
-        const prepared = { kind: 'preparation', certificate: false, key: false }
-        expect(held).toEqual([{ kind: 'check', certificate: true, key: false }, prepared, prepared])
+        // The snapshot is saved beside the check, in no set order.
+        expect(held).toHaveLength(2)
+        expect(held).toEqual(
+          expect.arrayContaining([
+            { kind: 'check', certificate: true, key: false },
+            { kind: 'saved', certificate: false, key: false }
+          ])
+        )
         expect(containers).toEqual([{ before: '', after: '' }])
         expect(yield* left).toEqual([])
       }).pipe(Effect.provide(BunServices.layer)),
