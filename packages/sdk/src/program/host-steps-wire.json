@@ -6609,6 +6609,25 @@
           "queued": {
             "type": "boolean"
           },
+          "removed": {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string"
+              },
+              "at": {
+                "type": "string"
+              },
+              "failedChecks": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": ["reason", "at"],
+            "additionalProperties": true
+          },
           "readAt": {
             "type": "string"
           }

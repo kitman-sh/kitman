@@ -1074,10 +1074,11 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | --- | --- | --- | --- |
 | `changeRequestId` | `string` | yes |  |
 | `since` | `string` | no |  |
+| `look` | `number` | no |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `QueueLooked` | result | `status`, `revision?`, `why?`, `readAt?` |
+| `QueueLooked` | result | `status`, `revision?`, `why?`, `failedChecks?`, `readAt?` |
 
 ### `queueLanded`
 

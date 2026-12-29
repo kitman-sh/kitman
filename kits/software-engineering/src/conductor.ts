@@ -1,5 +1,6 @@
 import {
   approveChangeRequest,
+  artifact,
   ask,
   branchPipeline,
   call,
@@ -23,6 +24,7 @@ import {
   mergeChangeRequest,
   MergedFinding,
   mergeQueue,
+  type MergeQueue,
   mergeTurnResource,
   note,
   notRunBeyond,
@@ -122,11 +124,14 @@ const watchLook = '6 hours' as const
 /** The looks it takes, about a week of them, before it leaves the merge to a person for good. */
 const watchLooks = 28
 
-/** How long one look at the forge's merge queue waits for an Event, as GitLab sends none when it drops an entry. */
-const queueLook = '30 minutes' as const
+/**
+ * How long a look at the forge's merge queue waits for an Event before it reads the queue, as GitLab sends none when it
+ * drops an entry and a webhook may be lost: short for the first hour, in which a queue usually lands or drops one.
+ */
+const queueLook = (look: number) => (look <= 30 ? ('2 minutes' as const) : ('30 minutes' as const))
 
 /** The looks at the forge's merge queue, a week of silent ones, before a person looks why it does not move. */
-const queueLooks = 336
+const queueLooks = 364
 
 /** Times a train or the forge's merge queue may throw a ChangeRequest out, at whatever heads, before a person looks. */
 const evictionLimit = 3
@@ -2726,8 +2731,12 @@ const evictedOut = (charge: Charge, at: Conducting, head: string, why: string) =
   return new Again({ at: { ...evicted, behind: true } })
 }
 
-/** GitHub's reasons for an entry that left its merge queue because it merged. */
-const mergedReasons = ['MERGE', 'ALREADY_MERGED']
+/** GitHub's reasons for an entry that left its merge queue because it merged, as its webhook and its API spell them. */
+const mergedReasons = ['MERGE', 'MERGED', 'ALREADY_MERGED']
+
+const saysMerged = (reason: string) => mergedReasons.includes(reason.toUpperCase())
+
+const saysManual = (reason: string) => reason.toUpperCase() === 'MANUAL'
 
 const dequeuedFor = ({ payload }: LoopEvent) =>
   Schema.is(Schema.String)(payload.reason) ? payload.reason : 'no reason given'
@@ -2737,8 +2746,26 @@ export class QueueLooked extends Schema.TaggedClass<QueueLooked>()('QueueLooked'
   status: Schema.Literals(['queued', 'merged', 'closed', 'evicted', 'removed']),
   revision: Schema.optional(Schema.String),
   why: Schema.optional(Schema.String),
+  /** The checks that failed in the queue, where the forge says. */
+  failedChecks: Schema.optional(Schema.Array(Schema.String)),
   readAt: Schema.optional(Schema.String)
 }) {}
+
+/** The removal `queue` tells of, unless it is of an earlier entry: GitHub dates one in whole seconds. */
+const removedSince = ({ removed }: MergeQueue, since: string | undefined) =>
+  removed === undefined || (since !== undefined && Date.parse(removed.at) + 1000 <= Date.parse(since))
+    ? undefined
+    : removed
+
+const evictedFor = (reason: string | undefined, failedChecks: readonly string[] = []) =>
+  new QueueLooked({
+    status: 'evicted',
+    why: [
+      `The forge's merge queue took it out${reason === undefined ? ', and did not say why' : `: ${reason}`}`,
+      ...(failedChecks.length === 0 ? [] : [`failed there: ${failedChecks.join(', ')}`])
+    ].join('; '),
+    ...(failedChecks.length === 0 ? undefined : { failedChecks })
+  })
 
 const closedFrom = (event: LoopEvent) =>
   event.payload.merged === true
@@ -2748,18 +2775,18 @@ const closedFrom = (event: LoopEvent) =>
       })
     : new QueueLooked({ status: 'closed' })
 
-/** Waits one look for the forge's merge queue to land the ChangeRequest or throw it out, since `since`. */
+/** Waits the `look`th look for the forge's merge queue to land the ChangeRequest or throw it out, since `since`. */
 export const queueLooked = step('queueLooked', {
-  payload: { changeRequestId: Schema.String, since: Schema.optional(Schema.String) },
+  payload: { changeRequestId: Schema.String, since: Schema.optional(Schema.String), look: Schema.optional(Schema.Int) },
   success: QueueLooked,
-  run: ({ changeRequestId, since }) =>
+  run: ({ changeRequestId, since, look = 1 }) =>
     Effect.gen(function* () {
       const closing = { event: 'change_request.closed', filter: { changeRequestId } }
       const news = { filter: { changeRequestId }, ...(since === undefined ? undefined : { since }) }
 
       const woke = yield* waitFor('moved', {
         ...closing,
-        timeout: queueLook,
+        timeout: queueLook(look),
         or: [
           { event: 'change_request.dequeued', ...news },
           { event: 'change_request.pipeline', ...news },
@@ -2768,15 +2795,26 @@ export const queueLooked = step('queueLooked', {
       }).pipe(Effect.catchTag('WaitTimedOut', () => Effect.undefined))
 
       if (woke?.type === closing.event) return closedFrom(woke)
-      const reason = woke?.type === 'change_request.dequeued' ? dequeuedFor(woke) : undefined
+      const told = woke?.type === 'change_request.dequeued' ? dequeuedFor(woke) : undefined
 
-      if (reason === 'MANUAL') return new QueueLooked({ status: 'removed' })
+      if (told !== undefined && saysManual(told)) return new QueueLooked({ status: 'removed' })
 
-      if (reason === undefined || mergedReasons.includes(reason)) {
-        const queue = yield* mergeQueue('queue', { changeRequestId })
+      const toldEvicted = told !== undefined && !saysMerged(told)
 
-        if (queue.queued) return new QueueLooked({ status: 'queued', readAt: queue.readAt })
+      const queue = yield* mergeQueue('queue', { changeRequestId }).pipe(
+        // An Event that says why is enough to act on without the names of the checks.
+        Effect.catchTag('StepFailed', failed => (toldEvicted ? Effect.undefined : Effect.fail(failed)))
+      )
 
+      const removed = queue === undefined ? undefined : removedSince(queue, since)
+
+      if (toldEvicted) return evictedFor(told, removed?.failedChecks)
+
+      if (queue?.queued === true) return new QueueLooked({ status: 'queued', readAt: queue.readAt })
+
+      if (removed !== undefined && saysManual(removed.reason)) return new QueueLooked({ status: 'removed' })
+
+      if (removed === undefined || saysMerged(removed.reason)) {
         // It leaves the queue as it merges too, which its closing says a moment later.
         const closed = yield* waitFor('closed', { ...closing, timeout: '2 minutes' }).pipe(
           Effect.catchTag('WaitTimedOut', () => Effect.undefined)
@@ -2785,10 +2823,7 @@ export const queueLooked = step('queueLooked', {
         if (closed !== undefined) return closedFrom(closed)
       }
 
-      return new QueueLooked({
-        status: 'evicted',
-        why: `The forge's merge queue took it out${reason === undefined ? ', and did not say why' : `: ${reason}`}`
-      })
+      return evictedFor(removed?.reason ?? told, removed?.failedChecks)
     })
 })
 
@@ -2825,7 +2860,7 @@ export const queueLanded = step('queueLanded', {
       let since = readAt
 
       for (let look = 1; look <= queueLooks; look++) {
-        const found = yield* queueLooked({ changeRequestId, since })
+        const found = yield* queueLooked({ changeRequestId, since, look })
 
         switch (found.status) {
           case 'queued':
@@ -2843,8 +2878,19 @@ export const queueLanded = step('queueLanded', {
           case 'removed':
             return new NeedsYou({ at, reason: `Someone took it out of the merge queue of ${target}` })
 
-          case 'evicted':
-            return evictedOut(charge, at, head, found.why ?? "The forge's merge queue took it out")
+          case 'evicted': {
+            const why = found.why ?? "The forge's merge queue took it out"
+
+            // A Run shows its artifacts' titles, and not what its Steps gave.
+            yield* artifact('evicted', {
+              kind: 'merge_queue_removal',
+              title: why,
+              text: `At ${head}. ${why}.`,
+              data: { head, failedChecks: found.failedChecks ?? [] }
+            }).pipe(Effect.catchTag('StepFailed', () => Effect.void))
+
+            return evictedOut(charge, at, head, why)
+          }
         }
       }
 
@@ -3593,7 +3639,7 @@ const headFixedAt = (wanted: Wanted, changed: boolean): Conducting => {
  */
 export default defineLoop({
   id: 'conductor',
-  version: '3.2.0',
+  version: '3.3.0',
   intent: {
     goal: 'See its ChangeRequest through to merge, or stop and say what a person must do.',
     doneWhen: [
