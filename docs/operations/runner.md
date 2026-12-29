@@ -1555,7 +1555,8 @@ with any test that failed only the second time after passing the first as `retry
 did not pass again, and any that failed the second time having never run the first, fail it as before. A fresh Postgres
 that will not start fails the verification. A failure stored before a fresh Postgres judged it runs again at the head,
 and the baseline runs again for the outcome of each test: only the files that hold the failed and skipped tests, for a
-check that ran its `affected` command. On the fresh Postgres such a check runs only the files that hold those tests too,
+check that ran its `affected` command. A baseline that passed without a report counts as passing each of them,
+which only has them run again. On the fresh Postgres such a check runs only the files that hold those tests too,
 and all that its `affected` command chooses, on another one, when those files' reports do not tell of each. A check that
 ran out of time keeps what it printed, followed by `Timed out` and by how many tests its reports show had finished. An
 unfinished run says nothing of the rest, so the check runs neither at the baseline nor on a fresh Postgres,

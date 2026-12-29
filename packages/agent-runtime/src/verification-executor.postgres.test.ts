@@ -463,6 +463,52 @@ describe('verificationExecutor', () => {
           }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
       )
 
+      it.live('runs a failure again on a fresh one when the whole check passed at the baseline without a report', () =>
+        Effect.gen(function* () {
+          const unknown = 'made/unknown.test.ts > a'
+
+          const check = {
+            ...affected({ head: { [unknown]: 'failed' }, rerun: { [unknown]: 'passed' } }),
+            fullCommand: 'echo whole'
+          }
+
+          const { outcome, fake } = yield* verifyWith(check, { manifest })
+
+          expect(outcome.evidence?.baseline?.checks).toMatchObject([{ status: 'passed', outputTail: 'whole\n' }])
+          expect(outcome.evidence?.head.checks).toMatchObject([
+            { status: 'passed', tests: { environmentFailure: { failedTests: [unknown] } } }
+          ])
+          expect(fake.started).toEqual(['verification-1', 'verification-1-baseline', 'verification-1-rerun-1'])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
+      it.live('asks the baseline of skipped tests when what Kitman holds of it names no test', () =>
+        Effect.gen(function* () {
+          const id = `${reads} > a`
+          const check = affected({ head: { [id]: 'skipped' }, files: { [id]: 'passed' } })
+
+          const { outcome } = yield* verifyWith(check, {
+            manifest,
+            known: ({ baselineTree }) => [
+              { tree: baselineTree, name: check.name, command: check.fullCommand, passed: true }
+            ]
+          })
+
+          expect(outcome.evidence?.baseline?.checks).toMatchObject([{ status: 'passed', outputTail: `${reads}\n` }])
+          expect(outcome.evidence?.head.checks).toMatchObject([
+            {
+              tests: {
+                skipsSince: {
+                  baselineTree: outcome.evidence?.baseline?.tree,
+                  skippedSinceBaseline: [id],
+                  newNotRun: []
+                }
+              }
+            }
+          ])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
       it.live('starts no other fresh one when the files of its failed tests run out of time there', () =>
         Effect.gen(function* () {
           const check = affected({ head: { [`${reads} > a`]: 'failed' }, files: { [`${reads} > a`]: 'passed' } })
