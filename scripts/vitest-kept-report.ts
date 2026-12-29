@@ -1,5 +1,7 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- written in one call as each file ends, outside any Effect
-import { closeSync, openSync, renameSync, writeFileSync, writeSync } from 'node:fs'
+import { closeSync, mkdirSync, openSync, renameSync, writeFileSync, writeSync } from 'node:fs'
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- as above
+import { dirname } from 'node:path'
 import { JUnitReporter, type Reporter, type SerializedError, type TestModule, type Vitest } from 'vitest/node'
 
 const opening = Buffer.from('<?xml version="1.0" encoding="UTF-8" ?>\n<testsuites name="vitest tests">\n')
@@ -9,7 +11,8 @@ const closing = Buffer.from('</testsuites>\n')
 /** What Vitest's own reporter writes of `modules`. */
 const reportOf = (vitest: Vitest, modules: readonly TestModule[], errors: readonly SerializedError[] = []) => {
   const lines: string[] = []
-  const reporter = new JUnitReporter({ stdout: true })
+  // The empty name, or a run given `--outputFile` would write it there.
+  const reporter = new JUnitReporter({ stdout: true, outputFile: '' })
   const logger = Object.create(vitest.logger, { log: { value: (line: string) => void lines.push(line) } })
 
   return reporter
@@ -37,6 +40,7 @@ export class KeptJUnitReporter implements Reporter {
 
   onInit(vitest: Vitest) {
     this.vitest = vitest
+    mkdirSync(dirname(this.file), { recursive: true })
   }
 
   onTestModuleEnd(module: TestModule) {
@@ -55,7 +59,7 @@ export class KeptJUnitReporter implements Reporter {
         })
   }
 
-  /** Writes in one call, so that a run killed at any time leaves a whole report. */
+  /** Writes it all at once, so that a run killed at any time leaves a whole report. */
   private append(suites: Buffer) {
     const opened = openSync(this.file, this.end === 0 ? 'w' : 'r+')
     const added = this.end === 0 ? Buffer.concat([opening, suites]) : suites
@@ -63,7 +67,9 @@ export class KeptJUnitReporter implements Reporter {
     try {
       const bytes = Buffer.concat([added, closing])
       // With `null` for the length, Bun writes at the start.
-      writeSync(opened, bytes, 0, bytes.byteLength, this.end)
+      let done = 0
+
+      while (done < bytes.byteLength) done += writeSync(opened, bytes, done, bytes.byteLength - done, this.end + done)
     } finally {
       closeSync(opened)
     }

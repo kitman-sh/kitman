@@ -5,6 +5,7 @@ import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Schedule from 'effect/Schedule'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
+import { KeptJUnitReporter } from './vitest-kept-report'
 
 const root = `${import.meta.dirname}/..`
 
@@ -16,17 +17,17 @@ const vitestOf = Effect.fnUntraced(function* (files: Readonly<Record<string, str
   const fs = yield* FileSystem.FileSystem
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
   const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-kept-report-' })
-  const report = `${directory}/vitest-junit.xml`
+  const report = `${directory}/${stock ? '.' : 'made'}/vitest-junit.xml`
 
   yield* fs.symlink(`${root}/node_modules`, `${directory}/node_modules`)
   yield* fs.writeFileString(
     `${directory}/vitest.config.ts`,
-    `import { KeptJUnitReporter } from '${root}/scripts/vitest-kept-report.ts'
+    `import { ${KeptJUnitReporter.name} } from '${root}/scripts/vitest-kept-report.ts'
 export default { test: {
   fsModuleCachePath: '${directory}/.cache',
   fileParallelism: false,
   sequence: { sequencer: class { shard(files) { return files } sort(files) { return files.toSorted((a, b) => a.moduleId < b.moduleId ? -1 : 1) } } },
-  reporters: [${stock ? "['junit', { outputFile: 'vitest-junit.xml' }]" : `new KeptJUnitReporter('${report}')`}]
+  reporters: [${stock ? "['junit', { outputFile: 'vitest-junit.xml' }]" : `new ${KeptJUnitReporter.name}('${report}')`}]
 } }
 `
   )
@@ -41,7 +42,7 @@ export default { test: {
   const { PATH = '', HOME = '' } = process.env
 
   const run = yield* spawner.spawn(
-    ChildProcess.make('bun', ['--bun', 'vitest', 'run'], {
+    ChildProcess.make('bun', ['--bun', 'vitest', 'run', ...(stock ? [] : [`--outputFile=${directory}/other.xml`])], {
       cwd: directory,
       env: { PATH, HOME },
       extendEnv: false,
