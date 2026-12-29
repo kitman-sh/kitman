@@ -840,7 +840,7 @@ describe('Runner RPC group', () => {
           },
           enqueueChangeRequest: {
             request: { changeRequestId: 'cr-1', head: 'abc' },
-            reaches: ['enqueue', { changeRequestId: 'cr-1', head: 'abc' }],
+            reaches: ['enqueue', { step: 's', changeRequestId: 'cr-1', head: 'abc' }],
             answer: { status: 'queued' },
             result: { status: 'queued' }
           },

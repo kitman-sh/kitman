@@ -58,6 +58,7 @@ export const FILE_DURATION_SECONDS = {
   'apps/cli/src/runner-start.herdr-core-systemd.test.ts': 14.1,
   'apps/cli/src/runner-update.test.ts': 14,
   'apps/mcp/src/code-mode.test.ts': 12.4,
+  'packages/application/src/mission-delivery-grant-merge.contract.test.ts': 11.8,
   'packages/application/src/program-events.contract.test.ts': 11.6,
   'apps/api/src/index.test.ts': 11,
   'packages/agent-runtime/src/verification-executor.shared-runner.test.ts': 11,
