@@ -125,6 +125,18 @@ export const RunnerAppliedChange = Schema.Union([
 
 export type RunnerAppliedChange = (typeof RunnerAppliedChange)['Type']
 
+/** A push the forge refused because the credential it was made with may not change the workflow file it changes. */
+export const RefusedPush = Schema.Struct({
+  file: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1_000)),
+  /** What the credential lacks: a GitHub App's permission, or the scope of a person's token. */
+  missing: Schema.Literals(['workflows permission', 'workflow scope'])
+})
+
+export type RefusedPush = (typeof RefusedPush)['Type']
+
+/** The file a checkpoint's commit holds alone, in place of the work itself, once the forge refused a workflow file in it. */
+export const heldWorkBundle = 'kitman-work.bundle'
+
 /** What a verification is called, wherever one is named: approved, or suggested by an agent's Output. */
 export const CheckName = Schema.String.check(
   Schema.isMinLength(1),
@@ -209,6 +221,8 @@ export const AgentStepWorkUnit = Schema.Struct({
   mergeTarget: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
   /** A merged ChangeRequest's change the Runner applies to a write checkout, or reverts, before any agent starts. */
   applyChange: Schema.optionalKey(ResolvedChange),
+  /** Its work is finished and held at its checkpoint, as the forge refused the push: the Runner pushes it and runs no agent. */
+  finishedWork: Schema.optionalKey(Schema.Literal(true)),
   /** What a Step that ran before is told when it carries on: its Question's answer and steers sent while it was away. */
   resumeNotes: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The last Transcript entry the attempt holds; a Step that ran before writes after it. */
@@ -329,6 +343,18 @@ export const isTestFilesCommand = (check: SelectedCheck, command: string) =>
  */
 export const VerifyTier = Schema.Literals(['inner', 'gate', 'all', 'landing'])
 
+const BranchName = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255))
+
+/** The branch at whose head a Runner reads the Repository Profile, running no checks. */
+export const ProfileSpec = Schema.Struct({ branch: BranchName })
+
+export type ProfileSpec = (typeof ProfileSpec)['Type']
+
+/** Where a Runner read a Repository Profile: the head of `branch`, which is the default branch when the one asked for is gone. */
+export const ProfileRead = Schema.Struct({ branch: Schema.String, revision: Schema.optionalKey(Schema.String) })
+
+export type ProfileRead = (typeof ProfileRead)['Type']
+
 /** What a `verify` asked for, which Kitman selects its checks by once a Runner has read the Repository Profile. */
 export const VerifyRequest = Schema.Struct({
   /** The tier it runs when it names no checks; every check, each whole, when left out or `all`. */
@@ -337,7 +363,9 @@ export const VerifyRequest = Schema.Struct({
   suggested: Schema.optionalKey(Schema.Array(ApprovedCheck)),
   extra: Schema.optionalKey(Schema.Array(ApprovedCheck)),
   /** A pipeline that passed on the tree within `gateProofHours` proves its checks, save those that read the target. */
-  reuseProof: Schema.optionalKey(Schema.Boolean)
+  reuseProof: Schema.optionalKey(Schema.Boolean),
+  /** Runs no check: its Runner only reads the Repository Profile at the head of this branch, for Kitman to record. */
+  profileOf: Schema.optionalKey(BranchName)
 })
 
 const FullCommitSha = Schema.String.check(Schema.isPattern(new RegExp('^[0-9a-f]{40}([0-9a-f]{24})?$', 'u')))
@@ -800,6 +828,8 @@ export const VerificationWorkUnit = Schema.Struct({
   compare: Schema.optionalKey(CompareSpec),
   train: Schema.optionalKey(TrainSpec),
   command: Schema.optionalKey(CommandWork),
+  /** Its command or train is finished and held, as the forge refused the push: the Runner pushes it and runs nothing. */
+  heldWork: Schema.optionalKey(Schema.suspend((): typeof HeldVerification => HeldVerification)),
   resourceClass: ResourceClass,
   /**
    * How many files its checks leave may be kept beyond their logs: the room the Run has under its file limit, less a
@@ -1077,6 +1107,16 @@ export const VerificationEvidence = Schema.Struct({
   history: Schema.optionalKey(CommitHistory),
   train: Schema.optionalKey(Train)
 })
+
+/** A finished command's change, or a train, whose push the forge refused: a bundle on a hidden ref, and what it reports. */
+export const HeldVerification = Schema.Struct({
+  ref: Schema.String.check(Schema.isPattern(/^refs\/kitman\/checkpoints\/[A-Za-z0-9._/-]+$/)),
+  /** The commit that holds the bundle. */
+  revision: Schema.String.check(Schema.isPattern(/^[0-9a-f]{40,64}$/)),
+  evidence: VerificationEvidence
+})
+
+export type HeldVerification = (typeof HeldVerification)['Type']
 
 export type BoundaryChange = (typeof BoundaryChange)['Type']
 

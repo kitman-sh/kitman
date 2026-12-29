@@ -20,6 +20,7 @@ import {
   type TranscriptAppendEntry,
   type WorkUnitHeartbeatResult,
   type HarnessHold,
+  type RefusedPush,
   type StepRestart,
   type WorkUnitFailureClass,
   type WorkUnitOutcome
@@ -96,6 +97,15 @@ import { harnessErrorDiagnosis, harnessLogErrors } from './harness-error-diagnos
 import type { SecretRefusal } from './secret-proxy'
 import { RepoMaterializationError, repositoryUrl } from './repo-materializer'
 import type { NetworkHostWatch } from './network-host-watch'
+import {
+  bundled,
+  heldDelivery,
+  heldRevision,
+  pushFailure,
+  WorkflowPushRefused,
+  type BundledSince,
+  type HeldDelivery
+} from './refused-push'
 import { withProcessLock } from './process-lock'
 import { controlFailureKind, type HarnessSpend, type ReplicaSignals } from './runner-replica'
 import type { AgentCommandWatch } from './step-processes'
@@ -148,12 +158,15 @@ export class ForgeCredentialRefused extends Data.TaggedError('ForgeCredentialRef
 /** Whether the forge refused Kitman's credentials for a transfer, or Kitman refused to issue one. */
 const accessRefused = (error: Error) => error instanceof ForgeCredentialRefused || error instanceof ForgeAccessRefused
 
-/** Whether a transfer went through. Refused access fails instead, as it says nothing of what the forge holds. */
+/**
+ * Whether a transfer went through. Refused access fails instead, as it says nothing of what the forge holds, and so does
+ * a push refused for a workflow file, which is held for a person.
+ */
 export const transferred = <A, E extends Error, R>(transfer: Effect.Effect<A, E, R>) =>
   transfer.pipe(
     Effect.as(true),
     Effect.catchIf(
-      error => !accessRefused(error),
+      error => !accessRefused(error) && !(error instanceof WorkflowPushRefused),
       () => Effect.succeed(false)
     )
   )
@@ -201,16 +214,18 @@ export const TransferRetryWait = Context.Reference<Duration.Input>('kitman/agent
 })
 
 /**
- * A Step's work is gone if its last push fails, and a stalled one usually goes through; a rejected one never does.
- * `gitTransfer` has already retried a refused credential of Kitman's.
+ * A Step's work is gone if its last push fails, and a stalled one usually goes through; a rejected one never does, nor
+ * one refused for a workflow file. `gitTransfer` has already retried a refused credential of Kitman's.
  */
 const pushTransfer = (git: RepositoryGit, access: TransferAccess, ...args: readonly string[]) =>
   Effect.flatMap(Effect.service(TransferRetryWait), retryWait =>
     gitTransfer(git, access, 'push', ...args).pipe(
+      Effect.mapError(pushFailure),
       Effect.retry({
         schedule: Schedule.exponential(retryWait),
         times: 3,
-        while: error => !error.message.includes('[rejected]') && !accessRefused(error)
+        while: error =>
+          !(error instanceof WorkflowPushRefused) && !error.message.includes('[rejected]') && !accessRefused(error)
       })
     )
   )
@@ -643,7 +658,13 @@ export const runCheckouts = (
     work: CheckoutWork,
     repoBinding: RepoBinding,
     checkpoint?: { readonly ref: string; readonly revision: string },
-    checkoutOptions?: { readonly seed?: boolean; readonly removeOnClose?: boolean; readonly fetch?: boolean }
+    checkoutOptions?: {
+      readonly seed?: boolean
+      readonly removeOnClose?: boolean
+      readonly fetch?: boolean
+      /** The checkpoint holds finished work, which goes to its branch however far that has moved. */
+      readonly finished?: boolean
+    }
   ) =>
     Effect.gen(function* () {
       yield* inUse(work)
@@ -721,15 +742,18 @@ export const runCheckouts = (
 
       // The checkpoint commit's parent is the HEAD the agent had; its tree is the workspace, changes uncommitted.
       yield* gitFetch(gitIn(repository), access, ['origin', checkpoint.ref])
-      yield* refuseBehindBranch(repository, work, checkpoint, access)
+      const revision = yield* heldRevision(repository, checkpoint, Effect.asVoid(fetch(repository, access)))
+
+      if (checkoutOptions?.finished !== true)
+        yield* refuseBehindBranch(repository, work, { ref: checkpoint.ref, revision }, access)
 
       if (shouldSeed) {
         const seededCheckpoint = yield* bases.seedWorktree({
           repository,
           repoBindingId: repoBinding.id,
-          targetRevision: `${checkpoint.revision}^`,
+          targetRevision: `${revision}^`,
           worktree,
-          checkpoint: { revision: checkpoint.revision }
+          checkpoint: { revision }
         })
 
         if (seededCheckpoint.seeded) {
@@ -739,9 +763,9 @@ export const runCheckouts = (
         }
       }
 
-      yield* gitIn(repository)('worktree', 'add', '--detach', worktree, `${checkpoint.revision}^`)
+      yield* gitIn(repository)('worktree', 'add', '--detach', worktree, `${revision}^`)
       yield* settleCheckout(worktree)
-      yield* gitAt(worktree)('read-tree', '-u', '--reset', checkpoint.revision)
+      yield* gitAt(worktree)('read-tree', '-u', '--reset', revision)
       yield* gitAt(worktree)('reset', '--quiet')
 
       return worktree
@@ -1211,6 +1235,17 @@ export type StepCheckpoints = {
   /** Waits for the agent's next SessionUpdate. */
   readonly sessionUpdated: (work: AgentStepWorkUnit) => Effect.Effect<void>
 }
+
+/** Asks a person about a push of the Step the forge refused; `commit` is its finished work, held at its checkpoint. */
+export type AskAboutRefusedPush = (
+  work: AgentStepWorkUnit,
+  refused: RefusedPush & { readonly commit?: string }
+) => Effect.Effect<void, Error>
+
+export const rpcAskAboutRefusedPush =
+  (rpc: Pick<RunnerRpcClient, 'askAboutRefusedPush'>): AskAboutRefusedPush =>
+  (work, refused) =>
+    rpc.askAboutRefusedPush({ lease: programLease(work), ...refused })
 
 class SessionNotKept extends Data.TaggedError('SessionNotKept')<{ readonly status: string }> {
   override get message() {
@@ -2097,10 +2132,21 @@ const runAfterMerge = (
 
 /** Pushes to an attempt's hidden ref: `refspec` is what git push takes after the remote. */
 const pushCheckpointRef = (worktree: string, refspec: readonly string[], access: TransferAccess) =>
-  withForgeAccess(access, env => gitAt(worktree).with({ ...checkpointTransfer, env })('push', 'origin', ...refspec))
+  withForgeAccess(access, env =>
+    gitAt(worktree).with({ ...checkpointTransfer, env })('push', 'origin', ...refspec)
+  ).pipe(Effect.mapError(pushFailure))
 
-/** Commits the worktree as it stands, leaving its HEAD and index alone, and pushes it to the attempt's hidden ref. */
-const pushCheckpoint = (worktree: string, ref: string, previousTree: string | undefined, access: TransferAccess) =>
+/**
+ * Commits the worktree as it stands, leaving its HEAD and index alone, and pushes it to the attempt's hidden ref: as
+ * that commit, or with `bundle` as a git bundle of it, which a forge that refuses its workflow files takes.
+ */
+const pushCheckpoint = (
+  worktree: string,
+  ref: string,
+  previousTree: string | undefined,
+  access: TransferAccess,
+  bundle?: BundledSince & { readonly delivery?: HeldDelivery }
+) =>
   withScratchIndex(worktree, 'copy', (git, index) =>
     Effect.gen(function* () {
       yield* stageAll(worktree, index)
@@ -2108,7 +2154,8 @@ const pushCheckpoint = (worktree: string, ref: string, previousTree: string | un
 
       if (tree === previousTree) return undefined
 
-      const revision = (yield* git('commit-tree', tree, '-p', 'HEAD', '-m', 'Kitman checkpoint')).trim()
+      const commit = (yield* git('commit-tree', tree, '-p', 'HEAD', '-m', 'Kitman checkpoint')).trim()
+      const revision = bundle === undefined ? commit : yield* bundled(worktree, { ref, revision: commit, ...bundle })
 
       yield* pushCheckpointRef(worktree, ['--force', `${revision}:${ref}`], access)
 
@@ -2141,6 +2188,15 @@ type Checkpointed = {
 
 const sameBytes = (left: Uint8Array | undefined, right: Uint8Array) =>
   left !== undefined && Buffer.compare(left, right) === 0
+
+/** The target branch as the Runner's clone has it, whose history everyone who has the repository has. */
+export const targetHead = (work: Pick<AgentStepWorkUnit, 'repoBinding'>) =>
+  `origin/${work.repoBinding?.defaultTargetBranch ?? 'HEAD'}`
+
+const stepSince = (work: AgentStepWorkUnit): BundledSince => ({
+  since: targetHead(work),
+  base: work.runBaseRevision ?? work.baseRevision
+})
 
 export type AgentStepRun = (
   work: AgentStepWorkUnit,
@@ -2180,6 +2236,7 @@ type AgentStepExecutorInput = {
   /** Tells Kitman, under the Step's lease, that its Harness started. */
   readonly harnessStarted?: (work: AgentStepWorkUnit) => Effect.Effect<void, Error>
   readonly checkpoints?: StepCheckpoints
+  readonly askAboutRefusedPush?: AskAboutRefusedPush
   readonly transcripts?: (
     work: AgentStepWorkUnit,
     entries: readonly TranscriptAppendEntry[]
@@ -2239,6 +2296,283 @@ const harnessSessionFiles: SessionFiles = {
   conversation: packConversation
 }
 
+/** A write Step's finished work, in the worktree it is pushed from. */
+type FinishedWork = {
+  readonly checkouts: RunCheckouts
+  readonly work: AgentStepWorkUnit
+  readonly worktree: string
+  readonly branch: string
+  readonly signOff: boolean
+  /** What came of merging the Step's `mergeTarget`; `commit` is the merge, where the work was held since. */
+  readonly merge?: (Omit<NonNullable<HeldDelivery['merge']>, 'commit'> & { readonly commit?: string }) | undefined
+  readonly appliedChange?: RunnerAppliedChange | undefined
+  readonly spent?: HarnessSpend | undefined
+  /** The checkpoint that holds the Step's work. */
+  readonly workCheckpoint?: string | undefined
+  /** The refusal the work was held for since; a person may have pushed to the branch, so nothing on it is replaced. */
+  readonly heldFor?: RefusedPush | undefined
+}
+
+/** Pushes the worktree as it stands to the Run's branch and reports what the Step did to it. */
+const deliverWork = (input: AgentStepExecutorInput, finished: FinishedWork) =>
+  Effect.gen(function* () {
+    const { checkouts, work, worktree, branch, signOff, merge, appliedChange, spent, workCheckpoint, heldFor } =
+      finished
+
+    const { repoBinding, mergeTarget: merging } = work
+
+    const mergeCommit =
+      merge === undefined ? undefined : (merge.commit ?? (yield* gitAt(worktree)('rev-parse', 'HEAD')).trim())
+
+    const shared = heldFor !== undefined || sharedBranch(work)
+
+    const pushed = yield* pushWork(worktree, branch, work.stepKey, shared, signOff, purpose =>
+      checkouts.transferAccess(repoBinding, purpose)
+    ).pipe(
+      Effect.catchIf(
+        error =>
+          error instanceof BranchConflict || error instanceof ForgeUnreachable || error instanceof WorkflowPushRefused,
+        error =>
+          Effect.succeed(
+            error instanceof BranchConflict && heldFor !== undefined ? new WorkflowPushRefused(heldFor) : error
+          )
+      )
+    )
+
+    if (pushed instanceof ForgeUnreachable)
+      return { ...forgeUnreachableOutcome(pushed), ...spent } satisfies WorkUnitOutcome
+
+    if (pushed instanceof WorkflowPushRefused)
+      return yield* holdWork(input, finished, pushed, {
+        ...(merge === undefined || mergeCommit === undefined
+          ? undefined
+          : {
+              merge: {
+                from: merge.from,
+                target: merge.target,
+                conflicted: merge.conflicted,
+                ...(merge.automerged === undefined ? undefined : { automerged: merge.automerged }),
+                ...(merge.clean === undefined ? undefined : { clean: merge.clean }),
+                commit: mergeCommit
+              }
+            }),
+        ...(appliedChange === undefined ? undefined : { appliedChange })
+      })
+
+    if (pushed instanceof BranchConflict)
+      return {
+        status: 'failed',
+        failureSummary:
+          `${pushed.message} ${unfetchable(pushed)}${workCheckpoint === undefined ? '' : ` The Step's work up to its last checkpoint is at ${workCheckpoint}.`} A Step started again begins from the branch's head.`.slice(
+            0,
+            4_000
+          ),
+        failureClass: pushed._tag,
+        ...spent
+      } satisfies WorkUnitOutcome
+
+    const revision = pushed
+
+    // Without it Kitman records the boundary's rules as unchecked, never as passing.
+    const boundary = yield* runChange(worktree, work.runBaseRevision ?? work.baseRevision ?? targetHead(work)).pipe(
+      Effect.catch(error => Effect.as(Effect.logWarning('runner_boundary_unread', error.message), undefined))
+    )
+
+    // Without it Conductor cannot carry an approval across the merge, and waits for one of the new head.
+    const catchUp =
+      merge === undefined || merging === undefined || mergeCommit === undefined || mergeCommit === merge.from
+        ? undefined
+        : yield* catchUpReport(worktree, {
+            from: merge.from,
+            merged: mergeCommit,
+            head: revision,
+            target: merging,
+            conflicted: merge.conflicted,
+            ...(merge.automerged === undefined ? undefined : { automerged: merge.automerged })
+          }).pipe(
+            Effect.catch(error => Effect.as(Effect.logWarning('runner_catch_up_unread', error.message), undefined))
+          )
+
+    return {
+      status: 'completed',
+      revision,
+      ...(boundary === undefined ? undefined : { boundary }),
+      ...(catchUp === undefined ? undefined : { catchUp }),
+      ...(merge === undefined ? undefined : { syncedTarget: merge.target }),
+      ...(merge?.clean === undefined ? undefined : { cleanSync: merge.clean }),
+      ...(appliedChange === undefined ? undefined : { appliedChange }),
+      ...spent
+    } satisfies WorkUnitOutcome
+  })
+
+/** Finished work whose push the forge refused for a workflow file, in the worktree that holds it as its HEAD. */
+type RefusedWork<R> = {
+  readonly worktree: string
+  readonly work: Pick<AgentStepWorkUnit, 'id' | 'runId'>
+  readonly refused: WorkflowPushRefused
+  readonly pushAccess: Effect.Effect<TransferAccess, Error>
+  readonly bundle: BundledSince & { readonly delivery?: HeldDelivery }
+  /** Records in Kitman where `commit` is kept and asks a person about it; a Runner without it holds nothing. */
+  readonly record:
+    | ((kept: {
+        readonly ref: string
+        readonly revision: string
+        readonly commit: string
+      }) => Effect.Effect<void, Error, R>)
+    | undefined
+}
+
+/**
+ * Keeps refused work at the Work Unit's hidden ref, where any Runner finds it, and asks a person about it. Undefined once
+ * they are asked, else why they could not be and where the commit is.
+ */
+export const holdRefusedWork = <R>({ worktree, work, refused, pushAccess, bundle, record }: RefusedWork<R>) =>
+  Effect.gen(function* () {
+    const commit = (yield* gitAt(worktree)('rev-parse', 'HEAD')).trim()
+    let kept: { readonly ref: string; readonly revision: string } | undefined
+
+    const notHeld = (why: string) =>
+      redactCredentials(
+        `${refused.message} ${why} The finished work is commit ${commit}, ${kept === undefined ? "only in the Runner's workspace" : `kept as a git bundle at ${kept.ref}`}.`
+      ).slice(0, 4_000)
+
+    if (record === undefined) return notHeld('This Runner keeps no checkpoints.')
+
+    return yield* Effect.gen(function* () {
+      kept ??= yield* pushCheckpoint(worktree, checkpointRef(work), undefined, yield* pushAccess, bundle)
+
+      if (kept !== undefined) yield* record({ ref: kept.ref, revision: kept.revision, commit })
+    }).pipe(
+      Effect.retry({
+        schedule: Schedule.exponential('2 seconds'),
+        times: 4,
+        while: error => controlFailureKind(error) !== 'stale_lease'
+      }),
+      // A Runner told to stop finishes asking first.
+      Effect.uninterruptible,
+      Effect.as(undefined),
+      Effect.catchIf(
+        error => controlFailureKind(error) !== 'stale_lease',
+        error => Effect.succeed(notHeld(`Kitman could not ask a person to push it: ${error.message}`))
+      )
+    )
+  })
+
+/** Holds a Step's finished work, which waits for the answer without a slot. */
+const holdWork = (
+  input: AgentStepExecutorInput,
+  { checkouts, work, worktree, spent }: FinishedWork,
+  refused: WorkflowPushRefused,
+  delivery: Omit<HeldDelivery, 'refused'>
+) =>
+  Effect.gen(function* () {
+    const { checkpoints, askAboutRefusedPush } = input
+    const { file, missing } = refused
+
+    const failureSummary = yield* holdRefusedWork({
+      worktree,
+      work,
+      refused,
+      pushAccess: checkouts.transferAccess(work.repoBinding, 'push'),
+      bundle: { ...stepSince(work), delivery: { ...delivery, refused: { file, missing } } },
+      record:
+        checkpoints === undefined || askAboutRefusedPush === undefined
+          ? undefined
+          : ({ ref, revision, commit }) =>
+              Effect.andThen(
+                checkpoints.save(work, { ref, revision }),
+                askAboutRefusedPush(work, { file, missing, commit })
+              )
+    })
+
+    return failureSummary === undefined
+      ? { status: 'deferred' as const, ...spent }
+      : ({ status: 'failed', failureSummary, ...spent } satisfies WorkUnitOutcome)
+  })
+
+/** Whether the branch on the forge holds the worktree's HEAD, as once a person pushed it; what they added is taken in. */
+export const takeLanded = (
+  checkouts: RunCheckouts,
+  { repoBinding }: { readonly repoBinding: RepoBinding },
+  worktree: string,
+  branch: string
+) =>
+  Effect.gen(function* () {
+    const git = gitAt(worktree)
+    yield* gitFetch(git, yield* checkouts.transferAccess(repoBinding, 'fetch'), ['origin', `refs/heads/${branch}`])
+
+    if (Exit.isSuccess(yield* Effect.exit(git('merge-base', '--is-ancestor', 'HEAD', 'FETCH_HEAD'))))
+      yield* mergeInto(worktree, 'FETCH_HEAD')
+  }).pipe(
+    Effect.catchIf(
+      error => !(error instanceof ForgeUnreachable) && controlFailureKind(error) !== 'stale_lease',
+      // The Run's first Step makes the branch, so the forge may not have it yet.
+      error => Effect.logDebug('runner_branch_not_fetched', error.message)
+    )
+  )
+
+/** Starts the push of held work again, within the restart limit: a failed Step would do the work again. */
+const heldWorkUnpushed = (error: Error, ref?: string) =>
+  ({
+    status: 'failed',
+    failureSummary: redactCredentials(
+      `The finished work held${ref === undefined ? '' : ` at ${ref}`} could not be pushed: ${error.message}`
+    ).slice(0, 4_000),
+    restart: { reason: 'forge_unreachable' },
+    harnessStarted: false
+  }) satisfies WorkUnitOutcome
+
+/** Pushes the finished work an earlier claim of the Step held for a person, or finds that they pushed it. No agent runs. */
+const deliverHeldWork = (
+  input: AgentStepExecutorInput,
+  checkouts: RunCheckouts,
+  work: AgentStepWorkUnit & Required<Pick<AgentStepWorkUnit, 'repoBinding' | 'branch'>>
+) =>
+  Effect.gen(function* () {
+    const point = yield* (input.checkpoints?.resume(work) ?? Effect.undefined).pipe(
+      Effect.retry({ schedule: Schedule.exponential('1 second'), times: 4 }),
+      Effect.catchIf(
+        error => controlFailureKind(error) !== 'stale_lease',
+        error => Effect.succeed(heldWorkUnpushed(error))
+      )
+    )
+
+    if (point !== undefined && 'status' in point) return point
+
+    if (point?.ref === undefined || point.revision === undefined)
+      return {
+        status: 'failed',
+        failureSummary: 'Kitman has no checkpoint of the finished work this Step held for a person',
+        harnessStarted: false
+      } satisfies WorkUnitOutcome
+
+    const { ref, revision } = point
+
+    return yield* Effect.gen(function* () {
+      const worktree = yield* checkouts.checkout(work, work.repoBinding, { ref, revision }, { finished: true })
+      const { merge, appliedChange, refused } = yield* heldDelivery(worktree, revision)
+      yield* takeLanded(checkouts, work, worktree, work.branch)
+
+      // The work was committed, and signed off where the repository asks for it, before it was held.
+      return yield* deliverWork(input, {
+        checkouts,
+        work,
+        worktree,
+        branch: work.branch,
+        signOff: false,
+        merge,
+        appliedChange,
+        workCheckpoint: ref,
+        heldFor: refused
+      })
+    }).pipe(
+      Effect.catchIf(
+        error => controlFailureKind(error) !== 'stale_lease',
+        error => Effect.succeed(heldWorkUnpushed(error, ref))
+      )
+    )
+  })
+
 const stepAttempt =
   (input: AgentStepExecutorInput, resending: Map<string, Fiber.Fiber<number>>) => (work: AgentStepWorkUnit) =>
     Effect.gen(function* () {
@@ -2249,6 +2583,9 @@ const stepAttempt =
       const merging = writable ? work.mergeTarget : undefined
       const applying = writable ? work.applyChange : undefined
       const adapter = harnessAdapter(work.brief.harness)
+
+      if (work.finishedWork === true && writable && work.branch !== undefined)
+        return yield* deliverHeldWork(input, checkouts, { ...work, repoBinding, branch: work.branch })
 
       const point =
         input.checkpoints === undefined
@@ -2330,74 +2667,17 @@ const stepAttempt =
       let appliedChange: RunnerAppliedChange | undefined =
         applied !== undefined && 'applied' in applied ? applied.applied : undefined
 
-      // Pushes the worktree as it stands to the Run's branch and reports what the Step did to it.
-      const deliver = (branch: string, spent?: HarnessSpend) =>
-        Effect.gen(function* () {
-          const mergeCommit = merge === undefined ? undefined : (yield* gitAt(worktree)('rev-parse', 'HEAD')).trim()
-
-          const pushed = yield* pushWork(worktree, branch, work.stepKey, sharedBranch(work), signOff, purpose =>
-            checkouts.transferAccess(repoBinding, purpose)
-          ).pipe(
-            Effect.catchIf(
-              error => error instanceof BranchConflict || error instanceof ForgeUnreachable,
-              error => Effect.succeed(error)
-            )
-          )
-
-          if (pushed instanceof ForgeUnreachable)
-            return { ...forgeUnreachableOutcome(pushed), ...spent } satisfies WorkUnitOutcome
-
-          if (pushed instanceof BranchConflict)
-            return {
-              status: 'failed',
-              failureSummary:
-                `${pushed.message} ${unfetchable(pushed)}${workCheckpoint === undefined ? '' : ` The Step's work up to its last checkpoint is at ${workCheckpoint}.`} A Step started again begins from the branch's head.`.slice(
-                  0,
-                  4_000
-                ),
-              failureClass: pushed._tag,
-              ...spent
-            } satisfies WorkUnitOutcome
-
-          const revision = pushed
-
-          // Without it Kitman records the boundary's rules as unchecked, never as passing.
-          const boundary = yield* runChange(
-            worktree,
-            work.runBaseRevision ?? work.baseRevision ?? `origin/${repoBinding?.defaultTargetBranch ?? 'HEAD'}`
-          ).pipe(
-            Effect.catch(error => Effect.as(Effect.logWarning('runner_boundary_unread', error.message), undefined))
-          )
-
-          // Without it Conductor cannot carry an approval across the merge, and waits for one of the new head.
-          const catchUp =
-            merge === undefined || merging === undefined || mergeCommit === undefined || mergeCommit === merge.from
-              ? undefined
-              : yield* catchUpReport(worktree, {
-                  from: merge.from,
-                  merged: mergeCommit,
-                  head: revision,
-                  target: merging,
-                  conflicted: merge.conflicted,
-                  ...(merge.automerged === undefined ? undefined : { automerged: merge.automerged })
-                }).pipe(
-                  Effect.catch(error =>
-                    Effect.as(Effect.logWarning('runner_catch_up_unread', error.message), undefined)
-                  )
-                )
-
-          const completed: WorkUnitOutcome = {
-            status: 'completed',
-            revision,
-            ...(boundary === undefined ? undefined : { boundary }),
-            ...(catchUp === undefined ? undefined : { catchUp }),
-            ...(merge === undefined ? undefined : { syncedTarget: merge.target }),
-            ...(merge?.clean === undefined ? undefined : { cleanSync: merge.clean }),
-            ...(appliedChange === undefined ? undefined : { appliedChange }),
-            ...spent
-          }
-
-          return completed
+      const deliver = (branch: string, spent?: HarnessSpend, workCheckpoint?: string) =>
+        deliverWork(input, {
+          checkouts,
+          work,
+          worktree,
+          branch,
+          signOff,
+          merge,
+          appliedChange,
+          spent,
+          workCheckpoint
         })
 
       const afterMergeFailed =
@@ -2496,6 +2776,23 @@ const stepAttempt =
       const sessionFiles = input.sessionFiles ?? harnessSessionFiles
       const checkpointTurn = Semaphore.makeUnsafe(1)
       let checkpointsDone = false
+      // Once the forge refused a checkpoint for a workflow file, each later one is pushed as a bundle.
+      let refusedPush: WorkflowPushRefused | undefined
+      let askedAboutRefusal = false
+
+      // Once the Output is submitted, the refused push of the finished work asks instead.
+      const askAboutRefusedCheckpoint = Effect.suspend(() =>
+        refusedPush === undefined || askedAboutRefusal || checkpointsDone || input.askAboutRefusedPush === undefined
+          ? Effect.void
+          : input.askAboutRefusedPush(work, { file: refusedPush.file, missing: refusedPush.missing }).pipe(
+              Effect.andThen(
+                Effect.sync(() => {
+                  askedAboutRefusal = true
+                })
+              ),
+              Effect.catch(error => Effect.logWarning('runner_refused_push_unasked', error.message))
+            )
+      )
 
       // A conversation's databases are copied only once nothing of the attempt runs that could still write them.
       const harnessExited = Effect.gen(function* () {
@@ -2528,10 +2825,25 @@ const stepAttempt =
           // Kept to put the ref back: a lease lost before the save gets no other credential.
           const pushAccess = writable ? yield* checkouts.transferAccess(repoBinding, 'push') : undefined
 
+          const push = (access: TransferAccess) =>
+            pushCheckpoint(
+              worktree,
+              checkpointRef(work),
+              last.tree,
+              access,
+              refusedPush === undefined ? undefined : stepSince(work)
+            )
+
           const workspace =
             pushAccess === undefined
               ? undefined
-              : yield* pushCheckpoint(worktree, checkpointRef(work), last.tree, pushAccess)
+              : yield* push(pushAccess).pipe(
+                  Effect.catchTag('WorkflowPushRefused', error => {
+                    refusedPush = error
+
+                    return push(pushAccess)
+                  })
+                )
 
           const file =
             adapter === undefined
@@ -2621,7 +2933,7 @@ const stepAttempt =
           last = next
 
           if (workspace !== undefined) workCheckpoint = workspace.ref
-        }).pipe(saving => checkpointTurn.withPermit(saving))
+        }).pipe(Effect.ensuring(askAboutRefusedCheckpoint), saving => checkpointTurn.withPermit(saving))
 
       const checkpoint = (ended: boolean) =>
         takeCheckpoint(ended).pipe(
@@ -2796,7 +3108,10 @@ const stepAttempt =
                 if (state.value.questionOpen === true) {
                   questionSeen = true
 
-                  if (quiet && input.checkpoints !== undefined && (yield* parks)) return { status: 'parked' } as const
+                  // An agent that looks for its answer again and again writes to its session, but does no work.
+                  const idle = quiet || (yield* relay.idleFor(limit))
+
+                  if (idle && input.checkpoints !== undefined && (yield* parks)) return { status: 'parked' } as const
                   continue
                 }
 
@@ -2871,7 +3186,10 @@ const stepAttempt =
               let askedByLastCheck = false
 
               const waitsOnPerson = Effect.gen(function* () {
-                return (yield* relay.asking) || ((yield* relay.scriptRunning) && (yield* questionOpen))
+                return (
+                  (yield* relay.asking) ||
+                  (((yield* relay.scriptRunning) || (yield* relay.onlyWaits)) && (yield* questionOpen))
+                )
               })
 
               for (;;) {
@@ -3016,10 +3334,16 @@ const stepAttempt =
         )
 
         // The host enforces no block, and a provider that names a limit was reached.
-        const explained = (summary: string, hold: HarnessHold['reason'] | undefined) =>
-          backend === 'host' || ran.status !== 'failed' || hold === 'out_of_quota' || hold === 'rate_limited'
-            ? summary
-            : withModelBlocks(agentWork, summary)
+        const explained = (summary: string, hold: HarnessHold['reason'] | undefined) => {
+          const said =
+            backend === 'host' || ran.status !== 'failed' || hold === 'out_of_quota' || hold === 'rate_limited'
+              ? summary
+              : withModelBlocks(agentWork, summary)
+
+          return refusedPush === undefined || workCheckpoint === undefined
+            ? said
+            : `${said.slice(0, 3_000)}\n\n${refusedPush.message.slice(0, 700)} The work up to its last checkpoint is kept as a git bundle at ${workCheckpoint}.`
+        }
 
         if (refused !== undefined)
           return {
@@ -3089,7 +3413,7 @@ const stepAttempt =
       if (concluded?.kind === 'applied')
         appliedChange = { status: 'applied', revision: concluded.revision, clean: false }
 
-      return yield* deliver(work.branch, spent)
+      return yield* deliver(work.branch, spent, workCheckpoint)
     }).pipe(Effect.scoped)
 
 /**
@@ -3106,4 +3430,5 @@ const failedToStart = (ran: {
 }) => ran.status === 'failed' && (ran.harnessHold?.reason === 'failed_to_start' || ran.harnessStarted === false)
 
 /** The attempt's hidden ref: outside refs/heads, so it is no branch a ChangeRequest can be opened from. */
-const checkpointRef = (work: AgentStepWorkUnit) => `refs/kitman/checkpoints/${work.runId}/${work.id}`
+const checkpointRef = (work: Pick<AgentStepWorkUnit, 'id' | 'runId'>) =>
+  `refs/kitman/checkpoints/${work.runId}/${work.id}`

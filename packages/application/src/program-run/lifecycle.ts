@@ -1056,7 +1056,8 @@ const stopLaunchesIn = (
               questions.stepAttemptId,
               attempts.map(row => row.id)
             ),
-            inArray(questions.approvesDeployId, verificationIds)
+            inArray(questions.approvesDeployId, verificationIds),
+            inArray(questions.heldVerificationId, verificationIds)
           )
         )
       )

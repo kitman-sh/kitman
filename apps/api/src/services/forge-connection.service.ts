@@ -326,6 +326,8 @@ export type RepositoryAccess = {
   readonly owner: string
   readonly name: string
   readonly contents: 'read' | 'write'
+  /** It may also change workflow files, where the installation has that permission. */
+  readonly workflows?: boolean
 }
 
 export type ProviderAccess = { readonly token: string; readonly scopes: readonly string[] | undefined }
@@ -340,6 +342,9 @@ export type ProviderAccess = { readonly token: string; readonly scopes: readonly
 const installationTokens = new Map<string, { readonly access: ProviderAccess; readonly expiresAt: number }>()
 
 const InstallationTokenMargin = 5 * 60 * 1_000
+
+/** GitHub makes no token with a permission the installation lacks. */
+const permissionMissing = 'forge_permission_missing'
 
 export function forgeProviderAccess(row: ConnectionRow, credentialsValue: JsonObject, repository?: RepositoryAccess) {
   return Effect.gen(function* () {
@@ -363,7 +368,8 @@ export function forgeProviderAccess(row: ConnectionRow, credentialsValue: JsonOb
       value.host,
       value.installationId,
       fullName,
-      repository?.contents
+      repository?.contents,
+      repository?.workflows
     ].join('\n')
 
     const kept = installationTokens.get(key)
@@ -374,26 +380,42 @@ export function forgeProviderAccess(row: ConnectionRow, credentialsValue: JsonOb
       if (expiresAt <= nowMillis) installationTokens.delete(entry)
     const privateKey = yield* parseProviderResponse(() => requiredString(credentialsValue, 'privateKey'))
 
-    const payload = yield* forgeJson<HttpError>(
-      HttpClientRequest.post(
-        `${forgeApiBase('github', value.host)}/app/installations/${encodeURIComponent(value.installationId)}/access_tokens`,
-        {
-          headers: {
-            accept: 'application/vnd.github+json',
-            authorization: `Bearer ${githubAppJwt(appId, privateKey, nowMillis)}`,
-            'x-github-api-version': '2022-11-28'
-          }
+    const request = HttpClientRequest.post(
+      `${forgeApiBase('github', value.host)}/app/installations/${encodeURIComponent(value.installationId)}/access_tokens`,
+      {
+        headers: {
+          accept: 'application/vnd.github+json',
+          authorization: `Bearer ${githubAppJwt(appId, privateKey, nowMillis)}`,
+          'x-github-api-version': '2022-11-28'
         }
-      ).pipe(
-        repository === undefined
-          ? identity
-          : HttpClientRequest.bodyJsonUnsafe({
-              repositories: [repository.name],
-              permissions: { contents: repository.contents }
-            })
-      ),
-      status => tokenRequestFailure('GitHub installation token request', status)
-    ).pipe(withForgeTls(value.tls))
+      }
+    )
+
+    const minted = (more: JsonObject = {}) =>
+      forgeJson<HttpError>(
+        request.pipe(
+          repository === undefined
+            ? identity
+            : HttpClientRequest.bodyJsonUnsafe({
+                repositories: [repository.name],
+                permissions: { contents: repository.contents, ...more }
+              })
+        ),
+        status =>
+          status === 422 && Object.keys(more).length > 0
+            ? new HttpError(status, permissionMissing, 'The GitHub installation lacks a permission asked for its token')
+            : tokenRequestFailure('GitHub installation token request', status)
+      ).pipe(withForgeTls(value.tls))
+
+    // Without the permission the token still pushes everything but workflow files.
+    const payload = yield* repository?.workflows === true
+      ? minted({ workflows: 'write' }).pipe(
+          Effect.catchIf(
+            error => error instanceof HttpError && error.code === permissionMissing,
+            () => minted()
+          )
+        )
+      : minted()
 
     const access: ProviderAccess = yield* parseProviderResponse(() => {
       const reached = objectValue(payload).repositories
@@ -423,7 +445,10 @@ export function forgeProviderAccess(row: ConnectionRow, credentialsValue: JsonOb
     const expiry = objectValue(payload).expires_at
     const expiresAt = isString(expiry) ? (parseDate(expiry)?.getTime() ?? 0) - InstallationTokenMargin : 0
 
-    if (expiresAt > nowMillis) installationTokens.set(key, { access, expiresAt })
+    // A token without the workflows permission is not kept as one that has it: a person may grant it any moment.
+    const lacksWorkflows = repository?.workflows === true && access.scopes?.includes('workflows:write') !== true
+
+    if (expiresAt > nowMillis && !lacksWorkflows) installationTokens.set(key, { access, expiresAt })
 
     return access
   })

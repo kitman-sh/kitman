@@ -442,6 +442,7 @@ export const createProgramRunHarness = (tag: string) => {
       readonly runner?: string
       readonly idempotencyKey?: string
       readonly appliesChanges?: boolean
+      readonly pushesFinishedWork?: boolean
     } = {}
   ) =>
     withStore(store =>
@@ -459,6 +460,7 @@ export const createProgramRunHarness = (tag: string) => {
           : { defaultHarness: (input.harnesses ?? ['pi'])[0] }),
         sandboxBackends: input.sandboxBackends ?? ['srt'],
         appliesChanges: input.appliesChanges ?? true,
+        pushesFinishedWork: input.pushesFinishedWork ?? true,
         readsProfiles: true,
         leaseDurationSeconds: 60,
         ...(input.owner === undefined ? undefined : { personalOwnerUserId: input.owner }),
