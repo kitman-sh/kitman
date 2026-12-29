@@ -109,7 +109,31 @@ describe('vitest-shard-sequencer', () => {
       'shorter.test.ts'
     ]
 
-    expect(inOrder.toReversed().toSorted(compareToRun([], weights, path => sizes.get(path) ?? 0))).toEqual(inOrder)
+    expect(inOrder.toReversed().toSorted(compareToRun([], weights, path => ({ size: sizes.get(path) ?? 0 })))).toEqual(
+      inOrder
+    )
+  })
+
+  it('keeps the files of a project that share a process together, but for the long ones', () => {
+    const weights = { 'api/long.test.ts': 30, 'api/short.test.ts': 2 }
+
+    const about = (path: string) => ({
+      size: path.includes('large') ? 9_000 : 100,
+      ...(path.startsWith('api/') || path.startsWith('core/') ? { sharedBy: path.split('/')[0] } : undefined)
+    })
+
+    const inOrder = [
+      'api/long.test.ts',
+      'api/large.test.ts',
+      'api/a.test.ts',
+      'api/short.test.ts',
+      'core/large.test.ts',
+      'core/a.test.ts',
+      'web/large.test.ts',
+      'web/a.test.ts'
+    ]
+
+    expect(inOrder.toReversed().toSorted(compareToRun([], weights, about))).toEqual(inOrder)
   })
 
   it('handles zero-weight files and sorts heaviest files first with path tie-breaking', () => {

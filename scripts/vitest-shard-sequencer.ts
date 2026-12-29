@@ -439,31 +439,51 @@ const runFirst = (env: NodeJS.ProcessEnv = process.env) => env[RUN_FIRST]?.split
 /** Recorded files that take less than this fill the end of a run, where a longer one would outlast the others. */
 const shortSeconds = 5
 
+export type TestFile = {
+  /** In bytes. */
+  readonly size: number
+  /** The project whose files share a worker process, when this file's do. */
+  readonly sharedBy?: string
+}
+
 /**
- * The order to start test files in: those of `first` as it has them, then the others, the longest first. One of no
- * recorded time may be new and long, so those go before the short ones, the largest file first: of the files that take
- * 10 s or more, nine in ten are larger than two thirds of the unrecorded ones.
+ * The order to start test files in: those of `first` as it has them, then
+ *
+ * 1. the long ones, the longest first;
+ * 2. those that share a process, each project's together, as Vitest keeps a process only for the very next file;
+ * 3. those of no recorded time, the largest first. One may be new and long: of the files that take 10 s or more, nine in
+ *    ten are larger than two thirds of the unrecorded ones;
+ * 4. the short ones, the longest first.
  */
 export const compareToRun = (
   first: readonly string[],
   weights: Readonly<Record<string, number>> = FILE_DURATION_SECONDS,
-  sizeOf: (path: string) => number = () => 0
+  about: (path: string) => TestFile | undefined = () => undefined
 ) => {
   const places = new Map(first.map((path, place) => [path, place]))
   const place = (path: string) => places.get(path) ?? first.length
 
   const at = (path: string) => {
+    const { size = 0, sharedBy = '' } = about(path) ?? {}
     const weight = weightOf(path, weights)
+    const recorded = Object.hasOwn(weights, path)
 
-    return Object.hasOwn(weights, path)
-      ? { path, weight, group: weight < shortSeconds ? 2 : 0 }
-      : { path, weight: sizeOf(path), group: 1 }
+    if (recorded && weight >= shortSeconds) return { path, turn: 0, sharedBy: '', weight }
+
+    if (sharedBy !== '') return { path, turn: 1, sharedBy, weight: size }
+
+    return recorded ? { path, turn: 3, sharedBy, weight } : { path, turn: 2, sharedBy, weight: size }
   }
 
   return (left: string, right: string) => {
     const [one, other] = [at(left), at(right)]
 
-    return place(left) - place(right) || one.group - other.group || compareByWeightThenPath(one, other)
+    return (
+      place(left) - place(right) ||
+      one.turn - other.turn ||
+      one.sharedBy.localeCompare(other.sharedBy) ||
+      compareByWeightThenPath(one, other)
+    )
   }
 }
 
@@ -488,8 +508,17 @@ export class WeightedShardSequencer extends BaseSequencer {
   }
 
   override sort(files: TestSpecification[]): Promise<TestSpecification[]> {
-    const sizes = new Map(files.map(spec => [this.specPath(spec), Bun.file(spec.moduleId).size]))
-    const compare = compareToRun(runFirst(), FILE_DURATION_SECONDS, path => sizes.get(path) ?? 0)
+    const about = new Map(
+      files.map(spec => [
+        this.specPath(spec),
+        {
+          size: Bun.file(spec.moduleId).size,
+          ...(spec.project.config.isolate ? undefined : { sharedBy: spec.project.name })
+        }
+      ])
+    )
+
+    const compare = compareToRun(runFirst(), FILE_DURATION_SECONDS, path => about.get(path))
 
     return Promise.resolve(
       [...files].toSorted((left, right) => {
