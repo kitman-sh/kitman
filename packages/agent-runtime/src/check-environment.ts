@@ -1544,9 +1544,9 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
 
           const stoppedBefore = Effect.gen(function* () {
             yield* own(environment, reap, processesId)
-            const { output } = yield* observed(command, { onOutput: call.onOutput, timeout: transferTimeout })
+            const printed = yield* observed(command, { onOutput: call.onOutput, timeout: transferTimeout })
 
-            return timedOutAfter(output)
+            return printed.exitCode === undefined ? printed : timedOutAfter(printed.output)
           })
 
           const over = yield* ranTooLong ? stoppedBefore : followed

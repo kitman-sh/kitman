@@ -1554,8 +1554,8 @@ that will not start fails the verification. A failure stored before a fresh Post
 and the baseline runs again for the outcome of each test: only the files that hold the failed and skipped tests, for a
 check that ran its `affected` command. On the fresh Postgres such a check runs only the files that hold those tests too,
 and all that its `affected` command chooses, on another one, when those files' reports do not tell of each. A check that
-ran out of time keeps what it printed, and its last line says `Timed out`, with how many tests its reports show had
-finished. An unfinished run says nothing of the rest, so the check runs neither at the baseline nor on a fresh Postgres,
+ran out of time keeps what it printed, followed by `Timed out` and by how many tests its reports show had finished. An
+unfinished run says nothing of the rest, so the check runs neither at the baseline nor on a fresh Postgres,
 and what Kitman holds of the whole check at the baseline is kept to judge it. A failed check, with or without services, whose JUnit report
 shows a suite failed with its tests skipped, as vitest reports a suite whose setup hook failed or timed out, also runs
 once more in such a checkout, unless the baseline ran showed that suite failing too or skipped all its tests, so a

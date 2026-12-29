@@ -1524,11 +1524,14 @@ const startedCheckPostgres = <E, R>(
     return started === undefined ? undefined : yield* reachCheckPostgres(started, services, worktree, run)
   })
 
-/** What a check that ran out of time says after that: how much of it its reports show had finished by then. */
-const finishedBefore = ({ reports, passed, failed, skipped }: Omit<CheckTests, 'failedTests'>) =>
-  reports === 0 || passed + failed + skipped === 0
-    ? ''
-    : ` after ${passed + failed + skipped} tests: ${passed} passed, ${failed} failed, ${skipped} skipped`
+/** `output` of a check that ran out of time, and last how many tests its reports show had finished by then. */
+const withFinished = (output: string, { passed, failed, skipped }: Omit<CheckTests, 'failedTests'>) => {
+  const finished = passed + failed + skipped
+
+  return finished === 0
+    ? output
+    : `${output.trimEnd()}\nTests finished by then: ${finished} (${passed} passed, ${failed} failed, ${skipped} skipped)`
+}
 
 /**
  * Whether a check ran out of time: only then does it end with no exit code. How it ends elsewhere says nothing of the
@@ -1617,7 +1620,7 @@ const runCheck = <E, R>(
         ? undefined
         : yield* keeper.keep({ check: check.name, prefix: keeper.prefix, output, filesDir })
 
-    const saidLast = ran.exitCode === undefined ? `${ran.output}${finishedBefore(tests)}` : ran.output
+    const saidLast = ran.exitCode === undefined ? withFinished(ran.output, tests) : ran.output
 
     return {
       evidence: {

@@ -645,7 +645,7 @@ describe('verificationExecutor', () => {
 
           expect(check).toMatchObject({
             status: 'failed',
-            outputTail: 'half\nTimed out after 2 tests: 1 passed, 1 failed, 0 skipped',
+            outputTail: 'half\nTimed out\nTests finished by then: 2 (1 passed, 1 failed, 0 skipped)',
             tests: { failedTests: ['a.test.ts > fails'] }
           })
           expect(check).not.toHaveProperty('exitCode')
