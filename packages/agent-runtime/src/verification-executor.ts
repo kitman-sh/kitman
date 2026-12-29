@@ -82,8 +82,9 @@ import {
   nothingStaged,
   unmergedPaths,
   pushWork,
-  pastNewCredential,
   replaceBranch,
+  transferred,
+  withForgeAccess,
   workUnitCredentials,
   unfetchable,
   repositoryClone,
@@ -2731,9 +2732,9 @@ const checkoutWithTags = (work: VerificationWorkUnit, checkouts: ReturnType<type
       { seed: false, removeOnClose: true }
     )
 
-    const env = yield* checkouts.transferEnv(work.repoBinding, 'fetch')
+    const access = yield* checkouts.transferAccess(work.repoBinding, 'fetch')
 
-    yield* gitFetch(gitAt(checkout), env, ['--force', '--prune', 'origin', '+refs/tags/*:refs/tags/*'], {
+    yield* gitFetch(gitAt(checkout), access, ['--force', '--prune', 'origin', '+refs/tags/*:refs/tags/*'], {
       timeout: '5 minutes'
     })
 
@@ -2824,9 +2825,9 @@ const buildTrain = (work: VerificationWorkUnit, spec: TrainSpec, checkouts: Retu
     for (const head of spec.heads) {
       const present =
         (yield* succeeds(git('cat-file', '-e', `${head}^{commit}`))) ||
-        (yield* succeeds(
-          Effect.flatMap(checkouts.transferEnv(work.repoBinding, 'fetch'), env =>
-            pastNewCredential(env, git.with({ env, timeout: '5 minutes' })('fetch', '--quiet', 'origin', head))
+        (yield* transferred(
+          Effect.flatMap(checkouts.transferAccess(work.repoBinding, 'fetch'), access =>
+            withForgeAccess(access, env => git.with({ env, timeout: '5 minutes' })('fetch', '--quiet', 'origin', head))
           )
         ))
 
@@ -2854,7 +2855,7 @@ const buildTrain = (work: VerificationWorkUnit, spec: TrainSpec, checkouts: Retu
     const revision = yield* at
 
     if (cars.length > 0)
-      yield* replaceBranch(checkout, spec.branch, yield* checkouts.transferEnv(work.repoBinding, 'push'))
+      yield* replaceBranch(checkout, spec.branch, yield* checkouts.transferAccess(work.repoBinding, 'push'))
 
     const built: WorkUnitOutcome = {
       status: 'completed',
@@ -3380,7 +3381,7 @@ const pushCommandChange = (
 
     return yield* preparing(
       pushWork(worktree, branch, work.stepKey, true, signOff, purpose =>
-        checkouts.transferEnv(work.repoBinding, purpose)
+        checkouts.transferAccess(work.repoBinding, purpose)
       ).pipe(
         Effect.retry({
           schedule: Schedule.exponential(retryWait),
@@ -3433,10 +3434,9 @@ const commitsOfTree = (
     // Newest first, so a few find a train whose branch another has replaced; the rest are not worth the wait.
     return yield* Effect.filter(lacked.slice(0, 5), commit =>
       Effect.gen(function* () {
-        const env = yield* checkouts.transferEnv(work.repoBinding, 'fetch')
+        const access = yield* checkouts.transferAccess(work.repoBinding, 'fetch')
 
-        yield* pastNewCredential(
-          env,
+        yield* withForgeAccess(access, env =>
           gitAt(worktree).with({ env, timeout: '1 minute' })('fetch', '--quiet', 'origin', commit)
         ).pipe(Effect.ignore)
 
