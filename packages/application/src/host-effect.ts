@@ -241,7 +241,18 @@ export type RunChangeRequests = {
   readonly openBy: (input: { readonly author: string }) => Effect.Effect<readonly OpenChangeRequest[], Error>
 }
 
-export type MergeQueueState = { readonly available: boolean; readonly queued: boolean }
+export type MergeQueueState = {
+  readonly available: boolean
+  readonly queued: boolean
+  /** The last time the queue let it go, for one not in it, where the forge says. */
+  readonly removed?: {
+    /** The forge's own word for why. */
+    readonly reason: string
+    readonly at: string
+    /** The checks that failed in the queue; left out where none did or they could not be read. */
+    readonly failedChecks?: readonly string[]
+  }
+}
 
 export type EnqueueOutcome =
   | { readonly status: 'queued' | 'merged' }

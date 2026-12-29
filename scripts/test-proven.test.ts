@@ -1,12 +1,15 @@
+import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
 import * as Fiber from 'effect/Fiber'
 import * as HttpClient from 'effect/http/HttpClient'
 import * as HttpClientError from 'effect/http/HttpClientError'
 import * as HttpClientResponse from 'effect/http/HttpClientResponse'
 import * as TestClock from 'effect/testing/TestClock'
+import { workUnitProcessEnvironment } from '../packages/agent-runtime/src/step-processes'
 import { ScriptError } from './script'
-import { testProven } from './test-proven'
+import { isVerifyRun, testProven } from './test-proven'
 
 const commit = 'a'.repeat(40)
 
@@ -28,13 +31,25 @@ type Answers = {
   readonly answer?: (url: string) => Effect.Effect<Response>
   readonly changed?: string
   readonly suite?: number
+  readonly workUnits?: string | undefined
+  /** Whether git finds the commit on `origin/master`. */
+  readonly onMaster?: boolean
 }
 
+/** The `KITMAN_WORK_UNIT` of a check of the work `id`, as the Runner gives it, in a Runner that `outer` started. */
+const workUnitsOf = (id: string, outer: Readonly<Record<string, string>> = {}) =>
+  workUnitProcessEnvironment('runner', 'check-1', workUnitProcessEnvironment('runner', id, outer)).KITMAN_WORK_UNIT
+
+const verifyRun = workUnitsOf('verify-run-1')
+
+const verification = workUnitsOf('01a2bed4-fd32-7159-af33-b6c8d37770ca')
+
 /** Runs the check in a checkout at `commit`, where the whole suite exits with `suite`. */
-const checked = ({ runs = [], checks = [], answer, changed = '', suite = 3 }: Answers) =>
+const checked = ({ runs = [], checks = [], answer, changed = '', suite = 3, workUnits, onMaster = true }: Answers) =>
   Effect.gen(function* () {
     const asked: string[] = []
     let ranWhole = false
+    let ranAffected = false
 
     const github = HttpClient.make((request, url) => {
       asked.push(url.href)
@@ -49,7 +64,16 @@ const checked = ({ runs = [], checks = [], answer, changed = '', suite = 3 }: An
     })
 
     const exitCode = yield* testProven({
-      git: (...args) => Effect.succeed(args[0] === 'status' ? changed : commit),
+      git: (...args) =>
+        args[0] === 'merge-base' && !onMaster
+          ? Effect.fail(new ScriptError({ message: 'git exited with 1' }))
+          : Effect.succeed(args[0] === 'status' ? changed : commit),
+      workUnits,
+      runAffected: Effect.sync(() => {
+        ranAffected = true
+
+        return 9
+      }),
       runWhole: Effect.sync(() => {
         ranWhole = true
 
@@ -57,7 +81,7 @@ const checked = ({ runs = [], checks = [], answer, changed = '', suite = 3 }: An
       })
     }).pipe(Effect.provideService(HttpClient.HttpClient, github))
 
-    return { exitCode, ranWhole, asked }
+    return { exitCode, ranWhole, ranAffected, asked }
   })
 
 describe('test:proven', () => {
@@ -111,7 +135,7 @@ describe('test:proven', () => {
     Effect.gen(function* () {
       const outcome = yield* checked({ runs: [queued], checks: [passed], changed: '?? new.test.ts' })
 
-      expect(outcome).toEqual({ exitCode: 3, ranWhole: true, asked: [] })
+      expect(outcome).toEqual({ exitCode: 3, ranWhole: true, ranAffected: false, asked: [] })
     })
   )
 
@@ -136,9 +160,12 @@ describe('test:proven', () => {
         )
       )
 
-      const exitCode = yield* testProven({ git: () => Effect.succeed(''), runWhole: Effect.succeed(5) }).pipe(
-        Effect.provideService(HttpClient.HttpClient, unreachable)
-      )
+      const exitCode = yield* testProven({
+        git: () => Effect.succeed(''),
+        runWhole: Effect.succeed(5),
+        runAffected: Effect.die('ran the short one'),
+        workUnits: undefined
+      }).pipe(Effect.provideService(HttpClient.HttpClient, unreachable))
 
       expect(exitCode).toBe(5)
     })
@@ -157,7 +184,9 @@ describe('test:proven', () => {
     Effect.gen(function* () {
       const exitCode = yield* testProven({
         git: () => Effect.fail(new ScriptError({ message: 'git exited with 128' })),
-        runWhole: Effect.succeed(4)
+        runWhole: Effect.succeed(4),
+        runAffected: Effect.die('ran the short one'),
+        workUnits: verification
       }).pipe(
         Effect.provideService(
           HttpClient.HttpClient,
@@ -166,6 +195,71 @@ describe('test:proven', () => {
       )
 
       expect(exitCode).toBe(4)
+    })
+  )
+})
+
+describe('test:proven in a `kitman verify run`', () => {
+  it.effect.each([
+    ['the commit is not on master', { onMaster: false }],
+    ['the checkout has uncommitted changes', { changed: ' M a.ts' }]
+  ] as const)('runs the tests nearest the change, and asks GitHub nothing, when %s', ([, answers]) =>
+    Effect.gen(function* () {
+      expect(yield* checked({ ...answers, workUnits: verifyRun, runs: [queued], checks: [passed] })).toEqual({
+        exitCode: 9,
+        ranWhole: false,
+        ranAffected: true,
+        asked: []
+      })
+    })
+  )
+
+  it.effect('does as a Verification on a clean commit of master', () =>
+    Effect.gen(function* () {
+      const proven = { workUnits: verifyRun, runs: [queued], checks: [passed] }
+
+      expect(yield* checked(proven)).toMatchObject({ exitCode: 0, ranWhole: false, ranAffected: false })
+      expect(yield* checked({ workUnits: verifyRun })).toMatchObject({ ranWhole: true, ranAffected: false })
+    })
+  )
+
+  it.effect('is told from the id that the Runner gives it', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const executor = `${import.meta.dirname}/../packages/agent-runtime/src/verification-executor.ts`
+
+      expect(yield* fs.readFileString(executor)).toContain('const id = `verify-run-${')
+      expect(isVerifyRun(verifyRun)).toBe(true)
+      expect(isVerifyRun(workUnitsOf('verify-run-2', { KITMAN_WORK_UNIT: 'outer' }))).toBe(true)
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+})
+
+// A Release takes a pass that a Verification stored for the same tree, on any branch, as its own proof.
+describe('test:proven in a Verification, a Release gate among them', () => {
+  const states = [
+    ['on master', {}],
+    ['on a commit that is not on master, as a feature branch or a Mission is', { onMaster: false }],
+    ['with uncommitted changes', { changed: ' M a.ts' }]
+  ] as const
+
+  const callers = [
+    ['a Verification', verification],
+    [
+      'a Verification of a Runner that a `kitman verify run` started',
+      workUnitsOf('work-1', { KITMAN_WORK_UNIT: verifyRun })
+    ],
+    ['nothing Kitman names', undefined],
+    ['an empty name', '']
+  ] as const
+
+  it.effect.each(
+    callers.flatMap(([caller, workUnits]) =>
+      states.map(([state, answers]) => [caller, state, { ...answers, workUnits }] as const)
+    )
+  )('never gets the short run: %s, %s', ([, , answers]) =>
+    Effect.gen(function* () {
+      expect(yield* checked(answers)).toMatchObject({ exitCode: 3, ranWhole: true, ranAffected: false })
     })
   )
 })

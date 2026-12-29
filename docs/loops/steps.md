@@ -1095,10 +1095,11 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | --- | --- | --- | --- |
 | `changeRequestId` | `string` | yes |  |
 | `since` | `string` | no |  |
+| `enteredAt` | `string` | no |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `QueueLooked` | result | `status`, `withTarget?`, `revision?`, `why?`, `readAt?` |
+| `QueueLooked` | result | `status`, `withTarget?`, `revision?`, `why?`, `failedChecks?`, `readAt?` |
 
 ### `queueLanded`
 
