@@ -450,6 +450,16 @@ export type MergeResult = typeof MergeResult.Type
 export const MergeQueue = Schema.Struct({
   available: Schema.Boolean,
   queued: Schema.Boolean,
+  /** The last time the queue let it go, for one not in it, where the forge says: GitHub does, GitLab does not. */
+  removed: Schema.optionalKey(
+    Schema.Struct({
+      /** The forge's own word for why, such as GitHub's `failed_checks`, `merge_conflict`, `manual` or `merged`. */
+      reason: Schema.String,
+      at: Schema.String,
+      /** The checks that failed in the queue; left out where none did or they could not be read. */
+      failedChecks: Schema.optionalKey(Schema.Array(Schema.String))
+    })
+  ),
   /** When Kitman read it, for a later `waitFor`'s `since`. */
   readAt: Schema.optionalKey(Schema.String)
 })
@@ -2624,7 +2634,8 @@ export const branchPipeline = BranchPipelineStep.step
 
 /**
  * Whether the ChangeRequest's target branch lands through its forge's own merge queue, GitHub's or a GitLab project's
- * merge trains, and whether the ChangeRequest is in it, read when the Step runs.
+ * merge trains, and whether the ChangeRequest is in it, read when the Step runs. For one GitHub's queue took out,
+ * `removed` says why, when and which checks failed there.
  */
 export const mergeQueue = MergeQueueStep.step
 

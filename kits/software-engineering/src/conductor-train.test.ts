@@ -466,6 +466,7 @@ const conducting = async (
 ) => {
   const merges: unknown[] = []
   const comments: string[] = []
+  const artifacts: { readonly title: string }[] = []
   const hands: unknown[] = []
   const offers: unknown[] = []
   let read = 0
@@ -516,6 +517,14 @@ const conducting = async (
           reviewThreads: () => Effect.succeed({ threads: [] })
         },
         comment: { run: request => Effect.sync(() => void comments.push(request.body)) },
+        artifact: {
+          run: request =>
+            Effect.sync(() => {
+              artifacts.push(request)
+
+              return { artifactId: `artifact-${artifacts.length}` }
+            })
+        },
         mergeChangeRequest: {
           run: request =>
             Effect.sync(() => {
@@ -530,7 +539,7 @@ const conducting = async (
 
   if (!Exit.isSuccess(run.result)) throw new Error(String(run.result.cause))
 
-  return { ...run, output: run.result.value, merges, comments, hands, offers }
+  return { ...run, output: run.result.value, merges, comments, artifacts, hands, offers }
 }
 
 describe('Conductor in line for its target', () => {
@@ -856,6 +865,228 @@ describe("Conductor where the target lands through the forge's merge queue", () 
     expect(run.merges).toEqual([])
   })
 
+  const looked = (run: Awaited<ReturnType<typeof conducting>>) => {
+    const visit = run.visits.find(({ name }) => name === `${landing}/queueLooked`)
+
+    return visit?.status === 'succeeded' ? visit.result : undefined
+  }
+
+  const thrownOut = { ...available, removed: { reason: 'failed_checks', at: '2026-12-24T10:15:11Z' } }
+  const twice = { 'looked#2/caughtUp/level/sync': { status: 'up_to_date' as const, settled: [] } }
+
+  it('names the checks that failed in the queue', async () => {
+    const run = await conducting(own, {
+      hostSteps: {
+        [queue]: available,
+        [`${landing}/queueLooked/queue`]: {
+          ...thrownOut,
+          removed: { ...thrownOut.removed, failedChecks: ['platform', 'desktop'] }
+        }
+      },
+      events: { [`${landing}/queueLooked/moved`]: dequeued('CI_FAILURE') },
+      outputs: twice
+    })
+
+    expect(looked(run)).toMatchObject({
+      status: 'evicted',
+      why: "The forge's merge queue took it out: failed_checks; failed there: platform, desktop",
+      failedChecks: ['platform', 'desktop']
+    })
+    expect(run.artifacts).toMatchObject([
+      { title: "The forge's merge queue took it out: failed_checks; failed there: platform, desktop" }
+    ])
+    expect(names(run)).toContain('looked#2/caughtUp/level/sync')
+  })
+
+  it('acts on a removal no Event told it of at its next read of the queue, without waiting for a close', async () => {
+    const run = await conducting(own, {
+      hostSteps: {
+        [queue]: available,
+        [`${landing}/queueLooked/queue`]: {
+          ...thrownOut,
+          removed: { ...thrownOut.removed, failedChecks: ['platform'] }
+        }
+      },
+      outputs: twice
+    })
+
+    expect(looked(run)).toMatchObject({
+      status: 'evicted',
+      failedChecks: ['platform']
+    })
+    expect(names(run)).not.toContain(`${landing}/queueLooked/closed`)
+    expect(names(run)).toContain('looked#2/caughtUp/level/sync')
+  })
+
+  it('leaves it to whoever took it out, also when no Event said so', async () => {
+    const run = await conducting(own, {
+      hostSteps: {
+        [queue]: available,
+        [`${landing}/queueLooked/queue`]: {
+          ...thrownOut,
+          removed: { reason: 'manual', at: '2026-12-24T10:15:11Z' }
+        }
+      }
+    })
+
+    expect(run.output).toMatchObject({
+      status: 'needs_you',
+      reason: 'Someone took it out of the merge queue of main'
+    })
+  })
+
+  it('counts a removal for a conflict that no Event told it of as no eviction', async () => {
+    const run = await conducting(own, {
+      hostSteps: {
+        [queue]: available,
+        [`${landing}/queueLooked/queue`]: {
+          ...thrownOut,
+          removed: { ...thrownOut.removed, reason: 'merge_conflict' }
+        }
+      },
+      events: { [`${landing}/conflictLooked/target-moved`]: closed }
+    })
+
+    expect(looked(run)).toMatchObject({ status: 'conflicted', withTarget: false })
+    expect(names(run)).toContain(`${landing}/conflictLooked/target-moved`)
+    expect(run.artifacts).toEqual([])
+  })
+
+  it('takes a removal from before it queued for no news of this entry', async () => {
+    const run = await conducting(own, {
+      hostSteps: {
+        [queue]: available,
+        [`${landing}/queueLooked/queue`]: {
+          ...thrownOut,
+          removed: { ...thrownOut.removed, at: '2026-12-24T09:00:00Z', failedChecks: ['platform'] }
+        }
+      },
+      events: { [`${landing}/queueLooked/closed`]: closed }
+    })
+
+    expect(run.output).toMatchObject({ status: 'merged', revision: sha('9') })
+  })
+
+  it('waits for the closing of one the queue let go as it merged', async () => {
+    const run = await conducting(own, {
+      hostSteps: {
+        [queue]: available,
+        [`${landing}/queueLooked/queue`]: {
+          ...thrownOut,
+          removed: { reason: 'merged', at: '2026-12-24T10:15:11Z' }
+        }
+      },
+      events: { [`${landing}/queueLooked/closed`]: closed }
+    })
+
+    expect(run.output).toMatchObject({ status: 'merged', revision: sha('9') })
+  })
+
+  const inQueue = { ...available, queued: true }
+
+  it.each(['CI_FAILURE', 'MANUAL'])(
+    'takes a late Event of an earlier removal (%s) for old news while it is queued',
+    async reason => {
+      const run = await conducting(own, {
+        hostSteps: {
+          [queue]: available,
+          [`${landing}/queueLooked/queue`]: { ...inQueue, readAt: '2026-12-24T10:03:00.000Z' }
+        },
+        events: {
+          [`${landing}/queueLooked/moved`]: dequeued(reason),
+          [`${landing}/queueLooked#2/moved`]: closed
+        }
+      })
+
+      expect(run.output).toMatchObject({ status: 'merged', revision: sha('9') })
+      expect(run.artifacts).toEqual([])
+      expect(run.waits.find(({ step }) => step === `${landing}/queueLooked#2/moved`)?.or).toContainEqual(
+        expect.objectContaining({ event: 'change_request.dequeued', since: '2026-12-24T10:03:00.000Z' })
+      )
+    }
+  )
+
+  it.each(['CI_FAILURE', 'MANUAL'])(
+    'lands one that merged though a late Event tells of an earlier removal (%s)',
+    async reason => {
+      const run = await conducting(own, {
+        hostSteps: {
+          [queue]: available,
+          [`${landing}/queueLooked/queue`]: { ...available, removed: { reason: 'merged', at: '2026-12-24T10:15:11Z' } }
+        },
+        events: {
+          [`${landing}/queueLooked/moved`]: dequeued(reason),
+          [`${landing}/queueLooked/closed`]: closed
+        }
+      })
+
+      expect(run.output).toMatchObject({ status: 'merged', revision: sha('9') })
+      expect(run.artifacts).toEqual([])
+    }
+  )
+
+  it('names the failed checks of a removal the forge still read as queued a moment after', async () => {
+    const run = await conducting(own, {
+      hostSteps: {
+        [queue]: available,
+        [`${landing}/queueLooked/queue`]: { ...inQueue, readAt: '2026-12-24T10:15:13.000Z' },
+        [`${landing}/queueLooked#2/queue`]: {
+          ...thrownOut,
+          removed: { ...thrownOut.removed, failedChecks: ['platform'] }
+        }
+      },
+      events: { [`${landing}/queueLooked/moved`]: dequeued('CI_FAILURE') },
+      outputs: twice
+    })
+
+    expect(run.artifacts).toMatchObject([
+      { title: "The forge's merge queue took it out: failed_checks; failed there: platform" }
+    ])
+  })
+
+  it('reads the queue every 2 minutes for the 6 hours a queue may test an entry, then every 30', async () => {
+    const run = await conducting(own, {
+      hostSteps: {
+        [queue]: available,
+        [`${landing}/queueLooked/queue`]: { ...inQueue, readAt: '2026-12-24T15:59:00.000Z' },
+        [`${landing}/queueLooked#2/queue`]: { ...inQueue, readAt: '2026-12-24T16:01:00.000Z' }
+      },
+      events: { [`${landing}/queueLooked#3/moved`]: closed }
+    })
+
+    const looks = run.waits.filter(({ step }) => /queueLooked[^/]*\/moved$/.test(step))
+
+    expect(looks.map(({ timeoutMillis }) => timeoutMillis)).toEqual([120_000, 120_000, 1_800_000])
+  })
+
+  it('keeps watching when the queue cannot be read once', async () => {
+    const run = await conducting(own, {
+      hostSteps: { [queue]: available, [`${landing}/queueLooked/queue`]: scriptedFailure('GitHub answered 502') },
+      events: { [`${landing}/queueLooked#2/moved`]: closed }
+    })
+
+    expect(run.output).toMatchObject({ status: 'merged', revision: sha('9') })
+  })
+
+  it('stops for a person when the queue cannot be read 5 times in a row', async () => {
+    const unread = scriptedFailure('GitHub answered 502')
+    const looks = ['', '#2', '#4', '#5', '#6', '#7', '#8']
+
+    const run = await conducting(own, {
+      hostSteps: {
+        [queue]: available,
+        ...Object.fromEntries(looks.map(look => [`${landing}/queueLooked${look}/queue`, unread])),
+        [`${landing}/queueLooked#3/queue`]: inQueue
+      }
+    })
+
+    expect(names(run)).toContain(`${landing}/queueLooked#8/queue`)
+    expect(run.output).toMatchObject({
+      status: 'needs_you',
+      reason: expect.stringContaining('The merge queue of main could not be read 5 times in a row')
+    })
+  })
+
   /** Scripts `answer` at `step` of each of these looks' merges. */
   const inLooks = <Answer>(looks: readonly number[], step: string, answer: Answer) =>
     Object.fromEntries(looks.map(look => [`looked${look === 1 ? '' : `#${look}`}/mergedOnTurn/${step}`, answer]))
@@ -940,7 +1171,11 @@ describe("Conductor where the target lands through the forge's merge queue", () 
         return caughtUpFrom(own.head)
       },
       woken: step => {
-        if (step.includes('/queueLooked')) return forge.queued ? closed : dequeued(reason)
+        if (step.includes('/queueLooked')) {
+          if (forge.queued) return closed
+
+          return step.endsWith('/moved') ? dequeued(reason) : undefined
+        }
 
         if (!step.endsWith('/target-moved')) return undefined
         const merged = wakes(++waits)
