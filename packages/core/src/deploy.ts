@@ -57,6 +57,35 @@ export const deployStatusOf = (status: JsonValue | undefined): DeployStatus | un
   return DeployStatuses.find(known => known === word)
 }
 
+const deployReport = /^kitman-deploy: (deployed|published|failed|rolled_back|rollback_failed|export_failed) /u
+
+/** A deploy script's last `kitman-deploy: <status> <detail>` line, which the other stream's output can follow. */
+export const deployReportLine = (output: string) =>
+  output
+    .split('\n')
+    .map(line => line.trim())
+    .findLast(line => deployReport.test(line)) ?? ''
+
+/**
+ * A deploy script's documented exit codes: 0 succeeded, deploying unless it reports it only `published` a release
+ * candidate; 1 failed before production changed; 4 deployed when it reports `export_failed`; any other exit, or none,
+ * is a failure too.
+ */
+export const deployScriptStatus = (exitCode: number | undefined, output: string) => {
+  switch (exitCode) {
+    case 0:
+      return deployReportLine(output).startsWith('kitman-deploy: published ') ? 'published' : 'deployed'
+    case 2:
+      return 'rolled_back'
+    case 3:
+      return 'rollback_failed'
+    case 4:
+      return deployReportLine(output).startsWith('kitman-deploy: export_failed ') ? 'export_failed' : 'failed'
+    default:
+      return 'failed'
+  }
+}
+
 /** `run` when a Loop's `recordDeploy` Step recorded it, `event` when a `deploy` Event did. */
 export const DeploySource = Schema.Literals(['run', 'event'])
 

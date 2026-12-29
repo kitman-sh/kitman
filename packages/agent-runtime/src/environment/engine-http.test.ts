@@ -409,13 +409,13 @@ const servedStub = (prefix: string) =>
     stub => Effect.sync(stub.stop)
   )
 
-const spec: EnvironmentSpec = {
+const spec = {
   runnerId: 'runner-1',
   work: { kind: 'agent', runId: 'run-1', workUnitId: 'unit-1', repoBindingId: 'binding-1' },
   image: testImage('image'),
   cpus: 2,
   memory: GiB.make(3)
-}
+} satisfies EnvironmentSpec
 
 engineSuite(
   'the Engine over its socket',
@@ -772,6 +772,54 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
 
         yield* engine.remove(id)
         expect((yield* Effect.flip(engine.setNetwork(id, network)))._tag).toBe('EnvironmentLost')
+        expect(egress.policies.size).toBe(0)
+      }).pipe(Effect.provide(engineLayer(stub.socket, egress.control)))
+    })
+  )
+
+  it.live("gives Egress an Environment's Secrets and what it trusts, which only another Run's work ends", () =>
+    Effect.gen(function* () {
+      const stub = yield* servedStub('keng-')
+      const egress = makeInMemoryEgress()
+      const secrets = { 'secret://team/TOKEN': { value: 'planted', hosts: ['api.example'] } }
+
+      const refused = [
+        {
+          reason: 'secret_refused' as const,
+          reference: 'secret://team/COPIED',
+          port: 443,
+          detail: 'It is unknown.',
+          firstAt: 1,
+          lastAt: 1
+        }
+      ]
+
+      yield* Effect.gen(function* () {
+        const engine = yield* Engine
+        const { id } = yield* engine.create({ ...spec, network })
+        yield* engine.start(id)
+
+        // The stub runs commands on this machine, which must not come to trust anything.
+        for (const [vm, policy] of egress.policies) yield* egress.control.setPolicy(vm, { ...policy, trusts: 'an id' })
+
+        yield* engine.setSecrets(id, secrets)
+        yield* engine.setNetwork(id, { allowed: ['later.example'], blocked: [] })
+        yield* engine.pause(id)
+        yield* engine.resume(id)
+        yield* engine.assign(id, { ...spec.work, workUnitId: 'unit-2' })
+
+        const held = { allowed: ['later.example'], blocked: [], trusts: 'an id' }
+        const [[vm, policy] = []] = egress.policies
+        expect(policy).toMatchObject({ ...held, secrets })
+
+        if (vm !== undefined) egress.refusals.set(vm, refused)
+        expect(yield* engine.secretRefusals(id)).toEqual(refused)
+
+        yield* engine.assign(id, { ...spec.work, runId: 'run-2' })
+        expect([...egress.policies.values()]).toEqual([{ ...held, work: { ...spec.work, runId: 'run-2' } }])
+
+        yield* engine.setSecrets(id, secrets)
+        yield* engine.remove(id)
         expect(egress.policies.size).toBe(0)
       }).pipe(Effect.provide(engineLayer(stub.socket, egress.control)))
     })

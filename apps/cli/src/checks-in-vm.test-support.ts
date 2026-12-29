@@ -80,7 +80,13 @@ export const verifyingOn = Effect.fnUntraced(function* (
     work: VerificationWorkUnit,
     options: Pick<
       Parameters<typeof verificationExecutor>[0],
-      'budget' | 'environmentBudget' | 'checkHistory' | 'checkTimeout' | 'resolveChecks'
+      | 'budget'
+      | 'environmentBudget'
+      | 'checkHistory'
+      | 'checkTimeout'
+      | 'resolveChecks'
+      | 'revokedSecrets'
+      | 'revocationEvery'
     > & {
       readonly in?: 'srt' | 'vm'
     } = {}

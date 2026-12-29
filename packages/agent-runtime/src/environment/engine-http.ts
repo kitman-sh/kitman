@@ -9,6 +9,7 @@ import * as Stream from 'effect/Stream'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import type * as Duration from 'effect/Duration'
 import type { EgressControl } from '../egress/control'
+import { placeholderAddress } from '../egress/destination'
 import { type EnvironmentPolicy, VmId } from '../egress/policy'
 import { certificateId } from '../runner-authority'
 import {
@@ -142,14 +143,14 @@ const nameHosts = `[ ! -e /etc/kitman/resolv.conf ] || exit 0
 named=' '
 if [ -e /etc/hosts ]; then
   while read -r address name _; do
-    if [ "$address" = 198.18.0.2 ]; then named="$named$name "; fi
+    if [ "$address" = ${placeholderAddress} ]; then named="$named$name "; fi
   done </etc/hosts
 fi
 for name; do
   shift
   case "$named" in *" $name "*) ;; *) set -- "$@" "$name" ;; esac
 done
-[ $# -eq 0 ] || { echo; printf '198.18.0.2 %s\\n' "$@"; } >>/etc/hosts`
+[ $# -eq 0 ] || { echo; printf '${placeholderAddress} %s\\n' "$@"; } >>/etc/hosts`
 
 /**
  * Readies a VM to be saved. The files it holds in memory would be saved with it, and read back at each start from there.
@@ -813,18 +814,36 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
           operation,
           Object.fromEntries(Object.entries(workLabels(work)).map(([key, value]) => [key, value ?? null]))
         )
-        yield* changePolicy(environment, operation, policy => ({ ...policy, work: workOf(work) }))
+        yield* changePolicy(environment, operation, ({ secrets, ...policy }) => ({
+          ...policy,
+          work: workOf(work),
+          // Another Run has Secrets of its own.
+          ...(secrets === undefined || work.runId !== policy.work.runId ? undefined : { secrets })
+        }))
       }).pipe(assigning => holdingPolicyOf(environment, assigning)),
     lossOf,
     setNetwork: (environment, network) =>
       holdingPolicyOf(
         environment,
-        changePolicy(environment, "change an Environment's network", ({ work, trusts }) => ({
+        changePolicy(environment, "change an Environment's network", ({ work, secrets, trusts }) => ({
           ...network,
           ...(trusts === undefined ? undefined : { trusts }),
+          ...(secrets === undefined ? undefined : { secrets }),
           work
         }))
       ),
+    setSecrets: (environment, secrets) =>
+      holdingPolicyOf(
+        environment,
+        changePolicy(environment, 'give an Environment its Secrets', policy => ({ ...policy, secrets }))
+      ),
+    secretRefusals: environment =>
+      Effect.gen(function* () {
+        const operation = 'say what an Environment was refused'
+        const { heldBy } = yield* policyOf(operation, yield* machineOf(environment))
+
+        return yield* whileEgressRestarts(egress.secretRefusals(heldBy))
+      }),
     refusedHosts: environment =>
       Effect.gen(function* () {
         const { labels } = yield* machineOf(environment)
