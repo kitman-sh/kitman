@@ -541,7 +541,7 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
-| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, queueConflicts?, queueRefused?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
 | `reason` | `string` | yes |  |
 | `open` | `string` | yes |  |
 | `review` | `{ reviewed, earlier, scope? }` | no |  |
@@ -573,7 +573,7 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
-| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, queueConflicts?, queueRefused?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, forgeChecksRequired?, target? }` | yes |  |
 | `fixedFrom` | `{ head, changed, looks }` | yes |  |
 
@@ -593,7 +593,7 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
-| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, queueConflicts?, queueRefused?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, forgeChecksRequired?, target? }` | yes |  |
 | `reviewed` | `{ review, notRun? }` | yes |  |
 
@@ -609,7 +609,7 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
-| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, queueConflicts?, queueRefused?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
 | `head` | `string` | yes |  |
 | `targetHead` | `string` | no |  |
 | `forBlocker` | `boolean` | no |  |
@@ -698,7 +698,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
-| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, queueConflicts?, queueRefused?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, forgeChecksRequired?, target? }` | yes |  |
 | `why` | `string` | yes |  |
 
@@ -717,7 +717,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
-| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, queueConflicts?, queueRefused?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, forgeChecksRequired?, target? }` | yes |  |
 | `recordStale` | `boolean` | no |  |
 
@@ -748,7 +748,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
-| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, queueConflicts?, queueRefused?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, forgeChecksRequired?, target? }` | yes |  |
 | `failedAgain` | `({ name, failedTests })[]` | no |  |
 | `step` | `string` | yes |  |
@@ -781,7 +781,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
-| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, queueConflicts?, queueRefused?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, forgeChecksRequired?, target? }` | yes |  |
 | `summary` | `string` | yes |  |
 | `rerun` | `{ revision, passed }` | no |  |
@@ -815,7 +815,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
-| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, queueConflicts?, queueRefused?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
@@ -829,7 +829,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
-| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, queueConflicts?, queueRefused?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, forgeChecksRequired?, target? }` | yes |  |
 | `files` | `{ files, synced, sync, from?, earlier, reviewed? }` | yes |  |
 
@@ -845,7 +845,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
-| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, queueConflicts?, queueRefused?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, forgeChecksRequired?, target? }` | yes |  |
 | `which` | `string` | yes |  |
 | `unasked` | `boolean` | no |  |
@@ -878,7 +878,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
-| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, queueConflicts?, queueRefused?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, forgeChecksRequired?, target? }` | yes |  |
 | `targetHead` | `string` | no |  |
 
@@ -917,7 +917,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
-| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, queueConflicts?, queueRefused?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, forgeChecksRequired?, target? }` | yes |  |
 | `ready` | `string` | yes |  |
 
@@ -965,7 +965,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
-| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, queueConflicts?, queueRefused?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
 | `fixRounds` | `number` | yes |  |
 | `revision` | `string` | yes |  |
 | `review` | `string` | no |  |
@@ -1009,7 +1009,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
-| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, queueConflicts?, queueRefused?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, forgeChecksRequired?, target? }` | yes |  |
 | `pushed` | `{ head, stale, by }` | yes |  |
 
@@ -1025,7 +1025,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
-| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, queueConflicts?, queueRefused?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, forgeChecksRequired?, target? }` | yes |  |
 | `blocker` | `string` | yes |  |
 
@@ -1058,7 +1058,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
-| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, queueConflicts?, queueRefused?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
 | `head` | `string` | yes |  |
 
 | Outcome | Kind | Carries |
@@ -1066,6 +1066,24 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | `Again` | result | `at`, `read?` |
 | `NeedsYou` | result | `at`, `reason`, `conflicts?` |
 | `Ready` | result | `at`, `reason` |
+
+### `conflictLooked`
+
+`steps.conflictLooked` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/conductor.ts`](../../kits/software-engineering/src/conductor.ts). Called by Conductor.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, queueConflicts?, queueRefused?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
+| `head` | `string` | yes |  |
+| `waiting` | `StillAhead` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `StillAhead` | result | `moved`, `decided`, `since?` |
+| `Again` | result | `at`, `read?` |
+| `NeedsYou` | result | `at`, `reason`, `conflicts?` |
+| `MergedElsewhere` | result | `at`, `reason` |
 
 ### `queueLooked`
 
@@ -1078,7 +1096,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `QueueLooked` | result | `status`, `revision?`, `why?`, `readAt?` |
+| `QueueLooked` | result | `status`, `withTarget?`, `revision?`, `why?`, `readAt?` |
 
 ### `queueLanded`
 
@@ -1087,9 +1105,10 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
-| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, queueConflicts?, queueRefused?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
 | `head` | `string` | yes |  |
 | `queued` | `boolean` | yes |  |
+| `needsTarget` | `boolean` | no |  |
 | `readAt` | `string` | no |  |
 | `review` | `string` | no |  |
 
@@ -1107,7 +1126,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
-| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, queueConflicts?, queueRefused?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, forgeChecksRequired?, target? }` | yes |  |
 | `review` | `string` | no |  |
 
@@ -1123,7 +1142,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
-| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, queueConflicts?, queueRefused?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, forgeChecksRequired?, target? }` | yes |  |
 | `review` | `string` | no |  |
 
@@ -1144,7 +1163,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
-| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, queueConflicts?, queueRefused?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, forgeChecksRequired?, target? }` | yes |  |
 | `approvedBy` | `{ type, payload }` | no |  |
 
@@ -1169,7 +1188,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
-| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, queueConflicts?, queueRefused?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised? }` | yes |  |
 | `cycle` | `number` | yes |  |
 | `read` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, forgeChecksRequired?, target? }` | no | The read the last look ended on. |
 
