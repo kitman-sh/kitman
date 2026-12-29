@@ -1956,7 +1956,7 @@ A Loop whose program calls a service other than Kitman names its hosts in `netwo
 - A Loop that calls only Kitman declares nothing. `'open'` allows any host.
 - On a shared Runner, a program runs in the Runner's SandboxBackend. It reads only its bundle, writes only its own `TMPDIR`, and reaches only Kitman and the declared hosts. A call to another host fails the Run, and the summary names the host.
 - On a personal Runner, a program runs on the host and isn't blocked. The Runner's log warns once for each undeclared host, so you can add it before a shared Runner refuses it.
-- An `open` Loop's program goes only to a shared Runner that runs agents in `docker`, or to a personal Runner.
+- An `open` Loop's program goes only to a shared Runner that runs agents in `docker`, or to a personal Runner. A shared Runner whose sandbox is `vm` refuses it.
 
 ## Development
 

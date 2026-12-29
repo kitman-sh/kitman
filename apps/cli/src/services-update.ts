@@ -6,6 +6,7 @@ import * as Clock from 'effect/Clock'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import type * as Scope from 'effect/Scope'
 import type { ServiceUpdate } from './service-switch'
 
 /** How long a Runner looks for a moment without Environments before it stops claiming work that needs one. */
@@ -105,8 +106,11 @@ export const servicesUpdater = (input: {
   readonly waitFile: string
   /** False while another process of the Runner may start Environments, whose services stay as they are; true when left out. */
   readonly maySwitch?: () => boolean
+  /** Deletes the spare Environment and has none made until the scope closes. */
+  readonly withheldSpare?: Effect.Effect<void, never, Scope.Scope>
 }) => {
   const maySwitch = input.maySwitch ?? (() => true)
+  const withheldSpare = input.withheldSpare ?? Effect.void
   const wait = waitKeptIn(input.waitFile)
   let claiming = true
   let switching = false
@@ -183,6 +187,12 @@ export const servicesUpdater = (input: {
   const takeOnceNoneRuns = Effect.gen(function* () {
     const since = yield* wait.since
     let running: readonly Environment[] = []
+    let spareWithheld = false
+
+    const look = input.engine.whileNoneRuns(
+      Effect.suspend(() => take(ready)),
+      input.vmsRun
+    )
 
     while (true) {
       report = waitingFor(ready, since, running)
@@ -193,19 +203,23 @@ export const servicesUpdater = (input: {
         continue
       }
 
-      const looked = yield* input.engine
-        .whileNoneRuns(
-          Effect.suspend(() => take(ready)),
-          input.vmsRun
+      if (!claiming && !spareWithheld) {
+        spareWithheld = true
+        yield* withheldSpare
+      }
+
+      const looked = yield* look.pipe(
+        Effect.filterOrElse(
+          found => found.done || found.onlySpare !== true,
+          () => Effect.scoped(Effect.andThen(withheldSpare, look))
+        ),
+        Effect.tap(() => Effect.sync(() => (unknown = undefined))),
+        Effect.catch(error =>
+          Effect.sync(() => {
+            unknown = unknownProblem(input.runnerId, ready, error)
+          })
         )
-        .pipe(
-          Effect.tap(() => Effect.sync(() => (unknown = undefined))),
-          Effect.catch(error =>
-            Effect.sync(() => {
-              unknown = unknownProblem(input.runnerId, ready, error)
-            })
-          )
-        )
+      )
 
       if (looked !== undefined) {
         if (looked.done) return yield* wait.end
@@ -222,7 +236,8 @@ export const servicesUpdater = (input: {
         report = undefined
         unknown = undefined
       })
-    )
+    ),
+    Effect.scoped
   )
 
   return {
@@ -271,7 +286,9 @@ export const servicesUpdater = (input: {
             continue
           }
 
-          if (cutOff.length > 0) yield* input.engine.whilePaused(take(cutOff))
+          // Before the pause, which what makes a spare would wait for.
+          if (cutOff.length > 0)
+            yield* Effect.scoped(Effect.andThen(withheldSpare, input.engine.whilePaused(take(cutOff))))
 
           if (ready.length > 0) yield* takeOnceNoneRuns
 
