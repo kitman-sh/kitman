@@ -87,6 +87,7 @@ import { HostedMcpApprovalServiceLive } from './services/hosted-mcp-approval.ser
 import { GlobalSearchServiceLive } from './services/global-search.service'
 import { LiveEventServiceLive } from './services/live-event.service'
 import { MemoryServiceLive } from './services/memory.service'
+import { NeverBlockedHostsLive } from './services/never-blocked-hosts'
 import { SessionServiceLive } from './services/session.service'
 import { TaskServiceLive } from './services/task.service'
 import { ForgeContentAccessLive } from './services/forge-content-access.service'
@@ -316,7 +317,14 @@ const DeliveryOperationServiceAppLive = DeliveryOperationServiceLive.pipe(
 
 const SecretStoreAppLive = SecretStoreLive.pipe(Layer.provide(Layer.merge(ApplicationDbLive, SecretKeyringLive)))
 
-const NetworkHostStoreAppLive = NetworkHostStoreLive.pipe(Layer.provide(ApplicationDbLive))
+const NetworkHostStoreAppLive = NetworkHostStoreLive.pipe(
+  Layer.provide(
+    Layer.merge(
+      ApplicationDbLive,
+      NeverBlockedHostsLive.pipe(Layer.provide(Layer.merge(AppConfigLive, ObjectStorageAppLive)))
+    )
+  )
+)
 
 const PolicyStoreAppLive = PolicyStoreLive.pipe(Layer.provide(ApplicationDbLive))
 
@@ -427,18 +435,25 @@ const ProgramEventsAppLive = ProgramEventsLive.pipe(Layer.provide(NotifyingDbLiv
 
 const EventServiceAppLive = EventServiceLive.pipe(Layer.provide(Layer.mergeAll(NotifyingDbLive, ProgramEventsAppLive)))
 
+const ReleaseHistoriesAppLive = ReleaseHistoriesLive.pipe(
+  Layer.provide(Layer.mergeAll(InfraLive, ForgeConnectionServiceAppLive))
+)
+
 const HostEffectsAppLive = HostEffectsLive.pipe(
-  Layer.provide(Layer.mergeAll(ProgramRunStoreAppLive, ExternalEffectLedgerAppLive, EventServiceAppLive))
+  Layer.provide(
+    Layer.mergeAll(
+      ProgramRunStoreAppLive,
+      ExternalEffectLedgerAppLive,
+      EventServiceAppLive,
+      ApplicationDbLive,
+      TasksAppLive,
+      ReleaseHistoriesAppLive
+    )
+  )
 )
 
 const ReleaseRecordsAppLive = ReleaseRecordsLive.pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      ApplicationDbLive,
-      TasksAppLive,
-      ReleaseHistoriesLive.pipe(Layer.provide(Layer.mergeAll(InfraLive, ForgeConnectionServiceAppLive)))
-    )
-  )
+  Layer.provide(Layer.mergeAll(ApplicationDbLive, TasksAppLive, ReleaseHistoriesAppLive))
 )
 
 const RunFileStoreProvidedLive = RunFileStoreAppLive.pipe(

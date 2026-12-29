@@ -1,4 +1,4 @@
-import { isReleaseRun, type Run } from '@kitman/core'
+import { isReleaseRun, journalEntryBytes, journalEntryMaxBytes, journalSuccess, type Run } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import {
@@ -6,6 +6,7 @@ import {
   missions,
   releases,
   repoBindings,
+  runArtifacts,
   runs,
   teamDeliverySettings,
   teams,
@@ -16,9 +17,10 @@ import {
   readableRun,
   readableTeam,
   readableVision,
+  runsReadByEveryReaderOfRun,
   type TeamReaderValue
 } from '@kitman/db/team-reader'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, desc, eq, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { deliveryOwnerOf } from '../notifications'
@@ -34,7 +36,10 @@ import {
   steerStarted,
   workspaceTask
 } from './admission'
+import { transcriptsArtifactKind } from './artifacts'
+import { handledThroughOf } from './handled-through'
 import { readerOf } from './missions'
+import { newerVersionOf } from './pm-loop-upgrade'
 import { type ProgramLease, type StoreContext, requireGranted, requireRunLease, unsettledStatuses } from './shared'
 
 export type StartRunRequest = {
@@ -87,6 +92,19 @@ export type RunResult = {
   readonly output?: JsonValue
   readonly outputTooLarge?: boolean
   readonly failure?: { readonly summary?: string; readonly code?: string }
+  /** For the calling Run's own Child Run: the Event sequence up to which it dealt with what it read. */
+  readonly handledThrough?: number
+  /** For the calling Run's own Child Run: the version a new one would run, when that is not the one it ran. */
+  readonly newerVersion?: string
+}
+
+export type RunArtifactRead = {
+  readonly artifact?: {
+    readonly artifactId: string
+    readonly title: string
+    readonly text: string
+    readonly data?: JsonValue
+  }
 }
 
 export interface StartedRunsStore {
@@ -98,6 +116,14 @@ export interface StartedRunsStore {
   readonly startRun: (lease: ProgramLease, request: StartRunRequest) => Effect.Effect<StartedRun, Error>
   /** A Run the lease's Run's Delivery Owner may read, with its Output or failure once it settled. */
   readonly runResult: (lease: ProgramLease, request: { readonly runId: string }) => Effect.Effect<RunResult, Error>
+  /**
+   * The newest artifact of a kind a Run kept, never a read of other Runs' Transcripts. The Run is not found unless the
+   * lease's Run's Delivery Owner, and everyone who may read the lease's Run, may read it.
+   */
+  readonly runArtifact: (
+    lease: ProgramLease,
+    request: { readonly runId: string; readonly kind: string }
+  ) => Effect.Effect<RunArtifactRead, Error>
 }
 
 const startedRunOf = (row: typeof runs.$inferSelect): StartedRun => ({
@@ -329,6 +355,47 @@ const publishedBy = (tx: Transaction, row: typeof runs.$inferSelect, reader: Tea
     }
   })
 
+/**
+ * A Run in the lease's Run's Workspace that its Delivery Owner may read, and that `admits` when given, with the lease's
+ * Run and that reader; any other is not found.
+ */
+const readRunOf = (tx: Transaction, lease: ProgramLease, runId: string, admits?: (callerId: string) => SQL) =>
+  Effect.gen(function* () {
+    const { run: caller } = yield* requireRunLease(tx, lease)
+    const reader = yield* readerOf(tx, caller)
+
+    if (!reader.member) return yield* new ApplicationNotFoundError(`Run ${runId} not found`)
+
+    const [run] = yield* tx
+      .select()
+      .from(runs)
+      .where(
+        and(
+          eq(runs.id, runId),
+          eq(runs.workspaceId, caller.workspaceId),
+          readableRun({ person: reader.person }),
+          admits?.(caller.id)
+        )
+      )
+      .limit(1)
+
+    if (run === undefined) return yield* new ApplicationNotFoundError(`Run ${runId} not found`)
+
+    return { run, caller, reader }
+  })
+
+/** What a parent reads of its settled Child Run to start a new one in its place. */
+const replacementFacts = (tx: Transaction, row: typeof runs.$inferSelect) =>
+  Effect.gen(function* () {
+    const handledThrough = yield* handledThroughOf(tx, row)
+    const newerVersion = yield* newerVersionOf(tx, row)
+
+    return {
+      ...(handledThrough === undefined ? undefined : { handledThrough }),
+      ...(newerVersion === undefined ? undefined : { newerVersion })
+    }
+  })
+
 export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStore => ({
   startRun: (lease, request) =>
     db
@@ -404,21 +471,8 @@ export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStor
   runResult: (lease, { runId }) =>
     db.transaction(tx =>
       Effect.gen(function* () {
-        const { run: caller } = yield* requireRunLease(tx, lease)
-        const reader = yield* readerOf(tx, caller)
-
-        if (!reader.member) return yield* new ApplicationNotFoundError(`Run ${runId} not found`)
-
-        const [row] = yield* tx
-          .select()
-          .from(runs)
-          .where(
-            and(eq(runs.id, runId), eq(runs.workspaceId, caller.workspaceId), readableRun({ person: reader.person }))
-          )
-          .limit(1)
-
-        if (row === undefined) return yield* new ApplicationNotFoundError(`Run ${runId} not found`)
-
+        const { run: row, caller, reader } = yield* readRunOf(tx, lease, runId)
+        const settled = !unsettledStatuses.includes(row.status)
         const published = yield* publishedBy(tx, row, { person: reader.person })
 
         return {
@@ -432,8 +486,43 @@ export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStor
           ...(row.inputJson === null ? undefined : { input: row.inputJson }),
           ...(row.repoBindingId === null ? undefined : { repoBindingId: row.repoBindingId }),
           ...published,
-          ...(unsettledStatuses.includes(row.status) ? undefined : yield* settledResultOf(tx, row))
+          ...(settled ? yield* settledResultOf(tx, row) : undefined),
+          ...(settled && row.parentRunId === caller.id ? yield* replacementFacts(tx, row) : undefined)
         }
+      })
+    ),
+  runArtifact: (lease, { runId, kind }) =>
+    db.transaction(tx =>
+      Effect.gen(function* () {
+        const { run } = yield* readRunOf(tx, lease, runId, runsReadByEveryReaderOfRun)
+
+        if (kind === transcriptsArtifactKind)
+          return yield* new ApplicationError('step_refused', "A read of other Runs' Transcripts is not handed on")
+
+        const [row] = yield* tx
+          .select({
+            artifactId: runArtifacts.id,
+            title: runArtifacts.title,
+            text: runArtifacts.text,
+            data: runArtifacts.dataJson
+          })
+          .from(runArtifacts)
+          .where(and(eq(runArtifacts.runId, run.id), eq(runArtifacts.kind, kind)))
+          .orderBy(desc(runArtifacts.createdAt), desc(runArtifacts.id))
+          .limit(1)
+
+        if (row === undefined) return {}
+
+        const { data, ...kept } = row
+        const read = { artifact: { ...kept, ...(data === null ? undefined : { data }) } }
+
+        if (journalEntryBytes(journalSuccess(read)) > journalEntryMaxBytes)
+          return yield* new ApplicationError(
+            'step_refused',
+            `Artifact ${row.artifactId} is too large to read into a Run`
+          )
+
+        return read
       })
     )
 })

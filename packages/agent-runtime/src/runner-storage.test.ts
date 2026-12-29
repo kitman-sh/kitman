@@ -53,7 +53,7 @@ const fakeSpawner = (
 }
 
 describe('runnerDataLayout', () => {
-  it('places runs, repos, bases, cache, scratch, captures, engines, egress, and sizes under the same data root', () => {
+  it('places runs, repos, bases, cache, scratch, captures, engines, egress, sizes, and authorities under the same data root', () => {
     expect(runnerDataLayout('/home/me/.kitman/runner/data/')).toEqual({
       root: '/home/me/.kitman/runner/data',
       runs: '/home/me/.kitman/runner/data/runs',
@@ -64,7 +64,9 @@ describe('runnerDataLayout', () => {
       captures: '/home/me/.kitman/runner/data/captures',
       engines: '/home/me/.kitman/runner/data/engines',
       egress: '/home/me/.kitman/runner/data/egress',
-      sizes: '/home/me/.kitman/runner/data/sizes'
+      sizes: '/home/me/.kitman/runner/data/sizes',
+      environmentReports: '/home/me/.kitman/runner/data/environment-reports',
+      authorities: '/home/me/.kitman/runner/data/authorities'
     })
   })
 })

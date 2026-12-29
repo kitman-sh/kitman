@@ -346,6 +346,54 @@ describe('Runner core contracts', () => {
     expect(admitted('draining')).toEqual(['replica_not_accepting'])
   })
 
+  test('admits a claim for deploys alone while its replica drains only under memory pressure', () => {
+    const now = new Date('2026-06-01T12:01:00.000Z')
+
+    const refused = (
+      healthStatus: 'healthy' | 'degraded',
+      overrides: Partial<RunnerValue> = {},
+      deployOnly: boolean | undefined = true
+    ) =>
+      matchRunnerReplicaForWork({
+        runner: runner(overrides),
+        replica: {
+          id: 'replica-1',
+          workspaceId: 'ws-1',
+          runnerId: 'runner-1',
+          name: 'replica',
+          status: 'active',
+          healthStatus,
+          drainState: 'draining',
+          capacity: { ioConcurrency: 1 },
+          cacheHints: [],
+          telemetry: { activeWorkUnits: 1 },
+          lastHeartbeatAt: now.toISOString(),
+          createdAt: now.toISOString(),
+          updatedAt: now.toISOString()
+        },
+        now,
+        ...(deployOnly === undefined ? undefined : { deployOnly })
+      }).reasons
+
+    const problem = (code: 'memory_pressure' | 'disk_low') =>
+      ({ code, message: code, fix: 'Wait.', startedAt: now.toISOString() }) as const
+
+    const reporting = (...codes: ('memory_pressure' | 'disk_low')[]) => ({
+      state: { kind: 'needs_attention' as const, problems: codes.map(problem) }
+    })
+
+    expect(refused('degraded', reporting('memory_pressure'))).toEqual([])
+    expect(refused('degraded', reporting('memory_pressure'), false)).toEqual(['replica_not_accepting'])
+    expect(refused('degraded', reporting('memory_pressure', 'disk_low'))).toEqual(['replica_not_accepting'])
+    expect(
+      refused('degraded', {
+        ...reporting('memory_pressure'),
+        updateDrain: { version: '0.176.1', since: now.toISOString(), until: now.toISOString(), waitingFor: [] }
+      })
+    ).toEqual(['replica_not_accepting'])
+    expect(refused('healthy')).toEqual(['replica_not_accepting'])
+  })
+
   test('accepts only safe cache hints and warm-start timing metadata', () => {
     const digest = 'a'.repeat(64)
     const key = `runner-cache:dependency:${digest}`
@@ -419,7 +467,8 @@ describe('Runner core contracts', () => {
       'labels',
       'environmentSettings',
       'appliedSettings',
-      'updateDrain'
+      'updateDrain',
+      'servicesUpdate'
     ])
     expect(Object.keys(schemaProperties(RunnerCapabilitiesUpdate))).toEqual(['capabilities', 'labels'])
     expect(Object.keys(schemaProperties(RunnerList))).toEqual(['items'])
@@ -463,6 +512,22 @@ describe('Runner core contracts', () => {
       'outcome'
     ])
     expect(guard(RunnerStepAttemptClaimInput)({ workflowRunId: 'legacy-run' })).toBe(false)
+  })
+
+  test('takes the provider ids a Harness is signed in to, bounded, and nothing more about them', () => {
+    const validator = guard(RunnerCapabilities)
+
+    const reports = (harnessProviders: JsonValue) => validator({ ...capabilities(), harnessProviders })
+
+    expect(reports({ opencode: ['google-ai-plan', 'opencode-go'] })).toBe(true)
+    expect(reports({ opencode: [] })).toBe(true)
+    expect(reports({ opencode: [''] })).toBe(false)
+    expect(reports({ opencode: ['p'.repeat(161)] })).toBe(false)
+    expect(reports({ opencode: Array.from({ length: 101 }, (_, index) => `provider-${index}`) })).toBe(false)
+    expect(reports({ opencode: [{ id: 'google-ai-plan', token: 'secret' }] })).toBe(false)
+    expect(
+      reports(Object.fromEntries(Array.from({ length: 11 }, (_, index) => [`harness-${index}`, ['provider']])))
+    ).toBe(false)
   })
 
   test('validates known runner capability shapes', () => {

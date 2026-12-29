@@ -6,7 +6,7 @@ import type {
   RepositoryDeployCommand,
   RepositoryPlatform
 } from '@kitman-sh/sdk/repository'
-import type { repositoryAccessKey, ResolvedRepositoryConfig } from '@kitman-sh/sdk/repository/evaluate'
+import type { networkEntryKey, repositoryAccessKey, ResolvedRepositoryConfig } from '@kitman-sh/sdk/repository/evaluate'
 import * as Console from 'effect/Console'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
@@ -102,7 +102,15 @@ const section = (heading: string, lines: readonly string[]) =>
 const repositoryLines = (
   file: string,
   { profile, sources }: ResolvedRepositoryConfig,
-  { platform, accessKey }: { readonly platform: RepositoryPlatform; readonly accessKey: typeof repositoryAccessKey }
+  {
+    platform,
+    accessKey,
+    networkKey
+  }: {
+    readonly platform: RepositoryPlatform
+    readonly accessKey: typeof repositoryAccessKey
+    readonly networkKey: typeof networkEntryKey
+  }
 ) => {
   const from = (source: string | undefined) => (source === undefined ? '' : `  from ${source}`)
   const { image, dockerfile } = profile.sandbox ?? {}
@@ -133,7 +141,7 @@ const repositoryLines = (
     ),
     ...section(
       'Network hosts:',
-      (profile.network ?? []).map(host => `${host}${from(sources.network[host])}`)
+      (profile.network ?? []).map(networkKey).map(host => `${host}${from(sources.network[host])}`)
     ),
     ...((profile.repositories ?? []).length === 0
       ? []
@@ -267,7 +275,8 @@ export const validateCommand = (
       { kind: 'repository', file: located.config, profile: resolved.profile, sources: resolved.sources },
       repositoryLines(located.file, resolved, {
         platform: evaluator.profilePlatform(resolved.profile),
-        accessKey: evaluator.repositoryAccessKey
+        accessKey: evaluator.repositoryAccessKey,
+        networkKey: evaluator.networkEntryKey
       })
     )
   })

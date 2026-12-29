@@ -12,6 +12,7 @@ import { KitmanDb } from './db'
 import { recordDeployOfEventIn } from './deploy-records'
 import { occurrenceFromRow, storeEventIn } from './event.service'
 import { resolveEventWaits } from './event-waits'
+import { settleEnqueuedGrantActOfEventIn } from './mission-delivery-grant'
 import { intakeIn, startProgramLoops } from './program-events'
 import type { Transaction } from './program-journal'
 import { pickUpQueuedIn } from './run-launcher'
@@ -34,6 +35,7 @@ const scheduleBindingOf = (event: Event) =>
  */
 const dispatchQueuedEventIn = (tx: Transaction, event: Event, recordedAt: Date) =>
   Effect.gen(function* () {
+    yield* settleEnqueuedGrantActOfEventIn(tx, event)
     const deployed = yield* recordDeployOfEventIn(tx, event)
 
     if (deployed?.finished !== undefined) yield* intakeIn(tx, deployed.finished)

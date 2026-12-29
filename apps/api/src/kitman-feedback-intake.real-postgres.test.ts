@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@effect/vitest'
+import { beforeAll, describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
 import { createId } from '@kitman/core'
 import { wallClockMillis, toDate } from '@kitman/core/time'
@@ -149,6 +149,8 @@ const seeded = Effect.runSync(
 )
 
 contract("Kitman Feedback's public intake on real PostgreSQL", () => {
+  beforeAll(() => Effect.runPromise(Effect.asVoid(seeded)))
+
   it.effect('accepts a well-formed PersonFeedback and AgentBug, each filed as a Task in Kitman’s Workspace', () =>
     Effect.gen(function* () {
       yield* seeded

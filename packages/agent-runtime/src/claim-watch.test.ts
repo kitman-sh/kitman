@@ -107,12 +107,17 @@ describe('claimWatch', () => {
       Effect.gen(function* () {
         const resolve: ClaimOptions = { pool: 'io', resolveOnly: true }
         const deploy: ClaimOptions = { pool: 'io', deployOnly: true }
+        const unnamedDeploy: ClaimOptions = { pool: 'io', unnamedDeployOnly: true }
 
         for (const [stuck, answered] of [
           [io, resolve],
           [resolve, io],
           [io, deploy],
-          [deploy, io]
+          [deploy, io],
+          [io, unnamedDeploy],
+          [unnamedDeploy, io],
+          [deploy, unnamedDeploy],
+          [unnamedDeploy, deploy]
         ] as const) {
           const { claims, signal, codes } = watched()
           yield* signal

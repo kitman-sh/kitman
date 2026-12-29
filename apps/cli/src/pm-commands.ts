@@ -95,6 +95,14 @@ const ageWords = (seconds: number) => {
   return hours === 0 ? `${minutes}m` : `${hours}h ${minutes % 60}m`
 }
 
+const undrivenMissionLines = (missions: PmShow['undrivenMissions']) =>
+  missions === undefined || missions.length === 0
+    ? []
+    : [
+        'Active Missions with no running PM:',
+        ...missions.map(({ missionId, name, since }) => terminalText(`  ${name} (${missionId}): since ${since}`))
+      ]
+
 const lapsedTurnLines = (turns: PmShow['lapsedTurns']) =>
   turns === undefined || turns.length === 0
     ? []
@@ -107,8 +115,8 @@ const lapsedTurnLines = (turns: PmShow['lapsedTurns']) =>
       ]
 
 /**
- * What `kitman pm show` prints: the PM's state, its Runs' Loop versions, its spend, its PM interruptions, its
- * actions newest first and the Questions whose turn lapsed.
+ * What `kitman pm show` prints: the PM's state, the active Missions with no running PM, its Runs' Loop
+ * versions, its spend, its PM interruptions, its actions newest first and the Questions whose turn lapsed.
  */
 export const pmShowLines = (subject: { readonly kind: string; readonly name: string }, pm: PmShow) => {
   const { spend } = pm
@@ -116,6 +124,7 @@ export const pmShowLines = (subject: { readonly kind: string; readonly name: str
 
   return [
     `PM of ${subject.kind} ${subject.name}: ${pm.state}${pm.runId === null ? '' : ` (Run ${pm.runId})`}`,
+    ...undrivenMissionLines(pm.undrivenMissions),
     ...(pm.runs === undefined || pm.runs.length === 0 ? [] : ['Loop versions:', ...pm.runs.map(runVersionLine)]),
     `Spend: ${tokenWords(spend.tokens)}${spend.unreportedAttempts > 0 ? `; incomplete: ${unreported} reported no tokens` : ''}`,
     `Tasks released while a PM was on: ${spend.releasedTasks}`,

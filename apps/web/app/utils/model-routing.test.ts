@@ -7,6 +7,7 @@ import {
   formatRoutingChoice,
   groupModelsByHarness,
   livePreviewCells,
+  missingSignInsText,
   normalizeModelRoutingPolicy,
   policiesEqual,
   PreviewRoles,
@@ -49,6 +50,14 @@ describe('model-routing web helpers', () => {
     expect(policy.disabledModels).toEqual([])
     expect(policy.customModels).toEqual([])
     expect(policiesEqual(policy, normalizeModelRoutingPolicy({}))).toBe(true)
+  })
+
+  test('keeps the accepted providers, and sees a change to them', () => {
+    const accepted = normalizeModelRoutingPolicy({ acceptedProviders: ['opencode/google-ai-plan'] })
+
+    expect(toggleHarnessInPolicy(accepted, 'codex', false).acceptedProviders).toEqual(['opencode/google-ai-plan'])
+    expect(normalizeModelRoutingPolicy(accepted)).toEqual(accepted)
+    expect(policiesEqual(accepted, normalizeModelRoutingPolicy())).toBe(false)
   })
 
   test('toggles harnesses and models on and off cleanly', () => {
@@ -130,5 +139,32 @@ describe('model-routing web helpers', () => {
     expect(availabilityBadge('available')).toEqual({ label: 'Available', color: 'success' })
     expect(availabilityBadge('held')).toEqual({ label: 'Held', color: 'warning' })
     expect(availabilityBadge('unavailable')).toEqual({ label: 'Unavailable', color: 'neutral' })
+  })
+
+  test('previews a draft’s OpenCode model as unavailable, naming the provider no online Runner is signed in to', () => {
+    const policy = normalizeModelRoutingPolicy({
+      overrides: { implementer: [{ harness: 'opencode', model: 'google-ai-plan/gemini-4-neon' }] },
+      acceptedProviders: ['opencode/google-ai-plan']
+    })
+
+    const implementerOn = (harnessProviders: Readonly<Record<string, readonly string[]>>) =>
+      livePreviewCells(
+        policy,
+        {
+          ...fleet,
+          runners: fleet.runners.map(runner => ({ ...runner, harnesses: ['opencode'], harnessProviders }))
+        },
+        undefined,
+        true,
+        'backend'
+      ).find(cell => cell.role === 'implementer')
+
+    const missing = implementerOn({ opencode: ['opencode-go'] })
+    const signedIn = implementerOn({ opencode: ['google-ai-plan'] })
+
+    expect(missing?.availability).toBe('unavailable')
+    expect(missingSignInsText(missing ?? {})).toBe('No online Runner is signed in to google-ai-plan on OpenCode')
+    expect(signedIn?.availability).toBe('available')
+    expect(missingSignInsText(signedIn ?? {})).toBeUndefined()
   })
 })

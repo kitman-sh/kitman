@@ -29,6 +29,7 @@ import {
   WorkflowStateId,
   type Actor,
   type CatalogMeasureKey,
+  type MeasureId,
   type MissionId,
   type TaskId,
   type TeamId
@@ -120,8 +121,10 @@ const workspace = (name: string) =>
 type Space = Effect.Success<ReturnType<typeof workspace>>
 
 const measureOf = (space: Space, source: CatalogMeasureKey) =>
-  Effect.flatMap(VisionMeasures, measures =>
-    measures.add({
+  Effect.gen(function* () {
+    const sql = yield* PgClient.PgClient
+
+    const measure = yield* (yield* VisionMeasures).add({
       workspaceId: space.workspaceId,
       visionId: space.visionId,
       actor: space.ada,
@@ -129,7 +132,12 @@ const measureOf = (space: Space, source: CatalogMeasureKey) =>
       target: source === 'open_bugs' ? 0 : 10,
       source
     })
-  )
+
+    // The database dates it by its own clock, which the test's does not follow.
+    yield* sql`UPDATE vision_measures SET created_at = (${atOf(yield* Clock.currentTimeMillis)}::timestamptz AT TIME ZONE 'UTC') WHERE id = ${measure.id}`
+
+    return measure
+  })
 
 const valuesOf = (space: Space, measureId: string) =>
   Effect.map(
@@ -303,6 +311,92 @@ const deliveredRow = (
       measures: ['released_tasks'],
       readAsOf: true
     })
+  })
+
+const now = Effect.map(Clock.currentTimeMillis, millis => new Date(millis))
+
+/** Puts the measure on a published hourly recording Schedule; the result handles one of its fires. */
+const recordingSchedule = (space: Space, measureId: MeasureId) =>
+  Effect.gen(function* () {
+    const sql = yield* PgClient.PgClient
+    const catalog = yield* CatalogMeasures
+
+    const set = yield* (yield* VisionMeasures).update({
+      workspaceId: space.workspaceId,
+      visionId: space.visionId,
+      measureId,
+      actor: space.ada,
+      record: { cron: '0 * * * *', timezone: 'UTC' }
+    })
+
+    const scheduleId = set.record !== undefined && set.record !== 'auto' ? set.record.scheduleId : ''
+    const versionId = createId()
+
+    yield* sql`INSERT INTO schedule_versions (id, schedule_id, workspace_id, version, status, timezone, rule_json, misfire_policy, overlap_policy, max_catch_up, definition_digest, created_by_actor_type, created_by_actor_id, created_at, published_at)
+      VALUES (${versionId}, ${scheduleId}, ${space.workspaceId}, 1, 'published', 'UTC', '{"cron":"0 * * * *"}'::jsonb, 'fire_once', 'allow', 1, ${digestSha256(versionId, 'hex')}, 'human', ${space.ada.id}, now(), now())`
+
+    return (fireKey: string, at: Date) => catalog.recordScheduled({ scheduleId, versionId, fireKey, at })
+  })
+
+/** The space with a Vision of Ada's that has no Mission yet, inactive. */
+const emptyVision = (space: Space) =>
+  Effect.gen(function* () {
+    const visions = yield* VisionCommands
+    const vision = yield* visions.create({ workspaceId: space.workspaceId, name: 'Empty', actor: space.ada })
+
+    return { ...space, visionId: vision.id }
+  })
+
+const activate = (space: Space) =>
+  Effect.flatMap(VisionCommands, visions =>
+    visions.update({ workspaceId: space.workspaceId, visionId: space.visionId, status: 'active', actor: space.ada })
+  )
+
+const unlinkedMission = (space: Space, name: string) =>
+  Effect.flatMap(MissionCommands, missions =>
+    missions.create({ workspaceId: space.workspaceId, name, actor: space.ada })
+  )
+
+const link = (space: Space, missionId: MissionId) =>
+  Effect.flatMap(VisionCommands, visions =>
+    visions.linkProject({
+      workspaceId: space.workspaceId,
+      visionId: space.visionId,
+      projectId: missionId,
+      actor: space.ada
+    })
+  )
+
+const plan = (space: Space, taskId: TaskId, missionId: MissionId) =>
+  Effect.flatMap(TaskCommands, tasks =>
+    tasks.plan({ workspaceId: space.workspaceId, taskId, projectId: missionId, actor: space.ada })
+  )
+
+const awaitedOf = (space: Space, measureId: string) =>
+  Effect.map(
+    Effect.flatMap(CatalogMeasures, catalog => catalog.awaited(space.visionId)),
+    reasons => reasons.get(measureId)
+  )
+
+/** The triggers the measure handled, without the changes only a Schedule fire asks about. */
+const handledOf = (measureId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* PgClient.PgClient
+
+    const rows = yield* sql<{
+      key: string
+    }>`SELECT trigger_key AS key FROM vision_measure_triggers WHERE measure_id = ${measureId} AND NOT starts_with(trigger_key, 'unreadable-') ORDER BY trigger_key`
+
+    return rows.map(row => row.key)
+  })
+
+/** As if Kitman had never recorded the measure's values. */
+const loseValues = (measureId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* PgClient.PgClient
+
+    yield* sql`DELETE FROM vision_measure_values WHERE measure_id = ${measureId}`
+    yield* sql`UPDATE vision_measures SET value_count = 0 WHERE id = ${measureId}`
   })
 
 const bugTypeOf = (space: Space) =>
@@ -1037,24 +1131,8 @@ contract('Catalog measures on Postgres', () => {
     it.effect('records nothing for a Schedule fire handled after a change it cannot read as of the fire', () =>
       Effect.gen(function* () {
         const space = yield* workspace('Late fire')
-        const measures = yield* VisionMeasures
         const bugs = yield* measureOf(space, 'open_bugs')
-        const sql = yield* PgClient.PgClient
-
-        const set = yield* measures.update({
-          workspaceId: space.workspaceId,
-          visionId: space.visionId,
-          measureId: bugs.id,
-          actor: space.ada,
-          record: { cron: '0 * * * *', timezone: 'UTC' }
-        })
-
-        const scheduleId = set.record !== undefined && set.record !== 'auto' ? set.record.scheduleId : ''
-        const versionId = createId()
-
-        yield* sql`INSERT INTO schedule_versions (id, schedule_id, workspace_id, version, status, timezone, rule_json, misfire_policy, overlap_policy, max_catch_up, definition_digest, created_by_actor_type, created_by_actor_id, created_at, published_at)
-          VALUES (${versionId}, ${scheduleId}, ${space.workspaceId}, 1, 'published', 'UTC', '{"cron":"0 * * * *"}'::jsonb, 'fire_once', 'allow', 1, ${digestSha256(versionId, 'hex')}, 'human', ${space.ada.id}, now(), now())`
-
+        const fireAt = yield* recordingSchedule(space, bugs.id)
         const feature = yield* task(space, { projectId: space.missionId })
 
         yield* hours(1)
@@ -1070,18 +1148,11 @@ contract('Catalog measures on Postgres', () => {
           actor: space.ada
         })
 
-        const catalog = yield* CatalogMeasures
-
-        yield* catalog.recordScheduled({ scheduleId, versionId, fireKey: 'late', at: fire })
+        yield* fireAt('late', fire)
         expect(yield* valuesOf(space, bugs.id)).toEqual([])
 
         yield* hours(1)
-        yield* catalog.recordScheduled({
-          scheduleId,
-          versionId,
-          fireKey: 'next',
-          at: new Date(yield* Clock.currentTimeMillis)
-        })
+        yield* fireAt('next', yield* now)
         expect(yield* valuesOf(space, bugs.id)).toEqual([1])
       })
     )
@@ -1108,6 +1179,256 @@ contract('Catalog measures on Postgres', () => {
         yield* move(space, second.id, space.done)
 
         expect(yield* valuesOf(space, lead.id)).toEqual([2, 3])
+      })
+    )
+
+    it.effect('marks no trigger handled for a Vision without a Mission, so none reads as a missed value', () =>
+      Effect.gen(function* () {
+        const space = yield* emptyVision(yield* workspace('No Mission'))
+        const bugs = yield* measureOf(space, 'open_bugs')
+        const shipped = yield* measureOf(space, 'released_tasks')
+
+        yield* activate(space)
+        expect([...(yield* handledOf(bugs.id)), ...(yield* handledOf(shipped.id))]).toEqual([])
+
+        const mission = yield* unlinkedMission(space, 'Joined unseen')
+
+        // Joined without Kitman recomputing.
+        yield* (yield* PgClient.PgClient)`UPDATE missions SET vision_id = ${space.visionId} WHERE id = ${mission.id}`
+        expect(yield* awaitedOf(space, bugs.id)).toBe('no_change')
+        expect(yield* awaitedOf(space, shipped.id)).toBe('no_change')
+
+        yield* hours(1)
+        yield* task(space, { projectId: mission.id })
+        expect(yield* valuesOf(space, bugs.id)).toEqual([0])
+        expect(yield* valuesOf(space, shipped.id)).toEqual([0])
+      })
+    )
+
+    for (const { source, happen, value } of [
+      {
+        source: 'build_finish_rate',
+        happen: (space: Space, taskId: TaskId) => Effect.asVoid(runOf(space, { taskId, status: 'completed' })),
+        value: 100
+      },
+      {
+        source: 'released_tasks',
+        happen: (space: Space, taskId: TaskId, missionId: MissionId) => releaseRow(space, taskId, missionId),
+        value: 1
+      }
+    ] as const) {
+      it.effect(`awaits the next fire for ${source} after one skipped for a change it could not read`, () =>
+        Effect.gen(function* () {
+          const space = yield* workspace(`Skipped ${source}`)
+          const measure = yield* measureOf(space, source)
+          const fireAt = yield* recordingSchedule(space, measure.id)
+          const work = yield* task(space, { projectId: space.missionId })
+          const unplanned = yield* task(space, {})
+
+          expect(yield* awaitedOf(space, measure.id)).toBe('awaiting_schedule')
+
+          yield* hours(1)
+          yield* happen(space, work.id, space.missionId)
+          yield* hours(1)
+
+          const fire = yield* now
+
+          yield* TestClock.adjust('3 minutes')
+          yield* plan(space, unplanned.id, space.missionId)
+          yield* fireAt('late', fire)
+          // Handled already, whatever a retry could read.
+          yield* fireAt('late', yield* now)
+
+          expect(yield* handledOf(measure.id)).toEqual(['schedule-skipped-late'])
+          expect(yield* valuesOf(space, measure.id)).toEqual([])
+          expect(yield* awaitedOf(space, measure.id)).toBe('awaiting_schedule')
+
+          yield* hours(1)
+          yield* fireAt('next', yield* now)
+          expect(yield* valuesOf(space, measure.id)).toEqual([value])
+        })
+      )
+
+      it.effect(`awaits the next fire for ${source} after one on a Vision without a Mission`, () =>
+        Effect.gen(function* () {
+          const space = yield* emptyVision(yield* workspace(`Empty ${source}`))
+          const measure = yield* measureOf(space, source)
+          const fireAt = yield* recordingSchedule(space, measure.id)
+
+          yield* activate(space)
+          yield* hours(1)
+          yield* fireAt('empty', yield* now)
+
+          expect(yield* handledOf(measure.id)).toEqual(['schedule-skipped-empty'])
+          expect(yield* awaitedOf(space, measure.id)).toBe('awaiting_schedule')
+
+          yield* hours(1)
+
+          const mission = yield* unlinkedMission(space, 'Joined')
+
+          yield* link(space, mission.id)
+
+          const work = yield* task(space, { projectId: mission.id })
+
+          yield* happen(space, work.id, mission.id)
+          expect(yield* awaitedOf(space, measure.id)).toBe('awaiting_schedule')
+
+          yield* hours(1)
+          yield* fireAt('next', yield* now)
+          expect(yield* valuesOf(space, measure.id)).toEqual([value])
+        })
+      )
+
+      it.effect(`reads ${source} as overdue when a fire after its change left no value, until a Mission joins`, () =>
+        Effect.gen(function* () {
+          const space = yield* workspace(`Missed ${source}`)
+          const measure = yield* measureOf(space, source)
+          const fireAt = yield* recordingSchedule(space, measure.id)
+          const work = yield* task(space, { projectId: space.missionId })
+
+          yield* hours(1)
+          yield* happen(space, work.id, space.missionId)
+          yield* hours(1)
+          yield* fireAt('missed', yield* now)
+          expect(yield* valuesOf(space, measure.id)).toEqual([value])
+
+          yield* loseValues(measure.id)
+          expect(yield* handledOf(measure.id)).toEqual(['schedule-missed'])
+          expect(yield* awaitedOf(space, measure.id)).toBe('overdue')
+
+          yield* hours(1)
+          yield* link(space, (yield* unlinkedMission(space, 'Joined')).id)
+          expect(yield* awaitedOf(space, measure.id)).toBe('awaiting_schedule')
+        })
+      )
+    }
+
+    it.effect('awaits the next fire for a Build that finished after the last one, which found none', () =>
+      Effect.gen(function* () {
+        const space = yield* workspace('Later build')
+        const rate = yield* measureOf(space, 'build_finish_rate')
+        const fireAt = yield* recordingSchedule(space, rate.id)
+        const work = yield* task(space, { projectId: space.missionId })
+
+        yield* hours(1)
+        yield* fireAt('first', yield* now)
+        expect(yield* handledOf(rate.id)).toEqual(['schedule-first'])
+        expect(yield* awaitedOf(space, rate.id)).toBe('no_change')
+
+        yield* hours(1)
+        yield* runOf(space, { taskId: work.id, status: 'completed' })
+        expect(yield* awaitedOf(space, rate.id)).toBe('awaiting_schedule')
+
+        // The first fire is handled already, so handling it again records nothing.
+        yield* fireAt('first', yield* now)
+        expect(yield* valuesOf(space, rate.id)).toEqual([])
+      })
+    )
+
+    for (const { joining, join } of [
+      { joining: 'a Mission linked', join: (space: Space, _: TaskId, missionId: MissionId) => link(space, missionId) },
+      {
+        joining: 'a Task planned',
+        join: (space: Space, taskId: TaskId) => plan(space, taskId, space.missionId)
+      }
+    ])
+      it.effect(`never reads a fire as missing a Build that ${joining} after it brought`, () =>
+        Effect.gen(function* () {
+          const space = yield* workspace(`After ${joining}`)
+          const rate = yield* measureOf(space, 'build_finish_rate')
+          const fireAt = yield* recordingSchedule(space, rate.id)
+          const idle = yield* unlinkedMission(space, 'Idle')
+          const built = yield* unlinkedMission(space, 'Built')
+          const idleWork = yield* task(space, { projectId: idle.id })
+          const builtWork = yield* task(space, { projectId: built.id })
+
+          yield* hours(1)
+          yield* runOf(space, { taskId: builtWork.id, status: 'completed' })
+          yield* hours(1)
+          yield* fireAt('before', yield* now)
+          expect(yield* handledOf(rate.id)).toEqual(['schedule-before'])
+
+          yield* hours(1)
+          yield* join(space, idleWork.id, idle.id)
+          expect(yield* awaitedOf(space, rate.id)).toBe('no_change')
+
+          yield* hours(1)
+          yield* join(space, builtWork.id, built.id)
+          expect(yield* awaitedOf(space, rate.id)).toBe('awaiting_schedule')
+        })
+      )
+
+    it.effect('records open_bugs on the first Bug Task planned into, retyped, closed or reopened in the Vision', () =>
+      Effect.gen(function* () {
+        const planned = yield* workspace('First planned')
+        const plannedBugs = yield* measureOf(planned, 'open_bugs')
+        const outside = yield* task(planned, { outcome: 'bug' })
+
+        expect(yield* valuesOf(planned, plannedBugs.id)).toEqual([])
+        yield* plan(planned, outside.id, planned.missionId)
+        expect(yield* valuesOf(planned, plannedBugs.id)).toEqual([1])
+
+        const retyped = yield* workspace('First retyped')
+        const feature = yield* task(retyped, { projectId: retyped.missionId })
+        const retypedBugs = yield* measureOf(retyped, 'open_bugs')
+
+        yield* (yield* TaskCommands).setType({
+          workspaceId: retyped.workspaceId,
+          taskId: feature.id,
+          typeId: yield* bugTypeOf(retyped),
+          actor: retyped.ada
+        })
+        expect(yield* valuesOf(retyped, retypedBugs.id)).toEqual([1])
+
+        const closed = yield* workspace('First closed')
+        const bug = yield* task(closed, { projectId: closed.missionId, outcome: 'bug' })
+        const closedBugs = yield* measureOf(closed, 'open_bugs')
+
+        yield* move(closed, bug.id, closed.done)
+        expect(yield* valuesOf(closed, closedBugs.id)).toEqual([0])
+
+        const reopened = yield* workspace('First reopened')
+        const fixed = yield* task(reopened, { projectId: reopened.missionId, outcome: 'bug' })
+
+        yield* move(reopened, fixed.id, reopened.done)
+
+        const reopenedBugs = yield* measureOf(reopened, 'open_bugs')
+
+        yield* hours(1)
+        yield* move(reopened, fixed.id, reopened.started)
+        expect(yield* valuesOf(reopened, reopenedBugs.id)).toEqual([1])
+      })
+    )
+
+    it.effect('records no open_bugs for a first Bug Task without a Mission, or in an unlinked or hidden one', () =>
+      Effect.gen(function* () {
+        const space = yield* workspace('Bugs elsewhere')
+        const secret = yield* privateMission(space, 'Secret')
+        const bugs = yield* measureOf(space, 'open_bugs')
+        const unlinked = yield* unlinkedMission(space, 'Unlinked')
+
+        yield* task(space, { outcome: 'bug' })
+        yield* task(space, { projectId: unlinked.id, outcome: 'bug' })
+        yield* task(space, { projectId: secret.id, outcome: 'bug' })
+
+        expect(yield* valuesOf(space, bugs.id)).toEqual([])
+      })
+    )
+
+    it.effect('records the first task_lead_time only once a Task that was picked up completes', () =>
+      Effect.gen(function* () {
+        const space = yield* workspace('First lead')
+        const lead = yield* measureOf(space, 'task_lead_time')
+        const unpicked = yield* task(space, { projectId: space.missionId })
+        const picked = yield* task(space, { projectId: space.missionId })
+
+        yield* move(space, unpicked.id, space.done)
+        expect(yield* valuesOf(space, lead.id)).toEqual([])
+
+        yield* move(space, picked.id, space.pickup)
+        yield* hours(3)
+        yield* move(space, picked.id, space.done)
+        expect(yield* valuesOf(space, lead.id)).toEqual([3])
       })
     )
   })

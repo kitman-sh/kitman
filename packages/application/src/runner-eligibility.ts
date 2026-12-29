@@ -5,6 +5,7 @@ import {
   offeredChoice,
   runnerOwnershipFromStorage,
   choicesThatCanRun,
+  ProviderHarnessId,
   servesSelectedTeams,
   ToollessHarnessIds,
   type AgentChoice,
@@ -25,15 +26,37 @@ import {
 } from '@kitman/db'
 import { readableTeam } from '@kitman/db/team-reader'
 import { toDate } from '@kitman/core/time'
-import { and, eq, exists, gte, inArray, isNotNull, isNull, ne, notExists, or, sql, type SQL } from 'drizzle-orm'
+import {
+  and,
+  eq,
+  exists,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  notExists,
+  or,
+  sql,
+  type SQL,
+  type SQLWrapper
+} from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from './program-journal'
 
+/**
+ * `exists`, looked up for each row of the outer query: OFFSET 0 keeps Postgres from joining or hashing what `query`
+ * reads, which would have a claim read the rows of every Workspace.
+ */
+export const existsPerRow = (query: SQLWrapper) => sql<boolean>`EXISTS (${query} OFFSET 0)`
+
 /** The Work Unit `workUnitId` names is a `resolveRevisions` Step. */
-export const resolvesRevisions = (workUnitId: AnyPgColumn | SQL) => sql<boolean>`EXISTS (
-  SELECT 1 FROM ${runVerifications} WHERE ${runVerifications.id} = ${workUnitId} AND ${runVerifications.resolveJson} IS NOT NULL
-)`
+export const resolvesRevisions = (workUnitId: AnyPgColumn | SQL) =>
+  existsPerRow(sql`
+    SELECT 1 FROM ${runVerifications}
+    WHERE ${runVerifications.id} = ${workUnitId} AND ${runVerifications.resolveJson} IS NOT NULL
+  `)
 
 /** Runner `runnerId` takes any work, rather than only what its role names. */
 export const takesAnyWork = (runnerId: string) => sql<boolean>`NOT EXISTS (
@@ -200,7 +223,7 @@ export const claimableRun = (
   input: { readonly workspaceId: string; readonly personalOwnerUserId?: string | undefined },
   statuses: readonly Run['status'][] = ['running']
 ) =>
-  exists(
+  existsPerRow(
     tx
       .select({ id: runs.id })
       .from(runs)
@@ -244,8 +267,7 @@ export const pausedLineage = (runId: AnyPgColumn | SQL | string) => sql<boolean>
 /** No pause holds the Run `runId` names; a held Run's Work Units wait, leased ones keep their lease. */
 export const unpausedRun = (runId: AnyPgColumn | SQL) => sql`NOT ${pausedLineage(runId)}`
 
-/** Whether a claim of the replica is admitted at `now`, as `matchRunnerReplicaForWork` says. */
-export const takesWork = (now: Date) => {
+const freshReplica = (now: Date) => {
   const fresh = toDate(now.getTime() - DefaultRunnerHeartbeatStaleAfterSeconds * 1000)
 
   return and(
@@ -253,10 +275,16 @@ export const takesWork = (now: Date) => {
     gte(runners.lastHeartbeatAt, fresh),
     eq(runnerReplicas.status, 'active'),
     inArray(runnerReplicas.healthStatus, ['healthy', 'degraded']),
-    eq(runnerReplicas.drainState, 'accepting'),
     gte(runnerReplicas.lastHeartbeatAt, fresh)
   )
 }
+
+/** Whether a claim of the replica is admitted at `now`, as `matchRunnerReplicaForWork` says. */
+export const takesWork = (now: Date) => and(freshReplica(now), eq(runnerReplicas.drainState, 'accepting'))
+
+/** Whether the replica takes no other work at `now` for being under memory pressure, whatever else also stops it. */
+export const drainsUnderMemoryPressure = (now: Date) =>
+  and(freshReplica(now), eq(runnerReplicas.drainState, 'draining'), eq(runnerReplicas.healthStatus, 'degraded'))
 
 /** Whether a claim of the replica may take compute work at `now`: a degraded one, under host pressure, takes none. */
 export const takesCompute = (now: Date) => and(takesWork(now), eq(runnerReplicas.healthStatus, 'healthy'))
@@ -311,12 +339,48 @@ const runnerServes = (
                 .limit(1)).length > 0
   })
 
+/**
+ * Whether a Runner signed in to `providers`, its `harnessProviders` as jsonb or null, can launch `model` on `harness`
+ * it offers, `''` being the Harness's own model; `choiceLack` reads the same.
+ */
+export const launchesModel = (choice: { readonly providers: SQL; readonly harness: SQL; readonly model: SQL }) => {
+  const reported = sql`(${choice.providers} -> ${choice.harness})`
+  const namesProvider = sql`strpos(${choice.model}, '/') > 1`
+
+  return sql<boolean>`CASE
+    WHEN ${choice.model} = '' THEN true
+    WHEN ${choice.harness} <> ${ProviderHarnessId}::text AND (${reported} IS NULL OR NOT ${namesProvider}) THEN true
+    ELSE ${namesProvider} AND coalesce(${reported} @> to_jsonb(split_part(${choice.model}, '/', 1)), false)
+  END`
+}
+
+/**
+ * The Harnesses the Runners of a Workspace offer once their owners' settings take some away: its own Runners and the
+ * personal ones attached to it, online or not, since one that is off may come back.
+ */
+export const harnessesOffered = (db: Pick<Transaction, 'select'>, workspaceId: string) =>
+  db
+    .select({ capabilities: runners.capabilitiesJson, settings: runners.settingsJson })
+    .from(runners)
+    .where(
+      and(eq(runners.status, 'active'), or(eq(runners.workspaceId, workspaceId), attachedToWorkspace(db, workspaceId)))
+    )
+    .pipe(
+      Effect.map(rows => [
+        ...new Set(
+          rows.flatMap(
+            ({ capabilities, settings }) => claimCapabilities(capabilities, null, settings?.disabledHarnesses).harnesses
+          )
+        )
+      ])
+    )
+
 const offersHarness = (harness: string) =>
   sql`${runners.capabilitiesJson}->'harnesses' @> jsonb_build_array(${harness}::text)`
 
 /**
- * A Runner offering a Harness that meets the Step's `needs` and one of `choices` runs on, any such Harness doing for a
- * choice that names none.
+ * A Runner offering a Harness that meets the Step's `needs` and one of `choices` runs on, signed in to the choice's
+ * provider, any such Harness doing for a choice that names none.
  */
 const offersAChoice = (choices: readonly AgentChoice[], needs: StepNeeds = {}) => {
   const anyHarness =
@@ -328,7 +392,20 @@ const offersAChoice = (choices: readonly AgentChoice[], needs: StepNeeds = {}) =
 
   if (choices.length > 0 && runnable.length === 0) return sql`false`
 
-  return or(...runnable.map(({ harness }) => (harness === undefined ? anyHarness : offersHarness(harness))))
+  return or(
+    ...runnable.map(({ harness, model }) =>
+      harness === undefined
+        ? anyHarness
+        : and(
+            offersHarness(harness),
+            launchesModel({
+              providers: sql`(${runners.capabilitiesJson}->'harnessProviders')`,
+              harness: sql`${harness}::text`,
+              model: sql`${model ?? ''}::text`
+            })
+          )
+    )
+  )
 }
 
 /** Whether `runner` may take a Run's work, a dev version's going only to its author's personal Runner where it was deployed. */

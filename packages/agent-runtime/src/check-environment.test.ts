@@ -1,73 +1,26 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
-import { describe, expect, it, vi } from '@effect/vitest'
+import { describe, expect, it } from '@effect/vitest'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
-import type { ResolvedChecks, VerificationWorkUnit } from '@kitman/core'
-import * as Config from 'effect/Config'
+import { environmentNetworkHosts, type ResolvedChecks, type VerificationWorkUnit } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
-import * as FileSystem from 'effect/FileSystem'
-import * as Result from 'effect/Result'
-import { engineRunningHere } from './check-engine.test-support'
-import { dockerCheckDaemon } from './check-docker'
+import { engineRunningHere, inVm, kitmanTestImage as image, verifying } from './check-engine.test-support'
 import { CheckEnvironmentLost } from './check-environment'
-import { dockerCheckPostgres } from './check-postgres'
-import { CheckPostgresImage } from './check-postgres-container'
+import { budget, failing, none, passing, reportedBy, sandboxed } from './check-environment.test-support'
+import { makeCheckEnvironments } from './check-environments'
 import { CheckStalled, makeCheckHistory } from './check-stall'
 import { checkedOrigin, checkedWork } from './checked-origin.test-support'
-import { EnvironmentImage, type EngineValue } from './environment/engine'
-import { engineFiles } from './environment/engine-files'
+import { processAlive } from './detached-process.test-support'
+import { HarnessAdapters, harnessNetworkHosts, modelHosts } from './harness-adapters'
+import { lfsObject, withLfsObject } from './git-lfs.test-support'
+import { type EngineValue, type EnvironmentNetwork } from './environment/engine'
+import { runFileCapability } from './run-file-capability.test-support'
 import { resolvesKit, unlinkAlways, unlinkedWorkspace, unlinkOnce } from './unlinked-workspace.test-support'
-import { type EnvironmentSandbox, verificationExecutor, type VerificationSandbox } from './verification-executor'
-
-const image = EnvironmentImage.make(`registry.test/environment@sha256:${'0'.repeat(64)}`)
-
-const inVm = (engine: EngineValue, otherwise?: VerificationSandbox): EnvironmentSandbox => ({
-  backend: 'vm',
-  apiUrl: 'https://kitman.test',
-  hosts: ['mirror.example.test'],
-  engine,
-  files: engineFiles('/nowhere', 'runner-1'),
-  runnerId: 'runner-1',
-  image,
-  otherwise
-})
-
-type Executor = Parameters<typeof verificationExecutor>[0]
-
-const verifying = Effect.fnUntraced(function* (options: Partial<Executor>, verification: VerificationWorkUnit) {
-  const fs = yield* FileSystem.FileSystem
-  const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-checking-' })
-
-  return yield* verificationExecutor({ rootDir, known: () => Effect.succeed([]), ...options })(verification)
-})
-
-const gib = 1024 ** 3
-
-const budget = {
-  cpuCores: 2.71,
-  cpuQuotaPercent: 271,
-  workers: 2,
-  memoryHighBytes: 4 * gib,
-  memoryMaxBytes: 4.2 * gib,
-  nodeMaxOldSpaceMb: 3072,
-  containerNanoCpus: 2.71e9,
-  containerMemoryBytes: 4.2 * gib
-}
-
-const none = { main: {}, feature: {} }
-
-/** What Docker prints for an image of a registry whose name is not looked up. */
-const refusal = (host: string) =>
-  `Error response from daemon: failed to resolve reference "${host}/a:1": failed to do request: Head "https://${host}/v2/a/manifests/1": dial tcp: lookup ${host} on 100.96.0.1:53: no such host`
 
 // The scripts are written for the GNU tools of an Environment, and read Linux's /proc.
 describe.skipIf(process.platform !== 'linux')("a Verification's checks in an Environment", () => {
-  const passing = { name: 'test', command: 'echo ok; echo again >&2' }
-  const failing = { name: 'lint', command: 'cat feature.txt && exit 3' }
   const inApp = { name: 'version', command: 'cat VERSION', workingDirectory: 'app' }
   const nowhere = { name: 'gone', command: 'true', workingDirectory: 'no/such' }
-  const sandboxed = { name: 'sandbox', command: 'printf "$KITMAN_CHECK_SANDBOX"' }
-
   it.live('give the evidence they give outside of one, at the head and at the baseline', () =>
     Effect.gen(function* () {
       const repository = yield* checkedOrigin(none)
@@ -139,20 +92,133 @@ describe.skipIf(process.platform !== 'linux')("a Verification's checks in an Env
           image,
           cpus: 3,
           memory: 5,
-          hosts: expect.arrayContaining([
-            'kitman.test',
-            'github.com',
-            'registry.npmjs.org',
-            'mirror.example.test',
-            'mise-versions.jdx.dev'
-          ])
+          network: {
+            allowed: expect.arrayContaining([
+              'kitman.test',
+              'github.com',
+              'registry.npmjs.org',
+              'mirror.example.test',
+              'mise-versions.jdx.dev'
+            ]),
+            blocked: [{ host: 'nodejs.org', level: 'team' }]
+          }
         }
       ])
-      expect(encodeUnknownJsonStringSync(specs)).not.toContain('nodejs.org')
+      expect(specs).not.toMatchObject([{ network: { allowed: expect.arrayContaining(['nodejs.org']) } }])
       expect(yield* here.engine.list({})).toEqual([])
       expect(here.removed).toHaveLength(1)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
+
+  it.live("may not reach the model's hosts, which an agent Step in one may", () =>
+    Effect.gen(function* () {
+      const here = yield* engineRunningHere()
+      const reached: string[] = []
+
+      const recording: EngineValue = {
+        ...here.engine,
+        create: spec => {
+          reached.push(...(spec.network?.allowed ?? []))
+
+          return here.engine.create(spec)
+        }
+      }
+
+      yield* verifying({ sandbox: inVm(recording) }, checkedWork(yield* checkedOrigin(none), [passing]))
+
+      expect(reached).toContain('registry.npmjs.org')
+      const everyModelHost = modelHosts(HarnessAdapters.map(({ id }) => id))
+      expect(reached.filter(host => everyModelHost.includes(host))).toEqual([])
+
+      for (const harness of HarnessAdapters) {
+        const providerHosts = harnessNetworkHosts(harness)
+
+        const agent = environmentNetworkHosts({
+          apiUrl: 'https://kitman.test',
+          repoBindingHost: 'github.com',
+          providerHosts
+        })
+
+        expect(providerHosts).not.toEqual([])
+        expect(agent).toEqual(expect.arrayContaining([...providerHosts, 'registry.npmjs.org', 'kitman.test']))
+      }
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  describe('of a repository with private hosts', () => {
+    const listing = (...hosts: readonly string[]) => ({
+      'kitman.config.ts': `import { defineRepository } from '@kitman-sh/sdk/repository'
+
+export default defineRepository({ network: ${encodeUnknownJsonStringSync(['plain.example.test', ...hosts.map(host => ({ host, private: true }))])} })
+`
+    })
+
+    /** What the Environment of a Verification at `baseline` may reach. */
+    const networkOf = Effect.fnUntraced(function* (
+      files: Parameters<typeof checkedOrigin>[0],
+      overrides: Partial<VerificationWorkUnit> = {}
+    ) {
+      const here = yield* engineRunningHere()
+      const networks: EnvironmentNetwork[] = []
+
+      const engine: EngineValue = {
+        ...here.engine,
+        create: spec => {
+          if (spec.network !== undefined) networks.push(spec.network)
+
+          return here.engine.create(spec)
+        }
+      }
+
+      yield* verifying(
+        { sandbox: inVm(engine), resolveChecks: ({ checks }) => Effect.succeed({ checks }) },
+        { ...checkedWork(yield* checkedOrigin(files), [sandboxed]), ...overrides }
+      )
+
+      return networks
+    })
+
+    it.live('may reach those, beside its plain hosts', () =>
+      Effect.gen(function* () {
+        const blocked = [{ host: 'db.internal', level: 'team' }] as const
+        const main = listing('DB.internal', '10.0.0.4:5432')
+
+        expect(yield* networkOf({ main, feature: {} }, { blockedHosts: blocked })).toEqual([
+          {
+            allowed: expect.arrayContaining(['plain.example.test']),
+            privateHosts: ['db.internal', '10.0.0.4:5432'],
+            blocked
+          }
+        ])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live('may reach only those the default branch lists too, whatever base the Run was given', () =>
+      Effect.gen(function* () {
+        const feature = listing('10.0.0.4:5432', '10.0.0.5:5432')
+
+        expect(
+          yield* networkOf({ main: listing('10.0.0.4:5432', '10.0.0.6:5432'), feature }, { baseline: 'origin/feature' })
+        ).toMatchObject([{ privateHosts: ['10.0.0.4:5432'] }])
+
+        const [unlisted] = yield* networkOf({ main: {}, feature }, { baseline: 'origin/feature' })
+
+        expect(unlisted?.allowed).toContain('plain.example.test')
+        expect(unlisted).not.toHaveProperty('privateHosts')
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live('leave them to no other repository, nor to a change that lists them itself', () =>
+      Effect.gen(function* () {
+        for (const files of [none, { main: {}, feature: listing('10.0.0.4:5432') }]) {
+          const [network] = yield* networkOf(files)
+
+          expect(network?.allowed).toContain('github.com')
+          expect(network).not.toHaveProperty('privateHosts')
+        }
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+  })
 
   it.live('have a clean repository with the commits they need and nothing of another Run', () =>
     Effect.gen(function* () {
@@ -183,34 +249,64 @@ describe.skipIf(process.platform !== 'linux')("a Verification's checks in an Env
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live('ask the baseline only of the files of the tests a passing check skipped', () =>
+    Effect.gen(function* () {
+      const file = "it's.test.ts"
+
+      const repository = yield* checkedOrigin({
+        main: { [file]: 'reads', 'other.test.ts': '' },
+        feature: { 'feature.txt': '' }
+      })
+
+      const here = yield* engineRunningHere()
+
+      const junit = (body: string) =>
+        `echo '<testcase file="it&apos;s.test.ts" name="reads">${body}</testcase>' > "$KITMAN_RUN_FILES_DIR/junit.xml"`
+
+      const outcome = yield* verifying(
+        { sandbox: inVm(here.engine) },
+        checkedWork(repository, [
+          {
+            name: 'test',
+            command: `if test -f feature.txt; then ${junit('<skipped/>')}; else ${junit('')}; git status --porcelain; git diff --name-only "$KITMAN_BASE_REVISION" HEAD; fi`,
+            fullCommand: 'echo whole'
+          }
+        ])
+      )
+
+      expect(outcome.failureSummary).toBeUndefined()
+      expect(outcome.evidence?.baseline?.checks).toMatchObject([{ status: 'passed', outputTail: `${file}\n` }])
+      expect(outcome.evidence?.head.checks[0]?.tests?.skipsSince?.skippedSinceBaseline).toEqual([`${file} > reads`])
+
+      const untold = yield* verifying(
+        { sandbox: inVm(here.engine) },
+        checkedWork(repository, [
+          {
+            name: 'test',
+            command: `if test -f feature.txt; then ${junit('<skipped/>')}; fi`,
+            fullCommand: 'git rev-parse HEAD'
+          }
+        ])
+      )
+
+      expect(untold.evidence?.baseline?.checks).toMatchObject([
+        { command: 'git rev-parse HEAD', outputTail: `${untold.evidence?.baseline?.revision}\n` }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('have the Git LFS objects the Runner fetched for their commits', () =>
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem
       const repository = yield* checkedOrigin(none)
       const here = yield* engineRunningHere()
-      const bin = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-lfs-' })
-      const oid = `abcd${'0'.repeat(60)}`
-      const object = `lfs/objects/ab/cd/${oid}`
-
-      // Stands in for Git LFS on the Runner, whose clone holds one object of a checkout and lacks another.
-      yield* fs.writeFileString(
-        `${bin}/git-lfs`,
-        `#!/bin/sh
-cd "$(git rev-parse --git-common-dir)" && mkdir -p lfs/objects/ab/cd && printf large >${object}
-echo "${oid} * large.bin"
-echo "${'1'.repeat(64)} - missing.bin"
-`
-      )
-      yield* fs.chmod(`${bin}/git-lfs`, 0o755)
-      const path = yield* Config.String('PATH')
-      vi.stubEnv('PATH', `${bin}:${path}`)
+      const object = lfsObject
 
       const outcome = yield* verifying(
         { sandbox: inVm(here.engine) },
         checkedWork(repository, [
           { name: 'large', command: `cat .git/${object} && ! test -L .git/${object} && find .git/lfs -type f | wc -l` }
         ])
-      ).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllEnvs())))
+      ).pipe(withLfsObject)
 
       expect(outcome.evidence?.head.checks).toMatchObject([{ status: 'passed', outputTail: 'large1\n' }])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
@@ -270,13 +366,71 @@ echo "${'1'.repeat(64)} - missing.bin"
             command: `echo '${report}' >"$KITMAN_RUN_FILES_DIR/junit.xml"; ln -s /etc/passwd "$KITMAN_RUN_FILES_DIR/a.txt"
 setsid sleep 300 >/dev/null 2>&1 & echo $! >/tmp/${repository.feature}`
           },
-          { name: 'after', command: `p=$(cat /tmp/${repository.feature}); rm /tmp/${repository.feature}; ! kill -0 $p` }
+          {
+            name: 'after',
+            // A stopped process stays a zombie until its parent reaps it, which a busy machine delays.
+            command: `p=$(cat /tmp/${repository.feature}); rm /tmp/${repository.feature}
+case $(sed 's/^.*) //' "/proc/$p/stat" 2>/dev/null) in '' | [ZX]*) ;; *) exit 1 ;; esac`
+          }
         ])
       )
 
       expect(outcome.evidence?.head.checks).toMatchObject([
         { status: 'passed', tests: { ranDigests: [expect.any(String)] } },
         { status: 'passed' }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  // Linux shows no environment while a process starts a program, and its many arguments make each start last longer.
+  it.live(
+    'stop what they leave running while it starts another program',
+    () =>
+      Effect.gen(function* () {
+        const repository = yield* checkedOrigin(none)
+        const here = yield* engineRunningHere()
+
+        const leaving = Array.from({ length: 20 }, (_, index) => ({
+          name: `leaves-${index}`,
+          command: `set -- $(yes | head -n 100000)
+setsid ${'/usr/bin/env '.repeat(80)} /bin/sh -c 'exec /bin/sleep 300' "$@" >/dev/null 2>&1 & echo $!`
+        }))
+
+        const outcome = yield* verifying({ sandbox: inVm(here.engine) }, checkedWork(repository, leaving))
+        const checks = outcome.evidence?.head.checks ?? []
+        const left = checks.map(({ outputTail }) => Number(outputTail))
+
+        expect(checks.map(({ status }) => status)).toEqual(leaving.map(() => 'passed'))
+        expect(left.every(pid => Number.isInteger(pid) && pid > 0)).toBe(true)
+        expect(left.filter(processAlive)).toEqual([])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    120_000
+  )
+
+  it.live('let what they leave running finish its cleanup when stopped', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin(none)
+      const here = yield* engineRunningHere()
+      const cleaned = `/tmp/${repository.feature}-cleaned`
+      const ready = `/tmp/${repository.feature}-ready`
+
+      const outcome = yield* verifying(
+        { sandbox: inVm(here.engine) },
+        checkedWork(repository, [
+          {
+            name: 'leaves',
+            command: `setsid sh -c 'trap "sh -c \\"sleep 1; echo cleaned >${cleaned}\\"; exit" TERM
+: >${ready}
+while :; do sleep 0.1; done' >/dev/null 2>&1 &
+until [ -e ${ready} ]; do sleep 0.1; done`
+          },
+          { name: 'after', command: `rm ${ready}; cat ${cleaned} && rm ${cleaned}` }
+        ])
+      )
+
+      expect(outcome.evidence?.head.checks.map(({ status, outputTail }) => [status, outputTail?.trim()])).toEqual([
+        ['passed', ''],
+        ['passed', 'cleaned']
       ])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
@@ -355,11 +509,11 @@ setsid sleep 300 >/dev/null 2>&1 & echo $! >/tmp/${repository.feature}`
 
       const outcome = yield* verifying(
         { sandbox: inVm(here.engine), checkTimeout: '1 second' },
-        checkedWork(repository, [{ name: 'slow', command: 'sleep 60' }, passing])
+        checkedWork(repository, [{ name: 'slow', command: 'echo started; sleep 60' }, passing])
       )
 
       expect(outcome.evidence?.head.checks).toMatchObject([
-        { name: 'slow', status: 'failed', outputTail: 'Timed out' },
+        { name: 'slow', status: 'failed', outputTail: 'started\nTimed out' },
         { name: 'test', status: 'passed' }
       ])
       expect(outcome.evidence?.head.checks[0]).not.toHaveProperty('exitCode')
@@ -392,20 +546,141 @@ setsid sleep 300 >/dev/null 2>&1 & echo $! >/tmp/${repository.feature}`
     Effect.gen(function* () {
       const repository = yield* checkedOrigin(none)
       const here = yield* engineRunningHere()
+      const environments = makeCheckEnvironments({ engine: here.engine, runnerId: 'runner-1', noteKey: 'note-key' })
+      const verification = checkedWork(repository, [{ name: 'slow', command: 'sleep 60' }])
 
       const verifyingIt = yield* Effect.forkChild(
-        Effect.flip(
-          verifying({ sandbox: inVm(here.engine) }, checkedWork(repository, [{ name: 'slow', command: 'sleep 60' }]))
-        )
+        Effect.flip(verifying({ sandbox: inVm(here.engine, undefined, { environments }) }, verification))
       )
 
       while (!here.memory.ran.some(({ name }) => name === 'slow')) yield* Effect.sleep('20 millis')
-      yield* here.memory.kill('environment-1')
+      yield* here.memory.kill('environment-1', 'out_of_memory')
 
       expect(yield* Fiber.join(verifyingIt)).toEqual(
         new CheckEnvironmentLost({ reason: 'Environment environment-1 is gone' })
       )
       expect(yield* here.engine.list({})).toEqual([])
+      expect(yield* reportedBy(environments)).toEqual([
+        {
+          environment: 'environment-1',
+          workUnitId: verification.id,
+          backend: 'vm',
+          end: 'lost',
+          loss: 'out_of_memory'
+        }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  for (const { returns, when } of [
+    { returns: false, when: 'stays down' },
+    { returns: true, when: 'is back before they end' }
+  ])
+    it.live(`are lost, and none fails, when Egress stops under one that then fails and ${when}`, () =>
+      Effect.gen(function* () {
+        const repository = yield* checkedOrigin(none)
+        let stop: Effect.Effect<void> = Effect.void
+
+        const here = yield* engineRunningHere({
+          before: ({ name }) => Effect.suspend(() => (name === 'downloads' ? stop : Effect.void))
+        })
+
+        const { stopEgress, startEgress } = here.memory
+        stop = returns ? Effect.andThen(stopEgress, startEgress) : stopEgress
+
+        const checks = [passing, { name: 'downloads', command: 'echo refused; exit 7' }]
+        const lost = yield* Effect.flip(verifying({ sandbox: inVm(here.engine) }, checkedWork(repository, checks)))
+
+        expect(lost).toBeInstanceOf(CheckEnvironmentLost)
+        expect(String(lost)).toContain('Egress stopped')
+        expect(yield* here.engine.list({})).toEqual([])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+  it.live('name each host they were refused once, in the output of the check that was refused it', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin(none)
+      let refuse: (host: string) => Effect.Effect<void> = () => Effect.void
+
+      const here = yield* engineRunningHere({
+        before: ({ name }) =>
+          name === 'first' || name === 'second'
+            ? Effect.suspend(() =>
+                Effect.forEach(['same.example', 'same.example', `${name}.example`], host => refuse(host), {
+                  discard: true
+                })
+              )
+            : Effect.void
+      })
+
+      refuse = host => here.memory.refuseHost('environment-1', { host, reason: 'not_allowed' })
+
+      const checks = [
+        { name: 'first', command: 'echo one' },
+        { name: 'quiet', command: 'echo nothing' },
+        { name: 'second', command: 'echo two; exit 1' }
+      ]
+
+      const outcome = yield* verifying({ sandbox: inVm(here.engine) }, checkedWork(repository, checks))
+
+      const refused = (host: string, other: string) =>
+        `network_host_refused: Kitman refused the connection to ${host}: it is not on the list of hosts and ports this work may reach. A person can allow it in the Workspace's or the Team's settings. Refused for the same reason: ${other}.\n`
+
+      expect(outcome.evidence?.head.checks).toMatchObject([
+        { name: 'first', status: 'passed', outputTail: `one\n${refused('same.example', 'first.example')}` },
+        { name: 'quiet', status: 'passed', outputTail: 'nothing\n' },
+        { name: 'second', status: 'failed', outputTail: `two\n${refused('same.example', 'second.example')}` }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('keep what a failed check printed last in its evidence, and every host it was refused in its log', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin(none)
+      const hosts = Array.from({ length: 100 }, (_, nth) => `telemetry-${nth}.example`)
+      const reasons = ['not_allowed', 'blocked_by_workspace', 'blocked_by_team', 'private_address'] as const
+      const { runFiles, storage, body } = runFileCapability()
+      let refuseAll: Effect.Effect<void> = Effect.void
+
+      const here = yield* engineRunningHere({
+        before: ({ name }) => Effect.suspend(() => (name === 'fails' ? refuseAll : Effect.void))
+      })
+
+      refuseAll = Effect.forEach(
+        hosts,
+        (host, nth) => here.memory.refuseHost('environment-1', { host, reason: reasons[nth % 4] ?? 'not_allowed' }),
+        { discard: true }
+      )
+
+      const outcome = yield* verifying(
+        { sandbox: inVm(here.engine), runFiles: { client: runFiles, storage } },
+        checkedWork(repository, [{ name: 'fails', command: "printf 'why it failed %.0s' $(seq 100); exit 1" }])
+      )
+
+      const [check] = outcome.evidence?.head.checks ?? []
+      expect(check?.outputTail?.match(/why it failed/gu)?.length).toBeGreaterThan(90)
+      expect(check?.outputTail?.match(/^network_host_refused: /gmu)).toHaveLength(4)
+
+      const logged = body('fails.log')
+
+      for (const host of hosts)
+        expect(logged).toContain(`network_host_refused: Kitman refused the connection to ${host}: `)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('keep the results of checks that pass while Egress is down', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin(none)
+      let stop: Effect.Effect<void> = Effect.void
+
+      const here = yield* engineRunningHere({
+        before: ({ name }) => Effect.suspend(() => (name === 'test' ? stop : Effect.void))
+      })
+
+      stop = here.memory.stopEgress
+      const outcome = yield* verifying({ sandbox: inVm(here.engine) }, checkedWork(repository, [passing]))
+
+      expect(outcome.evidence?.head.checks).toMatchObject([{ name: 'test', status: 'passed' }])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -485,232 +760,4 @@ setsid sleep 300 >/dev/null 2>&1 & echo $! >/tmp/${repository.feature}`
       ])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
-
-  describe('that need Postgres or Docker', () => {
-    const onPostgres = { name: 'database', command: 'printf %s "$POSTGRES_URL"' }
-
-    /** Verifies as a Runner whose own Docker no check may reach: each use of it is recorded, and fails. */
-    const verifyingApart = Effect.fnUntraced(function* (
-      options: Partial<Executor>,
-      verification: VerificationWorkUnit
-    ) {
-      const fs = yield* FileSystem.FileSystem
-      const bin = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-machine-' })
-      yield* fs.writeFileString(`${bin}/docker`, `#!/bin/sh\necho "$*" >>"${bin}/used"\nexit 1\n`)
-      yield* fs.chmod(`${bin}/docker`, 0o755)
-      vi.stubEnv('PATH', `${bin}:${yield* Config.String('PATH')}`)
-
-      const outcome = yield* Effect.result(
-        verifying(
-          {
-            postgres: dockerCheckPostgres('runner-1', 'replica-1'),
-            docker: dockerCheckDaemon({ runnerId: 'runner-1', replicaId: 'replica-1', image, registryImage: image }),
-            ...options
-          },
-          verification
-        )
-      ).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllEnvs())))
-
-      return { outcome, machineDockerUsed: yield* fs.exists(`${bin}/used`) }
-    })
-
-    const resolving =
-      (checks: VerificationWorkUnit['checks']): NonNullable<Executor['resolveChecks']> =>
-      () =>
-        Effect.succeed({ checks })
-
-    const withPostgres = {
-      main: {
-        'kitman.config.ts': `import { defineRepository } from '@kitman-sh/sdk/repository'
-
-export default defineRepository({
-  checks: { database: 'true' },
-  sandbox: { services: [{ kind: 'postgres', checks: ['database'] }] }
-})
-`
-      },
-      feature: {}
-    }
-
-    const completed = (outcome: Effect.Success<ReturnType<typeof verifyingApart>>['outcome']) =>
-      Result.getOrThrow(outcome).evidence
-
-    it.live("get a Postgres of each checkout's own from the Environment's Docker, and none of the machine's", () =>
-      Effect.gen(function* () {
-        const here = yield* engineRunningHere()
-
-        const { outcome, machineDockerUsed } = yield* verifyingApart(
-          { sandbox: inVm(here.engine), resolveChecks: resolving([onPostgres, passing]) },
-          checkedWork(yield* checkedOrigin(withPostgres), [])
-        )
-
-        const evidence = completed(outcome)
-        const url = (port: number) => new RegExp(`^postgres://kitman:.*@127\\.0\\.0\\.1:${port}/kitman$`, 'u')
-        expect(evidence?.head.checks).toMatchObject([{ outputTail: expect.stringMatching(url(40_001)) }, {}])
-        expect(evidence?.baseline?.checks).toMatchObject([{ outputTail: expect.stringMatching(url(40_002)) }, {}])
-        expect(machineDockerUsed).toBe(false)
-
-        const calls = yield* here.dockerCalls
-        const starts = calls.filter(call => /^(pull|run|rm) /u.test(call)).map(call => call.split(' ')[0])
-        expect(starts).toEqual(['pull', 'run', 'rm', 'run', 'rm'])
-        expect(calls.find(call => call.startsWith('pull '))).toContain(CheckPostgresImage)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
-    )
-
-    it.live('fail the Verification when their Postgres does not start, naming a registry that is not listed', () =>
-      Effect.gen(function* () {
-        const here = yield* engineRunningHere()
-        yield* here.refusePulls(refusal('registry-1.docker.io'))
-
-        const { outcome, machineDockerUsed } = yield* verifyingApart(
-          { sandbox: inVm(here.engine), resolveChecks: resolving([onPostgres]) },
-          {
-            ...checkedWork(yield* checkedOrigin(withPostgres), []),
-            blockedHosts: [{ host: 'registry-1.docker.io', level: 'team' }]
-          }
-        )
-
-        expect(Result.getOrThrow(outcome)).toMatchObject({
-          status: 'failed',
-          failureSummary: expect.stringMatching(
-            /^The checks need a Postgres, which this Runner could not start: docker pull failed.*Docker was refused registry-1\.docker\.io/su
-          ),
-          hostCause: 'docker'
-        })
-        expect(machineDockerUsed).toBe(false)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
-    )
-
-    it.live("leave the Environment's Docker as a pipeline check found it, for the baseline's", () =>
-      Effect.gen(function* () {
-        const here = yield* engineRunningHere()
-        const kinds = ['container', 'network', 'volume', 'image']
-        const make = (name: string) => kinds.map(kind => `docker create ${kind} ${name}`).join('; ')
-        const list = 'docker ps; docker network ls; docker volume ls; docker image ls'
-
-        const { outcome, machineDockerUsed } = yield* verifyingApart(
-          {
-            sandbox: inVm(here.engine),
-            resolveChecks: resolving([
-              { name: 'keeps', command: make('kept') },
-              { name: 'pipeline', command: `${list}; ${make('left')}; exit 1`, pipeline: true }
-            ])
-          },
-          checkedWork(yield* checkedOrigin(none), [])
-        )
-
-        const evidence = completed(outcome)
-
-        const found = (tree: NonNullable<typeof evidence>['head'] | undefined) =>
-          tree?.checks.find(({ name }) => name === 'pipeline')?.outputTail
-
-        expect(found(evidence?.head)).toBe('kept\n'.repeat(4))
-        expect(found(evidence?.baseline)).not.toContain('left')
-        expect(machineDockerUsed).toBe(false)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
-    )
-
-    it.live('are lost, and none fails, when that Docker does not answer in time', () =>
-      Effect.gen(function* () {
-        const here = yield* engineRunningHere()
-
-        const { outcome } = yield* verifyingApart(
-          {
-            sandbox: { ...inVm(here.engine), dockerReadyWithin: '1 second' },
-            resolveChecks: resolving([
-              { name: 'stops', command: 'docker stop' },
-              { ...passing, pipeline: true }
-            ])
-          },
-          checkedWork(yield* checkedOrigin(none), [])
-        )
-
-        expect(outcome).toEqual(
-          Result.fail(
-            new CheckEnvironmentLost({
-              reason: 'its Docker did not answer within 1s: Cannot connect to the Docker daemon'
-            })
-          )
-        )
-        expect(here.removed).toHaveLength(1)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
-    )
-
-    it.live('say which registry a pull was refused, unless it is listed or the check passes', () =>
-      Effect.gen(function* () {
-        const here = yield* engineRunningHere()
-        const pull = (host: string) => `echo '${refusal(host)}' >&2`
-
-        const outcome = yield* verifying(
-          { sandbox: inVm(here.engine) },
-          checkedWork(yield* checkedOrigin(none), [
-            { name: 'unlisted', command: `${pull('registry.example.test')}; exit 1` },
-            { name: 'listed', command: `${pull('mirror.example.test')}; exit 1` },
-            { name: 'passes', command: pull('registry.example.test') }
-          ])
-        )
-
-        expect(outcome.evidence?.head.checks).toMatchObject([
-          { outputTail: expect.stringMatching(/Docker was refused registry\.example\.test: .*`network`/u) },
-          { outputTail: expect.not.stringContaining('Docker was refused') },
-          { outputTail: expect.not.stringContaining('Docker was refused') }
-        ])
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
-    )
-  })
-
-  describe('what cannot run in one yet', () => {
-    const named = { ...passing, secrets: ['API_TOKEN'] }
-
-    it.live('runs where the Runner runs without vm, as a command and checks that name Secrets do', () =>
-      Effect.gen(function* () {
-        const repository = yield* checkedOrigin(none)
-        const here = yield* engineRunningHere()
-
-        const resolved: ResolvedChecks = {
-          checks: [named, sandboxed],
-          secretValues: { API_TOKEN: 'value' },
-          secretDestinations: { API_TOKEN: { scope: 'team', hosts: ['api.example.test'], version: 'v1' } }
-        }
-
-        const checked = yield* verifying(
-          { sandbox: inVm(here.engine), resolveChecks: () => Effect.succeed(resolved) },
-          checkedWork(repository, [])
-        )
-
-        const commanded = yield* verifying(
-          { sandbox: inVm(here.engine) },
-          { ...checkedWork(repository, []), command: { run: 'missing' } }
-        )
-
-        expect(checked.evidence?.head.checks).toMatchObject([
-          { status: 'passed' },
-          { status: 'passed', outputTail: '' }
-        ])
-        expect(commanded.evidence?.commanded).toEqual({ status: 'missing' })
-        expect(here.memory.ran).toEqual([])
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
-    )
-
-    it.live('is refused on a shared Runner with no other sandbox, never run on its host', () =>
-      Effect.gen(function* () {
-        const repository = yield* checkedOrigin(none)
-        const here = yield* engineRunningHere()
-
-        const nothing: VerificationSandbox = {
-          backend: undefined,
-          apiUrl: 'https://kitman.test',
-          runner: { workRoot: '/nowhere', bundleCache: '/nowhere', kitmanConfigDir: '/nowhere', authStore: '/nowhere' }
-        }
-
-        const sandbox = inVm(here.engine, nothing)
-
-        expect(yield* verifying({ sandbox }, checkedWork(repository, [named]))).toMatchObject({
-          status: 'failed',
-          hostCause: 'sandbox'
-        })
-        expect((yield* verifying({ sandbox }, checkedWork(repository, [passing]))).status).toBe('completed')
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
-    )
-  })
 })

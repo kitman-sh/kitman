@@ -226,6 +226,94 @@ describe('green', () => {
     })
   )
 
+  describe('while the forge shows no pipeline', () => {
+    const merged = (changeRequestId: string) =>
+      event('change_request.closed', { changeRequestId, merged: true, targetBranch: 'main' })
+
+    const into = { targetBranch: 'main', repository: 'repo-1' }
+
+    const none = (readAt: string, more: Partial<PipelineStatus> = {}) =>
+      read('h1', 'none', { ...into, readAt, ...more })
+
+    it.effect('runs the pipeline checks a merge into the target brought', () =>
+      Effect.gen(function* () {
+        const run = yield* landOn(
+          [
+            none('2026-11-23T10:00:00Z'),
+            none('2026-11-23T10:10:00Z', { runnerChecks: ['platform-quality'] }),
+            read('h1', 'success', { source: 'reported' })
+          ],
+          { events: { 'green/moved:1': merged('cr-2') } }
+        )
+
+        expect(outcomeOf(run.result)).toEqual({ outcome: 'Green', head: 'h1' })
+        expect(run.waits).toMatchObject([
+          {
+            event: 'change_request.pipeline',
+            since: '2026-11-23T10:00:00Z',
+            or: [{ event: 'change_request.closed', filter: { merged: true, ...into }, since: '2026-11-23T10:00:00Z' }]
+          }
+        ])
+        expect(run.verifyLaunches).toMatchObject([{ step: 'green/runner:2', checks: ['platform-quality'] }])
+      })
+    )
+
+    it.effect('waits on, spending no look, after a merge that brought none', () =>
+      Effect.gen(function* () {
+        const run = yield* landOn(
+          [none('2026-11-23T10:00:00Z'), none('2026-11-23T10:10:00Z'), read('h1', 'running')],
+          { events: { 'green/moved:1': merged('cr-2'), 'green/moved:2': pipelineEvent('h1') } },
+          1
+        )
+
+        expect(outcomeOf(run.result)).toEqual({ outcome: 'Pending', head: 'h1' })
+        expect(run.waits.map(wait => [wait.step, wait.since])).toEqual([
+          ['green/moved:1', '2026-11-23T10:00:00Z'],
+          ['green/moved:2', '2026-11-23T10:10:00Z']
+        ])
+      })
+    )
+
+    it.effect('finds the checks a push straight to the target brought, which makes no Event', () =>
+      Effect.gen(function* () {
+        const run = yield* landOn([
+          none('2026-11-23T10:00:00Z'),
+          none('2026-11-23T10:30:00Z', { runnerChecks: ['platform-quality'] }),
+          read('h1', 'success', { source: 'reported' })
+        ])
+
+        expect(outcomeOf(run.result)).toEqual({ outcome: 'Green', head: 'h1' })
+        expect(run.waits).toMatchObject([{ timeoutMillis: 30 * 60_000 }])
+      })
+    )
+
+    it.effect('times out after six hours in all, however often the target moved', () =>
+      Effect.gen(function* () {
+        const silent = yield* landOn([none('2026-11-23T10:00:00Z')])
+
+        const moving = yield* landOn([none('2026-11-23T10:00:00Z'), none('2026-11-23T15:50:00Z')], {
+          events: { 'green/moved:1': merged('cr-2') }
+        })
+
+        const total = (waits: readonly { readonly timeoutMillis: number }[]) =>
+          waits.reduce((sum, wait) => sum + wait.timeoutMillis, 0)
+
+        expect(Exit.isFailure(silent.result)).toBe(true)
+        expect(total(silent.waits)).toBe(6 * 60 * 60_000)
+        expect(Exit.isFailure(moving.result)).toBe(true)
+        expect(moving.waits.at(-1)?.timeoutMillis).toBe(10 * 60_000)
+      })
+    )
+
+    it.effect('fails ChangeRequestClosed when its own ChangeRequest merges', () =>
+      Effect.gen(function* () {
+        const run = yield* landOn([none('2026-11-23T10:00:00Z')], { events: { 'green/moved:1': merged('cr-1') } })
+
+        expect(outcomeOf(run.result)).toEqual({ outcome: 'ChangeRequestClosed', head: 'true' })
+      })
+    )
+  })
+
   it.effect('reads `behind` on each read when asked, and only then', () =>
     Effect.gen(function* () {
       const reads = [read('h1', 'running'), read('h1', 'success')]

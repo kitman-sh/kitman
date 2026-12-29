@@ -15,7 +15,7 @@ import * as Schema from 'effect/Schema'
 import * as Stream from 'effect/Stream'
 import { engineService } from '../apps/cli/src/engine-service.test-support'
 import { mediatedMachines } from '../apps/cli/src/mediated-machines.test-support'
-import { freePort } from '../apps/cli/src/runner-engine'
+import { freePort } from '../apps/cli/src/user-unit'
 import type { StepName } from './project-type-table'
 import type { ProjectType } from './project-types'
 import { runCommand, ScriptError } from './script'
@@ -48,6 +48,9 @@ const checkout = Effect.fnUntraced(function* ({ repository, commit }: ProjectTyp
   return directory
 })
 
+/** After which a step has failed: some tools look for another way for hours when an address is refused. */
+const stepMinutes = 20
+
 const mounted = '/opt/project'
 
 const project = '/home/kitman/project'
@@ -60,14 +63,16 @@ export const projectEnvironments = Effect.fnUntraced(function* (type: ProjectTyp
   const archive = environmentImageArchive(files)
   const image = yield* buildImage(archive)
   const machines = mediatedMachines(files.socket)
-  const engine = yield* Effect.provide(Engine, engineLayer(files.socket))
+  const egressFiles = egressFilesIn(yield* fs.makeTempDirectoryScoped({ prefix: 'kegr-' }))
+  const control = egressControl(egressFiles.socket)
+  const engine = yield* Effect.provide(Engine, engineLayer(files.socket, control))
   const contacted = new Set<string>()
   const refused = new Set<string>()
   const closed = new Set<string>()
-  const egressFiles = egressFilesIn(yield* fs.makeTempDirectoryScoped({ prefix: 'kegr-' }))
 
   const egress = yield* startEgress({
     files: egressFiles,
+    authorities: `${egressFiles.directory}/authorities`,
     port: yield* freePort(source),
     lookup: host => {
       contacted.add(host)
@@ -84,7 +89,12 @@ export const projectEnvironments = Effect.fnUntraced(function* (type: ProjectTyp
   const output = (environment: string, command: string) =>
     Effect.gen(function* () {
       const events = yield* Stream.runCollect(
-        engine.follow(yield* engine.run(environment, { command: ['bash', '-c', command], cwd: project }))
+        engine.follow(
+          yield* engine.run(environment, {
+            command: ['timeout', '--kill-after=10', `${stepMinutes}m`, 'bash', '-c', command],
+            cwd: project
+          })
+        )
       )
 
       const decoder = new TextDecoder()
@@ -125,13 +135,18 @@ export const projectEnvironments = Effect.fnUntraced(function* (type: ProjectTyp
     const run = (step: StepName, hosts: readonly string[]) =>
       Effect.gen(function* () {
         const command = type.steps.find(each => each.step === step)?.command ?? 'false'
-        yield* egressControl(egressFiles.socket).setPolicy(vm, { allowed: hosts, blocked: [], work: { kind: 'other' } })
+        yield* control.setPolicy(vm, { allowed: hosts, blocked: [], work: { kind: 'other' } })
         contacted.clear()
         refused.clear()
         closed.clear()
         const started = yield* Clock.currentTimeMillis
-        const ran = yield* output(machine, command)
+        const ended = yield* output(machine, command)
         const seconds = ((yield* Clock.currentTimeMillis) - started) / 1000
+
+        const ran =
+          seconds < stepMinutes * 60
+            ? ended
+            : { ...ended, output: `${ended.output}\nfailed: it did not end in ${stepMinutes} minutes` }
 
         yield* Console.log(
           [
@@ -143,8 +158,8 @@ export const projectEnvironments = Effect.fnUntraced(function* (type: ProjectTyp
         return { ...ran, seconds, contacted: [...contacted], refused: [...refused], closed: [...closed] }
       }).pipe(
         Effect.timeoutOrElse({
-          duration: '20 minutes',
-          orElse: () => Effect.fail(new ScriptError({ message: `${step} took over 20 minutes` }))
+          duration: `${stepMinutes + 1} minutes`,
+          orElse: () => Effect.fail(new ScriptError({ message: `${step} did not stop after ${stepMinutes} minutes` }))
         })
       )
 

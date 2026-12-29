@@ -91,6 +91,7 @@ const stepKindOfPrefix: ReadonlyMap<string, Exclude<BugStepKind, 'none'>> = new 
     changed_surfaces: 'verify',
     capture: 'verify',
     deploy: 'verify',
+    profile: 'verify',
     resolve: 'verify',
     versions: 'verify',
     measure: 'verify',

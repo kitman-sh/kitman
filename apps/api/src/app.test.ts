@@ -2,7 +2,7 @@ import { decodeJsonStringSync, encodeJsonStringSync } from '@kitman/core/json'
 import { toDate, toIso, wallClockMillis } from '@kitman/core/time'
 import { TestFailure } from '@kitman/core/test-failure'
 import * as RuntimeType from '@kitman/core/runtime-type'
-import type { Task, TeamReference } from '@kitman/core'
+import type { Task, TeamReference, WorkspaceUpdate } from '@kitman/core'
 import { betterAuth } from 'better-auth/minimal'
 import { memoryAdapter } from 'better-auth/adapters/memory'
 import { jwt } from 'better-auth/plugins'
@@ -22,6 +22,7 @@ import { createLiveWebSocketHandlers } from './live/live-websocket'
 import { inProcessRpcSockets } from './live/rpc-websocket.fixture'
 import { ForbiddenError, NotFoundError } from './http-error'
 import type { AppConfigValue } from './infra/config'
+import { CurrentWork } from './main-thread-watch'
 import { AgentToolService } from './services/agent-tool.service'
 import { TeamService } from './services/team-context.service'
 import { TaskService } from './services/task.service'
@@ -1238,6 +1239,59 @@ describe('Kitman API app shell', () => {
     })
   )
 
+  it.effect('refuses anyone a model routing policy that accepts a provider not on the list', () =>
+    Effect.gen(function* () {
+      const accepted: WorkspaceUpdate[] = []
+
+      const context = Context.make(
+        WorkspaceService,
+        WorkspaceService.of({
+          list: () => Effect.fail(new TestFailure({ message: 'not used' })),
+          create: () => Effect.fail(new TestFailure({ message: 'not used' })),
+          get: () => Effect.fail(new TestFailure({ message: 'not used' })),
+          update: (_actor, _workspaceId, input) => {
+            accepted.push(input)
+
+            return Effect.succeed({
+              id: 'ws_1',
+              name: 'Demo',
+              slug: 'demo',
+              plan: 'free',
+              createdAt: toIso(0),
+              updatedAt: toIso(0)
+            })
+          },
+          setActive: () => Effect.undefined,
+          agentFeedback: () => Effect.fail(new TestFailure({ message: 'not used' })),
+          setAgentFeedback: () => Effect.fail(new TestFailure({ message: 'not used' })),
+          delete: () => Effect.fail(new TestFailure({ message: 'not used' }))
+        })
+      )
+
+      const app = yield* createTestApp({ context })
+
+      const accept = (provider: string) =>
+        Effect.promise(() =>
+          app.handle(
+            new Request('http://localhost/v1/workspaces/ws_1', {
+              method: 'PATCH',
+              headers: { 'content-type': 'application/json' },
+              body: encodeJsonStringSync({ modelRouting: { acceptedProviders: [provider] } })
+            })
+          )
+        )
+
+      const refused = yield* accept('opencode/openrouter')
+
+      expect(refused.status).toBe(400)
+      yield* Effect.promise(() => expect(refused.json()).resolves.toMatchObject({ error: { code: 'validation' } }))
+      expect(accepted).toEqual([])
+
+      expect((yield* accept('opencode/google-ai-plan')).status).toBe(200)
+      expect(accepted).toEqual([{ modelRouting: { acceptedProviders: ['opencode/google-ai-plan'] } }])
+    })
+  )
+
   it.effect('sets the active Kitman workspace through the workspace service', () =>
     Effect.gen(function* () {
       let receivedWorkspaceId: string | undefined
@@ -1415,7 +1469,7 @@ describe('Agent Auth capability execution', () => {
         Context.add(
           AgentToolService,
           AgentToolService.of({
-            dispatch: actor => Effect.sync(() => (dispatched.push(actor), { items: [] }))
+            dispatch: actor => Effect.map(CurrentWork, work => (dispatched.push([work, actor]), { items: [] }))
           })
         )
       )
@@ -1439,14 +1493,17 @@ describe('Agent Auth capability execution', () => {
         ).resolves.toEqual({ items: [] })
       )
       expect(dispatched).toEqual([
-        {
-          actorType: 'agent',
-          actorId: 'agent-1',
-          agentId: 'agent-1',
-          credentialType: 'agent_auth',
-          workspaceId: 'ws_bound',
-          activeWorkspaceId: 'ws_bound'
-        }
+        [
+          'agent tool call kitman_get_task',
+          {
+            actorType: 'agent',
+            actorId: 'agent-1',
+            agentId: 'agent-1',
+            credentialType: 'agent_auth',
+            workspaceId: 'ws_bound',
+            activeWorkspaceId: 'ws_bound'
+          }
+        ]
       ])
 
       yield* Effect.promise(() =>

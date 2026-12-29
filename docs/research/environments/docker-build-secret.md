@@ -156,7 +156,7 @@ version was recorded for the separate builder alone: 0.35.2.
 
 ## The repeatable test
 
-`bun run test:environments` has two cases in [`environments.test.ts`](../../../apps/cli/src/environments.test.ts). Each boots
+`bun run test:environments` has two cases in [`environments-docker-builds.test.ts`](../../../apps/cli/src/environments-docker-builds.test.ts). Each boots
 Kitman's image, installs the plugin in the home directory, and reaches an HTTPS server on the machine by name, behind a
 certificate of a test CA. The base image is made of the Environment's own files, so the builds need no registry.
 
@@ -167,8 +167,8 @@ certificate of a test CA. The base image is made of the Environment's own files,
   searches the layers, the rest of the archive with `docker image inspect`, and `docker history`, for the reference and for
   the certificate's PEM lines and subject. It has to find the host's answer in a layer, and both in an image that leaks them.
 
-They need KVM and Docker, and are skipped without them. A Task's checks skip them, so a person must run
-`bun run test:environments` by hand before a merge. The clients other than curl, public hosts, the plugin's other directory
+They need KVM and Docker, and are skipped without them. A Task's checks skip them, and CI runs them
+before a merge. The clients other than curl, public hosts, the plugin's other directory
 and what goes past it have no case.
 
 ## Not tested

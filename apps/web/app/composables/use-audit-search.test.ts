@@ -45,6 +45,11 @@ describe('audit search continuation', () => {
     expect(auditCreatedAfter('all', now)).toBeUndefined()
   })
 
+  test('asks for only what the person did when that is all they may list', () => {
+    expect(auditSearchRequest({ mine: true })).toEqual({ mine: 'true', limit: 100 })
+    expect(auditSearchRequest({ mine: false })).toEqual({ limit: 100 })
+  })
+
   test('forwards exact server filters without narrowing humanized text matches', () => {
     expect(
       auditSearchRequest(

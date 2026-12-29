@@ -17,7 +17,9 @@ import { claimsStore, type ClaimsStore } from './program-run/claims'
 import { claimOrderStore, type ClaimOrderStore } from './program-run/claim-order'
 import { deploysStore, type DeploysStore } from './program-run/deploys'
 import { mergedChangesStore, type MergedChangesStore } from './program-run/merged-changes'
+import { blockerDeliveriesStore, type BlockerDeliveriesStore } from './program-run/blocker-deliveries'
 import { revertsStore, type RevertsStore } from './program-run/reverts'
+import { drivingPmStore, type DrivingPmStore } from './program-run/driving-pm'
 import { taskCriteriaStore, type TaskCriteriaStore } from './program-run/task-criteria'
 import { missionProposalStore, type MissionProposalStore } from './program-run/mission-proposal'
 import { eventReadsStore, type EventReadsStore } from './program-run/event-reads'
@@ -51,7 +53,7 @@ export { recordMergeIn } from './program-run/forge-effects'
 
 export type { ClaimedOrchestration } from './program-run/lifecycle'
 
-export { claimInOrder, type ClaimKind, type WorkWaitingOnRunner } from './program-run/claim-order'
+export { claimInOrder, type ClaimKind, type ClaimPass, type WorkWaitingOnRunner } from './program-run/claim-order'
 
 export type { ProgramOutcome } from './program-run/journal'
 
@@ -105,6 +107,7 @@ export {
   failedTestsField,
   notRunFields,
   requireVerificationLease,
+  skippedRerunField,
   verificationChecks,
   verificationChecksBatch,
   type VerificationChecksOptions,
@@ -140,8 +143,10 @@ export type ProgramRunStoreValue = AdmissionStore &
   ClaimOrderStore &
   DeploysStore &
   MergedChangesStore &
+  BlockerDeliveriesStore &
   RevertsStore &
   TaskCriteriaStore &
+  DrivingPmStore &
   MissionProposalStore &
   EventReadsStore &
   MissionReadsStore &
@@ -187,8 +192,10 @@ export const ProgramRunStoreLive = Layer.effect(
       ...claimsStore(context),
       ...deploysStore(context),
       ...mergedChangesStore(context),
+      ...blockerDeliveriesStore(context),
       ...revertsStore(context),
       ...taskCriteriaStore(context),
+      ...drivingPmStore(context),
       ...missionProposalStore(context),
       ...eventReadsStore(context),
       ...missionReadsStore(context),

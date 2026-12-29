@@ -104,7 +104,7 @@ export type Sighting = {
   readonly startedAnew: boolean
 }
 
-const workOf = ({ kind, runId, workUnitId, repoBindingId }: EnvironmentWork): Work => ({
+export const workOf = ({ kind, runId, workUnitId, repoBindingId }: EnvironmentWork): Work => ({
   kind,
   ...(runId === undefined ? undefined : { runId }),
   ...(workUnitId === undefined ? undefined : { workUnitId }),
@@ -114,7 +114,7 @@ const workOf = ({ kind, runId, workUnitId, repoBindingId }: EnvironmentWork): Wo
 const sameWork = (a: Work, b: Work) => a.kind === b.kind && a.runId === b.runId && a.workUnitId === b.workUnitId
 
 /** Checks are sized one by one, so their Environment has no size of its own beside theirs. */
-const sizedWhole = ({ kind }: Work) => kind !== 'other' && kind !== 'check'
+const sizedWhole = ({ kind }: Work) => kind !== 'other' && kind !== 'spare' && kind !== 'check'
 
 const begun = (environment: SeenEnvironment, at: number, name?: string): OpenSize => ({
   id: SecureRandom.uuidV4Unsafe(),

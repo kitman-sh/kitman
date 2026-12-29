@@ -39,7 +39,7 @@ export {
   type LessonProposed
 } from '../loop/activities'
 
-export { OpenQuestionStep } from '../loop/open-question'
+export { OpenQuestionStep, WithdrawQuestionStep } from '../loop/open-question'
 
 export { StartChildStep } from '../loop/child-runs'
 

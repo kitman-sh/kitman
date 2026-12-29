@@ -132,7 +132,9 @@ it('publishes a prerelease under the next dist-tag and a full release without a 
   const candidate = tarball('@kitman-sh/cli', '0.11.0-rc.2')
   const release = tarball('@kitman-sh/sdk', '0.11.0')
 
-  const [candidateArguments = [], releaseArguments] = await bunPublishArguments([candidate, release])
+  const invocations = await bunPublishArguments([candidate, release])
+  const candidateArguments = invocations.find(args => args.includes(candidate)) ?? []
+  const releaseArguments = invocations.find(args => args.includes(release))
 
   const tag = candidateArguments.indexOf('--tag')
   expect(candidateArguments[tag + 1]).toBe('next')

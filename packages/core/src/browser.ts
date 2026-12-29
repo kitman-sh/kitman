@@ -61,6 +61,8 @@ export {
 
 export { noWebSearchLine } from './policy'
 
+export { privateHostsIgnoredLine, refusedNetworkHostText } from './network-host'
+
 export { writtenFromText } from './notification'
 
 export type {
@@ -91,7 +93,13 @@ export { formatBytes, maxRunFileRetentionDays, runFileStorageWords, storageLimit
 
 export { alignCheckLogColumns } from './check-log'
 
-export { isRunFileRefusalReason, RunFileSearchModes, runFileContentBytes, runFileRefusalWords } from './run-file'
+export {
+  isRunFileRefusalReason,
+  RunFileSearchModes,
+  runFileContentBytes,
+  runFileRefusalWords,
+  runFileTryWords
+} from './run-file'
 
 export type {
   CheckTestFailureSample,
@@ -128,6 +136,7 @@ export type {
 } from './mission-delivery'
 
 export {
+  AcceptableProviderId,
   buildRoutingPreview,
   CatalogModel,
   CuratedModelCatalogue,
@@ -143,7 +152,10 @@ export {
   ModelRoutingChoice,
   ModelTier,
   ModelTiers,
+  ProviderAcceptance,
+  providerAcceptance,
   providerOfChoice,
+  ProvidersNeedingAcceptance,
   resolveRoutingRole,
   routeModelChoices,
   RoutingAvailabilityStatus,
@@ -164,6 +176,7 @@ export type {
   BuildRoutingPreviewInput,
   InferredWorkDomain,
   InferWorkDomainInput,
+  LeftOutChoice,
   RouteModelChoicesInput,
   RouteModelChoicesResult,
   RoutingPreviewCell,

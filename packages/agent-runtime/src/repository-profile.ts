@@ -168,6 +168,9 @@ export type ProfileSource = {
 /** Where a Repository Profile was read: the head of `branch`, at `revision` when git could name it. */
 export type ReadAt = { readonly branch: string; readonly revision?: string }
 
+/** The full ref: git takes a tag named `origin/<branch>` before the branch. */
+export const headRef = (branch: string) => `refs/remotes/origin/${branch}`
+
 export const remoteBranch = (revision: string) =>
   revision.startsWith('origin/') ? revision.slice('origin/'.length) : revision
 
@@ -314,7 +317,7 @@ export const readLocalChecks = (checkout: string, pathPrefix: string) =>
           source
         })),
         setup: yield* profileCommand(read, 'setup'),
-        network: [],
+        network: noRepositoryNetwork,
         postgresChecks: undefined,
         platform: 'linux' as const
       }
@@ -347,20 +350,67 @@ export const readLocalChecks = (checkout: string, pathPrefix: string) =>
 export const configProfile = (read: Option.Option<ReadRepository>) =>
   Option.isSome(read) && !isConventions(read.value) ? read.value : undefined
 
-/** The hosts a Profile lets its repository's Steps and checks reach beyond the default, lower-cased as Kitman keeps hosts. */
-export const profileNetwork = (profile: RepositoryProfile) => [
-  ...new Set((profile.network ?? []).map(host => host.toLowerCase()))
-]
+/** What a repository lets its Steps and checks reach beyond the default, lower-cased as Kitman keeps hosts. */
+export type RepositoryNetwork = {
+  readonly hosts: readonly string[]
+  /** May have a private address. Only an Environment reaches them. */
+  readonly privateHosts: readonly string[]
+}
+
+export const noRepositoryNetwork: RepositoryNetwork = { hosts: [], privateHosts: [] }
+
+/** The network a Profile lists, whether or not a merge has approved it. */
+export const profileNetwork = ({ network = [] }: RepositoryProfile): RepositoryNetwork => {
+  const lowered = (hosts: readonly string[]) => [...new Set(hosts.map(host => host.toLowerCase()))]
+
+  return {
+    hosts: lowered(network.filter(Predicate.isString)),
+    privateHosts: lowered(network.flatMap(entry => (Predicate.isString(entry) ? [] : [entry.host])))
+  }
+}
+
+/**
+ * The network of the Profile `read` for a Run, with the private hosts that the default branch lists too: a Run can be
+ * given any base, and only a merge changes the default branch.
+ */
+export const approvedNetwork = (source: ProfileSource, checkouts: RunCheckouts, read: Option.Option<ReadRepository>) =>
+  Effect.gen(function* () {
+    const config = configProfile(read)
+    const listed = config === undefined ? noRepositoryNetwork : profileNetwork(config.profile)
+
+    if (listed.privateHosts.length === 0) return listed
+
+    const branch = source.repoBinding.defaultTargetBranch
+
+    const merged = yield* profileAtHeadOf(source, checkouts, branch, headRef(branch)).pipe(
+      Effect.map(atDefault => configProfile(atDefault.read)),
+      Effect.catchTag('RepositoryConfigInvalid', () => Effect.undefined)
+    )
+
+    const approved = merged === undefined ? [] : profileNetwork(merged.profile).privateHosts
+    const unapproved = listed.privateHosts.filter(host => !approved.includes(host))
+
+    if (unapproved.length > 0) yield* Effect.logWarning('private_hosts_not_on_default_branch', { branch, unapproved })
+
+    return { ...listed, privateHosts: listed.privateHosts.filter(host => approved.includes(host)) }
+  })
 
 /** The further repositories a `kitman.config.ts` lists for the command `name`; conventional tasks list none. */
 export const profileRepositories = (read: Option.Option<ReadRepository>, name: string) =>
   (configProfile(read)?.profile.repositories ?? []).filter(entry => entry.command === name)
 
+/** The private hosts of its repository that work may reach, where it runs in an Environment. */
+export type WithPrivateHosts = { readonly privateHosts?: readonly string[] }
+
 /** The work with `network` added to the hosts Kitman allowed it. */
 export const withHosts = <W extends { readonly hosts?: readonly string[] | undefined }>(
   work: W,
-  network: readonly string[]
-): W => (network.length === 0 ? work : { ...work, hosts: [...new Set([...(work.hosts ?? []), ...network])] })
+  { hosts, privateHosts }: RepositoryNetwork
+): W & WithPrivateHosts => ({
+  ...work,
+  ...(hosts.length === 0 ? undefined : { hosts: [...new Set([...(work.hosts ?? []), ...hosts])] }),
+  ...(privateHosts.length === 0 ? undefined : { privateHosts })
+})
 
 /** The work with what the Profile's repository blocks added to what Kitman blocked for it. */
 export const withProfilePolicies = <W extends { readonly policies?: BlockedPolicies | undefined }>(
@@ -384,12 +434,31 @@ export const profileAtHead = (read: Option.Option<ReadRepository>, branch: strin
     file: config?.file ?? repositoryConfigFile,
     constraints: config === undefined ? [] : profileConstraints(config.profile),
     platform: config === undefined ? 'linux' : profilePlatform(config.profile),
-    branch
+    branch,
+    ...(config !== undefined && deployNeedsSshAgent(config.profile) ? { deployNeedsSshAgent: true } : undefined)
   }
+}
+
+const deployNeedsSshAgent = ({ commands }: RepositoryProfile) => {
+  const deploy = commands?.deploy
+
+  return deploy !== undefined && !Predicate.isString(deploy) && deploy.sshAgent === true
 }
 
 /** The platform a Profile's project needs. */
 const profilePlatform = (profile: RepositoryProfile) => profile.sandbox?.platform ?? 'linux'
+
+/** The image a Profile's project runs in; a Dockerfile's path is from the checkout's root. None for Kitman's own. */
+export const profileImage = (read: ReadProfile) =>
+  Effect.gen(function* () {
+    const { image, dockerfile } = read.profile.sandbox ?? {}
+
+    if (image !== undefined) return { image }
+
+    return dockerfile === undefined
+      ? undefined
+      : { dockerfile: (yield* fromRoot(read, dockerfile, 'sandbox.dockerfile')) ?? '.' }
+  })
 
 /** Whether Kitman signs off the commits it makes in the repository; only a repository that asks gets the line. */
 export const profileSignsOff = (profile: RepositoryProfile) => profile.signOff === true
@@ -545,6 +614,12 @@ export const readSurfaces = (checkout: string, pathPrefix?: string) =>
 
     return { kind: 'described', baseCommit, surfaces, problems } satisfies DescribedSurfacesReading
   })
+
+/** The names of those `checks` that get a Postgres: `approved` holds them, or the approved check they are part of. */
+export const namesGivenPostgres = (
+  checks: readonly { readonly name: string; readonly partOf?: string }[],
+  approved: readonly string[] = []
+) => checks.flatMap(({ name, partOf = name }) => (approved.includes(partOf) ? [name] : []))
 
 /** A Profile's command of this name as a `command` Step runs it, in its directory from the checkout's root. */
 export const profileCommand = (read: ReadRepository, name: string) =>

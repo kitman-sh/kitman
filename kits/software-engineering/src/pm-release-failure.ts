@@ -4,6 +4,7 @@ import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { pm } from './agents'
 import { pmAsk } from './pm-ask'
+import { clipped } from './pm-reason'
 import { settledWords, standingOf } from './pm-standing'
 import releaseSet from './release-set'
 
@@ -97,9 +98,10 @@ const FailedInput = Schema.Struct({
   )
 })
 
-/** What a retry reads of the failed Release Run's Output: how it ended, the revision it tagged and the release. */
+/** What the PM reads of the failed Release Run's Output: how it ended and why, the revision it tagged and the release. */
 const FailedOutput = Schema.Struct({
   status: Schema.optionalKey(Schema.String),
+  reason: Schema.optionalKey(Schema.String),
   revision: Schema.optionalKey(Schema.String),
   url: Schema.optionalKey(Schema.String)
 })
@@ -182,12 +184,22 @@ const what = (failed: FailedRelease) =>
     ? `Release Run ${failed.runId} failed${failed.failure === undefined ? '' : ` (${failed.failure})`}.`
     : `Release Run ${failed.runId} published ${failed.tag}, and its Deploys ${failed.deployIds.join(', ')} failed or were canceled: ${failed.deploys.map(deploy => `${deploy.runId} ${deploy.status}`).join(', ')}.`
 
+/** Why a Release that published no tag says it ended, so the lead is told it whatever the PM's agent makes of it. */
+const saidBy = (failed: FailedRelease, result: RunResult | undefined) => {
+  const reason = Option.getOrUndefined(decodeOutput(result?.output))?.reason?.trim()
+
+  return failed._tag === 'ReleaseFailed' && reason !== undefined && reason !== ''
+    ? `The Release says: ${clipped(reason)}`
+    : undefined
+}
+
 const retryWords = (plan: RetryPlan) =>
   plan._tag === 'Deploy' ? `deploying ${plan.tag} again` : 'cutting the Release again'
 
-export const judgePrompt = (missionId: string, failed: FailedRelease, plan: RetryPlan) =>
+export const judgePrompt = (missionId: string, failed: FailedRelease, plan: RetryPlan, said?: string) =>
   [
     `A Release of the Mission ${missionId} failed. ${what(failed)}`,
+    ...(said === undefined ? [] : [said]),
     '## Read',
     [
       'Read with the Kitman MCP:',
@@ -226,6 +238,7 @@ export const askAboutFailedRelease = (key: string, missionId: string, failed: Fa
     )
 
     const plan = retryPlanOf(failed, result)
+    const said = saidBy(failed, result)
 
     const unjudged = (why: string): JudgedRelease => ({
       summary: what(failed),
@@ -234,7 +247,7 @@ export const askAboutFailedRelease = (key: string, missionId: string, failed: Fa
     })
 
     const judged = yield* pm(`judgeRelease:${key}`, {
-      prompt: judgePrompt(missionId, failed, plan),
+      prompt: judgePrompt(missionId, failed, plan, said),
       output: JudgedRelease
     }).pipe(
       Effect.map(given => (given.reason.trim() === '' ? unjudged('its agent gave no reason') : given)),
@@ -249,7 +262,12 @@ export const askAboutFailedRelease = (key: string, missionId: string, failed: Fa
 
     const asked = yield* pmAsk(releaseQuestionStep(key), {
       kind: 'irreversible',
-      prompt: [judged.summary, retryLine(plan, retry), `"${handleIt}" leaves it to you.`].join('\n\n'),
+      prompt: [
+        judged.summary,
+        ...(said === undefined ? [] : [said]),
+        retryLine(plan, retry),
+        `"${handleIt}" leaves it to you.`
+      ].join('\n\n'),
       options: [retry, handleIt],
       recommendation,
       reason: judged.reason,

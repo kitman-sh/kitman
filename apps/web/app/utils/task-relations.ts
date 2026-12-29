@@ -3,7 +3,7 @@ import type { TeamTask, TeamTaskRelationAdd } from '@kitman-sh/sdk/effect'
 import * as Effect from 'effect/Effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
 import { innerFamily } from './inner-family'
-import { kitmanRuntime, withApi } from './kitman-atoms'
+import { kitmanRuntime, taggedWith, withApi } from './kitman-atoms'
 import { taskKeys } from './task-atoms'
 
 const subTasksKey = (taskId: string) => `task:${taskId}:sub-tasks`
@@ -17,7 +17,7 @@ export const taskRelationsAtom = Atom.family((workspaceId: string) =>
   innerFamily((taskId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.listTeamTaskRelations(workspaceId, taskId)))
-      .pipe(Atom.withReactivity([taskKeys.task(taskId), taskKeys.workspace(workspaceId)]))
+      .pipe(taggedWith([taskKeys.task(taskId), taskKeys.workspace(workspaceId)]))
   )
 )
 
@@ -26,7 +26,7 @@ export const subTasksAtom = Atom.family((workspaceId: string) =>
   innerFamily((taskId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.listTeamTaskSubTasks(workspaceId, taskId)))
-      .pipe(Atom.withReactivity([subTasksKey(taskId), taskKeys.task(taskId), taskKeys.workspace(workspaceId)]))
+      .pipe(taggedWith([subTasksKey(taskId), taskKeys.task(taskId), taskKeys.workspace(workspaceId)]))
   )
 )
 

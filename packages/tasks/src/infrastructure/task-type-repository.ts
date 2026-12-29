@@ -83,7 +83,7 @@ export const TaskTypeRepositoryLive = Layer.effect(
           workspaceId,
           type: LiveEventTypes.TaskTypesChanged,
           source: 'task-types',
-          data: { kind: 'task_types', operation: 'updated' },
+          data: { kind: 'task_types', operation: 'updated', workspaceId },
           // Types show inside every Task read, which all carry the Workspace key.
           keys: [`workspace:${workspaceId}:task-types`, `workspace:${workspaceId}`]
         })

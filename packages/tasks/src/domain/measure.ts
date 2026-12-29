@@ -116,7 +116,7 @@ export class MeasuresNotAllowed extends Schema.TaggedError<MeasuresNotAllowed>()
   visionId: Schema.String
 }) {
   override get message() {
-    return "Only the Vision's owner or a Workspace admin, in person, can change its measures"
+    return "Only the Vision's owner or a Workspace admin can change its measures"
   }
 }
 

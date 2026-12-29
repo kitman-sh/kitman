@@ -186,6 +186,7 @@ export {
   ReleaseApproved,
   ReleaseDrafted,
   ReleaseLanded,
+  ServicesNotStarted,
   TagTaken,
   VersionTaken
 } from './src/index'
@@ -227,7 +228,7 @@ export default defineKit({
       skills: ['tdd', 'diagnosing-bugs'],
       instructions: { file: 'agents/implementer.md' }
     },
-    'planned-implementer': { extends: 'implementer', effort: 'medium' },
+    'planned-implementer': { extends: 'implementer', effort: 'low' },
     reviewer: { role: 'reviewer', effort: 'medium', instructions: { file: 'agents/reviewer.md' } },
     'code-reviewer': { extends: 'reviewer', skills: ['code-review'] },
     'quality-reviewer': {

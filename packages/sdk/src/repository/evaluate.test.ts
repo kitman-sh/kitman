@@ -365,6 +365,59 @@ describe('evaluateRepositoryConfig', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live('takes private hosts beside plain ones, each a name or an address with its port', () =>
+    Effect.gen(function* () {
+      const network = [
+        'github.com',
+        { host: 'db.internal', private: true },
+        { host: '10.0.0.4:5432', private: true },
+        { host: '[fd12::4]:5432', private: true }
+      ]
+
+      const root = yield* checkout({
+        'kitman.config.ts': `${sdkImport}export default defineRepository({ network: ${encodeUnknownJsonStringSync(network)} })`
+      })
+
+      expect((yield* evaluateRepositoryConfig(root, 'kitman.config.ts')).network).toEqual(network)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live.each([
+    ['a range', "{ host: '10.0.0.0/8', private: true }"],
+    ['a range with a port', "{ host: '10.0.0.0/8:5432', private: true }"],
+    ['a wildcard', "{ host: '*.internal.example', private: true }"],
+    ['an address without a port', "{ host: '10.0.0.4', private: true }"],
+    ['an IPv6 address without a port', "{ host: '[fd12::4]', private: true }"]
+  ])('refuses %s as a private host', ([, entry]) =>
+    Effect.gen(function* () {
+      const error = yield* failure({
+        'kitman.config.ts': `${sdkImport}export default defineRepository({ network: ['github.com', ${entry}] })`
+      })
+
+      expect(error.reason).toMatch(
+        /^network\[1\]\.host: A private host is one name with a dot.* never a range or a wildcard$/u
+      )
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live.each([
+    ['not marked private', "{ host: 'db.internal' }", /^network\[0\]: Expected string \| \{ readonly "private": true/u],
+    [
+      'marked private false',
+      "{ host: 'db.internal', private: false }",
+      /^network\[0\]: Expected string \| \{ readonly "private": true/u
+    ],
+    ['with another key', "{ host: 'db.internal', private: true, port: 5432 }", /^network\[0\]\.port: is not a key/u]
+  ] as const)('refuses a network entry %s', ([, entry, reason]) =>
+    Effect.gen(function* () {
+      const error = yield* failure({
+        'kitman.config.ts': `${sdkImport}export default defineRepository({ network: [${entry}] })`
+      })
+
+      expect(error.reason).toMatch(reason)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('fails on more standing constraints, or longer ones, than a Run holds', () =>
     Effect.gen(function* () {
       const defined = (constraints: string) =>

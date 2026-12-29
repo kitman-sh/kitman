@@ -4,6 +4,7 @@ import * as Exit from 'effect/Exit'
 import * as FileSystem from 'effect/FileSystem'
 import { CommandFailed, runCommand } from './command'
 import { copyFromCheckout } from './checkout-files'
+import { tempDirectoryScoped } from './temp-directory'
 import { DANGEROUS_DIRECTORIES, DANGEROUS_FILES } from '@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-utils.js'
 
 /**
@@ -17,7 +18,9 @@ import { DANGEROUS_DIRECTORIES, DANGEROUS_FILES } from '@anthropic-ai/sandbox-ru
  * that is not here is refused.
  */
 const commands = {
+  apply: [],
   blame: [],
+  bundle: [],
   'cat-file': [],
   'check-attr': [],
   checkout: [],
@@ -334,6 +337,33 @@ export const stageAll = (worktree: string, scratchIndex?: string) =>
 
       if (copied.length > 0)
         yield* gitBytes(at, copy, index, 'update-index', ['-z', '--add', '--replace', '--stdin'], nulEnded(copied))
+    })
+  )
+
+/**
+ * Gives a checkout that is as its HEAD has it the change in `patch`, uncommitted. The patch may be anyone's: git applies
+ * it to an index first, so one that does not fit HEAD, or names a path outside the checkout, writes nothing.
+ */
+export const applyPatch = (worktree: string, patch: Uint8Array) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const file = `${yield* tempDirectoryScoped(fs, { prefix: 'kitman-patch-' })}/patch`
+      yield* fs.writeFile(file, patch)
+
+      const tree = yield* withScratchIndex(worktree, 'empty', scratch =>
+        Effect.gen(function* () {
+          yield* scratch('read-tree', 'HEAD')
+          yield* scratch('apply', '--cached', '--whitespace=nowarn', '--no-ignore-whitespace', file)
+
+          return (yield* scratch('write-tree')).trim()
+        })
+      )
+
+      // The Git LFS objects of new pointers are not in this repository.
+      const git = gitAt(worktree).with({ env: { GIT_LFS_SKIP_SMUDGE: '1' } })
+      yield* git('update-index', '-q', '--ignore-submodules', '--refresh')
+      yield* git('read-tree', '-m', '-u', 'HEAD', tree)
     })
   )
 

@@ -57,12 +57,23 @@ const fakeDocker = `#!/bin/sh
 printf '%s\\n' "$*" >>"$REGISTRY/calls"
 case "$1 $2 $3" in
   'buildx imagetools inspect') cat "$REGISTRY/\${5#*@sha256:}" ;;
+  'buildx imagetools create')
+    meta=""
+    name=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --metadata-file) meta="$2"; shift 2 ;;
+        --tag) [ -n "$name" ] || name="$2"; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    [ -z "$meta" ] || printf '{"containerimage.descriptor":{"mediaType":"application/vnd.oci.image.index.v1+json","digest":"sha256:%s"},"image.name":"%s"}' "$INDEX" "$name" >"$meta" ;;
   'buildx build '*)
     while [ $# -gt 0 ]; do
       [ "$1" != --metadata-file ] || printf '{"containerimage.digest":"sha256:%s"}' "$INDEX" >"$2"
       shift
     done ;;
-  'save '*) printf archive >"$3" ;;
+  'save '*) printf archive ;;
 esac
 `
 
@@ -198,6 +209,32 @@ describe('scripts/platform-images.sh publish', () => {
   })
 })
 
+describe('scripts/platform-images.sh merge', () => {
+  test('reads the index digest from containerimage.descriptor.digest when imagetools omits containerimage.digest', () => {
+    const { out, exitCode, error } = platformImages(
+      'merged',
+      published,
+      'merge',
+      repository,
+      'OUT/release',
+      `sha256:${amd64.image}`,
+      `sha256:${arm64.image}`,
+      'content-abc'
+    )
+
+    expect(exitCode, error).toBe(0)
+    expect(read(`${out}/release/environment`)).toBe(`${repository}@sha256:${index}\n`)
+
+    const artifacts = JSON.parse(read(`${out}/release/environment-artifacts.json`))
+    const { manifest, output } = manifestOf('merged-whole', [...otherArtifacts, ...artifacts])
+
+    expect(manifest?.components.environment.imageIndex.manifests, output).toMatchObject([
+      { platform: { os: 'linux', architecture: 'amd64' }, digest: amd64.image },
+      { platform: { os: 'linux', architecture: 'arm64' }, digest: arm64.image }
+    ])
+  })
+})
+
 test('a release without the Environment image has no manifest', () => {
   const { exitCode, output } = manifestOf('without', otherArtifacts)
 
@@ -205,11 +242,11 @@ test('a release without the Environment image has no manifest', () => {
   expect(output).toContain('missing_architecture:environment image')
 })
 
-test('scripts/platform-images.sh archive writes the archive an Engine boots and leaves no image behind', () => {
+test('scripts/platform-images.sh archive writes the archive an Engine boots, compressed, and leaves no image behind', () => {
   const { out, exitCode, calls, error } = platformImages('archived', {}, 'archive', 'OUT/images/environment.tar')
 
   expect(exitCode, error).toBe(0)
-  expect(read(`${out}/images/environment.tar`)).toBe('archive')
+  expect(Bun.spawnSync(['gzip', '-dc', `${out}/images/environment.tar`]).stdout.toString()).toBe('archive')
 
   const [, built] = /--tag (\S+)/u.exec(calls) ?? []
 

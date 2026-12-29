@@ -20,6 +20,67 @@ export const NetworkHost = Schema.String.check(
 export const networkHostRefused =
   'A network host is localhost, a name with a dot, or *. and a domain of two or more labels, with an optional :port from 1 to 65535; open network is an Agent declaration, not a host'
 
+/** The last label of a name is no number: `10.4` is another spelling of an address. */
+const lastLabel = `(?!(?:[0-9]+|0[xX][0-9A-Fa-f]*)(?::|$))${label}`
+
+const octet = '(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
+
+const privateNamePattern = new RegExp(`^(?:${label}\\.)+${lastLabel}(?::${port})?$`, 'u')
+
+const addressPattern = new RegExp(`^(?:${octet}(?:\\.${octet}){3}|\\[[0-9A-Fa-f:.]+\\]):${port}$`, 'u')
+
+export const privateNetworkHostRefused =
+  'A private host is one name with a dot, with an optional :port, or one IP address with its port, such as 10.0.0.4:5432 or [fd12::4]:5432; never a range or a wildcard'
+
+/** One host that may have a private address: a name, or an IP address with its port. */
+export const PrivateNetworkHost = Schema.String.check(
+  Schema.isMaxLength(260),
+  Schema.makeFilter(
+    host =>
+      privateNamePattern.test(host) ||
+      (addressPattern.test(host) && URL.canParse(`http://${host}`)) ||
+      privateNetworkHostRefused
+  )
+)
+
+export type PrivateNetworkHost = (typeof PrivateNetworkHost)['Type']
+
+/** What a Run says where its sandbox has no Egress to reach private hosts through. */
+export const privateHostsIgnoredLine = ({
+  sandbox,
+  hosts
+}: {
+  readonly sandbox: string
+  readonly hosts: readonly string[]
+}) => `${sandbox} ignores the private hosts in kitman.config.ts, which only the vm sandbox reaches: ${hosts.join(', ')}`
+
+/** Why Egress refused a host by its policy. */
+export const NetworkHostRefusal = Schema.Literals([
+  /** Not listed, or not at that port. */
+  'not_allowed',
+  'blocked_by_workspace',
+  'blocked_by_team',
+  /** Its address is private and the host not listed as such, or one no Environment may reach. */
+  'private_address'
+])
+
+export type NetworkHostRefusal = (typeof NetworkHostRefusal)['Type']
+
+export type RefusedNetworkHost = { readonly host: string; readonly reason: NetworkHostRefusal }
+
+const refusalSaid = {
+  not_allowed:
+    "it is not on the list of hosts and ports this work may reach. A person can allow it in the Workspace's or the Team's settings.",
+  blocked_by_workspace: "the Workspace blocks it. A person can lift the block in the Workspace's settings.",
+  blocked_by_team: "the Team blocks it. A person can lift the block in the Team's settings.",
+  private_address:
+    'its address is private or one no Environment may reach. A person can allow a host on a private network, and no other, by listing it as private in the kitman.config.ts of the repository.'
+} as const satisfies Record<NetworkHostRefusal, string>
+
+/** What Kitman says of a refused host, to people and agents alike. */
+export const refusedNetworkHostText = ({ host, reason }: RefusedNetworkHost) =>
+  `Kitman refused the connection to ${host}: ${refusalSaid[reason]}`
+
 const splitPort = (entry: string) => {
   const lowered = entry.toLowerCase()
   const match = /^(.*):(\d+)$/u.exec(lowered)
@@ -55,6 +116,30 @@ export const isHostBlocked = (blocked: readonly string[], entry: string) => bloc
 export const withoutBlockedHosts = (hosts: readonly string[], blocked: readonly string[]) =>
   hosts.filter(host => !isHostBlocked(blocked, host))
 
+/** The hosts no Workspace or Team can block, as without them no work runs at all. */
+export type UnblockableHosts = {
+  /** Kitman's API and storage. */
+  readonly kitman: readonly string[]
+  /** Where the Workspace's agents reach their models. */
+  readonly models: readonly string[]
+}
+
+/** Why `host` cannot be blocked, or undefined if it can. A block that covers only part of such a host is refused too. */
+export const unblockableReason = (host: string, { kitman, models }: UnblockableHosts) => {
+  const protectedHosts = [
+    ...kitman.map(name => ({ name, why: "it is Kitman's own, which every Step and check has to reach" })),
+    ...models.map(name => ({ name, why: 'agents reach their models there' }))
+  ]
+
+  const found = protectedHosts.find(({ name }) => networkHostsOverlap(host, name))
+
+  if (found === undefined) return undefined
+
+  return host.toLowerCase() === found.name.toLowerCase()
+    ? `${host} cannot be blocked: ${found.why}`
+    : `${host} cannot be blocked, as ${found.name} is needed: ${found.why}`
+}
+
 /** What a network host does: `allow` adds to what may be reached, and `block` wins over every allowance. */
 export const NetworkHostEffect = Schema.Literals(['allow', 'block'])
 
@@ -67,6 +152,16 @@ export const BlockedNetworkHost = Schema.Struct({
 })
 
 export type BlockedNetworkHost = (typeof BlockedNetworkHost)['Type']
+
+/** What a Work Unit may reach and may not as Kitman holds it now, read by the Runner that has its lease. */
+export const WorkUnitNetworkHosts = Schema.Struct({
+  /** Names this list: another list has another. */
+  revision: Schema.String,
+  allowed: Schema.Array(NetworkHost),
+  blocked: Schema.Array(BlockedNetworkHost)
+})
+
+export type WorkUnitNetworkHosts = (typeof WorkUnitNetworkHosts)['Type']
 
 const WorkspaceLevel = Schema.Literal('workspace')
 
