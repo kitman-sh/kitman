@@ -33,6 +33,7 @@ import {
   commandTimedOutSummary,
   commandTimeoutMillisDefault,
   commandTextLimit,
+  buildCommandName,
   deployCommandName,
   type CommandResult,
   type CommandWork,
@@ -155,6 +156,13 @@ import {
   type ApprovedCommand,
   type CommandRepositories
 } from './command-repositories'
+import {
+  ImagePushRefused,
+  openImagePush,
+  requireApprovedRegistry,
+  type ImagePush,
+  type RegistryPush
+} from './image-push'
 import { readTagVersions } from './tag-versions'
 import { readCommitHistory } from './commit-history'
 import {
@@ -233,6 +241,7 @@ import {
   profileAtBaseWhere,
   profileChecks,
   profileImage,
+  profileImageBuild,
   profileRepositories,
   profileSignsOff,
   readRepositoryProfile,
@@ -323,6 +332,9 @@ const vmOf = (sandbox: VerificationSandbox | EnvironmentSandbox | undefined) =>
 const outsideEnvironment = (sandbox: VerificationSandbox | EnvironmentSandbox | undefined) =>
   sandbox?.backend === 'vm' ? sandbox.otherwise : sandbox
 
+const imageBuildWithoutVm =
+  'The `build` command names `platforms`, so it runs only in an Environment, and this Runner has no `vm`: run it on a Runner that has.'
+
 /** What a command or check holds its Secrets as: values, or references that its sandbox's proxy or its Egress swaps. */
 type SecretsHeld = 'values' | 'for_proxy' | 'for_egress'
 
@@ -384,6 +396,8 @@ type CheckCall = {
   readonly docker?: CheckDaemon
   /** Uses the Docker of the Environment it runs in. */
   readonly usesEnvironmentDocker?: boolean
+  /** The files of the Docker configuration directory it has in an Environment, by their path in it. */
+  readonly dockerConfig?: Readonly<Record<string, string>>
   /** Keeps the Runner user's git config, whose credential or `insteadOf` a deploy script clones the repository with. */
   readonly runnerGitConfig?: boolean
   /** Stops every process the command started once it ends. What a setup starts instead may serve the checks after it. */
@@ -829,6 +843,7 @@ const checkRunner =
     postgres,
     docker,
     usesEnvironmentDocker = false,
+    dockerConfig,
     runnerGitConfig,
     reaped = false
   }: CheckCall) =>
@@ -905,7 +920,8 @@ const checkRunner =
             timeout,
             onOutput,
             stall,
-            secrets: environmentSecrets
+            secrets: environmentSecrets,
+            dockerConfig
           })
 
         const asCheck = checksUnderWay?.running ?? (process => process)
@@ -3366,6 +3382,9 @@ type FurtherAccess = Pick<Parameters<typeof openCommandRepositories>[0], 'source
   readonly approved: ApprovedCommand
 }
 
+/** A `build` with `platforms`; without a Registry Connection it has nothing to push with. */
+type ImageBuild = { readonly push: ImagePush | undefined }
+
 const notStartedOutcome = ({ failed, failureClass }: NotStarted) =>
   ({
     status: 'failed',
@@ -3381,7 +3400,7 @@ const notStarted = (run: string, released?: ReleasedDeploy) =>
  * Runs a `command` Step's Repository Command once in the checkout, with its arguments, environment and Secrets, and keeps
  * its redacted log as a Run File. Missing, running nothing, when the file it runs is not in the checkout. In a sandbox
  * or an Environment the command holds its Secrets, and the credentials of its further repositories, as references, which
- * are swapped for values toward their hosts only.
+ * are swapped for values toward their hosts only. A `build` with `platforms` pushes images with `images`.
  */
 const runApprovedCommand = <E, R>(
   work: VerificationWorkUnit,
@@ -3389,11 +3408,13 @@ const runApprovedCommand = <E, R>(
   checkout: string,
   held: SecretsHeld,
   /** Runs a call that may also reach `hosts`. */
-  run: (hosts: readonly string[]) => (call: CheckCall) => Effect.Effect<ProcessResult, E, R>,
+  run: (hosts: readonly string[]) => (call: CheckCall) => Effect.Effect<EnvironmentResult, E, R>,
   runFiles: { readonly client: CheckRunFiles; readonly storage: HttpClient.HttpClient } | undefined,
   revocations: { readonly revoked: CommandRevocations; readonly every: Duration.Input } | undefined,
   /** None for a command without further repositories. */
   further: FurtherAccess | undefined,
+  /** None for a command that builds no images. */
+  images: ImageBuild | undefined,
   /** Makes ready where `run` runs, once the command is known to start; its time is not the command's. */
   ready: Effect.Effect<void, E, R>
 ) =>
@@ -3449,7 +3470,7 @@ const runApprovedCommand = <E, R>(
               given: { ...(sandboxed ? undefined : commandEnvironment()), ...command.env, ...secretEnv }
             })
 
-      const swapped = { ...referenced?.registry, ...repositories?.registry }
+      const swapped = { ...referenced?.registry, ...repositories?.registry, ...images?.push?.registry }
 
       const registry =
         held === 'values' || Object.keys(swapped).length === 0
@@ -3461,6 +3482,9 @@ const runApprovedCommand = <E, R>(
 
       if (repositories !== undefined)
         yield* Effect.forkScoped(repositories.renewing(registry?.hold ?? (() => Effect.void)))
+
+      if (images?.push !== undefined && registry !== undefined)
+        yield* Effect.forkScoped(images.push.renewing(registry.hold))
 
       const output = path.join(yield* tempDirectoryScoped(fs, { prefix: 'kitman-command-output-' }), 'output')
 
@@ -3490,6 +3514,8 @@ const runApprovedCommand = <E, R>(
       env: { ...prepared.env, ...env },
       timeout: Duration.millis(timeoutMillis),
       ...registry,
+      ...(images === undefined ? undefined : { usesEnvironmentDocker: true }),
+      ...(images?.push === undefined ? undefined : { dockerConfig: images.push.dockerConfig }),
       onOutput: chunk => sink.writeAll(chunk)
     })
 
@@ -3498,9 +3524,11 @@ const runApprovedCommand = <E, R>(
     const hidden = [
       ...Object.values(secretValues),
       ...Object.values(deploySecrets),
-      ...(repositories?.secretValues() ?? [])
+      ...(repositories?.secretValues() ?? []),
+      ...(images?.push?.secretValues() ?? [])
     ]
 
+    const pushedImages = images?.push?.pushed(ran.pushedImages ?? []) ?? []
     const logFileId = runFiles === undefined ? undefined : yield* keepCommandLog(work, runFiles, output, hidden)
 
     if (ran.exitCode === undefined)
@@ -3518,7 +3546,8 @@ const runApprovedCommand = <E, R>(
         lastLine: (printed.trimEnd().split('\n').at(-1) ?? '').slice(-commandTextLimit),
         outputTail: redacted(ran.output).slice(-commandTextLimit),
         durationMs,
-        ...(logFileId === undefined ? undefined : { logFileId })
+        ...(logFileId === undefined ? undefined : { logFileId }),
+        ...(pushedImages.length === 0 ? undefined : { images: pushedImages })
       }
     })
   }).pipe(Effect.scoped)
@@ -3875,6 +3904,15 @@ const commandAtBase = (work: VerificationWorkUnit, command: CommandWork, checkou
     const line = approved?.line ?? (yield* repositoryCommand(read, command.run))
 
     const config = configProfile(read)
+    const images = command.run === buildCommandName ? profileImageBuild(read) : undefined
+
+    if (images !== undefined && approved !== undefined)
+      return yield* new ImagePushRefused({
+        message:
+          'a `build` with `platforms` runs in an Environment, where a command with further `repositories` cannot run yet; leave out one of them'
+      })
+
+    if (images?.connection !== undefined) yield* requireApprovedRegistry(work, checkouts, images.connection, at.branch)
 
     const constraints = profileAtHead(read, at.branch)
 
@@ -3894,6 +3932,7 @@ const commandAtBase = (work: VerificationWorkUnit, command: CommandWork, checkou
       resolved: runnable(command, line),
       network,
       approved,
+      images,
       signOff: config !== undefined && profileSignsOff(config.profile),
       // An Environment for further repositories has yet to come.
       snapshots: approved === undefined ? { read, at, network } : undefined,
@@ -3977,6 +4016,13 @@ export const verificationExecutor =
     readonly holdRefusedPush?: HoldRefusedPush
     /** Gives a command the further repositories its Repository Profile lists for it; without it such a command fails. */
     readonly commandRepositories?: CommandRepositories
+    /**
+     * Where a `build` with `platforms` runs, whatever `sandbox` says; without one, it fails unless that is an
+     * Environment.
+     */
+    readonly imageBuilds?: (projectPlatform: ProjectPlatform | undefined) => EnvironmentSandbox | undefined
+    /** Gives a `build` a token for its Registry Connection's repository; without it such a `build` fails. */
+    readonly registryPush?: RegistryPush
     /** How often a command's credentials for its further repositories are renewed; before they expire by default. */
     readonly repositoryRenewalEvery?: Duration.Input
     /** Starts the Postgres a repository's checks may declare they need. */
@@ -4024,7 +4070,9 @@ export const verificationExecutor =
 
       const chosenAtStart = sandboxFor(work.projectPlatform)
 
-      if (chosenAtStart?.backend !== 'vm') yield* runnableSandbox(chosenAtStart)
+      // A `build` may have to run in an Environment, which only its Repository Profile says.
+      if (chosenAtStart?.backend !== 'vm' && work.command?.run !== buildCommandName)
+        yield* runnableSandbox(chosenAtStart)
 
       const cache = yield* tempDirectoryScoped(yield* FileSystem.FileSystem, { prefix: 'kitman-verify-cache-' })
 
@@ -4197,11 +4245,16 @@ export const verificationExecutor =
 
               const chosen = sandboxFor(declared.platform)
 
+              const images = 'images' in declared ? declared.images : undefined
+
               // A deploy stays a process of the Runner's user. Credentials for further repositories are swapped as Secrets are.
               const inEnvironment =
                 work.command.run === deployCommandName || ('approved' in declared && declared.approved !== undefined)
                   ? undefined
-                  : vmOf(chosen)
+                  : (vmOf(chosen) ?? (images === undefined ? undefined : input.imageBuilds?.(declared.platform)))
+
+              if (images !== undefined && inEnvironment === undefined)
+                return notStartedOutcome({ failed: imageBuildWithoutVm })
 
               yield* givingRoomBack(work.id, chosen, inEnvironment)
 
@@ -4244,6 +4297,31 @@ export const verificationExecutor =
                     : { head: ranAt, commanded: { status: 'missing' } }
                 } satisfies WorkUnitOutcome
 
+              const push =
+                images?.connection === undefined
+                  ? undefined
+                  : yield* openImagePush({ source: input.registryPush, work, connection: images.connection }).pipe(
+                      Effect.map(opened => ({ opened })),
+                      Effect.catch(notStarted(command.run))
+                    )
+
+              if (push !== undefined && 'failed' in push) return notStartedOutcome(push)
+
+              const network = {
+                ...declared.network,
+                hosts: [...declared.network.hosts, ...(push?.opened.hosts ?? [])]
+              }
+
+              // Where checks run elsewhere, no claim counted the memory of its Environment.
+              if (images !== undefined)
+                yield* (
+                  inEnvironment?.room?.reserve({
+                    kind: 'command',
+                    workUnitId: work.id,
+                    repoBindingId: work.repoBinding.id
+                  }) ?? Effect.void
+                )
+
               const opened =
                 inEnvironment === undefined
                   ? undefined
@@ -4251,7 +4329,7 @@ export const verificationExecutor =
                       inEnvironment,
                       'command',
                       work,
-                      declared.network,
+                      network,
                       input.followHosts,
                       input.budget,
                       {
@@ -4277,11 +4355,7 @@ export const verificationExecutor =
               const deploysAsOwner = input.runsDeployScripts === true && command.run === deployCommandName
 
               const run = (hosts: readonly string[]) =>
-                hostedRunner(
-                  { ...declared.network, hosts: [...declared.network.hosts, ...hosts] },
-                  sandbox,
-                  declared.seeds
-                )(head)
+                hostedRunner({ ...network, hosts: [...network.hosts, ...hosts] }, sandbox, declared.seeds)(head)
 
               const commanded = yield* runApprovedCommand(
                 work,
@@ -4298,6 +4372,7 @@ export const verificationExecutor =
                       approved,
                       renewEvery: input.repositoryRenewalEvery
                     },
+                images === undefined ? undefined : { push: push?.opened },
                 opened === undefined
                   ? Effect.void
                   : Effect.gen(function* () {

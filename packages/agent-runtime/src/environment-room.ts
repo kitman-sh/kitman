@@ -30,7 +30,7 @@ const answerExpectedFor = roomRecheck
 
 /** An Environment the Runner starts without a claim of its own. */
 export type UnclaimedWork = {
-  readonly kind: 'after_merge' | 'preparation'
+  readonly kind: 'after_merge' | 'command' | 'preparation'
   readonly workUnitId?: string
   readonly repoBindingId: string
 }

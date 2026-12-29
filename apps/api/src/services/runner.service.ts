@@ -87,6 +87,7 @@ import {
   type ForgeAccessPurpose,
   type FurtherRepository,
   type HeldRepository,
+  type RegistryPushAccess,
   type HeldConstraints,
   type ProfileChecks,
   type ProfileConstraints,
@@ -231,6 +232,7 @@ import { renderStandingOrders } from '@kitman/context'
 import {
   HostEffects,
   ProgramRunStore,
+  RegistryConnectionStore,
   SecretStore,
   NetworkHostStore,
   networkHostsRevision,
@@ -694,6 +696,12 @@ export interface RunnerServiceValue {
     runnerId: string,
     request: { readonly lease: ProgramLease; readonly repositories: readonly FurtherRepository[] }
   ) => Effect.Effect<readonly HeldRepository[], Error>
+  /** A short-lived token that pushes to the one repository of a Registry Connection, for the held `build` command. */
+  readonly registryPushAccess?: (
+    actor: ActorContext,
+    runnerId: string,
+    request: { readonly lease: ProgramLease; readonly connection: string }
+  ) => Effect.Effect<RegistryPushAccess, Error>
   /**
    * A git credential that only reads a RepoBinding the Runner may serve, a removed one only while `settledCheckpoints`
    * has one there for it; a refusal is audited.
@@ -1600,6 +1608,7 @@ export const RunnerServiceLive = Layer.effect(
     const secretStore = Option.getOrUndefined(yield* Effect.serviceOption(SecretStore))
     const transcripts = Option.getOrUndefined(yield* Effect.serviceOption(TranscriptStore))
     const networkHostStore = Option.getOrUndefined(yield* Effect.serviceOption(NetworkHostStore))
+    const registryConnections = Option.getOrUndefined(yield* Effect.serviceOption(RegistryConnectionStore))
     const policyStore = Option.getOrUndefined(yield* Effect.serviceOption(PolicyStore))
 
     /** What the Workspace, the Team, the Run or the Step's own Agent blocks for it. */
@@ -5736,6 +5745,18 @@ export const RunnerServiceLive = Layer.effect(
           return yield* programs.commandRepositories({ ...lease, leaseOwnerId: runner.id }, repositories, binding =>
             Effect.map(bindingForgeConnection(db, binding), connection => connection !== undefined)
           )
+        }),
+      registryPushAccess: (actor, runnerId, { lease, connection }) =>
+        Effect.gen(function* () {
+          const { programs, runner } = yield* authorizedVerificationLease(actor, runnerId, lease)
+          const scope = yield* programs.imageBuild({ ...lease, leaseOwnerId: runner.id })
+
+          if (registryConnections === undefined)
+            return yield* new BadRequestError('Registry Connections are not available')
+
+          const { token, expiresAt, ...pushes } = yield* registryConnections.pushToken({ ...scope, name: connection })
+
+          return { ...pushes, token: Redacted.value(token), expiresAt: expiresAt.toISOString() }
         }),
       settledCheckpoints: (actor, runnerId) =>
         Effect.gen(function* () {

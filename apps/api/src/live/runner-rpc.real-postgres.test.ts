@@ -22,6 +22,7 @@ import {
   runFileStoreLayer,
   RunServiceLive,
   SecretKeyringLive,
+  RegistryConnectionStore,
   SecretStore,
   environmentsOf,
   sizesOf,
@@ -597,6 +598,26 @@ contract('Runner RPC group against Postgres', () => {
 
   const gitlab = fakeGitlab()
 
+  /** The push tokens asked for, and by whom. */
+  const pushTokensAsked: { readonly workspaceId: string; readonly teamId?: string; readonly name: string }[] = []
+
+  const registryConnections = RegistryConnectionStore.of({
+    add: () => Effect.die('no Runner adds one'),
+    remove: () => Effect.die('no Runner removes one'),
+    list: () => Effect.die('no Runner lists them'),
+    pushToken: asked =>
+      Effect.sync(() => {
+        pushTokensAsked.push(asked)
+
+        return {
+          host: 'registry.example.com',
+          repository: 'acme/app',
+          token: Redacted.make('short-lived-token'),
+          expiresAt: toDate('2999-01-01T00:00:00.000Z')
+        }
+      })
+  })
+
   const runnerService = RunnerServiceLive.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -612,6 +633,7 @@ contract('Runner RPC group against Postgres', () => {
         secrets,
         networkHostStore,
         PolicyStoreLive.pipe(Layer.provide(kitmanDb)),
+        Layer.succeed(RegistryConnectionStore, registryConnections),
         TranscriptStoreLive.pipe(Layer.provide(Layer.merge(kitmanDb, secrets))),
         forgeTokens,
         Layer.succeed(Notifications, silentNotifications),
@@ -5077,6 +5099,63 @@ contract('Runner RPC group against Postgres', () => {
             expect(yield* refusalOf(mine.ask('acme/site', purpose))).toMatchObject({ code: 'stale_lease', status: 409 })
           expect(yield* refusalOf(mine.list([pushTo('acme/site')]))).toMatchObject({ code: 'stale_lease' })
           expect(tokensAsked).toHaveLength(before)
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    const asBuild = (mine: Effect.Success<ReturnType<typeof heldCommand>>, run = 'build') =>
+      mine.change(db =>
+        db.update(runVerifications).set({ commandJson: { run } }).where(eq(runVerifications.id, mine.lease.workUnitId))
+      )
+
+    it.live(
+      "gives a `build` a token for its Registry Connection's repository, by the Run's own Workspace and Team",
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldCommand('images-build')
+          yield* asBuild(mine)
+          const before = pushTokensAsked.length
+
+          expect(yield* mine.as(mine.rpc.RegistryPushAccess({ lease: mine.lease, connection: 'images' }))).toEqual({
+            host: 'registry.example.com',
+            repository: 'acme/app',
+            token: 'short-lived-token',
+            expiresAt: '2999-01-01T00:00:00.000Z'
+          })
+          expect(pushTokensAsked.slice(before)).toEqual([
+            {
+              workspaceId: mine.runner.workspaceId,
+              teamId: `${mine.runner.workspaceId}-team`,
+              name: 'images'
+            }
+          ])
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'gives no push token to an agent Step of the same Run, its Loop program, another command or checks',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldCommand('images-others')
+          yield* asBuild(mine)
+          const step = yield* mine.agentStep
+          const before = pushTokensAsked.length
+
+          const refusedFor = (lease: typeof mine.lease) =>
+            refusalOf(mine.as(mine.rpc.RegistryPushAccess({ lease, connection: 'images' })))
+
+          for (const held of [step, mine.programLease])
+            expect(yield* refusedFor(held)).toMatchObject({ code: 'not_found' })
+
+          yield* asBuild(mine, 'export')
+          expect(yield* refusedFor(mine.lease)).toMatchObject({ code: 'capability_denied', status: 403 })
+
+          yield* mine.change(db =>
+            db.update(runVerifications).set({ commandJson: null }).where(eq(runVerifications.id, mine.lease.workUnitId))
+          )
+          expect(yield* refusedFor(mine.lease)).toMatchObject({ code: 'capability_denied', status: 403 })
+          expect(pushTokensAsked).toHaveLength(before)
         }).pipe(Effect.scoped),
       30_000
     )

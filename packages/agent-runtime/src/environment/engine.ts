@@ -1,3 +1,4 @@
+import type { PushedImage } from '@kitman/core'
 import type { EnvironmentLoss } from '@kitman/core/runner-environment'
 import * as Context from 'effect/Context'
 import * as Data from 'effect/Data'
@@ -300,6 +301,8 @@ export type EngineValue = {
   readonly setSecrets: (environment: string, secrets: EnvironmentSecrets) => Effect.Effect<void, EngineError>
   /** What Egress refused an Environment because of a Secret, since its VM started or Egress did. */
   readonly secretRefusals: (environment: string) => Effect.Effect<readonly EnvironmentSecretRefusal[], EngineError>
+  /** The images an Environment pushed with a reference of their repository, since its VM started or Egress did. */
+  readonly pushedImages: (environment: string) => Effect.Effect<readonly PushedImage[], EngineError>
   /** The hosts Egress refused an Environment since its VM last started or resumed, once each. */
   readonly refusedHosts: (environment: string) => Effect.Effect<readonly RefusedHost[], EngineError>
   /** The version of the Engine that answers. */

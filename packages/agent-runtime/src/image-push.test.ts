@@ -1,0 +1,299 @@
+import * as BunServices from '@effect/platform-bun/BunServices'
+import { describe, expect, it } from '@effect/vitest'
+import type { RegistryPushAccess } from '@kitman/core'
+import { encodeUnknownJsonStringSync } from '@kitman/core/json'
+import { toIso, wallClockMillis } from '@kitman/core/time'
+import { TestFailure } from '@kitman/core/test-failure'
+import { Compression } from '@kitman/core/compression'
+import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
+import { agentStepExecutor } from './agent-step-executor'
+import { engineRunningHere, inVm, verifying } from './check-engine.test-support'
+import { runCommand } from './command'
+import { checkedOrigin, checkedWork, syncWork } from './checked-origin.test-support'
+import type { RegistryPush } from './image-push'
+
+const reference = 'secret://registry/images'
+
+const token = 'kitman-planted-push-token-41c7'
+
+const digest = `sha256:${'a'.repeat(64)}`
+
+const access: RegistryPushAccess = {
+  host: 'registry.example.test',
+  repository: 'acme/app',
+  token,
+  expiresAt: '2999-01-01T00:00:00.000Z'
+}
+
+const platforms = ['linux/amd64']
+
+const shows = 'cat "${DOCKER_CONFIG-/none}/config.json" 2>/dev/null || echo no Docker configuration'
+
+interface Profile {
+  readonly commands: {
+    readonly [name: string]: string | { readonly command: string; readonly platforms: readonly string[] }
+  }
+  readonly repositories?: readonly { readonly repository: string; readonly access: string; readonly command: string }[]
+  readonly sandbox?: { readonly registry: string }
+}
+
+const config = (profile: Profile) => ({
+  'kitman.config.ts': `import { defineRepository } from '@kitman-sh/sdk/repository'
+
+export default defineRepository(${encodeUnknownJsonStringSync(profile)})
+`
+})
+
+const pushing = { commands: { build: { command: shows, platforms }, other: shows }, sandbox: { registry: 'images' } }
+
+/** A Runner whose checks run on this machine, and its image builds in an Environment. */
+const runner = (given: { readonly access?: RegistryPush; readonly before?: () => Effect.Effect<void> } = {}) =>
+  Effect.gen(function* () {
+    const asked: string[] = []
+    const allowed: (readonly string[])[] = []
+
+    const here = yield* engineRunningHere({
+      before: ({ environment }) =>
+        Effect.andThen(
+          Effect.sync(() => {
+            const network = here.memory.spec(environment)?.network
+
+            if (network !== undefined) allowed.push(network.allowed)
+          }),
+          given.before?.() ?? Effect.void
+        )
+    })
+
+    return {
+      here,
+      asked,
+      allowed,
+      options: {
+        imageBuilds: () => inVm(here.engine),
+        registryPush: (work, connection) =>
+          Effect.suspend(() => {
+            asked.push(connection)
+
+            return given.access?.(work, connection) ?? Effect.succeed(access)
+          })
+      } satisfies Parameters<typeof verifying>[0]
+    }
+  })
+
+const commanding = (origin: { readonly url: string; readonly feature: string }, run: string) => ({
+  ...checkedWork(origin, []),
+  command: { run }
+})
+
+describe.skipIf(process.platform !== 'linux')('a `build` with `platforms`', () => {
+  it.live(
+    'runs in an Environment whose Docker holds a reference, wherever checks run, and records what it pushed',
+    () =>
+      Effect.gen(function* () {
+        const { here, asked, allowed, options } = yield* runner()
+        const origin = yield* checkedOrigin({ main: config(pushing), feature: {} })
+        const image = { repository: 'acme/app', tag: 'v1', digest }
+
+        yield* here.memory.push('environment-1', [
+          { host: 'registry.example.test:443', ...image },
+          { host: 'registry.example.test', ...image },
+          { host: 'elsewhere.example.test', ...image }
+        ])
+
+        const outcome = yield* verifying(options, commanding(origin, 'build'))
+
+        expect(outcome.evidence?.commanded).toMatchObject({
+          status: 'exited',
+          exitCode: 0,
+          outputTail: `{"auths":{"registry.example.test":{"registrytoken":"${reference}"}}}`,
+          images: [{ host: 'registry.example.test', ...image }]
+        })
+        expect(asked).toEqual(['images'])
+        expect(here.memory.secretsGiven[0]).toEqual({
+          [reference]: { value: token, hosts: ['registry.example.test:443'], repository: 'acme/app' }
+        })
+        expect(allowed.at(-1)).toContain('registry.example.test:443')
+        expect(encodeUnknownJsonStringSync(here.memory.ran)).not.toContain(token)
+        expect(encodeUnknownJsonStringSync(outcome)).not.toContain(token)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('is the only one to get it: no other command, check or `build` without `platforms` does', () =>
+    Effect.gen(function* () {
+      const { here, asked, allowed, options } = yield* runner()
+      const inEnvironments = { ...options, sandbox: inVm(here.engine) }
+      const origin = yield* checkedOrigin({ main: config(pushing), feature: {} })
+
+      expect((yield* verifying(inEnvironments, commanding(origin, 'other'))).evidence?.commanded).toMatchObject({
+        status: 'exited',
+        outputTail: expect.stringContaining('no Docker configuration')
+      })
+
+      const checked = yield* verifying(
+        {
+          ...inEnvironments,
+          resolveChecks: () => Effect.succeed({ checks: [{ name: 'build', command: shows }] })
+        },
+        checkedWork(origin, [])
+      )
+
+      expect(checked.evidence?.head.checks).toMatchObject([
+        { status: 'passed', outputTail: expect.stringContaining('no Docker configuration') }
+      ])
+
+      const plain = yield* checkedOrigin({
+        main: config({ ...pushing, commands: { build: shows } }),
+        feature: {}
+      })
+
+      expect((yield* verifying(inEnvironments, commanding(plain, 'build'))).evidence?.commanded).toMatchObject({
+        status: 'exited',
+        outputTail: expect.stringContaining('no Docker configuration')
+      })
+      expect(asked).toEqual([])
+      expect(here.memory.secretsGiven.flatMap(Object.keys)).toEqual([])
+      expect(allowed.flat()).not.toContain('registry.example.test:443')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('leaves an agent Step of the same Run without it', () =>
+    Effect.gen(function* () {
+      const { here, asked, options } = yield* runner()
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* checkedOrigin({ main: config(pushing), feature: {} })
+      yield* verifying(options, commanding(origin, 'build'))
+      const given = here.memory.secretsGiven.length
+
+      const { mergeTarget: _, ...step } = syncWork(origin)
+      expect(step.runId).toBe(commanding(origin, 'build').runId)
+      const seen: string[] = []
+
+      yield* agentStepExecutor({
+        rootDir: yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-agent-' }),
+        heartbeat: () => Effect.die('it ends before one is due'),
+        runAgent: (work, worktree, session) =>
+          Effect.gen(function* () {
+            seen.push(encodeUnknownJsonStringSync({ work, session }))
+            seen.push(
+              yield* runCommand('grep', ['-rl', '-e', 'secret://registry', '-e', token, worktree]).pipe(
+                Effect.orElseSucceed(() => 'no file')
+              )
+            )
+
+            return yield* new TestFailure({ message: 'seen' })
+          }).pipe(Effect.provide(BunServices.layer))
+      })(step).pipe(Effect.provide(Compression.layer), Effect.exit)
+
+      expect(seen).toHaveLength(2)
+      expect(seen[0]).not.toContain('secret://registry')
+      expect(seen[0]).not.toContain('registry.example.test')
+      expect(seen[0]).not.toContain(token)
+      expect(seen[1]).toBe('no file')
+      expect(asked).toEqual(['images'])
+      expect(here.memory.secretsGiven).toHaveLength(given)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('runs in an Environment without a Registry Connection too, with nothing to push with', () =>
+    Effect.gen(function* () {
+      const { asked, options } = yield* runner()
+      const build = { command: `echo "$KITMAN_CHECK_SANDBOX"; ${shows}`, platforms }
+      const origin = yield* checkedOrigin({ main: config({ commands: { build } }), feature: {} })
+
+      expect((yield* verifying(options, commanding(origin, 'build'))).evidence?.commanded).toMatchObject({
+        outputTail: expect.stringMatching(/^vm\nno Docker configuration/u)
+      })
+      expect(asked).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('is refused by name on a Runner without `vm`', () =>
+    Effect.gen(function* () {
+      const { asked, options } = yield* runner()
+      const origin = yield* checkedOrigin({ main: config(pushing), feature: {} })
+
+      expect(yield* verifying({ ...options, imageBuilds: () => undefined }, commanding(origin, 'build'))).toMatchObject(
+        { status: 'failed', failureSummary: expect.stringMatching(/`build`.*`vm`/u) }
+      )
+      expect(asked).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('gets no token for a Registry Connection that no merge to the default branch named', () =>
+    Effect.gen(function* () {
+      const { here, asked, options } = yield* runner()
+      const { sandbox: _, ...unapproved } = pushing
+      const origin = yield* checkedOrigin({ main: config(unapproved), feature: config(pushing) })
+
+      expect(yield* verifying(options, { ...commanding(origin, 'build'), baseline: 'origin/feature' })).toMatchObject({
+        status: 'failed',
+        failureSummary: expect.stringMatching(/default branch main .*Registry Connection images/u)
+      })
+      expect(asked).toEqual([])
+      expect(here.memory.ran).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('fails before it starts, naming the Registry Connection, when Kitman gives it no token', () =>
+    Effect.gen(function* () {
+      const { here, options } = yield* runner({
+        access: () => Effect.fail(new TestFailure({ message: 'its registry refused' }))
+      })
+
+      const origin = yield* checkedOrigin({ main: config(pushing), feature: {} })
+
+      expect(yield* verifying(options, commanding(origin, 'build'))).toMatchObject({
+        status: 'failed',
+        failureSummary: expect.stringMatching(/Registry Connection images: its registry refused/u)
+      })
+      expect(here.memory.ran).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('may not list further repositories, as such a command runs in no Environment yet', () =>
+    Effect.gen(function* () {
+      const { asked, options } = yield* runner()
+
+      const origin = yield* checkedOrigin({
+        main: config({ ...pushing, repositories: [{ repository: 'acme/site', access: 'read', command: 'build' }] }),
+        feature: {}
+      })
+
+      expect(yield* verifying(options, commanding(origin, 'build'))).toMatchObject({
+        status: 'failed',
+        failureSummary: expect.stringMatching(/further `repositories`/u)
+      })
+      expect(asked).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live(
+    'gets a new token before its last one expires, and shows none of them',
+    () =>
+      Effect.gen(function* () {
+        let given = 0
+
+        const { here, options } = yield* runner({
+          access: () =>
+            Effect.sync(() => {
+              given += 1
+
+              return { ...access, token: `${token}-${given}`, expiresAt: toIso(wallClockMillis() + 10_000) }
+            })
+        })
+
+        const build = { command: `echo ${token}-2; sleep 7`, platforms }
+        const origin = yield* checkedOrigin({ main: config({ ...pushing, commands: { build } }), feature: {} })
+        const outcome = yield* verifying(options, commanding(origin, 'build'))
+
+        expect(here.memory.secretsGiven.map(secrets => secrets[reference]?.value)).toEqual([
+          `${token}-1`,
+          `${token}-2`,
+          undefined
+        ])
+        expect(encodeUnknownJsonStringSync(outcome)).not.toContain(token)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    30_000
+  )
+})

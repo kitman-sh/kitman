@@ -21,7 +21,7 @@ export const realVmJobs: readonly (readonly string[])[] = [
   ['measurements', 'checks', 'project-image-builds'],
   ['lint', 'harness-agents certificate-project-image'],
   ['project-types', 'engine-machine engine-service-apart', 'programs'],
-  ['engine certificate', 'image project-image-lacks'],
+  ['engine certificate', 'image project-image-lacks', 'image-pushes'],
   ['lint-in-srt project-image-refusals', 'cpu-shares terminals engine-service check-pushes'],
   ['mediated-machines docker-builds project-images harnesses', 'egress refused-host']
 ]
@@ -35,12 +35,12 @@ export const realVmTestFile = (name: string) => `apps/cli/src/environments-${nam
 export const realVmTestInputs = [
   `apps/cli/${realVmTests}`,
   'apps/cli/{real-vm-tests,vitest.config}.ts',
-  'apps/cli/src/{checkout,checks-in-vm,counting-check,docker-build,egress-decider,engine-downloads,engine-service,environment-checks,environments,fake-model-server,fake-sign-in,harnesses,kept-snapshot,linted-repository,lookup-recorder,mediated-machines,own-herdr-core,own-network,real-vm-test-process,runner-authority,runner-harnesses,runner-service,runner-start,secret-proxy-decider,shared-images,snapshot-runs,trusted-host}.test-support.ts',
+  'apps/cli/src/{checkout,checks-in-vm,counting-check,docker-build,egress-decider,engine-downloads,engine-service,environment-checks,environments,fake-model-server,fake-sign-in,harnesses,kept-snapshot,linted-repository,lookup-recorder,mediated-machines,own-herdr-core,own-network,real-vm-test-process,registry-with-login,runner-authority,runner-harnesses,runner-service,runner-start,secret-proxy-decider,shared-images,snapshot-runs,trusted-host}.test-support.ts',
   'apps/cli/src/{egress-for-tests,engine-service.fixture,runner-process.fixture,share-images,shared-images.test-global-setup}.ts',
   'apps/cli/src/{runner-egress,runner-engine,runner-settings,runner-startup,service-switch,user-unit}.ts',
   'packages/agent-runtime/src/{egress,environment}/*',
   'packages/agent-runtime/src/{agent-step-executor,certificate-trust,check-docker,check-environment,check-environments,check-files,check-postgres,check-postgres-container,check-stall,checkout-files,checkout-git,checks-under-way,command,database-ports,docker-command,docker-sandbox,docker-secret-proxy,egress-proxy,environment-shell,environment-snapshots}.ts',
-  'packages/agent-runtime/src/{half-close-relay,helper-scripts,herdr-core-connection,herdr-executor,jsonc,kvm-host,loop-bundles,loopback-tunnel,machine-processes,package-cache,process-identity,program-environments,program-process,project-image,resource-budget,runner-authority,runner-host-cause,runner-slice,runner-storage,sandbox-command,secret-proxy,srt-sandbox,srt-step,step-containers,step-herdr-core,step-processes,step-secrets,tag-versions,tcp-forwarder,temp-directory,thread-budget,unresolved-dependencies,verification-executor,warm-bases}.ts',
+  'packages/agent-runtime/src/{half-close-relay,helper-scripts,herdr-core-connection,herdr-executor,image-push,jsonc,kvm-host,loop-bundles,loopback-tunnel,machine-processes,package-cache,process-identity,program-environments,program-process,project-image,resource-budget,runner-authority,runner-host-cause,runner-slice,runner-storage,sandbox-command,secret-proxy,srt-sandbox,srt-step,step-containers,step-herdr-core,step-processes,step-secrets,tag-versions,tcp-forwarder,temp-directory,thread-budget,unresolved-dependencies,verification-executor,warm-bases}.ts',
   'packages/agent-runtime/src/{checked-origin,client-hello,detached-process,half-close,kit-program,real-work,unix-sockets,unlinked-workspace}.test-support.ts',
   'packages/agent-runtime/fixtures/{program-rpc-server.ts,packages/relay/**}',
   'docker/environment/*',

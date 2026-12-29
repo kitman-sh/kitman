@@ -444,6 +444,20 @@ command runs, the Runner gives Egress its references, values and hosts with the 
 - An Egress from before it could swap Secrets takes none. Work that names one is given back until
   the Runner has [switched it](#updates-of-the-engine-and-egress).
 
+#### A build that pushes images
+
+A repository's `build` command with `platforms` runs in an Environment on any Runner that has `vm`,
+whatever its sandbox for checks. When the repository names a
+[Registry Connection](../../CONTEXT.md#registry-connection), the Runner asks Kitman for a token to push to
+its one repository, renews it while the build runs, and gives Egress its reference with the VM's policy.
+
+- Docker's config in the Environment holds the reference as `registrytoken`. Neither the credential nor
+  the token enters the Environment.
+- Egress swaps the reference only in requests under that repository's `/v2/` paths. Any other request to
+  the registry with it gets 403, which names the repository, and a request for a token names what it asked for.
+- Egress notes each manifest the registry took. The Runner reads them when the build ends, for the
+  command's result. An Egress that restarts during a build forgets those from before.
+
 #### Access to KVM
 
 The Engine needs `/dev/kvm`. Linux sends a change event for it at every VM start

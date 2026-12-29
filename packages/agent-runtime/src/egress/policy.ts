@@ -16,7 +16,12 @@ export type VmId = typeof VmId.Type
  */
 export const EnvironmentSecrets = Schema.Record(
   Schema.String,
-  Schema.Struct({ value: Schema.optionalKey(Schema.String), hosts: Schema.Array(Schema.String) })
+  Schema.Struct({
+    value: Schema.optionalKey(Schema.String),
+    hosts: Schema.Array(Schema.String),
+    /** The one image repository of a registry it is swapped for. */
+    repository: Schema.optionalKey(Schema.String)
+  })
 )
 
 export type EnvironmentSecrets = typeof EnvironmentSecrets.Type
@@ -55,8 +60,8 @@ export const secretHostsAt = (secrets: EnvironmentSecrets | undefined, port: num
 /** What each reference of `secrets` that still works is swapped for. */
 export const secretRegistryOf = (secrets: EnvironmentSecrets | undefined): SecretRegistry =>
   Object.fromEntries(
-    Object.entries(secrets ?? {}).flatMap(([reference, { value, hosts }]) =>
-      value === undefined ? [] : [[reference, { value, hosts }]]
+    Object.entries(secrets ?? {}).flatMap(([reference, { value, ...bound }]) =>
+      value === undefined ? [] : [[reference, { value, ...bound }]]
     )
   )
 

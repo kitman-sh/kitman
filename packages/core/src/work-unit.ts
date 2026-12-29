@@ -14,6 +14,7 @@ import { ProjectPlatform } from './project-platform'
 import { ResourceClass, ResourcePool } from './resource-class'
 import { CheckTests } from './test-report'
 import { SecretHosts, SecretName, SecretScope } from './secret'
+import { PushedImage, pushedImagesMax } from './registry-connection'
 import { RunContext } from './run-context'
 import { RunnerHostCause } from './runner-host-cause'
 import { WorkSize } from './runner-size'
@@ -160,6 +161,9 @@ export const ApprovedCheck = Schema.Struct({
     })
   )
 })
+
+/** The Repository Command that, with `platforms`, builds and pushes the repository's images. */
+export const buildCommandName = 'build'
 
 /** The Repository Command a Deploy runs with the tag and previous tag as its arguments. */
 export const deployCommandName = 'deploy'
@@ -800,7 +804,9 @@ export const CommandResult = Schema.Union([
     lastLine: CommandText,
     outputTail: CommandText,
     durationMs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-    logFileId: Schema.optionalKey(Schema.String)
+    logFileId: Schema.optionalKey(Schema.String),
+    /** The images a `build` with `platforms` pushed to its Registry Connection's repository, the latest of them. */
+    images: Schema.optionalKey(Schema.Array(PushedImage).check(Schema.isMaxLength(pushedImagesMax)))
   }),
   Schema.Struct({ status: Schema.Literal('missing') }),
   Schema.Struct({ status: Schema.Literal('interrupted') })

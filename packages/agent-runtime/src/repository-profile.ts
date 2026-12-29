@@ -364,6 +364,19 @@ export const approvedNetwork = (source: ProfileSource, checkouts: RunCheckouts, 
 export const profileRepositories = (read: Option.Option<ReadRepository>, name: string) =>
   (configProfile(read)?.profile.repositories ?? []).filter(entry => entry.command === name)
 
+/**
+ * What the `build` command of a `kitman.config.ts` pushes images with: the name of a Registry Connection, if any. None
+ * for a `build` without `platforms`, which is a command as any other.
+ */
+export const profileImageBuild = (read: Option.Option<ReadRepository>) => {
+  const { commands, sandbox } = configProfile(read)?.profile ?? {}
+  const build = commands?.build
+
+  return build === undefined || Predicate.isString(build) || !('platforms' in build) || build.platforms === undefined
+    ? undefined
+    : { connection: sandbox?.registry }
+}
+
 /** The private hosts of its repository that work may reach, where it runs in an Environment. */
 export type WithPrivateHosts = { readonly privateHosts?: readonly string[] }
 

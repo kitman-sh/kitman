@@ -3698,6 +3698,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       stepProcessesUncontained,
       systemProcessTable,
       rpcCommandRepositories,
+      rpcRegistryPush,
       rpcForgeAccess,
       rpcHoldConstraints,
       rpcKnownEvidence,
@@ -5038,23 +5039,26 @@ function startCanonicalHerdrRunnerCommand(input: {
             return personalChecks === 'srt' ? { runner: runnerState, backend: 'srt' as const } : undefined
           }
 
-          /** Where checks, commands, measures and `after-merge` run. */
-          const checkSandboxOrVm = (projectPlatform: ProjectPlatform | undefined) => {
+          const checkReach = () => ({ apiUrl: input.apiUrl, hosts: live.settings.checkHosts })
+
+          /** Where checks and commands run outside Environments. */
+          const checksOutsideVm = (projectPlatform: ProjectPlatform | undefined) => {
             const sandbox = checkSandbox(projectPlatform)
 
-            const reach = { apiUrl: input.apiUrl, hosts: live.settings.checkHosts }
-            const otherwise = sandbox === undefined ? undefined : { ...sandbox, ...reach }
+            return sandbox === undefined ? undefined : { ...sandbox, ...checkReach() }
+          }
 
-            return deploysOnly ||
-              alwaysInSrt(projectPlatform) ||
-              checksNow().sandbox !== 'vm' ||
-              runnerEngine === undefined ||
-              checkEnvironments === undefined ||
-              environments === undefined
-              ? otherwise
+          /** The Environments for checks and commands, whether or not its settings run them there; none without `vm`. */
+          const checkVm = (projectPlatform: ProjectPlatform | undefined) =>
+            deploysOnly ||
+            alwaysInSrt(projectPlatform) ||
+            runnerEngine === undefined ||
+            checkEnvironments === undefined ||
+            environments === undefined
+              ? undefined
               : {
                   backend: 'vm' as const,
-                  ...reach,
+                  ...checkReach(),
                   engine: runnerEngine,
                   files: environments.files,
                   runnerId: input.runnerId,
@@ -5065,9 +5069,18 @@ function startCanonicalHerdrRunnerCommand(input: {
                   ),
                   ...(snapshots === undefined ? undefined : { snapshots }),
                   ...(room === undefined ? undefined : { room }),
-                  otherwise
+                  otherwise: checksOutsideVm(projectPlatform)
                 }
-          }
+
+          /** Where checks, commands, measures and `after-merge` run. */
+          const checkSandboxOrVm = (projectPlatform: ProjectPlatform | undefined) =>
+            (checksNow().sandbox === 'vm' ? checkVm(projectPlatform) : undefined) ?? checksOutsideVm(projectPlatform)
+
+          /** Where a `build` with `platforms` runs, whatever its settings say of checks. */
+          const imageBuilds = (projectPlatform: ProjectPlatform | undefined) =>
+            environments?.imageMissing !== undefined || kvmReadiness(live.vmProblem) === 'broken'
+              ? undefined
+              : checkVm(projectPlatform)
 
           let preparingSrt = false
 
@@ -5430,6 +5443,8 @@ function startCanonicalHerdrRunnerCommand(input: {
               forgeAccess: rpcForgeAccess(rpc),
               holdRefusedPush: rpcHoldRefusedPush(rpc),
               commandRepositories: rpcCommandRepositories(rpc),
+              imageBuilds,
+              registryPush: rpcRegistryPush(rpc),
               runFiles: { client: rpc, storage },
               postgres: dockerCheckPostgres(input.runnerId, replica.id, { ...inSlice, sweepAbandonedOnStart: false }),
               ...(checkDocker === undefined ? undefined : { docker: checkDocker }),
