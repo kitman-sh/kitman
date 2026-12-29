@@ -40,6 +40,7 @@ import { BetterAuthService } from '../auth/auth'
 import { oauthUserInfoToActorContext, type ActorContext } from '../auth/actor-context'
 import { agentSessionActor, type AgentBindings } from '../auth/agent-actor'
 import { BadRequestError, ForbiddenError, InternalError, toApiError } from '../http-error'
+import { CurrentWork } from '../main-thread-watch'
 import type { RunEffect } from '../plugins/effect'
 import {
   LiveEventService,
@@ -207,7 +208,7 @@ export class KitmanLiveSession {
         const liveEvents = yield* LiveEventService
 
         if (liveEvents.clearPresence !== undefined) yield* liveEvents.clearPresence(actor, workspaceId, session)
-      })
+      }).pipe(Effect.provideService(CurrentWork, 'live.disconnect'))
     )
 
     return this.disposalPromise
@@ -234,7 +235,10 @@ export class KitmanLiveSession {
         yield* authorize()
 
         return yield* effect
-      }).pipe(Effect.onError(() => Effect.ignore(onFailure)))
+      }).pipe(
+        Effect.onError(() => Effect.ignore(onFailure)),
+        Effect.provideService(CurrentWork, name)
+      )
     ).then(
       result => {
         span?.end('ok')
@@ -543,7 +547,7 @@ export class KitmanLiveSubscription {
   }
 
   dispose(): Promise<void> {
-    this.cleanupPromise ??= this.run(this.lifecycle.dispose)
+    this.cleanupPromise ??= this.run(Effect.provideService(this.lifecycle.dispose, CurrentWork, 'live.unsubscribe'))
 
     return this.cleanupPromise
   }
@@ -578,18 +582,20 @@ class KitmanLiveWebSubscription {
   status(): Promise<LiveSubscriptionStatus> {
     this.telemetry?.log('live.subscription.status.requested', {})
 
-    return this.run(this.handle.status()).then(result => {
-      this.telemetry?.log('live.subscription.status.completed', {
-        state: result.state,
-        ...(result.state === 'recovery_required' ? { reason_code: result.reason } : undefined)
-      })
+    return this.run(Effect.provideService(this.handle.status(), CurrentWork, 'live.subscription.status')).then(
+      result => {
+        this.telemetry?.log('live.subscription.status.completed', {
+          state: result.state,
+          ...(result.state === 'recovery_required' ? { reason_code: result.reason } : undefined)
+        })
 
-      return result
-    })
+        return result
+      }
+    )
   }
 
   dispose(): Promise<void> {
-    this.cleanupPromise ??= this.run(this.lifecycle.dispose)
+    this.cleanupPromise ??= this.run(Effect.provideService(this.lifecycle.dispose, CurrentWork, 'live.unsubscribe'))
 
     return this.cleanupPromise
   }
@@ -617,7 +623,7 @@ export class KitmanLivePresenceSubscription {
   }
 
   dispose(): Promise<void> {
-    this.cleanupPromise ??= this.run(this.lifecycle.dispose)
+    this.cleanupPromise ??= this.run(Effect.provideService(this.lifecycle.dispose, CurrentWork, 'live.unsubscribe'))
 
     return this.cleanupPromise
   }
@@ -711,7 +717,7 @@ export class KitmanLiveRoot {
       attributes: { operation: 'authenticate', transport: 'live' }
     })
 
-    return this.run(authenticateLiveSession(input)).then(
+    return this.run(Effect.provideService(authenticateLiveSession(input), CurrentWork, 'live.authenticate')).then(
       session => {
         span?.end('ok')
 
@@ -1112,7 +1118,7 @@ function createLiveSessionWatchdog(authorize: LiveAuthorization, telemetry?: Tel
         if (running) return Effect.void
         running = true
 
-        return Effect.asVoid(Effect.forkDetach(loop))
+        return Effect.asVoid(Effect.forkDetach(Effect.provideService(loop, CurrentWork, 'live.authorization.check')))
       }),
     unwatch: invalidate => {
       watched.delete(invalidate)
@@ -1210,7 +1216,8 @@ function guardedLiveDelivery<Value>(
         ),
         Effect.tapError(error =>
           error instanceof ForbiddenError ? Effect.ignore(lifecycle.invalidate(error)) : Effect.void
-        )
+        ),
+        Effect.provideService(CurrentWork, 'live.deliver')
       )
     )
 }

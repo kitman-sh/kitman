@@ -625,8 +625,9 @@ slots, so agents waiting on a model never take a slot from checks, and checks ne
 A Loop, a defined Step or a single Step can declare another class with `resourceClass`. The one nearest the Step applies.
 
 Both settings cap each Runner process, not the Runner: a Runner with several replicas runs up to that many on each
-replica. With `auto`, `computeConcurrency` is one Work Unit per 3 effective cores, rounded up, and no more than one per 4
-GiB of 80% of its memory. The Runner reports the number it applies, so its page shows `auto` with that number. A Runner's
+replica. With `auto`, `computeConcurrency` is as many Work Units as fit in 85% of its effective cores and 80% of its
+memory when each takes the 3 cores and 6 GiB a full check was measured to need, and at least one: 4 on 24 cores and 31
+GiB. The Runner reports the number it applies, so its page shows `auto` with that number. A Runner's
 effective cores are those its affinity allows, lowered to the lowest `cpu.max` quota of its own cgroup and those above
 it. A Runner running as its service is in its slice (below), so a CPU limit set on the slice counts too.
 
@@ -634,7 +635,7 @@ it. A Runner running as its service is in its slice (below), so a CPU limit set 
 new `compute` work while it waits or runs, and starts it once the `compute` work the process was running ends. `io` work
 keeps running and is claimed as usual. Each wait ends at once when its lease is lost, its Run is stopped or the Runner
 stops. Other replicas, and other Runners on the same machine, are not held back. Each Verification's result holds the
-`environment` it ran in: the machine's cores, memory and load averages, and the other Work Units its process ran, with how
+`environment` it ran in: the cores it may use, the machine's cores, memory and load averages, and the other Work Units its process ran, with how
 many of them were `compute`, as they were when it started and when it finished.
 
 A check an agent runs with `kitman verify` waits for a free `compute` slot of its Runner too, unless its own Step is
@@ -1105,6 +1106,14 @@ starts again stops what any attempt of its own left, as a crash leaves them. A p
 such as one waiting on a hung mount, shows as the `processes_unreaped` Runner Problem, with its pid and command, until
 it is gone.
 
+The Runner stops an agent whose session gains nothing for 20 minutes, as a hung model request leaves it. It does not
+while a command the agent started still runs, and gives the agent the 20 minutes again once the command ends. It takes a
+process of the attempt for such a command if it started after the agent's first tool call, unless the Harness runs it for
+itself: one with the same command line as a process that ran before that call, such as an MCP server that exited and was
+started again, or OpenCode's `opencode-pty`. In the docker sandbox it also asks the attempt's container for its
+processes, with `docker exec`, as Docker may run it in a virtual machine the Runner cannot see into. A command that never
+ends holds the Step until its `timeout`, or, where its Loop sets none, until someone stops the Run.
+
 Without a scope, a process that starts a session of its own and clears its environment is out of the Runner's reach:
 it is neither stopped nor listed. srt on Linux runs the agent in a PID namespace that ends with the Step, and docker in
 a container, so both still hold it. Where neither holds it, on `host` without a systemd user manager or on srt
@@ -1150,11 +1159,16 @@ registered. Plugins the operator installed, and marketplace plugins that reposit
 do not load in the Step, nor do their hooks, language servers and MCP servers. The Kit's plugins still load. The
 operator's own Claude Code settings and plugins are unchanged, and a `kitman run attach` session keeps their plugins root.
 
-A check Postgres names the process that started it in its `kitman.check-postgres-process` label: the machine's boot, the
-PID namespace, the pid and when it started. When that process was killed, as a `kitman verify run` can be, the container
-is removed by the next check Postgres started on the machine, or by a Runner there at its start and every 2 minutes. One
+A check Postgres on the machine's own docker ends with the process that started it, however that process ends. The
+process holds the stdin of its `docker run` open for as long as the check needs the database. Once that stdin closes, the
+container stops and docker removes it. So a killed `kitman verify run` leaves none, with or without a Runner on the machine, and neither does a
+`docker rm` that failed. Killing that `docker run` ends the database too.
+
+A check Postgres also names that process in its `kitman.check-postgres-process` label: the machine's boot, the PID
+namespace, the pid and when it started. One that is still there though its process is gone, as from an older Kitman, is
+removed by the next check Postgres started on the machine, or by a Runner there at its start and every 2 minutes. One
 whose process still runs is kept, and so is one from another machine, boot or PID namespace, unless it belongs to a
-stopped Replica of the Runner. A container without the label, from an older Kitman, is not removed this way.
+stopped Replica of the Runner. A container without the label, from a still older Kitman, is not removed this way.
 
 An agent on `host` gets `DOCKER_HOST` set to a Unix socket of its attempt's, served by the Runner in front of the
 daemon its own `docker` reaches (`DOCKER_HOST`, else the current context's; a daemon not on a Unix socket gets no
@@ -1558,7 +1572,7 @@ add a Runner polling timer.
 
 A program's `verify` Step is claimed as a `verification` Work Unit by any Replica. The claim carries the
 revision; the Replica reads the checks from the kitman.config.ts at the head of the base branch, or the
-conventional task runners when it has none, so nothing in the revision under check adds to them. The Replica checks out the revision and the head of the baseline under
+conventional task runners when it has none, so nothing in the revision under check adds to them. The Replica checks out the revision and the baseline, the commit where it left the base branch, under
 `runs/<runId>/`, asks Kitman (`KnownEvidence`) which checks those trees already have evidence for, and runs
 the rest, and again those whose evidence is of a check that could not start or of a checkout set up by another
 `setup` command. They run with `sh -c` in the checkout (or the check's working directory), each with a 30-minute limit, in the

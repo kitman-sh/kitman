@@ -26,6 +26,7 @@ import type { WorkDomain } from '@kitman/core'
 import type { ResourceClass } from '@kitman/core/resource-class'
 import type { VerifyTier } from '@kitman/core/work-unit'
 import { agentRoundName, refusedRoundName } from '@kitman/core/agent-round'
+import { stepFailureMessage } from '@kitman/core/program-failure'
 import { retriedChildStep, retriesFollowed } from '@kitman/core/run-journal'
 import type { MeasurePlan } from '@kitman/core/work-unit'
 import { VerifyResult } from './evidence'
@@ -40,7 +41,7 @@ export class StepFailed extends Schema.TaggedError<StepFailed>()('StepFailed', {
   code: Schema.optional(Schema.String)
 }) {
   override get message() {
-    return `Step "${this.step}" failed: ${this.reason}`
+    return stepFailureMessage(this.step, this.reason)
   }
 }
 
@@ -61,8 +62,7 @@ export const needsDecisionOf = (failed: StepFailed) => {
   return decision === undefined ? undefined : new NeedsDecision({ step: failed.step, decision })
 }
 
-/** Kitman's code for a forge effect it could not confirm, which its next ask looks up before making again. */
-export const effectUnconfirmed = 'effect_unconfirmed'
+export { effectUnconfirmed } from '@kitman/core/run-journal'
 
 export class OutputInvalid extends Schema.TaggedError<OutputInvalid>()('OutputInvalid', {
   step: Schema.String,

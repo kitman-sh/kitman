@@ -2497,7 +2497,7 @@ export const runs = pgTable(
     pausedByJson: jsonb('paused_by_json').$type<RunActorRef>(),
     /** A deferred resolved while an orchestration Work Unit held the Run; offer another once it is released. */
     resumeRequested: boolean('resume_requested').default(false).notNull(),
-    /** When Kitman last recorded `run.idle` for the Run; cleared once something occupies it again. */
+    /** When Kitman last recorded `run.idle` for the Run; cleared once something moves it again. */
     idleReportedAt: timestamp('idle_reported_at'),
     /** What the program may ask for: its declared capabilities as granted at admission. */
     grantedCapabilities: text('granted_capabilities').array(),
@@ -2700,6 +2700,10 @@ export const stepAttempts = pgTable(
   },
   table => [
     index('step_attempts_task_created_idx').on(table.taskId, table.createdAt, table.id),
+    // A claim reads the waiting attempts of the Workspaces its Runner serves, not of every Workspace.
+    index('step_attempts_workspace_waiting_idx')
+      .on(table.workspaceId)
+      .where(sql`${table.status} = 'waiting'`),
     index('step_attempts_waiting_deadline_idx')
       .on(table.deadlineAt)
       .where(sql`${table.deadlineAt} IS NOT NULL AND ${table.status} = 'waiting'`),

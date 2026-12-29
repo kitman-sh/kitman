@@ -54,7 +54,8 @@ import {
   users,
   visionMeasures,
   visionMembers,
-  visions
+  visions,
+  workUnits
 } from '@kitman/db'
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import { readableRun } from '@kitman/db/team-reader'
@@ -1280,6 +1281,46 @@ contract('ProgramRunStore journal against Postgres', () => {
 
           expect(b.runId).toBe(a.runId)
         })
+      )
+
+      it.live.each(['a key', 'its Step alone'])(
+        "returns a Task's unsettled Run to a start found by %s that a later claim sends again, and refuses another start",
+        foundBy =>
+          Effect.gen(function* () {
+            const taskId = yield* run(seededTask(`${id}-team`, 'RSN', foundBy === 'a key' ? 14711 : 14712))
+            const pm = yield* run(admit())
+            const lease = leaseOf(yield* run(claimRun(pm.id)))
+            const key = foundBy === 'a key' ? { idempotencyKey: `pm-answer:${createId()}` } : undefined
+
+            const start = (from: ProgramLease, step: string, keyed = key) =>
+              withStore(store =>
+                store.startRun(from, { step, loop: loopSlug, input: { name: 'Ada' }, taskId, ...keyed })
+              )
+
+            const started = yield* run(start(lease, 'conductor_answer'))
+
+            // The program ends before it journals the start, and its Work Unit is claimed again.
+            yield* run(
+              withDb(db =>
+                db
+                  .update(workUnits)
+                  .set({ leaseExpiresAt: toDate(wallClockMillis() - 1_000) })
+                  .where(and(eq(workUnits.runId, pm.id), eq(workUnits.kind, 'orchestration')))
+              )
+            )
+
+            const again = leaseOf(yield* run(claimRun(pm.id)))
+
+            expect(again.leaseId).not.toBe(lease.leaseId)
+            expect(yield* run(start(again, 'conductor_answer'))).toEqual(started)
+
+            const refused = yield* run(
+              Effect.flip(start(again, 'conductor_other', { idempotencyKey: `pm-failed:${createId()}` }))
+            )
+
+            expect(refused).toMatchObject({ code: 'task_run_unsettled' })
+            expect(refused.message).toContain(started.runId)
+          })
       )
 
       it.live(

@@ -17,7 +17,7 @@ import { ApplicationError, RunOperations } from '@kitman/application'
 import { converseRefusal, memoryOfWrite } from '../auth/converse-grants'
 import { RunnerService, stepCredentialSecret } from '../services/runner.service'
 import { ownOrigins, type AppConfigValue } from '../infra/config'
-import type { RunEffect } from './effect'
+import { runForRequest, type RunEffect } from './effect'
 
 function hasBearerCredential(headers: Headers) {
   return /^Bearer\s+\S+/i.test(headers.get('authorization') ?? '')
@@ -386,11 +386,12 @@ export function actorPlugin(
 
   return new Elysia({ name: 'kitman/actor' })
     .onRequest(({ request }) => copyConverseBody(request))
-    .resolve({ as: 'scoped' }, ({ request, set, route }) => {
+    .resolve({ as: 'scoped' }, ({ request, set, route, params }) => {
+      const runForThis = runForRequest(run, { request, route, params })
       const converseCredential = request.headers.get(ConverseCredentialHeader)
 
       if (converseCredential !== null)
-        return run(grantedConverseActor(converseCredential, request, route)).then((actor): Resolved => ({
+        return runForThis(grantedConverseActor(converseCredential, request, route)).then((actor): Resolved => ({
           actor,
           ciIdToken: undefined
         }))
@@ -402,7 +403,7 @@ export function actorPlugin(
 
       const heldWorkCall = request.method === 'POST' && heldWorkRoute.test(new URL(request.url).pathname)
 
-      return run(
+      return runForThis(
         Effect.gen(function* () {
           const actor = yield* resolveActor(request.headers)
 

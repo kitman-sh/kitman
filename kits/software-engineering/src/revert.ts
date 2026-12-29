@@ -169,7 +169,7 @@ const revertBody = (input: {
  */
 const revert = defineLoop({
   id: 'revert',
-  version: '1.1.0',
+  version: '1.1.1',
   intent: {
     goal: "Take the merged ChangeRequest's change back out of its branch and land the revert, or say why it did not.",
     doneWhen: [

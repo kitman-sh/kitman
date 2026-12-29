@@ -378,6 +378,28 @@ describe('transcript relay', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.effect('names a time before the agent’s first tool call, from the last look that found none', () =>
+    Effect.gen(function* () {
+      const { fs, path, relay, source } = yield* relayedSession
+      yield* TestClock.setTime(1_000)
+      yield* relay.read(undefined)
+      yield* TestClock.setTime(3_000)
+      yield* appended(fs, path, lines(claude.said('thinking')))
+      yield* relay.read(source)
+      expect(yield* relay.beforeFirstCall).toBeUndefined()
+
+      yield* TestClock.setTime(5_000)
+      yield* appended(fs, path, lines(toolCall('call-1', 'Bash', { command: './measure' })))
+      yield* relay.read(source)
+      expect(yield* relay.beforeFirstCall).toBe(3_000)
+
+      yield* TestClock.setTime(7_000)
+      yield* appended(fs, path, lines(toolCall('call-2', 'Bash', { command: './measure' })))
+      yield* relay.read(source)
+      expect(yield* relay.beforeFirstCall).toBe(3_000)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.effect('counts a line too long to read as progress, passes over it and reads on', () =>
     Effect.gen(function* () {
       const { fs, path, sent, relay, source } = yield* relayedSession

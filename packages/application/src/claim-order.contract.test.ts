@@ -658,12 +658,12 @@ const sharePersonalRunner = (
   })
 
 /** The claim of the slot of `home`'s Runner once `sharePersonalRunner` made it personal: the id of what it takes. */
-const personalRunner = (home: Workspace) => {
+const personalRunner = (home: Workspace, away: Workspace) => {
   const claimant = {
     workspaceId: home.id,
     teamIds: [],
     everyTeam: true,
-    attached: true,
+    attachedWorkspaceIds: [away.id],
     personalOwnerUserId: 'user-1',
     runnerId: `${home.id}-runner`,
     runnerReplicaId: `${home.id}-replica`,
@@ -985,26 +985,66 @@ const expireStepLeases = (space: Workspace) =>
     return expired.length
   })
 
-/** The rows of `work_units` that `effect` reads after `setUp`, in a transaction rolled back after both. */
-const workUnitRowsRead = <A, E, R, E2, R2>(setUp: Effect.Effect<unknown, E2, R2>, effect: Effect.Effect<A, E, R>) =>
+/** Gives the Workspace `count` running Runs, each with an agent Step and a verify Step that wait for a Runner. */
+const waitingSteps = (space: Workspace, count: number) =>
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+    const first = yield* openRun(space, hoursAgo(1))
+    const attemptId = yield* agentStep(space, first)
+    const [run] = yield* db.select().from(runs).where(eq(runs.id, first))
+    const [attempt] = yield* db.select().from(stepAttempts).where(eq(stepAttempts.id, attemptId))
+    const [unit] = yield* db.select().from(workUnits).where(eq(workUnits.id, attemptId))
+
+    if (run === undefined || attempt === undefined || unit === undefined) return yield* Effect.die('no waiting Step')
+
+    const others = Array.from({ length: count - 1 }, () => ({ runId: createId(), attemptId: createId() }))
+
+    yield* db.insert(runs).values(others.map(({ runId }) => ({ ...run, id: runId })))
+    yield* db
+      .insert(stepAttempts)
+      .values(others.map(other => ({ ...attempt, id: other.attemptId, runId: other.runId, stepKey: other.attemptId })))
+    yield* db.insert(workUnits).values(others.map(other => ({ ...unit, id: other.attemptId, runId: other.runId })))
+
+    const verifications = [first, ...others.map(({ runId }) => runId)].map(runId => ({
+      id: createId(),
+      workspaceId: space.id,
+      teamId: space.teamId,
+      runId
+    }))
+
+    yield* db.insert(workUnits).values(verifications.map(owned => ({ ...owned, kind: 'verification' as const })))
+    yield* db.insert(runVerifications).values(
+      verifications.map(owned => ({
+        ...owned,
+        repoBindingId: space.repoBindingId,
+        step: owned.id,
+        deferredName: `verify/${owned.id}`,
+        revision: 'a'.repeat(40),
+        checksJson: []
+      }))
+    )
+  })
+
+/** The rows of each table that `effect` reads after `setUp`, in a transaction rolled back after both. */
+const rowsReadByTable = <A, E, R, E2, R2>(setUp: Effect.Effect<unknown, E2, R2>, effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     const db = yield* KitmanDb
     const rolledBack = Symbol('rolled back')
 
     // Planned with statistics of what the test inserted, as a claim in production is.
-    yield* db.execute(sql`ANALYZE ${workUnits}, ${stepAttempts}, ${runs}`)
+    yield* db.execute(sql`ANALYZE ${workUnits}, ${stepAttempts}, ${runVerifications}, ${runs}`)
 
     const soFar = Effect.map(
       db
         .select({
-          rows: sql<number>`coalesce(sum(seq_tup_read + coalesce(idx_tup_fetch, 0)), 0)`.mapWith(Number)
+          table: sql<string>`relname`,
+          rows: sql<number>`seq_tup_read + coalesce(idx_tup_fetch, 0)`.mapWith(Number)
         })
-        .from(sql`pg_stat_xact_user_tables`)
-        .where(sql`relname = ${getTableName(workUnits)}`),
-      ([row]) => row?.rows ?? 0
+        .from(sql`pg_stat_xact_user_tables`),
+      tables => new Map(tables.map(({ table, rows }) => [table, rows]))
     )
 
-    let read = 0
+    let read: Readonly<Record<string, number>> = {}
 
     yield* db
       .transaction(() =>
@@ -1012,7 +1052,9 @@ const workUnitRowsRead = <A, E, R, E2, R2>(setUp: Effect.Effect<unknown, E2, R2>
           yield* setUp
           const before = yield* soFar
           yield* effect
-          read = (yield* soFar) - before
+          read = Object.fromEntries(
+            [...(yield* soFar)].map(([table, rows]) => [table, rows - (before.get(table) ?? 0)])
+          )
 
           return yield* Effect.fail(rolledBack)
         })
@@ -1026,6 +1068,10 @@ const workUnitRowsRead = <A, E, R, E2, R2>(setUp: Effect.Effect<unknown, E2, R2>
 
     return read
   })
+
+/** The rows of `work_units` among `rowsReadByTable`. */
+const workUnitRowsRead = <A, E, R, E2, R2>(setUp: Effect.Effect<unknown, E2, R2>, effect: Effect.Effect<A, E, R>) =>
+  Effect.map(rowsReadByTable(setUp, effect), read => read[getTableName(workUnits)] ?? 0)
 
 /** Has the Workspace's Runner report kitman `version`. */
 const runsKitman = (space: Workspace, version: string) =>
@@ -3640,7 +3686,7 @@ contract('Claiming the oldest Run first', () => {
       const [unit] = yield* run(Effect.flatMap(KitmanDb, db => db.select().from(workUnits).where(unitOf(overdue))))
 
       expect(yield* run(queuedOf(older))).toMatchObject([{ position: 2 }])
-      expect(yield* run(personalRunner(home).claim)).toBe(unit?.id)
+      expect(yield* run(personalRunner(home, away).claim)).toBe(unit?.id)
     })
   )
 
@@ -3675,6 +3721,42 @@ contract('Claiming the oldest Run first', () => {
       expect((after - before) / 1000).toBeLessThan(25)
     })
   )
+
+  describe('while Steps wait in a Workspace its Runner does not serve', () => {
+    const readsAsManyRows = (
+      claimOf: (home: Workspace, attached: Workspace) => Effect.Effect<unknown, Error, KitmanDb | ProgramRunStore>
+    ) =>
+      Effect.gen(function* () {
+        const unservedRuns = 1000
+        const [home, attached, unserved] = [yield* run(workspace), yield* run(workspace), yield* run(workspace)]
+
+        const claimed = Effect.map(claimOf(home, attached), work => expect(work).toBeDefined())
+        const readByClaim = rowsReadByTable(Effect.void, claimed)
+
+        yield* run(sharePersonalRunner(home, attached))
+
+        for (const served of [home, attached]) yield* run(waitingSteps(served, 10))
+        // Enough that Postgres already reads the tables by index: it scans small ones whole.
+        yield* run(waitingSteps(unserved, unservedRuns))
+        const before = yield* run(readByClaim)
+        yield* run(waitingSteps(unserved, unservedRuns))
+        const after = yield* run(readByClaim)
+
+        const queue = [workUnits, stepAttempts, runVerifications, runs].map(getTableName)
+        const readBefore = queue.map(table => before[table] ?? 0)
+        const readMore = queue.map((table, index) => (after[table] ?? 0) - (readBefore[index] ?? 0))
+
+        expect(Math.min(...readBefore)).toBeGreaterThan(0)
+        // Of the 1000 more. A new plan may still read the served Workspaces' own few rows in another order.
+        expect(Math.max(...readMore) / unservedRuns).toBeLessThan(0.05)
+      })
+
+    it.live('reads as many rows a claim as before them', () => readsAsManyRows(home => runner(home).claim()))
+
+    it.live('reads as many rows a claim as before them for a Runner attached to another Workspace', () =>
+      readsAsManyRows((home, attached) => personalRunner(home, attached).claim)
+    )
+  })
 
   it.live("says when aging gives a Run with no priority a slot ahead of a more urgent Task's Run", () =>
     Effect.gen(function* () {
@@ -4530,7 +4612,7 @@ contract('Claiming the oldest Run first', () => {
         yield* run(sharePersonalRunner(home, away))
         yield* run(limitReplica(home, 1))
 
-        const { claim } = personalRunner(home)
+        const { claim } = personalRunner(home, away)
 
         expect(yield* run(claim)).toBe(busyStep)
 
