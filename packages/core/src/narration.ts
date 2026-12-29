@@ -599,6 +599,7 @@ const countable: ReadonlyMap<string, string> = new Map([
   ['change of owner', 'changes of owner'],
   ['feedback fix', 'feedback fixes'],
   ['gate Task becoming ready', 'gate Tasks becoming ready'],
+  ['landing on the default branch', 'landings on the default branch'],
   ['request for Mission proposals', 'requests for Mission proposals']
 ])
 
