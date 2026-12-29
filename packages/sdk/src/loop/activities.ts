@@ -8,6 +8,7 @@ import {
   UnusableSshAgent
 } from '@kitman/core/deploy'
 import { encodeJsonStringSync } from '@kitman/core/json'
+import { MissionDeliveryCeiling } from '@kitman/core/mission-delivery-ceiling'
 import { ReleaseTrigger, ResolvedReleaseTrigger } from '@kitman/core/release-trigger'
 import { ClaimOffer, ResourceName } from '@kitman/core/resource-claim'
 import { MergedChangeRequest, RecordedRevert } from '@kitman/core/revert'
@@ -1044,7 +1045,14 @@ export const DeployTargetResult = Schema.Struct({
    * The online Runners a deploy to it may run on whose SSH agent is unusable; absent when there are none, or when the
    * repository's `deploy` command does not say it needs one.
    */
-  unusableSshAgents: Schema.optionalKey(Schema.Array(UnusableSshAgent))
+  unusableSshAgents: Schema.optionalKey(Schema.Array(UnusableSshAgent)),
+  /**
+   * The live delivery grant of the Run's Mission; absent when there is none, or when full auto or a person's approval
+   * already allows the deploy.
+   */
+  missionDeliveryGrant: Schema.optionalKey(
+    Schema.Struct({ ceiling: MissionDeliveryCeiling, deployTargets: Schema.Array(Schema.String) })
+  )
 })
 
 export type DeployTargetResult = typeof DeployTargetResult.Type
