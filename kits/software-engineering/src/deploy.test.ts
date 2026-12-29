@@ -801,6 +801,121 @@ describe('deploy', () => {
       })
     ))
 
+  describe("when the Mission's delivery grant does not cover the deploy", () => {
+    const why = "The deploy needs a person's approval or a live delivery grant"
+    const refused = scriptedFailure(why, 'DeliveryGrantRequired')
+
+    const paths = [
+      { path: 'a direct deploy', input: { tag: 'v1.4.0', target: 'production' }, at: 'run', order: [], first: [] },
+      {
+        path: 'a promotion',
+        input: { tag: 'v1.4.0', target: 'production', promote: true },
+        at: 'promote[production]/run',
+        order: ['staging', 'production', 'edge'],
+        first: ['staging']
+      }
+    ] as const
+
+    describe.each(paths)('in $path', ({ input, at, order, first }) => {
+      const question = `${at}/grant-fallback:production`
+
+      const deploying = async (
+        answers: Readonly<Record<string, string>>,
+        commands: TestLoopScript['commands'] = { [`${at}/command:2`]: exited(0, 'done') }
+      ) => {
+        const recorded: unknown[] = []
+
+        const run = await Effect.runPromise(
+          deployRun({
+            input,
+            fullAuto: true,
+            deployTargets: order,
+            commands: { 'promote[staging]/run/command': exited(0, 'done'), [`${at}/command`]: refused, ...commands },
+            answers,
+            activities: { deploy: { record: recording(recorded) } }
+          })
+        )
+
+        return { run, recorded, launched: run.commandLaunches.map(({ step }) => step) }
+      }
+
+      it('asks a person alone and deploys on their word', async () => {
+        const { run, recorded, launched } = await deploying({ [question]: 'Deploy to production' })
+
+        expect(run.questions.filter(({ step }) => step !== 'promote:production')).toEqual([
+          { step: question, prompt: expect.stringContaining(why), humanOnly: true }
+        ])
+        expect(launched.slice(-2)).toEqual([`${at}/command`, `${at}/command:2`])
+        expect(value(run.result)).toMatchObject({
+          status: 'deployed',
+          reason: expect.stringMatching(/done$/u),
+          target: 'production'
+        })
+        expect(recorded).toHaveLength(first.length + 1)
+      })
+
+      it('deploys nothing there on Stop here, and goes no further', async () => {
+        const { run, recorded, launched } = await deploying({ [question]: 'Stop here' })
+
+        expect(launched.at(-1)).toBe(`${at}/command`)
+        expect(value(run.result)).toMatchObject({
+          status: 'not_deployed',
+          reason: expect.stringContaining(why),
+          target: 'production'
+        })
+        expect(recorded).toEqual(first.map(target => expect.objectContaining({ target, status: 'deployed' })))
+      })
+
+      it('waits for a person, in full auto too', async () => {
+        const { run, recorded } = await deploying({})
+
+        expect(run.answers.map(({ step }) => step)).not.toContain(question)
+        expect(recorded).toHaveLength(first.length)
+      })
+
+      it('still runs a cut-off deploy up to 3 times, not counting the refused one', async () => {
+        const { run, launched } = await deploying(
+          { [question]: 'Deploy to production' },
+          {
+            [`${at}/command:2`]: { status: 'interrupted' },
+            [`${at}/command:3`]: { status: 'interrupted' },
+            [`${at}/command:4`]: exited(0, 'done')
+          }
+        )
+
+        expect(launched.at(-1)).toBe(`${at}/command:4`)
+        expect(value(run.result)).toMatchObject({
+          status: 'deployed',
+          reason: expect.stringContaining('(rerun after its Runner stopped 2 times)')
+        })
+      })
+
+      it('asks when the grant ends before a cut-off deploy runs again', async () => {
+        const { run } = await deploying(
+          { [question]: 'Deploy to production' },
+          {
+            [`${at}/command`]: { status: 'interrupted' },
+            [`${at}/command:2`]: refused,
+            [`${at}/command:3`]: exited(0, 'done')
+          }
+        )
+
+        expect(run.questions.map(({ step }) => step)).toContain(question)
+        expect(value(run.result)).toMatchObject({
+          status: 'deployed',
+          reason: expect.stringContaining('(rerun after its Runner stopped)')
+        })
+      })
+
+      it('fails when Kitman refuses the approved deploy again, asking only once', async () => {
+        const { run } = await deploying({ [question]: 'Deploy to production' }, { [`${at}/command:2`]: refused })
+
+        expect(Exit.isFailure(run.result)).toBe(true)
+        expect(run.questions.filter(({ step }) => step.includes('grant-fallback'))).toHaveLength(1)
+      })
+    })
+  })
+
   describe('promote', () => {
     /** A repository listing `order`, each target running the tag in `runs`, and the Deploys recorded to it. */
     const listing = (order: readonly string[], runs: { readonly [target: string]: string } = {}) => {

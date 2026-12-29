@@ -19,6 +19,7 @@ import {
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
+import { isGrantRefusal } from './delivery-grant-refusal'
 
 /** The Deploy Target a deploy goes to when it names none. */
 export const defaultTarget = defaultDeployTarget
@@ -75,7 +76,7 @@ const DeployStatus = Schema.Literals([
   'timed_out',
   /**
    * Nothing ran: the target runs ChangeRequests the tag lacks and nobody chose to deploy over them, or a person refused
-   * its deploy files.
+   * its deploy files, or the deploy when the Mission's delivery grant does not cover it.
    */
   'not_deployed'
 ])
@@ -197,7 +198,7 @@ export class Ran extends Schema.TaggedClass<Ran>()('Ran', {
   detail: Schema.String
 }) {}
 
-/** A person refused the target's deploy files, so nothing ran. */
+/** A person refused the target's deploy files, or a deploy no delivery grant covers, so nothing ran. */
 export class Refused extends Schema.TaggedClass<Refused>()('Refused', { reason: Schema.String }) {}
 
 export class Reported extends Schema.TaggedClass<Reported>()('Reported', {
@@ -287,11 +288,37 @@ const deployRefused = 'DeployRefused'
 /** The code of a deploy whose changed deploy files a person refused. */
 const deployNotApproved = 'DeployNotApproved'
 
+const deployOptions = (target: string) => [`Deploy to ${target}`, 'Stop here'] as const
+
+/** Asks a person about a deploy Kitman refused as no delivery grant covers it; undefined once they say to deploy. */
+const refusedByPerson = (tag: string, target: string, ungranted: StepFailed) => {
+  const [deploy, stop] = deployOptions(target)
+
+  return ask(`grant-fallback:${target}`, {
+    prompt: `Kitman refused to deploy ${tag} to ${target}: ${ungranted.reason}\n\nDeploy it anyway?`,
+    options: [
+      { value: deploy, description: `Deploys ${tag} to ${target} on your word.` },
+      { value: stop, description: `Leaves ${target} as it is.` }
+    ],
+    recommended: deploy,
+    recommendationReason: `${tag} is released and ready to deploy; only the approval is missing.`,
+    default: null,
+    humanOnly: true
+  }).pipe(
+    Effect.map(answer =>
+      answer === deploy
+        ? undefined
+        : new Refused({ reason: `A person chose not to deploy ${tag} to ${target}: ${ungranted.reason}` })
+    )
+  )
+}
+
 /**
  * Runs the repository's `deploy` command as `deploy <tag> [previous]` with `KITMAN_DEPLOY_TARGET` naming the target,
  * with no agent; its exit code is the outcome. A deploy cut off because its Runner stopped runs again once a
  * Runner is back, up to `maxDeployAttempts` attempts. One Kitman or its Runner refused before it ran is a failed deploy,
- * and one whose deploy files a person refused is no deploy. A repository with no such command reports its deploy with an
+ * and one whose deploy files a person refused is no deploy. One the Mission's delivery grant does not cover asks a
+ * person, once, whether to deploy anyway. A repository with no such command reports its deploy with an
  * Event instead, which it waits for.
  */
 export const ran = step('run', {
@@ -299,13 +326,38 @@ export const ran = step('run', {
   success: Schema.Union([Ran, Refused, Reported]),
   run: ({ tag, previous, target, ...wait }) =>
     Effect.gen(function* () {
-      for (let attempt = 1; attempt <= maxDeployAttempts; attempt++) {
-        const result = yield* command(attempt === 1 ? 'command' : `command:${attempt}`, {
+      let launches = 0
+
+      const launched = Effect.suspend(() => {
+        launches++
+
+        return command(launches === 1 ? 'command' : `command:${launches}`, {
           run: 'deploy',
           args: previous === undefined ? [tag] : [tag, previous],
           env: { KITMAN_DEPLOY_TARGET: target },
           timeout: '3 hours'
-        }).pipe(
+        })
+      })
+
+      let agreed = false
+
+      const deployed = launched.pipe(
+        Effect.catchIf(isGrantRefusal, ungranted =>
+          Effect.gen(function* () {
+            if (agreed) return yield* ungranted
+
+            const refused = yield* refusedByPerson(tag, target, ungranted)
+
+            if (refused !== undefined) return { status: 'not_approved' as const, outcome: refused }
+            agreed = true
+
+            return yield* launched
+          })
+        )
+      )
+
+      for (let attempt = 1; attempt <= maxDeployAttempts; attempt++) {
+        const result = yield* deployed.pipe(
           Effect.catchTag('StepFailed', failed =>
             failed.code === deployRefused
               ? Effect.succeed({
@@ -608,11 +660,9 @@ const deployTo = ({ tag, target, rollback, repository, ...one }: OneDeploy, prom
     } satisfies DeployOutput
   })
 
-const promoteOptions = (to: string) => [`Deploy to ${to}`, 'Stop here'] as const
-
 /** Asks whether to go on to the next target; a full-auto Team goes on. */
 const goOn = (tag: string, from: string, to: string, ranBefore: boolean) => {
-  const [deploy, stop] = promoteOptions(to)
+  const [deploy, stop] = deployOptions(to)
 
   return ask(`promote:${to}`, {
     prompt: `${tag} ${ranBefore ? 'runs on' : 'deployed to'} ${from}. Deploy it to ${to} next?`,
@@ -700,7 +750,8 @@ const promote = (one: Omit<OneDeploy, 'target'>, through: string) =>
  * Deploys a released tag to a Deploy Target, `production` by default, with no new tag. Its guard compares the tag
  * with what the target runs, and when the target runs ChangeRequests the tag lacks, as a tag cut from another branch
  * does, asks whether to deploy over them; nobody answering, or a full-auto Team, deploys nothing. A `rollback` skips
- * the guard. A target that names Runners deploys files a person has not approved for it only once one does. It holds `deploy:<repository>:<target>` while it deploys, runs the repository's `deploy` command
+ * the guard. A target that names Runners deploys files a person has not approved for it only once one does, and a deploy
+ * the Mission's delivery grant does not cover runs only once a person says so. It holds `deploy:<repository>:<target>` while it deploys, runs the repository's `deploy` command
  * (`deploy <tag> <previous>`, with `KITMAN_DEPLOY_TARGET`) with no agent, and records the outcome. A repository
  * with no deploy command reports the deploy with an Event instead, and a failed or late one asks whether to retry, roll
  * back or leave it. With `promote`, it promotes the tag along the repository's Deploy Targets up to `target` that way, one
@@ -708,7 +759,7 @@ const promote = (one: Omit<OneDeploy, 'target'>, through: string) =>
  */
 export const deployLoop = defineLoop({
   id: 'deploy',
-  version: '1.5.0',
+  version: '1.6.0',
   intent: {
     goal: 'Deploy the released tag it was given to its Deploy Target, or say why the target does not run it.',
     doneWhen: [

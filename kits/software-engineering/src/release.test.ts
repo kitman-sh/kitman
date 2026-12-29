@@ -310,6 +310,7 @@ describe('release', () => {
           'notes/draft',
           'approve/ask',
           'release-notes',
+          'grant-order',
           'deploy-target',
           'ready#2/target',
           'publish/tag',
@@ -905,6 +906,7 @@ describe('release', () => {
           'notes/draft',
           'approve/ask',
           'release-notes',
+          'grant-order',
           'deploy-target',
           'ready#2/target',
           'publish/tag',
@@ -1048,10 +1050,313 @@ describe('release', () => {
         expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.0', revision: 'tagged-2' })
         expect(released).toEqual([])
         expect(run.agentLaunches).toEqual([])
-        expect(run.steps.map(step => step.name)).toEqual(['deploy-target', 'deploy/deploy', 'report'])
+        expect(run.steps.map(step => step.name)).toEqual(['grant-order', 'deploy-target', 'deploy/deploy', 'report'])
         expect(run.childLaunches[0]?.input).toEqual({ tag: 'v1.4.0', target: 'production', previous: 'v1.3.2' })
       })
     ))
+
+  describe("under its Mission's delivery grant", () => {
+    type Grant = NonNullable<DeployTargetResult['missionDeliveryGrant']>
+
+    const upToTag: Grant = { ceiling: 'tag', deployTargets: [] }
+
+    const deploysTo = (...deployTargets: string[]): Grant => ({ ceiling: 'deploy', deployTargets })
+
+    const continues = { runId: 'run-0', tag: 'v1.4.0', revision: 'tagged-2', previousTag: 'v1.3.2' }
+
+    /** A Release that names no deploy, told of `grant` and `order` by each `deployTarget` read. */
+    const underGrant = async (
+      { grant, order }: { readonly grant?: Grant; readonly order?: readonly string[] },
+      { answers, ...script }: Partial<TestLoopScript> = {}
+    ) => {
+      const { released, activities } = host()
+      const claimed: string[] = []
+
+      const run = await Effect.runPromise(
+        releaseRun({
+          input: {},
+          outputs: { 'notes/draft': drafted },
+          answers: { 'approve/ask': 'Approve', ...answers },
+          activities: {
+            ...activities,
+            deploy: {
+              target: ({ target }: { readonly target: string }) =>
+                Effect.succeed({
+                  target,
+                  ...(order === undefined ? undefined : { order }),
+                  ...(grant === undefined ? undefined : { missionDeliveryGrant: grant })
+                })
+            }
+          },
+          claimed: ({ step, resource, action }) =>
+            Effect.sync(() => {
+              if (action === 'claim' && step === 'deploy-target') claimed.push(resource)
+
+              return undefined
+            }),
+          ...script
+        })
+      )
+
+      return { run, released, claimed, names: run.steps.map(step => step.name) }
+    }
+
+    const paths = [
+      { path: 'a new tag', input: {}, before: 'publish/tag', after: 'release-notes' },
+      { path: 'a tag it continues', input: { continues }, before: 'deploy/deploy', after: undefined }
+    ] as const
+
+    describe.each(paths)('deploying $path', ({ input, before, after }) => {
+      it.each([
+        { grant: deploysTo('staging'), order: ['staging', 'production'], target: 'staging', promote: false },
+        {
+          grant: deploysTo('dev', 'staging'),
+          order: ['dev', 'staging', 'production'],
+          target: 'staging',
+          promote: true
+        },
+        { grant: deploysTo('eu'), order: undefined, target: 'eu', promote: false }
+      ])('claims and deploys to $target, as far as the grant reaches in $order', async ({ target, promote, ...at }) => {
+        const { run, claimed, names } = await underGrant(
+          { grant: at.grant, ...(at.order === undefined ? undefined : { order: at.order }) },
+          { input }
+        )
+
+        expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.0' })
+        expect(claimed).toEqual([`deploy:${target}`])
+        expect(run.childLaunches.map(launch => launch.input)).toEqual([
+          { tag: 'v1.4.0', target, promote, previous: 'v1.3.2' }
+        ])
+        expect(names.indexOf('grant-order')).toBeGreaterThan(after === undefined ? -1 : names.indexOf(after))
+        expect(names.indexOf('grant-order')).toBeLessThan(names.indexOf('deploy-target'))
+        expect(names.indexOf('deploy-target')).toBeLessThan(names.indexOf(before))
+        expect(run.questions.map(({ step }) => step)).not.toContain('grant-deploy-target')
+      })
+
+      it('ends published under a grant up to `tag`, holding and deploying to no target', async () => {
+        const { run, claimed } = await underGrant({ grant: upToTag, order: ['staging', 'production'] }, { input })
+
+        expect(value(run.result)).toMatchObject({
+          status: 'published',
+          reason: "v1.4.0 published; the Mission's delivery grant covers no deploy, so it was not deployed",
+          tag: 'v1.4.0'
+        })
+        expect(claimed).toEqual([])
+        expect(run.childLaunches).toEqual([])
+      })
+
+      it.each([
+        { grant: deploysTo('production'), order: ['staging', 'production'], says: 'staging, production' },
+        { grant: deploysTo('staging', 'production'), order: undefined, says: 'lists no order' },
+        { grant: deploysTo('staging', 'production'), order: [], says: 'lists no order' }
+      ])('asks a person alone where to deploy under $grant with the order $order', async ({ grant, order, says }) => {
+        const at = { grant, ...(order === undefined ? undefined : { order }) }
+
+        const picked = await underGrant(at, {
+          input,
+          answers: { 'grant-deploy-target': 'Deploy to production' }
+        })
+
+        const question = picked.run.questions.find(({ step }) => step === 'grant-deploy-target')
+
+        expect(question?.humanOnly).toBe(true)
+        expect(question).not.toHaveProperty('default')
+        expect(question?.prompt).toContain(says)
+        expect(question?.prompt).toContain(grant.deployTargets.join(', '))
+        expect(value(picked.run.result)).toMatchObject({ status: 'deployed' })
+        expect(picked.claimed).toEqual(['deploy:production'])
+        expect(picked.run.childLaunches[0]?.input).toMatchObject({ target: 'production', promote: false })
+
+        const published = await underGrant(at, {
+          input,
+          answers: { 'grant-deploy-target': 'Publish without deploying' }
+        })
+
+        expect(value(published.run.result)).toMatchObject({
+          status: 'published',
+          reason: 'v1.4.0 published; a person chose to publish it without deploying'
+        })
+        expect(published.claimed).toEqual([])
+        expect(published.run.childLaunches).toEqual([])
+      })
+
+      it("keeps the default deploy when Kitman names no grant, as full auto or a person's approval covers it", async () => {
+        for (const script of [{}, { fullAuto: true }]) {
+          const { run, claimed } = await underGrant({ order: ['staging', 'production'] }, { input, ...script })
+
+          expect(value(run.result)).toMatchObject({ status: 'deployed' })
+          expect(claimed).toEqual(['deploy:production'])
+          expect(run.childLaunches[0]?.input).toEqual({ tag: 'v1.4.0', target: 'production', previous: 'v1.3.2' })
+          expect(run.questions.map(({ step }) => step)).not.toContain('grant-deploy-target')
+        }
+      })
+
+      it.each([
+        { given: { deploy: true }, claims: ['deploy:production'] },
+        { given: { deployTarget: 'eu' }, claims: ['deploy:eu'] },
+        { given: { deploy: false }, claims: [] }
+      ] satisfies readonly { readonly given: object; readonly claims: string[] }[])(
+        'keeps to the Input $given, whatever the grant covers',
+        async ({ given, claims }) => {
+          const { claimed, names } = await underGrant(
+            { grant: deploysTo('staging') },
+            { input: { ...input, ...given } }
+          )
+
+          expect(claimed).toEqual(claims)
+          expect(names).not.toContain('grant-order')
+        }
+      )
+    })
+
+    it('settles where to deploy after an approval that lands, which may cover the default deploy', async () => {
+      const { activities } = host()
+      let approved = false
+
+      const { run, claimed, names } = await underGrant(
+        {},
+        {
+          ...landing,
+          activities: {
+            ...activities,
+            artifact: {
+              run: request => {
+                approved = true
+
+                return activities.artifact.run(request)
+              }
+            },
+            deploy: {
+              target: ({ target }: { readonly target: string }) =>
+                Effect.sync(() => ({
+                  target,
+                  ...(approved ? undefined : { missionDeliveryGrant: deploysTo('staging') })
+                }))
+            }
+          }
+        }
+      )
+
+      expect(value(run.result)).toMatchObject({ status: 'deployed', revision: 'merge-1' })
+      expect(names.indexOf('grant-order')).toBeGreaterThan(names.indexOf('land/land'))
+      expect(claimed).toEqual(['deploy:production'])
+    })
+
+    it("looks at the SSH agents of the grant's targets alone, right before it tags", async () => {
+      const { activities } = host()
+
+      const releasing = (unusable: string) =>
+        underGrant(
+          {},
+          {
+            activities: {
+              ...activities,
+              deploy: {
+                target: ({ target }: { readonly target: string }) =>
+                  Effect.succeed({
+                    target,
+                    order: ['staging', 'production'],
+                    missionDeliveryGrant: deploysTo('staging'),
+                    ...(target === unusable
+                      ? { unusableSshAgents: [{ runner: 'ops', state: 'empty' as const }] }
+                      : undefined)
+                  })
+              }
+            }
+          }
+        )
+
+      expect(value((await releasing('production')).run.result)).toMatchObject({ status: 'deployed' })
+
+      const hindered = await releasing('staging')
+
+      expect(value(hindered.run.result)).toMatchObject({
+        status: 'deploy_not_ready',
+        reason: expect.stringContaining('The deploy to staging needs')
+      })
+      expect(hindered.names.at(-1)).toBe('ready#2/target')
+    })
+  })
+
+  describe("when the Mission's delivery grant does not cover its tag", () => {
+    const why = "The tag needs a person's approval or a live delivery grant"
+
+    /** Kitman refuses the first `refusals` tags. */
+    const ungranted = async (answers: Readonly<Record<string, string>>, refusals = 1) => {
+      const { released, activities } = host()
+      const asked: string[] = []
+
+      const run = await Effect.runPromise(
+        releaseRun({
+          input: {},
+          fullAuto: true,
+          outputs: { 'notes/draft': drafted },
+          verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
+          answers,
+          activities: {
+            ...activities,
+            release: {
+              ...activities.release,
+              run: (request, step) => {
+                asked.push(step)
+
+                return asked.length <= refusals
+                  ? Effect.fail(new StepFailed({ step, reason: why, code: 'DeliveryGrantRequired' }))
+                  : activities.release.run(request)
+              }
+            }
+          }
+        })
+      )
+
+      return { run, released, asked }
+    }
+
+    it('asks a person alone about that tag at that revision, and publishes it on Approve', async () => {
+      const { run, released, asked } = await ungranted({ 'publish/grant-fallback:v1.4.0': 'Approve' })
+      const [question] = run.questions.filter(({ step }) => step !== 'approve/ask')
+
+      expect(question).toEqual({
+        step: 'publish/grant-fallback:v1.4.0',
+        prompt: expect.stringContaining(why),
+        evidence: { head: 'gated-1' },
+        humanOnly: true
+      })
+      expect(asked).toEqual(['publish/tag', 'publish/tag:2'])
+      expect(released.map(({ tag, revision }) => ({ tag, revision }))).toEqual([{ tag: 'v1.4.0', revision: 'gated-1' }])
+      expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.0' })
+    })
+
+    it('ends rejected on Reject, with the notes kept and nothing tagged or deployed', async () => {
+      const { run, released, asked } = await ungranted({ 'publish/grant-fallback:v1.4.0': 'Reject' })
+
+      expect(value(run.result)).toMatchObject({
+        status: 'rejected',
+        reason: expect.stringContaining(why),
+        tag: 'v1.4.0',
+        notesArtifactId: 'artifact-1',
+        revision: 'gated-1'
+      })
+      expect(asked).toEqual(['publish/tag'])
+      expect(released).toEqual([])
+      expect(run.childLaunches).toEqual([])
+    })
+
+    it('waits for a person, in full auto too', async () => {
+      const { run, released } = await ungranted({})
+
+      expect(run.answers.map(({ step }) => step)).toEqual(['approve/ask'])
+      expect(released).toEqual([])
+    })
+
+    it('fails when Kitman refuses the approved tag again, asking only once', async () => {
+      const { run, asked } = await ungranted({ 'publish/grant-fallback:v1.4.0': 'Approve' }, 2)
+
+      expect(Exit.isFailure(run.result)).toBe(true)
+      expect(asked).toHaveLength(2)
+      expect(run.questions.filter(({ step }) => step.includes('grant-fallback'))).toHaveLength(1)
+    })
+  })
 
   describe("while a Runner's SSH agent the deploy needs is unusable", () => {
     /** Reads each Deploy Target as `reads` gives it, in turn, the last of them from then on. */
@@ -1163,7 +1468,7 @@ describe('release', () => {
       )
 
       expect(value(run.result)).toMatchObject({ status: 'deployed' })
-      expect(read.asked).toEqual(['production', 'production'])
+      expect(read.asked).toEqual(['production', 'production', 'production'])
       expect(released).toHaveLength(1)
     })
 
@@ -3876,6 +4181,7 @@ describe('a fork of Release', () => {
           'ready/target',
           'approve/ask',
           'release-notes',
+          'grant-order',
           'deploy-target',
           'ready#2/target',
           'publish/tag',
@@ -4274,6 +4580,7 @@ describe('release in two halves', () => {
           'repository',
           'ready/target',
           'release-notes',
+          'grant-order',
           'deploy-target',
           'ready#2/target',
           'publish/tag',
