@@ -13,7 +13,7 @@ export const sdkSteps: { readonly [name: string]: SdkStep } = {
         "names": [
           "pipeline"
         ],
-        "at": "@kitman-sh/sdk/src/loop/green.ts:62"
+        "at": "@kitman-sh/sdk/src/loop/green.ts:124"
       },
       {
         "kind": "repeat",
@@ -30,12 +30,12 @@ export const sdkSteps: { readonly [name: string]: SdkStep } = {
                     "statuses": [
                       "Green"
                     ],
-                    "at": "@kitman-sh/sdk/src/loop/green.ts:68"
+                    "at": "@kitman-sh/sdk/src/loop/green.ts:132"
                   }
                 ]
               }
             ],
-            "at": "@kitman-sh/sdk/src/loop/green.ts:68"
+            "at": "@kitman-sh/sdk/src/loop/green.ts:132"
           },
           {
             "kind": "branch",
@@ -46,12 +46,12 @@ export const sdkSteps: { readonly [name: string]: SdkStep } = {
                   {
                     "kind": "end",
                     "failure": "PipelineFailed",
-                    "at": "@kitman-sh/sdk/src/loop/green.ts:71"
+                    "at": "@kitman-sh/sdk/src/loop/green.ts:135"
                   }
                 ]
               }
             ],
-            "at": "@kitman-sh/sdk/src/loop/green.ts:70"
+            "at": "@kitman-sh/sdk/src/loop/green.ts:134"
           },
           {
             "kind": "branch",
@@ -62,30 +62,30 @@ export const sdkSteps: { readonly [name: string]: SdkStep } = {
                   {
                     "kind": "end",
                     "failure": "PipelineCanceled",
-                    "at": "@kitman-sh/sdk/src/loop/green.ts:78"
+                    "at": "@kitman-sh/sdk/src/loop/green.ts:142"
                   }
                 ]
               }
             ],
-            "at": "@kitman-sh/sdk/src/loop/green.ts:78"
+            "at": "@kitman-sh/sdk/src/loop/green.ts:142"
           },
           {
             "kind": "branch",
             "paths": [
               {
-                "label": "looks !== undefined && look > looks",
+                "label": "looks !== undefined && taken >= looks",
                 "nodes": [
                   {
                     "kind": "end",
                     "statuses": [
                       "Pending"
                     ],
-                    "at": "@kitman-sh/sdk/src/loop/green.ts:80"
+                    "at": "@kitman-sh/sdk/src/loop/green.ts:144"
                   }
                 ]
               }
             ],
-            "at": "@kitman-sh/sdk/src/loop/green.ts:80"
+            "at": "@kitman-sh/sdk/src/loop/green.ts:144"
           },
           {
             "kind": "branch",
@@ -96,12 +96,12 @@ export const sdkSteps: { readonly [name: string]: SdkStep } = {
                   {
                     "kind": "end",
                     "failure": "PipelineNotRun",
-                    "at": "@kitman-sh/sdk/src/loop/green.ts:85"
+                    "at": "@kitman-sh/sdk/src/loop/green.ts:149"
                   }
                 ]
               }
             ],
-            "at": "@kitman-sh/sdk/src/loop/green.ts:84"
+            "at": "@kitman-sh/sdk/src/loop/green.ts:148"
           },
           {
             "kind": "branch",
@@ -119,7 +119,7 @@ export const sdkSteps: { readonly [name: string]: SdkStep } = {
                         "names": [
                           "runner:${look}"
                         ],
-                        "at": "@kitman-sh/sdk/src/loop/green.ts:91"
+                        "at": "@kitman-sh/sdk/src/loop/green.ts:155"
                       }
                     ],
                     "paths": [
@@ -129,12 +129,12 @@ export const sdkSteps: { readonly [name: string]: SdkStep } = {
                           {
                             "kind": "end",
                             "failure": "PipelineNotRun",
-                            "at": "@kitman-sh/sdk/src/loop/green.ts:92"
+                            "at": "@kitman-sh/sdk/src/loop/green.ts:156"
                           }
                         ]
                       }
                     ],
-                    "at": "@kitman-sh/sdk/src/loop/green.ts:92"
+                    "at": "@kitman-sh/sdk/src/loop/green.ts:156"
                   },
                   {
                     "kind": "step",
@@ -142,7 +142,70 @@ export const sdkSteps: { readonly [name: string]: SdkStep } = {
                     "names": [
                       "report:${look}"
                     ],
-                    "at": "@kitman-sh/sdk/src/loop/green.ts:94"
+                    "at": "@kitman-sh/sdk/src/loop/green.ts:158"
+                  }
+                ]
+              },
+              {
+                "label": "isSilent(pipeline)",
+                "nodes": [
+                  {
+                    "kind": "branch",
+                    "on": "failure",
+                    "nodes": [
+                      {
+                        "kind": "step",
+                        "step": "waitFor",
+                        "names": [
+                          "moved:${look}"
+                        ],
+                        "at": "@kitman-sh/sdk/src/loop/green.ts:68"
+                      }
+                    ],
+                    "paths": [
+                      {
+                        "label": "WaitTimedOut",
+                        "nodes": [
+                          {
+                            "kind": "branch",
+                            "paths": [
+                              {
+                                "label": "Duration.isLessThanOrEqualTo(left, targetLook)",
+                                "nodes": [
+                                  {
+                                    "kind": "end",
+                                    "fails": true,
+                                    "at": "@kitman-sh/sdk/src/loop/green.ts:86"
+                                  }
+                                ]
+                              },
+                              {
+                                "label": "else",
+                                "nodes": []
+                              }
+                            ],
+                            "at": "@kitman-sh/sdk/src/loop/green.ts:86"
+                          }
+                        ]
+                      }
+                    ],
+                    "at": "@kitman-sh/sdk/src/loop/green.ts:85"
+                  },
+                  {
+                    "kind": "branch",
+                    "paths": [
+                      {
+                        "label": "woke?.type === 'change_request.closed' && woke.payload.changeRequestId === changeRequestId",
+                        "nodes": [
+                          {
+                            "kind": "end",
+                            "failure": "ChangeRequestClosed",
+                            "at": "@kitman-sh/sdk/src/loop/green.ts:91"
+                          }
+                        ]
+                      }
+                    ],
+                    "at": "@kitman-sh/sdk/src/loop/green.ts:90"
                   }
                 ]
               },
@@ -155,12 +218,12 @@ export const sdkSteps: { readonly [name: string]: SdkStep } = {
                     "names": [
                       "moved:${look}"
                     ],
-                    "at": "@kitman-sh/sdk/src/loop/green.ts:95"
+                    "at": "@kitman-sh/sdk/src/loop/green.ts:168"
                   }
                 ]
               }
             ],
-            "at": "@kitman-sh/sdk/src/loop/green.ts:87"
+            "at": "@kitman-sh/sdk/src/loop/green.ts:151"
           },
           {
             "kind": "step",
@@ -168,14 +231,14 @@ export const sdkSteps: { readonly [name: string]: SdkStep } = {
             "names": [
               "pipeline:${look}"
             ],
-            "at": "@kitman-sh/sdk/src/loop/green.ts:97"
+            "at": "@kitman-sh/sdk/src/loop/green.ts:170"
           }
         ],
-        "at": "@kitman-sh/sdk/src/loop/green.ts:65"
+        "at": "@kitman-sh/sdk/src/loop/green.ts:129"
       },
       {
         "kind": "end",
-        "at": "@kitman-sh/sdk/src/loop/green.ts:99"
+        "at": "@kitman-sh/sdk/src/loop/green.ts:177"
       }
     ]
   },
@@ -237,7 +300,7 @@ export const sdkSteps: { readonly [name: string]: SdkStep } = {
             "names": [
               "pipeline"
             ],
-            "at": "@kitman-sh/sdk/src/loop/green.ts:62"
+            "at": "@kitman-sh/sdk/src/loop/green.ts:124"
           },
           {
             "kind": "repeat",
@@ -254,12 +317,12 @@ export const sdkSteps: { readonly [name: string]: SdkStep } = {
                         "statuses": [
                           "Green"
                         ],
-                        "at": "@kitman-sh/sdk/src/loop/green.ts:68"
+                        "at": "@kitman-sh/sdk/src/loop/green.ts:132"
                       }
                     ]
                   }
                 ],
-                "at": "@kitman-sh/sdk/src/loop/green.ts:68"
+                "at": "@kitman-sh/sdk/src/loop/green.ts:132"
               },
               {
                 "kind": "branch",
@@ -270,12 +333,12 @@ export const sdkSteps: { readonly [name: string]: SdkStep } = {
                       {
                         "kind": "end",
                         "failure": "PipelineFailed",
-                        "at": "@kitman-sh/sdk/src/loop/green.ts:71"
+                        "at": "@kitman-sh/sdk/src/loop/green.ts:135"
                       }
                     ]
                   }
                 ],
-                "at": "@kitman-sh/sdk/src/loop/green.ts:70"
+                "at": "@kitman-sh/sdk/src/loop/green.ts:134"
               },
               {
                 "kind": "branch",
@@ -286,30 +349,30 @@ export const sdkSteps: { readonly [name: string]: SdkStep } = {
                       {
                         "kind": "end",
                         "failure": "PipelineCanceled",
-                        "at": "@kitman-sh/sdk/src/loop/green.ts:78"
+                        "at": "@kitman-sh/sdk/src/loop/green.ts:142"
                       }
                     ]
                   }
                 ],
-                "at": "@kitman-sh/sdk/src/loop/green.ts:78"
+                "at": "@kitman-sh/sdk/src/loop/green.ts:142"
               },
               {
                 "kind": "branch",
                 "paths": [
                   {
-                    "label": "looks !== undefined && look > looks",
+                    "label": "looks !== undefined && taken >= looks",
                     "nodes": [
                       {
                         "kind": "end",
                         "statuses": [
                           "Pending"
                         ],
-                        "at": "@kitman-sh/sdk/src/loop/green.ts:80"
+                        "at": "@kitman-sh/sdk/src/loop/green.ts:144"
                       }
                     ]
                   }
                 ],
-                "at": "@kitman-sh/sdk/src/loop/green.ts:80"
+                "at": "@kitman-sh/sdk/src/loop/green.ts:144"
               },
               {
                 "kind": "branch",
@@ -320,12 +383,12 @@ export const sdkSteps: { readonly [name: string]: SdkStep } = {
                       {
                         "kind": "end",
                         "failure": "PipelineNotRun",
-                        "at": "@kitman-sh/sdk/src/loop/green.ts:85"
+                        "at": "@kitman-sh/sdk/src/loop/green.ts:149"
                       }
                     ]
                   }
                 ],
-                "at": "@kitman-sh/sdk/src/loop/green.ts:84"
+                "at": "@kitman-sh/sdk/src/loop/green.ts:148"
               },
               {
                 "kind": "branch",
@@ -343,7 +406,7 @@ export const sdkSteps: { readonly [name: string]: SdkStep } = {
                             "names": [
                               "runner:${look}"
                             ],
-                            "at": "@kitman-sh/sdk/src/loop/green.ts:91"
+                            "at": "@kitman-sh/sdk/src/loop/green.ts:155"
                           }
                         ],
                         "paths": [
@@ -353,12 +416,12 @@ export const sdkSteps: { readonly [name: string]: SdkStep } = {
                               {
                                 "kind": "end",
                                 "failure": "PipelineNotRun",
-                                "at": "@kitman-sh/sdk/src/loop/green.ts:92"
+                                "at": "@kitman-sh/sdk/src/loop/green.ts:156"
                               }
                             ]
                           }
                         ],
-                        "at": "@kitman-sh/sdk/src/loop/green.ts:92"
+                        "at": "@kitman-sh/sdk/src/loop/green.ts:156"
                       },
                       {
                         "kind": "step",
@@ -366,7 +429,70 @@ export const sdkSteps: { readonly [name: string]: SdkStep } = {
                         "names": [
                           "report:${look}"
                         ],
-                        "at": "@kitman-sh/sdk/src/loop/green.ts:94"
+                        "at": "@kitman-sh/sdk/src/loop/green.ts:158"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "isSilent(pipeline)",
+                    "nodes": [
+                      {
+                        "kind": "branch",
+                        "on": "failure",
+                        "nodes": [
+                          {
+                            "kind": "step",
+                            "step": "waitFor",
+                            "names": [
+                              "moved:${look}"
+                            ],
+                            "at": "@kitman-sh/sdk/src/loop/green.ts:68"
+                          }
+                        ],
+                        "paths": [
+                          {
+                            "label": "WaitTimedOut",
+                            "nodes": [
+                              {
+                                "kind": "branch",
+                                "paths": [
+                                  {
+                                    "label": "Duration.isLessThanOrEqualTo(left, targetLook)",
+                                    "nodes": [
+                                      {
+                                        "kind": "end",
+                                        "fails": true,
+                                        "at": "@kitman-sh/sdk/src/loop/green.ts:86"
+                                      }
+                                    ]
+                                  },
+                                  {
+                                    "label": "else",
+                                    "nodes": []
+                                  }
+                                ],
+                                "at": "@kitman-sh/sdk/src/loop/green.ts:86"
+                              }
+                            ]
+                          }
+                        ],
+                        "at": "@kitman-sh/sdk/src/loop/green.ts:85"
+                      },
+                      {
+                        "kind": "branch",
+                        "paths": [
+                          {
+                            "label": "woke?.type === 'change_request.closed' && woke.payload.changeRequestId === changeRequestId",
+                            "nodes": [
+                              {
+                                "kind": "end",
+                                "failure": "ChangeRequestClosed",
+                                "at": "@kitman-sh/sdk/src/loop/green.ts:91"
+                              }
+                            ]
+                          }
+                        ],
+                        "at": "@kitman-sh/sdk/src/loop/green.ts:90"
                       }
                     ]
                   },
@@ -379,12 +505,12 @@ export const sdkSteps: { readonly [name: string]: SdkStep } = {
                         "names": [
                           "moved:${look}"
                         ],
-                        "at": "@kitman-sh/sdk/src/loop/green.ts:95"
+                        "at": "@kitman-sh/sdk/src/loop/green.ts:168"
                       }
                     ]
                   }
                 ],
-                "at": "@kitman-sh/sdk/src/loop/green.ts:87"
+                "at": "@kitman-sh/sdk/src/loop/green.ts:151"
               },
               {
                 "kind": "step",
@@ -392,14 +518,14 @@ export const sdkSteps: { readonly [name: string]: SdkStep } = {
                 "names": [
                   "pipeline:${look}"
                 ],
-                "at": "@kitman-sh/sdk/src/loop/green.ts:97"
+                "at": "@kitman-sh/sdk/src/loop/green.ts:170"
               }
             ],
-            "at": "@kitman-sh/sdk/src/loop/green.ts:65"
+            "at": "@kitman-sh/sdk/src/loop/green.ts:129"
           },
           {
             "kind": "end",
-            "at": "@kitman-sh/sdk/src/loop/green.ts:99"
+            "at": "@kitman-sh/sdk/src/loop/green.ts:177"
           }
         ],
         "at": "@kitman-sh/sdk/src/loop/landed.ts:117"
@@ -804,7 +930,7 @@ export const sdkSteps: { readonly [name: string]: SdkStep } = {
                 "names": [
                   "pipeline"
                 ],
-                "at": "@kitman-sh/sdk/src/loop/green.ts:62"
+                "at": "@kitman-sh/sdk/src/loop/green.ts:124"
               },
               {
                 "kind": "repeat",
@@ -821,12 +947,12 @@ export const sdkSteps: { readonly [name: string]: SdkStep } = {
                             "statuses": [
                               "Green"
                             ],
-                            "at": "@kitman-sh/sdk/src/loop/green.ts:68"
+                            "at": "@kitman-sh/sdk/src/loop/green.ts:132"
                           }
                         ]
                       }
                     ],
-                    "at": "@kitman-sh/sdk/src/loop/green.ts:68"
+                    "at": "@kitman-sh/sdk/src/loop/green.ts:132"
                   },
                   {
                     "kind": "branch",
@@ -837,12 +963,12 @@ export const sdkSteps: { readonly [name: string]: SdkStep } = {
                           {
                             "kind": "end",
                             "failure": "PipelineFailed",
-                            "at": "@kitman-sh/sdk/src/loop/green.ts:71"
+                            "at": "@kitman-sh/sdk/src/loop/green.ts:135"
                           }
                         ]
                       }
                     ],
-                    "at": "@kitman-sh/sdk/src/loop/green.ts:70"
+                    "at": "@kitman-sh/sdk/src/loop/green.ts:134"
                   },
                   {
                     "kind": "branch",
@@ -853,30 +979,30 @@ export const sdkSteps: { readonly [name: string]: SdkStep } = {
                           {
                             "kind": "end",
                             "failure": "PipelineCanceled",
-                            "at": "@kitman-sh/sdk/src/loop/green.ts:78"
+                            "at": "@kitman-sh/sdk/src/loop/green.ts:142"
                           }
                         ]
                       }
                     ],
-                    "at": "@kitman-sh/sdk/src/loop/green.ts:78"
+                    "at": "@kitman-sh/sdk/src/loop/green.ts:142"
                   },
                   {
                     "kind": "branch",
                     "paths": [
                       {
-                        "label": "looks !== undefined && look > looks",
+                        "label": "looks !== undefined && taken >= looks",
                         "nodes": [
                           {
                             "kind": "end",
                             "statuses": [
                               "Pending"
                             ],
-                            "at": "@kitman-sh/sdk/src/loop/green.ts:80"
+                            "at": "@kitman-sh/sdk/src/loop/green.ts:144"
                           }
                         ]
                       }
                     ],
-                    "at": "@kitman-sh/sdk/src/loop/green.ts:80"
+                    "at": "@kitman-sh/sdk/src/loop/green.ts:144"
                   },
                   {
                     "kind": "branch",
@@ -887,12 +1013,12 @@ export const sdkSteps: { readonly [name: string]: SdkStep } = {
                           {
                             "kind": "end",
                             "failure": "PipelineNotRun",
-                            "at": "@kitman-sh/sdk/src/loop/green.ts:85"
+                            "at": "@kitman-sh/sdk/src/loop/green.ts:149"
                           }
                         ]
                       }
                     ],
-                    "at": "@kitman-sh/sdk/src/loop/green.ts:84"
+                    "at": "@kitman-sh/sdk/src/loop/green.ts:148"
                   },
                   {
                     "kind": "branch",
@@ -910,7 +1036,7 @@ export const sdkSteps: { readonly [name: string]: SdkStep } = {
                                 "names": [
                                   "runner:${look}"
                                 ],
-                                "at": "@kitman-sh/sdk/src/loop/green.ts:91"
+                                "at": "@kitman-sh/sdk/src/loop/green.ts:155"
                               }
                             ],
                             "paths": [
@@ -920,12 +1046,12 @@ export const sdkSteps: { readonly [name: string]: SdkStep } = {
                                   {
                                     "kind": "end",
                                     "failure": "PipelineNotRun",
-                                    "at": "@kitman-sh/sdk/src/loop/green.ts:92"
+                                    "at": "@kitman-sh/sdk/src/loop/green.ts:156"
                                   }
                                 ]
                               }
                             ],
-                            "at": "@kitman-sh/sdk/src/loop/green.ts:92"
+                            "at": "@kitman-sh/sdk/src/loop/green.ts:156"
                           },
                           {
                             "kind": "step",
@@ -933,7 +1059,70 @@ export const sdkSteps: { readonly [name: string]: SdkStep } = {
                             "names": [
                               "report:${look}"
                             ],
-                            "at": "@kitman-sh/sdk/src/loop/green.ts:94"
+                            "at": "@kitman-sh/sdk/src/loop/green.ts:158"
+                          }
+                        ]
+                      },
+                      {
+                        "label": "isSilent(pipeline)",
+                        "nodes": [
+                          {
+                            "kind": "branch",
+                            "on": "failure",
+                            "nodes": [
+                              {
+                                "kind": "step",
+                                "step": "waitFor",
+                                "names": [
+                                  "moved:${look}"
+                                ],
+                                "at": "@kitman-sh/sdk/src/loop/green.ts:68"
+                              }
+                            ],
+                            "paths": [
+                              {
+                                "label": "WaitTimedOut",
+                                "nodes": [
+                                  {
+                                    "kind": "branch",
+                                    "paths": [
+                                      {
+                                        "label": "Duration.isLessThanOrEqualTo(left, targetLook)",
+                                        "nodes": [
+                                          {
+                                            "kind": "end",
+                                            "fails": true,
+                                            "at": "@kitman-sh/sdk/src/loop/green.ts:86"
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "label": "else",
+                                        "nodes": []
+                                      }
+                                    ],
+                                    "at": "@kitman-sh/sdk/src/loop/green.ts:86"
+                                  }
+                                ]
+                              }
+                            ],
+                            "at": "@kitman-sh/sdk/src/loop/green.ts:85"
+                          },
+                          {
+                            "kind": "branch",
+                            "paths": [
+                              {
+                                "label": "woke?.type === 'change_request.closed' && woke.payload.changeRequestId === changeRequestId",
+                                "nodes": [
+                                  {
+                                    "kind": "end",
+                                    "failure": "ChangeRequestClosed",
+                                    "at": "@kitman-sh/sdk/src/loop/green.ts:91"
+                                  }
+                                ]
+                              }
+                            ],
+                            "at": "@kitman-sh/sdk/src/loop/green.ts:90"
                           }
                         ]
                       },
@@ -946,12 +1135,12 @@ export const sdkSteps: { readonly [name: string]: SdkStep } = {
                             "names": [
                               "moved:${look}"
                             ],
-                            "at": "@kitman-sh/sdk/src/loop/green.ts:95"
+                            "at": "@kitman-sh/sdk/src/loop/green.ts:168"
                           }
                         ]
                       }
                     ],
-                    "at": "@kitman-sh/sdk/src/loop/green.ts:87"
+                    "at": "@kitman-sh/sdk/src/loop/green.ts:151"
                   },
                   {
                     "kind": "step",
@@ -959,14 +1148,14 @@ export const sdkSteps: { readonly [name: string]: SdkStep } = {
                     "names": [
                       "pipeline:${look}"
                     ],
-                    "at": "@kitman-sh/sdk/src/loop/green.ts:97"
+                    "at": "@kitman-sh/sdk/src/loop/green.ts:170"
                   }
                 ],
-                "at": "@kitman-sh/sdk/src/loop/green.ts:65"
+                "at": "@kitman-sh/sdk/src/loop/green.ts:129"
               },
               {
                 "kind": "end",
-                "at": "@kitman-sh/sdk/src/loop/green.ts:99"
+                "at": "@kitman-sh/sdk/src/loop/green.ts:177"
               }
             ],
             "at": "@kitman-sh/sdk/src/loop/landed.ts:117"
