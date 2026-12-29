@@ -780,7 +780,7 @@ contract('Runner RPC group against Postgres', () => {
         const received = yield* Fiber.join(signals)
 
         expect(received[0]).toEqual(WorkAvailable.make({}))
-        expect(received.at(-1)).toEqual(Canceled.make({ workUnitId: work.id }))
+        expect(received.at(-1)).toEqual(Canceled.make({ workUnitId: work.id, leaseId: work.lease.leaseId }))
 
         expect(yield* authorized(rpc.Heartbeat({ workUnitId: work.id, lease }))).toEqual({
           settled: false,
@@ -2816,7 +2816,8 @@ contract('Runner RPC group against Postgres', () => {
       Effect.gen(function* () {
         const { verificationId, holder, taker } = yield* verifying('verification-revoked')
 
-        expect(yield* holder.claim(1)).toBe(verificationId)
+        const { workUnit: lost } = yield* holder.answer(1)
+        expect(lost?.id).toBe(verificationId)
 
         const received = yield* holder.signalsUntil(
           'LeaseRevoked',
@@ -2836,7 +2837,9 @@ contract('Runner RPC group against Postgres', () => {
           )
         )
 
-        expect(received.at(-1)).toEqual(LeaseRevoked.make({ workUnitId: verificationId }))
+        expect(received.at(-1)).toEqual(
+          LeaseRevoked.make({ workUnitId: verificationId, leaseId: lost?.lease.leaseId ?? '' })
+        )
       }).pipe(Effect.scoped),
     30_000
   )
@@ -2847,14 +2850,17 @@ contract('Runner RPC group against Postgres', () => {
       Effect.gen(function* () {
         const { runId, verificationId, holder } = yield* verifying('verification-settled')
 
-        expect(yield* holder.claim(60)).toBe(verificationId)
+        const { workUnit: held } = yield* holder.answer(60)
+        expect(held?.id).toBe(verificationId)
 
         const received = yield* holder.signalsUntil(
           'Settled',
           inRuntime(Effect.flatMap(ProgramRunStore, store => store.stop(runId)))
         )
 
-        expect(received.at(-1)).toEqual(Settled.make({ workUnitId: verificationId }))
+        expect(received.at(-1)).toEqual(
+          Settled.make({ workUnitId: verificationId, leaseId: held?.lease.leaseId ?? '' })
+        )
       }).pipe(Effect.scoped),
     30_000
   )
@@ -2931,7 +2937,7 @@ contract('Runner RPC group against Postgres', () => {
               digest: digestSha256(`${runner.workspaceId}:loop`, 'hex'),
               loopSlug: 'files',
               manifest: verifying
-                ? { id: 'files', capabilities: ['verify', 'agent_work'], checkout: 'write' }
+                ? { id: 'files', capabilities: ['verify', 'agent_work', 'read_change_request'], checkout: 'write' }
                 : { id: 'files', capabilities: ['agent_work'], checkout: 'none' },
               bundle: 'fixture'
             }),
@@ -5367,6 +5373,67 @@ contract('Runner RPC group against Postgres', () => {
         ).toBe('forbidden')
       })
   )
+
+  for (const { branch, stored } of [
+    { branch: 'release/next', stored: null },
+    { branch: 'main', stored: 'macos' }
+  ] as const)
+    it.live(
+      `holds a Run to nothing of the Profile of ${branch} that it only has read, and keeps ${stored ?? 'no platform'} for the repository`,
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* claimedRun(`${id}-profile-only-${stored ?? 'none'}`, true)
+
+          yield* inRuntime(
+            Effect.gen(function* () {
+              const store = yield* ProgramRunStore
+
+              yield* store.startVerification(mine.lease, {
+                step: 'pipeline:profile',
+                deferredName: 'profile/pipeline:profile',
+                profile: { branch }
+              })
+              yield* store.suspend(mine.lease)
+            })
+          )
+
+          const { workUnit } = yield* mine.as(
+            mine.rpc.Claim({
+              runnerReplicaId: mine.runner.replicaId,
+              capacitySlot: 'slot-2',
+              pool: 'io',
+              idempotencyKey: `${id}-profile-only-${stored ?? 'none'}-read`
+            })
+          )
+
+          if (workUnit?.kind !== 'verification') return yield* Effect.die('the profile read was not claimed')
+          const { leaseExpiresAt: _expires, lastHeartbeatAt: _heartbeat, ...held } = workUnit.lease
+
+          const profile = {
+            file: 'kitman.config.ts',
+            constraints: ['No new dependencies'],
+            platform: 'macos' as const,
+            branch
+          }
+
+          expect(workUnit.baseline).toBe(`origin/${branch}`)
+          expect(
+            yield* mine.as(mine.rpc.HoldConstraints({ lease: { ...held, workUnitId: workUnit.id }, profile }))
+          ).toEqual({ added: [] })
+
+          const [kept] = yield* inRuntime(
+            Effect.flatMap(Db, db =>
+              db
+                .select({ run: runs.projectPlatform, repository: repoBindings.projectPlatform })
+                .from(runs)
+                .innerJoin(repoBindings, eq(repoBindings.id, runs.repoBindingId))
+                .where(eq(runs.id, mine.run.id))
+            )
+          )
+
+          expect(kept).toEqual({ run: null, repository: stored })
+        })
+    )
 
   it.live("names the Run's base branch as a verification's baseline, and none for the default branch", () =>
     Effect.gen(function* () {

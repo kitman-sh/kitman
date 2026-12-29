@@ -91,7 +91,7 @@ Still to decide there:
 
 ## The repeatable test
 
-`bun run test:environments` has four cases in [`environments-engine.test.ts`](../../../apps/cli/src/environments-engine.test.ts), all in
+`bun run test:environments` has four cases in [`environments-terminals.test.ts`](../../../apps/cli/src/environments-terminals.test.ts), all in
 Alpine and over the CLI route. Each starts a full-screen program under a herdr-core in an Environment, attaches from a
 pseudo-terminal of the machine, types a line and reads the program's answer to it.
 
@@ -102,8 +102,8 @@ pseudo-terminal of the machine, types a line and reads the program's answer to i
 The program counts the lines typed, so the last three show that the same program still runs. With the separate start left
 out, the restart of the machine's herdr-core failed its case, because the terminal had ended.
 
-They need KVM and an installed herdr-core, and are skipped without them. A Task's checks skip them, so a person must run
-`bun run test:environments` by hand before a merge. The WebSocket route, Kitman's image, a restart of the herdr-core inside,
+They need KVM and an installed herdr-core, and are skipped without them. A Task's checks skip them, and CI runs them
+before a merge. The WebSocket route, Kitman's image, a restart of the herdr-core inside,
 the longer pause and the times above have no case.
 
 The machine's herdr-core serves the operator and other Steps, and another `HOME` does not keep a test apart from it. The

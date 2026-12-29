@@ -7,11 +7,15 @@ import { egressFilesIn } from '@kitman/agent-runtime/egress/egress-files'
 import { machineLookup } from '@kitman/agent-runtime/egress/upstream'
 import * as Effect from 'effect/Effect'
 
+/** Where the Runner of an Egress for tests, which keeps its files in `directory`, has its authorities. */
+export const egressAuthorities = (directory: string) => `${directory}/authorities`
+
 const option = (name: string) => Bun.argv[Bun.argv.indexOf(name) + 1] ?? ''
 
 if (import.meta.main)
   startEgress({
     files: egressFilesIn(option('--directory')),
+    authorities: egressAuthorities(option('--directory')),
     port: Number(option('--port')),
     lookup: host => (host.endsWith('.test') ? Effect.succeed(['127.0.0.1']) : machineLookup(host)),
     addressGuard: { allowedDomains: ['127.0.0.1'] }

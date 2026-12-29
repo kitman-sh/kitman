@@ -202,6 +202,9 @@ export const dockerHome = (configDir: string) => `${configDir}/home`
 
 const dockerName = (id: string) => id.replaceAll(/[^a-zA-Z0-9_.-]/g, '-')
 
+/** The container a StepAttempt's agent runs in. */
+export const agentContainerName = (attemptId: string) => `kitman-agent-${dockerName(attemptId)}`
+
 /**
  * A running container for the StepAttempt, removed with the scope. It leaves its network only through the egress proxy,
  * an open network too, which does not open the Runner's own machine.
@@ -235,7 +238,7 @@ export const startDockerSandbox = (input: {
       [StepAttemptLabel, input.attemptId]
     ]
 
-    const agent = `kitman-agent-${id}`
+    const agent = agentContainerName(input.attemptId)
     const { secretProxy } = input
 
     const { blockedHosts, network: reached } = input.policy

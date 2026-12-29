@@ -12,7 +12,8 @@ import {
   checksRequiredOn,
   findMergeOn,
   mergeOn,
-  pipelineOn
+  pipelineOn,
+  requiredChecksOn
 } from '../services/forge-writes.service'
 import { ForgeClient } from './client'
 import { DeliveryForge } from './forge'
@@ -630,6 +631,20 @@ describe('DeliveryForge on GitLab', () => {
 
       expect(yield* requires(true)).toBe(true)
       expect(yield* requires(false)).toBe(false)
+    })
+  )
+
+  it.effect('names no required checks, as a project asks for its whole pipeline or none of it', () =>
+    Effect.gen(function* () {
+      const { client } = gitlab(request =>
+        request.url.pathname === project
+          ? { id: 42, path_with_namespace: 'group/kitman', only_allow_merge_if_pipeline_succeeds: true }
+          : at(request, '/approval_rules')
+            ? []
+            : branches({ main: C })(request)
+      )
+
+      expect(yield* requiredChecksOn(client, 'main')).toBeUndefined()
     })
   )
 

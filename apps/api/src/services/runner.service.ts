@@ -258,6 +258,7 @@ import {
   type ClaimPass,
   expectedSize,
   holdConfigConstraintsIn,
+  recordDeployNeedsSshAgent,
   recordProjectPlatform,
   attachedToWorkspace,
   attachedWork,
@@ -2669,6 +2670,7 @@ export const RunnerServiceLive = Layer.effect(
             ? undefined
             : { baseline: `origin/${claimed.baselineBranch}` }),
           ...(claimed.projectPlatform === undefined ? undefined : { projectPlatform: claimed.projectPlatform }),
+          ...(claimed.repoBinding?.deployNeedsSshAgent === true ? { deployNeedsSshAgent: true } : undefined),
           ...(claimed.launch.network === undefined ? undefined : { network: claimed.launch.network }),
           ...hosts,
           ...(Object.keys(policies).length === 0 ? undefined : { policies }),
@@ -2719,6 +2721,7 @@ export const RunnerServiceLive = Layer.effect(
         },
         repoBinding: workUnitRepoBinding(claimed.repoBinding),
         ...(claimed.projectPlatform === undefined ? undefined : { projectPlatform: claimed.projectPlatform }),
+        ...(claimed.repoBinding.deployNeedsSshAgent ? { deployNeedsSshAgent: true } : undefined),
         revision: verification.revision,
         ...(claimed.baselineBranch === null ? undefined : { baseline: `origin/${claimed.baselineBranch}` }),
         checks: [...verification.checksJson],
@@ -3026,15 +3029,22 @@ export const RunnerServiceLive = Layer.effect(
 
         const teamIds = teamId !== undefined ? [teamId] : everyTeam ? [] : yield* runnerTeamIds(runner)
 
-        // A claim for one Team stays in the Runner's own Workspace; the claim itself reads the attachments.
-        const attached = teamId === undefined && ownership.kind === 'personal'
+        // A claim for one Team stays in the Runner's own Workspace; the claim itself checks each attachment again.
+        const attachedWorkspaceIds = teamId === undefined ? yield* attachedWorkspaceIdsOf(runnerRow) : []
 
         const personalOwner =
           runner.ownership.kind === 'personal' ? { personalOwnerUserId: runner.ownership.ownerUserId } : undefined
 
         return {
           runner,
-          reach: { ...personalOwner, workspaceId: runnerRow.workspaceId, teamIds, everyTeam, wholeWorkspace, attached },
+          reach: {
+            ...personalOwner,
+            workspaceId: runnerRow.workspaceId,
+            teamIds,
+            everyTeam,
+            wholeWorkspace,
+            attachedWorkspaceIds
+          },
           capabilities: {
             harnesses: runner.capabilities.harnesses,
             ...(runner.capabilities.defaultHarness === undefined
@@ -6018,6 +6028,14 @@ export const RunnerServiceLive = Layer.effect(
             return yield* new ForbiddenError('The lease belongs to another Runner')
           yield* requireRunnerRunOf(runner, unit)
 
+          const [verification] = yield* db
+            .select({ requestJson: runVerifications.requestJson })
+            .from(runVerifications)
+            .where(eq(runVerifications.id, lease.workUnitId))
+            .limit(1)
+
+          const onlyReadsProfile = verification?.requestJson?.profileOf !== undefined
+
           const held = unit.kind === 'agent_step' ? stepAttempts : runVerifications
 
           const [work] = yield* db
@@ -6026,15 +6044,22 @@ export const RunnerServiceLive = Layer.effect(
             .where(eq(held.id, lease.workUnitId))
             .limit(1)
 
-          if (work !== undefined && work.repoBindingId !== null)
+          if (work !== undefined && work.repoBindingId !== null) {
             yield* recordProjectPlatform(db, {
-              runId: unit.runId,
+              runId: onlyReadsProfile ? undefined : unit.runId,
               repoBindingId: work.repoBindingId,
               platform: profile.platform,
               branch: profile.branch
             })
+            yield* recordDeployNeedsSshAgent(db, {
+              repoBindingId: work.repoBindingId,
+              needed: profile.deployNeedsSshAgent === true,
+              branch: profile.branch
+            })
+          }
 
-          if (profile.constraints.length === 0) return { added: [] }
+          // It may read another branch than the Run's base, whose platform and constraints are not the Run's.
+          if (onlyReadsProfile || profile.constraints.length === 0) return { added: [] }
 
           const added = yield* holdConfigConstraintsIn(db, {
             runId: unit.runId,

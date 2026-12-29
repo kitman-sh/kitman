@@ -128,6 +128,10 @@ describe.skipIf(!unixSocketsAllowed)('kitman runner engine install', () => {
           // Environments outlive a restart of the Engine.
           expect(unit).toContain('KillMode=process\n')
           expect(unit).toContain('Delegate=yes\n')
+          // As systemd reads it: `$$` for the shell's `$`, and `%%` for its `%`.
+          expect(unit).toContain('ExecStopPost=-/bin/sh -c "read -r own </proc/self/cgroup; ')
+          expect(unit).toContain('unit=/sys/fs/cgroup$${own#0::}; unit=$${unit%%/.control}; ')
+          expect(unit).toContain('$$unit/cgroup.subtree_control')
           expect(unit).not.toContain('kitman-runner-')
           expect(services.enabled.has(engineUnit)).toBe(true)
           expect(services.pid(engineUnit)).toBeDefined()

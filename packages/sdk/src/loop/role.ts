@@ -77,6 +77,8 @@ export const ReleaseRoleStatus = Schema.Literals([
   'gate_failed',
   /** No Runner started the services the gate's checks need, such as PostgreSQL, so they proved nothing about the code. */
   'services_not_started',
+  /** A Runner the deploy may run on cannot give it the SSH agent it needs, so nothing was tagged. */
+  'deploy_not_ready',
   /** With `land`, the Land Loop ended without merging. */
   'not_mergeable',
   'rejected',

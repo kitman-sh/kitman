@@ -195,6 +195,8 @@ export const AgentStepWorkUnit = Schema.Struct({
   policies: Schema.optionalKey(BlockedPolicies),
   /** The platform the repository's project needs, once Kitman knows it. */
   projectPlatform: Schema.optionalKey(ProjectPlatform),
+  /** Kitman knows the repository's `deploy` command needs its Runner's SSH agent. */
+  deployNeedsSshAgent: Schema.optionalKey(Schema.Literal(true)),
   /** The SandboxBackend the Agent requires. */
   sandbox: Schema.optionalKey(Schema.Literal('docker')),
   /** The values of the Secrets the Step names, for its sandbox's environment. */
@@ -327,6 +329,18 @@ export const isTestFilesCommand = (check: SelectedCheck, command: string) =>
  */
 export const VerifyTier = Schema.Literals(['inner', 'gate', 'all', 'landing'])
 
+const BranchName = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255))
+
+/** The branch at whose head a Runner reads the Repository Profile, running no checks. */
+export const ProfileSpec = Schema.Struct({ branch: BranchName })
+
+export type ProfileSpec = (typeof ProfileSpec)['Type']
+
+/** Where a Runner read a Repository Profile: the head of `branch`, which is the default branch when the one asked for is gone. */
+export const ProfileRead = Schema.Struct({ branch: Schema.String, revision: Schema.optionalKey(Schema.String) })
+
+export type ProfileRead = (typeof ProfileRead)['Type']
+
 /** What a `verify` asked for, which Kitman selects its checks by once a Runner has read the Repository Profile. */
 export const VerifyRequest = Schema.Struct({
   /** The tier it runs when it names no checks; every check, each whole, when left out or `all`. */
@@ -335,7 +349,9 @@ export const VerifyRequest = Schema.Struct({
   suggested: Schema.optionalKey(Schema.Array(ApprovedCheck)),
   extra: Schema.optionalKey(Schema.Array(ApprovedCheck)),
   /** A pipeline that passed on the tree within `gateProofHours` proves its checks, save those that read the target. */
-  reuseProof: Schema.optionalKey(Schema.Boolean)
+  reuseProof: Schema.optionalKey(Schema.Boolean),
+  /** Runs no check: its Runner only reads the Repository Profile at the head of this branch, for Kitman to record. */
+  profileOf: Schema.optionalKey(BranchName)
 })
 
 const FullCommitSha = Schema.String.check(Schema.isPattern(new RegExp('^[0-9a-f]{40}([0-9a-f]{24})?$', 'u')))
@@ -366,7 +382,10 @@ export const ProfileChecks = Schema.Struct({
   revision: Schema.optionalKey(FullCommitSha)
 })
 
-/** What a Run takes of the Repository Profile a Runner read at its base branch head, from `file`: its standing constraints and platform. */
+/**
+ * What a Run takes of the Repository Profile a Runner read at its base branch head, from `file`: its standing
+ * constraints, its platform and whether its deploy needs an SSH agent.
+ */
 export const ProfileConstraints = Schema.Struct({
   file: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
   constraints: Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1_000))).check(
@@ -374,7 +393,9 @@ export const ProfileConstraints = Schema.Struct({
   ),
   /** The platform its project needs, and the branch whose head it was read at; left out by a Runner from before it said so. */
   platform: Schema.optionalKey(ProjectPlatform),
-  branch: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255)))
+  branch: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255))),
+  /** Its `deploy` command needs its Runner's SSH agent. */
+  deployNeedsSshAgent: Schema.optionalKey(Schema.Literal(true))
 })
 
 /** The constraints the Run was held to only once its Runner read them. */
@@ -763,8 +784,8 @@ export const CommandResult = Schema.Union([
 ])
 
 /**
- * Runs the repository's checks at a revision with no agent, and at `baseline`, the default branch's head when left out; or,
- * with `measure`, benchmarks the revision against a base; or, with `resolve`, resolves revisions to commits; or, with
+ * Runs the repository's checks at a revision with no agent, and where it left `baseline`, the default branch when left
+ * out; or, with `measure`, benchmarks the revision against a base; or, with `resolve`, resolves revisions to commits; or, with
  * `deploy`, runs the repository's deploy script for a tag; or, with `versions`, reads its tags for the next version; or,
  * with `compare`, reads what two revisions' histories each have that the other lacks; or, with `command`, runs one
  * of the repository's commands at the revision.
@@ -781,6 +802,8 @@ export const VerificationWorkUnit = Schema.Struct({
   repoBinding: WorkUnitRepoBinding,
   /** The platform the repository's project needs, once Kitman knows it. */
   projectPlatform: Schema.optionalKey(ProjectPlatform),
+  /** Kitman knows the repository's `deploy` command needs its Runner's SSH agent. */
+  deployNeedsSshAgent: Schema.optionalKey(Schema.Literal(true)),
   revision: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
   baseline: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
   checks: Schema.Array(SelectedCheck).check(Schema.isMaxLength(50)),
@@ -915,7 +938,7 @@ export const programCrashOutputChars = 4000
  * The error class a failed Step names as its code: a conflict only a person or a rebase settles, herdr-core refusing
  * the Step's pane, a check that stalled with no progress, services a check needs that a Runner could not start — these
  * three are the Runner's infrastructure — a verify with nothing to run as the base branch declares no checks, or a deploy that started nothing, as its released tags do not
- * allow it, or a person refused its deploy files.
+ * allow it, or a person refused its deploy files, or a merge, tag or deploy its Mission's delivery grant does not cover.
  */
 export const WorkUnitFailureClass = Schema.Literals([
   'BranchConflict',
@@ -924,7 +947,8 @@ export const WorkUnitFailureClass = Schema.Literals([
   'ServicesUnavailable',
   'NoChecks',
   'DeployRefused',
-  'DeployNotApproved'
+  'DeployNotApproved',
+  'DeliveryGrantRequired'
 ])
 
 export type WorkUnitFailureClass = (typeof WorkUnitFailureClass)['Type']
@@ -1027,7 +1051,10 @@ export const RunnerLoad = Schema.Struct({
 
 /** The Runner a verification ran on, as it was when the verification started and finished. */
 export const VerificationEnvironment = Schema.Struct({
+  /** The cores its Runner may use. */
   cores: Count,
+  /** All the cores of its machine, which its load is on; absent from older Runners. */
+  machineCores: Schema.optionalKey(Count),
   totalMemoryMb: Count,
   /** Its resource class was `exclusive`, so no other compute ran beside it. */
   isolated: Schema.Boolean,

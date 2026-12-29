@@ -6,6 +6,16 @@
       "from": "@kitman-sh/software-engineering"
     },
     {
+      "name": "blockersAwaited",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.blockersAwaited"
+    },
+    {
+      "name": "baseLooked",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.baseLooked"
+    },
+    {
       "name": "reproduced",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.reproduced"
@@ -104,6 +114,16 @@
   ],
   "errand": [
     {
+      "name": "blockersAwaited",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.blockersAwaited"
+    },
+    {
+      "name": "baseLooked",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.baseLooked"
+    },
+    {
       "name": "done",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.done"
@@ -116,6 +136,16 @@
   ],
   "file-tasks": [],
   "hillclimb": [
+    {
+      "name": "blockersAwaited",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.blockersAwaited"
+    },
+    {
+      "name": "baseLooked",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.baseLooked"
+    },
     {
       "name": "discovered",
       "from": "@kitman-sh/software-engineering",
@@ -194,6 +224,16 @@
   ],
   "plan": [
     {
+      "name": "blockersAwaited",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.blockersAwaited"
+    },
+    {
+      "name": "baseLooked",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.baseLooked"
+    },
+    {
       "name": "keptPlanRead",
       "from": "@kitman-sh/software-engineering"
     },
@@ -232,6 +272,21 @@
       "exported": "integrated"
     },
     {
+      "name": "retried",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.retried"
+    },
+    {
+      "name": "failureAnswered",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.failureAnswered"
+    },
+    {
+      "name": "ticketBased",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.ticketBased"
+    },
+    {
       "name": "ticketBuilt",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.ticketBuilt"
@@ -252,6 +307,11 @@
       "exported": "steps.ticketCaughtUp"
     },
     {
+      "name": "integrationCaughtUp",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.integrationCaughtUp"
+    },
+    {
       "name": "branchVerified",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.branchVerified"
@@ -265,16 +325,6 @@
       "name": "branchRepaired",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.branchRepaired"
-    },
-    {
-      "name": "retried",
-      "from": "@kitman-sh/software-engineering",
-      "exported": "steps.retried"
-    },
-    {
-      "name": "failureAnswered",
-      "from": "@kitman-sh/software-engineering",
-      "exported": "steps.failureAnswered"
     },
     {
       "name": "delivered",
@@ -323,6 +373,11 @@
   ],
   "talk-to-pm": [],
   "release": [
+    {
+      "name": "ready",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.ready"
+    },
     {
       "name": "deploy",
       "from": "@kitman-sh/software-engineering",

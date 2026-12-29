@@ -33,7 +33,7 @@ import {
 } from './agent-step-executor'
 import { gitAlone } from './checkout-git'
 import { runCommand } from './command'
-import { contendedReference } from './contended-reference.test-support'
+import { contendedReference, withoutRetryWaits } from './contended-reference.test-support'
 import { AfterMergeUnrun } from './verification-executor'
 import { repositoryUrl } from './repo-materializer'
 import { makeReplicaSignals } from './runner-replica'
@@ -859,7 +859,7 @@ exec git -c uploadpack.packObjectsHook='${scripts}/pack-objects' upload-pack "$@
         })
         expect(yield* contended.reads).toBe(5)
         expect(agents()).toBe(1)
-      }).pipe(Effect.scoped, Effect.provide(services)),
+      }).pipe(withoutRetryWaits, Effect.scoped, Effect.provide(services)),
     90_000
   )
 
@@ -937,7 +937,7 @@ exec git -c uploadpack.packObjectsHook='${scripts}/pack-objects' upload-pack "$@
 
         expect(outcome).toMatchObject(expected)
         expect(outcome).not.toHaveProperty('harnessStarted')
-      }).pipe(Effect.scoped, Effect.provide(services)),
+      }).pipe(withoutRetryWaits, Effect.scoped, Effect.provide(services)),
     90_000
   )
 
@@ -2499,7 +2499,14 @@ describe('gitRemote', () => {
         const { url, asked } = yield* refusingForge(1)
         const { env } = gitRemote(binding, { username: 'oauth2', password: 'secret-token' })
 
-        yield* gitTransfer(gitAlone, { ...env, ...noPrompt }, 'ls-remote', url)
+        const reaching = { ...env, ...noPrompt }
+
+        const access = {
+          env: Effect.succeed(reaching),
+          issued: { host: binding.host, repository: 'group/sub/repo', renew: Effect.void }
+        }
+
+        yield* gitTransfer(gitAlone, access, 'ls-remote', url)
         expect(asked()).toBe(2)
       }).pipe(Effect.scoped, Effect.provide(services))
     )
@@ -2507,7 +2514,7 @@ describe('gitRemote', () => {
     it.live("fails at once with the Runner's own git auth", () =>
       Effect.gen(function* () {
         const { url, asked } = yield* refusingForge(1)
-        const failed = yield* Effect.flip(gitTransfer(gitAlone, noPrompt, 'ls-remote', url))
+        const failed = yield* Effect.flip(gitTransfer(gitAlone, { env: Effect.succeed(noPrompt) }, 'ls-remote', url))
 
         expect(failed.message).toContain('could not read Username')
         expect(asked()).toBe(1)

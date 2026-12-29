@@ -21,6 +21,7 @@ export const rawOperations = {
   retarget: { verb: 'threads.update', label: "changing a ChangeRequest's target branch" },
   enqueueMerge: { verb: 'threads.merge', label: 'adding a ChangeRequest to the merge queue' },
   isQueued: { verb: 'threads.merge', label: 'reading the merge queue' },
+  queueRemoval: { verb: 'threads.merge', label: 'reading why a ChangeRequest left the merge queue' },
   hasMergeQueue: { verb: 'threads.merge', label: 'reading whether a branch has a merge queue' },
   revert: { verb: 'threads.create', label: 'reverting a merged ChangeRequest' },
   isRebasing: { verb: 'threads.get', label: 'reading whether a ChangeRequest is being rebased' },
@@ -60,6 +61,8 @@ interface RawTable {
   readonly enqueueMerge: (repo: RepoRef, target: QueueTarget) => Raw<void>
   /** A missing merge queue or train reads as not queued. */
   readonly isQueued: (repo: RepoRef, target: QueueTarget) => Raw<boolean>
+  /** The last time the merge queue let the ChangeRequest go; undefined when it never did. */
+  readonly queueRemoval: (repo: RepoRef, target: QueueTarget) => Raw<QueueRemoval | undefined>
   /** Whether ChangeRequests into `branch` land through a merge queue, or a GitLab project's merge trains. */
   readonly hasMergeQueue: (repo: RepoRef, branch: string) => Raw<boolean>
   /** Returns the revert commit. */
@@ -142,6 +145,15 @@ export interface DraftTarget {
   readonly title: string
 }
 
+/** An entry that left the forge's merge queue. */
+export interface QueueRemoval {
+  /** The forge's own word for why, such as `failed_checks`, `merge_conflict`, `manual` or `merged`. */
+  readonly reason: string
+  readonly at: string
+  /** The commit the queue made and ran its checks on, where it got that far. */
+  readonly revision?: string
+}
+
 export interface QueueTarget {
   readonly number: string
   readonly nodeId?: string
@@ -198,6 +210,23 @@ const GitHubQueueNode = Schema.Struct({
     Schema.Struct({
       id: Schema.String,
       mergeQueueEntry: Schema.optionalKey(Schema.NullOr(Schema.Struct({ id: Schema.String })))
+    })
+  )
+})
+
+const GitHubQueueRemovalNode = Schema.Struct({
+  node: Schema.NullOr(
+    Schema.Struct({
+      id: Schema.String,
+      timelineItems: Schema.Struct({
+        nodes: Schema.Array(
+          Schema.Struct({
+            createdAt: Schema.String,
+            reason: Schema.NullOr(Schema.String),
+            beforeCommit: Schema.NullOr(Schema.Struct({ oid: Schema.String }))
+          })
+        )
+      })
     })
   )
 })
@@ -462,6 +491,30 @@ function githubTable(provider: ForgeProvider): Partial<RawTable> {
             ? Effect.succeed(node.mergeQueueEntry !== undefined && node.mergeQueueEntry !== null)
             : Effect.fail(unreadable(provider.forge, 'isQueued', false))
         )
+      ),
+    queueRemoval: (_repo, target) =>
+      graphql(
+        'queueRemoval',
+        GitHubQueueRemovalNode,
+        'query($pullRequestId:ID!){node(id:$pullRequestId){... on PullRequest{id timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt reason beforeCommit{oid}}}}}}}',
+        { pullRequestId: target.nodeId }
+      ).pipe(
+        Effect.flatMap(({ node }) => {
+          if (node === null || node.id !== target.nodeId)
+            return Effect.fail(unreadable(provider.forge, 'queueRemoval', false))
+
+          const removal = node.timelineItems.nodes.at(-1)
+
+          return Effect.succeed(
+            removal === undefined
+              ? undefined
+              : {
+                  reason: removal.reason ?? 'unknown',
+                  at: removal.createdAt,
+                  ...(removal.beforeCommit === null ? undefined : { revision: removal.beforeCommit.oid })
+                }
+          )
+        })
       ),
     hasMergeQueue: (repo, branch) =>
       graphql(
@@ -746,6 +799,7 @@ export function rawCalls(provider: ForgeProvider) {
     enqueueMerge: (repo: RepoRef, target: QueueTarget) => run('enqueueMerge', enqueue => enqueue(repo, target)),
     hasMergeQueue: (repo: RepoRef, branch: string) => run('hasMergeQueue', has => has(repo, branch)),
     isQueued: (repo: RepoRef, target: QueueTarget) => run('isQueued', isQueued => isQueued(repo, target)),
+    queueRemoval: (repo: RepoRef, target: QueueTarget) => run('queueRemoval', removal => removal(repo, target)),
     revert: (repo: RepoRef, number: string, sha: string) => run('revert', revert => revert(repo, number, sha)),
     isRebasing: (repo: RepoRef, number: string) => run('isRebasing', isRebasing => isRebasing(repo, number)),
     patchIds: (repo: RepoRef, number: string) => run('patchIds', patchIds => patchIds(repo, number)),

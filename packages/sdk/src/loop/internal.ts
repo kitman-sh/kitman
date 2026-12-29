@@ -30,6 +30,7 @@ export {
   noteInBranches,
   type OtherEvent,
   type QuestionLaunch,
+  type ProfileLaunch,
   type ResolveLaunch,
   ScriptedToLose,
   type StoppedLaunch,
@@ -75,6 +76,8 @@ export { firstDeferred } from './first'
 export { versionsDeferred } from './versions'
 
 export { measureDeferred } from './measure'
+
+export { profileDeferred } from './profile'
 
 export { resolveDeferred } from './resolve'
 
