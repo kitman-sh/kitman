@@ -4,7 +4,9 @@ import {
   type RunnerUpdateDrainReport,
   choiceLack,
   claimCapabilities,
+  defaultRunnerSettings,
   deployCommandName,
+  environmentWorkOf,
   harnessesThatCanRun,
   projectNeeds,
   projectPlatformsOf,
@@ -14,7 +16,8 @@ import {
   stopsNamedDeploys,
   type ProjectPlatform,
   type RunnerCapabilities,
-  type RunnerRole
+  type RunnerRole,
+  type RunnerVmWork
 } from '@kitman/core'
 import { resourcePool, type ResourceClass, type ResourcePool } from '@kitman/core/resource-class'
 import {
@@ -47,6 +50,7 @@ import * as Effect from 'effect/Effect'
 import type { KitmanDb } from './db'
 import { namedDeploy, runsBesideSlots } from './named-deploys'
 import type { Transaction } from './program-journal'
+import { namesSecrets } from './program-run/environment-room'
 import { runRequester } from './program-run/shared'
 import { stepPlatform, verificationPlatform } from './project-platform'
 import {
@@ -100,6 +104,8 @@ export interface OnlineRunner {
   readonly takesNamedDeploys: boolean
   /** The host pressure it reports, under which it holds work back. */
   readonly hostPressure?: readonly HostPressureReport[]
+  /** The work it runs in Environments. */
+  readonly inEnvironments?: readonly RunnerVmWork[]
   readonly updateDrain?: RunnerUpdateDrainReport
   /** Whether the Runner paused claiming work because its disk is low. */
   readonly diskLow?: boolean
@@ -127,6 +133,7 @@ export const onlineRunnersOf = (
         capabilities: runners.capabilitiesJson,
         preferredHarness: runners.preferredHarness,
         settings: runners.settingsJson,
+        appliedSettings: runners.appliedSettingsJson,
         takesWork: sql<boolean>`bool_or(${takesWork(input.now)})`,
         takesCompute: sql<boolean>`bool_or(${takesCompute(input.now)})`,
         drainsUnderMemoryPressure: sql<boolean>`bool_or(${drainsUnderMemoryPressure(input.now)})`,
@@ -234,7 +241,11 @@ export const onlineRunnersOf = (
               !stopsNamedDeploys({ updating: runner.updateDrain !== null, problems: runner.problems })),
           ...(runner.updateDrain === null ? undefined : { updateDrain: runner.updateDrain }),
           ...(runner.problems.some(problem => problem.code === 'disk_low') ? { diskLow: true } : undefined),
-          ...hostPressureOf(runner.problems)
+          ...hostPressureOf(runner.problems),
+          inEnvironments: environmentWorkOf({
+            settings: { ...defaultRunnerSettings(personalOwnerUserId !== undefined), ...runner.settings },
+            appliedSettings: runner.appliedSettings ?? undefined
+          })
         }
       })
     )
@@ -242,7 +253,7 @@ export const onlineRunnersOf = (
 
 const hostPressureOf = (problems: readonly { readonly code: string; readonly reading?: string | undefined }[]) => {
   const pressure = problems.flatMap(({ code, reading }): HostPressureReport[] =>
-    code === 'host_overloaded' || code === 'memory_pressure'
+    code === 'host_overloaded' || code === 'memory_pressure' || code === 'memory_short'
       ? [{ code, ...(reading === undefined ? undefined : { reading }) }]
       : []
   )
@@ -318,6 +329,8 @@ export type WorkNeed = {
   readonly capabilities?: readonly RunnerCapability[]
   /** The platform the project it works on needs, null for none or while unknown. */
   readonly projectPlatform?: ProjectPlatform | null
+  /** The setting by which a Runner may run it in an Environment; left out for work that never needs one. */
+  readonly environment?: RunnerVmWork
 } &
   /** An `open` Loop's orchestration, which a shared Runner runs only in docker. */
   (
@@ -359,6 +372,12 @@ export const agentStepCapabilities = (step: {
   ...(step.inRepository ? (['profile'] as const) : [])
 ]
 
+/** As the claim's offer has it: `applyChange` runs no agent, and an Agent that requires a sandbox runs there. */
+export const agentStepEnvironment = (step: {
+  readonly appliesChange: boolean
+  readonly sandbox: string | null
+}): Pick<WorkNeed, 'environment'> => (step.appliesChange || step.sandbox !== null ? {} : { environment: 'agents' })
+
 /** What `verificationNeed` reads of a verification, joined with its Work Unit and Run. */
 export const verificationNeedColumns = {
   deploy: sql<boolean>`${runVerifications.deployJson} IS NOT NULL`,
@@ -370,6 +389,7 @@ export const verificationNeedColumns = {
   compare: sql<boolean>`${runVerifications.compareJson} IS NOT NULL`,
   command: sql<boolean>`${runVerifications.commandJson} IS NOT NULL`,
   profile: sql<boolean>`${runVerifications.requestJson} IS NOT NULL`,
+  namesSecrets,
   resourceClass: workUnits.resourceClass,
   requestedByUserId: runRequester,
   verificationPlatform,
@@ -386,6 +406,7 @@ type VerificationNeeds = {
   readonly compare: boolean
   readonly command: boolean
   readonly profile: boolean
+  readonly namesSecrets: boolean
   readonly resourceClass: ResourceClass
   readonly requestedByUserId: string | null
   readonly verificationPlatform: ProjectPlatform | null
@@ -419,6 +440,10 @@ export const verificationNeed = (verification: VerificationNeeds): WorkNeed & { 
   pool: resourcePool(verification.resourceClass),
   capabilities: verificationCapabilities(verification),
   projectPlatform: verification.verificationPlatform,
+  ...(!verification.namesSecrets &&
+  (verification.profile || verification.measure || (verification.command && !verification.deployCommand))
+    ? { environment: 'checks' }
+    : undefined),
   ...((verification.deploy || verification.deployCommand) && verification.namedDeploy === null
     ? { unnamedDeploy: true }
     : undefined),
@@ -601,20 +626,31 @@ export const heldBackByHostPressure = (
 
   if (isNamedDeployNeed(need)) return taking.length === 0 ? able.flatMap(holdingDeploysForMemory) : []
 
-  const pressured = taking.length === 0 ? able : taking.filter(runner => cpuThrottled.has(runner.id))
-
-  return pressured.flatMap(runner =>
-    runner.hostPressure === undefined ? [] : [{ ...runner, hostPressure: runner.hostPressure }]
+  const pressured = (taking.length === 0 ? able : taking.filter(runner => cpuThrottled.has(runner.id))).flatMap(
+    runner => underPressure(runner, ({ code }) => code !== 'memory_short')
   )
+
+  if (pressured.length > 0) return pressured
+
+  const short = taking.flatMap(runner =>
+    need.environment !== undefined && runner.inEnvironments?.includes(need.environment) === true
+      ? underPressure(runner, ({ code }) => code === 'memory_short')
+      : []
+  )
+
+  return short.length === taking.length ? short : []
 }
 
-const holdingDeploysForMemory = (runner: OnlineRunner) => {
-  const memory = runner.hostPressure?.filter(({ code }) => code === 'memory_pressure') ?? []
+const underPressure = (runner: OnlineRunner, holds: (report: HostPressureReport) => boolean) => {
+  const hostPressure = runner.hostPressure?.filter(holds) ?? []
 
-  return runner.capabilities.deployUnderMemoryPressure === true || memory.length === 0
+  return hostPressure.length === 0 ? [] : [{ ...runner, hostPressure }]
+}
+
+const holdingDeploysForMemory = (runner: OnlineRunner) =>
+  runner.capabilities.deployUnderMemoryPressure === true
     ? []
-    : [{ ...runner, hostPressure: memory }]
-}
+    : underPressure(runner, ({ code }) => code === 'memory_pressure')
 
 const isNamedDeployNeed = (need: WorkNeed) => need.kind === 'verification' && need.named !== undefined
 

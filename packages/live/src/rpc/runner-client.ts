@@ -98,6 +98,7 @@ export const makeRunnerRpcClient = (options: ConnectionOptions) =>
       appendTranscript: (input: Parameters<typeof client.AppendTranscript>[0]) =>
         authorized(client.AppendTranscript(input)),
       reportSizes: (input: Parameters<typeof client.ReportSizes>[0]) => authorized(client.ReportSizes(input)),
+      expectedSize: (input: Parameters<typeof client.ExpectedSize>[0]) => authorized(client.ExpectedSize(input)),
       reportEnvironments: (input: Parameters<typeof client.ReportEnvironments>[0]) =>
         authorized(client.ReportEnvironments(input)),
       createCheckpointFile: (input: Parameters<typeof client.CreateCheckpointFile>[0]) =>
