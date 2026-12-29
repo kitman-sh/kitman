@@ -129,21 +129,26 @@ const overloadOf = ({ environment }: Verified) => {
 const slowedByOverload = (verified: Verified, failed: VerifyResult['checks']) =>
   overloadOf(verified) === undefined ? [] : failed.filter(check => check.timedOut === true)
 
-/** Which failures count against what `verify` checked: those the baseline lacks, or `every` one. */
-type Counted = 'new' | 'every'
+type Check = VerifyResult['checks'][number]
+
+/** A failure the baseline lacks. */
+const isNew = (check: Check) => !check.preExisting
 
 /**
  * `verify`, which verifies again when all that counts against the change is checks that did nothing but time out on an
  * overloaded Runner: once, as `<name>-alone`, with no other compute work beside it. Kitman reuses there what passed
- * and runs what failed. Gives the result that stands and the Step that found it, which holds every check.
+ * and runs what failed. `counts` tells the failures the caller judges. Gives the result that stands and the Step that
+ * found it, which holds every check.
  */
-export const settledPastOverload = (name: string, request: Parameters<typeof verify>[1], counted: Counted = 'new') =>
+export const settledPastOverload = (
+  name: string,
+  request: Parameters<typeof verify>[1],
+  counts: (check: Check) => boolean = isNew
+) =>
   Effect.gen(function* () {
     const first = { step: name, result: yield* verify(name, request) }
 
-    const failed = first.result.checks.filter(
-      check => check.status === 'failed' && (counted === 'every' || !check.preExisting)
-    )
+    const failed = first.result.checks.filter(check => check.status === 'failed' && counts(check))
 
     if (failed.length === 0 || slowedByOverload(first.result, failed).length < failed.length) return first
     const step = `${name}-alone`

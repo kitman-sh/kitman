@@ -1645,19 +1645,18 @@ export const failureRechecked = step('failureRechecked', {
   run: ({ charge, at, pipeline, recordStale = true }) =>
     Effect.gen(function* () {
       const failing = failingJobs(pipeline)
+      const isFailing = ({ name }: { readonly name: string }) => failing.includes(name)
 
       const settled = yield* settledPastOverload(
         failingAgain,
         { revision: pipeline.head, checks: pipeline.runnerChecks ?? [], rerunFailed: true },
-        'every'
+        isFailing
       ).pipe(Effect.catchTag('StepFailed', () => Effect.undefined))
 
       const again = settled?.result
       const passedIn = settled?.step ?? failingAgain
 
-      const failedAgain = (again?.checks ?? []).filter(
-        check => failing.includes(check.name) && check.status === 'failed'
-      )
+      const failedAgain = (again?.checks ?? []).filter(check => isFailing(check) && check.status === 'failed')
 
       const { own, stopped, summary } = yield* failuresJudged(again ?? { revision: pipeline.head }, failedAgain)
 

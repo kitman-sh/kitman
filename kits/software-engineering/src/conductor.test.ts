@@ -6553,6 +6553,25 @@ describe('conductor', () => {
       expect(run.agentLaunches).toEqual([])
     })
 
+    it('runs what only timed out alone when a check the pipeline does not call failing fails beside it', async () => {
+      const both = { ...slowOnRunner, runnerChecks: ['platform-quality', 'lint'] }
+      const slow = timedOutAt(60, failsAgainAt('h1'))
+      const beside = { ...slow, checks: [...slow.checks, ...failsAgainAt('h1', 'lint').checks] }
+
+      const run = await Effect.runPromise(
+        conductorOn([both], {
+          input: { merge: true },
+          verifications: { [failingAgain]: beside, [`${failingAgain}-alone`]: beside }
+        })
+      )
+
+      expect(run.verifyLaunches.map(({ step }) => step)).toContain(`${failingAgain}-alone`)
+      expect(output(run.result)).toMatchObject({
+        status: 'needs_you',
+        reason: expect.stringContaining('the Runner was overloaded')
+      })
+    })
+
     it('calls no target red for a check that only timed out there under overload', async () => {
       const run = await Effect.runPromise(
         conductorOn([{ ...slowOnRunner, target: { branch: 'main', head: 'e'.repeat(40), jobs: [] } }, green('h1')], {

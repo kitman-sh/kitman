@@ -34,6 +34,10 @@ const otherErrors = [
   // oxfmt and prettier
   /^Format issues found\b/u,
   /^\[warn\] Code style issues found\b/u,
+  // rustc, cargo and clippy
+  /^error: (?:could not compile|aborting due to)\b/u,
+  // go build and go vet
+  /^(?:vet: )?\S+\.go:\d+:\d+: /u,
   // vitest, jest and pytest-cov
   /^ERROR: Coverage for /u,
   /\bcoverage threshold for .+ not met\b/u,

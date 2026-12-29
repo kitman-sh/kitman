@@ -57,6 +57,10 @@ describe('seeFailures', () => {
     'bun run lint | Found 0 warnings and 1 error.',
     '✖ 3 problems (1 error, 2 warnings)',
     'Format issues found in above 2 files.',
+    'error: could not compile `app` (lib) due to 2 previous errors; 1 warning emitted',
+    'error: aborting due to 1 previous error',
+    './main.go:12:2: fmt.Printf format %d has arg name of wrong type string',
+    'vet: ./main.go:12:2: undefined: name',
     'ERROR: Coverage for lines (71.2%) does not meet global threshold (80%)',
     'Jest: "global" coverage threshold for lines (80%) not met: 71.2%',
     '⎯⎯⎯⎯⎯⎯ Unhandled Errors ⎯⎯⎯⎯⎯⎯',
@@ -70,6 +74,7 @@ describe('seeFailures', () => {
   test.each([
     'Found 3 warnings and 0 errors.',
     ' 0 errors',
+    '    main_test.go:12: waits for the server',
     '(pass) reads a line > error TS2322: Type string',
     '@kitman/core test:  ✓ names it > error: script "lint" exited with code 1',
     'bun run lint | Exited with code 0'
