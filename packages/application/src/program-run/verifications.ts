@@ -1401,7 +1401,7 @@ export const verificationsStore = ({
 
           yield* tx
             .update(workUnits)
-            .set({ ...noLease, updatedAt: now })
+            .set({ ...noLease, leaseAttempt: 0, updatedAt: now })
             .where(eq(workUnits.id, verification.id))
 
           return yield* noticed(noticeIfNoDeployRunner(tx, verification, now))
@@ -1594,7 +1594,7 @@ export const verificationsStore = ({
         if (baseline !== undefined) yield* recordEvidence(tx, verification, baseline)
 
         const proved = withoutProved(verification, head)
-        const result = yield* verifyResult(tx, proved, head, baseline?.tree, outcome.evidence.environment)
+        const result = yield* verifyResult(tx, proved, head, baseline, outcome.evidence.environment)
 
         yield* tx
           .update(runVerifications)
@@ -2613,12 +2613,12 @@ const verifyResult = (
   tx: Transaction,
   verification: Verification,
   checked: { readonly revision: string; readonly tree: string },
-  baselineTree: string | undefined,
+  baseline: { readonly revision: string; readonly tree: string } | undefined,
   environment: VerificationEnvironment | undefined
 ) =>
   Effect.gen(function* () {
     const headTree = checked.tree
-    const checks = yield* verificationChecks(tx, verification, headTree, baselineTree)
+    const checks = yield* verificationChecks(tx, verification, headTree, baseline?.tree)
     const missing = checks.filter(entry => entry.head === undefined).map(entry => entry.check.name)
 
     if (missing.length > 0)
@@ -2627,7 +2627,11 @@ const verifyResult = (
         `No evidence at tree ${headTree} for: ${missing.join(', ')}`
       )
 
-    const recorded = checks.flatMap(({ check, head, preExisting, baseline, notRun }) =>
+    // A baseline behind the target can fail such a check for what it lacks of the target, as the head does.
+    const excusable = (check: SelectedCheck) =>
+      check.readsTarget !== true || verification.targetHead === null || baseline?.revision === verification.targetHead
+
+    const recorded = checks.flatMap(({ check, head, preExisting, baseline: atBaseline, notRun }) =>
       head === undefined
         ? []
         : [
@@ -2635,8 +2639,8 @@ const verifyResult = (
               name: head.name,
               command: head.command,
               status: head.status,
-              preExisting,
-              ...(baseline === undefined ? undefined : { baseline }),
+              preExisting: preExisting && excusable(check),
+              ...(atBaseline === undefined ? undefined : { baseline: atBaseline }),
               durationMs: head.durationMs,
               evidenceId: head.id,
               ...(head.status === 'failed'
@@ -2666,7 +2670,7 @@ const verifyResult = (
       revision: checked.revision,
       tree: headTree,
       passed: recorded.every(check => check.status === 'passed' || check.preExisting),
-      ...(baselineTree === undefined ? { unchanged: true } : undefined),
+      ...(baseline === undefined ? { unchanged: true } : undefined),
       checks: recorded,
       ...(verification.proofJson === null ? undefined : { proof: verification.proofJson }),
       ...(environment === undefined ? undefined : { environment }),

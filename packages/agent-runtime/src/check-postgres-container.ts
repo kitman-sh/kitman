@@ -3,6 +3,7 @@ import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Predicate from 'effect/Predicate'
 import * as Schedule from 'effect/Schedule'
+import type * as Scope from 'effect/Scope'
 
 /** CI's service: pgvector on PostgreSQL 16, pinned by digest. */
 export const CheckPostgresImage =
@@ -62,11 +63,28 @@ export const checkPostgresReady = (container: string): readonly [string, ...stri
 ]
 
 /**
+ * Runs the image's entrypoint until stdin closes, then ends the container. It says so on stdout once it runs, and keeps
+ * stdout open, as the docker CLI lets go of stdin when stdout ends.
+ */
+const whileStdinIsOpen = `exec 3<&0
+{
+  cat <&3 >/dev/null
+  # bash, as process 1 until Postgres is up, ignores the signal.
+  while kill -QUIT 1; do sleep 1; done
+} &
+echo started
+exec docker-entrypoint.sh "$@" </dev/null 3<&- >&2`
+
+/**
  * The Postgres of one checkout `id`, as CI configures its service, in the Docker that `docker` runs its CLI for:
  * published on that Docker's 127.0.0.1 only, and removed with its scope. `runArguments` add to its `docker run`.
+ *
+ * `hold` runs the CLI with its stdin open until the scope closes, and succeeds at its first output. The container then
+ * ends by itself when this process does, however it does. Without `hold`, a killed process leaves the container.
  */
 export const checkPostgresContainer = <E extends { readonly _tag: string }, R>({
   docker,
+  hold,
   id,
   runArguments = []
 }: {
@@ -74,6 +92,10 @@ export const checkPostgresContainer = <E extends { readonly _tag: string }, R>({
     args: readonly string[],
     timeout: Duration.Input
   ) => Effect.Effect<string, CheckPostgresUnavailable | E, R>
+  readonly hold?: (
+    args: readonly string[],
+    timeout: Duration.Input
+  ) => Effect.Effect<void, CheckPostgresUnavailable | E, R | Scope.Scope>
   readonly id: string
   readonly runArguments?: readonly string[]
 }) =>
@@ -84,47 +106,61 @@ export const checkPostgresContainer = <E extends { readonly _tag: string }, R>({
     const container = `kitman-check-pg-${id.replaceAll(/[^a-zA-Z0-9_.-]/g, '-')}-${randomHex().slice(0, 8)}`
     const whileUnavailable = Predicate.isTagged('CheckPostgresUnavailable')
 
-    yield* Effect.acquireRelease(
-      docker(
-        [
-          'run',
-          '--detach',
-          '--rm',
-          ...runArguments,
-          '--name',
-          container,
-          '--publish',
-          `127.0.0.1::${checkPostgresSandboxPort}`,
-          '--tmpfs',
-          '/var/lib/postgresql/data:rw,noexec,nosuid,size=2g',
-          '--env',
-          `POSTGRES_USER=${superuser}`,
-          '--env',
-          `POSTGRES_PASSWORD=${superuserPassword}`,
-          '--env',
-          'POSTGRES_DB=kitman',
-          '--env',
-          'POSTGRES_INITDB_ARGS=--locale=C --encoding=UTF8',
-          CheckPostgresImage,
-          'postgres',
-          '-c',
-          'max_connections=400',
-          '-c',
-          'fsync=off',
-          '-c',
-          'full_page_writes=off'
-        ],
-        // The first start pulls the image.
-        '30 minutes'
-      ),
-      // A busy daemon can take past 10 seconds to remove it, and the scope's close must not leave it running.
-      () =>
-        Effect.ignore(
-          docker(['rm', '--force', '--volumes', container], '1 minute').pipe(
-            Effect.retry({ schedule: Schedule.spaced('1 second'), times: 2, while: whileUnavailable })
-          )
+    const runOptions = [
+      '--rm',
+      ...runArguments,
+      '--name',
+      container,
+      '--publish',
+      `127.0.0.1::${checkPostgresSandboxPort}`,
+      '--tmpfs',
+      '/var/lib/postgresql/data:rw,noexec,nosuid,size=2g',
+      '--env',
+      `POSTGRES_USER=${superuser}`,
+      '--env',
+      `POSTGRES_PASSWORD=${superuserPassword}`,
+      '--env',
+      'POSTGRES_DB=kitman',
+      '--env',
+      'POSTGRES_INITDB_ARGS=--locale=C --encoding=UTF8'
+    ]
+
+    const server = ['postgres', '-c', 'max_connections=400', '-c', 'fsync=off', '-c', 'full_page_writes=off']
+
+    // The first start pulls the image.
+    const startTimeout = '30 minutes'
+
+    // Before the start, as a `docker run` that fails or is stopped can still have made its container. A busy daemon can
+    // take past 10 seconds to remove it, and the scope's close must not leave it running.
+    yield* Effect.addFinalizer(() =>
+      Effect.ignore(
+        docker(['rm', '--force', '--volumes', container], '1 minute').pipe(
+          Effect.retry({ schedule: Schedule.spaced('1 second'), times: 2, while: whileUnavailable })
         )
+      )
     )
+
+    yield* hold === undefined
+      ? Effect.uninterruptible(docker(['run', '--detach', ...runOptions, CheckPostgresImage, ...server], startTimeout))
+      : hold(
+          [
+            'run',
+            '--interactive',
+            '--attach',
+            'stdin',
+            '--attach',
+            'stdout',
+            ...runOptions,
+            '--entrypoint',
+            'sh',
+            CheckPostgresImage,
+            '-c',
+            whileStdinIsOpen,
+            'sh',
+            ...server
+          ],
+          startTimeout
+        )
 
     const hostPort = publishedPort(yield* docker(['port', container, `${checkPostgresSandboxPort}/tcp`], '10 seconds'))
 

@@ -16,7 +16,7 @@ import type {
   TokenUsage
 } from '@kitman/core'
 import { isReleaseRun, releaseShortfall } from '@kitman/core/release-outcome'
-import { turnWords, unsettledItems } from '@kitman/core/run-display'
+import { forgeWaitWords, turnWords, unsettledItems } from '@kitman/core/run-display'
 import { queueWords } from '@kitman/core/run-queue'
 import { runGraphLayout, ticketOutcomeLabels } from '@kitman/core/run-tickets'
 import { stepFallbackWords } from '@kitman/core/step-fallback'
@@ -241,6 +241,11 @@ export const runBanner = (shown: RunShow, questionId?: string): RunBanner | unde
   if (turns.length > 0 && (shown.display.state === 'queued' || shown.display.state === 'running'))
     return { kind: 'turn', title: 'Waiting for its turn', items: turns.map(turnWords) }
 
+  const onForge = shown.waiting.flatMap(entry => forgeWaitWords(entry) ?? [])
+
+  if (onForge.length > 0 && (shown.display.state === 'queued' || shown.display.state === 'running'))
+    return { kind: 'queued', title: 'Waiting for the forge', items: onForge }
+
   const places = [
     ...shown.waiting.flatMap(entry => (entry.kind === 'queue' ? [entry] : [])),
     ...(shown.queuedBelow ?? [])
@@ -267,7 +272,9 @@ export const runBanner = (shown: RunShow, questionId?: string): RunBanner | unde
                     ? 'Waiting for disk space on a Runner'
                     : places.some(place => place.hostPressure !== undefined)
                       ? 'Waiting for host pressure on a Runner to subside'
-                      : 'Waiting for a Runner slot',
+                      : places.some(place => place.givenBack !== undefined)
+                        ? 'Runners keep giving its check back'
+                        : 'Waiting for a Runner slot',
             items: places.map(queueItem)
           }
 

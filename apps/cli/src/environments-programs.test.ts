@@ -4,7 +4,7 @@ import { makeCheckEnvironments } from '@kitman/agent-runtime/check-environments'
 import { Engine } from '@kitman/agent-runtime/environment/engine'
 import { buildRelayKit, RecordedActivity, rpcServer, workFor } from '@kitman/agent-runtime/kit-program.test-support'
 import { kitmanBundles } from '@kitman/agent-runtime/loop-bundles'
-import { programProcessExecutor } from '@kitman/agent-runtime/program-process'
+import { programProcessExecutor, type KitWorkUnit } from '@kitman/agent-runtime/program-process'
 import { journalSuccess } from '@kitman/core'
 import { decodeJsonStringSync } from '@kitman/core/json'
 import * as Config from 'effect/Config'
@@ -65,7 +65,13 @@ const sharedRunner = Effect.gen(function* () {
     return {
       environments,
       programs,
-      run: programProcessExecutor({ bundles, apiUrl, sandbox: { runner, backend: 'vm', environments: programs } })
+      run: (work: KitWorkUnit, { settled = false } = {}) =>
+        programProcessExecutor({
+          bundles,
+          apiUrl,
+          isSettled: () => Effect.succeed(settled),
+          sandbox: { runner, backend: 'vm', environments: programs }
+        })(work)
     }
   })
 
@@ -94,7 +100,7 @@ realEngineTests(it => {
         )
 
         const work = workFor({ digest: built.digest, mode: 'write' })
-        expect(yield* first.run(work)).toEqual({ status: 'settled' })
+        expect(yield* first.run(work, { settled: true })).toEqual({ status: 'settled' })
         const calls = yield* server.callsUntil('Suspend')
         expect(calls.map(({ rpc, accepted }) => [rpc, accepted])).toEqual([
           ['RecordActivity', true],
@@ -133,7 +139,7 @@ realEngineTests(it => {
           }
         })
 
-        expect(yield* second.run(again)).toEqual({ status: 'settled' })
+        expect(yield* second.run(again, { settled: true })).toEqual({ status: 'settled' })
         expect((yield* server.callsUntil('FinishProgram')).at(-1)).toMatchObject({
           credential: again.program.credential,
           accepted: true,
@@ -155,18 +161,21 @@ realEngineTests(it => {
         const paths = [`${home}/secret`, runner.authStore, `${runner.bundleCache}/${built.digest}.js`]
 
         expect(
-          yield* run({
-            ...workFor({ digest: built.digest, mode: 'write', loop: 'prober' }),
-            network: { hosts: ['declared.test'] },
-            input: {
-              read: paths,
-              write: ['/opt/kitman-program/loop.js', '/opt/kitman/kitman/kitman'],
-              ask: [
-                { host: 'declared.test', port },
-                { host: 'undeclared.test', port }
-              ]
-            }
-          })
+          yield* run(
+            {
+              ...workFor({ digest: built.digest, mode: 'write', loop: 'prober' }),
+              network: { hosts: ['declared.test'] },
+              input: {
+                read: paths,
+                write: ['/opt/kitman-program/loop.js', '/opt/kitman/kitman/kitman'],
+                ask: [
+                  { host: 'declared.test', port },
+                  { host: 'undeclared.test', port }
+                ]
+              }
+            },
+            { settled: true }
+          )
         ).toEqual({ status: 'settled' })
 
         const refused = (yield* (yield* EgressUnderTest).log)

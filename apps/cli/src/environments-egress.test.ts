@@ -162,6 +162,7 @@ const environmentBehindEgress = Effect.gen(function* () {
 
   const egress = yield* startEgress({
     files: egressFiles,
+    authorities: `${egressFiles.directory}/authorities`,
     port: yield* freePort('egress-under-test'),
     lookup: host =>
       Effect.sync(() => {
@@ -305,7 +306,7 @@ realEngineTests(it => {
         skip(dockerObstacle !== undefined, dockerObstacle)
 
         const { vm, port, lookups, refusals, shell } = yield* environmentBehindEgress
-        const curl = (host: string) => `curl -sS -m 20 http://${host}:${port}/`
+        const curl = (host: string) => `curl -sS --fail -m 20 http://${host}:${port}/`
         const inContainer = (host: string) => `docker run --rm local /usr/${curl(host).replace('curl', 'bin/curl')}`
         const failed = (command: string) => `${command} 2>/dev/null || echo refused`
 

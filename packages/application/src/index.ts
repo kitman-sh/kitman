@@ -139,6 +139,8 @@ export * from './repository-profile-checks'
 
 export { recordProjectPlatform } from './project-platform'
 
+export { recordDeployNeedsSshAgent } from './deploy-ssh-agents'
+
 export * from './owner'
 
 export * from './kit.store'

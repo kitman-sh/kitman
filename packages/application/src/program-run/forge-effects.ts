@@ -27,8 +27,15 @@ import { inRunsBelow } from '@kitman/db/runs-below'
 import { and, desc, eq, inArray, isNull, lte, ne, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
+import * as Result from 'effect/Result'
 import * as Schema from 'effect/Schema'
-import { ApplicationError } from '../errors'
+import { ApplicationError, ApplicationNotFoundError, DeliveryGrantRequired } from '../errors'
+import {
+  authorizeDeliveryActIn,
+  type DeliveryAuthorization,
+  settleEnqueuedMergeIn,
+  settleGrantActIn
+} from '../mission-delivery-grant'
 import { linkBySignal, linkedTaskIds, tasksOf } from '../change-request-tasks'
 import { observedChangeRequest, runMilestone, type RunWriteBackMilestone } from '../notifications'
 import type { Transaction } from '../program-journal'
@@ -356,6 +363,22 @@ export interface ForgeEffectsStore {
     commit?: { readonly parents: readonly string[]; readonly head: string }
   ) => Effect.Effect<void, Error>
   /**
+   * Checks the lease and `merge_change_request`, and that a merge in a Mission needs no delivery grant, was approved by
+   * a person, or has a live grant, whose act it records as started. Fails with `DeliveryGrantRequired` otherwise.
+   */
+  readonly authorizeMerge: (
+    lease: ProgramLease,
+    merge: { readonly step: string; readonly changeRequestId: string; readonly head?: string | undefined }
+  ) => Effect.Effect<DeliveryAuthorization, Error>
+  /** Records how a merge a delivery grant allowed ended, whoever holds the Run's lease by then. */
+  readonly settleMerge: (settled: {
+    readonly runId: string
+    readonly stepKey: string
+    readonly outcome: 'merged' | 'enqueued' | 'failed' | 'refused'
+    readonly revision?: string | undefined
+    readonly detail?: string | undefined
+  }) => Effect.Effect<void, Error>
+  /**
    * Checks the lease and `publish_release`, and records the Release the Run tagged on its repository, cut from its base
    * branch or the branch it names, once per tag.
    */
@@ -375,6 +398,8 @@ export interface ForgeEffectsStore {
       readonly squashed?: boolean
       /** False when recording a tag made outside the Run so an existing forge webhook Release stands. */
       readonly takeOver?: boolean
+      /** The tag was already on the repository; this Run did not publish it, though an earlier one may have. */
+      readonly adopted?: boolean
     }
   ) => Effect.Effect<void, Error>
   /** Checks the lease and `write_back`, and gives the Run's Task the Run's milestone. */
@@ -1167,9 +1192,50 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
             revision,
             ...(commit === undefined ? undefined : { commit })
           })
+          yield* settleEnqueuedMergeIn(tx, { runId: run.id, changeRequestId, revision })
         })
       )
       .pipe(noticed),
+  authorizeMerge: (lease, { step, changeRequestId, head }) =>
+    db
+      .transaction(tx =>
+        Effect.gen(function* () {
+          const run = yield* requireGranted(tx, lease, 'merge_change_request')
+
+          const [found] = yield* tx
+            .select({ changeRequest: changeRequests, defaultBranch: repoBindings.defaultTargetBranch })
+            .from(changeRequests)
+            .innerJoin(repoBindings, eq(repoBindings.id, changeRequests.repoBindingId))
+            .where(and(eq(changeRequests.id, changeRequestId), eq(changeRequests.workspaceId, run.workspaceId)))
+            .limit(1)
+
+          if (found === undefined) return yield* new ApplicationNotFoundError('ChangeRequest not found')
+          const { changeRequest, defaultBranch } = found
+
+          return yield* authorizeDeliveryActIn(tx, {
+            run,
+            act: 'merge',
+            stepKey: step,
+            changeRequestId,
+            head,
+            repoBindingId: changeRequest.repoBindingId,
+            sourceBranch: changeRequest.sourceBranch,
+            targetBranch: changeRequest.targetBranch,
+            defaultBranch
+          }).pipe(
+            Effect.map(Result.succeed),
+            Effect.catchIf(
+              error => error instanceof DeliveryGrantRequired,
+              refused => Effect.succeed(Result.fail(refused))
+            )
+          )
+        })
+      )
+      .pipe(
+        // Failed only once the transaction that recorded the refusal committed.
+        Effect.flatMap(Effect.fromResult)
+      ),
+  settleMerge: settled => db.transaction(tx => settleGrantActIn(tx, { act: 'merge', ...settled })),
   recordReleased: (lease, release) =>
     db
       .transaction(tx =>
@@ -1192,6 +1258,7 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
             url: release.url,
             runId: run.id,
             ...(release.takeOver === undefined ? undefined : { takeOver: release.takeOver }),
+            ...(release.adopted === undefined ? undefined : { adopted: release.adopted }),
             publishedAt: yield* currentDate
           })
         })
@@ -1308,7 +1375,7 @@ const unchangedProblem = (catchUp: CatchUp) => {
   return undefined
 }
 
-const decodeCatchUp = Schema.decodeUnknownOption(CatchUp)
+export const decodeCatchUp = Schema.decodeUnknownOption(CatchUp)
 
 /**
  * The catch-up report of the base sync Step `sync` of `run`, and the approval of the head it merged from, which nobody
@@ -1895,7 +1962,7 @@ const forgeTarget = (row: typeof repoBindings.$inferSelect): ChangeRequestReposi
 }
 
 /** The Run's repository, as a forge target. */
-const runRepository = (
+export const runRepository = (
   tx: Transaction,
   run: typeof runs.$inferSelect,
   repoBindingId: string | null = run.repoBindingId
@@ -1929,7 +1996,7 @@ const epicTaskOf = (input: JsonValue | null) =>
  * The Run's base branch: a target branch made from the next layer's, a Milestone's from its Project's and that from the
  * default branch, or an epic's made from its epic Task's target branch; refused when it is the default branch.
  */
-const baseTargetIn = (tx: Transaction, run: typeof runs.$inferSelect) =>
+export const baseTargetIn = (tx: Transaction, run: typeof runs.$inferSelect) =>
   Effect.gen(function* () {
     const { row, target } = yield* runRepository(tx, run)
 
@@ -2098,16 +2165,20 @@ const taskKeyOf = (tx: Transaction, run: typeof runs.$inferSelect) =>
  * from its target branch when the Run starts from one, made first from the layers beneath it and that repository's
  * default branch.
  */
-const integrationTargetIn = (tx: Transaction, run: typeof runs.$inferSelect, repoBindingId: string | null) =>
+export const integrationTargetIn = (tx: Transaction, run: typeof runs.$inferSelect, repoBindingId: string | null) =>
   Effect.gen(function* () {
     const { row, target } = yield* runRepository(tx, run, repoBindingId)
     const onTarget = isTargetLayer(run.baseBranchLayer) ? run.baseBranchLayer : undefined
     const base = runBaseOn(run, row)
 
     const beneath =
-      row.id === run.repoBindingId || onTarget === undefined || run.taskId === null
+      row.id === run.repoBindingId || onTarget === undefined
         ? undefined
-        : madeFrom(yield* taskBranchLayers(tx, run.workspaceId, run.taskId), row.defaultTargetBranch, onTarget)
+        : madeFrom(
+            run.taskId === null ? {} : yield* taskBranchLayers(tx, run.workspaceId, run.taskId),
+            row.defaultTargetBranch,
+            onTarget
+          )
 
     const madeFirst =
       beneath === undefined

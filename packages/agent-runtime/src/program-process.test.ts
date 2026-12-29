@@ -4,6 +4,7 @@ import { journalSuccess, type ProgramCrash } from '@kitman/core'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { LeaseRevoked } from '@kitman/live/rpc/runner'
 import * as ConfigProvider from 'effect/ConfigProvider'
+import * as Data from 'effect/Data'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
@@ -25,6 +26,8 @@ import { makeReplicaSignals, runReplica, type RunnerReplicaControl } from './run
 import { onRunnerHost } from './runner-host-cause'
 import { commandHostProbe, probeSandboxHost } from './sandbox-host'
 
+class HeartbeatRefused extends Data.TaggedError('HeartbeatRefused')<{ readonly message: string }> {}
+
 describe('a Kit Run as its own process', () => {
   let built: { readonly bundle: Uint8Array; readonly digest: string }
 
@@ -34,7 +37,7 @@ describe('a Kit Run as its own process', () => {
   )
 
   /** Runs one Work Unit through a replica slot whose executor spawns the bundle, as the CLI Runner does. */
-  const replica = (work: KitWorkUnit, apiUrl: string) =>
+  const replica = (work: KitWorkUnit, apiUrl: string, { settled = false } = {}) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner
@@ -66,7 +69,7 @@ describe('a Kit Run as its own process', () => {
       }
 
       // A bundle is a Bun program, as the Runner's own runtime runs it; this test's runtime is Node.
-      const execute = programProcessExecutor({ bundles, apiUrl, bun: 'bun' })
+      const execute = programProcessExecutor({ bundles, apiUrl, isSettled: () => Effect.succeed(settled), bun: 'bun' })
 
       const result = yield* runReplica(
         control,
@@ -100,7 +103,7 @@ describe('a Kit Run as its own process', () => {
         Effect.gen(function* () {
           const server = yield* rpcServer
           const work = workFor({ digest: built.digest, mode: 'write' })
-          const slot = yield* replica(work, server.apiUrl)
+          const slot = yield* replica(work, server.apiUrl, { settled: true })
           const calls = yield* server.callsUntil('Suspend')
 
           expect(yield* Fiber.await(slot.result)).toEqual(Exit.succeed({ status: 'completed', workUnitId: 'work-1' }))
@@ -244,7 +247,9 @@ describe('a Kit Run as its own process', () => {
 
       const work = workFor({ digest: built.digest, mode: 'write' })
 
-      yield* programProcessExecutor({ bundles, apiUrl: 'http://kitman.test' })(work).pipe(
+      yield* programProcessExecutor({ bundles, apiUrl: 'http://kitman.test', isSettled: () => Effect.succeed(false) })(
+        work
+      ).pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         Effect.provideService(
           ConfigProvider.ConfigProvider,
@@ -324,6 +329,7 @@ describe('a Kit Run as its own process', () => {
             const outcome = yield* programProcessExecutor({
               bundles,
               apiUrl: server.apiUrl,
+              isSettled: () => Effect.succeed(true),
               bun: 'bun',
               sandbox: { backend: 'srt', runner }
             })(work)
@@ -374,6 +380,7 @@ describe('a Kit Run as its own process', () => {
           const outcome = yield* programProcessExecutor({
             bundles,
             apiUrl: 'https://kitman.test',
+            isSettled: () => Effect.succeed(true),
             sandbox: {
               backend: 'docker',
               docker: { containers, image: 'unused', user: '1000:1000' },
@@ -403,6 +410,59 @@ describe('a Kit Run as its own process', () => {
       )
     )
 
+    it.live.each([
+      { exitCode: 0, probe: 'finds it unsettled', isSettled: () => Effect.succeed(false), status: 'deferred' },
+      {
+        exitCode: 0,
+        probe: 'gets no answer',
+        isSettled: () => Effect.fail(new HeartbeatRefused({ message: 'stale' })),
+        status: 'deferred'
+      },
+      { exitCode: 1, probe: 'finds it unsettled', isSettled: () => Effect.succeed(false), status: 'deferred' },
+      { exitCode: 1, probe: 'finds it settled', isSettled: () => Effect.succeed(true), status: 'settled' }
+    ])(
+      'reports a program that exited with code $exitCode as $status when the Runner asks after its Work Unit and $probe',
+      ({ exitCode, isSettled, status }) =>
+        run(
+          Effect.gen(function* () {
+            const { runner, bundles } = yield* runnerState
+
+            const containers: ContainerRunner = {
+              cpuTime: () => Effect.undefined,
+              createInternalNetwork: () => Effect.void,
+              run: () => Effect.void,
+              exec: () => Effect.succeed({ exitCode, output: '' }),
+              connect: () => Effect.void,
+              disconnect: () => Effect.void,
+              removeLabelled: () => Effect.void
+            }
+
+            const outcome = yield* programProcessExecutor({
+              bundles,
+              apiUrl: 'https://kitman.test',
+              isSettled,
+              sandbox: {
+                backend: 'docker',
+                docker: { containers, image: 'unused', user: '1000:1000' },
+                runnerId: 'runner-1',
+                runner
+              }
+            })(workFor({ digest: built.digest, mode: 'write' }))
+
+            expect(outcome).toEqual(
+              status === 'settled'
+                ? { status }
+                : {
+                    status,
+                    crashed: {
+                      reason: `it exited with code ${exitCode}${exitCode === 0 ? ' without settling its Work Unit' : ''}`
+                    }
+                  }
+            )
+          })
+        )
+    )
+
     it.live(
       'in vm, runs a Loop to its Output in an Environment of its own, which is deleted after it',
       () =>
@@ -423,6 +483,7 @@ describe('a Kit Run as its own process', () => {
             const outcome = yield* programProcessExecutor({
               bundles,
               apiUrl: server.apiUrl,
+              isSettled: () => Effect.succeed(true),
               sandbox: { backend: 'vm', environments: programs, runner }
             })(work)
 
@@ -473,6 +534,7 @@ describe('a Kit Run as its own process', () => {
             const outcome = yield* programProcessExecutor({
               bundles,
               apiUrl: 'http://127.0.0.1:9',
+              isSettled: () => Effect.succeed(false),
               sandbox: { backend: 'vm', environments: programs, runner }
             })(workFor({ digest: built.digest, mode: 'write', loop: 'missing' }))
 
@@ -509,6 +571,7 @@ describe('a Kit Run as its own process', () => {
             programProcessExecutor({
               bundles,
               apiUrl: 'http://127.0.0.1:9',
+              isSettled: () => Effect.succeed(false),
               sandbox: { backend: 'vm', environments: programs, runner }
             })(workFor({ digest: built.digest, mode: 'hold' }))
           )
@@ -553,6 +616,7 @@ describe('a Kit Run as its own process', () => {
             const execute = programProcessExecutor({
               bundles,
               apiUrl: 'https://kitman.test',
+              isSettled: () => Effect.succeed(false),
               sandbox: { backend: 'vm', environments: programs, runner }
             })
 
@@ -591,6 +655,7 @@ describe('a Kit Run as its own process', () => {
               programProcessExecutor({
                 bundles,
                 apiUrl,
+                isSettled: () => Effect.succeed(false),
                 sandbox: { backend: 'vm', environments: programs, runner }
               })({ ...workFor({ digest: built.digest, mode: 'write' }), storageOrigin })
 
@@ -626,9 +691,12 @@ describe('a Kit Run as its own process', () => {
             const bundle = yield* bundles.file(built.digest)
 
             const attempt = (programs: ProgramEnvironments, apiUrl: string, work: KitWorkUnit) =>
-              programProcessExecutor({ bundles, apiUrl, sandbox: { backend: 'vm', environments: programs, runner } })(
-                work
-              )
+              programProcessExecutor({
+                bundles,
+                apiUrl,
+                isSettled: () => Effect.succeed(true),
+                sandbox: { backend: 'vm', environments: programs, runner }
+              })(work)
 
             const before = yield* rpcServer
             const { programs: killed } = yield* process
@@ -684,6 +752,7 @@ describe('a Kit Run as its own process', () => {
           const outcome = yield* programProcessExecutor({
             bundles,
             apiUrl: 'https://kitman.test',
+            isSettled: () => Effect.succeed(false),
             sandbox: { backend: undefined, runner }
           })(workFor({ digest: built.digest, mode: 'write' }))
 
@@ -706,6 +775,7 @@ describe('a Kit Run as its own process', () => {
             const crashed = programProcessExecutor({
               bundles,
               apiUrl: 'https://kitman.test',
+              isSettled: () => Effect.succeed(false),
               sandbox: { backend: 'srt', runner, srtCommand: ['/nonexistent/srt'] }
             })(workFor({ digest: built.digest, mode: 'write' }))
 
@@ -787,7 +857,7 @@ describe('a Kit Run as its own process', () => {
             }
           })
 
-          const slot = yield* replica(work, restarted.apiUrl)
+          const slot = yield* replica(work, restarted.apiUrl, { settled: true })
           const calls = yield* restarted.callsUntil('FinishProgram')
 
           expect(yield* Fiber.await(slot.result)).toEqual(Exit.succeed({ status: 'completed', workUnitId: 'work-1' }))

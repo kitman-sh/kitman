@@ -114,6 +114,8 @@ export type MergeThrough = typeof MergeThrough.Type
 export const mergeTurnResource = (repoBindingId: string | undefined, branch: string) =>
   resourceNameOf(`merge:${repoBindingId === undefined ? '' : `${repoBindingId}:`}${branch}`)
 
+export const isMergeTurn = (resource: string) => resource.startsWith(mergeTurnResource(undefined, ''))
+
 /** `name` as a ResourceName: lowercased, each run of other characters, such as a branch's `/`, made `-`. */
 export const resourceNameOf = (name: string) =>
   name

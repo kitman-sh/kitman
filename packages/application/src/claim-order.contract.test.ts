@@ -77,6 +77,7 @@ import {
   claimQueued,
   claimServed
 } from './program-run/shared'
+import { recordDeployNeedsSshAgent, unusableDeploySshAgents } from './deploy-ssh-agents'
 import { recordProjectPlatform } from './project-platform'
 import { runDisplays } from './run-displays'
 import { runHeaderOf } from './run-header'
@@ -1057,6 +1058,7 @@ const secondRunner = (
     readonly deployBesideSlots?: boolean
     readonly deployFromRelease?: boolean
     readonly deploySecrets?: boolean
+    readonly sshAgent?: NonNullable<RunnerCapabilities['sshAgent']>
     readonly harnesses?: readonly string[]
     readonly projectPlatforms?: readonly ProjectPlatform[]
     readonly harnessProviders?: HarnessProviders
@@ -1685,6 +1687,14 @@ contract('Claiming the oldest Run first', () => {
           })
         )
       )
+
+      const [claims] = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db.select({ unfinished: workUnits.leaseAttempt }).from(workUnits).where(eq(workUnits.id, found.unit.id))
+        )
+      )
+
+      expect(claims).toEqual({ unfinished: 0 })
 
       expect(yield* run(runner(space).claim(createId(), false, inSlot))).toBeUndefined()
       expect(
@@ -4979,6 +4989,95 @@ contract('Claiming the oldest Run first', () => {
       })
   )
 
+  describe("the SSH agents a repository's deploy needs", () => {
+    const deployCapabilities = {
+      command: true,
+      deployBesideSlots: true,
+      deployFromRelease: true,
+      deploySecrets: true
+    } as const
+
+    const unusableFor = (space: Workspace, target: string) =>
+      Effect.gen(function* () {
+        const db = yield* KitmanDb
+        const runId = yield* openRun(space, hoursAgo(1))
+        const [asking] = yield* db.select().from(runs).where(eq(runs.id, runId))
+        const [binding] = yield* db.select().from(repoBindings).where(eq(repoBindings.id, space.repoBindingId))
+
+        if (asking === undefined || binding === undefined) return yield* Effect.die('no Run in a repository')
+
+        return yield* db.transaction(tx => unusableDeploySshAgents(tx, asking, binding, target))
+      })
+
+    const readAs = (space: Workspace, branch: string, needed: boolean) =>
+      Effect.flatMap(KitmanDb, db =>
+        recordDeployNeedsSshAgent(db, { repoBindingId: space.repoBindingId, branch, needed })
+      )
+
+    it.live(
+      "lists the requester's personal Runner while its agent is unusable, and only where a deploy needs one",
+      () =>
+        Effect.gen(function* () {
+          const space = yield* run(workspace)
+          yield* run(sharePersonalRunner(space, yield* run(workspace)))
+          yield* run(reports(space, { ...deployCapabilities, sshAgent: 'empty' }))
+
+          expect(yield* run(unusableFor(space, 'production'))).toEqual([])
+
+          yield* run(readAs(space, 'release/next', true))
+          expect(yield* run(unusableFor(space, 'production'))).toEqual([])
+
+          yield* run(readAs(space, 'main', true))
+          expect(yield* run(unusableFor(space, 'production'))).toEqual([{ runner: 'One-slot runner', state: 'empty' }])
+
+          yield* run(reports(space, { sshAgent: 'unreachable' }))
+          expect(yield* run(unusableFor(space, 'production'))).toEqual([
+            { runner: 'One-slot runner', state: 'unreachable' }
+          ])
+
+          for (const sshAgent of ['ready', 'not_set'] as const) {
+            yield* run(reports(space, { sshAgent }))
+            expect(yield* run(unusableFor(space, 'production'))).toEqual([])
+          }
+
+          yield* run(reports(space, { sshAgent: 'empty' }))
+          yield* run(readAs(space, 'main', false))
+          expect(yield* run(unusableFor(space, 'production'))).toEqual([])
+        })
+    )
+
+    it.live("leaves out a Runner that cannot run the project's platform, so takes no deploy of it", () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        yield* run(reports(space, { ...deployCapabilities, projectPlatforms: ['linux'], sshAgent: 'empty' }))
+        yield* run(namesRunners(space, { production: [`${space.id}-runner`] }))
+        yield* run(readAs(space, 'main', true))
+
+        yield* run(repositoryIs(space, 'linux'))
+        expect(yield* run(unusableFor(space, 'production'))).toHaveLength(1)
+
+        yield* run(repositoryIs(space, 'macos'))
+        expect(yield* run(unusableFor(space, 'production'))).toEqual([])
+      })
+    )
+
+    it.live('leaves out a shared Runner, which runs no deploy script unless the target names it', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        yield* run(reports(space, { ...deployCapabilities, sshAgent: 'ready' }))
+        yield* run(secondRunner(space, { ...deployCapabilities, sshAgent: 'empty' }))
+        yield* run(readAs(space, 'main', true))
+
+        expect(yield* run(unusableFor(space, 'production'))).toEqual([])
+
+        yield* run(namesRunners(space, { production: [`${space.id}-runner-2`], staging: [`${space.id}-runner`] }))
+
+        expect(yield* run(unusableFor(space, 'production'))).toEqual([{ runner: 'Second runner', state: 'empty' }])
+        expect(yield* run(unusableFor(space, 'staging'))).toEqual([])
+      })
+    )
+  })
+
   it.live("refuses a Windows project's Run at its start, naming the platform", () =>
     Effect.gen(function* () {
       const space = yield* run(workspace)
@@ -5666,6 +5765,41 @@ contract('Claiming the oldest Run first', () => {
       expect(heldByUpdate?.updating).toContain('is draining to update to kitman 0.176.1')
       expect(heldByUpdate).not.toHaveProperty('hostPressure')
     })
+  )
+
+  it.live(
+    'says that a check keeps being given back once its lease was lost several times in a row, until it runs',
+    () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const checking = yield* run(verifying(space, hoursAgo(1), { resourceClass: 'compute' }))
+        const { claim } = runner(space)
+
+        const loseLease = Effect.gen(function* () {
+          const claimed = yield* run(claim(createId(), undefined, { pool: 'compute' }))
+          expect(claimed?.runId).toBe(checking)
+
+          yield* run(
+            Effect.flatMap(KitmanDb, db =>
+              db
+                .update(workUnits)
+                .set({ leaseExpiresAt: hoursAgo(1) })
+                .where(eq(workUnits.id, claimed?.id ?? ''))
+            )
+          )
+        })
+
+        yield* loseLease
+        yield* loseLease
+        expect((yield* run(queuedOf(checking)))[0]).not.toHaveProperty('givenBack')
+
+        yield* loseLease
+        const [place] = yield* run(queuedOf(checking))
+        expect(place?.givenBack).toBe('Runners claimed it 3 times in a row and gave it back unfinished each time')
+
+        yield* run(claim(createId(), undefined, { pool: 'compute' }))
+        expect(yield* run(queuedOf(checking))).toEqual([])
+      })
   )
 
   it.live('gives the slot of a Run that waits back, and queues it again for a slot once it has work', () =>

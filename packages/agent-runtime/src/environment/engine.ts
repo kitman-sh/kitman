@@ -6,6 +6,7 @@ import * as Schema from 'effect/Schema'
 import type * as Stream from 'effect/Stream'
 import type { EgressUnavailable } from '../egress/control'
 import type { EnvironmentPolicy } from '../egress/policy'
+import type { RefusedHost } from '../egress/refusal'
 
 /** How long an operation keeps trying to reach an Engine that does not answer, such as while its service restarts. */
 export const engineRetryTime = '60 seconds'
@@ -291,6 +292,8 @@ export type EngineValue = {
   ) => Effect.Effect<EnvironmentLoss | undefined, EngineUnavailable | EngineRefused>
   /** Holds an Environment to another `network` from its next connection on; its open ones to what that blocks are closed. */
   readonly setNetwork: (environment: string, network: EnvironmentNetwork) => Effect.Effect<void, EngineError>
+  /** The hosts Egress refused an Environment since its VM last started or resumed, once each. */
+  readonly refusedHosts: (environment: string) => Effect.Effect<readonly RefusedHost[], EngineError>
   /** The version of the Engine that answers. */
   readonly version: Effect.Effect<string, EngineUnavailable | EngineRefused>
   /** Names this run of Egress: every restart, which closes all connections, gives another. It waits for none. */

@@ -17,7 +17,11 @@ if (import.meta.main)
     const files = egressFilesIn(option('--directory'))
     const egress = `${files.directory}/behind.sock`
 
-    yield* startEgress({ files: { ...files, socket: egress }, port: Number(option('--port')) })
+    yield* startEgress({
+      files: { ...files, socket: egress },
+      authorities: `${files.directory}/authorities`,
+      port: Number(option('--port'))
+    })
     yield* (yield* FileSystem.FileSystem).remove(files.socket, { force: true })
     yield* controlSocketOfVersion({
       socket: files.socket,

@@ -141,6 +141,7 @@ const sessionLaunch = (input: {
       adapter: { ...adapter, autoPermissionArgs: [] },
       configDir: input.directory,
       home,
+      operatorPlugins: true,
       kitSetup: materializeKitSetup(input.harness, kits, agentSkills(input.open.agent)),
       webSearchOff: input.open.policies?.webSearch !== undefined,
       mcp: {

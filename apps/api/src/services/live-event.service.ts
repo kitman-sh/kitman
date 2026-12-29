@@ -60,6 +60,7 @@ import * as Layer from 'effect/Layer'
 import * as Schedule from 'effect/Schedule'
 import * as Semaphore from 'effect/Semaphore'
 import { teamReaderOf, type ActorContext } from '../auth/actor-context'
+import { CurrentWork } from '../main-thread-watch'
 import { isMemorySubjectScopeSql, memorySubjectReviewer, readableMemorySubject } from '@kitman/db/memory-reviewer'
 import { BadRequestError, ForbiddenError, HttpError, InternalError, NotFoundError, toApiError } from '../http-error'
 import { Db, type DbValue } from '../infra/db'
@@ -889,6 +890,10 @@ function validateStoredEventScopes(database: Pick<DbValue, 'select'>, events: re
   })
 }
 
+const webDelivery = 'delivering live events to a browser'
+
+const eventCatchup = 'catching up on live events'
+
 type LiveEventServiceConstruction = {
   readonly service: LiveEventServiceValue
   readonly fanoutSubscriptions: readonly { readonly dispose: () => Effect.Effect<void, Error> }[]
@@ -927,10 +932,14 @@ export const LiveEventServiceLive = Layer.effect(
     const testHooks = liveEventServiceTestHooks
     const workspaceAccess = yield* WorkspaceAccessService
     const fanout = yield* LiveEventFanoutService
-    const runBackground = yield* FiberSet.makeRuntime<never, void, never>()
+    const runFork = yield* FiberSet.makeRuntime<never, void, never>()
+
+    const runBackground = (work: string, job: Effect.Effect<void>) =>
+      runFork(Effect.provideService(job, CurrentWork, work))
 
     /** Starts `job` in the background and returns the Deferred that settles when it finishes. */
     const startCoalescedJob = (
+      work: string,
       register: (done: Deferred.Deferred<void, Error>) => void,
       unregister: () => void,
       job: Effect.Effect<void, Error>
@@ -938,6 +947,7 @@ export const LiveEventServiceLive = Layer.effect(
       const done = Deferred.makeUnsafe<void, Error>()
       register(done)
       runBackground(
+        work,
         job.pipe(
           Effect.onExit(exit => Effect.andThen(Effect.sync(unregister), Deferred.done(done, exit))),
           Effect.ignore
@@ -1843,6 +1853,7 @@ export const LiveEventServiceLive = Layer.effect(
 
       // One drain runs per subscription; requests made while it runs fold into another pass.
       const running = record.drainState.running ?? startCoalescedJob(
+        webDelivery,
         done => (record.drainState.running = done),
         () => delete record.drainState.running,
         Effect.gen(function* () {
@@ -1992,6 +2003,7 @@ export const LiveEventServiceLive = Layer.effect(
       const running =
         catchupState.running ??
         startCoalescedJob(
+          eventCatchup,
           done => (catchupState.running = done),
           () => delete catchupState.running,
           Effect.gen(function* () {
@@ -2107,7 +2119,7 @@ export const LiveEventServiceLive = Layer.effect(
             const starts = subscription.drainState.running === undefined
             const drained = requestWebDrain(subscription)
 
-            if (starts) runBackground(drained.pipe(Effect.tapError(recordWebDeliveryFailure), Effect.ignore))
+            if (starts) runBackground(webDelivery, drained.pipe(Effect.tapError(recordWebDeliveryFailure), Effect.ignore))
           }).pipe(
             Effect.tapError(error =>
               disposeWebSubscription(subscription.subscriptionId, recoveryReasonForError(error))
@@ -2191,7 +2203,7 @@ export const LiveEventServiceLive = Layer.effect(
     yield* Effect.forkScoped(
       Effect.schedule(
         Effect.sync(() => {
-          if (hasCatchupWork()) runBackground(requestCatchup())
+          if (hasCatchupWork()) runBackground(eventCatchup, requestCatchup())
         }),
         Schedule.fixed(Math.max(limits.fanoutCatchupIntervalMs, 1))
       )
@@ -2397,6 +2409,7 @@ export const LiveEventServiceLive = Layer.effect(
       const delayMs = Math.max((parseDate(entry.expiresAt)?.getTime() ?? Number.NaN) - (yield* Clock.currentTimeMillis), 0)
 
       const timer = runBackground(
+        'expiring live presence',
         Effect.sleep(delayMs).pipe(
           Effect.andThen(
             Effect.suspend(() => {
@@ -2761,7 +2774,7 @@ export const LiveEventServiceLive = Layer.effect(
           // The replay-complete acknowledgement must return before post-boundary callbacks begin.
           // Otherwise the RPC waits for the entire durable backlog while the browser is still
           // buffering pre-ready frames, creating a handshake deadlock/backpressure loop.
-          runBackground(Effect.sleep(0).pipe(Effect.andThen(requestWebDrain(subscription)), Effect.ignore))
+          runBackground(webDelivery, Effect.sleep(0).pipe(Effect.andThen(requestWebDrain(subscription)), Effect.ignore))
         }
 
         subscription.lastAckedCursor = input.cursor
