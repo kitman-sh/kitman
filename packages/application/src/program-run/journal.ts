@@ -29,6 +29,7 @@ import * as Schema from 'effect/Schema'
 import type { KitmanDbValue } from '../db'
 import { ApplicationError } from '../errors'
 import { expireEventWaits, expiredWaitWhere } from '../event-waits'
+import { settleDeploysOfEndedRunIn } from '../mission-delivery-grant'
 import { notifySettled } from '../notifications'
 import { insertOrchestration, offerResume, resolveDeferred, settleChild, type Transaction } from '../program-journal'
 import { occupationEnded } from '../run-idle'
@@ -209,6 +210,7 @@ export const endRunIn = (tx: Transaction, runId: string, { status, ...ended }: E
     yield* claimsSettledIn(tx, settled, now, 'died' in ended && ended.died)
     yield* readyAfterRunIn(tx, settled, now)
     yield* buildEndedIn(tx, settled)
+    yield* settleDeploysOfEndedRunIn(tx, settled)
     yield* deployFinishedIn(tx, settled)
     yield* releaseFinishedIn(tx, settled)
     yield* runFailedIn(tx, settled)
