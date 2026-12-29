@@ -21,6 +21,7 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
 import conductor, { ciFixed } from './conductor'
+import { timedOutAt } from './overload.test-support'
 
 const green = (head: string): PipelineStatus => ({ head, status: 'success', source: 'forge', jobs: [] })
 
@@ -281,6 +282,22 @@ const conductorOn = (
     }))
   )
 }
+
+const passedAgainOn = (head: string): VerifyResult => ({
+  revision: head,
+  tree: head,
+  passed: true,
+  checks: [
+    {
+      name: 'platform-quality',
+      command: 'bun run platform-quality',
+      status: 'passed',
+      preExisting: false,
+      durationMs: 1,
+      evidenceId: 'evidence-alone'
+    }
+  ]
+})
 
 /** Kitman's run of a pipeline's failing Runner checks at `head` before a ci-fix, which fails them again. */
 const failsAgainAt = (head: string, ...names: readonly string[]) => ({
@@ -1688,7 +1705,7 @@ describe('conductor', () => {
       expect(output(run.result)).toMatchObject({
         status: 'needs_you',
         reason:
-          'The failing job could not run on the Runner, an infrastructure failure: Docker failed to start or keep the job container running'
+          'The Runner kept the failing job from judging the code, an infrastructure failure: Docker failed to start or keep the job container running'
       })
       expect(run.agentLaunches.map(launch => launch.step)).toEqual([])
     })
@@ -4958,7 +4975,7 @@ describe('conductor', () => {
       expect(output(run.result)).toMatchObject({
         status: 'needs_you',
         reason:
-          "The failing job could not run on the Runner, an infrastructure failure: The Runner's Docker removed the job's containers before its tests",
+          "The Runner kept the failing job from judging the code, an infrastructure failure: The Runner's Docker removed the job's containers before its tests",
         fixRounds: 0
       })
     })
@@ -4976,7 +4993,7 @@ describe('conductor', () => {
       summary: "The Runner's Docker removed the job's containers before its tests"
     }
 
-    const infrastructureReason = `The failing job could not run on the Runner, an infrastructure failure: ${stoppedByRunner.summary}`
+    const infrastructureReason = `The Runner kept the failing job from judging the code, an infrastructure failure: ${stoppedByRunner.summary}`
 
     it('stops for a person when the Runner stopped the check, rather than calling the target red', async () => {
       const run = await Effect.runPromise(
@@ -6656,6 +6673,142 @@ describe('conductor', () => {
 
       expect(output(run.result)).toMatchObject({ status: 'merged' })
       expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: 'h1' }])
+    })
+
+    const failingAgain = 'looked/failureRechecked/failing-again'
+
+    const slowOnRunner: PipelineStatus = {
+      head: 'h1',
+      status: 'failed',
+      source: 'reported',
+      jobs: [{ name: 'platform-quality', status: 'failed', logTail: 'FAIL a.test.ts' }],
+      runnerChecks: ['platform-quality']
+    }
+
+    it('lands on its turn, with no ci-fix, a head whose check passes alone after it only timed out under overload', async () => {
+      const run = await Effect.runPromise(
+        conductorOn([slowOnRunner, { ...green('h1'), source: 'reported', runnerChecks: ['platform-quality'] }], {
+          input: { merge: true },
+          verifications: {
+            [failingAgain]: timedOutAt(60, failsAgainAt('h1')),
+            [`${failingAgain}-alone`]: passedAgainOn('h1')
+          },
+          events: {
+            'looked#2/mergeable': landed['looked/mergeable'],
+            'looked#2/approved': kitmanApprovedAt('h1'),
+            'looked#3/mergeable': landed['looked/mergeable'],
+            'looked#3/approved': kitmanApprovedAt('h1')
+          }
+        })
+      )
+
+      expect(run.verifyLaunches).toContainEqual(
+        expect.objectContaining({ step: `${failingAgain}-alone`, revision: 'h1', resourceClass: 'exclusive' })
+      )
+      expect(run.reports).toEqual([{ changeRequestId: 'cr-1', verification: `${failingAgain}-alone` }])
+      expect(run.agentLaunches).toEqual([])
+      expect(output(run.result)).toMatchObject({ status: 'merged', fixRounds: 0 })
+    })
+
+    it('stops for a person, naming the overload, when the check times out alone on a Runner still overloaded', async () => {
+      const slow = timedOutAt(60, failsAgainAt('h1'))
+
+      const run = await Effect.runPromise(
+        conductorOn([slowOnRunner], {
+          input: { merge: true },
+          verifications: { [failingAgain]: slow, [`${failingAgain}-alone`]: slow }
+        })
+      )
+
+      expect(output(run.result)).toMatchObject({
+        status: 'needs_you',
+        reason: expect.stringContaining('the Runner was overloaded, at a load of 60 on 24 cores'),
+        fixRounds: 0
+      })
+      expect(run.agentLaunches).toEqual([])
+    })
+
+    it('runs what only timed out alone when a check the pipeline does not call failing fails beside it', async () => {
+      const both = { ...slowOnRunner, runnerChecks: ['platform-quality', 'lint'] }
+      const slow = timedOutAt(60, failsAgainAt('h1'))
+      const beside = { ...slow, checks: [...slow.checks, ...failsAgainAt('h1', 'lint').checks] }
+
+      const run = await Effect.runPromise(
+        conductorOn([both], {
+          input: { merge: true },
+          verifications: { [failingAgain]: beside, [`${failingAgain}-alone`]: beside }
+        })
+      )
+
+      expect(run.verifyLaunches.map(({ step }) => step)).toContain(`${failingAgain}-alone`)
+      expect(output(run.result)).toMatchObject({
+        status: 'needs_you',
+        reason: expect.stringContaining('the Runner was overloaded')
+      })
+    })
+
+    const withLint = ['platform-quality', 'lint']
+    const besideLint: PipelineStatus = { ...slowOnRunner, runnerChecks: withLint }
+
+    /** The pipeline's failing check passes there, and `lint`, which it does not call failing, only timed out. */
+    const onlyLintTimedOut = timedOutAt(60, {
+      ...failsAgainAt('h1', 'lint'),
+      checks: [...passedAgainOn('h1').checks, ...failsAgainAt('h1', 'lint').checks]
+    })
+
+    it('fixes nothing when only a check the pipeline does not call failing timed out under overload, and passes alone', async () => {
+      const run = await Effect.runPromise(
+        conductorOn([besideLint, { ...green('h1'), source: 'reported', runnerChecks: withLint }], {
+          input: { merge: true },
+          verifications: { [failingAgain]: onlyLintTimedOut, [`${failingAgain}-alone`]: passedAgainOn('h1') },
+          events: {
+            'looked#2/mergeable': landed['looked/mergeable'],
+            'looked#2/approved': kitmanApprovedAt('h1'),
+            'looked#3/mergeable': landed['looked/mergeable'],
+            'looked#3/approved': kitmanApprovedAt('h1')
+          }
+        })
+      )
+
+      expect(run.reports).toEqual([{ changeRequestId: 'cr-1', verification: `${failingAgain}-alone` }])
+      expect(run.agentLaunches).toEqual([])
+      expect(output(run.result)).toMatchObject({ status: 'merged', fixRounds: 0 })
+    })
+
+    it('names the overload when only a check the pipeline does not call failing times out alone too', async () => {
+      const run = await Effect.runPromise(
+        conductorOn([besideLint], {
+          input: { merge: true },
+          verifications: { [failingAgain]: onlyLintTimedOut, [`${failingAgain}-alone`]: onlyLintTimedOut }
+        })
+      )
+
+      expect(output(run.result)).toMatchObject({
+        status: 'needs_you',
+        reason: expect.stringContaining('the Runner was overloaded, at a load of 60 on 24 cores'),
+        fixRounds: 0
+      })
+      expect(run.agentLaunches).toEqual([])
+    })
+
+    it('calls no target red for a check that only timed out there under overload', async () => {
+      const run = await Effect.runPromise(
+        conductorOn([{ ...slowOnRunner, target: { branch: 'main', head: 'e'.repeat(40), jobs: [] } }, green('h1')], {
+          input: { merge: true, branch: 'main' },
+          verifications: {
+            'looked/targetChecked/target-check': timedOutAt(60, failsAgainAt('e'.repeat(40))),
+            [failingAgain]: passedAgainOn('h1')
+          },
+          events: {
+            'looked#2/mergeable': landed['looked/mergeable'],
+            'looked#2/approved': kitmanApprovedAt('h1')
+          }
+        })
+      )
+
+      expect(run.steps.some(({ name }) => name.endsWith('/below') || name.endsWith('/target-red'))).toBe(false)
+      expect(run.followUps).toEqual([])
+      expect(output(run.result)).toMatchObject({ status: 'merged' })
     })
 
     it('ends a ci-fix Onward without agent work when the failing check passes at the current head', async () => {

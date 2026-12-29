@@ -1,5 +1,5 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
-import { describe, expect, it } from '@effect/vitest'
+import { beforeAll, describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
 import { createId } from '@kitman/core'
 import { toDate, wallClockMillis } from '@kitman/core/time'
@@ -84,6 +84,8 @@ const show = (runId: string, cookie: string) =>
   })
 
 contract('runs.show for a Run with no Task', () => {
+  beforeAll(() => Effect.runPromise(Effect.asVoid(app)))
+
   it.live(
     "refuses a teamless Run of a private Mission or Vision to a Workspace member outside it, and shows a Team's Run as before",
     () =>

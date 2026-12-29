@@ -53,7 +53,9 @@ import {
   type TrainSpec,
   type VerificationEvidence,
   type WorkUnitOutcome,
-  missingDirectoryOutput
+  missingDirectoryOutput,
+  noFailuresSeen,
+  seeFailures
 } from '@kitman/core'
 import { hostCauseOfError, verifiedOnHost } from './runner-host-cause'
 import type { DiskSpace } from './step-containers'
@@ -1113,7 +1115,7 @@ type CheckFileKeeper = ReturnType<typeof checkFileKeeper>
  * A check's tests, by the JUnit reports it left in `filesDir` and the failed ones it `printed`, and each reported test's
  * status by its full id; an unreadable report counts as none.
  */
-const checkedTests = (filesDir: string, printed: readonly string[]) =>
+const checkedTests = (filesDir: string, printed: readonly string[], failedBesidesTests: boolean) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
@@ -1126,7 +1128,7 @@ const checkedTests = (filesDir: string, printed: readonly string[]) =>
       )
     )
 
-    return { tests: checkTests(reports.flat(), printed), statuses: testOutcomes(reports.flat()) }
+    return { tests: checkTests(reports.flat(), printed, failedBesidesTests), statuses: testOutcomes(reports.flat()) }
   }).pipe(Effect.orElseSucceed(() => ({ tests: checkTests([], printed), statuses: testOutcomes([]) })))
 
 /** Fails the verification: the checks cannot run as the repository declares them. */
@@ -1458,6 +1460,20 @@ const printedFailures = (output: string) =>
     )
   }).pipe(Effect.orElseSucceed(() => []))
 
+/** Whether the whole output at `output` shows anything failing besides tests; so too when it cannot be read. */
+const failuresBesidesTests = (output: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+
+    const seen = yield* fs.stream(output).pipe(
+      Stream.decodeText,
+      Stream.splitLines,
+      Stream.runFold(() => noFailuresSeen, seeFailures)
+    )
+
+    return seen.besidesTests
+  }).pipe(Effect.orElseSucceed(() => true))
+
 const maxParallelFailures = 10
 
 /** Far more lines than the tail keeps, so a secret printed over several lines is redacted whole. */
@@ -1611,7 +1627,8 @@ const runCheck = <E, R>(
 
     const printed = ran.exitCode === 0 ? [] : yield* printedFailures(output)
     const failedInParallel = ran.exitCode === 0 ? [] : yield* parallelFailures(output)
-    const { tests: checked, statuses } = yield* checkedTests(filesDir, printed)
+    const failedBesidesTests = ran.exitCode !== 0 && (yield* failuresBesidesTests(output))
+    const { tests: checked, statuses } = yield* checkedTests(filesDir, printed, failedBesidesTests)
     const { failedTests, ...tests } = checked
 
     if (keepGate?.wait !== undefined) yield* keepGate.wait
@@ -2272,6 +2289,22 @@ export const afterFreshService = (
   again: RanCheck,
   judging?: Failures,
   skipped: readonly string[] = []
+): RanCheck['evidence'] => {
+  const evidence = judgedByBoth(first, again, judging, skipped)
+  const { timedOut: _timedOut, ...tests } = evidence.tests
+
+  const timedOut =
+    evidence.status === 'failed' &&
+    [first, again].every(ran => ran.evidence.status === 'passed' || ran.evidence.tests.timedOut === true)
+
+  return { ...evidence, tests: { ...tests, ...(timedOut ? { timedOut } : undefined) } }
+}
+
+const judgedByBoth = (
+  first: RanCheck,
+  again: RanCheck,
+  judging: Failures | undefined,
+  skipped: readonly string[]
 ): RanCheck['evidence'] => {
   const failures = failuresOf(first)
   const judged = judging ?? failures
