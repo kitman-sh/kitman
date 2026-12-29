@@ -2133,6 +2133,40 @@ describe('pm-mission and a finished Mission on its own branch', () => {
     })
   })
 
+  it.each([
+    {
+      ceiling: 'merge',
+      deployTargets: [],
+      releases: 'it starts no Release, as the release trigger is manual'
+    },
+    {
+      ceiling: 'tag',
+      deployTargets: [],
+      releases:
+        "it starts no Release itself, as the release trigger is manual; the PM starts one after a merge into the default branch, as the Mission's delivery grant goes up to tag"
+    },
+    {
+      ceiling: 'deploy',
+      deployTargets: ['staging'],
+      releases:
+        "it starts no Release itself, as the release trigger is manual; the PM starts one after a merge into the default branch, as the Mission's delivery grant goes up to deploy, to the Deploy Targets staging"
+    }
+  ] as const)(
+    'says who releases the branch it lands under a $ceiling grant',
+    async ({ releases, ...deliveryGrant }) => {
+      const ran = await run({
+        recordedEvents: [completed()],
+        hostSteps: { mission: { ...onBranch(37), releaseTrigger: 'manual', deliveryGrant } }
+      })
+
+      expect(actions(ran.journal.activities)).toContainEqual({
+        kind: 'land_started',
+        subject: { type: 'mission', id: missionId },
+        reason: `Started Land ${landsStarted(ran)[0]} of ${missionBranch}, as every Task of the Mission is done; ${releases}`
+      })
+    }
+  )
+
   it.each(['merge', 'milestone', 'mission', 'drain', 'manual'] as const)(
     "gives its Land the Mission's %s release trigger, which its Conductor cannot read from a Task",
     releaseTrigger => {
@@ -2370,9 +2404,9 @@ describe('pm-mission and a merge into the default branch under a manual release 
       deploy: { deploy: true, deployTarget: 'production', deployPromote: true }
     },
     {
-      what: 'a deploy grant for one target where the repository lists none',
+      what: 'a deploy grant for one target where the repository sets no order',
       grant: deployGrant('eu'),
-      order: undefined,
+      order: [],
       deploy: { deploy: true, deployTarget: 'eu', deployPromote: false }
     }
   ])('starts one Release at the merge under $what', async ({ grant, order, deploy }) => {
@@ -2399,7 +2433,8 @@ describe('pm-mission and a merge into the default branch under a manual release 
 
   it.each([
     { what: 'leaves out the first target', grant: deployGrant('production'), order: ['staging', 'production'] },
-    { what: 'names several targets the repository does not order', grant: deployGrant('staging', 'eu'), order: [] }
+    { what: 'names several targets the repository does not order', grant: deployGrant('staging', 'eu'), order: [] },
+    { what: 'covers one target of a repository getMission does not list', grant: deployGrant('eu'), order: undefined }
   ])('publishes without deploying, and says why, when the grant $what', async ({ grant, order }) => {
     const ran = await run(afterMerges([landMerged()], grant, order))
 
@@ -2450,6 +2485,13 @@ describe('pm-mission and a merge into the default branch under a manual release 
     ])
   })
 
+  it('starts the Release of a merge whose Event has the number of a round of the PM', async () => {
+    const ran = await run(afterMerges([{ ...landMerged(), sequence: 1 }], tagGrant))
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(releasesRequested(ran)).toHaveLength(1)
+  })
+
   it('journals a Release Kitman refuses, with why', async () => {
     const merged = landMerged()
     const script = afterMerges([merged], tagGrant)
@@ -2458,7 +2500,7 @@ describe('pm-mission and a merge into the default branch under a manual release 
       ...script,
       hostSteps: {
         ...script.hostSteps,
-        [`release:${merged.sequence}`]: scriptedFailure('loop_capability_missing: refused')
+        [`landed_release:${merged.sequence}`]: scriptedFailure('loop_capability_missing: refused')
       }
     })
 

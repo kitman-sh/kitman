@@ -1380,6 +1380,12 @@ const branchRound = (mission: MissionWithPermissions): BranchRound =>
       ? { _tag: 'Done', round: `${mission.progress?.completed}/${mission.progress?.total}` }
       : { _tag: 'Open' }
 
+/** Who releases the branch a Land delivers under a `manual` release trigger, as the Land's journal entry says it. */
+const manualReleaseWords = ({ deliveryGrant }: MissionWithPermissions) =>
+  deliveryGrant === undefined || deliveryGrant.ceiling === 'merge'
+    ? '; it starts no Release, as the release trigger is manual'
+    : `; it starts no Release itself, as the release trigger is manual; the PM starts one after a merge into the default branch, as ${grantWords(deliveryGrant)}`
+
 /** Lands the Mission's own branch once for each done round, and succeeds with the round it is in. */
 const landMissionBranch = (name: string, mission: MissionWithPermissions, landed: string | undefined, at?: string) =>
   Effect.gen(function* () {
@@ -1405,7 +1411,7 @@ const landMissionBranch = (name: string, mission: MissionWithPermissions, landed
     for (const { openDelivery, ...repository } of repositories) {
       const { repoBindingId, releaseTrigger = mission.releaseTrigger } = repository
       const key = `${name}:${repoBindingId}`
-      const releases = releaseTrigger === 'manual' ? '; it starts no Release, as the release trigger is manual' : ''
+      const releases = releaseTrigger === 'manual' ? manualReleaseWords(mission) : ''
 
       if (openDelivery !== undefined) {
         yield* record(key, 'land_not_started', `Not started a Land of ${source}: ${openDelivery} already delivers it`)
@@ -1421,7 +1427,7 @@ const landMissionBranch = (name: string, mission: MissionWithPermissions, landed
           record(
             key,
             'land_started',
-            `Started Land ${started.runId} of ${source}, as every Task of the Mission is done${releases}`
+            clipped(`Started Land ${started.runId} of ${source}, as every Task of the Mission is done${releases}`)
           )
         ),
         Effect.catchTag('StepFailed', refused =>

@@ -111,7 +111,9 @@ Under a `manual` release trigger nothing else starts a release, so with a grant 
 
 - Up to `tag`, it publishes and deploys nothing.
 - Up to `deploy`, it deploys through the targets in order, as far as the grant names each one. With no order set, it deploys to the one target the grant names.
-- When the grant leaves out the first target, or names several and the repository sets no order, it publishes and deploys nothing, and the PM records why. Start the deploy yourself.
+- When the grant leaves out the first target, or names several and the repository sets no order, or Kitman cannot tell the PM the repository's order, it publishes and deploys nothing, and the PM records why. Start the deploy yourself.
+
+The grant ends with the Mission. A merge that itself completes the Mission, such as its gate Task's, can come too late for the PM to release it. Start that release yourself.
 
 The PM reads the grant again right before it answers, so a Question goes to a person when the grant was ended or expired meanwhile. No grant covers a deploy that would take live work away, what follows a failed deploy, or a rollback. A merge of work with tests Kitman never ran is a person's to decide, with a grant or without.
 

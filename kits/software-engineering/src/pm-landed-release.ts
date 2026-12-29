@@ -2,7 +2,7 @@ import { action, getMission, type MissionWithPermissions, type RecordedEvent, st
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
-import { deriveGrantDeployPlan } from './delivery-grant-plan'
+import { deriveGrantDeployPlan, type GrantDeployPlan } from './delivery-grant-plan'
 import { clipped } from './pm-reason'
 import { grantWords } from './pm-reserved'
 import release from './release'
@@ -19,9 +19,15 @@ const decodeUnreleasedLand = Schema.decodeUnknownOption(UnreleasedLand)
 
 type Grant = NonNullable<MissionWithPermissions['deliveryGrant']>
 
+/** `order` is undefined for a repository `getMission` does not list, whose order may hold targets the grant leaves out. */
+const deployPlanOf = (grant: Grant, order: readonly string[] | undefined): GrantDeployPlan =>
+  order === undefined && grant.ceiling === 'deploy'
+    ? { kind: 'ask', reason: "the order of the repository's Deploy Targets is unknown" }
+    : deriveGrantDeployPlan(grant, order ?? [])
+
 /** Release's deploy Input under the grant, and the same in words. */
-const deployOf = (grant: Grant, order: readonly string[]) => {
-  const plan = deriveGrantDeployPlan(grant, order)
+const deployOf = (grant: Grant, order: readonly string[] | undefined) => {
+  const plan = deployPlanOf(grant, order)
 
   // Left out, Release would deploy to `production` without asking.
   if (plan.kind === 'ask')
@@ -57,7 +63,7 @@ export const releaseLanded = (missionId: string, event: RecordedEvent, released:
     if (deliveryGrant === undefined || deliveryGrant.ceiling === 'merge') return
 
     const order = repositoryDeployTargets.find(repository => repository.repoBindingId === repoBindingId)?.deployTargets
-    const { input, words } = deployOf(deliveryGrant, order ?? [])
+    const { input, words } = deployOf(deliveryGrant, order)
 
     const record = (kind: 'release_started' | 'release_not_started', reason: string) =>
       action(`${kind}:${event.sequence}`, {
@@ -69,7 +75,7 @@ export const releaseLanded = (missionId: string, event: RecordedEvent, released:
       })
 
     yield* startRun(
-      `release:${event.sequence}`,
+      `landed_release:${event.sequence}`,
       release,
       { revision, repoBindingId, ...input },
       {
