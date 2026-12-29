@@ -677,12 +677,14 @@ const build = defineLoop({
 
       const earlierSplits = input.taskSplit ?? []
 
-      const runReproduced = reproduced({
-        words,
-        outcome,
-        continuing,
-        ...(domain === undefined ? undefined : { domain })
-      })
+      // A function, as `runImplemented` is, so the outline shows its Step in the phase that runs it.
+      const runReproduced = () =>
+        reproduced({
+          words,
+          outcome,
+          continuing,
+          ...(domain === undefined ? undefined : { domain })
+        })
 
       const runImplemented = (reproducing?: typeof SuggestedCheck.Type) =>
         phase(
@@ -712,12 +714,12 @@ const build = defineLoop({
       // A refactor's baseline verification does not block `implemented`, so both run concurrently.
       const [before, { change, splits: implementedSplits }] =
         outcome === 'refactor'
-          ? yield* Effect.all([phase('Reproduce', runReproduced), runImplemented()], { concurrency: 'unbounded' })
+          ? yield* Effect.all([phase('Reproduce', runReproduced()), runImplemented()], { concurrency: 'unbounded' })
           : yield* Effect.gen(function* () {
               // Called for every Outcome, as a fork's Layer may prove one of the others.
               const repro = needsProofFromBefore(outcome)
-                ? yield* phase('Reproduce', runReproduced)
-                : yield* runReproduced
+                ? yield* phase('Reproduce', runReproduced())
+                : yield* runReproduced()
 
               const impl = yield* runImplemented(repro._tag === 'Reproduced' ? repro.check : undefined)
 

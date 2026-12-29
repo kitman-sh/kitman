@@ -338,9 +338,15 @@ describe('pm on a Vision', () => {
       subject: { type: 'mission', id: 'm-1' },
       failure: { runId: childOf('m-1'), summary: 'Its program crashed 5 times: a Step was too large to keep' }
     })
-    expect(actions[2]?.reason).toBe(
-      `Started again after Run ${childOf('m-1')} failed: Its program crashed 5 times: a Step was too large to keep`
-    )
+    expect(actions[2]?.fact).toMatchObject({
+      kind: 'child_started',
+      missionId: 'm-1',
+      cause: {
+        kind: 'child-failed',
+        runId: childOf('m-1'),
+        detail: 'Its program crashed 5 times: a Step was too large to keep'
+      }
+    })
   })
 
   it('starts a Child Run each time the failed one got further than the one before', async () => {
@@ -410,9 +416,11 @@ describe('pm on a Vision', () => {
 
     expect(startsOf(ran)).toEqual([drivenFrom(0), drivenFrom(42), drivenFrom(42)])
     expect(ran.childRuns.map(child => child.status)).toEqual(['failed', 'failed', 'canceled'])
-    expect(workActionsOf(ran.journal.activities).map(({ entry }) => entry.reason)).toContain(
-      'Started again on version 1.1.0 of its Loop, released since it failed'
-    )
+    expect(
+      workActionsOf(ran.journal.activities).flatMap(({ entry: { fact } }) =>
+        fact?.kind === 'child_started' ? [fact.cause] : []
+      )
+    ).toContainEqual({ kind: 'newer-version', version: '1.1.0' })
 
     const waited = ran.hostRequests.filter(({ kind }) => kind === 'next_events').map(({ request }) => request)
 

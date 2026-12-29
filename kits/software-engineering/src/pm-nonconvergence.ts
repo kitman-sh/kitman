@@ -13,6 +13,7 @@ import {
   SteerText,
   stopIdleRun
 } from '@kitman-sh/sdk/loop'
+import type { PmFact } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
@@ -149,12 +150,13 @@ export const settledStatuses: ReadonlySet<string> = new Set(['completed', 'faile
 
 const taskOf = ({ needed }: Stuck) => ({ type: 'task' as const, id: needed.taskId })
 
-export const journal = (stuck: Stuck, kind: string, reason: string) =>
+export const journal = (stuck: Stuck, kind: string, reason: string, fact?: PmFact) =>
   action(`${kind}:${stuck.key}`, {
     v: 1,
     at: stuck.at,
     kind,
     subject: taskOf(stuck),
+    ...(fact === undefined ? undefined : { fact }),
     reason: clipped(reason)
   })
 

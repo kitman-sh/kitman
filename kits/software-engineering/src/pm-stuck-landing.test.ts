@@ -1038,7 +1038,8 @@ describe('pm-mission and a stopped landing', () => {
       expect(ran.openedQuestions).toHaveLength(1)
       expect(kinds(ran)).toEqual(['not_parked', 'asked'])
 
-      for (const { reason } of actions(ran)) expect(reason).toContain(ranOut.words)
+      expect(actions(ran)[0]?.reason).toContain(ranOut.words)
+      expect(ran.openedQuestions[0]?.request.prompt).toContain(ranOut.words)
     })
   })
 

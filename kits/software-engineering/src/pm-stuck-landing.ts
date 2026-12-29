@@ -577,7 +577,17 @@ export const stuckLandings = (person: Person) => {
           merge === undefined ? '' : ', to merge it',
           since === undefined ? '' : `, as ${since}`,
           ` after the ${what} ended ${landing.ended.kind}: ${causeWords(cause, stuck.why)}`
-        ].join('')
+        ].join(''),
+        {
+          kind: 'run_started',
+          runId,
+          taskId,
+          ended: landing.ended,
+          startedRunId: started.runId,
+          loop: conductorLoop.id,
+          changeRequestId,
+          cause: { kind: 'event', eventType: `run.${landing.ended.kind}` }
+        }
       )
     })
 

@@ -432,6 +432,12 @@ describe('pm shaping its Vision', () => {
     const asked = event('vision.shape_requested', { visionId, requestedBy: 'owner' })
     const refusal = scriptedFailure('Its Delivery Owner cannot see the Vision', 'not_the_pm')
 
+    const notProposed = {
+      kind: 'proposals_failed',
+      visionId,
+      cause: { kind: 'step-failed', detail: 'Its Delivery Owner cannot see the Vision' }
+    } as const
+
     const ran = await run({
       input: { visionId },
       recordedEvents: [asked, ended()],
@@ -440,9 +446,9 @@ describe('pm shaping its Vision', () => {
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
     expect(proposalRounds(ran)).toEqual([])
-    expect(actionsOfJournal(ran.journal.activities).map(({ entry }) => [entry.kind, entry.reason])).toEqual([
-      ['shape_failed', 'Its Delivery Owner cannot see the Vision'],
-      ['shape_failed', 'Its Delivery Owner cannot see the Vision']
+    expect(actionsOfJournal(ran.journal.activities).map(({ entry }) => [entry.kind, entry.fact])).toEqual([
+      ['shape_failed', notProposed],
+      ['shape_failed', notProposed]
     ])
     expect(ran.steps.filter(step => step.kind === 'record_proposal_round')).toEqual([])
   })

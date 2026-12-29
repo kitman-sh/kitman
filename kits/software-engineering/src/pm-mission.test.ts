@@ -507,7 +507,13 @@ describe('pm-mission and a failed Build', () => {
     expect(actions(ran.journal.activities)[0]).toEqual({
       kind: 'not_needed',
       subject: { type: 'task', id: 'task-1' },
-      reason: expect.stringContaining(`Conductor not started: ${taskRunUnsettled}`)
+      fact: {
+        kind: 'not_needed',
+        runId: 'conductor-1',
+        taskId: 'task-1',
+        ended: expect.objectContaining({ kind: 'failed', childErrorClass: 'ForgeUnreachable' }),
+        cause: { kind: 'refused', detail: taskRunUnsettled }
+      }
     })
     expect(ran.steps.filter(step => step.kind === 'park_task')).toEqual([])
     expect(retries(ran)).toEqual(['retry:build-9:1'])
@@ -1112,7 +1118,13 @@ describe('pm-mission and a partial Build', () => {
       {
         kind: 'not_needed',
         subject: { type: 'task', id: 'task-1' },
-        reason: expect.stringContaining(`Conductor not started: ${taskRunUnsettled}`)
+        fact: {
+          kind: 'not_needed',
+          runId: 'build-1',
+          taskId: 'task-1',
+          ended: { kind: 'partial', summary: partialReason },
+          cause: { kind: 'refused', detail: taskRunUnsettled }
+        }
       }
     ])
     expect(ran.openedQuestions).toEqual([])
@@ -1753,6 +1765,7 @@ describe("pm-mission and a work Run's Question", () => {
         {
           kind: 'answered',
           subject: { type: 'question', id: 'merge-1' },
+          fact: { kind: 'answered', questionId: 'merge-1', runId: 'conductor-1' },
           reason: expect.stringContaining(`Answered, as the Mission's delivery grant goes up to ${ceiling}`)
         }
       ])
@@ -1768,7 +1781,11 @@ describe("pm-mission and a work Run's Question", () => {
     expect(workLaunchesOf(ran.agentLaunches)).toEqual([])
     expect(kinds(ran, 'pm_answer')).toEqual([])
     expect(kinds(ran, 'hand_on')).toEqual(['hand_on:merge-1'])
-    expect(actions(ran.journal.activities)[0]?.reason).toContain('verify never ran some of its tests')
+    expect(actions(ran.journal.activities)[0]?.fact).toMatchObject({
+      kind: 'handed_on',
+      to: 'person',
+      detail: expect.stringContaining('verify never ran some of its tests')
+    })
   })
 
   it('hands on a Merge Question into a branch Kitman could not name, though it has a delivery grant', async () => {
@@ -1788,7 +1805,15 @@ describe("pm-mission and a work Run's Question", () => {
       {
         kind: 'handed_on',
         subject: { type: 'question', id: 'merge-1' },
-        reason: expect.stringContaining("into master, the repository's default branch")
+        fact: {
+          kind: 'handed_on',
+          to: 'person',
+          questionId: 'merge-1',
+          runId: 'conductor-1',
+          decision: 'irreversible',
+          recommendation: 'Merge',
+          detail: expect.stringContaining("into master, the repository's default branch")
+        }
       }
     ])
   })
@@ -2768,7 +2793,13 @@ describe("pm-mission and a person's answer to its own Question", () => {
       {
         kind: 'finding',
         subject: { type: 'task', id: 'task-1' },
-        reason: expect.stringContaining(`Not carried out: Kitman refused its Conductor: ${taskRunUnsettled}`)
+        fact: expect.objectContaining({
+          kind: 'finding',
+          runId: 'conductor-1',
+          changeRequestId: 'cr-1091',
+          outcome: 'not-carried-out',
+          detail: `Kitman refused its Conductor: ${taskRunUnsettled}`
+        })
       }
     ])
     expect(ran.openedQuestions.map(question => question.step)).toEqual(['ask_partial:conductor-1:1'])
