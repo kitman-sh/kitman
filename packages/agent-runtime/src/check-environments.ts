@@ -12,8 +12,13 @@ import {
   type ReportedEnvironmentEnd,
   reportedEnvironmentEndsMax
 } from '@kitman/core/runner-environment'
-import { CheckEnvironmentLost, type CheckEnvironmentKind, checkEnvironmentKinds } from './check-environment'
+import { CheckEnvironmentLost, checkEnvironmentKinds } from './check-environment'
 import type { EngineValue, Environment, EnvironmentKind } from './environment/engine'
+
+/** What the Runner's own Environments are for: checks and commands, and Loop programs with the spare one of them takes. */
+const ownEnvironmentKinds = [...checkEnvironmentKinds, 'program', 'spare'] as const satisfies readonly EnvironmentKind[]
+
+type OwnEnvironmentKind = (typeof ownEnvironmentKinds)[number]
 
 /** How long an Environment waits for a Runner to claim its Work Unit again. */
 export const unclaimedEnvironmentTime = Duration.minutes(30)
@@ -54,8 +59,8 @@ export type CheckEnvironments = ReturnType<typeof makeCheckEnvironments>
 const isCarriedOn = (kind: Environment['work']['kind']) => kind === 'check'
 
 /**
- * The Environments of a Runner's checks and commands. Those of checks outlive the process that made them. One process has
- * one of these.
+ * The Environments of a Runner's checks, commands and programs. Those of checks outlive the process that made them. One
+ * process has one of these.
  */
 export const makeCheckEnvironments = ({
   engine,
@@ -136,7 +141,7 @@ export const makeCheckEnvironments = ({
 
   /** Ends the use of one, unless it was removed before. */
   const release = (
-    { workUnitId, kind }: { readonly workUnitId: string | undefined; readonly kind: CheckEnvironmentKind },
+    { workUnitId, kind }: { readonly workUnitId: string | undefined; readonly kind: OwnEnvironmentKind },
     environment: string,
     exit: Exit.Exit<unknown, unknown>
   ) =>
@@ -220,6 +225,13 @@ export const makeCheckEnvironments = ({
 
         if (use !== undefined) inUse.set(environment, { ...use, carriedOn: true })
       }),
+    /** Says that one in use serves `workUnitId` from now on, so that its end is reported as that Work Unit's. */
+    serves: (environment: string, workUnitId: string) =>
+      Effect.sync(() => {
+        const use = inUse.get(environment)
+
+        if (use !== undefined) inUse.set(environment, { ...use, workUnitId })
+      }),
     /** Gives `take` how Environments ended, until it has taken each. */
     report: <E, R>(take: (ends: readonly ReportedEnvironmentEnd[]) => Effect.Effect<void, E, R>) =>
       Effect.suspend(() =>
@@ -241,7 +253,7 @@ export const makeCheckEnvironments = ({
      * it, unless it is for checks and the work is left or the Engine is away.
      */
     using: <E, R>(
-      work: { readonly workUnitId: string | undefined; readonly kind: CheckEnvironmentKind },
+      work: { readonly workUnitId: string | undefined; readonly kind: OwnEnvironmentKind },
       acquire: Effect.Effect<string, E, R>
     ) =>
       Effect.acquireRelease(
@@ -276,7 +288,7 @@ export const makeCheckEnvironments = ({
         yield* removeUnused(yield* leftTestVms(listed))
 
         const found = listed.filter(
-          environment => checkEnvironmentKinds.some(kind => kind === environment.work.kind) && isUnused(environment)
+          environment => ownEnvironmentKinds.some(kind => kind === environment.work.kind) && isUnused(environment)
         )
 
         yield* removeUnused(found.filter(({ work }) => !isCarriedOn(work.kind)))

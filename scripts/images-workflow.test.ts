@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Schema from 'effect/Schema'
-import { realVmJobs } from './real-vm-jobs'
+import { commandsPerJob, realVmJobs } from './real-vm-jobs'
 import { wholeRunShards } from './test-pull-request'
 
 const root = `${import.meta.dir}/..`
@@ -275,10 +275,14 @@ describe('the platform check', () => {
     const commands = jobs.environments?.steps?.filter(({ run }) => run?.includes('test:environments')) ?? []
     expect(commands.map(({ run }) => run)).toEqual(
       Array.from(
-        { length: Math.max(...realVmJobs.map(job => job.length)) },
+        { length: commandsPerJob },
         (_, index) => `bun run test:environments --job '\${{ matrix.files[${index}] }}'`
       )
     )
+
+    // A job may have fewer commands than steps, and `--job ''` is refused.
+    for (const [index, command] of commands.entries())
+      if (index > 0) expect(command.if).toContain(`matrix.files[${index}]`)
   })
 
   test('fetches the Engine once for the jobs with real VMs, and goes on without it', () => {

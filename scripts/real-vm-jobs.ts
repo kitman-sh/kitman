@@ -4,6 +4,7 @@
 // changed, each one runs. With --pull-request it prints them only for a change to the tests themselves or the workflow.
 // It imports only what needs no installed package: CI runs it before it installs any.
 import { realVmTests } from '../apps/cli/real-vm-tests'
+import { reachedFrom } from './real-vm-reach'
 
 /** Their times need a machine without another file's VMs, so each runs alone. */
 export const measuringFiles = ['measurements', 'snapshot-starts']
@@ -13,52 +14,90 @@ export const measuringFiles = ['measurements', 'snapshot-starts']
  * `environments-`. A command runs two files at a time and ends within 2 minutes there. Commands share a job, since it
  * takes as long again to prepare one, and only 20 jobs of all pull requests run at once. A file that saves a snapshot
  * leaves it for the next command of its job, which starts from it.
+ *
+ * A new file needs no entry: `realVmJobs` gives it a command of its own. So two changes that each add one do not edit the
+ * same lines. An entry is for a file that must run with, before or apart from another, or that is short enough to share.
  */
-export const realVmJobs: readonly (readonly string[])[] = [
+const arranged: readonly (readonly string[])[] = [
   ['snapshots', 'snapshot-starts'],
   ['certificate-snapshot', 'certificate-snapshot-starts check-pipeline-container'],
   ['check-restarts check-engine-restart', 'check-endings check-containers'],
   ['measurements', 'checks', 'project-image-builds'],
   ['lint', 'harness-agents certificate-project-image'],
-  ['project-types', 'engine-machine engine-service-apart'],
+  ['project-types', 'engine-machine engine-service-apart', 'programs'],
   ['engine certificate', 'image project-image-lacks'],
   ['lint-in-srt project-image-refusals', 'cpu-shares terminals engine-service check-pushes'],
   ['mediated-machines docker-builds project-images harnesses', 'egress refused-host']
 ]
 
+/** The steps the workflow has for a job's commands. */
+export const commandsPerJob = 3
+
+/**
+ * The jobs for the files `names`, by the name after `environments-`: those of `arranged` that are there, then each other
+ * file as a command of its own, in the first job with a step left and after those in jobs of their own.
+ */
+export const realVmJobsOf = (names: readonly string[]): readonly (readonly string[])[] => {
+  const left = new Set(names)
+
+  const jobs = arranged.flatMap(commands => {
+    const there = commands.flatMap(command => {
+      const files = command.split(' ').filter(name => left.delete(name))
+
+      return files.length === 0 ? [] : [files.join(' ')]
+    })
+
+    return there.length === 0 ? [] : [there]
+  })
+
+  for (const name of [...left].toSorted()) {
+    const open = jobs.find(commands => commands.length < commandsPerJob)
+
+    if (open === undefined) jobs.push([name])
+    else open.push(name)
+  }
+
+  return jobs
+}
+
+const root = import.meta.dir.slice(0, -'/scripts'.length)
+
+const testFiles = [...new Bun.Glob(`apps/cli/${realVmTests}`).scanSync(root)]
+
+export const realVmJobs = realVmJobsOf(
+  testFiles.map(file => file.slice('apps/cli/src/environments-'.length, -'.test.ts'.length))
+)
+
 export const realVmTestFile = (name: string) => `apps/cli/src/environments-${name}.test.ts`
 
 /**
- * What the real-VM tests cover: themselves and their support files, the CLI's and the Runner's code they reach, and the
- * files they read. It leaves out what almost every change reaches, such as `@kitman/core`.
+ * What the real-VM tests cover that no import from them shows. The rest is what they reach, as `reachedFrom` finds it, so
+ * a new module needs no entry.
  */
-export const realVmTestInputs = [
-  `apps/cli/${realVmTests}`,
+const alsoCovered = [
   'apps/cli/{real-vm-tests,vitest.config}.ts',
-  'apps/cli/src/{checkout,checks-in-vm,counting-check,docker-build,egress-decider,engine-downloads,engine-service,environment-checks,environments,fake-model-server,fake-sign-in,harnesses,kept-snapshot,linted-repository,lookup-recorder,mediated-machines,own-herdr-core,own-network,real-vm-test-process,runner-authority,runner-harnesses,runner-service,runner-start,secret-proxy-decider,shared-images,snapshot-runs,trusted-host}.test-support.ts',
-  'apps/cli/src/{egress-for-tests,engine-service.fixture,keep-engine-archive,runner-process.fixture,share-images,shared-images.test-global-setup}.ts',
-  'apps/cli/src/{runner-egress,runner-engine,runner-settings,runner-startup,service-switch,user-unit}.ts',
+  'apps/cli/src/{keep-engine-archive,share-images,shared-images.test-global-setup}.ts',
   'packages/agent-runtime/src/{egress,environment}/*',
-  'packages/agent-runtime/src/{agent-step-executor,certificate-trust,check-docker,check-environment,check-environments,check-files,check-postgres,check-postgres-container,check-stall,checkout-files,checkout-git,checks-under-way,command,docker-command,docker-sandbox,docker-secret-proxy,egress-proxy,environment-shell,environment-snapshots}.ts',
-  'packages/agent-runtime/src/{half-close-relay,helper-scripts,herdr-core-connection,jsonc,kvm-host,loopback-tunnel,machine-processes,package-cache,process-identity,project-image,resource-budget,runner-authority,runner-slice,runner-storage,secret-proxy,srt-sandbox,srt-step,step-containers,step-herdr-core,step-processes,tag-versions,tcp-forwarder,temp-directory,thread-budget,unresolved-dependencies,verification-executor,warm-bases}.ts',
-  'packages/agent-runtime/src/{checked-origin,client-hello,detached-process,half-close,real-work,unix-sockets,unlinked-workspace}.test-support.ts',
+  'packages/agent-runtime/src/package-cache.ts',
   'docker/environment/*',
   'docs/research/environments/project-types/*.json',
-  'scripts/{compile-kitman.ts,platform-images.sh,real-vm-jobs.ts,test-environments.ts}',
+  'scripts/{real-vm-jobs,real-vm-reach,test-environments}.ts',
   '.github/workflows/ci.yml'
-]
-
-const covered = realVmTestInputs.map(glob => new Bun.Glob(glob))
+].map(glob => new Bun.Glob(glob))
 
 /**
- * What starts the jobs on a pull request already. The merge queue starts them for all of `realVmTestInputs`, which about
+ * What starts the jobs on a pull request already. The merge queue starts them for all the tests cover, which about
  * half of the merges touch, and 20 jobs of all pull requests run at once.
  */
 const onPullRequests = [`apps/cli/${realVmTests}`, '.github/workflows/ci.yml'].map(glob => new Bun.Glob(glob))
 
 /** The files of `changed` that the real-VM tests cover. */
-export const coveredByRealVmTests = (changed: readonly string[]) =>
-  changed.filter(file => covered.some(glob => glob.match(file)))
+export const coveredByRealVmTests = (changed: readonly string[]) => {
+  const reached = reachedFrom(testFiles)
+
+  // A test file that is gone is no longer among them.
+  return changed.filter(file => reached.has(file) || [...alsoCovered, ...onPullRequests].some(glob => glob.match(file)))
+}
 
 /** The jobs a change to `changed` needs; all of them when `changed` is undefined. */
 export const realVmJobsFor = (changed: readonly string[] | undefined) =>

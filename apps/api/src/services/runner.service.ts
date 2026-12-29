@@ -18,6 +18,7 @@ import {
   type HeldVerification,
   type RefusedPush,
   type RunnerAppliedSettings,
+  type StoredRunnerAppliedSettings,
   DetectedHarnessIds,
   runnerCredentialStatus,
   runnerState,
@@ -1235,7 +1236,7 @@ type RunnerViewContext = {
 
 /** A Runner's applied settings; its replicas' container reports and measured room ended when it stopped heartbeating. */
 function appliedSettingsOf(
-  applied: RunnerAppliedSettings,
+  { programsInVm: _programs, ...applied }: StoredRunnerAppliedSettings,
   heartbeat: { readonly lastHeartbeatAt: string } | undefined,
   now: Date
 ): RunnerAppliedSettings {
@@ -1501,8 +1502,10 @@ function reportedProblems(
 const differs = <Value>(next: Value | undefined, stored: Value) => next !== undefined && !Equal.equals(next, stored)
 
 /** Whether applied settings changed, leaving out the measured room, which moves at nearly every heartbeat. */
-const appliedSettingsDiffer = (next: RunnerAppliedSettings | undefined, stored: RunnerAppliedSettings | null) =>
-  next !== undefined && differs(withoutMeasuredRoom(next), stored === null ? null : withoutMeasuredRoom(stored))
+const appliedSettingsDiffer = (
+  next: StoredRunnerAppliedSettings | undefined,
+  stored: StoredRunnerAppliedSettings | null
+) => next !== undefined && differs(withoutMeasuredRoom(next), stored === null ? null : withoutMeasuredRoom(stored))
 
 const isRunnerItself = (actor: ActorContext, runner: RunnerRow) =>
   actor.actorType === 'agent' && actor.agentId === runner.agentIdentityId && actor.runnerId === runner.id
@@ -1869,7 +1872,7 @@ export const RunnerServiceLive = Layer.effect(
     const withReplicaContainerReports = (
       database: Pick<LiveEventTransactionDb, 'select'>,
       runner: RunnerRow,
-      applied: RunnerAppliedSettings,
+      applied: StoredRunnerAppliedSettings,
       now: Date
     ) =>
       Effect.gen(function* () {
@@ -5108,6 +5111,7 @@ export const RunnerServiceLive = Layer.effect(
               ...(deployOnly ? { deployOnly } : undefined),
               ...(unnamedDeployOnly ? { unnamedDeployOnly } : undefined),
               ...(input.withoutChecks === true ? { withoutChecks: true } : undefined),
+              ...(input.withoutPrograms === true ? { withoutPrograms: true } : undefined),
               ...(input.carriesOn === undefined ? undefined : { carriesOn: input.carriesOn }),
               inEnvironments,
               ...(input.freeMemoryMib === undefined ? undefined : { freeMemoryMib: input.freeMemoryMib }),
@@ -5116,15 +5120,15 @@ export const RunnerServiceLive = Layer.effect(
                 : { leaseDurationSeconds: input.leaseDurationSeconds })
             }
 
-            const claimOrchestration = Effect.fnUntraced(function* ({ turn }: ClaimPass) {
+            const claimOrchestration = Effect.fnUntraced(function* (pass: ClaimPass) {
               const orchestration = yield* programs.claimOrchestration({
                 ...claimant,
-                turn,
+                ...pass,
                 sandboxBackends: capabilities.sandboxBackends
               })
 
               if (orchestration === undefined) return undefined
-              const { kitLoop, workspaceId, ...work } = orchestration
+              const { kitLoop, workspaceId, expected, ...work } = orchestration
 
               // A program declares its own hosts, so what is allowed adds none; what is blocked still holds it.
               const { blockedHosts } = yield* networkHostsOf({
@@ -5144,7 +5148,8 @@ export const RunnerServiceLive = Layer.effect(
                   ...work,
                   ...(blockedHosts === undefined ? undefined : { blockedHosts }),
                   program: { loopId: kitLoop, credential }
-                }
+                },
+                ...(expected === undefined ? undefined : { expected })
               }
             })
 
