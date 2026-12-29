@@ -602,12 +602,17 @@ export function runReplica(
               Effect.as<DeferredWork>({ status: 'deferred' })
             )
 
+      // Until its execution starts, what runs, was spent or is left under its Work Unit belongs to an earlier attempt.
+      let started = false
+
       const checksRunning = executor.checksRunning
 
       const checksGone =
         checksRunning === undefined
           ? Effect.succeed(false)
-          : Effect.suspend(() => Effect.map(checksRunning(work), running => !running))
+          : Effect.suspend(() =>
+              started ? Effect.map(checksRunning(work), running => !running) : Effect.succeed(false)
+            )
 
       const hungWithoutChecks =
         checksRunning === undefined
@@ -660,9 +665,17 @@ export function runReplica(
       let tokens: AttemptTokens | undefined
       let ranModel: string | undefined
 
-      const takeSpent = executor.spent?.(work.id) ?? Effect.undefined
+      const takeSpent = Effect.suspend(() =>
+        started ? (executor.spent?.(work.id) ?? Effect.undefined) : Effect.undefined
+      )
 
-      const reap = executor.reap?.(work) ?? Effect.void
+      const reap = Effect.suspend(() => (started ? (executor.reap?.(work) ?? Effect.void) : Effect.void))
+
+      const execute = Effect.suspend(() => {
+        started = true
+
+        return executor.execute(work)
+      })
 
       // Work whose lease ended is interrupted, then has its processes reaped, so it ends where it hangs on one.
       const endWork = (execution: Fiber.Fiber<unknown, unknown>) =>
@@ -684,6 +697,7 @@ export function runReplica(
         // A claim's lease may be too short for a deploy, or all but ended, so a deploy starts only under a fresh one.
         while (held !== undefined && (yield* held.isRenewalDue)) {
           if ((yield* renew)?.settled !== true) continue
+          yield* lettingGo({ reason: 'settled' })
           completed = true
 
           return { status: 'completed', workUnitId: work.id } as const
@@ -693,7 +707,7 @@ export function runReplica(
         // work before it acts under a stale lease.
         const raced = yield* Effect.uninterruptibleMask(restore =>
           Effect.flatMap(
-            restore(Effect.andThen(hold.earlierEnded, executor.execute(work))).pipe(
+            restore(Effect.andThen(hold.earlierEnded, execute)).pipe(
               Effect.mapError(cause => new RunnerReplicaError({ operation: 'execute', kind: 'rejected', cause })),
               Effect.forkDetach({ startImmediately: true })
             ),
@@ -734,6 +748,7 @@ export function runReplica(
 
         // What a settled unit's Harness spent goes back with its lease, which Kitman refuses for anything else.
         if (outcome.status === 'settled') {
+          yield* lettingGo({ reason: 'settled' })
           tokens = 'tokens' in outcome ? outcome.tokens : undefined
           ranModel = 'ranModel' in outcome ? outcome.ranModel : undefined
           completed = tokens === undefined && ranModel === undefined
@@ -782,7 +797,7 @@ export function runReplica(
                   const cutOff = tokens === undefined && ranModel === undefined ? yield* takeSpent : undefined
 
                   yield* call('release', () =>
-                    unstarted
+                    unstarted || !started
                       ? control.releaseUnstarted(work.id, lease, crashed)
                       : control.release(work.id, lease, crashed, cutOff?.tokens ?? tokens, cutOff?.ranModel ?? ranModel)
                   )

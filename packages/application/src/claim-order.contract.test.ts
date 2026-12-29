@@ -1680,6 +1680,14 @@ contract('Claiming the oldest Run first', () => {
         )
       )
 
+      const [claims] = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db.select({ unfinished: workUnits.leaseAttempt }).from(workUnits).where(eq(workUnits.id, found.unit.id))
+        )
+      )
+
+      expect(claims).toEqual({ unfinished: 0 })
+
       expect(yield* run(runner(space).claim(createId(), false, inSlot))).toBeUndefined()
       expect(
         yield* run(runner(space, { personalOwnerUserId: 'user-2' }).claim(createId(), false, inSlot))

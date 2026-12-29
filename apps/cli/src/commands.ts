@@ -7131,7 +7131,7 @@ const runShowLines = (shown: RunShow) => [
     waiting.kind === 'queue'
       ? waiting.quotaUntil !== undefined
         ? `${waiting.name}: ${queueWords(waiting)}`
-        : `${waiting.unrunnable !== undefined ? 'Waiting for a Runner that can run' : waiting.updating !== undefined ? 'Waiting for a Runner to update for' : 'Waiting for a Runner slot for'} ${waiting.name}: ${queueWords(waiting)}`
+        : `${waiting.unrunnable !== undefined ? 'Waiting for a Runner that can run' : waiting.updating !== undefined ? 'Waiting for a Runner to update for' : waiting.givenBack !== undefined ? 'Waiting for a Runner that finishes' : 'Waiting for a Runner slot for'} ${waiting.name}: ${queueWords(waiting)}`
       : `Waiting on ${waiting.kind} ${waiting.name}`
   )
 ]
