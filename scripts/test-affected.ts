@@ -1,12 +1,16 @@
-// Runs the tests a change affects: those that import, through any workspace, a module changed since the merge base with
-// the target, uncommitted changes included. Vitest and `bun test` each follow the imports themselves. It runs every test
-// when it cannot tell which are affected, and none when none is.
+// Runs, within two minutes, the tests nearest a change: those that import, through any workspace, a module changed since
+// the merge base with the target, uncommitted changes included. Of Vitest's it runs the changed ones, then the nearest
+// others its workers have time for, and says what it left to CI. `bun test` follows the imports itself.
+import { realVmTests } from '../apps/cli/real-vm-tests'
 import * as Config from 'effect/Config'
 import * as Console from 'effect/Console'
+import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { runCommand, runScript, ScriptError } from './script'
+import { affectsEveryTest, chooseTests, distances, importsIn, isCode, isTest, type Choice } from './test-distance'
 import { threadBudget } from './thread-budget'
 
 type Suite = {
@@ -20,8 +24,10 @@ type Suite = {
   readonly scriptTest?: string
 }
 
+const vitestSuite = 'bun run test:vitest'
+
 export const suites: readonly Suite[] = [
-  { run: 'bun run test:vitest', reads: [] },
+  { run: vitestSuite, reads: [] },
   {
     run: 'bun apps/api/scripts/generate-code-mode-contracts.ts --check',
     reads: ['apps/api/**', 'packages/**'],
@@ -118,9 +124,6 @@ export const suites: readonly Suite[] = [
   }
 ]
 
-/** Files that change how every test runs, which no test imports. */
-const everyTestReads = ['bun.lock', '**/package.json', 'tsconfig.base.json', 'vitest.config.ts']
-
 /** Prefixes that cannot affect database schema or migrations. */
 const nonDbPrefixes = ['docs/', '.github/', 'apps/site/', 'apps/desktop/', 'kits/', 'scripts/']
 
@@ -147,10 +150,12 @@ export const needsDbMigrate = (changed: readonly string[]) =>
 
 const bunTestPrefix = 'bun test --timeout=60000 '
 
-/** The commands that run the tests `changed` affects, or `all` when any test may be. */
-export const affectedCommands = (base: string, changed: readonly string[]): readonly string[] | 'all' => {
-  if (anyMatches(changed, everyTestReads)) return 'all'
-
+/** The commands that run `vitestFiles` and the other suites' tests that `changed` affects. */
+export const affectedCommands = (
+  base: string,
+  changed: readonly string[],
+  vitestFiles: readonly string[]
+): readonly string[] => {
   if (changed.length === 0 || isDocOnlyChange(changed)) return []
 
   const commands: string[] = []
@@ -167,7 +172,9 @@ export const affectedCommands = (base: string, changed: readonly string[]): read
       continue
     }
 
-    if (matchesReads) commands.push(run)
+    if (run === vitestSuite) {
+      if (vitestFiles.length > 0) commands.push(`${run} --passWithNoTests ${vitestFiles.join(' ')}`)
+    } else if (matchesReads) commands.push(run)
     else if (whole !== true) commands.push(`${run} --changed=${base}`)
   }
 
@@ -199,18 +206,27 @@ export const changedFiles = (cwd: string, base: string) =>
     return [...new Set(`${tracked}\0${untracked}`.split('\0').filter(file => file !== ''))]
   })
 
-/** Runs a command on this terminal and exits as it does. */
-const exitAs = (command: string, args: readonly string[]) =>
+const failThis = Effect.sync(() => (process.exitCode = 1))
+
+/** Runs a command on this terminal and exits as it does. Interrupted, it ends with all it started. */
+const exitAs = (command: string, args: readonly string[], env: Readonly<Record<string, string>> = {}) =>
   Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 
     const child = yield* spawner.spawn(
-      ChildProcess.make(command, [...args], { stdin: 'inherit', stdout: 'inherit', stderr: 'inherit', detached: false })
+      ChildProcess.make(command, [...args], {
+        stdin: 'ignore',
+        stdout: 'inherit',
+        stderr: 'inherit',
+        env,
+        extendEnv: true,
+        killSignal: 'SIGKILL'
+      })
     )
 
     const exitCode = yield* child.exitCode
 
-    if (exitCode !== 0) yield* Effect.sync(() => (process.exitCode = exitCode))
+    if (exitCode !== 0) yield* failThis
 
     return exitCode
   }).pipe(Effect.scoped)
@@ -239,7 +255,133 @@ export const commandArgv = (
   return [executable, ...args]
 }
 
+/** As vitest.config.ts has it. */
+const defaultWorkers = 8
+
+/** Says which of Vitest's tests a change runs, and which it leaves to CI. */
+export const choiceLines = (changed: readonly string[], choice: Choice) => {
+  const isChanged = new Set(changed)
+  const own = choice.run.filter(file => isChanged.has(file)).length
+
+  return [
+    `Of Vitest's test files, ${choice.run.length + choice.left.length} may be affected by the ${changed.length} changed files. Running ${choice.run.length}: ${own} changed, and the ${choice.run.length - own} nearest by imports.`,
+    ...(affectsEveryTest(changed)
+      ? ['A change to the dependencies or the test setup can affect any test, so this is a choice among all of them.']
+      : []),
+    ...(choice.left.length === 0
+      ? []
+      : [
+          `Left out to end within two minutes: ${choice.left.length}, which CI runs before the merge. The nearest: ${choice.left.slice(0, 5).join(', ')}`
+        ]),
+    ...(choice.changedSeconds > choice.budget
+      ? [
+          `The changed test files alone take ${Math.round(choice.changedSeconds)} s of one worker, more than two minutes hold. They run whatever that takes, up to the limit.`
+        ]
+      : [])
+  ]
+}
+
+/** Below the two minutes a check may take, with room to end the run and say what it did. */
+const timeLimit = Duration.seconds(110)
+
+type FileResult = {
+  readonly file: string
+  readonly seconds: number
+  readonly passed: boolean
+}
+
+/** What Vitest's JUnit report has of each test file it finished. */
+export const resultsIn = (report: string): readonly FileResult[] =>
+  Array.from(report.matchAll(/<testsuite ([^>]*)>/gu), ([, attributes = '']) => {
+    const of = (name: string) => new RegExp(`\\b${name}="([^"]*)"`, 'u').exec(attributes)?.[1] ?? ''
+
+    return {
+      file: of('name'),
+      seconds: Number(of('time')),
+      passed: Number(of('failures')) === 0 && Number(of('errors')) === 0
+    }
+  })
+
+/**
+ * What to say of a run its time limit ended, and whether it still passes. A test file the change only affects may be left
+ * to CI, like those the run did not choose. A changed one must have run.
+ */
+export const endedEarly = (options: {
+  readonly files: readonly string[]
+  readonly changed: readonly string[]
+  readonly results: readonly FileResult[]
+  /** The other suites' commands that had not ended, whose results are lost. */
+  readonly suites: readonly string[]
+}) => {
+  const finished = new Set(options.results.map(({ file }) => file))
+  const unfinished = options.files.filter(file => !finished.has(file))
+  const changed = unfinished.filter(file => options.changed.includes(file))
+  const slowest = options.results.toSorted((one, other) => other.seconds - one.seconds).slice(0, 5)
+
+  return {
+    passed: changed.length === 0 && options.suites.length === 0 && options.results.every(({ passed }) => passed),
+    lines: [
+      `Stopped after ${Duration.toSeconds(timeLimit)} s, within the two minutes a check may take. The results so far count.`,
+      ...(slowest.length === 0
+        ? []
+        : [`Slowest: ${slowest.map(({ file, seconds }) => `${file} (${Math.round(seconds)} s)`).join(', ')}`]),
+      ...(unfinished.length === 0
+        ? []
+        : [`Not finished, so left to CI, which runs every test before the merge: ${unfinished.join(', ')}`]),
+      ...(changed.length === 0
+        ? []
+        : [`This fails, because these changed tests did not finish: ${changed.join(', ')}`]),
+      ...(options.suites.length === 0 ? [] : [`This fails, because these did not finish: ${options.suites.join(', ')}`])
+    ]
+  }
+}
+
+/** The files at `root`, uncommitted ones too, with what each code file says. */
+const repositoryAt = Effect.fnUntraced(function* (root: string) {
+  const fs = yield* FileSystem.FileSystem
+  const listed = yield* git(root, 'ls-files', '--cached', '--others', '--exclude-standard', '-z')
+  const files = [...new Set(listed.split('\0').filter(file => file !== ''))]
+
+  const texts = yield* Effect.forEach(
+    files.filter(isCode),
+    file =>
+      // A deleted file is still listed until its deletion is committed.
+      Effect.map(
+        Effect.orElseSucceed(fs.readFileString(`${root}/${file}`), () => ''),
+        text => [file, text] as const
+      ),
+    { concurrency: 32 }
+  )
+
+  return { files, texts: new Map(texts) }
+})
+
+const realVmTestFiles = new Bun.Glob(`apps/cli/${realVmTests}`)
+
+/** The Vitest test files among `files`; the workspaces left out have a suite of their own. */
+export const vitestFilesOf = (files: readonly string[]) =>
+  files.filter(
+    file =>
+      isTest(file) &&
+      (/^(?:apps|packages)\//u.test(file) || file.startsWith('scripts/vitest-')) &&
+      !/^packages\/(?:npm-release|loop-docs)\//u.test(file) &&
+      !realVmTestFiles.match(file)
+  )
+
+/** The Vitest test files at `root` that `workers` run in time for a change to `changed`. */
+export const choiceAt = Effect.fnUntraced(function* (root: string, changed: readonly string[], workers: number) {
+  const { files, texts } = yield* repositoryAt(root)
+
+  return chooseTests({
+    tests: vitestFilesOf(files),
+    distanceOf: distances(files, importsIn(root, files, texts), changed),
+    changed,
+    workers
+  })
+})
+
 const main = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
   const root = yield* git('.', 'rev-parse', '--show-toplevel')
   const base = yield* mergeBase(root, yield* Config.option(Config.String('KITMAN_BASE_REVISION')))
 
@@ -250,45 +392,68 @@ const main = Effect.gen(function* () {
   }
 
   const changed = yield* changedFiles(root, base.value)
-  const commands = affectedCommands(base.value, changed)
 
-  if (commands === 'all') {
-    yield* Console.log('A change to the workspaces or their test setup can affect any test, so every test runs.')
-
-    return yield* exitAs('bun', ['run', 'test'])
-  }
-
-  if (commands.length === 0)
+  if (changed.length === 0 || isDocOnlyChange(changed))
     return yield* Console.log(
       changed.length === 0
         ? `Nothing changed since ${base.value}, so no test runs.`
         : `Only unreferenced docs changed since ${base.value}, so no test runs.`
     )
 
-  yield* Console.log(`Running the tests ${changed.length} changed files affect since ${base.value}.`)
+  const vitestMaxWorkers = yield* Config.option(Config.String('VITEST_MAX_WORKERS'))
+  const goMaxProcs = yield* Config.option(Config.String('GOMAXPROCS'))
+  const budget = threadBudget(Option.getOrUndefined(Option.orElse(vitestMaxWorkers, () => goMaxProcs)))
+  const choice = yield* choiceAt(root, changed, threadBudget(Option.getOrUndefined(vitestMaxWorkers)) ?? defaultWorkers)
 
+  yield* Effect.forEach(choiceLines(changed, choice), line => Console.log(line), { discard: true })
+
+  const commands = affectedCommands(base.value, changed, choice.run)
   const postgres = yield* Config.option(Config.String('POSTGRES_URL'))
 
   if (Option.isSome(postgres) && needsDbMigrate(changed) && (yield* exitAs('bun', ['run', 'db:migrate'])) !== 0)
     return yield* new ScriptError({ message: 'The test database could not be migrated' })
 
-  const runFiles = yield* Config.option(Config.String('KITMAN_RUN_FILES_DIR'))
-  const vitestMaxWorkers = yield* Config.option(Config.String('VITEST_MAX_WORKERS'))
-  const goMaxProcs = yield* Config.option(Config.String('GOMAXPROCS'))
-  const budget = threadBudget(Option.getOrUndefined(Option.orElse(vitestMaxWorkers, () => goMaxProcs)))
+  const runFiles = yield* Effect.filterOrElse(
+    Effect.map(
+      Config.option(Config.String('KITMAN_RUN_FILES_DIR')),
+      Option.getOrElse(() => '')
+    ),
+    directory => directory !== '',
+    () => fs.makeTempDirectoryScoped({ prefix: 'kitman-test-affected-' })
+  )
 
-  yield* Effect.forEach(
+  const running = new Set(commands)
+
+  const ended = yield* Effect.forEach(
     commands,
     command => {
-      const [executable = '', ...args] = commandArgv(command, runFiles, budget)
+      const [executable = '', ...args] = commandArgv(command, Option.some(runFiles), budget)
 
-      return exitAs(executable, args)
+      return Effect.tap(exitAs(executable, args, { KITMAN_RUN_FILES_DIR: runFiles }), () =>
+        Effect.sync(() => running.delete(command))
+      )
     },
     { concurrency: budget ?? 'unbounded' }
-  )
+  ).pipe(Effect.timeoutOption(Duration.subtract(timeLimit, Duration.millis(performance.now()))))
+
+  if (Option.isNone(ended)) {
+    const report = yield* Effect.orElseSucceed(fs.readFileString(`${runFiles}/vitest-junit.xml`), () => '')
+    const vitestRuns = commands.some(command => running.has(command) && command.startsWith(vitestSuite))
+
+    const { passed, lines } = endedEarly({
+      files: vitestRuns ? choice.run : [],
+      changed,
+      results: resultsIn(report),
+      suites: [...running].filter(command => !command.startsWith(vitestSuite))
+    })
+
+    yield* Effect.forEach(lines, line => Console.log(line), { discard: true })
+
+    if (!passed) yield* failThis
+  }
 
   if (Option.isNone(postgres))
     yield* Console.log('Not run: POSTGRES_URL is not set, so the real-Postgres tests skipped.')
-})
+}).pipe(Effect.scoped)
 
 if (import.meta.main) runScript(main)
