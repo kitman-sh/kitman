@@ -1155,23 +1155,18 @@ const notReadyWords = (states: readonly DeployTargetResult[]) => {
 /**
  * Whether the deploy can start once the tag is out: it fails when a Runner that may take the deploy to `target`, or to a
  * target a promotion passes on the way, has an unusable SSH agent and the repository's `deploy` command needs one.
- * Without `promote`, the Deploy Loop's Input Default says whether it promotes. With `beforeApproval`, it looks at nothing
- * under a live delivery grant, as the approval decides whether the grant or the default says where to deploy.
+ * Without `promote`, the Deploy Loop's Input Default says whether it promotes.
  */
 export const deployReady = step('ready', {
   payload: {
     target: Schema.String,
-    promote: Schema.optional(Schema.Boolean),
-    beforeApproval: Schema.optional(Schema.Boolean)
+    promote: Schema.optional(Schema.Boolean)
   },
   success: DeployReady,
   error: DeployNotReady,
-  run: ({ target, promote, beforeApproval }) =>
+  run: ({ target, promote }) =>
     Effect.gen(function* () {
       const last = yield* deployTarget('target', { target })
-
-      if (beforeApproval === true && last.missionDeliveryGrant !== undefined) return new DeployReady()
-
       const promotes = promote ?? last.promotes === true
       const order = promotes ? (last.order ?? []) : []
       const before = order.slice(0, Math.max(order.indexOf(target), 0))
@@ -1330,10 +1325,11 @@ export const deployStep = step('deploy', {
     })
 })
 
-/** Whether and where a Release deploys. */
-type DeployPlan =
+/** Whether and where a Release deploys; `byGrant` when its Mission's delivery grant alone settled it. */
+type DeployPlan = { readonly byGrant?: true } & (
   | { readonly deploy: false; readonly reason: string }
   | { readonly deploy: true; readonly target: string; readonly promote?: boolean | undefined }
+)
 
 const publishAlone = 'Publish without deploying'
 
@@ -1351,7 +1347,7 @@ const grantedTargetAsked = (granted: readonly string[], order: readonly string[]
       options: [
         ...targets.map(({ value, target }) => ({
           value,
-          description: `Deploys to ${target} alone, passing no target before it.`
+          description: `Deploys to ${target} alone, passing no target before it. Kitman asks you once more if the grant does not cover this deploy.`
         })),
         { value: publishAlone, description: 'Tags and publishes it, and deploys it nowhere.' }
       ],
@@ -1371,37 +1367,52 @@ const grantedTargetAsked = (granted: readonly string[], order: readonly string[]
 /** The Input says neither whether nor where to deploy. */
 const leavesDeployOpen = (input: Input) => input.deploy === undefined && input.deployTarget === undefined
 
+/** Where the Release deploys when no delivery grant decides it. */
+const ungrantedDeploy = (input: Input) =>
+  ({ deploy: true, target: input.deployTarget ?? defaultTarget, promote: input.deployPromote }) satisfies DeployPlan
+
 /**
  * Whether and where the Release deploys: what its Input says, else as far as its Mission's delivery grant reaches when
  * only the grant allows the deploy, else the default target. An approval can take the grant's place, so it is read after.
+ * `deployPromote: false` holds under a grant too: the retry of an unfinished export needs its target deployed again.
  */
 const resolveDeployPlan = (input: Input) =>
   Effect.gen(function* () {
     if (input.deploy === false)
       return { deploy: false, reason: 'deploy: false, so it was not deployed' } satisfies DeployPlan
 
-    const byInput = {
-      deploy: true,
-      target: input.deployTarget ?? defaultTarget,
-      promote: input.deployPromote
-    } satisfies DeployPlan
-
-    if (!leavesDeployOpen(input)) return byInput
+    if (!leavesDeployOpen(input)) return ungrantedDeploy(input)
 
     const { missionDeliveryGrant: grant, order = [] } = yield* deployTarget('grant-order', { target: defaultTarget })
 
-    if (grant === undefined) return byInput
+    if (grant === undefined) return ungrantedDeploy(input)
 
     const plan = deriveGrantDeployPlan(grant, order)
 
     if (plan.kind === 'ask') return yield* grantedTargetAsked(grant.deployTargets, order, plan.reason)
 
     return plan.deploy
-      ? ({ deploy: true, target: plan.deployTarget, promote: plan.deployPromote } satisfies DeployPlan)
+      ? ({
+          byGrant: true,
+          deploy: true,
+          target: plan.deployTarget,
+          promote: plan.deployPromote && input.deployPromote !== false
+        } satisfies DeployPlan)
       : ({
+          byGrant: true,
           deploy: false,
           reason: "the Mission's delivery grant covers no deploy, so it was not deployed"
         } satisfies DeployPlan)
+  })
+
+/** `plan` after the Release was approved again: what the grant settled gives way once it no longer decides. */
+const planApprovedAgain = (name: string, plan: DeployPlan, input: Input) =>
+  Effect.gen(function* () {
+    if (plan.byGrant !== true) return plan
+
+    const { missionDeliveryGrant: grant } = yield* deployTarget(name, { target: defaultTarget })
+
+    return grant === undefined ? ungrantedDeploy(input) : plan
   })
 
 /** The branch `land` delivers into: `true` is the one the base branch delivers into, else the default branch. */
@@ -1520,8 +1531,8 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
       }
 
       /** A claim a dead Release kept is taken over, since a Release always deploys what is newest. */
-      const claimDeployTarget = (target: string) =>
-        claim('deploy-target', { resource: `deploy:${target}`, takeOverOwnLoop: true, keep: 'run' })
+      const claimDeployTarget = (target: string, name = 'deploy-target') =>
+        claim(name, { resource: `deploy:${target}`, takeOverOwnLoop: true, keep: 'run' })
 
       /** Why the deploy could not start; undefined when it can. */
       const deployHindrance = (request: typeof deployReady.payloadSchema.Type) =>
@@ -1896,8 +1907,7 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
             ? undefined
             : yield* deployHindrance({
                 target: input.deployTarget ?? defaultTarget,
-                ...(input.deployPromote === undefined ? undefined : { promote: input.deployPromote }),
-                ...(leavesDeployOpen(input) ? { beforeApproval: true } : undefined)
+                ...(input.deployPromote === undefined ? undefined : { promote: input.deployPromote })
               })
 
         if (hindered !== undefined)
@@ -2025,7 +2035,7 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
           } else if (squashed) notesRecord = yield* recordNotes('release-notes:merged', drafted)
         }
 
-        const plan = yield* resolveDeployPlan(input)
+        let plan: DeployPlan = yield* resolveDeployPlan(input)
 
         if (plan.deploy) yield* claimDeployTarget(plan.target)
 
@@ -2131,6 +2141,20 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
             drafted = redrafted.draft
             notesRecord = yield* recordNotes(`release-notes:${round}`, drafted)
             approved = { tag, previousTag, title: drafted.title, notes: drafted.notes }
+
+            const settled = plan
+            plan = yield* planApprovedAgain(`grant-order:${round}`, settled, input)
+
+            if (plan !== settled) {
+              if (settled.deploy)
+                yield* letGo(`deploy-target:let-go:${round}`, {
+                  status: 'granted',
+                  resource: `deploy:${settled.target}`
+                })
+
+              if (plan.deploy) yield* claimDeployTarget(plan.target, `deploy-target:${round}`)
+            }
+
             released = yield* publishing()
             continue
           }

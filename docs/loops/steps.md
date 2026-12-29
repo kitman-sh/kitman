@@ -367,7 +367,6 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | --- | --- | --- | --- |
 | `target` | `string` | yes |  |
 | `promote` | `boolean` | no |  |
-| `beforeApproval` | `boolean` | no |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
