@@ -1519,7 +1519,7 @@ add a Runner polling timer.
 
 A program's `verify` Step is claimed as a `verification` Work Unit by any Replica. The claim carries the
 revision; the Replica reads the checks from the kitman.config.ts at the head of the base branch, or the
-conventional task runners when it has none, so nothing in the revision under check adds to them. The Replica checks out the revision and the head of the baseline under
+conventional task runners when it has none, so nothing in the revision under check adds to them. The Replica checks out the revision and the baseline, the commit where it left the base branch, under
 `runs/<runId>/`, asks Kitman (`KnownEvidence`) which checks those trees already have evidence for, and runs
 the rest, and again those whose evidence is of a check that could not start or of a checkout set up by another
 `setup` command. They run with `sh -c` in the checkout (or the check's working directory), each with a 30-minute limit, in the

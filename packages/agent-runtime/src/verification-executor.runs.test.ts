@@ -1,6 +1,6 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { decodeJsonStringSync } from '@kitman/core/json'
-import { checkTests, testDigest, type VerificationWorkUnit } from '@kitman/core'
+import { checkTests, testDigest, testsNotRun, type VerificationWorkUnit } from '@kitman/core'
 import { afterEach, describe, expect, it, vi } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
@@ -1470,6 +1470,81 @@ describe('verificationExecutor', () => {
       expect(outcome.evidence?.baseline?.checks[0]?.tests).toMatchObject({ passed: 2, skipped: 0 })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
+
+  describe('when the base branch renamed a skipped test since the branch began', () => {
+    /** Reports the tests `tests.xml` lists, as a suite that skips what its sandbox cannot run. */
+    const check = { name: 'test', command: 'cp tests.xml "$KITMAN_RUN_FILES_DIR/junit.xml"' }
+
+    const skipped = (...names: readonly string[]) =>
+      `<testsuite>${['runs', ...names]
+        .map(name => `<testcase classname="a.test.ts" name="${name}">${name === 'runs' ? '' : '<skipped/>'}</testcase>`)
+        .join('')}</testsuite>`
+
+    const verifyBranch = (atHead?: string) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const { origin } = yield* forge
+        const clone = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-clone-' })
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+        const git = (...args: readonly string[]) => runCommand('git', ['-C', clone, ...args])
+
+        const commitTests = (tests: string) =>
+          Effect.gen(function* () {
+            yield* fs.writeFileString(`${clone}/tests.xml`, tests)
+            yield* git('add', '--all')
+            yield* git('-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', 'commit', '-m', 'tests')
+
+            return (yield* git('rev-parse', 'HEAD')).trim()
+          })
+
+        yield* runCommand('git', ['clone', origin, clone])
+        const branchPoint = yield* commitTests(skipped('starts a VM'))
+        const baseHead = yield* commitTests(skipped('starts a VM here'))
+        yield* git('push', 'origin', 'main')
+        yield* git('checkout', '-b', 'behind', branchPoint)
+        yield* fs.writeFileString(`${clone}/change.txt`, 'change')
+        const revision = atHead === undefined ? branchPoint : yield* commitTests(atHead)
+        yield* git('push', 'origin', 'behind')
+
+        const { evidence } = yield* verificationExecutor({ rootDir, known: () => Effect.succeed([]) })({
+          ...work(origin, revision),
+          checks: [check]
+        })
+
+        return { branchPoint, baseHead, evidence }
+      })
+
+    it.effect('compares the head with where the branch began, so the old name is not new', () =>
+      Effect.gen(function* () {
+        const { branchPoint, evidence } = yield* verifyBranch(skipped('starts a VM'))
+
+        expect(evidence?.baseline?.revision).toBe(branchPoint)
+        expect(testsNotRun(evidence?.head.checks[0]?.tests, evidence?.baseline?.checks[0]?.tests)).toEqual({
+          skippedSinceBaseline: [],
+          newNotRun: []
+        })
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect('still reports a skipped test the branch adds', () =>
+      Effect.gen(function* () {
+        const { evidence } = yield* verifyBranch(skipped('starts a VM', 'stops a VM'))
+
+        expect(testsNotRun(evidence?.head.checks[0]?.tests, evidence?.baseline?.checks[0]?.tests)).toEqual({
+          skippedSinceBaseline: [],
+          newNotRun: ['a.test.ts > stops a VM']
+        })
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect("compares a head already in the base branch's history with that branch's head", () =>
+      Effect.gen(function* () {
+        const { baseHead, evidence } = yield* verifyBranch()
+
+        expect(evidence?.baseline?.revision).toBe(baseHead)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+  })
 
   it.effect('names a failed check’s failing tests, though its output goes on past them', () =>
     Effect.gen(function* () {

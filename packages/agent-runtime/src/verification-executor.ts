@@ -3380,6 +3380,25 @@ const commitAt = (worktree: string, revision: string) =>
     Effect.orElseSucceed(() => undefined)
   )
 
+/**
+ * Where the head in `worktree` left the first of `branches` that exists: their merge base, or the branch's head when they
+ * share none or it already holds the head. Undefined when none of the branches exists.
+ */
+const branchPointIn = (worktree: string, branches: readonly string[]) =>
+  Effect.gen(function* () {
+    const found = yield* Effect.forEach(branches, branch => commitAt(worktree, branch))
+    const target = found.find(commit => commit !== undefined)
+
+    if (target === undefined) return undefined
+
+    const shared = yield* gitAt(worktree)('merge-base', 'HEAD', target).pipe(
+      Effect.map(commit => commit.trim()),
+      Effect.orElseSucceed(() => undefined)
+    )
+
+    return shared === undefined || shared === (yield* commitOf(worktree)) ? target : shared
+  })
+
 /** Those of `commits` whose tree is `tree`. One the clone lacks is fetched, and passed over when the forge has it no more. */
 const commitsOfTree = (
   work: VerificationWorkUnit,
@@ -3595,9 +3614,9 @@ const unresolvedChecks = (work: VerificationWorkUnit, profile: ProfileChecks | u
   )
 
 /**
- * Runs a verification: the checks Kitman selects from the base branch's Repository Profile at
- * the revision, and at the baseline's head, which marks failures pre-existing. Evidence holds per tree, so checks a
- * tree already has evidence for are skipped. Without `sandbox`, as on a personal Runner, checks run on the host. With
+ * Runs a verification: the checks Kitman selects from the base branch's Repository Profile at the revision, and at the
+ * baseline, where it left its base branch, which marks failures pre-existing. Evidence holds per tree, so checks a tree
+ * already has evidence for are skipped. Without `sandbox`, as on a personal Runner, checks run on the host. With
  * `runFiles`, each check's log and what it records are kept as Run Files.
  */
 export const verificationExecutor =
@@ -4189,14 +4208,20 @@ export const verificationExecutor =
 
             const checkedOut = Effect.gen(function* () {
               const worktree = yield* headAt(work.revision)
+              const targetHead = yield* targetHeadIn(worktree)
+
+              if (pipelineOnly) return { head: worktree, targetHead, baseline: worktree }
+
+              // A branch merged and deleted since the Run began leaves the default branch to compare with.
+              const branchPoint = yield* branchPointIn(worktree, [
+                ...(work.baseline === undefined ? [] : [work.baseline]),
+                `origin/${work.repoBinding.defaultTargetBranch}`
+              ])
 
               return {
                 head: worktree,
-                targetHead: yield* targetHeadIn(worktree),
-                // A branch merged and deleted since the Run began leaves the default branch to compare with.
-                baseline: pipelineOnly
-                  ? worktree
-                  : yield* baselineAt(work.baseline).pipe(Effect.catch(() => baselineAt()))
+                targetHead,
+                baseline: yield* baselineAt(branchPoint ?? work.baseline).pipe(Effect.catch(() => baselineAt()))
               }
             })
 

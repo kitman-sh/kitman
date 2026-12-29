@@ -9,7 +9,7 @@ export const EvidenceCheck = Schema.Struct({
   name: Schema.String,
   command: Schema.String,
   status: Schema.Literals(['passed', 'failed']),
-  /** It also fails on the head of the baseline, so the Run did not cause it. */
+  /** It also fails on the baseline, so the Run did not cause it. */
   preExisting: Schema.Boolean,
   /** Its result at the baseline tree, or its failed tests' when only they ran there; left out when neither is known. */
   baseline: Schema.optionalKey(Schema.Literals(['passed', 'failed'])),

@@ -763,8 +763,8 @@ export const CommandResult = Schema.Union([
 ])
 
 /**
- * Runs the repository's checks at a revision with no agent, and at `baseline`, the default branch's head when left out; or,
- * with `measure`, benchmarks the revision against a base; or, with `resolve`, resolves revisions to commits; or, with
+ * Runs the repository's checks at a revision with no agent, and where it left `baseline`, the default branch when left
+ * out; or, with `measure`, benchmarks the revision against a base; or, with `resolve`, resolves revisions to commits; or, with
  * `deploy`, runs the repository's deploy script for a tag; or, with `versions`, reads its tags for the next version; or,
  * with `compare`, reads what two revisions' histories each have that the other lacks; or, with `command`, runs one
  * of the repository's commands at the revision.
