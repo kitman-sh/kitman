@@ -7,8 +7,10 @@ three = [['apps/api', 'packages/agent-runtime'], ['packages/application', 'packa
 four = [['packages/agent-runtime'], ['packages/application', 'packages/tasks'], ['apps/api', 'apps/cli', 'apps/worker'], rest(*SEP)]
 six = [['packages/application'], ['apps/api'], ['packages/agent-runtime'], ['packages/tasks', 'apps/cli', 'apps/worker'], W, rest(*SEP, *W)]
 order = [six[0], six[1], six[5], six[3], six[4], six[2]]
-eight = [['packages/application'], ['apps/api'], rest(*SEP, *W, 'kits', 'packages/core', 'packages/sdk'), ['apps/cli', 'apps/worker'], ['packages/core', 'packages/sdk'], W, ['packages/agent-runtime'], ['packages/tasks', 'kits']]
-LAYOUTS = [('three 1x5 (today)', three, 1, 5), ('six longest first 2x2', order, 2, 2), ('eight 2x2', eight, 2, 2), ('six longest first 2x2, oxlint 1', order, 2, 2, 1), ('six longest first 2x1', order, 2, 1)]
+CORE = ['packages/core', 'packages/sdk']
+seven = [rest(*SEP, *W, *CORE), six[1], six[0], six[3], CORE, W, six[2]]
+eight = [rest(*SEP, *W, *CORE, 'kits'), six[1], six[0], ['packages/tasks', 'kits'], CORE, W, ['apps/cli', 'apps/worker'], six[2]]
+LAYOUTS = [('three 1x5 (today)', three, 1, 5), ('six 2x2', order, 2, 2), ('six 2x1', order, 2, 1), ('six 3x1', order, 3, 1), ('seven 3x1', seven, 3, 1), ('eight 3x1', eight, 3, 1)]
 def tree(root):
     out = [root]
     for pid in out:
@@ -35,26 +37,11 @@ def run(name, shards, conc, threads, own=None, config='.oxlintrc.json'):
     ws = [threading.Thread(target=work) for _ in range(conc)]
     [w.start() for w in ws]; [w.join() for w in ws]
     wall = time.time() - start; done[0] = True; m.join(); after = resource.getrusage(resource.RUSAGE_CHILDREN)
-    cpu = after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime
+    cpu = after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime  # burners are reaped between rounds only
     print(f'BENCH {name}: {wall:.1f} s wall, {cpu:.1f} CPU s, {peak[0] / 1e6:.2f} GB peak, exit {sorted(set(codes))}, {times}', flush=True)
 print('BENCH cores', os.cpu_count(), flush=True)
-def is_js(rule): return rule.split('/')[0] in ('anti-slop', 'anti-slop-effect', 'kitman')
-def variant(path, keep, preset=True):
-    c = json.load(open('.oxlintrc.json'))
-    for part in [c, *c.get('overrides', [])]:
-        if 'rules' in part: part['rules'] = {k: v for k, v in part['rules'].items() if keep(k)}
-    if not any(is_js(k) for part in [c, *c.get('overrides', [])] for k in part.get('rules', {})): c['jsPlugins'] = []
-    if not preset: c.pop('extends')
-    json.dump(c, open(path, 'w'))
-variant('.bench-nojs.json', lambda k: not is_js(k))
-variant('.bench-noeffect.json', lambda k: not k.startswith('effecttsgo/'), preset=False)
-variant('.bench-neither.json', lambda k: not is_js(k) and not k.startswith('effecttsgo/'), preset=False)
-one = [['packages/application']]
-for r in range(3):
-    for l in LAYOUTS: run(*l)
-    for c in ('.oxlintrc.json', '.bench-nojs.json', '.bench-noeffect.json', '.bench-neither.json'): run('application 1x2 ' + c, one, 1, 2, None, c)
-effect = [k for k, v in json.load(open('node_modules/@effect/tsgo/oxlint-presets/strict.json'))['rules'].items() if k.startswith('effecttsgo/')]
-for part in range(8):
-    dropped = set(effect[part::8]); c = json.load(open('.oxlintrc.json')); c['rules'].update({k: 'off' for k in dropped}); json.dump(c, open('.bench-part.json', 'w'))
-    run(f'application 1x2 without part {part}', one, 1, 2, None, '.bench-part.json'); print('BENCH part', part, sorted(dropped), flush=True)
+for busy in (0, 0, 0, 6, 6):
+    burners = [subprocess.Popen(['sh', '-c', 'while :; do :; done']) for _ in range(busy)]
+    for name, *rest_ in LAYOUTS: run(f'{"busy" if busy else "calm"} {name}', *rest_)
+    for b in burners: b.kill(); b.wait()
 sys.exit(1)
