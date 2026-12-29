@@ -46,6 +46,10 @@ const output = <A>(result: Exit.Exit<A, unknown>) => {
   return result.value
 }
 
+const notPublished = { code: 'loop_not_published', reason: 'Loop "conductor" is not published' }
+
+const leftOpen = [expect.stringContaining('is open for a person to merge')]
+
 describe('land-epic', () => {
   it('keeps the epic branch up with the default branch and waits while a sub-task is open', async () => {
     const { opened, activities } = host()
@@ -231,5 +235,24 @@ describe('land-epic', () => {
       deliversTo: { target: 'default_branch', layer: 'run' }
     })
     expect(run.steps).toEqual([])
+  })
+
+  it("asks what to do with the epic's ChangeRequest while Kitman finds no Conductor", async () => {
+    const run = await Effect.runPromise(
+      testLoop(landEpic, {
+        context: landEpicContext,
+        input: { taskId: 'task-epic', deliversTo, epic: { ...epic, subTasksDone: true } },
+        outputs: { 'sync-default': merged },
+        refusedChildren: { conductor: notPublished },
+        answers: { 'relanded/unpublished': 'Taken over' },
+        activities: host().activities
+      })
+    )
+
+    expect(output(run.result)).toMatchObject({
+      status: 'opened',
+      changeRequest: { id: 'cr-epic' },
+      unsettled: leftOpen
+    })
   })
 })

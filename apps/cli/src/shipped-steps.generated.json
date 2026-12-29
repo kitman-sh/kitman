@@ -1,5 +1,11 @@
 {
-  "backport": [],
+  "backport": [
+    {
+      "name": "relanded",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.relanded"
+    }
+  ],
   "build": [
     {
       "name": "deliverable",
@@ -74,6 +80,11 @@
       "name": "landed",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.landed"
+    },
+    {
+      "name": "relanded",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.relanded"
     },
     {
       "name": "show-task",
@@ -465,8 +476,20 @@
       "exported": "steps.improved"
     }
   ],
-  "land": [],
-  "land-epic": [],
+  "land": [
+    {
+      "name": "relanded",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.relanded"
+    }
+  ],
+  "land-epic": [
+    {
+      "name": "relanded",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.relanded"
+    }
+  ],
   "review": [
     {
       "name": "ranged",
@@ -494,7 +517,13 @@
       "exported": "steps.followedUp"
     }
   ],
-  "revert": [],
+  "revert": [
+    {
+      "name": "relanded",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.relanded"
+    }
+  ],
   "conductor": [
     {
       "name": "looked",
@@ -759,6 +788,11 @@
       "name": "listed",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.listed"
+    },
+    {
+      "name": "relanded",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.relanded"
     },
     {
       "name": "superseded",

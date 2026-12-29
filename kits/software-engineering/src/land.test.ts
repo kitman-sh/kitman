@@ -85,6 +85,10 @@ const output = <A>(result: Exit.Exit<A, unknown>) => {
   return result.value
 }
 
+const notPublished = { code: 'loop_not_published', reason: 'Loop "conductor" is not published' }
+
+const leftOpen = [expect.stringContaining('is open for a person to merge')]
+
 describe('land', () => {
   it('opens the ChangeRequest into the default branch, listing what it delivers, and lands it with Conductor', async () => {
     const { asked, activities } = forge(() => open)
@@ -534,5 +538,28 @@ describe('land', () => {
     expect(asked[0]?.body).toContain('more than these')
     expect(asked[1]?.body).toContain(`- ${change('4').url}`)
     expect(asked[2]?.body).toContain('no merged ChangeRequest')
+  })
+
+  it('asks what to do with its ChangeRequest while Kitman finds no Conductor', async () => {
+    const landing = (answer: string, refused = {}) =>
+      Effect.runPromise(
+        testLoop(land, {
+          context,
+          input: { source: 'release/next', hold: true },
+          refusedChildren: { conductor: notPublished, ...refused },
+          answers: { 'relanded/unpublished': answer },
+          children: { 'relanded/land': conducted('ready', 'Level, green and approved') },
+          ...forge(() => open)
+        })
+      )
+
+    const takenOver = await landing('Taken over')
+    const again = await landing('Try again')
+    const busy = await landing('Try again', { 'relanded/land': { code: 'task_branch_busy', reason: 'Run run-7' } })
+
+    expect(output(takenOver.result)).toMatchObject({ status: 'needs_you', unsettled: leftOpen })
+    expect(output(again.result)).toMatchObject({ status: 'ready' })
+    expect(again.childLaunches).toMatchObject([{ input: { changeRequestId: 'cr-9', hold: true } }])
+    expect(output(busy.result)).toMatchObject({ status: 'busy', reason: 'Run run-7' })
   })
 })

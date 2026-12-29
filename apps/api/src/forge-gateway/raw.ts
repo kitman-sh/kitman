@@ -25,6 +25,7 @@ export const rawOperations = {
   hasMergeQueue: { verb: 'threads.merge', label: 'reading whether a branch has a merge queue' },
   revert: { verb: 'threads.create', label: 'reverting a merged ChangeRequest' },
   isRebasing: { verb: 'threads.get', label: 'reading whether a ChangeRequest is being rebased' },
+  patchIds: { verb: 'threads.get', label: "reading the patch ids of a ChangeRequest's heads" },
   approveAt: { verb: 'threads.approve', label: 'approving a ChangeRequest at a commit' },
   anchorComments: { verb: 'threads.createComment', label: 'commenting on lines of a ChangeRequest' },
   approvals: { verb: 'threads.approve', label: 'reading approvals' },
@@ -67,6 +68,8 @@ interface RawTable {
   /** Returns the revert commit. */
   readonly revert: (repo: RepoRef, number: string, sha: string) => Raw<string | undefined>
   readonly isRebasing: (repo: RepoRef, number: string) => Raw<boolean>
+  /** The patch id of each head the ChangeRequest has had, by commit; a head the forge gives none for is left out. */
+  readonly patchIds: (repo: RepoRef, number: string) => Raw<ReadonlyMap<string, string>>
   readonly rulesets: (repo: RepoRef) => Raw<readonly Ruleset[]>
   /** Returns the approval the forge recorded. */
   readonly approveAt: (repo: RepoRef, number: string, sha: string) => Raw<Approval | undefined>
@@ -265,6 +268,11 @@ const GitLabDiffRefs = Schema.Struct({
 })
 
 const GitLabRebasing = Schema.Struct({ rebase_in_progress: Schema.optionalKey(Schema.NullOr(Schema.Boolean)) })
+
+const GitLabVersion = Schema.Struct({
+  head_commit_sha: Schema.String,
+  patch_id_sha: Schema.optionalKey(Schema.NullOr(Schema.String))
+})
 
 const GitLabDiff = Schema.Struct({ old_path: Schema.String, new_path: Schema.String })
 
@@ -630,6 +638,20 @@ function gitlabTable(provider: ForgeProvider): Partial<RawTable> {
       read('isRebasing', GitLabRebasing, 'GET', mergeRequest(repo, number), {
         query: { include_rebase_in_progress: 'true' }
       }).pipe(Effect.map(found => found.rebase_in_progress === true)),
+    // GitLab lists the newest version first, and a head has several once its target branch changed.
+    patchIds: (repo, number) =>
+      list('patchIds', GitLabVersion, `${mergeRequest(repo, number)}/versions`, {}).pipe(
+        Effect.map(
+          versions =>
+            new Map(
+              versions
+                .toReversed()
+                .flatMap(({ head_commit_sha: head, patch_id_sha: patchId }) =>
+                  patchId === undefined || patchId === null ? [] : [[head.toLowerCase(), patchId] as const]
+                )
+            )
+        )
+      ),
     approveAt: (repo, number, sha) =>
       send('approveAt', 'POST', `${mergeRequest(repo, number)}/approve`, { body: { sha } }).pipe(Effect.as(undefined)),
     // GitLab has no review to batch them in, so each line gets its own diff discussion. A position names the file on
@@ -780,6 +802,7 @@ export function rawCalls(provider: ForgeProvider) {
     queueRemoval: (repo: RepoRef, target: QueueTarget) => run('queueRemoval', removal => removal(repo, target)),
     revert: (repo: RepoRef, number: string, sha: string) => run('revert', revert => revert(repo, number, sha)),
     isRebasing: (repo: RepoRef, number: string) => run('isRebasing', isRebasing => isRebasing(repo, number)),
+    patchIds: (repo: RepoRef, number: string) => run('patchIds', patchIds => patchIds(repo, number)),
     rulesets: (repo: RepoRef) => run('rulesets', rulesets => rulesets(repo)),
     approveAt: (repo: RepoRef, number: string, sha: string) => run('approveAt', approve => approve(repo, number, sha)),
     approvals: (repo: RepoRef, number: string) => run('approvals', approvals => approvals(repo, number)),
