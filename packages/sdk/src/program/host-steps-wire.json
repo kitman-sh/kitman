@@ -2087,6 +2087,42 @@
           "forgeChecksRequired": {
             "type": "boolean"
           },
+          "unrequired": {
+            "type": "object",
+            "properties": {
+              "checks": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "status": {
+                "type": "string",
+                "enum": ["running", "success", "failed"]
+              }
+            },
+            "required": ["checks", "status"],
+            "additionalProperties": true
+          },
+          "missingSignOff": {
+            "type": "object",
+            "properties": {
+              "checks": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "commits": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": ["checks"],
+            "additionalProperties": true
+          },
           "target": {
             "type": "object",
             "properties": {
@@ -6693,6 +6729,9 @@
         "properties": {
           "branch": {
             "type": "string"
+          },
+          "requiredBy": {
+            "type": "string"
           }
         },
         "required": ["branch"],
@@ -6748,6 +6787,23 @@
               "required": ["name", "status"],
               "additionalProperties": true
             }
+          },
+          "unrequired": {
+            "type": "object",
+            "properties": {
+              "checks": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "status": {
+                "type": "string",
+                "enum": ["running", "success", "failed"]
+              }
+            },
+            "required": ["checks", "status"],
+            "additionalProperties": true
           },
           "readAt": {
             "type": "string"

@@ -817,10 +817,20 @@ describe('Runner RPC group', () => {
             result: { closed: true }
           },
           branchPipeline: {
-            request: { branch: 'main' },
-            reaches: ['branchPipeline', { branch: 'main' }],
-            answer: { head: 'abc', status: 'success', jobs: [{ name: 'test', status: 'success' }] },
-            result: { head: 'abc', status: 'success', jobs: [{ name: 'test', status: 'success' }] }
+            request: { branch: 'kitman/train/main', requiredBy: 'main' },
+            reaches: ['branchPipeline', { branch: 'kitman/train/main', requiredBy: 'main' }],
+            answer: {
+              head: 'abc',
+              status: 'failed',
+              jobs: [{ name: 'e2e', status: 'failed' }],
+              unrequired: { checks: ['e2e'], status: 'success' }
+            },
+            result: {
+              head: 'abc',
+              status: 'failed',
+              jobs: [{ name: 'e2e', status: 'failed' }],
+              unrequired: { checks: ['e2e'], status: 'success' }
+            }
           },
           mergeQueue: {
             request: { changeRequestId: 'cr-1' },
