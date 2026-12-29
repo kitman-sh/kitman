@@ -4,7 +4,15 @@ import type { EngineFiles } from '@kitman/agent-runtime/environment/engine-files
 import { defaultEnvironmentImage, environmentImageArchive } from '@kitman/agent-runtime/environment/environment-image'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import * as Schedule from 'effect/Schedule'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
+
+/** Asks a registry or release page again that may refuse a busy network for a while: after 5, 10 and 20 seconds. */
+const whileRefused = { schedule: Schedule.exponential('5 seconds'), times: 3 }
+
+/** Gives this machine's Docker `image`. */
+export const pullImage = (image: string) =>
+  runCommand('docker', ['pull', '--quiet', image]).pipe(Effect.retry(whileRefused))
 
 /** Builds the archive of Kitman's own Environment image in `shared`, unless another process has. */
 const builtIn = Effect.fnUntraced(function* (shared: string) {
@@ -23,7 +31,8 @@ const builtIn = Effect.fnUntraced(function* (shared: string) {
       archive
     ],
     { timeout: '10 minutes' }
-  )
+    // The build pulls and downloads, and Docker keeps the parts that are done.
+  ).pipe(Effect.retry(whileRefused))
 
   return archive
 })
