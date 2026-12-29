@@ -27,6 +27,7 @@ import {
   workUnitProcessEnvironment,
   type ProcessTable,
   type ProcFiles,
+  type StartedProcess,
   type StepProcess
 } from './step-processes'
 import { runLocalChecks } from './verification-executor'
@@ -70,7 +71,8 @@ const fakeTable = (
     table,
     signals,
     exit: (pid: number) => running.delete(pid),
-    replace: (entry: StepProcess & { readonly env: Record<string, string> }) => running.set(entry.pid, entry)
+    replace: (entry: StepProcess & { readonly env: Record<string, string>; readonly startedAt?: number }) =>
+      running.set(entry.pid, entry)
   }
 }
 
@@ -289,14 +291,16 @@ describe('Step processes', () => {
       { pid: 33, command: 'socat UNIX-LISTEN:/tmp/proxy.sock,fork TCP:localhost:3128', env, startedAt: 900 }
     ]
 
-    const search = { startedAfter: 5_000, harnessDaemons: ['opencode-pty'] }
+    const firstCall = 5_000
+
+    const watched = (table: ProcessTable, inContainer: readonly StartedProcess[] = []) =>
+      makeStepProcesses(table, options).watchCommands('runner-1', 'attempt-1', {
+        harnessDaemons: ['opencode-pty'],
+        inContainer: Effect.sync(() => [...inContainer])
+      })
 
     const running = (...later: Parameters<typeof fakeTable>[0]) =>
-      makeStepProcesses(fakeTable([...harness, ...later], []).table, options).commandRunning(
-        'runner-1',
-        'attempt-1',
-        search
-      )
+      watched(fakeTable([...harness, ...later], []).table)(firstCall)
 
     it.effect('finds one that started since its first tool call, until it ends', () =>
       Effect.gen(function* () {
@@ -305,11 +309,39 @@ describe('Step processes', () => {
           []
         )
 
-        const processes = makeStepProcesses(table, options)
+        const commandRunning = watched(table)
 
-        expect(yield* processes.commandRunning('runner-1', 'attempt-1', search)).toBe(true)
+        expect(yield* commandRunning(firstCall)).toBe(true)
         exit(41)
-        expect(yield* processes.commandRunning('runner-1', 'attempt-1', search)).toBe(false)
+        expect(yield* commandRunning(firstCall)).toBe(false)
+      })
+    )
+
+    it.effect('takes an MCP server for its Harness’s once it has exited and been started again', () =>
+      Effect.gen(function* () {
+        const { table, exit, replace } = fakeTable(harness, [])
+        const commandRunning = watched(table)
+
+        expect(yield* commandRunning(firstCall)).toBe(false)
+        exit(32)
+        expect(yield* commandRunning(firstCall)).toBe(false)
+        replace({ pid: 47, command: 'kitman mcp run', env, startedAt: 9_000 })
+        expect(yield* commandRunning(firstCall)).toBe(false)
+      })
+    )
+
+    it.effect('finds one that runs in the attempt’s container, where this host cannot see it', () =>
+      Effect.gen(function* () {
+        const { table } = fakeTable([{ pid: 30, command: 'docker exec -it agent opencode', env, startedAt: 900 }], [])
+        const server = { command: 'kitman mcp run', startedAt: 2_000 }
+        const inContainer = [server]
+        const commandRunning = watched(table, inContainer)
+
+        expect(yield* commandRunning(firstCall)).toBe(false)
+        inContainer.splice(0, 1, { ...server, startedAt: 9_000 })
+        expect(yield* commandRunning(firstCall)).toBe(false)
+        inContainer.push({ command: 'sh ./measure.sh', startedAt: 9_000 })
+        expect(yield* commandRunning(firstCall)).toBe(true)
       })
     )
 
@@ -759,7 +791,7 @@ describe('Step processes', () => {
       yield* Effect.addFinalizer(() => Effect.sync(() => stopProcess(pid)))
 
       const commandRunning = (startedAfter: number) =>
-        processes.commandRunning(runnerId, attemptId, { startedAfter, harnessDaemons: [] })
+        processes.watchCommands(runnerId, attemptId, { harnessDaemons: [] })(startedAfter)
 
       expect(
         yield* commandRunning(before - 1_000).pipe(

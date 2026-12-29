@@ -3568,6 +3568,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     const {
       AgentBackend,
       afterMergeRunner,
+      agentContainerProcesses,
       agentStepExecutor,
       agentStepSandboxPolicy,
       agentStepExecutionLimit,
@@ -5121,7 +5122,13 @@ function startCanonicalHerdrRunnerCommand(input: {
               return projectPlatformsNow()
             },
             harnessRunning: work => stepProcessesBase.attemptRunning(input.runnerId, work.id),
-            commandRunning: (work, search) => stepProcessesBase.commandRunning(input.runnerId, work.id, search),
+            watchCommands: (work, harnessDaemons) =>
+              stepProcessesBase.watchCommands(input.runnerId, work.id, {
+                harnessDaemons,
+                ...(docker !== undefined && sandboxOf(work) === 'docker'
+                  ? { inContainer: agentContainerProcesses(docker.containers, work.id) }
+                  : undefined)
+              }),
             runAfterMerge: (work, repositoryNetwork, worktree, command, args, setup) =>
               afterMergeRunner(
                 checkSandboxOrVm(work.projectPlatform),

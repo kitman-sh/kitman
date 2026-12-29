@@ -96,7 +96,7 @@ import { RepoMaterializationError, repositoryUrl } from './repo-materializer'
 import type { NetworkHostWatch } from './network-host-watch'
 import { withProcessLock } from './process-lock'
 import { controlFailureKind, type HarnessSpend, type ReplicaSignals } from './runner-replica'
-import type { AgentCommandSearch } from './step-processes'
+import type { AgentCommandWatch } from './step-processes'
 import { tempDirectoryScoped } from './temp-directory'
 import {
   approvedNetwork,
@@ -2135,8 +2135,11 @@ type AgentStepExecutorInput = {
    * that the Harness exited, so it keeps no conversation the Harness was still writing.
    */
   readonly harnessRunning?: (work: AgentStepWorkUnit) => Effect.Effect<boolean>
-  /** Whether a command the attempt's agent started still runs; without it, an agent that waits for one looks hung. */
-  readonly commandRunning?: (work: AgentStepWorkUnit, search: AgentCommandSearch) => Effect.Effect<boolean>
+  /**
+   * Watches for commands the attempt's agent started, given its Harness's own daemons; without it, an agent that waits
+   * for one looks hung.
+   */
+  readonly watchCommands?: (work: AgentStepWorkUnit, harnessDaemons: readonly string[]) => AgentCommandWatch
 }
 
 export type SessionFiles = {
@@ -2610,6 +2613,18 @@ const stepAttempt =
               yield* relay.read(source)
             })
 
+      const commandRunning = input.watchCommands?.(work, adapter?.daemons ?? [])
+      let harnessRemembered = false
+
+      // Looked at while what the Harness started before the agent's first tool call still runs: it may exit and start again.
+      const rememberHarness = Effect.gen(function* () {
+        const startedAfter = relay === undefined || harnessRemembered ? undefined : yield* relay.beforeFirstCall
+
+        if (commandRunning === undefined || startedAfter === undefined) return
+        harnessRemembered = true
+        yield* Effect.forkIn(commandRunning(startedAfter), attemptScope)
+      })
+
       const webSearchBlock = agentWork.policies?.webSearch
       const { privateHosts } = network
 
@@ -2627,7 +2642,9 @@ const stepAttempt =
       const relaying =
         relay === undefined
           ? undefined
-          : yield* Effect.forkScoped(Effect.forever(Effect.andThen(Effect.sleep('2 seconds'), relayed)))
+          : yield* Effect.forkScoped(
+              Effect.forever(Effect.andThen(Effect.sleep('2 seconds'), Effect.andThen(relayed, rememberHarness)))
+            )
 
       /** Whether a check saw a Question open since the stall limit last looked, which one answered in between needs. */
       let questionSeen = false
@@ -2658,8 +2675,6 @@ const stepAttempt =
 
       const stallCheckEvery = Duration.min(stallAfter, Duration.minutes(1))
 
-      const { commandRunning } = input
-
       // Looked for whenever the session is quiet, not only at the limit, so the clock restarts from when a command ended.
       const waitsOnCommand =
         relay === undefined || commandRunning === undefined
@@ -2668,10 +2683,7 @@ const stepAttempt =
               if (!(yield* relay.stalledFor(Duration.toMillis(stallCheckEvery)))) return false
               const startedAfter = yield* relay.beforeFirstCall
 
-              return (
-                startedAfter !== undefined &&
-                (yield* commandRunning(work, { startedAfter, harnessDaemons: adapter?.daemons ?? [] }))
-              )
+              return startedAfter !== undefined && (yield* commandRunning(startedAfter))
             })
 
       // A hung model request leaves the agent "working" with nothing new in its session, holding the Runner's slot.
@@ -2686,6 +2698,9 @@ const stepAttempt =
 
               for (;;) {
                 yield* Effect.sleep(stallCheckEvery)
+
+                // Before the heartbeat, so a command that runs while Kitman is unreachable still counts.
+                if (yield* waitsOnCommand) waitedAt = yield* Clock.currentTimeMillis
                 const state = yield* input.heartbeat(work).pipe(Effect.option)
 
                 if (Option.isNone(state)) continue
@@ -2698,10 +2713,9 @@ const stepAttempt =
                   continue
                 }
 
-                const waiting = yield* waitsOnCommand
                 const now = yield* Clock.currentTimeMillis
 
-                if (questionSeen || waiting) waitedAt = now
+                if (questionSeen) waitedAt = now
                 questionSeen = false
 
                 if (quiet && (waitedAt === undefined || now - waitedAt >= limit))

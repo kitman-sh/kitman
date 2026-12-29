@@ -95,13 +95,26 @@ export type ProcessTable = {
   readonly startTimes: (pids: readonly number[]) => Effect.Effect<ReadonlyMap<number, number>>
 }
 
-/** What tells the commands an attempt's agent started from its Harness, which runs in the same processes' environment. */
-export type AgentCommandSearch = {
-  /** A time before the agent's first tool call, by which its Harness and MCP servers had started. */
-  readonly startedAfter: number
-  /** Executables the Harness leaves running for itself after that, by name. */
-  readonly harnessDaemons: readonly string[]
+export type StartedProcess = {
+  readonly command: string
+  /** In epoch milliseconds. */
+  readonly startedAt: number
 }
+
+/** Where to look for the commands an attempt's agent started, and which of them its Harness runs for itself. */
+export type AgentCommandSearch = {
+  /** Executables the Harness leaves running for itself after the agent's first tool call, by name. */
+  readonly harnessDaemons: readonly string[]
+  /** The processes of the attempt's container, which this host's process table may not show. */
+  readonly inContainer?: Effect.Effect<readonly StartedProcess[]>
+}
+
+/**
+ * Whether a command an attempt's agent started still runs, given a time before the agent's first tool call, by which its
+ * Harness and MCP servers had started. Each look remembers which commands those are, so one that exits and is started
+ * again is still told from the agent's.
+ */
+export type AgentCommandWatch = (startedAfter: number) => Effect.Effect<boolean>
 
 const signalProcess = (pid: number, signal: 'SIGTERM' | 'SIGKILL') =>
   Effect.ignore(Effect.try(() => process.kill(pid, signal)))
@@ -158,11 +171,16 @@ const startingWait = Effect.callback<void>(resume => {
 const userHz = 100
 
 /** The fields of a `/proc/<pid>/stat` after its command, which is in parentheses and may hold any character. */
-const statFields = (stat: Uint8Array | undefined) => {
-  if (stat === undefined) return undefined
-  const text = new TextDecoder().decode(stat)
+const fieldsOf = (stat: string) => stat.slice(stat.lastIndexOf(')') + 2).split(' ')
 
-  return text.slice(text.lastIndexOf(')') + 2).split(' ')
+const statFields = (stat: Uint8Array | undefined) =>
+  stat === undefined ? undefined : fieldsOf(new TextDecoder().decode(stat))
+
+/** When the process of a `/proc/<pid>/stat` started, in epoch milliseconds, on a host up for `uptime` seconds at `now`. */
+export const procStartedAt = (stat: string, uptime: number, now: number) => {
+  const startedAt = now - (uptime - Number(fieldsOf(stat)[19]) / userHz) * 1000
+
+  return Number.isFinite(startedAt) ? startedAt : undefined
 }
 
 /** `PF_KTHREAD`, in the flags `/proc/<pid>/stat` gives. */
@@ -261,10 +279,10 @@ export const procProcessTable = Effect.map(FileSystem.FileSystem, (fs): ProcessT
 
       return new Map(
         pids.flatMap(pid => {
-          const ticks = Number(statFields(readProcFileSync(`/proc/${pid}/stat`))?.[19])
-          const startedAt = now - (uptime - ticks / userHz) * 1000
+          const stat = readProcFileSync(`/proc/${pid}/stat`)
+          const startedAt = stat === undefined ? undefined : procStartedAt(new TextDecoder().decode(stat), uptime, now)
 
-          return Number.isFinite(startedAt) ? [[pid, startedAt] as const] : []
+          return startedAt === undefined ? [] : [[pid, startedAt] as const]
         })
       )
     })
@@ -501,8 +519,8 @@ export type StepProcessesValue = {
   readonly reapAttempt: (runnerId: string, attemptId: string) => Effect.Effect<readonly StepProcess[]>
   /** Whether a process the attempt, or the Work Unit of that id, started still runs. */
   readonly attemptRunning: (runnerId: string, attemptId: string) => Effect.Effect<boolean>
-  /** Whether a command the attempt's agent started still runs, not counting its Harness and what that runs for itself. */
-  readonly commandRunning: (runnerId: string, attemptId: string, search: AgentCommandSearch) => Effect.Effect<boolean>
+  /** Watches for commands the attempt's agent started, not counting its Harness and what that runs for itself. */
+  readonly watchCommands: (runnerId: string, attemptId: string, search: AgentCommandSearch) => AgentCommandWatch
   /**
    * Stops the herdr-cores and every process any attempt, Work Unit or check of `runnerId` started, and removes what they
    * created through Docker, as after a crash.
@@ -744,19 +762,34 @@ export const makeStepProcesses = (
       ),
     attemptRunning: (runnerId, attemptId) =>
       Effect.map(Effect.flatMap(attemptProcesses(runnerId, attemptId), running), alive => alive.length > 0),
-    commandRunning: (runnerId, attemptId, { startedAfter, harnessDaemons }) =>
-      Effect.gen(function* () {
+    watchCommands: (runnerId, attemptId, { harnessDaemons, inContainer }) => {
+      const harnessCommands = new Set<string>()
+
+      const onHost = Effect.gen(function* () {
         const found = yield* Effect.flatMap(attemptProcesses(runnerId, attemptId), running)
         const startTimes = yield* table.startTimes(found.map(({ pid }) => pid))
-        const late = found.filter(({ pid }) => (startTimes.get(pid) ?? 0) >= startedAfter)
 
-        // The Harness starts some of its own again later, such as an MCP server that exited or a proxy for a connection.
-        const harnessCommands = new Set(found.filter(entry => !late.includes(entry)).map(({ command }) => command))
+        return found.flatMap(({ pid, command }): readonly StartedProcess[] => {
+          const startedAt = startTimes.get(pid)
 
-        return late.some(
-          ({ command }) => !harnessCommands.has(command) && !harnessDaemons.includes(executableName(command))
-        )
-      }),
+          return startedAt === undefined ? [] : [{ command, startedAt }]
+        })
+      })
+
+      return startedAfter =>
+        Effect.map(Effect.all([onHost, inContainer ?? Effect.succeed([])]), groups => {
+          const found = groups.flat()
+
+          for (const { command, startedAt } of found) if (startedAt < startedAfter) harnessCommands.add(command)
+
+          return found.some(
+            ({ command, startedAt }) =>
+              startedAt >= startedAfter &&
+              !harnessCommands.has(command) &&
+              !harnessDaemons.includes(executableName(command))
+          )
+        })
+    },
     reapRunner: runnerId =>
       withoutHerdrCores(
         reap(

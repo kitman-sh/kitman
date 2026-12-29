@@ -8,7 +8,6 @@ import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as Scope from 'effect/Scope'
 import { agentStepExecutor, askCall, services, work } from './agent-step-executor.test-support'
-import type { AgentCommandSearch } from './step-processes'
 import { attemptThatSaid, idleInError, piReply } from './agent-step-executor.transcript.test-support'
 
 describe('agent Step Transcript', () => {
@@ -376,7 +375,7 @@ describe('agent Step Transcript', () => {
           endsAfter: '7 seconds',
           ended: finished,
           outputSubmitted: true,
-          commandRunning: () => Effect.succeed(true)
+          watchCommands: () => () => Effect.succeed(true)
         })
 
         expect(outcome).toEqual({ status: 'completed', tokens: 'none' })
@@ -391,27 +390,28 @@ describe('agent Step Transcript', () => {
           harness: 'codex',
           lines: [codexCall],
           stallAfter: '2500 millis',
-          commandRunning: () => Effect.map(Clock.currentTimeMillis, now => checks.push(now) === 1)
+          // The first look, at the agent's first tool call, only remembers what its Harness runs.
+          watchCommands: () => () => Effect.map(Clock.currentTimeMillis, now => checks.push(now) <= 2)
         })
 
         expect(outcome).toMatchObject({ status: 'failed', failureSummary: expect.stringContaining('no progress') })
-        expect(checks.length).toBeGreaterThan(1)
-        expect((yield* Clock.currentTimeMillis) - (checks[0] ?? 0)).toBeGreaterThanOrEqual(2500)
+        expect(checks.length).toBeGreaterThan(2)
+        expect((yield* Clock.currentTimeMillis) - (checks[1] ?? 0)).toBeGreaterThanOrEqual(2500)
       }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.live('looks only for what started since the agent’s first tool call, and past its Harness’s own daemons', () =>
       Effect.gen(function* () {
-        const sought: AgentCommandSearch[] = []
+        const sought: { readonly startedAfter: number; readonly harnessDaemons: readonly string[] }[] = []
         const before = yield* Clock.currentTimeMillis
 
         yield* attemptThatSaid({
           harness: 'codex',
           lines: [codexCall],
           stallAfter: '2500 millis',
-          commandRunning: (_work, search) =>
+          watchCommands: (_work, harnessDaemons) => startedAfter =>
             Effect.sync(() => {
-              sought.push(search)
+              sought.push({ startedAfter, harnessDaemons })
 
               return false
             })
@@ -429,27 +429,48 @@ describe('agent Step Transcript', () => {
           harness: 'codex',
           lines: [],
           stallAfter: '200 millis',
-          commandRunning: () => Effect.succeed(true)
+          watchCommands: () => () => Effect.succeed(true)
         })
 
         expect(outcome).toMatchObject({ status: 'failed', failureSummary: expect.stringContaining('no progress') })
       }).pipe(Effect.scoped, Effect.provide(services))
     )
 
-    it.live('ends the Step at its own time budget, though the command never ends', () =>
+    it.live('looks at what its Harness runs once the agent calls a tool, before the session goes quiet', () =>
       Effect.gen(function* () {
-        const timedOut = 'The agent did not submit its Output before the Step timed out.'
+        let looks = 0
 
-        const outcome = yield* attemptThatSaid({
+        yield* attemptThatSaid({
           harness: 'codex',
           lines: [codexCall],
-          stallAfter: '2500 millis',
-          endsAfter: '7 seconds',
-          ended: { summary: timedOut },
-          commandRunning: () => Effect.succeed(true)
+          stallAfter: '1 minute',
+          endsAfter: '5 seconds',
+          ended: finished,
+          outputSubmitted: true,
+          watchCommands: () => () => Effect.sync(() => (looks += 1) > 0)
         })
 
-        expect(outcome).toMatchObject({ status: 'failed', failureSummary: timedOut })
+        expect(looks).toBe(1)
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.live('keeps looking for it while Kitman cannot be reached', () =>
+      Effect.gen(function* () {
+        let looks = 0
+
+        yield* Effect.exit(
+          attemptThatSaid({
+            harness: 'codex',
+            lines: [codexCall],
+            stallAfter: '2500 millis',
+            endsAfter: '8 seconds',
+            ended: finished,
+            unreachable: true,
+            watchCommands: () => () => Effect.sync(() => (looks += 1) > 0)
+          })
+        )
+
+        expect(looks).toBeGreaterThan(1)
       }).pipe(Effect.scoped, Effect.provide(services))
     )
   })
