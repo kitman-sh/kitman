@@ -11,7 +11,8 @@ import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import { verifyingOn } from './checks-in-vm.test-support'
-import { EngineFilesUnderTest, kitmanImage } from './environments.test-support'
+import { egressAuthorities } from './egress-for-tests'
+import { EgressUnderTest, EngineFilesUnderTest, kitmanImage } from './environments.test-support'
 
 /** Runs Verifications on the Engine under test, and gives the sizes it reports and the Environments it has left. */
 export const verifications = Effect.gen(function* () {
@@ -41,7 +42,9 @@ export const verifications = Effect.gen(function* () {
   const { verify, sync } = yield* verifyingOn(engine, {
     files: yield* EngineFilesUnderTest,
     image: yield* kitmanImage,
-    runnerId
+    runnerId,
+    // Egress answers for the hosts it refuses with a certificate of the same authority.
+    authorityDirectory: egressAuthorities((yield* EgressUnderTest).files.directory)
   })
 
   return { verify, sync, sizes, left: engine.list({ runnerId }), engine, runnerId }

@@ -191,7 +191,9 @@ describe('failed tests', () => {
       ['(fail) reads a\u2028b [0.12ms]', 'reads a\u2028b'],
       ['    --- FAIL: TestAdd/negative (0.00s)', 'TestAdd/negative'],
       ['test math::adds ... FAILED', 'math::adds'],
-      ['not ok 3 - adds two numbers', 'adds two numbers']
+      ['not ok 3 - adds two numbers', 'adds two numbers'],
+      ['not ok 3 - adds two numbers # time=12.1ms', 'adds two numbers'],
+      ['not ok 3 - adds two numbers # time=12.1ms {', 'adds two numbers']
     ] as const
 
     expect(named.map(([line]) => failedTestOfLine(line))).toEqual(named.map(([, test]) => test))

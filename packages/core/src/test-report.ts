@@ -211,6 +211,9 @@ const failedTestLines = [
   /^not ok \d+ (?:- )?(?!.*# (?:TODO|SKIP)\b)(.+)$/isu
 ]
 
+/** The time TAP gives after a test's name, and the brace that opens its subtests. */
+const tapTime = / # (?:time=|duration_ms )[\d.]+ ?(?:m?s)?(?: \{)?$/iu
+
 const failedFileStart = String.raw`FAIL +(?:\|[^|]+\| *)?(?! )(?!\S*:\/\/)`
 
 /** What may follow a path in a vitest line: the test's suites and name, or the file's path again. */
@@ -269,7 +272,10 @@ export const failedTestOfLine = (line: string): string | undefined => {
   const printed = line.slice(0, maxLineLength).replaceAll(ansiColours, '')
 
   return unprefixedForms(printed)
-    .flatMap(text => [failedFileTest(text), ...failedTestLines.map(pattern => pattern.exec(text)?.[1]?.trim())])
+    .flatMap(text => [
+      failedFileTest(text),
+      ...failedTestLines.map(pattern => pattern.exec(text)?.[1]?.replace(tapTime, '').trim())
+    ])
     .find(name => name !== undefined && name !== '')
 }
 
@@ -367,6 +373,61 @@ const unreportedPrints = (reported: readonly string[], printed: readonly string[
 /** The `printed` failed tests that name none of the `reported` tests, as `failedTestsOf` tells them apart. */
 export const printedNotReported = (reported: readonly string[], printed: readonly string[]): readonly string[] =>
   unreportedPrints(reported, printed).unreported.map(test => test.name)
+
+const absolutePath = /^(?:[A-Za-z]:)?[\\/]/u
+
+const segments = (path: string) => path.split(/[\\/]/u)
+
+/** Whether two absolute paths are one file of two checkouts, whose directories differ in one segment. */
+const isFileOfOtherCheckout = (one: string, other: string) => {
+  if (![one, other].every(file => absolutePath.test(file) && /\.\w+$/u.test(file))) return false
+  const [these, those] = [segments(one), segments(other)]
+  const root = these.findIndex((segment, index) => segment !== those[index])
+
+  return root !== -1 && root < these.length - 1 && these.slice(root + 1).join('/') === those.slice(root + 1).join('/')
+}
+
+/** What a run may put in a test's name that another run would not: a path of its machine, an id, a time or a port. */
+const perRunValues = [
+  /(?:file:\/\/)?(?<![\w.])\/(?:tmp|var|private|home|Users|root|run|dev\/shm|mnt|opt|work|workspace)\/[^\s'"`()[\],]+/gu,
+  /\b[A-Za-z]:[\\/][^\s'"`()[\],]+/gu,
+  /\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b/giu,
+  /\b\d{4}-\d\d-\d\d(?:[T ][\d:.]+(?:Z|[+-]\d\d:?\d\d)?)?/gu,
+  /\b\d+\.\d+ ?m?s\b|(?<=[([])\d+ ?m?s(?=[)\]])/gu,
+  /\b(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[\dA-Za-z]{7,}\b/gu,
+  /\b\d{4,}\b/gu
+]
+
+const leadingDirectories = /^(?:[A-Za-z]:)?[\\/](?:[^\\/[\]]+[\\/])+/u
+
+const withoutPerRunValues = (name: string) =>
+  perRunValues.reduce((text, value) => text.replaceAll(value, '…'), name.replace(leadingDirectories, ''))
+
+/** Whether one of two names was cut at the length kept, and the other may be the same test's. */
+const mayBeCut = (one: string, other: string) => {
+  const [these, those] = [namedTest(one).path, namedTest(other).path]
+
+  return (
+    (one.length >= maxFailedTestLength && those.startsWith(these)) ||
+    (other.length >= maxFailedTestLength && these.startsWith(those))
+  )
+}
+
+/**
+ * Whether two runs of a check, each in its own checkout, name the same failed test. Undefined when the names cannot tell:
+ * they differ only in what may change between runs, or one was cut.
+ */
+export const isSameFailedTest = (one: string, other: string): boolean | undefined => {
+  const [first, again] = [one.replace(tapTime, ''), other.replace(tapTime, '')]
+
+  if (printedNotReported([first], [again]).length === 0 || printedNotReported([again], [first]).length === 0)
+    return true
+  const [these, those] = [namedTest(first), namedTest(again)]
+
+  if (these.path !== '' && these.path === those.path && isFileOfOtherCheckout(these.file, those.file)) return true
+
+  return withoutPerRunValues(first) === withoutPerRunValues(again) || mayBeCut(one, other) ? undefined : false
+}
 
 /**
  * The failed tests a check's JUnit reports and its output name, each once, with credentials redacted; a reported name is
