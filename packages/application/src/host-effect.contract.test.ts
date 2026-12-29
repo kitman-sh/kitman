@@ -53,6 +53,7 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
+import * as Option from 'effect/Option'
 import * as Redacted from 'effect/Redacted'
 import * as ChangeRequestTasks from './change-request-tasks'
 import { KitmanDb, KitmanDbLive, type KitmanDbValue } from './db'
@@ -3786,6 +3787,52 @@ contract('Host effects through the external-effect ledger against Postgres', () 
           targetBranch: 'release/next'
         })
       })
+  )
+
+  it.effect("never hands a Run its Mission's integration branch without the default branch's recent work", () =>
+    Effect.gen(function* () {
+      const missionId = `${id}-behind-mission`
+      const missionTaskId = `${id}-behind-task`
+      const branch = 'integration/behind'
+      const defaultHead = host.branches.get('main') ?? 'main-1'
+
+      yield* run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+
+          yield* db
+            .insert(projects)
+            .values({ id: missionId, workspaceId, name: 'Behind', status: 'active', targetBranch: branch })
+          yield* seedTask(db, {
+            id: missionTaskId,
+            workspaceId,
+            teamId: `${id}-team`,
+            key: 'ENG',
+            number: 1709,
+            title: 'Work on a branch left behind'
+          })
+          yield* db.update(tasks).set({ missionId }).where(eq(tasks.id, missionTaskId))
+        })
+      )
+
+      host.parents.set('behind-work', [defaultHead])
+      host.parents.set('main-recent', [defaultHead])
+      host.branches.set(branch, 'behind-work')
+      host.branches.set('main', 'main-recent')
+
+      yield* Effect.gen(function* () {
+        const { lease } = yield* run(orchestrate(planner, { taskId: missionTaskId }))
+
+        // The Step may also hold the Run back until the branch is synced, so only a revision it hands over is judged.
+        const handed = yield* run(
+          Effect.flatMap(HostEffects, effects => effects.integrationBranch(lease, undefined, true)).pipe(Effect.option)
+        )
+
+        const lacking = Option.toArray(handed).filter(({ revision }) => !host.descends(revision, 'main-recent'))
+
+        expect(lacking).toEqual([])
+      }).pipe(Effect.ensuring(Effect.sync(() => host.branches.set('main', defaultHead))))
+    })
   )
 
   it.effect("integrates a taskless plan's other repositories on its Mission's target branch, made there first", () =>
