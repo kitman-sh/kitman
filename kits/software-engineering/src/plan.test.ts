@@ -195,8 +195,12 @@ const approvals = Object.fromEntries(
   Array.from({ length: 8 }, (_, index) => [`planReviewed[${index + 1}]/review`, approved])
 )
 
+/** The context of a Plan Run on no Task. */
+const taskless = { task: undefined }
+
 /** A Plan Run whose every revision a person approves, unless the script answers its review itself. */
-const planLoop = (script: TestLoopScript) => testLoop(plan, { ...script, answers: { ...approvals, ...script.answers } })
+const planLoop = (script: TestLoopScript) =>
+  testLoop(plan, { context: taskless, ...script, answers: { ...approvals, ...script.answers } })
 
 const builds = (run: { readonly childLaunches: readonly { readonly step: string; readonly input: unknown }[] }) =>
   run.childLaunches.map(launch => [launch.step, RuntimeType.toJsonValue(launch.input)] as const)
@@ -714,6 +718,298 @@ describe('plan', () => {
         expect(run.questions.map(question => question.step)).not.toContain('ticketBuilt[web]/mergeTried/conflict')
       })
     ))
+
+  it("says why it leaves the Mission's target branch", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* planLoop({
+          input: {
+            words: 'add SSO',
+            missionId: 'mission-1',
+            branch: 'develop',
+            missionBranchUnused: { branch: 'integration/inbox', layer: 'input' }
+          },
+          outputs: { ...planned, 'drafted/plan': drafted([ticket('web')]) },
+          answers: { 'chosen/next': 'Finish' },
+          activities: host().activities
+        })
+
+        expect(run.hostRequests.filter(({ kind }) => kind === 'artifact')).toContainEqual(
+          expect.objectContaining({
+            request: {
+              kind: 'delivery',
+              title: "Not delivered to the Mission's branch integration/inbox",
+              text: expect.stringContaining('this Run was given a branch of its own')
+            }
+          })
+        )
+      })
+    ))
+
+  describe('a ticket whose blocker another plan delivered', () => {
+    const integration = 'kitman/PLAN-1/integration'
+    const elsewhere = 'kitman/OTHER-1/integration'
+
+    const read = (state: 'landed' | 'merged_in' | 'behind' | 'missing', mainAt = 'main-2') => ({
+      status: 'read',
+      repoBindingId: 'repo-a',
+      base: { branch: integration, revision: 'head-0' },
+      madeFrom: { branch: 'main', revision: mainAt },
+      blockers: [{ key: 'KIT-7', integration: elsewhere, state }],
+      readAt: '2026-12-28T10:00:00.000Z'
+    })
+
+    const landed = {
+      type: 'change_request.closed',
+      payload: { merged: true, targetBranch: 'main', repository: 'repo-a' }
+    } as const
+
+    const scripted = (hosted: ReturnType<typeof host>, script: Partial<TestLoopScript>): TestLoopScript => ({
+      input: { words: 'add SSO to the admin app' },
+      outputs: { ...planned, 'drafted/plan': drafted([ticket('web')]) },
+      answers: { 'chosen/next': 'Implement now' },
+      children: { 'ticketBuilt[web]/buildTried/build': buildOutput('web') },
+      activities: hosted.activities,
+      ...script
+    })
+
+    const based = 'ticketBased[web]'
+    const caughtUp = 'integrationCaughtUp[repo-a:main-2]'
+
+    it('waits for the landing, then merges its base into the integration branch before the Build starts', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const hosted = host()
+
+          const run = yield* planLoop(
+            scripted(hosted, {
+              hostSteps: {
+                [`${based}/blockersAwaited/baseLooked/read`]: read('missing'),
+                [`${based}/blockersAwaited/baseLooked#2/read`]: read('behind')
+              },
+              events: { [`${based}/blockersAwaited/baseLooked/landed`]: landed }
+            })
+          )
+
+          expect(run.waits).toMatchObject([
+            {
+              event: 'change_request.closed',
+              filter: { merged: true, targetBranch: integration, repository: 'repo-a' },
+              since: '2026-12-28T10:00:00.000Z',
+              or: [
+                {
+                  event: 'change_request.closed',
+                  filter: { merged: true, targetBranch: 'main', repository: 'repo-a' }
+                },
+                { event: 'run.steered' }
+              ]
+            }
+          ])
+          expect(run.hostRequests.find(({ kind }) => kind === 'blockers_in_base')?.request).toEqual({
+            ticket: { taskId: 'task-web', repoBindingId: 'repo-a' }
+          })
+          expect(hosted.opened[0]).toMatchObject({
+            source: `${integration}-base/main-2`,
+            target: integration,
+            repoBindingId: 'repo-a'
+          })
+          // The catch-up merged first, so the Build starts from the head that has the blocker's change.
+          expect(hosted.merging.map(({ changeRequestId }) => changeRequestId)).toEqual(['cr-final-1', 'cr-web'])
+          expect(builds(run).map(([, input]) => input)).toMatchObject([{ taskId: 'task-web', revision: 'head-1' }])
+          expect(Exit.isSuccess(run.result) && run.result.value.tickets.map(entry => entry.status)).toEqual(['merged'])
+
+          const said = run.hostRequests
+            .filter(({ step, kind }) => kind === 'artifact' && step.startsWith(based))
+            .map(({ request }) => request)
+
+          expect(said).toMatchObject([
+            { title: 'Waiting for KIT-7', text: expect.stringContaining(elsewhere) },
+            { title: 'main has KIT-7', text: expect.stringContaining(`merged into \`${integration}\``) }
+          ])
+        })
+      ))
+
+    it('builds at once, saying so, when the integration branch has the change already', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const hosted = host()
+
+          const run = yield* planLoop(
+            scripted(hosted, { hostSteps: { [`${based}/blockersAwaited/baseLooked/read`]: read('merged_in') } })
+          )
+
+          expect(run.waits).toEqual([])
+          expect(hosted.merging.map(({ changeRequestId }) => changeRequestId)).toEqual(['cr-web'])
+          expect(
+            run.hostRequests.filter(({ step, kind }) => kind === 'artifact' && step.startsWith(based))
+          ).toMatchObject([{ request: { text: expect.stringContaining(`merged into \`${integration}\``) } }])
+          expect(Exit.isSuccess(run.result) && run.result.value.tickets.map(entry => entry.status)).toEqual(['merged'])
+        })
+      ))
+
+    it('has Conductor settle a conflict between the two, and builds nothing when it cannot', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const hosted = host(['cr-final-1'])
+
+          const run = yield* planLoop(
+            scripted(hosted, {
+              hostSteps: { [`${based}/blockersAwaited/baseLooked/read`]: read('behind') },
+              children: {
+                [`${caughtUp}/ticketCaughtUp/conductor`]: {
+                  status: 'needs_you',
+                  reason: 'The branches conflict',
+                  unsettled: [],
+                  fixRounds: 0,
+                  replies: 0
+                }
+              },
+              answers: {
+                'chosen/next': 'Implement now',
+                'retried[web]/failureAnswered/failed': 'Skip it and its dependents'
+              }
+            })
+          )
+
+          expect(builds(run).map(([step]) => step)).toEqual([`${caughtUp}/ticketCaughtUp/conductor`])
+          expect(Exit.isSuccess(run.result) && run.result.value.tickets).toMatchObject([
+            { key: 'web', status: 'failed', reason: expect.stringContaining('main could not be merged into') }
+          ])
+        })
+      ))
+  })
+
+  describe('tickets built side by side that need the same catch-up', () => {
+    const caughtUp = 'integrationCaughtUp[repo-a:main-2]'
+
+    const both = (conducted: { readonly status: string; readonly reason: string }) => {
+      const hosted = host(['cr-final-1'])
+
+      const behind = {
+        status: 'read',
+        repoBindingId: 'repo-a',
+        base: { branch: 'kitman/PLAN-1/integration', revision: 'head-0' },
+        madeFrom: { branch: 'main', revision: 'main-2' },
+        blockers: [{ key: 'KIT-7', integration: 'kitman/OTHER-1/integration', state: 'behind' }],
+        readAt: '2026-12-28T10:00:00.000Z'
+      }
+
+      return Effect.map(
+        planLoop({
+          input: { words: 'add SSO to the admin app' },
+          outputs: { ...planned, 'drafted/plan': drafted([ticket('api'), ticket('web')]) },
+          answers: {
+            'chosen/next': 'Implement now',
+            'retried[api]/failureAnswered/failed': 'Skip it and its dependents',
+            'retried[web]/failureAnswered/failed': 'Skip it and its dependents'
+          },
+          hostSteps: {
+            'ticketBased[api]/blockersAwaited/baseLooked/read': behind,
+            'ticketBased[web]/blockersAwaited/baseLooked/read': behind
+          },
+          children: {
+            [`${caughtUp}/ticketCaughtUp/conductor`]: { ...conducted, unsettled: [], fixRounds: 0, replies: 0 },
+            'ticketBuilt[api]/buildTried/build': buildOutput('api'),
+            'ticketBuilt[web]/buildTried/build': buildOutput('web')
+          },
+          activities: hosted.activities
+        }),
+        run => ({ run, catchUps: hosted.opened.filter(entry => 'target' in entry && entry.target !== undefined) })
+      )
+    }
+
+    const conductors = (run: Parameters<typeof builds>[0]) =>
+      builds(run).filter(([step]) => step.endsWith('/conductor'))
+
+    it('has one Conductor settle the conflict for them all', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, catchUps } = yield* both({ status: 'merged', reason: 'Merged' })
+
+          expect(catchUps).toHaveLength(1)
+          expect(conductors(run)).toHaveLength(1)
+          expect(Exit.isSuccess(run.result) && run.result.value.tickets.map(entry => entry.status)).toEqual([
+            'merged',
+            'merged'
+          ])
+        })
+      ))
+
+    it('fails each of them, with the reason, when it cannot be settled', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run } = yield* both({ status: 'needs_you', reason: 'The branches conflict' })
+
+          expect(conductors(run)).toHaveLength(1)
+          expect(Exit.isSuccess(run.result) && run.result.value.tickets).toMatchObject([
+            { key: 'api', status: 'failed', reason: expect.stringContaining('The branches conflict') },
+            { key: 'web', status: 'failed', reason: expect.stringContaining('The branches conflict') }
+          ])
+        })
+      ))
+  })
+
+  describe('a plan for a Task whose blocker another plan delivered', () => {
+    const read = (state: 'landed' | 'behind' | 'missing') => ({
+      status: 'read',
+      repoBindingId: 'repo-a',
+      base: { branch: 'main', revision: 'main-1' },
+      ...(state === 'behind'
+        ? {
+            base: { branch: 'kitman/docs', revision: 'docs-1' },
+            madeFrom: { branch: 'main', revision: 'main-2' },
+            start: 'own_work'
+          }
+        : undefined),
+      blockers: [{ key: 'KIT-7', integration: 'kitman/OTHER-1/integration', state }],
+      readAt: '2026-12-28T10:00:00.000Z'
+    })
+
+    const task = { id: 'task-1', type: { id: 'feature', name: 'Feature' } }
+
+    const planOfTask = (hostSteps: TestLoopScript['hostSteps']) =>
+      planLoop({
+        context: { task },
+        input: { words: 'add SSO to the admin app' },
+        outputs: { ...planned, 'drafted/plan': drafted([ticket('web')]) },
+        answers: { 'chosen/next': 'Finish' },
+        ...(hostSteps === undefined ? undefined : { hostSteps }),
+        activities: host().activities
+      })
+
+    it('drafts nothing until its base has the change, and says both', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* planOfTask({
+            'blockersAwaited/baseLooked/read': read('missing'),
+            'blockersAwaited/baseLooked#2/read': read('landed')
+          })
+
+          expect(run.steps.map(({ name }) => name).slice(0, 6)).toEqual([
+            'blockersAwaited/baseLooked/read',
+            'blockersAwaited/baseLooked/waiting',
+            'blockersAwaited/baseLooked/landed',
+            'blockersAwaited/baseLooked#2/read',
+            'blockersAwaited/baseLooked#2/held',
+            'drafted/plan'
+          ])
+          expect(Exit.isSuccess(run.result)).toBe(true)
+        })
+      ))
+
+    it('goes on from its own older branch once the branch its tickets build on has the change', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* planOfTask({ 'blockersAwaited/baseLooked/read': read('behind') })
+
+          expect(run.waits).toEqual([])
+          expect(run.hostRequests.find(({ step }) => step === 'blockers-held')?.request).toMatchObject({
+            title: 'main has KIT-7'
+          })
+          expect(Exit.isSuccess(run.result)).toBe(true)
+        })
+      ))
+  })
 
   describe('verifying what merged together', () => {
     const checkedAt = (revision: string, status: 'passed' | 'failed') => ({
@@ -1740,6 +2036,7 @@ describe('plan', () => {
         const revised = { ...drafted([ticket('api')]), spec: '# Single sign-on\n\nEveryone signs in with SSO.' }
 
         const run = yield* testLoop(plan, {
+          context: taskless,
           input: { words: 'add SSO to the admin app' },
           outputs: {
             ...planned,
@@ -1821,6 +2118,7 @@ describe('plan', () => {
           planReviewAnswer({ revision: 2, comments })
         ]) {
           const run = yield* testLoop(plan, {
+            context: taskless,
             input: { words: 'add SSO' },
             outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
             answers: { 'planReviewed[1]/review': words, 'chosen/next': 'Finish' }
@@ -1851,6 +2149,7 @@ describe('plan', () => {
     Effect.runPromise(
       Effect.gen(function* () {
         const run = yield* testLoop(plan, {
+          context: taskless,
           input: { words: 'add SSO' },
           outputs: {
             ...planned,
@@ -1990,6 +2289,7 @@ describe('plan', () => {
         const stored: { readonly kind: string; readonly text: string }[] = []
 
         const run = yield* testLoop(plan, {
+          context: taskless,
           input: { words: 'add SSO' },
           outputs: {
             ...planned,
@@ -2057,6 +2357,7 @@ describe('plan', () => {
     Effect.runPromise(
       Effect.gen(function* () {
         const run = yield* testLoop(plan, {
+          context: taskless,
           input: { words: 'add SSO' },
           outputs: {
             ...planned,
@@ -2121,6 +2422,7 @@ describe('plan', () => {
         const draft = drafted([web])
 
         const run = yield* testLoop(plan, {
+          context: taskless,
           input: { words: 'add SSO' },
           outputs: {
             ...planned,
@@ -2197,6 +2499,7 @@ describe('plan', () => {
         const stored: { readonly kind: string; readonly data?: unknown }[] = []
 
         const run = yield* testLoop(plan, {
+          context: taskless,
           input: { words: 'add SSO' },
           outputs: {
             ...planned,
@@ -2635,6 +2938,7 @@ describe('plan', () => {
             const { created, activities } = host()
 
             const run = yield* testLoop(plan, {
+              context: taskless,
               input: { words: 'add SSO', implement: true },
               outputs,
               children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },
@@ -2665,6 +2969,7 @@ describe('plan', () => {
           const stored: string[] = []
 
           yield* testLoop(plan, {
+            context: taskless,
             input: { words: 'add SSO' },
             outputs: otherPromise,
             activities: {
@@ -2691,6 +2996,7 @@ describe('plan', () => {
           const { created, building, planReviewed, activities } = host()
 
           const run = yield* testLoop(plan, {
+            context: taskless,
             input: { words: 'add SSO', implement: true },
             outputs: otherPromise,
             answers: { 'planReviewed[1]/review': approved, 'chosen/next': 'File as Tasks', 'chosen#2/next': 'Finish' },
@@ -2711,6 +3017,7 @@ describe('plan', () => {
           const { created, activities } = host()
 
           const run = yield* testLoop(plan, {
+            context: taskless,
             input: { words: 'add SSO', implement: true },
             outputs: otherConcern,
             answers: { 'planReviewed[1]/review': approved },
@@ -2731,6 +3038,7 @@ describe('plan', () => {
         Effect.gen(function* () {
           for (const outputs of [{ ...planned, 'drafted/plan': drafted([ticket('api')]) }]) {
             const run = yield* testLoop(plan, {
+              context: taskless,
               input: { words: 'add SSO', implement: true },
               outputs,
               answers: { 'chosen/next': 'Finish' }
@@ -2754,6 +3062,7 @@ describe('plan', () => {
         const { created, activities } = host()
 
         const run = yield* testLoop(plan, {
+          context: taskless,
           input: { words: 'add SSO', implement: true },
           outputs: {
             ...planned,
@@ -2795,6 +3104,7 @@ describe('plan', () => {
         const { planReviewed, building, activities } = host()
 
         const run = yield* testLoop(plan, {
+          context: taskless,
           ...script,
           children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },
           activities
@@ -2843,7 +3153,7 @@ describe('plan', () => {
               { input: { words: 'add SSO' }, outputs: disputing, answers, fullAuto: true }
             ]) {
               const { planReviewed, activities } = host()
-              const run = yield* testLoop(plan, { ...script, activities })
+              const run = yield* testLoop(plan, { context: taskless, ...script, activities })
 
               expect(Exit.isFailure(run.result)).toBe(true)
               expect(planReviewed).toEqual([])
@@ -2880,6 +3190,7 @@ describe('plan', () => {
     Effect.runPromise(
       Effect.gen(function* () {
         const waiting = yield* testLoop(plan, {
+          context: taskless,
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) }
         })
@@ -2890,6 +3201,7 @@ describe('plan', () => {
         const implementing = host()
 
         const implemented = yield* testLoop(plan, {
+          context: taskless,
           input: { words: 'add SSO', implement: true },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
           children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },
@@ -2931,6 +3243,9 @@ describe('plan', () => {
           ['ticketBuilt[api]', 'Failed'],
           ['retried[api]/failureAnswered', 'Steer'],
           ['retried[api]/integrated[default]', 'succeeded'],
+          ['retried[api]/ticketBased[api]/blockersAwaited/baseLooked', 'NoneElsewhere'],
+          ['retried[api]/ticketBased[api]/blockersAwaited', 'NoneElsewhere'],
+          ['retried[api]/ticketBased[api]', 'Based'],
           ['retried[api]/ticketBuilt[api]/buildTried', 'Failed'],
           ['retried[api]/ticketBuilt[api]', 'Failed'],
           ['retried[api]/failureAnswered#2', 'SkipIt'],
@@ -3118,6 +3433,7 @@ describe('plan', () => {
         })
 
         const run = yield* testLoop(fork, {
+          context: taskless,
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api'), ticket('cli'), ticket('web', ['api'])]) },
           answers: {
@@ -3241,6 +3557,7 @@ describe('plan', () => {
 
       return Effect.map(
         testLoop(plan, {
+          context: taskless,
           fullAuto: true,
           ...script,
           input: { ...fileInput, ...script.input },
@@ -3807,7 +4124,10 @@ describe('plan', () => {
     it('refuses file mode fields in a Run not in mode file, planning nothing', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const run = yield* testLoop(plan, { input: { words: 'Add SSO', goal: 'Admins sign in with SSO' } })
+          const run = yield* testLoop(plan, {
+            context: taskless,
+            input: { words: 'Add SSO', goal: 'Admins sign in with SSO' }
+          })
 
           expect(failure(run.result)).toMatchObject({ _tag: 'PlanInputRefused' })
           expect(String(failure(run.result))).toContain('goal only apply in mode file')
