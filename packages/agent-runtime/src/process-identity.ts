@@ -37,12 +37,17 @@ const pidScope = Effect.suspend(() => {
 
 type ProcessStart = { readonly startedAt: string; readonly zombie: boolean }
 
-/** The state and start time in `/proc/<pid>/stat`, whose parenthesised command name may hold any character. */
-const linuxProcessStart = (stat: string): ProcessStart | undefined => {
+/** The fields of `/proc/<pid>/stat`, whose parenthesised command name may hold any character. */
+export const procStatFields = (stat: string) => {
   const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
-  const startedAt = fields[19]
 
-  return startedAt === undefined ? undefined : { startedAt, zombie: /^[ZX]/.test(fields[0] ?? '') }
+  return { state: fields[0], parent: fields[1], startedAt: fields[19] }
+}
+
+const linuxProcessStart = (stat: string): ProcessStart | undefined => {
+  const { state = '', startedAt } = procStatFields(stat)
+
+  return startedAt === undefined ? undefined : { startedAt, zombie: /^[ZX]/.test(state) }
 }
 
 /** The row of `ps -o stat=,lstart=`. */

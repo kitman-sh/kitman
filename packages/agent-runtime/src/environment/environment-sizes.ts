@@ -114,7 +114,7 @@ export const workOf = ({ kind, runId, workUnitId, repoBindingId }: EnvironmentWo
 const sameWork = (a: Work, b: Work) => a.kind === b.kind && a.runId === b.runId && a.workUnitId === b.workUnitId
 
 /** Checks are sized one by one, so their Environment has no size of its own beside theirs. */
-const sizedWhole = ({ kind }: Work) => kind !== 'other' && kind !== 'check'
+const sizedWhole = ({ kind }: Work) => kind !== 'other' && kind !== 'spare' && kind !== 'check'
 
 const begun = (environment: SeenEnvironment, at: number, name?: string): OpenSize => ({
   id: SecureRandom.uuidV4Unsafe(),

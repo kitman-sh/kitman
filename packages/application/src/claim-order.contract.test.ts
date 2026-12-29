@@ -389,6 +389,7 @@ const agentStep = (
     readonly deferredName?: string
     readonly timeoutMillis?: number
     readonly applyChange?: { readonly revision: string }
+    readonly finishedWork?: true
     readonly repoBindingId?: string
     /** `write` in a repository when left out, and `none` in none. */
     readonly checkout?: 'none'
@@ -428,6 +429,7 @@ const agentStep = (
         outputSchema: { type: 'object' },
         ...(options.timeoutMillis === undefined ? undefined : { timeoutMillis: options.timeoutMillis }),
         ...(options.applyChange === undefined ? undefined : { applyChange: options.applyChange }),
+        ...(options.finishedWork === undefined ? undefined : { finishedWork: options.finishedWork }),
         ...(options.choices === undefined ? undefined : { choices: options.choices }),
         ...(options.cannotServe === undefined ? undefined : { cannotServe: options.cannotServe })
       },
@@ -517,6 +519,7 @@ const runner = (
       readonly unnamedDeployOnly?: boolean
       readonly deploysBesideSlots?: boolean
       readonly withoutChecks?: boolean
+      readonly withoutPrograms?: boolean
       readonly carriesOn?: readonly string[]
       /** The Runner runs its checks in Environments, and has this much memory for one more; no limit when undefined. */
       readonly inEnvironments?: { readonly freeMemoryMib: number | undefined; readonly work?: readonly RunnerVmWork[] }
@@ -533,6 +536,7 @@ const runner = (
         ...(takes.unnamedDeployOnly === undefined ? undefined : { unnamedDeployOnly: takes.unnamedDeployOnly }),
         ...(takes.deploysBesideSlots === undefined ? undefined : { deploysBesideSlots: takes.deploysBesideSlots }),
         ...(takes.withoutChecks === undefined ? undefined : { withoutChecks: takes.withoutChecks }),
+        ...(takes.withoutPrograms === undefined ? undefined : { withoutPrograms: takes.withoutPrograms }),
         ...(takes.carriesOn === undefined ? undefined : { carriesOn: takes.carriesOn })
       }
 
@@ -562,10 +566,14 @@ const runner = (
 
       const { work, heldBack } = yield* claimInOrder(order, (kind, pass) =>
         Effect.gen(function* () {
-          const { turn } = pass
-
           const claims = {
-            orchestration: store.claimOrchestration({ ...claimant, idempotencyKey, turn, sandboxBackends: ['host'] }),
+            orchestration: store.claimOrchestration({
+              ...claimant,
+              ...environments,
+              ...pass,
+              idempotencyKey,
+              sandboxBackends: ['host']
+            }),
             agent_step: store.claimAgentStep({
               ...claimant,
               ...capabilities,
@@ -1097,6 +1105,7 @@ const secondRunner = (
   capabilities: {
     readonly measure?: boolean
     readonly applyChange?: boolean
+    readonly finishedWork?: boolean
     readonly profile?: boolean
     readonly command?: boolean
     readonly deployBesideSlots?: boolean
@@ -1867,6 +1876,28 @@ contract('Claiming the oldest Run first', () => {
     })
   )
 
+  it.live('offers a claim without programs other work, and a lease on a program it already holds', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const first = yield* run(openRun(space, hoursAgo(6)))
+      yield* run(orchestrate(space, first))
+      const { claim } = runner(space)
+      const retried = createId()
+
+      expect((yield* run(claim(retried)))?.runId).toBe(first)
+      expect((yield* run(claim(retried, false, { withoutPrograms: true })))?.runId).toBe(first)
+
+      const checks = yield* run(verifying(space, hoursAgo(4)))
+      const second = yield* run(openRun(space, hoursAgo(5)))
+      yield* run(orchestrate(space, second))
+      const withoutPrograms = () => run(claim(createId(), false, { withoutPrograms: true }))
+
+      expect((yield* withoutPrograms())?.runId).toBe(checks)
+      expect(yield* withoutPrograms()).toBeUndefined()
+      expect((yield* run(claim()))?.runId).toBe(second)
+    })
+  )
+
   it.live('offers a claim without checks those it says it carries on', () =>
     Effect.gen(function* () {
       const space = yield* run(workspace)
@@ -2144,6 +2175,51 @@ contract('Claiming the oldest Run first', () => {
 
         expect(answer.work?.runId).toBe(applying)
         expect(answer.heldBack?.runId).toBe(agent)
+      })
+    )
+
+    it.live('holds a program back that does not fit, and passes none by smaller or later work', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const program = yield* run(openRun(space, hoursAgo(5)))
+        yield* run(orchestrate(space, program))
+        const { answered } = runner(space)
+
+        const next = (freeMemoryMib: number | undefined, idempotencyKey = createId()) =>
+          run(answered(idempotencyKey, false, { inEnvironments: { freeMemoryMib, work: ['programs'] } }))
+
+        const held = yield* next(1023)
+        expect(held.work).toBeUndefined()
+        expect(held.heldBack).toEqual({
+          workUnitId: expect.any(String),
+          runId: program,
+          neededMemoryMib: 1024,
+          freeMemoryMib: 1023
+        })
+        expect(yield* run(leasesOn(space))).toEqual([])
+
+        const key = createId()
+        const fits = yield* next(1024, key)
+        expect(fits.work).toMatchObject({ runId: program, orchestration: { expected: { memoryMib: 1024 } } })
+        expect((yield* next(0, key)).work?.runId).toBe(program)
+      })
+    )
+
+    it.live('is offered no program while a larger check of its pool is held back', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const check = yield* run(verifying(space, hoursAgo(6)))
+        const program = yield* run(openRun(space, hoursAgo(5)))
+        yield* run(orchestrate(space, program))
+        const { answered } = runner(space)
+
+        const next = (work: readonly RunnerVmWork[]) =>
+          run(answered(createId(), false, { inEnvironments: { freeMemoryMib: 2048, work } }))
+
+        const both = yield* next(['checks', 'programs'])
+        expect(both.work).toBeUndefined()
+        expect(both.heldBack?.runId).toBe(check)
+        expect((yield* next(['checks'])).work?.runId).toBe(program)
       })
     )
 
@@ -4855,6 +4931,32 @@ contract('Claiming the oldest Run first', () => {
 
       expect((yield* run(queuedOf(runId)))[0]).not.toHaveProperty('unrunnable')
       expect(yield* run(withStep(store => store.workWaitingOnRunner(outdated)))).toEqual([])
+    })
+  )
+
+  it.live('keeps a Step whose finished work waits to be pushed for a Runner that pushes it', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      yield* run(runsKitman(space, '0.200.0'))
+      const runId = yield* run(openRun(space, hoursAgo(1)))
+      yield* run(agentStep(space, runId, { finishedWork: true }))
+      const outdated = { ...runner(space).claimant, harnesses: ['pi'], sandboxBackends: ['host'], measures: true }
+      const order = { ...outdated, idempotencyKey: createId() }
+
+      expect(yield* run(withStep(store => store.claimOrder(order)))).toMatchObject({ kinds: [] })
+      expect(yield* run(withStep(store => store.claimOrder({ ...order, pushesFinishedWork: true })))).toMatchObject({
+        kinds: ['agent_step']
+      })
+      expect(yield* run(queuedOf(runId))).toMatchObject([
+        {
+          unrunnable:
+            'Runner "One-slot runner" runs kitman 0.200.0, which does not run Steps whose finished work waits to be pushed'
+        }
+      ])
+
+      yield* run(secondRunner(space, { finishedWork: true }))
+
+      expect((yield* run(queuedOf(runId)))[0]).not.toHaveProperty('unrunnable')
     })
   )
 

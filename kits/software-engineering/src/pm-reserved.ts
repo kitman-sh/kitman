@@ -83,7 +83,7 @@ const heldBy = (settings: Settings) => {
   return settings.releaseTrigger.trigger === 'manual' ? `${triggerWords(settings)}${where}` : undefined
 }
 
-type Grant = NonNullable<PmQuestionGrounds['deliveryGrant']>
+type Grant = Pick<NonNullable<PmQuestionGrounds['deliveryGrant']>, 'ceiling' | 'deployTargets'>
 
 /** How far the Mission's delivery grant goes, as the PM's prompt and reasons say it. */
 export const grantWords = ({ ceiling, deployTargets }: Grant) =>

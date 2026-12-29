@@ -1,9 +1,11 @@
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { type AgentStepWorkUnit, ForgeAccessPurpose } from '@kitman/core'
+import type { JsonValue } from '@kitman/core/runtime-type'
 import { describe, expect, it } from '@effect/vitest'
 import { Compression } from '@kitman/core/compression'
 import { TestFailure } from '@kitman/core/test-failure'
 import * as Deferred from 'effect/Deferred'
+import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
@@ -883,6 +885,161 @@ describe.concurrent('agentStepExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(services))
   )
 
+  const claudeBrief = {
+    checkout: 'none',
+    brief: { stepAttemptId: 'attempt-1', harness: 'claude', prompt: 'Draft it', outputSchema: { type: 'object' } }
+  } as const
+
+  describe('a Claude Step whose ask is inside its REPL tool', () => {
+    const replCall = (id: string, code: string) => ({
+      type: 'assistant',
+      message: { content: [{ type: 'tool_use', id, name: 'REPL', input: { code } }] }
+    })
+
+    const result = (id: string, content: string) => ({
+      type: 'user',
+      message: { content: [{ type: 'tool_result', tool_use_id: id, content }] }
+    })
+
+    const askedUnawaited = [
+      replCall('toolu_ask', "globalThis.askP = tools['mcp__kitman__ask']({ prompt: 'Which?' }); 'asked'"),
+      result('toolu_ask', 'asked'),
+      {
+        type: 'assistant',
+        message: {
+          content: [{ type: 'tool_use', id: 'repl_ask', name: 'mcp__kitman__ask', input: { prompt: 'Which?' } }]
+        }
+      },
+      result('repl_ask', '')
+    ]
+
+    const written = (values: readonly JsonValue[]) => values.map(value => `${encodeJsonStringSync(value)}\n`).join('')
+
+    type Turns = { readonly script: string; readonly lasts: Duration.Input; readonly times: number }
+
+    /** An agent that asks, then runs the same script a number of times. */
+    const asksThenRuns =
+      (home: string, { script, lasts, times }: Turns) =>
+      (_work: AgentStepWorkUnit, worktree: string, session: StepSession) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const path = `${claudeProject(home, worktree)}/${session.id}.jsonl`
+          yield* fs.makeDirectory(claudeProject(home, worktree), { recursive: true })
+          yield* fs.writeFileString(path, written(askedUnawaited))
+
+          for (let turn = 0; turn < times; turn++) {
+            yield* fs.writeFileString(path, written([replCall(`toolu_${turn}`, script)]), { flag: 'a' })
+            yield* Effect.sleep(lasts)
+            yield* fs.writeFileString(path, written([result(`toolu_${turn}`, 'done')]), { flag: 'a' })
+          }
+
+          return { status: 'finished' as const }
+        }).pipe(Effect.orDie, Effect.provide(services))
+
+    const directories = Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+
+      return {
+        rootDir: yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' }),
+        home: yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-home-' })
+      }
+    })
+
+    const asked = () => Effect.succeed({ settled: false, questionOpen: true, outputSubmitted: true })
+
+    it.live(
+      'parks once it only sleeps, and carries on in the same conversation with the answer',
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const { checkpoints, saved } = yield* kitman
+          const places = yield* directories
+          const own: StepCheckpoints = { ...checkpoints, resume: () => Effect.succeed(saved.at(-1)) }
+          let resumed: { readonly conversation: string; readonly notes: readonly string[] | undefined } | undefined
+
+          const parked = yield* agentStepExecutor({
+            ...places,
+            checkpoints: own,
+            parkCheckEvery: '300 millis',
+            heartbeat: () => Effect.succeed({ settled: false, questionOpen: true }),
+            transcripts: () => Effect.void,
+            runAgent: asksThenRuns(places.home, {
+              script: "await sleep(560000); 'waited'",
+              lasts: '3 seconds',
+              times: 4
+            })
+          })(work('unused', claudeBrief))
+
+          expect(parked).toEqual({ status: 'deferred', tokens: 'none' })
+
+          yield* agentStepExecutor({
+            ...places,
+            checkpoints: own,
+            heartbeat: () => Effect.succeed(submitted),
+            transcripts: () => Effect.void,
+            runAgent: (_work, _worktree, session) =>
+              Effect.gen(function* () {
+                const conversation = yield* fs.readFileString(session.transcript ?? '')
+                resumed = { conversation, notes: session.notes }
+
+                return { status: 'finished' as const }
+              }).pipe(Effect.orDie)
+          })(work('unused', { ...claudeBrief, resumeNotes: ['The answer: Yes'] }))
+
+          expect(resumed?.conversation).toContain('globalThis.askP')
+          expect(resumed?.notes).toEqual(['The answer: Yes'])
+        }).pipe(Effect.scoped, Effect.provide(services)),
+      { timeout: 30_000 }
+    )
+
+    it.live(
+      'parks once it only looked again and again for the stall limit',
+      () =>
+        Effect.gen(function* () {
+          const { checkpoints } = yield* kitman
+          const places = yield* directories
+
+          const outcome = yield* agentStepExecutor({
+            ...places,
+            checkpoints,
+            stallAfter: '3 seconds',
+            heartbeat: asked,
+            transcripts: () => Effect.void,
+            runAgent: asksThenRuns(places.home, {
+              script: 'await sleep(60000); await $`kitman run show 01a2`.text()',
+              lasts: '500 millis',
+              times: 30
+            })
+          })(work('unused', claudeBrief))
+
+          expect(outcome).toEqual({ status: 'deferred', tokens: 'none' })
+        }).pipe(Effect.scoped, Effect.provide(services)),
+      { timeout: 30_000 }
+    )
+
+    it.live(
+      'keeps running while it works beside its open Question',
+      () =>
+        Effect.gen(function* () {
+          const { checkpoints } = yield* kitman
+          const places = yield* directories
+
+          const outcome = yield* agentStepExecutor({
+            ...places,
+            checkpoints,
+            parkCheckEvery: '300 millis',
+            stallAfter: '4 seconds',
+            heartbeat: asked,
+            transcripts: () => Effect.void,
+            runAgent: asksThenRuns(places.home, { script: 'await $`bun test`', lasts: '1 second', times: 7 })
+          })(work('unused', claudeBrief))
+
+          expect(outcome).toEqual({ status: 'completed', tokens: 'none' })
+        }).pipe(Effect.scoped, Effect.provide(services)),
+      { timeout: 30_000 }
+    )
+  })
+
   const quietAgent =
     (fs: FileSystem.FileSystem, home: string, keepWriting: boolean) =>
     (_work: AgentStepWorkUnit, worktree: string, session: StepSession) =>
@@ -905,11 +1062,6 @@ describe.concurrent('agentStepExecutor', () => {
 
         return { status: 'finished' as const }
       }).pipe(Effect.orDie)
-
-  const claudeBrief = {
-    checkout: 'none',
-    brief: { stepAttemptId: 'attempt-1', harness: 'claude', prompt: 'Draft it', outputSchema: { type: 'object' } }
-  } as const
 
   it.effect('relays what the agent writes to its session every 2 seconds', () =>
     Effect.gen(function* () {

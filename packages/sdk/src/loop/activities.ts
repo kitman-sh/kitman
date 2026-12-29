@@ -1877,6 +1877,21 @@ export const MissionWithPermissions = Schema.Struct({
       })
     )
   ),
+  /** How far its live delivery grant lets its PM deliver; left out when none is live, and by a Control Plane before it. */
+  deliveryGrant: Schema.optionalKey(
+    Schema.Struct({
+      ceiling: Schema.Literals(['merge', 'tag', 'deploy']),
+      /** The Deploy Targets it covers; empty unless `ceiling` is `deploy`. */
+      deployTargets: Schema.Array(Schema.String)
+    })
+  ),
+  /**
+   * The Deploy Targets, in order, of each repository of its work the Run's Delivery Owner may see; left out by a Control
+   * Plane before this field.
+   */
+  repositoryDeployTargets: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ repoBindingId: Schema.String, deployTargets: Schema.Array(Schema.String) }))
+  ),
   may: Schema.Struct({ updateTargetDate: Schema.Boolean, moveGateToPickup: Schema.Boolean })
 })
 
@@ -2326,6 +2341,20 @@ export const TaskSplitStep = defineStep({
   double: () => Effect.succeed({})
 })
 
+/** Whether a PM drives the Run's work now. */
+export const PmStanding = Schema.Struct({ driven: Schema.Boolean })
+
+export type PmStanding = typeof PmStanding.Type
+
+export const PmStandingStep = defineStep({
+  id: 'pmStanding',
+  kind: 'pm_standing',
+  capability: undefined,
+  request: Schema.Struct({}),
+  result: PmStanding,
+  double: () => Effect.succeed({ driven: false })
+})
+
 export const BlockersInBaseStep = defineStep({
   id: 'blockersInBase',
   kind: 'blockers_in_base',
@@ -2380,6 +2409,7 @@ export const hostSteps = [
   RecordRevertStep,
   TaskCriteriaStep,
   TaskSplitStep,
+  PmStandingStep,
   BlockersInBaseStep,
   ProposalStep,
   ReadEventsStep,
@@ -2739,6 +2769,13 @@ export const taskCriteria = (name: string) => TaskCriteriaStep.step(name, {})
 
 /** Reads what splits did to the Run's Task's acceptance criteria now, with any a person approved since the Run started. */
 export const taskSplit = (name: string) => TaskSplitStep.step(name, {})
+
+/**
+ * Whether a PM drives the Mission of the Run's Task, or of the nearest Run above it that has one, read when the Step
+ * runs: a person can turn a PM on, pause it or end it while the Run goes on. A driving PM follows up on a Run that ends
+ * partial or failed; with none, only a person does.
+ */
+export const pmStanding = (name: string) => PmStandingStep.step(name, {})
 
 /**
  * Reads whether the Run's base branch, or its integration branch for a `ticket`, has the change of each blocker of the

@@ -6,7 +6,7 @@ import { KitmanProgram } from '@kitman/agent-runtime/environment/harnesses'
 import * as Effect from 'effect/Effect'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import * as FileSystem from 'effect/FileSystem'
-import { archiveOf, archiveServer, sha256, writeMachines } from './fake-engine-release.test-support'
+import { archiveOf, archiveServer, sha256, spareMachine, writeMachines } from './fake-engine-release.test-support'
 import { ServiceManager } from './init'
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- test harness moved from services-update.test.ts
 import { makeProcessServiceManager } from './process-service-manager.test-support'
@@ -105,13 +105,29 @@ export const setup = (
 
     const updated = asKitman('0.2.0', now.release, ownKitman)
 
+    const engineVersion = Effect.map(askEngine(`${engine}/engine.sock`), health => health?.version)
+    /** The version of the Engine each spare was made on; empty while the Runner keeps none. */
+    const spares: (string | undefined)[] = []
+
     const updater = servicesUpdater({
       runnerId,
       engine: pausableEngine(
         (yield* (yield* OpenRunnerEngine)(runnerId)) ?? (yield* Effect.die('no Engine is installed'))
       ),
       vmsRun: Effect.provideService(engineVmsRun(runnerId), ProcessDirectory, processes),
-      waitFile: yield* servicesWaitFile(runnerId)
+      waitFile: yield* servicesWaitFile(runnerId),
+      withheldSpare: Effect.acquireRelease(
+        Effect.suspend(() => (spares.length === 0 ? Effect.void : Effect.orDie(writeMachines(engine, [])))),
+        () =>
+          Effect.suspend(() =>
+            spares.length === 0
+              ? Effect.void
+              : Effect.gen(function* () {
+                  spares.push(yield* engineVersion)
+                  yield* writeMachines(engine, [spareMachine])
+                }).pipe(Effect.orDie)
+          )
+      ).pipe(Effect.provideService(FileSystem.FileSystem, yield* FileSystem.FileSystem))
     })
 
     let switched = 0
@@ -141,7 +157,13 @@ export const setup = (
           yield* writeText(`${engine}/versions/${version}/engine.mjs`, engineProgram)
           yield* services.manager.run('systemctl', ['--user', 'restart', engineUnit])
         }),
-      engineVersion: Effect.map(askEngine(`${engine}/engine.sock`), health => health?.version),
+      engineVersion,
+      spares,
+      /** Has the Runner keep a spare Environment, which is made now. */
+      keepSpare: Effect.gen(function* () {
+        spares.push(yield* engineVersion)
+        yield* writeMachines(engine, [spareMachine])
+      }),
       control: egressControl(`${egress}/control.sock`),
       egressProblem: Effect.flatMap(RunnerEgressProblem, look => look(runnerId, '10 seconds')),
       versions: Effect.gen(function* () {

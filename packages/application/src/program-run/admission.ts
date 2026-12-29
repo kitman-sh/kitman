@@ -58,7 +58,7 @@ import { withTaskSplit } from '../task-split'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { refuseUnreadyGateIn } from '../gate-standing'
 import { notifyIfNoRunner, resolveTakenOn, resolveTask } from '../notifications'
-import { declaredSecrets, devLoop, kitPins, resolveProgramLoop } from '../loop-catalog'
+import { declaredSecrets, devLoop, kitPins, resolveChildLoop, resolveProgramLoop } from '../loop-catalog'
 import { refuseNewRunIn } from '../admission-hold'
 import { insertOrchestration, type Transaction } from '../program-journal'
 import { requireRunnableLoop } from '../kit-compatibility'
@@ -119,6 +119,8 @@ export interface AdmissionStore {
     readonly buildExcept?: readonly string[]
     /** Its Input is one an agent or a program gave another Run, so a person who starts it did not choose what it says. */
     readonly inputNotTheirs?: boolean
+    /** It retries a Run a person started with Release now, for a person. */
+    readonly releaseNowByHuman?: boolean
   }) => Effect.Effect<Run, Error>
   /** Admits a Child Run whose result resolves `deferredName`; a replay gets back the child it already admitted. */
   readonly admitChild: (
@@ -470,6 +472,8 @@ type AdmitInput = Parameters<AdmissionStore['admit']>[0] & {
   readonly startedBy?: { readonly runId: string; readonly startKey: string; readonly granted: readonly string[] }
   /** The person who chose the Input; absent when an agent, a program or an Event gave it. */
   readonly inputGivenBy?: string
+  /** A person pressed Release now, which the Event that then starts the Run does not say. */
+  readonly releaseNowByHuman?: boolean
   /** The Loop as the caller already resolved it in this transaction. */
   readonly resolved?: NonNullable<Effect.Success<ReturnType<typeof resolveProgramLoop>>>
 }
@@ -904,9 +908,15 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
 
     const scoped = yield* withTaskTeam(tx, requested)
 
+    const releaseNow =
+      scoped.releaseNowByHuman === true && scoped.parent === undefined && scoped.startedBy === undefined
+        ? { releaseNowByHuman: true }
+        : undefined
+
     const requester = {
       requestedByUserId: scoped.requestedByUserId,
       ...(scoped.inputGivenBy === undefined ? undefined : { inputGivenBy: scoped.inputGivenBy }),
+      ...releaseNow,
       ...(overridden.length === 0
         ? undefined
         : {
@@ -921,14 +931,21 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
     const resolved =
       scoped.resolved ??
       (scoped.devVersionId === undefined
-        ? yield* resolveProgramLoop(tx, scoped)
+        ? scoped.parent === undefined
+          ? yield* resolveProgramLoop(tx, scoped)
+          : yield* resolveChildLoop(tx, { ...scoped, parentRunId: scoped.parent.runId })
         : {
             layer: yield* devSecretLayer(tx, scoped.workspaceId, scoped.requestedByUserId),
             entry: yield* devLoop(tx, { ...scoped, versionId: scoped.devVersionId, userId: scoped.requestedByUserId })
           })
 
     if (resolved === undefined)
-      return yield* new ApplicationError('loop_not_published', `Loop "${scoped.loop}" is not published`)
+      return yield* new ApplicationError(
+        'loop_not_published',
+        scoped.parent === undefined
+          ? `Loop "${scoped.loop}" is not published`
+          : `Loop "${scoped.loop}" is not published. Install or deploy a Kit that has it to start it`
+      )
     const bundle = resolved.entry
 
     const manifest = manifestOf(bundle.manifest)
@@ -1211,7 +1228,7 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
                 event: input.automatic.event.eventType,
                 eventId: input.automatic.event.id,
                 occurredAt: input.automatic.event.occurredAt,
-                metadata: { requestedByUserId: input.requestedByUserId }
+                metadata: { requestedByUserId: input.requestedByUserId, ...releaseNow }
               },
         stateJson: { stepStates: [], resultMetadata: {} },
         kitVersionId: bundle.kitVersion.id,

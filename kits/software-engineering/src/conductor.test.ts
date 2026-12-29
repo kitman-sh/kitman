@@ -20,7 +20,7 @@ import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
-import conductor, { ciFixed } from './conductor'
+import conductor, { ciFixed, stopLeftToPerson } from './conductor'
 import { timedOutAt } from './overload.test-support'
 
 const green = (head: string): PipelineStatus => ({ head, status: 'success', source: 'forge', jobs: [] })
@@ -157,7 +157,7 @@ const conductorOn = (
     readonly live?: LiveBranches['branches']
     readonly liveRefused?: string
     readonly threads?: readonly ReviewThreads['threads'][]
-    readonly mergeResults?: readonly MergeResult[]
+    readonly mergeResults?: readonly (MergeResult | StepFailed)[]
     readonly approve?: (request: ApprovalRequest) => typeof ApproveChangeRequestResult.Type
     readonly onMerge?: () => void
     /** Fails each note, as on a Run with no Task. */
@@ -168,6 +168,8 @@ const conductorOn = (
     readonly behindWhenAsked?: boolean
     /** A fork of Conductor to run instead. */
     readonly loop?: typeof conductor
+    /** Whether a PM drives the Task: unless this says, only while no person attends the Run. */
+    readonly pmDrives?: boolean
   } = {}
 ) => {
   const approvals: ApprovalRequest[] = []
@@ -182,10 +184,17 @@ const conductorOn = (
   let read = 0
   let threadRead = 0
 
-  const { loop = conductor, noteRefused: _, followUpRefused: __, ...scripted } = script
+  const {
+    loop = conductor,
+    noteRefused: _,
+    followUpRefused: __,
+    pmDrives = script.attended !== true,
+    ...scripted
+  } = script
 
   return testLoop(loop, {
     ...scripted,
+    ...(pmDrives ? { steps: { stopLeftToPerson: stopLeftToPerson.succeeded(false), ...script.steps } } : undefined),
     input: { changeRequestId: 'cr-1', ...script.input },
     context: { continuing: undefined, team: undefined, releaseTrigger: mergeTrigger, ...script.context },
     activities: {
@@ -217,13 +226,14 @@ const conductorOn = (
       comment: { run: request => Effect.sync(() => void comments.push(request)) },
       mergeChangeRequest: {
         run: request =>
-          Effect.sync((): MergeResult => {
+          Effect.suspend((): Effect.Effect<MergeResult, StepFailed> => {
             merges.push(request)
             script.onMerge?.()
 
             const results = script.mergeResults ?? [{ status: 'merged', revision: 'merged-1' }]
+            const result = results[Math.min(merges.length - 1, results.length - 1)] ?? { status: 'conflict' }
 
-            return results[Math.min(merges.length - 1, results.length - 1)] ?? { status: 'conflict' }
+            return result instanceof StepFailed ? Effect.fail(result) : Effect.succeed(result)
           }),
         approve: request =>
           Effect.sync(() => {
@@ -3201,6 +3211,256 @@ describe('conductor', () => {
     })
   })
 
+  it('asks a person, naming the reason, when it stops for good on the ChangeRequest of a Task no PM drives', async () => {
+    const stopped = {
+      input: { branch: 'main', taskId: 'task-1' },
+      attended: true
+    }
+
+    const handedBack = await Effect.runPromise(
+      conductorOn([{ ...green('h1'), conflicts: true }], {
+        ...stopped,
+        outputs: {
+          'looked/caughtUp/level/sync': {
+            status: 'conflict',
+            files: ['a.ts', 'b.ts'],
+            reason: 'Both sides rewrote parse'
+          }
+        }
+      })
+    )
+
+    const needsYou = await Effect.runPromise(
+      conductorOn([onRunner('h1')], {
+        ...stopped,
+        verifications: { 'looked/green/runner:1': scriptedFailure('The checks could not reach the Postgres') }
+      })
+    )
+
+    const asked = [handedBack, needsYou].map(run =>
+      [...run.questions, ...run.openedQuestions.map(question => question.request)]
+        .map(question => question.prompt)
+        .join('\n')
+    )
+
+    expect(asked).toEqual([
+      expect.stringContaining('conflicts on a.ts, b.ts'),
+      expect.stringContaining('The checks could not reach the Postgres')
+    ])
+  })
+
+  describe('once it stops for good on a landing no PM drives', () => {
+    const conflicting = { ...green('h1'), conflicts: true }
+
+    const unsettled = {
+      status: 'conflict' as const,
+      files: ['a.ts', 'b.ts'],
+      reason: 'Both sides rewrote parse'
+    }
+
+    const stoppingOn = (
+      script: Parameters<typeof conductorOn>[1],
+      pipelines: readonly PipelineStatus[] = [conflicting]
+    ) =>
+      Effect.runPromise(
+        conductorOn(pipelines, {
+          pmDrives: false,
+          ...script,
+          input: { branch: 'main', taskId: 'task-1', ...script?.input },
+          outputs: { 'looked/caughtUp/level/sync': unsettled, ...script?.outputs }
+        })
+      )
+
+    it('waits for a person in a Run nobody attends, in full auto too, and ends as it stopped when they leave it', async () => {
+      const run = await stoppingOn({ fullAuto: true, answers: { 'stopAsked/stopped': 'Stop here' } })
+
+      expect(run.questions).toEqual([
+        { step: 'stopAsked/stopped', prompt: expect.stringContaining('conflicts on a.ts, b.ts') }
+      ])
+      expect(output(run.result)).toMatchObject({
+        status: 'handed_back',
+        reason: 'Merging main in conflicts on a.ts, b.ts: Both sides rewrote parse',
+        handBack: { changeRequestId: 'cr-1' }
+      })
+    })
+
+    it('looks at the ChangeRequest afresh when a person says to try again, and counts every look', async () => {
+      const run = await stoppingOn(
+        {
+          input: { merge: true },
+          answers: { 'stopAsked/stopped': 'Try again' },
+          events: { 'looked#2/mergeable': landed['looked/mergeable'], 'looked#2/approved': kitmanApprovedAt('h1') }
+        },
+        [conflicting, green('h1')]
+      )
+
+      expect(output(run.result)).toMatchObject({ status: 'merged', passes: 2 })
+    })
+
+    it('asks again when it stops again', async () => {
+      const run = await stoppingOn({
+        answers: { 'stopAsked/stopped': 'Try again', 'stopAsked#2/stopped': 'Stop here' },
+        outputs: { 'looked#2/caughtUp/level/sync': unsettled }
+      })
+
+      expect(run.questions.map(question => question.step)).toEqual(['stopAsked/stopped', 'stopAsked#2/stopped'])
+      expect(output(run.result)).toMatchObject({ status: 'handed_back', passes: 2 })
+    })
+
+    it.each([
+      [{ merged: true }, { status: 'merged', reason: 'Someone else merged the ChangeRequest' }],
+      [{ merged: false }, { status: 'needs_you', reason: 'The ChangeRequest was closed' }]
+    ])('stops asking once the ChangeRequest closes with %o', async (closing, ended) => {
+      const run = await stoppingOn({
+        first: { 'stopAsked/answeredOrClosed': 'closed' },
+        events: {
+          'stopAsked/closed': { type: 'change_request.closed', payload: { changeRequestId: 'cr-1', ...closing } }
+        }
+      })
+
+      expect(output(run.result)).toMatchObject(ended)
+      expect(run.stopped.map(launch => launch.step)).toEqual(['stopAsked/stopped'])
+      expect(run.questions).toHaveLength(1)
+    })
+
+    it.each([
+      ['a PM drives its Task', { hostSteps: { 'stopLeftToPerson/pm': { driven: true } } }, 'handed_back'],
+      ['it is held', { input: { hold: true } }, 'needs_you'],
+      ['a Loop runs it unattended', { input: { merge: true, unattended: true } }, 'handed_back']
+    ] as const)('asks nobody when %s', async (_, script, status) => {
+      const run = await stoppingOn(script)
+
+      expect(output(run.result).status).toBe(status)
+      expect(run.questions).toEqual([])
+    })
+
+    it('asks a person when Kitman cannot tell whether a PM drives its Task', async () => {
+      const run = await stoppingOn({
+        hostSteps: { 'stopLeftToPerson/pm': scriptedFailure('Kitman could not be reached') },
+        answers: { 'stopAsked/stopped': 'Stop here' }
+      })
+
+      expect(run.questions.map(question => question.step)).toEqual(['stopAsked/stopped'])
+    })
+
+    it('waits for a person once its rounds run out, in full auto too, and hands back on their word without asking twice', async () => {
+      const run = await stoppingOn(
+        {
+          fullAuto: true,
+          outputs: { 'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Tried' } },
+          answers: { 'roundAllowed#2/rounds': 'Hand back to Build' }
+        },
+        [red('h1'), red('h2')]
+      )
+
+      expect(run.questions).toEqual([
+        { step: 'roundAllowed#2/rounds', prompt: expect.stringContaining('the failing pipeline at h2 still stands') }
+      ])
+      expect(output(run.result)).toMatchObject({ status: 'handed_back', fixRounds: 1 })
+    })
+
+    describe.each([
+      [{ merged: true }, { status: 'merged', reason: 'Someone else merged the ChangeRequest' }],
+      [{ merged: false }, { status: 'needs_you', reason: 'The ChangeRequest was closed' }]
+    ])('when the ChangeRequest closes with %o during a Question that waits for a person', (closing, ended) => {
+      const closed = event('change_request.closed', { changeRequestId: 'cr-1', ...closing })
+
+      it('stops asking for another round', async () => {
+        const run = await stoppingOn(
+          {
+            outputs: { 'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Tried' } },
+            first: { 'roundAllowed#2/answeredOrClosed': 'closed' },
+            events: { 'roundAllowed#2/closed': closed }
+          },
+          [red('h1'), red('h2')]
+        )
+
+        expect(output(run.result)).toMatchObject({ ...ended, fixRounds: 1, passes: 2 })
+        expect(run.stopped.map(launch => launch.step)).toEqual(['roundAllowed#2/rounds'])
+        expect(run.questions).toHaveLength(1)
+      })
+
+      it('stops asking whether to keep going, and counts no look for it', async () => {
+        const run = await stoppingOn({
+          input: { maxCycles: 1 },
+          outputs: { 'looked/caughtUp/level/sync': { status: 'up_to_date' } },
+          first: { 'looked#2/answeredOrClosed': 'closed' },
+          events: { 'looked#2/closed': closed }
+        })
+
+        expect(output(run.result)).toMatchObject({ ...ended, passes: 1 })
+        expect(run.stopped.map(launch => launch.step)).toEqual(['looked#2/continue'])
+        expect(run.questions).toHaveLength(1)
+      })
+    })
+
+    it('asks how the stop goes on when nobody answers whether another round may run', async () => {
+      const run = await stoppingOn(
+        {
+          outputs: { 'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Tried' } },
+          first: { 'roundAllowed#2/answeredOrClosed': 'closed' },
+          answers: { 'stopAsked/stopped': 'Stop here' }
+        },
+        [red('h1'), red('h2')]
+      )
+
+      expect(run.questions.map(question => question.step)).toEqual(['roundAllowed#2/rounds', 'stopAsked/stopped'])
+      expect(output(run.result)).toMatchObject({ status: 'handed_back', fixRounds: 1 })
+    })
+
+    it('asks how the stop goes on when nobody answers whether to keep going', async () => {
+      const run = await stoppingOn({
+        input: { maxCycles: 1 },
+        outputs: { 'looked/caughtUp/level/sync': { status: 'up_to_date' } },
+        first: { 'looked#2/answeredOrClosed': 'closed' },
+        answers: { 'stopAsked/stopped': 'Stop here' }
+      })
+
+      expect(run.questions.map(question => question.step)).toEqual(['looked#2/continue', 'stopAsked/stopped'])
+      expect(output(run.result)).toMatchObject({ status: 'needs_you', passes: 1 })
+    })
+
+    it('gives a person who has it try again new fix rounds, and counts those it ran before', async () => {
+      const fixed = { verdict: 'fixed', summary: 'Fixed the parser' }
+
+      const run = await stoppingOn(
+        {
+          outputs: {
+            'ciFixed/ci-fix': fixed,
+            'ciFixed#2/ci-fix': { verdict: 'infrastructure', summary: 'Docker removed the containers' },
+            'ciFixed#3/ci-fix': fixed
+          },
+          answers: {
+            'roundAllowed#2/rounds': 'One more round',
+            'stopAsked/stopped': 'Try again',
+            'roundAllowed#4/rounds': 'Hand back to Build'
+          }
+        },
+        [red('h1'), red('h2'), red('h2'), red('h3')]
+      )
+
+      expect(run.questions.map(question => question.step)).toEqual([
+        'roundAllowed#2/rounds',
+        'stopAsked/stopped',
+        'roundAllowed#4/rounds'
+      ])
+      expect(output(run.result)).toMatchObject({ status: 'handed_back', fixRounds: 2, passes: 4 })
+    })
+
+    it('waits for a person at its last look, and does not ask them twice about one stop', async () => {
+      const run = await stoppingOn({
+        input: { maxCycles: 1 },
+        outputs: { 'looked/caughtUp/level/sync': { status: 'up_to_date' } },
+        answers: { 'looked#2/continue': 'Stop' }
+      })
+
+      expect(run.questions).toEqual([
+        { step: 'looked#2/continue', prompt: expect.stringContaining('looked at this ChangeRequest 1 times') }
+      ])
+      expect(output(run.result)).toMatchObject({ status: 'needs_you', passes: 1 })
+    })
+  })
+
   it("merges in the ChangeRequest's own target, not the branch an offer passed on, which is its own", async () => {
     const run = await Effect.runPromise(
       conductorOn([green('h1')], {
@@ -5840,6 +6100,130 @@ describe('conductor', () => {
       )
 
       expect(output(run.result)).toMatchObject({ status: 'merged', reason: 'Someone else merged the ChangeRequest' })
+    })
+  })
+
+  describe("a merge the Mission's delivery grant does not cover", () => {
+    const why =
+      "This merge needs a person's approval or a live delivery grant: the Mission's delivery grant has expired"
+
+    const ungranted = new StepFailed({ step: 'merge', reason: why, code: 'DeliveryGrantRequired' })
+    const merged = { status: 'merged', revision: 'merged-1' } as const
+    const fallback = 'looked/mergedOnTurn/merge-grant-fallback'
+    const ready = { ...mergeableAt(before), approved: before }
+
+    const refusedThen = (
+      answer: 'Merge' | 'Wait',
+      script: Parameters<typeof conductorOn>[1] = {},
+      pipelines: readonly PipelineStatus[] = [ready]
+    ) =>
+      Effect.runPromise(
+        conductorOn(pipelines, {
+          mergeResults: [ungranted, merged],
+          input: { merge: true, branch: 'main', releaseTrigger: 'manual' },
+          answers: { [fallback]: answer },
+          ...script
+        })
+      )
+
+    const fallbacksOf = (run: Awaited<ReturnType<typeof refusedThen>>) =>
+      run.questions.filter(({ step }) => step.endsWith('/merge-grant-fallback'))
+
+    it('passes the turn, then asks a person alone about the exact head, saying why', async () => {
+      const run = await refusedThen('Merge')
+      const names = run.steps.map(({ name }) => name)
+
+      expect(fallbacksOf(run)).toEqual([
+        {
+          step: fallback,
+          prompt: expect.stringContaining(why),
+          default: 'Wait',
+          humanOnly: true,
+          evidence: { head: before }
+        }
+      ])
+      expect(names.indexOf('looked/mergedOnTurn/pass-turn')).toBeGreaterThan(-1)
+      expect(names.indexOf('looked/mergedOnTurn/pass-turn')).toBeLessThan(names.indexOf(fallback))
+    })
+
+    it('merges the same head on a new turn once the person says Merge', async () => {
+      const run = await refusedThen('Merge')
+
+      expect(output(run.result)).toMatchObject({ status: 'merged', revision: 'merged-1' })
+      expect(run.merges.map(({ head }) => head)).toEqual([before, before])
+      expect(run.steps.map(({ name }) => name)).toContain('looked#2/mergedOnTurn/turn')
+    })
+
+    it('asks nothing more about that head, even where it asks before each merge', async () => {
+      const run = await refusedThen('Merge', {
+        input: { branch: 'main', releaseTrigger: 'manual' },
+        answers: { 'looked/merge': 'Merge', [fallback]: 'Merge' }
+      })
+
+      expect(output(run.result)).toMatchObject({ status: 'merged' })
+      expect(run.questions.map(({ step }) => step).filter(step => step.includes('merge'))).toEqual([
+        'looked/merge',
+        fallback
+      ])
+    })
+
+    it('leaves it to a person on Wait, and merges nothing', async () => {
+      const run = await refusedThen('Wait')
+
+      expect(output(run.result)).toMatchObject({ status: 'ready', reason: expect.stringContaining('delivery grant') })
+      expect(run.merges).toHaveLength(1)
+      expect(run.visits.map(({ name }) => name)).toContain('looked/mergedOnTurn/targetWatched')
+    })
+
+    it('stops for a person when the merge they agreed to is refused again', async () => {
+      const run = await refusedThen('Merge', { mergeResults: [ungranted] })
+
+      expect(output(run.result)).toMatchObject({ status: 'needs_you', reason: expect.stringContaining(why) })
+      expect(run.merges).toHaveLength(2)
+      expect(fallbacksOf(run)).toHaveLength(1)
+      expect(run.steps.map(({ name }) => name)).toContain('looked#2/mergedOnTurn/pass-turn')
+    })
+
+    it('asks again about a head pushed while it waited for the answer', async () => {
+      const again = 'looked#2/mergedOnTurn/merge-grant-fallback'
+
+      const run = await refusedThen(
+        'Merge',
+        { mergeResults: [ungranted, ungranted, merged], answers: { [fallback]: 'Merge', [again]: 'Merge' } },
+        [ready, { ...mergeableAt(after), approved: after }]
+      )
+
+      expect(output(run.result)).toMatchObject({ status: 'merged' })
+      expect(fallbacksOf(run).map(({ evidence }) => evidence)).toEqual([{ head: before }, { head: after }])
+    })
+
+    it('fails, asking nobody, on a merge refused for anything else', async () => {
+      const run = await refusedThen('Merge', {
+        mergeResults: [new StepFailed({ step: 'merge', reason: 'The forge is down' })]
+      })
+
+      expect(Exit.isFailure(run.result)).toBe(true)
+      expect(fallbacksOf(run)).toEqual([])
+    })
+
+    it.each([
+      { why: 'every test ran', notRun: [], evidence: { review: 'review-9', head: before } },
+      { why: 'verify never ran some', notRun: ['billing: skipped'], evidence: { head: before } }
+    ])('records the head on its merge Question when $why', async ({ notRun, evidence }) => {
+      const run = await Effect.runPromise(
+        conductorOn([mergeableAt(before)], {
+          input: { branch: 'main', releaseTrigger: 'manual', notRun },
+          events: {
+            'looked/approved': event('change_request.approval', {
+              ...kitmanApprovedAt(before).payload,
+              reviewId: 'review-9'
+            })
+          },
+          answers: { 'looked/merge': 'Wait' }
+        })
+      )
+
+      expect(run.questions.find(({ step }) => step === 'looked/merge')?.evidence).toEqual(evidence)
     })
   })
 

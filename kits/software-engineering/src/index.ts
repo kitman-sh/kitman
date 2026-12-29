@@ -61,7 +61,7 @@ import firewatch, {
   Placed
 } from './firewatch'
 import { Implemented, implemented } from './implemented'
-import { landed } from './landed'
+import { ConductorUnpublished, landed, relanded } from './landed'
 import { Opened, opened } from './opened'
 import plan, {
   Based,
@@ -208,6 +208,11 @@ import conductor, {
   ForgePolled,
   forgeRechecked,
   handedBack,
+  stopAsked,
+  LeftStopped,
+  stopLeftToPerson,
+  TryAgain,
+  Unanswered,
   HandedBack,
   headFixed,
   headReviewed,
@@ -335,6 +340,7 @@ export const steps = {
   filed,
   implemented,
   landed,
+  relanded,
   mergeTried,
   opened,
   planReviewed,
@@ -390,6 +396,8 @@ export const steps = {
   headReviewed,
   headFixed,
   handedBack,
+  stopLeftToPerson,
+  stopAsked,
   targetVerified,
   targetLooked,
   targetWatched,
@@ -454,6 +462,8 @@ export { Implemented, implemented }
 export { Opened, opened }
 
 export { BuildBlocked, RebuildUnchanged, Rebuilt, standing, TakenOver }
+
+export { ConductorUnpublished, relanded }
 
 export { ChangeBuilt, isNothingToDo, NothingToDo }
 
@@ -633,6 +643,9 @@ export {
   Passed,
   Ready,
   StillAhead,
+  LeftStopped,
+  TryAgain,
+  Unanswered,
   RoundsSpent,
   RoundTaken,
   ConductorCharge,
